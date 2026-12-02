@@ -1,0 +1,132 @@
+//! The vote on what a file is called and how big it is.
+//!
+//! Every article repeats the file's name and size in its `=ybegin` line, and posts exist whose
+//! articles disagree. Each decoded segment votes; when the file is complete the claim with the
+//! most votes is the file, and the segments that voted otherwise are rejected.
+
+use crate::ids::SegmentIndex;
+use crate::messages::FileFacts;
+use crate::segments::FactsId;
+
+/// More distinct claims than this are not tallied; their voters are rejected on the spot. A
+/// server cannot make the tally grow with the file.
+const MAX_CLAIMS: usize = 16;
+
+/// The id of a vote the tally refused to record.
+pub(crate) const OVERFLOW: FactsId = FactsId(u8::MAX);
+
+#[derive(Debug)]
+pub(crate) struct Claim {
+    pub(crate) facts: FileFacts,
+    pub(crate) votes: u32,
+    /// The lowest segment that voted for it, to break ties the same way on every run.
+    first: SegmentIndex,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    claims: Vec<Claim>,
+}
+
+impl Tally {
+    /// Records a vote and says which claim it went to, or [`OVERFLOW`].
+    pub(crate) fn vote(&mut self, facts: FileFacts, segment: SegmentIndex) -> FactsId {
+        if let Some(position) = self.claims.iter().position(|claim| claim.facts == facts) {
+            let claim = &mut self.claims[position];
+            claim.votes += 1;
+            claim.first = claim.first.min(segment);
+            return FactsId(position as u8);
+        }
+        if self.claims.len() >= MAX_CLAIMS {
+            return OVERFLOW;
+        }
+        self.claims.push(Claim {
+            facts,
+            votes: 1,
+            first: segment,
+        });
+        FactsId((self.claims.len() - 1) as u8)
+    }
+
+    /// The claim with the most votes. A tie goes to the claim whose earliest voter is first in
+    /// the file.
+    pub(crate) fn leader(&self) -> Option<(FactsId, &Claim)> {
+        self.claims
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.votes.cmp(&b.votes).then(b.first.cmp(&a.first)))
+            .map(|(position, claim)| (FactsId(position as u8), claim))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn facts(name: &str, size: u64) -> FileFacts {
+        FileFacts {
+            name: Some(name.into()),
+            size,
+        }
+    }
+
+    fn at(segment: u32) -> SegmentIndex {
+        SegmentIndex::new(segment)
+    }
+
+    #[test]
+    fn an_empty_tally_has_no_leader() {
+        assert!(Tally::default().leader().is_none());
+    }
+
+    #[test]
+    fn the_majority_wins_whatever_order_the_votes_came_in() {
+        let mut tally = Tally::default();
+        let liar = tally.vote(facts("a.bin", 999), at(0));
+        let truth = tally.vote(facts("a.bin", 100), at(1));
+        assert_ne!(liar, truth);
+        assert_eq!(tally.vote(facts("a.bin", 100), at(2)), truth);
+        let (id, claim) = tally.leader().unwrap();
+        assert_eq!((id, claim.facts.size, claim.votes), (truth, 100, 2));
+    }
+
+    #[test]
+    fn name_and_size_are_voted_on_together() {
+        let mut tally = Tally::default();
+        let a = tally.vote(facts("a.bin", 100), at(0));
+        let b = tally.vote(facts("b.bin", 100), at(1));
+        let c = tally.vote(facts("a.bin", 200), at(2));
+        assert!(a != b && b != c && a != c);
+        let none = FileFacts {
+            name: None,
+            size: 100,
+        };
+        let d = tally.vote(none, at(3));
+        assert!(![a, b, c].contains(&d));
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_claim_that_starts_earlier_in_the_file_not_the_one_that_arrived_first() {
+        let mut tally = Tally::default();
+        tally.vote(facts("late", 1), at(7));
+        let early = tally.vote(facts("early", 1), at(2));
+        let (id, claim) = tally.leader().unwrap();
+        assert_eq!(id, early);
+        assert_eq!(claim.facts.name.as_deref(), Some("early"));
+        tally.vote(facts("late", 1), at(1));
+        tally.vote(facts("early", 1), at(9));
+        let (_, claim) = tally.leader().unwrap();
+        assert_eq!(claim.facts.name.as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn distinct_claims_past_the_cap_are_refused_but_known_ones_still_count() {
+        let mut tally = Tally::default();
+        for n in 0..MAX_CLAIMS as u64 {
+            assert_ne!(tally.vote(facts("x", n), at(n as u32)), OVERFLOW);
+        }
+        assert_eq!(tally.vote(facts("x", 1000), at(99)), OVERFLOW);
+        assert_ne!(tally.vote(facts("x", 3), at(100)), OVERFLOW);
+        assert_eq!(tally.leader().unwrap().1.facts.size, 3);
+    }
+}

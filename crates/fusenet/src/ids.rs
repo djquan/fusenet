@@ -52,10 +52,6 @@ macro_rules! index_newtype {
             pub const fn get(self) -> u32 {
                 self.0
             }
-
-            pub(crate) fn index(self) -> usize {
-                self.0 as usize
-            }
         }
 
         impl fmt::Display for $name {
@@ -80,6 +76,18 @@ index_newtype!(
     /// which is sorted by segment number. It is not the segment number the NZB prints.
     SegmentIndex
 );
+
+impl FileIndex {
+    pub(crate) fn index(self) -> usize {
+        self.get() as usize
+    }
+}
+
+impl SegmentIndex {
+    pub(crate) fn index(self) -> usize {
+        self.get() as usize
+    }
+}
 
 #[cfg(test)]
 mod tests {

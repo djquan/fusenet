@@ -98,7 +98,13 @@ impl BufferPool {
         }
     }
 
+    /// Whether [`take`](Self::take) can lend another buffer.
+    pub(crate) fn has_room(&self) -> bool {
+        self.in_use < self.limit
+    }
+
     /// Buffers lent and not yet returned.
+    #[cfg(test)]
     pub(crate) fn in_use(&self) -> usize {
         self.in_use
     }

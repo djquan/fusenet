@@ -1,0 +1,269 @@
+//! The engine: one value that owns the servers and runs jobs.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use fusenet_nntp::{Connector, ServerAddr, Timeouts};
+use fusenet_nzb::Nzb;
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+
+use crate::config::{Config, ConfigError};
+use crate::error::SubmitError;
+use crate::events::{JobEvent, JobWarning};
+use crate::ids::{JobId, ServerId};
+use crate::job::JobHandle;
+use crate::names::job_name;
+use crate::options::JobOptions;
+use crate::plan::Plan;
+use crate::scheduler::{Job, Resources, Scheduler, ServerRuntime, Wiring};
+use crate::workdir::WorkDir;
+
+/// Events buffered for a receiver that has not read them yet.
+const EVENT_BACKLOG: usize = 4096;
+
+/// Messages buffered for a job's scheduler. Far more than can be outstanding: connections,
+/// buffers and writers each bound what they have in flight.
+const INBOX_BACKLOG: usize = 4096;
+
+/// The download engine. It is cheap to clone and every clone is the same engine. Engines share
+/// nothing, so any number can run in one process.
+///
+/// The engine runs one job at a time and queues the rest, so the connections it opens never
+/// exceed a server's limit.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    work_dir: std::path::PathBuf,
+    servers: Vec<ServerRuntime>,
+    turn: Arc<Semaphore>,
+    shutdown: watch::Sender<bool>,
+    tasks: Mutex<JoinSet<()>>,
+    running: Mutex<HashSet<JobId>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Frees a job id when the job's task ends.
+struct RunningGuard {
+    inner: Arc<Inner>,
+    id: JobId,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        locked(&self.inner.running).remove(&self.id);
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("work_dir", &self.inner.work_dir)
+            .field("servers", &self.inner.servers.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    /// Checks the configuration and prepares the servers. Nothing connects yet.
+    pub fn new(config: Config) -> Result<Engine, ConfigError> {
+        config.validate()?;
+        let mut servers = Vec::with_capacity(config.servers.len());
+        for (position, server) in config.servers.iter().enumerate() {
+            let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
+            let address = ServerAddr {
+                host: server.host.clone(),
+                port: server.port,
+                tls: server.tls,
+                tls_roots: server.tls_roots.clone(),
+            };
+            let connector =
+                Connector::new(address, server.credentials.clone(), Timeouts::default()).map_err(
+                    |error| ConfigError::Tls {
+                        server: id,
+                        reason: error.to_string(),
+                    },
+                )?;
+            servers.push(ServerRuntime {
+                id,
+                connector: Arc::new(connector),
+                max_connections: server.max_connections,
+            });
+        }
+        let (shutdown, _) = watch::channel(false);
+        Ok(Engine {
+            inner: Arc::new(Inner {
+                work_dir: config.work_dir,
+                servers,
+                turn: Arc::new(Semaphore::new(1)),
+                shutdown,
+                tasks: Mutex::new(JoinSet::new()),
+                running: Mutex::new(HashSet::new()),
+            }),
+        })
+    }
+
+    /// Parses an NZB and starts a job for it.
+    ///
+    /// The job's id is the SHA-256 of `nzb_bytes`, and the bytes are copied into the job's work
+    /// directory. Everything that can be refused is refused here, before any article is
+    /// fetched: an invalid NZB, an output directory that already holds something, a work
+    /// directory an earlier run left behind.
+    pub async fn submit(
+        &self,
+        nzb_bytes: Vec<u8>,
+        options: JobOptions,
+    ) -> Result<JobHandle, SubmitError> {
+        if *self.inner.shutdown.borrow() {
+            return Err(SubmitError::EngineShutDown);
+        }
+        let id = JobId::from_nzb_bytes(&nzb_bytes);
+        let post_process = options.post_process;
+        let (nzb, plan, nzb_bytes) = blocking(move || {
+            let nzb = Arc::new(fusenet_nzb::parse(&nzb_bytes)?);
+            let plan = Plan::build(Arc::clone(&nzb), post_process)?;
+            Ok::<_, SubmitError>((nzb, plan, nzb_bytes))
+        })
+        .await??;
+        let name = job_name(
+            options.name.as_deref(),
+            nzb.meta.title.as_deref(),
+            options.source_name.as_deref(),
+            id,
+        );
+        let target = options.output_dir.join(&name);
+        let guard = self.claim(id)?;
+        let work_dir = self.inner.work_dir.clone();
+        let checked = target.clone();
+        let work = blocking(move || {
+            refuse_occupied(&checked)?;
+            WorkDir::create(&work_dir, id, &nzb_bytes)
+        })
+        .await??;
+        Ok(self.start(
+            guard,
+            Job {
+                id,
+                name,
+                target,
+                post_process,
+                plan,
+                work,
+            },
+            &nzb,
+        ))
+    }
+
+    fn claim(&self, id: JobId) -> Result<RunningGuard, SubmitError> {
+        if !locked(&self.inner.running).insert(id) {
+            return Err(SubmitError::AlreadyRunning { job: id });
+        }
+        Ok(RunningGuard {
+            inner: Arc::clone(&self.inner),
+            id,
+        })
+    }
+
+    fn start(&self, guard: RunningGuard, job: Job, nzb: &Nzb) -> JobHandle {
+        let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
+        let (events, first_events) = broadcast::channel(EVENT_BACKLOG);
+        let initial = crate::events::Progress::new(
+            crate::state::JobState::Queued,
+            job.plan.bytes_estimate,
+            job.plan.segments_total,
+        );
+        let (progress, progress_rx) = watch::channel(initial);
+        if !nzb.warnings.is_empty() {
+            let _ = events.send(JobEvent::Warning(JobWarning::NzbRepaired {
+                warnings: nzb.warnings.len(),
+            }));
+        }
+        let (outcome_tx, outcome) = oneshot::channel();
+        let handle = JobHandle {
+            id: job.id,
+            name: job.name.clone(),
+            progress: progress_rx,
+            first_events: Mutex::new(Some(first_events)),
+            events: events.downgrade(),
+            control: inbox_tx.clone(),
+            outcome,
+        };
+        let resources = Resources {
+            servers: self.inner.servers.clone(),
+            turn: Arc::clone(&self.inner.turn),
+            shutdown: self.inner.shutdown.subscribe(),
+        };
+        let scheduler = Scheduler::new(
+            job,
+            resources,
+            Wiring {
+                inbox,
+                inbox_tx,
+                progress,
+                events,
+            },
+        );
+        let mut tasks = locked(&self.inner.tasks);
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(async move {
+            let _guard = guard;
+            let result = scheduler.run().await;
+            let _ = outcome_tx.send(result);
+        });
+        handle
+    }
+
+    /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
+    /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
+    /// fail with [`SubmitError::EngineShutDown`].
+    pub async fn shutdown(self) {
+        let _ = self.inner.shutdown.send(true);
+        let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
+/// Runs file and CPU work off the async workers.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, SubmitError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| SubmitError::Io {
+            path: std::path::PathBuf::new(),
+            source: std::io::Error::other(error),
+        })
+}
+
+/// `OutputExists` for a directory that has something in it.
+fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
+    match fs::read_dir(target) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                Err(SubmitError::OutputExists {
+                    path: target.to_owned(),
+                })
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+            Err(SubmitError::OutputExists {
+                path: target.to_owned(),
+            })
+        }
+        Err(source) => Err(SubmitError::Io {
+            path: target.to_owned(),
+            source,
+        }),
+    }
+}
