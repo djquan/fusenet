@@ -559,7 +559,7 @@ def rows() -> None:
         command = f"`{tool} {args}`".replace("OUT/", "<case>/")
         lines.append((f"fixtures/rar/{name}/",
                       f"| `fixtures/rar/{name}/` | {text} | {command}, run in the content directory; "
-                      f"`expected.sha256` from `unrar7 x -p<password> archive.rar out/` | {TOOL_LABEL[tool]} |"))
+                      f"`expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | {TOOL_LABEL[tool]} |"))
     for name, (_, text) in corpus.CRAFTED.items():
         lines.append((f"fixtures/rar/{name}/",
                       f"| `fixtures/rar/{name}/` | {text} | written by `corpus.crafted_{name.split('crafted-')[1].replace('-', '_')}()` "
