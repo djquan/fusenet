@@ -8,12 +8,16 @@ mod inspect;
 mod json;
 #[cfg(test)]
 mod messages;
+mod text;
 
 use std::io::Write;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+
+use crate::exit::Failure;
 
 /// Exit code for an unreadable or invalid input file. Clap uses it for usage errors too.
 const EXIT_USAGE: u8 = exit::USAGE;
@@ -55,24 +59,57 @@ enum ConfigCommand {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.verbose);
-    match cli.command {
+    let json = match &cli.command {
+        Command::Download(args) => args.json,
+        Command::Config {
+            command: ConfigCommand::Check(args),
+        } => args.json,
+        Command::Inspect { .. } => false,
+    };
+    std::panic::catch_unwind(AssertUnwindSafe(|| run(cli.command))).unwrap_or_else(|_| {
+        let failure = Failure::panic();
+        if json {
+            print_line(&failure.json());
+        } else {
+            eprintln!("{}", failure.text());
+        }
+        ExitCode::from(failure.code)
+    })
+}
+
+fn run(command: Command) -> ExitCode {
+    match command {
         Command::Download(args) => download::run(args),
         Command::Config {
             command: ConfigCommand::Check(args),
         } => check::run(&args),
         Command::Inspect { file } => match inspect::run(&file) {
-            Ok(report) => match std::io::stdout().lock().write_all(report.as_bytes()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(err) => {
-                    eprintln!("fusenet: cannot write to stdout: {err}");
-                    ExitCode::from(EXIT_IO)
-                }
-            },
+            Ok(report) => {
+                print(&report);
+                ExitCode::SUCCESS
+            }
             Err(err) => {
                 eprintln!("fusenet: {err:#}");
                 ExitCode::from(EXIT_USAGE)
             }
         },
+    }
+}
+
+/// Writes a line to stdout. A closed pipe ends the process with the IO exit code: output nobody
+/// reads is not worth finishing, and `println!` would panic instead.
+pub(crate) fn print_line(text: &str) {
+    print(&format!("{text}\n"));
+}
+
+fn print(text: &str) {
+    let mut stdout = std::io::stdout().lock();
+    if let Err(error) = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        eprintln!("fusenet: cannot write to stdout: {error}");
+        std::process::exit(i32::from(EXIT_IO));
     }
 }
 

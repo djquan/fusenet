@@ -243,7 +243,7 @@ fusenet: cannot use /out/post: Not a directory (os error 20)
 
 ## Incomplete
 exit 4 incomplete
-fusenet: 3 of 120 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in /work/0123abcd
+fusenet: 3 of 120 segments are missing and no PAR2 data covers the loss, so it cannot be repaired; the partial files are in /work/0123abcd
   the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again, and another server in the config may have them
 
 ## AllServersFailed, one server
@@ -336,7 +336,7 @@ fusenet: repair failed: a rebuilt slice of post.part1.rar does not match its che
 
 ## RepairFailed: StillDamaged { files: 1 }
 exit 4 repair_failed
-fusenet: repair failed: 1 files are still damaged after repair
+fusenet: repair failed: 1 file is still damaged after repair
   the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: MultipleRecoverySets { sets: 2 }
@@ -648,3 +648,8 @@ server 1 news.example:563: protocol failure: unexpected greeting: 'HTTP/1.1 400'
 
 ## summary
 fusenet: 1 of 2 servers cannot be used
+
+## a panic
+exit 1 internal
+fusenet: stopped on an internal error
+  this is a bug in fusenet; please report it with the command you ran and what it prints with -vv

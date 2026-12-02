@@ -6,6 +6,8 @@ use std::path::Path;
 use anyhow::Context;
 use fusenet::nzb::{self, FileKind, InvalidSegment, Nzb, Warning};
 
+use crate::text::plural;
+
 /// Reads and parses `path` and returns the report to print.
 ///
 /// A password in the file name or the NZB is counted, never shown, and the file name is shown with
@@ -102,8 +104,9 @@ fn file_table(nzb: &Nzb) -> Vec<String> {
 fn kind_label(kind: FileKind) -> String {
     match kind {
         FileKind::Par2Index => "par2-index".to_owned(),
-        FileKind::Par2Volume { blocks: 1, .. } => "par2-volume (1 block)".to_owned(),
-        FileKind::Par2Volume { blocks, .. } => format!("par2-volume ({blocks} blocks)"),
+        FileKind::Par2Volume { blocks, .. } => {
+            format!("par2-volume ({})", plural(blocks as usize, "block"))
+        }
         FileKind::Payload => "payload".to_owned(),
     }
 }

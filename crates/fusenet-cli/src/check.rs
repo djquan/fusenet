@@ -12,6 +12,7 @@ use fusenet::{Config, ServerCheck, ServerFailure, ServerId};
 use crate::config::{Env, load, start};
 use crate::exit::{self, Failure};
 use crate::json::Object;
+use crate::print_line;
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
@@ -20,7 +21,7 @@ pub struct CheckArgs {
     config: Option<PathBuf>,
     /// Print one JSON event per server on stdout instead of a line of text.
     #[arg(long)]
-    json: bool,
+    pub(crate) json: bool,
 }
 
 /// What one server answered, as the `status` of a `server` event.
@@ -157,24 +158,20 @@ async fn check(args: &CheckArgs) -> u8 {
             if let Some(hint) = hint(&check.outcome) {
                 line = line.str("hint", hint);
             }
-            println!("{}", line.finish());
+            print_line(&line.finish());
         } else {
-            println!(
-                "{}",
-                server_line(check.server, &host, &check.outcome, millis)
-            );
+            print_line(&server_line(check.server, &host, &check.outcome, millis));
         }
     }
     let code = if failed == 0 { exit::OK } else { exit::SERVER };
     if args.json {
-        println!(
-            "{}",
-            Object::new()
+        print_line(
+            &Object::new()
                 .str("event", "checked")
                 .uint("servers", checks.len() as u64)
                 .uint("failed", failed as u64)
                 .uint("exit_code", u64::from(code))
-                .finish()
+                .finish(),
         );
     } else if failed > 0 {
         eprintln!("{}", unusable(failed, checks.len()));
@@ -184,7 +181,7 @@ async fn check(args: &CheckArgs) -> u8 {
 
 fn fail(args: &CheckArgs, failure: &Failure) -> u8 {
     if args.json {
-        println!("{}", failure.json());
+        print_line(&failure.json());
     } else {
         eprintln!("{}", failure.text());
     }

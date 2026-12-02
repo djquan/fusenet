@@ -22,6 +22,8 @@ use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use crate::config::{Env, load, parse_rate, start};
 use crate::exit::{self, Failure};
 use crate::json::{Object, array};
+use crate::print_line;
+use crate::text::{agree, plural};
 
 #[derive(Debug, Args)]
 pub struct DownloadArgs {
@@ -52,7 +54,7 @@ pub struct DownloadArgs {
     rate: Option<String>,
     /// Print one JSON event per line on stdout instead of a progress bar.
     #[arg(long)]
-    json: bool,
+    pub(crate) json: bool,
 }
 
 impl DownloadArgs {
@@ -85,17 +87,6 @@ pub fn run(args: DownloadArgs) -> ExitCode {
 /// Where output goes: JSON lines on stdout, or text on stderr and a summary on stdout.
 struct Sink {
     json: bool,
-}
-
-/// Writes a line to stdout. A closed pipe ends the process with the IO exit code: a download
-/// nobody can watch is not worth finishing, and `println!` would panic instead.
-fn print_line(text: &str) {
-    use std::io::Write;
-    let mut stdout = std::io::stdout().lock();
-    if let Err(error) = writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
-        eprintln!("fusenet: cannot write to stdout: {error}");
-        std::process::exit(i32::from(exit::IO));
-    }
 }
 
 impl Sink {
@@ -287,7 +278,9 @@ pub fn unreadable(path: &Path, error: &std::io::Error) -> Failure {
 /// What a `--download-only` job that lacks segments tells the user.
 pub fn unrepaired(missing: u32, output: &Path) -> String {
     format!(
-        "{missing} segments are missing, so the files in {} are damaged; --download-only does not repair",
+        "{} {} missing, so the files in {} are damaged; --download-only does not repair",
+        plural(missing as usize, "segment"),
+        agree(missing as usize, "is", "are"),
         output.display()
     )
 }
@@ -340,8 +333,9 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
     if !report.skipped.is_empty() {
         let blocks: u32 = report.skipped.iter().map(|file| file.recovery_blocks).sum();
         print_line(&format!(
-            "Left {} ({blocks} blocks) on the server; nothing needed {}",
+            "Left {} ({}) on the server; nothing needed {}",
             plural(report.skipped.len(), "PAR2 recovery volume"),
+            plural(blocks as usize, "block"),
             if report.skipped.len() == 1 {
                 "it"
             } else {
@@ -349,10 +343,6 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
             }
         ));
     }
-}
-
-fn plural(count: usize, noun: &str) -> String {
-    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 fn completed_line(
@@ -481,14 +471,17 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
             Some(format!("server {server} is unavailable: {reason}"))
         }
         JobEvent::Resumed { segments, bytes } => Some(format!(
-            "resuming: {segments} segments ({}) are already downloaded",
-            human_bytes(*bytes)
+            "resuming: {} ({}) {} already downloaded",
+            plural(*segments as usize, "segment"),
+            human_bytes(*bytes),
+            agree(*segments as usize, "is", "are")
         )),
         JobEvent::RepairPlanned {
             blocks_needed,
             blocks_available,
         } => Some(format!(
-            "repair needs {blocks_needed} recovery blocks; the post offers {blocks_available}"
+            "repair needs {}; the post offers {blocks_available}",
+            plural(*blocks_needed as usize, "recovery block")
         )),
         JobEvent::FileRenamed { from, to, .. } => Some(format!("renamed {from} to {to}")),
         JobEvent::StateChanged { from, to } if bar.is_none() => stage_line(*from, *to),
@@ -583,7 +576,9 @@ fn warning_text(warning: &JobWarning) -> String {
             file,
             rejected_segments,
         } => format!(
-            "the articles of file {file} disagree about its name or size; {rejected_segments} segments were outvoted and rejected"
+            "the articles of file {file} disagree about its name or size; {} {} outvoted and rejected",
+            plural(*rejected_segments as usize, "segment"),
+            agree(*rejected_segments as usize, "was", "were")
         ),
         JobWarning::InconsistentFileLayout {
             file,
@@ -610,7 +605,11 @@ fn warning_text(warning: &JobWarning) -> String {
         JobWarning::ConnectionLimit {
             server,
             connections,
-        } => format!("server {server} has no room for more, so {connections} connections are used"),
+        } => format!(
+            "server {server} has no room for more, so {} {} used",
+            plural(*connections as usize, "connection"),
+            agree(*connections as usize, "is", "are")
+        ),
         JobWarning::NoUsableRecoveryData => {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
                 .to_owned()

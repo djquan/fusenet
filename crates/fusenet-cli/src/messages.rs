@@ -639,6 +639,7 @@ fn render() -> String {
     submit_cases(&mut list);
     job_cases(&mut list);
     check_cases(&mut list);
+    list.failure("a panic", &Failure::panic());
     let _ = std::fs::remove_dir_all(&list.scratch);
     list.finish()
 }

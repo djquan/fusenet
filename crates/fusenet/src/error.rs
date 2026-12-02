@@ -71,8 +71,10 @@ pub enum JobError {
     /// Articles are missing from files that no PAR2 data covers, so nothing can repair them or
     /// say whether the files are right. The partial files stay in the work directory.
     #[error(
-        "{missing_segments} of {total_segments} segments are missing and no PAR2 data covers \
-         them, so they cannot be repaired; the partial files are in {}",
+        "{missing_segments} of {} {} missing and no PAR2 data covers the loss, so it cannot be \
+         repaired; the partial files are in {}",
+        plural(*total_segments, "segment"),
+        agree(*missing_segments, "is", "are"),
         work_dir.display()
     )]
     Incomplete {
@@ -107,8 +109,10 @@ pub enum JobError {
     /// Verification found damaged files and the job was asked to verify, not to repair. The
     /// files stay in the work directory.
     #[error(
-        "{files} files are damaged; repair needs {blocks_needed} recovery blocks and the post \
-         offers {blocks_available}"
+        "{} {} damaged; repair needs {} and the post offers {blocks_available}",
+        plural(*files, "file"),
+        agree(*files, "is", "are"),
+        plural(*blocks_needed, "recovery block")
     )]
     Damaged {
         /// Files that are not intact.
@@ -120,7 +124,7 @@ pub enum JobError {
     },
     /// The post does not hold enough PAR2 recovery blocks to repair the damage. The files stay
     /// in the work directory.
-    #[error("repair needs {needed} recovery blocks and the post offers {available}")]
+    #[error("repair needs {} and the post offers {available}", plural(*needed, "recovery block"))]
     Unrepairable {
         /// Recovery blocks a repair would use: the lost slices.
         needed: u32,
@@ -175,7 +179,7 @@ pub enum JobError {
 pub enum RepairFailure {
     /// Recovery blocks exist in the number needed, but they cannot determine every lost slice,
     /// and the post has no more.
-    #[error("the recovery blocks determine only {determined} of {needed} lost slices")]
+    #[error("the recovery blocks determine only {determined} of {}", plural(*needed, "lost slice"))]
     Singular {
         /// Slices to rebuild.
         needed: u32,
@@ -203,7 +207,7 @@ pub enum RepairFailure {
         file: String,
     },
     /// Repair finished and verification still finds damage.
-    #[error("{files} files are still damaged after repair")]
+    #[error("{} {} still damaged after repair", plural(*files, "file"), agree(*files, "is", "are"))]
     StillDamaged {
         /// Files that do not verify.
         files: u32,
@@ -268,6 +272,16 @@ pub enum ExtractFailure {
         /// The entry's path.
         path: String,
     },
+}
+
+/// `count` and `noun`, with an `s` unless `count` is 1.
+fn plural(count: u32, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
+}
+
+/// The verb that agrees with `count` things: `one` for 1, `many` otherwise.
+fn agree(count: u32, one: &'static str, many: &'static str) -> &'static str {
+    if count == 1 { one } else { many }
 }
 
 fn describe_failures(failures: &[(ServerId, ServerFailure)]) -> String {
@@ -359,8 +373,65 @@ mod tests {
         };
         assert_eq!(
             failed.to_string(),
-            "repair failed: 1 files are still damaged after repair"
+            "repair failed: 1 file is still damaged after repair"
         );
+    }
+
+    #[test]
+    fn a_count_of_one_takes_a_singular_noun_and_verb() {
+        let cases = [
+            (
+                JobError::Incomplete {
+                    missing_segments: 1,
+                    total_segments: 1,
+                    work_dir: "/w".into(),
+                },
+                "1 of 1 segment is missing and no PAR2 data covers the loss, so it cannot be \
+                 repaired; the partial files are in /w",
+            ),
+            (
+                JobError::Incomplete {
+                    missing_segments: 3,
+                    total_segments: 120,
+                    work_dir: "/w".into(),
+                },
+                "3 of 120 segments are missing and no PAR2 data covers the loss, so it cannot be \
+                 repaired; the partial files are in /w",
+            ),
+            (
+                JobError::Damaged {
+                    files: 1,
+                    blocks_needed: 1,
+                    blocks_available: 1,
+                },
+                "1 file is damaged; repair needs 1 recovery block and the post offers 1",
+            ),
+            (
+                JobError::Unrepairable {
+                    needed: 1,
+                    available: 0,
+                },
+                "repair needs 1 recovery block and the post offers 0",
+            ),
+            (
+                JobError::RepairFailed {
+                    reason: RepairFailure::StillDamaged { files: 2 },
+                },
+                "repair failed: 2 files are still damaged after repair",
+            ),
+            (
+                JobError::RepairFailed {
+                    reason: RepairFailure::Singular {
+                        needed: 1,
+                        determined: 0,
+                    },
+                },
+                "repair failed: the recovery blocks determine only 0 of 1 lost slice",
+            ),
+        ];
+        for (error, text) in cases {
+            assert_eq!(error.to_string(), text);
+        }
     }
 
     #[test]

@@ -34,8 +34,8 @@ case_ missing-article 4 incomplete download --json --config "$CONFIG" -o "$RUN/o
 expect "missing-article: a segment_missing event says article_not_found" \
   jq -es 'any(.[]; .event == "segment_missing" and .reason == "article_not_found")' "$d/exit-missing-article/stdout.txt"
 expect_path "$d/exit-missing-article/stdout.txt" "queued>downloading>verifying>failed" missing-article
-expect "missing-article: the message says 1 of 6 segments are missing, that no PAR2 data covers them, and where the partial files are" \
-  jq -es '.[-1].message | test("^1 of 6 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in ")' "$d/exit-missing-article/stdout.txt"
+expect "missing-article: the message says 1 of 6 segments is missing, that no PAR2 data covers the loss, and where the partial files are" \
+  jq -es '.[-1].message | test("^1 of 6 segments is missing and no PAR2 data covers the loss, so it cannot be repaired; the partial files are in ")' "$d/exit-missing-article/stdout.txt"
 expect "missing-article: the hint says a rerun asks the servers for the missing articles again" \
   jq -es '.[-1].hint | test("a rerun asks the servers for the missing articles again")' "$d/exit-missing-article/stdout.txt"
 expect "missing-article: partial files stay in the work directory, none in out/" \
@@ -59,8 +59,8 @@ expect "missing-article-download-only: the damaged files are published to out/po
 "$here/capture.sh" exit-missing-article-text -- "$FUSENET" download --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
 t=$d/exit-missing-article-text
 expect "missing-article-text: exit code is 4" exit_is "$t" 4
-expect "missing-article-text: stderr says fusenet: 1 of 6 segments are missing and no PAR2 data covers them" \
-  grep -q '^fusenet: 1 of 6 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in ' "$t/stderr.txt"
+expect "missing-article-text: stderr says fusenet: 1 of 6 segments is missing and no PAR2 data covers the loss" \
+  grep -q '^fusenet: 1 of 6 segments is missing and no PAR2 data covers the loss, so it cannot be repaired; the partial files are in ' "$t/stderr.txt"
 expect "missing-article-text: the next stderr line is the hint" \
   grep -q '^  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again, and another server in the config may have them$' "$t/stderr.txt"
 expect "missing-article-text: stdout is empty" test ! -s "$t/stdout.txt"

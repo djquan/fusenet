@@ -86,6 +86,11 @@ impl Failure {
         }
     }
 
+    /// A panic: fusenet hit a bug.
+    pub fn panic() -> Self {
+        Self::new(INTERNAL, "internal", "stopped on an internal error").with_hint(A_BUG)
+    }
+
     /// The lines a person reads on stderr.
     pub fn text(&self) -> String {
         match &self.hint {

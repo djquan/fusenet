@@ -258,7 +258,7 @@ async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keep
         failed
             .get("message")
             .str()
-            .starts_with("1 of 15 segments are missing"),
+            .starts_with("1 of 15 segments is missing"),
         "{}",
         failed.get("message").str()
     );
@@ -267,7 +267,7 @@ async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keep
     let human = rig.download(&[]).await;
     assert_eq!(human.code(), 4);
     assert!(
-        human.stderr().contains("segments are missing"),
+        human.stderr().contains("1 of 15 segments is missing"),
         "{}",
         human.stderr()
     );

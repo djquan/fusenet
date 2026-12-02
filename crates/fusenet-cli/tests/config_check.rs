@@ -228,3 +228,43 @@ async fn a_config_that_is_not_usable_exits_2_and_says_why() {
     assert_eq!(json.code(), 2);
     assert_eq!(json.last_event().get("error").str(), "config");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_stdout_is_an_io_failure_not_a_panic() {
+    let rig = Rig::plain(post()).await;
+    let config = rig.config(&rig.setup());
+    for json in [false, true] {
+        let mut args = vec![
+            "config".to_owned(),
+            "check".to_owned(),
+            "--config".to_owned(),
+            config.display().to_string(),
+        ];
+        if json {
+            args.push("--json".to_owned());
+        }
+        let (code, stderr) = tokio::task::spawn_blocking(move || {
+            let mut child = std::process::Command::new(fusenet_binary())
+                .args(&args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            drop(child.stdout.take());
+            let output = child.wait_with_output().unwrap();
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(code, Some(7), "json {json}: {stderr}");
+        assert!(
+            stderr.contains("cannot write to stdout"),
+            "json {json}: {stderr}"
+        );
+        assert!(!stderr.contains("panicked"), "json {json}: {stderr}");
+    }
+}
