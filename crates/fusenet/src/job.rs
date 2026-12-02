@@ -72,7 +72,8 @@ impl JobHandle {
     }
 
     /// Stops the job and deletes its work directory. [`wait`](Self::wait) then returns
-    /// [`JobError::Cancelled`].
+    /// [`JobError::Cancelled`]. A job that has fetched everything and is moving its files
+    /// into the output directory finishes the move first and then completes.
     pub async fn cancel(&self) {
         self.control(Control::Cancel).await;
     }
