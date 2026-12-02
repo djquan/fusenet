@@ -337,7 +337,11 @@ fn validate(part: Part, multi_segment: bool) -> Result<(Part, FileFacts), Corrup
 
 /// What a failed NNTP call says about the server.
 pub(crate) fn failure_from(error: &NntpError) -> ServerFailure {
-    let text = error.to_string();
+    let full = error.to_string();
+    let text = full
+        .strip_prefix(&format!("{}: ", error.kind))
+        .unwrap_or(&full)
+        .to_owned();
     match error.kind {
         ErrorKind::AuthFailed => ServerFailure::AuthFailed(text),
         ErrorKind::ConnectionLimit => ServerFailure::ConnectionLimit(text),

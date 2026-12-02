@@ -64,12 +64,7 @@ impl Scheduler {
             }),
             extracted_files: report.extracted_files,
             extracted_bytes: report.extracted_bytes,
-            removed: done
-                .removed
-                .iter()
-                .filter_map(|path| path.file_name())
-                .map(|name| name.to_string_lossy().into_owned())
-                .collect(),
+            removed: done.removed.iter().map(|(_, name)| name.clone()).collect(),
             servers: self.servers.iter().map(ServerState::report).collect(),
             timings: StageTimings {
                 download: downloaded.saturating_sub(processed),

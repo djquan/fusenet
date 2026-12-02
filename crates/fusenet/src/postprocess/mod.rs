@@ -171,8 +171,9 @@ pub(crate) struct PostReport {
 pub(crate) struct Finished {
     /// What goes to the output directory: files as downloaded and repaired, then unpacked files.
     pub(crate) results: Vec<ResultFile>,
-    /// Intermediates left out of `results`, which are still where they were.
-    pub(crate) removed: Vec<PathBuf>,
+    /// Intermediates left out of `results`, which are still where they were, with the names
+    /// they would have had in the output.
+    pub(crate) removed: Vec<(PathBuf, String)>,
     pub(crate) report: PostReport,
 }
 
@@ -563,7 +564,7 @@ impl PostProcessor {
                     relative: PathBuf::from(file.name()),
                 });
             } else {
-                removed.push(file.path.clone());
+                removed.push((file.path.clone(), file.name()));
             }
         }
         results.extend(unpacked.results);

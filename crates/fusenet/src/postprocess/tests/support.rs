@@ -338,7 +338,7 @@ impl Rig {
         let dropped: Vec<String> = done
             .removed
             .iter()
-            .filter_map(|path| path.file_name())
+            .filter_map(|(path, _)| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .collect();
         self.listing()

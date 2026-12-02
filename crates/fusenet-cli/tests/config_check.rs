@@ -66,6 +66,12 @@ async fn a_wrong_password_is_named_and_exits_3() {
         run.stdout()
     );
     assert!(
+        !run.stdout()
+            .contains("authentication failed: authentication failed"),
+        "the failure names its kind once: {}",
+        run.stdout()
+    );
+    assert!(
         run.stderr().contains("1 of 1 servers cannot be used"),
         "{}",
         run.stderr()
