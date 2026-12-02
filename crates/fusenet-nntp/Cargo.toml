@@ -6,5 +6,24 @@ rust-version.workspace = true
 license.workspace = true
 description = "NNTP protocol and async client connection for fusenet."
 
+[dependencies]
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "time", "io-util"] }
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+fusenet-testserver.workspace = true
+fusenet-yenc.workspace = true
+proptest.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bench]]
+name = "body"
+harness = false
+
 [lints]
 workspace = true

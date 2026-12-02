@@ -317,3 +317,36 @@ function write(caseName, file, data) {
   write('leading-dots', 'article.yenc', frame(y.post('dots.bin', input)));
 }
 ```
+
+## NNTP TLS fixtures
+
+`fixtures/nntp/tls/` holds the certificates `fusenet-testserver` uses for its TLS mode and the
+`fusenet-nntp` tests trust as a custom root. They are test material: the server key is public on
+purpose, and nothing outside the test suite should ever trust the CA.
+
+| File | Content |
+|---|---|
+| `ca.pem` | Self-signed test CA (`CN = fusenet test CA`), EC P-256, `CA:TRUE, pathlen:0`, valid 2024-01-01 to 2124-01-01 (100 years) |
+| `server.pem` | Server certificate signed by that CA, `CN = localhost`, SAN `DNS:localhost, IP:127.0.0.1`, EKU `serverAuth`, same validity window |
+| `server.key` | Its private key, PKCS#8, EC P-256 with a named curve |
+
+The CA key is not kept: `sh fixtures/scripts/nntp/make-tls.sh <repo root>` makes everything again
+with a fresh CA and fresh keys, so regenerating means replacing all three files. The script runs
+these `openssl` commands (shown with `$work` for its scratch directory; the config file `$work/openssl.cnf`
+is written by the script and holds the extension sections `v3_ca` and `v3_leaf`):
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -out $work/ca.key
+openssl req -new -key $work/ca.key -config $work/openssl.cnf -out $work/ca.csr
+openssl ca -batch -config $work/openssl.cnf -selfsign -keyfile $work/ca.key -in $work/ca.csr \
+    -extensions v3_ca -startdate 20240101000000Z -enddate 21240101000000Z -notext -out fixtures/nntp/tls/ca.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -out fixtures/nntp/tls/server.key
+openssl req -new -key fixtures/nntp/tls/server.key -subj /CN=localhost -out $work/server.csr
+openssl ca -batch -config $work/openssl.cnf -cert fixtures/nntp/tls/ca.pem -keyfile $work/ca.key -in $work/server.csr \
+    -extensions v3_leaf -startdate 20240101000000Z -enddate 21240101000000Z -notext -out fixtures/nntp/tls/server.pem
+```
+
+Made with the LibreSSL 3.3.6 that ships with macOS (`/usr/bin/openssl`); OpenSSL 1.1 and later take the
+same commands. The window starts in 2024 so a CI clock that is behind the generating machine's still
+accepts the files. The named-curve option matters: LibreSSL writes explicit curve parameters
+otherwise, which rustls rejects.
