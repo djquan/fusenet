@@ -79,7 +79,7 @@ fn group(held: &[Held], rars: &[usize]) -> Vec<VolumeSet> {
             .filter_map(|name| by_name.get(name).copied())
             .collect();
         placed.extend(volumes.iter().copied());
-        if let Some(first) = group.first() {
+        if let (Some(first), false) = (group.first(), volumes.is_empty()) {
             sets.push(VolumeSet {
                 name: (*first).to_owned(),
                 volumes,

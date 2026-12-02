@@ -2,11 +2,11 @@
 //! hash, verify against PAR2, repair, unpack, and clean up.
 //!
 //! The scheduler owns a [`PostProcessor`] and drives it, because one stage can hand control back:
-//! when verification finds more damage than the downloaded recovery blocks repair, [`run`]
-//! returns [`PostOutcome::NeedRecoveryVolumes`] naming skipped PAR2 volumes. The scheduler fetches
-//! them, passes them to [`volumes_arrived`], and calls [`run`] again. The processor keeps what it
-//! learned (the recovery set, which file is which, the damage report), so nothing is verified
-//! twice.
+//! when verification finds more damage than the downloaded recovery blocks repair,
+//! [`PostProcessor::run`] returns [`PostOutcome::NeedRecoveryVolumes`] naming skipped PAR2
+//! volumes. The scheduler fetches them, passes them to [`PostProcessor::volumes_arrived`], and
+//! calls `run` again. The processor keeps what it learned (the recovery set, which file is
+//! which, the damage report), so nothing is verified twice.
 //!
 //! ```text
 //! run -> Verifying -> clean? --------------------------------------> Extracting -> Finished
