@@ -15,6 +15,11 @@
 //!                              \-> Unrepairable
 //! ```
 //!
+//! The caller turns each [`Update`] into the job's own signals: a [`Stage`] is a state change
+//! (`Stage::state`), a fraction is `Progress::stage_fraction`, and an event goes to the job's
+//! observers. Verifying and repairing both read every file, so a caller that runs this in a rayon
+//! pool gets PAR2's parallelism.
+//!
 //! Everything here is blocking disk and CPU work. Call it from a dedicated thread, inside the
 //! rayon pool that PAR2 verification and repair should use, and never from a tokio worker. The
 //! module knows nothing of tokio.

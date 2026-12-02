@@ -476,6 +476,8 @@ The damage scenarios of `dod2-repair`. A post of these files cut into 10000-byte
 | Needs two volumes | `alpha.bin` 3 and 4, `beta.bin` 2, `gamma.txt` 1, same download | 7, with 1 block at hand | fetch `post.vol01+2.par2` and `post.vol03+4.par2`, which add exactly the 6 missing blocks |
 | Unrepairable | all 15 articles of `alpha.bin` | 19 | fails with 19 blocks needed and 15 on offer |
 
+The unrepairable scenario serves definition-of-done item 6, so there is no `dod6` directory.
+
 `nested-archive` has no PAR2 files. Its `outer.rar` is 676 bytes and holds `inner.rar` (366 bytes) and `top.txt` (200 bytes).
 
 What the tools did, as observed:
