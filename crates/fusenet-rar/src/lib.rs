@@ -20,6 +20,7 @@ mod naming;
 mod path;
 mod rar4;
 mod rar5;
+mod unpack5;
 mod volume;
 
 pub use archive::{Archive, DEFAULT_DICTIONARY_CAP, OpenOptions};

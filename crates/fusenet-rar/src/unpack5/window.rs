@@ -1,0 +1,271 @@
+//! The sliding dictionary: a ring of already decoded bytes that matches copy from.
+
+use std::collections::TryReserveError;
+use std::io::{self, Write};
+
+/// The decoded history of one archive, or of one solid chain of entries.
+///
+/// The ring has a logical size, the dictionary, but the buffer only grows as far as the data
+/// needs: an entry of 100 KB in an archive with a 1 GiB dictionary allocates 100 KB. Until the
+/// buffer reaches the dictionary size nothing wraps, so growing it never moves history.
+pub(super) struct Window {
+    buf: Vec<u8>,
+    /// Ring index where the next byte goes.
+    pos: usize,
+    /// Bytes decoded since the last reset, including entries before this one in a solid chain.
+    total: u64,
+}
+
+impl Window {
+    pub(super) fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            pos: 0,
+            total: 0,
+        }
+    }
+
+    /// Forgets all history. The allocation is kept.
+    pub(super) fn reset(&mut self) {
+        self.buf.clear();
+        self.pos = 0;
+        self.total = 0;
+    }
+
+    /// Bytes decoded so far.
+    pub(super) fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// Makes room for `extra` more bytes, up to `limit` bytes of history.
+    pub(super) fn reserve(&mut self, limit: usize, extra: u64) -> Result<(), TryReserveError> {
+        let wanted =
+            usize::try_from(self.total.saturating_add(extra)).map_or(limit, |n| n.min(limit));
+        let len = self.buf.len();
+        // Once the history has wrapped the buffer is already `limit` long.
+        if wanted > len && self.total <= len as u64 {
+            self.buf.try_reserve_exact(wanted - len)?;
+            self.buf.resize(wanted, 0);
+            self.pos = self.total as usize;
+        }
+        Ok(())
+    }
+
+    /// The farthest back a match may reach.
+    #[inline]
+    pub(super) fn max_distance(&self) -> usize {
+        usize::try_from(self.total).map_or(self.buf.len(), |t| t.min(self.buf.len()))
+    }
+
+    #[inline]
+    pub(super) fn put(&mut self, byte: u8) {
+        if let Some(slot) = self.buf.get_mut(self.pos) {
+            *slot = byte;
+        }
+        self.pos += 1;
+        if self.pos == self.buf.len() {
+            self.pos = 0;
+        }
+        self.total += 1;
+    }
+
+    /// Appends `len` bytes copied from `dist` bytes back. `dist` may be smaller than `len`,
+    /// which repeats the pattern. The caller checks `1 <= dist <= max_distance()` and that
+    /// `len` fits the room reserved.
+    pub(super) fn copy_match(&mut self, dist: usize, len: usize) {
+        let n = self.buf.len();
+        let dst = self.pos;
+        if dist <= dst && dst + len <= n {
+            let src = dst - dist;
+            if dist >= len {
+                self.buf.copy_within(src..src + len, dst);
+            } else {
+                // Each pass copies everything produced so far, so the pattern doubles.
+                let mut copied = 0;
+                while copied < len {
+                    let chunk = (dist + copied).min(len - copied);
+                    self.buf.copy_within(src..src + chunk, dst + copied);
+                    copied += chunk;
+                }
+            }
+        } else {
+            let mut from = if dst >= dist {
+                dst - dist
+            } else {
+                dst + n - dist
+            };
+            let mut to = dst;
+            for _ in 0..len {
+                self.buf[to] = self.buf[from];
+                from += 1;
+                if from == n {
+                    from = 0;
+                }
+                to += 1;
+                if to == n {
+                    to = 0;
+                }
+            }
+        }
+        self.pos = (dst + len) % n.max(1);
+        self.total += len as u64;
+    }
+
+    /// The two slices that hold the `len` bytes starting at absolute position `start`. They
+    /// must still be in the ring.
+    fn slices(&self, start: u64, len: usize) -> (&[u8], &[u8]) {
+        let n = self.buf.len();
+        if n == 0 {
+            return (&[], &[]);
+        }
+        let from = (start % n as u64) as usize;
+        let first = len.min(n - from);
+        (&self.buf[from..from + first], &self.buf[..len - first])
+    }
+
+    pub(super) fn write_to(&self, start: u64, len: usize, out: &mut dyn Write) -> io::Result<()> {
+        let (a, b) = self.slices(start, len);
+        out.write_all(a)?;
+        out.write_all(b)
+    }
+
+    pub(super) fn read_into(&self, start: u64, len: usize, dst: &mut Vec<u8>) {
+        let (a, b) = self.slices(start, len);
+        dst.extend_from_slice(a);
+        dst.extend_from_slice(b);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trivially correct window: every byte ever written, copies one byte at a time.
+    struct Model(Vec<u8>);
+
+    impl Model {
+        fn put(&mut self, b: u8) {
+            self.0.push(b);
+        }
+        fn copy(&mut self, dist: usize, len: usize) {
+            for _ in 0..len {
+                let b = self.0[self.0.len() - dist];
+                self.0.push(b);
+            }
+        }
+    }
+
+    fn xorshift(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    /// Runs random puts and copies through both, across several ring wraps, and compares
+    /// every flushed range with the model.
+    fn run(limit: usize, seed: u64) {
+        let mut rng = seed;
+        let total = limit * 5 + 123;
+        let mut w = Window::new();
+        w.reserve(limit, total as u64).unwrap();
+        let mut m = Model(Vec::new());
+        let mut flushed = 0usize;
+        while m.0.len() < total {
+            let room = total - m.0.len();
+            let roll = xorshift(&mut rng) % 10;
+            if roll < 4 || w.max_distance() == 0 {
+                let b = xorshift(&mut rng) as u8;
+                w.put(b);
+                m.put(b);
+            } else {
+                let dist_cap = w.max_distance();
+                let dist = 1
+                    + (xorshift(&mut rng) as usize)
+                        % dist_cap.min(if roll < 7 { 8 } else { limit });
+                let len = (1 + (xorshift(&mut rng) as usize) % 300).min(room);
+                w.copy_match(dist, len);
+                m.copy(dist, len);
+            }
+            if m.0.len() - flushed > limit / 2 {
+                let mut got = Vec::new();
+                w.read_into(flushed as u64, m.0.len() - flushed, &mut got);
+                assert_eq!(got, m.0[flushed..], "limit {limit} seed {seed}");
+                flushed = m.0.len();
+            }
+        }
+        assert_eq!(w.total(), total as u64);
+    }
+
+    #[test]
+    fn matches_the_model_across_wraps() {
+        for seed in 1..40 {
+            run(1000, seed);
+            run(4096, seed);
+            run(777, seed);
+        }
+    }
+
+    #[test]
+    fn single_byte_pattern_repeats() {
+        let mut w = Window::new();
+        w.reserve(16, 100).unwrap();
+        w.put(7);
+        w.copy_match(1, 9);
+        let mut out = Vec::new();
+        w.read_into(0, 10, &mut out);
+        assert_eq!(out, [7; 10]);
+    }
+
+    #[test]
+    fn the_farthest_legal_distance_is_the_whole_ring() {
+        let mut w = Window::new();
+        w.reserve(16, 100).unwrap();
+        for i in 0..16u8 {
+            w.put(i);
+        }
+        assert_eq!(w.max_distance(), 16);
+        w.copy_match(16, 4);
+        let mut out = Vec::new();
+        w.read_into(16, 4, &mut out);
+        assert_eq!(out, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn grows_without_losing_history_until_it_reaches_the_limit() {
+        let mut w = Window::new();
+        w.reserve(1 << 20, 10).unwrap();
+        for i in 0..10u8 {
+            w.put(i);
+        }
+        w.reserve(1 << 20, 1000).unwrap();
+        w.copy_match(10, 30);
+        let mut out = Vec::new();
+        w.read_into(0, 40, &mut out);
+        let want: Vec<u8> = (0..40).map(|i| (i % 10) as u8).collect();
+        assert_eq!(out, want);
+        assert_eq!(w.max_distance(), 40);
+    }
+
+    #[test]
+    fn reset_forgets_history() {
+        let mut w = Window::new();
+        w.reserve(64, 64).unwrap();
+        w.put(1);
+        w.reset();
+        assert_eq!(w.total(), 0);
+        assert_eq!(w.max_distance(), 0);
+    }
+
+    #[test]
+    fn write_to_joins_a_wrapped_range() {
+        let mut w = Window::new();
+        w.reserve(8, 100).unwrap();
+        for i in 0..12u8 {
+            w.put(i);
+        }
+        let mut out = Vec::new();
+        w.write_to(6, 6, &mut out).unwrap();
+        assert_eq!(out, [6, 7, 8, 9, 10, 11]);
+    }
+}

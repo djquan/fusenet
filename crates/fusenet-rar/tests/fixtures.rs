@@ -306,6 +306,7 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
 /// What extracting an entry should do.
 fn assert_extraction(
     case: &str,
+    format: Format,
     archive: &mut Archive<File>,
     wants: &[Want],
     oracle: &BTreeMap<String, String>,
@@ -318,8 +319,8 @@ fn assert_extraction(
             assert!(out.is_empty(), "{case}: directory wrote bytes");
             continue;
         }
-        match (want.method, want.encrypted, Format::Rar5) {
-            (Method::Compressed { .. }, _, _) => {
+        match (want.method, format) {
+            (Method::Compressed { .. }, Format::Rar4) => {
                 assert!(
                     matches!(
                         result,
@@ -375,7 +376,7 @@ fn succeeds(case: &str, password: Option<&str>, format: Format, wants: &[Want]) 
             .unwrap_or_else(|e| panic!("{case} order {order:?}: {e}"));
         assert_eq!(archive.format(), format, "{case}");
         assert_listing(case, archive.entries(), wants);
-        assert_extraction(case, &mut archive, wants, &oracle);
+        assert_extraction(case, format, &mut archive, wants, &oracle);
     }
 }
 

@@ -5,6 +5,7 @@ use crate::blake2sp::Blake2sp;
 use crate::crypto::{Decryptor, KeyCache, Password, convert_blake2sp, convert_crc32};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
+use crate::unpack5::Unpack5;
 use crate::volume::{Encryption, Fail, FileCrypto, ParsedVolume, RawFile, read_exact_at};
 use crate::{rar4, rar5};
 
@@ -53,6 +54,29 @@ pub struct Archive<R> {
     records: Vec<Record>,
     password: Option<Password>,
     keys: KeyCache,
+    unpacker: Option<Unpacker>,
+    /// The entry the live unpacker last decoded to the end, which is the state a solid entry
+    /// that follows it continues from. `None` when there is none or a decode failed.
+    decoded: Option<usize>,
+}
+
+/// The decompressor of the archive's format, with the history of the entries decoded so far.
+enum Unpacker {
+    Rar5(Unpack5),
+}
+
+impl Unpacker {
+    fn unpack(
+        &mut self,
+        packed: &mut dyn Read,
+        unpacked_size: u64,
+        solid: bool,
+        out: &mut dyn Write,
+    ) -> Result<(), RarError> {
+        match self {
+            Self::Rar5(unpack) => unpack.unpack(packed, unpacked_size, solid, out),
+        }
+    }
 }
 
 /// Where an entry's data lives and how to decrypt and check it.
@@ -143,6 +167,8 @@ impl<R: Read + Seek> Archive<R> {
             records,
             password,
             keys,
+            unpacker: None,
+            decoded: None,
         })
     }
 
@@ -158,18 +184,25 @@ impl<R: Read + Seek> Archive<R> {
         &self.entries
     }
 
-    /// Streams the data of entry `index` to `out`, decrypting it if needed, and checks its
-    /// checksum before returning `Ok`. Never writes more than the entry's `unpacked_size`.
+    /// Streams the data of entry `index` to `out`, decrypting and decompressing it if needed,
+    /// and checks its checksum before returning `Ok`. Never writes more than the entry's
+    /// `unpacked_size`.
     ///
     /// On [`RarError::ChecksumMismatch`] the bytes already written are wrong and must be
     /// discarded. A directory writes nothing.
     ///
+    /// Entries of a solid archive depend on the entries before them. Extracting them in
+    /// archive order decodes each once; extracting one out of order first decodes, and
+    /// discards, every earlier entry its dictionary depends on.
+    ///
     /// # Errors
     ///
-    /// [`RarError::UnsupportedArchive`] for compressed or RAR 4 encrypted entries,
-    /// [`RarError::PasswordRequired`] and [`RarError::WrongPassword`] for encrypted data,
-    /// [`RarError::Truncated`] when a volume is shorter than its headers said, and
-    /// [`RarError::Io`] for read and write failures.
+    /// [`RarError::UnsupportedArchive`] for compressed RAR 4 entries and RAR 4 encrypted
+    /// entries, [`RarError::PasswordRequired`] and [`RarError::WrongPassword`] for encrypted
+    /// data, [`RarError::Truncated`] when a volume is shorter than its headers said,
+    /// [`RarError::Corrupt`] when compressed data is invalid (its `volume` is the one the entry
+    /// starts in, because a decoder cannot tell where in a split entry the bad bytes were),
+    /// and [`RarError::Io`] for read and write failures.
     pub fn extract(&mut self, index: usize, out: &mut impl Write) -> Result<(), RarError> {
         let entry = self
             .entries
@@ -178,12 +211,16 @@ impl<R: Read + Seek> Archive<R> {
         if entry.kind == EntryKind::Directory {
             return Ok(());
         }
-        if entry.method != Method::Stored {
-            return Err(RarError::UnsupportedArchive {
-                reason: Unsupported::Compressed,
-            });
+        let (method, unpacked_size, checksum) = (entry.method, entry.unpacked_size, entry.checksum);
+        let compressed = method != Method::Stored;
+        if compressed {
+            if self.format == Format::Rar4 {
+                return Err(RarError::UnsupportedArchive {
+                    reason: Unsupported::Compressed,
+                });
+            }
+            self.prepare_unpacker(index)?;
         }
-        let (unpacked_size, checksum) = (entry.unpacked_size, entry.checksum);
         let (decryptor, hash_key) = self.open_stream(index)?;
 
         let mut hasher = Hasher::new(checksum);
@@ -192,7 +229,15 @@ impl<R: Read + Seek> Archive<R> {
             hasher: &mut hasher,
             remaining: unpacked_size,
         };
-        self.stream_stored(index, decryptor, &mut sink)?;
+        let streamed = if compressed {
+            self.decoded = None;
+            let result = self.stream_compressed(index, decryptor, &mut sink);
+            self.decoded = result.is_ok().then_some(index);
+            result
+        } else {
+            self.stream_stored(index, decryptor, &mut sink)
+        };
+        streamed?;
         if sink.remaining != 0 {
             return Err(RarError::Corrupt {
                 volume: self.first_volume(index),
@@ -250,6 +295,116 @@ impl<R: Read + Seek> Archive<R> {
         let mut packed = PackedReader::new(&mut self.volumes, &record.parts, decryptor);
         let result = copy_stored(&mut packed, self.entries[index].unpacked_size, out);
         result.map_err(|e| packed.failure.take().unwrap_or(e))
+    }
+
+    fn stream_compressed(
+        &mut self,
+        index: usize,
+        decryptor: Option<Decryptor>,
+        out: &mut dyn Write,
+    ) -> Result<(), RarError> {
+        let entry = &self.entries[index];
+        let record = &self.records[index];
+        let first_volume = record.parts.first().map_or(0, |p| p.volume);
+        let dictionary = match entry.method {
+            Method::Compressed { dictionary, .. } => dictionary,
+            Method::Stored => 0,
+        };
+        let unpacker = self
+            .unpacker
+            .get_or_insert_with(|| Unpacker::Rar5(Unpack5::new(dictionary)));
+        let mut packed = PackedReader::new(&mut self.volumes, &record.parts, decryptor);
+        let result = unpacker.unpack(&mut packed, entry.unpacked_size, entry.solid, out);
+        result.map_err(|e| {
+            packed.failure.take().unwrap_or(match e {
+                RarError::Corrupt { volume: 0, reason } => RarError::Corrupt {
+                    volume: first_volume,
+                    reason,
+                },
+                other => other,
+            })
+        })
+    }
+
+    /// Whether entry `index` is a file whose data goes through the dictionary.
+    fn feeds_dictionary(&self, index: usize) -> bool {
+        let entry = &self.entries[index];
+        entry.kind == EntryKind::File && entry.method != Method::Stored
+    }
+
+    fn previous_member(&self, index: usize) -> Option<usize> {
+        (0..index).rev().find(|&i| self.feeds_dictionary(i))
+    }
+
+    fn next_member(&self, index: usize) -> Option<usize> {
+        (index + 1..self.entries.len()).find(|&i| self.feeds_dictionary(i))
+    }
+
+    /// The first entry of the solid chain that entry `index` belongs to: the one whose data
+    /// does not depend on an earlier entry.
+    fn chain_head(&self, index: usize) -> usize {
+        let mut head = index;
+        while self.entries[head].solid {
+            match self.previous_member(head) {
+                Some(previous) => head = previous,
+                None => break,
+            }
+        }
+        head
+    }
+
+    /// The largest dictionary any entry of the chain starting at `head` declares. One window
+    /// serves the whole chain.
+    fn chain_dictionary(&self, head: usize) -> u64 {
+        let mut largest = 0;
+        let mut member = Some(head);
+        while let Some(index) = member {
+            if let Method::Compressed { dictionary, .. } = self.entries[index].method {
+                largest = largest.max(dictionary);
+            }
+            member = self
+                .next_member(index)
+                .filter(|&next| self.entries[next].solid);
+        }
+        largest
+    }
+
+    fn start_chain(&mut self, head: usize) {
+        let dictionary = self.chain_dictionary(head);
+        self.unpacker = Some(Unpacker::Rar5(Unpack5::new(dictionary)));
+        self.decoded = None;
+    }
+
+    /// Brings the unpacker to the state entry `index` starts from. An entry that does not
+    /// continue a chain starts a fresh one; a solid entry needs every earlier entry of its
+    /// chain decoded, which this does into a sink unless the unpacker is already there.
+    fn prepare_unpacker(&mut self, index: usize) -> Result<(), RarError> {
+        let previous = self.previous_member(index);
+        if !self.entries[index].solid || previous.is_none() {
+            self.start_chain(index);
+            return Ok(());
+        }
+        if self.decoded == previous && self.unpacker.is_some() {
+            return Ok(());
+        }
+        let head = self.chain_head(index);
+        let mut next = match self.decoded {
+            Some(done) if done >= head && done < index && self.unpacker.is_some() => {
+                self.next_member(done)
+            }
+            _ => {
+                self.start_chain(head);
+                Some(head)
+            }
+        };
+        while let Some(earlier) = next.filter(|&earlier| earlier < index) {
+            let (decryptor, _) = self.open_stream(earlier)?;
+            self.decoded = None;
+            self.stream_compressed(earlier, decryptor, &mut io::sink())?;
+            self.decoded = Some(earlier);
+            next = self.next_member(earlier);
+        }
+        Ok(())
     }
 }
 

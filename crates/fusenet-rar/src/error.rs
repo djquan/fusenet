@@ -109,6 +109,33 @@ pub enum CorruptReason {
     /// The packed and unpacked sizes of a stored entry disagree.
     #[error("packed and unpacked sizes disagree")]
     SizeMismatch,
+    /// A compressed block header is malformed or fails its checksum byte.
+    #[error("invalid compressed block header")]
+    BlockHeader,
+    /// The compressed data ends inside a block, or a code runs past the end of its block.
+    #[error("compressed data ends inside a block")]
+    BlockTruncated,
+    /// A block that has no Huffman tables follows no block that did.
+    #[error("compressed block without Huffman tables")]
+    MissingTables,
+    /// A Huffman table describes an over-subscribed code, or its definition is malformed.
+    #[error("invalid Huffman table")]
+    HuffmanTable,
+    /// A bit pattern that no code of the current Huffman table starts with.
+    #[error("invalid Huffman code")]
+    HuffmanCode,
+    /// A match points before the start of the data or beyond the dictionary.
+    #[error("back-reference outside the dictionary")]
+    BackReference,
+    /// A filter declaration is invalid: unknown type, bad range, or too many pending.
+    #[error("invalid filter")]
+    BadFilter,
+    /// Decoded data would exceed the declared unpacked size.
+    #[error("decoded data exceeds the declared size")]
+    OutputOverrun,
+    /// The compressed data ends before the declared unpacked size is reached.
+    #[error("decoded data ends before the declared size")]
+    OutputShort,
     /// An encrypted data area is not a whole number of AES blocks.
     #[error("encrypted data is not block aligned")]
     EncryptedBlockSize,
