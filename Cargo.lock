@@ -392,6 +392,12 @@ version = "0.1.0"
 [[package]]
 name = "fusenet-yenc"
 version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "criterion",
+ "proptest",
+ "thiserror",
+]
 
 [[package]]
 name = "getrandom"
