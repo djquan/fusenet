@@ -141,6 +141,11 @@ impl Unpack5 {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn window_allocated(&self) -> usize {
+        self.window.allocated()
+    }
+
     /// The filters run since the last call.
     #[cfg(test)]
     pub(crate) fn take_filter_counts(&mut self) -> FilterCounts {

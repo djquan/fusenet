@@ -347,6 +347,14 @@ impl<R: Read + Seek> Archive<R> {
         })
     }
 
+    #[cfg(test)]
+    fn window_allocated(&self) -> usize {
+        self.unpacker.as_ref().map_or(0, |u| {
+            let Unpacker::Rar5(unpack) = u;
+            unpack.window_allocated()
+        })
+    }
+
     /// Whether entry `index` is a file whose data goes through the dictionary.
     fn feeds_dictionary(&self, index: usize) -> bool {
         let entry = &self.entries[index];
@@ -872,6 +880,47 @@ mod tests {
             archive.extract(index, &mut io::sink()).unwrap();
         }
         archive.filter_totals
+    }
+
+    fn extract_all_to_sink(case: &str) -> Archive<File> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/rar")
+            .join(case);
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap() != "expected.sha256")
+            .collect();
+        paths.sort();
+        let volumes = paths.iter().map(|p| File::open(p).unwrap()).collect();
+        let options = OpenOptions {
+            dictionary_cap: u64::MAX,
+            ..OpenOptions::default()
+        };
+        let mut archive = Archive::open_with(volumes, &options).unwrap();
+        for index in 0..archive.entries().len() {
+            archive.extract(index, &mut io::sink()).unwrap();
+        }
+        archive
+    }
+
+    /// The window grows with the data it holds, not with the dictionary an entry declares.
+    #[test]
+    fn the_window_is_allocated_for_the_data_not_the_dictionary() {
+        // A 1.25 GiB dictionary over 3.9 KB of data.
+        let version1 = extract_all_to_sink("rar5-crafted-version1");
+        assert!(
+            version1.window_allocated() <= 8 * 1024,
+            "{}",
+            version1.window_allocated()
+        );
+        // A 256 MiB dictionary over 136 MB of data holds exactly that data.
+        let far = extract_all_to_sink("rar5-dict-256m");
+        assert_eq!(far.window_allocated(), 136_321_380);
+        // A dictionary smaller than the data caps the window at the dictionary plus the slack,
+        // and 128 KiB is widened to the decoder's 256 KiB minimum.
+        let wrapped = extract_all_to_sink("rar5-solid-dict128k");
+        assert_eq!(wrapped.window_allocated(), 256 * 1024 + 8 * 1024);
     }
 
     /// The corpus is only evidence for a filter if the filter actually ran. This fails if a

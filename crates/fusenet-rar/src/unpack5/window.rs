@@ -48,6 +48,12 @@ impl Window {
         self.total
     }
 
+    /// Bytes of ring allocated, which is what the memory bound is about.
+    #[cfg(test)]
+    pub(super) fn allocated(&self) -> usize {
+        self.buf.len()
+    }
+
     /// Makes room for `extra` more bytes.
     pub(super) fn reserve(&mut self, extra: u64) -> Result<(), TryReserveError> {
         let full = self.dictionary.saturating_add(SLACK);
