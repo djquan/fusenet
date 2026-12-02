@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use fusenet_nntp::{Connector, ServerAddr, Timeouts};
 use fusenet_nzb::Nzb;
@@ -11,6 +12,7 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::config::{ByteRate, Config, ConfigError};
+use crate::connection::failure_from;
 use crate::error::SubmitError;
 use crate::events::{JobEvent, JobWarning};
 use crate::ids::{JobId, ServerId};
@@ -20,6 +22,7 @@ use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
+use crate::report::ServerCheck;
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
@@ -297,6 +300,40 @@ impl Engine {
             let _ = outcome_tx.send(result);
         });
         Ok(handle)
+    }
+
+    /// Connects to every configured server at once and logs in, as a job's connections do, and
+    /// says what each answered. Nothing is downloaded, and no job is started or disturbed.
+    ///
+    /// The results are in the order of the configuration.
+    pub async fn check_servers(&self) -> Vec<ServerCheck> {
+        let mut checks = JoinSet::new();
+        for server in &self.inner.servers {
+            let (id, connector) = (server.id, Arc::clone(&server.connector));
+            checks.spawn(async move {
+                let started = Instant::now();
+                let outcome = match connector.connect().await {
+                    Ok(connection) => {
+                        let _ = connection.quit().await;
+                        Ok(())
+                    }
+                    Err(error) => Err(failure_from(&error)),
+                };
+                ServerCheck {
+                    server: id,
+                    outcome,
+                    elapsed: started.elapsed(),
+                }
+            });
+        }
+        let mut found = Vec::with_capacity(self.inner.servers.len());
+        while let Some(done) = checks.join_next().await {
+            if let Ok(check) = done {
+                found.push(check);
+            }
+        }
+        found.sort_by_key(|check| check.server);
+        found
     }
 
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs

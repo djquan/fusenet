@@ -45,8 +45,8 @@ pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
 pub use job::{EventReceiver, JobHandle};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
-    BufferStats, JobReport, MissingSegment, OutputFile, RepairReport, ServerReport, SkippedFile,
-    StageTimings,
+    BufferStats, JobReport, MissingSegment, OutputFile, RepairReport, ServerCheck, ServerReport,
+    SkippedFile, StageTimings,
 };
 pub use state::{IllegalTransition, JobState};
 pub use tuning::Tuning;

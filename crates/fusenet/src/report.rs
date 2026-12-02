@@ -146,6 +146,18 @@ pub struct StageTimings {
     pub extract: Duration,
 }
 
+/// What connecting to one server found, from [`Engine::check_servers`](crate::Engine::check_servers).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerCheck {
+    /// The server.
+    pub server: ServerId,
+    /// `Ok` if it accepted the connection and the login, else why not.
+    pub outcome: Result<(), ServerFailure>,
+    /// How long connecting and logging in took, or took to fail.
+    pub elapsed: Duration,
+}
+
 /// What the buffer pool allocated, to show that the download reuses its memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]

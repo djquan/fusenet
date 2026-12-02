@@ -80,6 +80,7 @@ impl Scheduler {
             Update::Stage(stage) => self.enter(stage.state()),
             Update::Fraction(fraction) => {
                 self.stage_fraction = Some(fraction);
+                self.publish();
                 Ok(())
             }
             Update::Event(event) => {
