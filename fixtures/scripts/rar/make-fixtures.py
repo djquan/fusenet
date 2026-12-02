@@ -24,6 +24,7 @@ Content files are written to a scratch directory and archived from there:
   records.dat 16-byte records, whose matches repeat their low distance bits
   mixed.bin   text, binary and random segments in turn, for LZ and PPMd blocks in one file
   far.bin     random bytes, 3 MiB of zeros, the same random bytes again: a match at 4 MiB
+  wrap.bin    a random block, 3.9 MB of zeros, the block, 1 MB of zeros, the block: 5.2 MB, so the 4 MiB window wraps
   zeros.bin, random.bin, one.txt, two.txt   edge inputs
 
 Each non-error case also gets expected.sha256, written from `unrar x` output: the oracle, not
@@ -205,6 +206,8 @@ def write_content(root: str) -> None:
     put("records.dat", records16(40_000, "records"))
     put("mixed.bin", mixed("mixed"))
     put("far.bin", stream("far", 100_000) + bytes(3 * 1024 * 1024) + stream("far", 100_000))
+    block = stream("wrap", 100_000)
+    put("wrap.bin", block + bytes(3_900_000) + block + bytes(1_000_000) + block)
     put("zeros.bin", bytes(2_000_000))
     put("random.bin", stream("random", 60_000))
     put("one.txt", b"x")
@@ -291,6 +294,8 @@ BUILT = [
     ("rar4-lz-dict-4m", "rar6", "a -ma4 -m5 -md4096k -ep OUT/archive.rar far.bin",
      "LZ with the largest dictionary: a 100000-byte block repeated after 3 MiB of zeros, which "
      "is the longest distance slots"),
+    ("rar4-lz-wrap", "rar6", "a -ma4 -m5 -md4096k -ep OUT/archive.rar wrap.bin",
+     "LZ over 5.2 MB with matches of 4 MB and 1 MB, so the largest window wraps while matches reach across it"),
     ("rar4-lz-records", "rar6", "a -ma4 -m5 -ep OUT/archive.rar records.dat",
      "LZ over 16-byte records, whose matches reuse the low distance bits"),
     ("rar4-lz-edge", "rar6", "a -ma4 -m3 -ep OUT/archive.rar one.txt two.txt random.bin zeros.bin",
@@ -315,6 +320,8 @@ BUILT = [
      "PPMd chosen by rar for the text parts of a mixed file, so LZ and PPMd blocks alternate"),
     ("rar4-ppmd-solid", "rar6", "a -ma4 -m3 -mct+ -s -ep OUT/archive.rar prose.txt prose-2.txt table.dat",
      "Solid PPMd: the model carries over between entries"),
+    ("rar4-ppmd-solid-auto", "rar6", "a -ma4 -m5 -s -ds -mct -ep OUT/archive.rar prose.txt table.dat prose-2.txt records.dat",
+     "Solid entries in the order given (`-ds`) that rar codes with PPMd or LZ as the data suggests, so a solid chain goes from PPMd to LZ and back"),
     ("rar4-ppmd-multivolume", "rar6", "a -ma4 -m3 -mct+ -v12k -ep OUT/archive.rar prose.txt",
      "PPMd data split across volumes"),
     ("rar4-filter-then-ppmd", "rar6", "a -ma4 -m3 -mce+ -mct+ -ep OUT/archive.rar code.x86",

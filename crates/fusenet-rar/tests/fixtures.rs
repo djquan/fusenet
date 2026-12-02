@@ -65,6 +65,7 @@ const CASES: &[(&str, Case)] = &[
     ("rar4-lz-m5", rar4_lz_m5),
     ("rar4-lz-multivolume", rar4_lz_multivolume),
     ("rar4-lz-records", rar4_lz_records),
+    ("rar4-lz-wrap", rar4_lz_wrap),
     ("rar4-lz-solid", rar4_lz_solid),
     ("rar4-lz-solid-incompressible", rar4_lz_solid_incompressible),
     ("rar4-lz-solid-multivolume", rar4_lz_solid_multivolume),
@@ -76,6 +77,7 @@ const CASES: &[(&str, Case)] = &[
     ("rar4-ppmd-order63", rar4_ppmd_order63),
     ("rar4-ppmd-restart", rar4_ppmd_restart),
     ("rar4-ppmd-solid", rar4_ppmd_solid),
+    ("rar4-ppmd-solid-auto", rar4_ppmd_solid_auto),
     ("rar4-service-headers", rar4_service_headers),
     ("rar4-split-file", rar4_split_file),
     ("rar4-stored", rar4_stored),
@@ -662,6 +664,15 @@ fn rar4_lz_dict_4m() {
     );
 }
 
+fn rar4_lz_wrap() {
+    succeeds(
+        "rar4-lz-wrap",
+        None,
+        Format::Rar4,
+        &[file("wrap.bin", 5_200_000).rar29(6)],
+    );
+}
+
 fn rar4_lz_records() {
     succeeds(
         "rar4-lz-records",
@@ -815,6 +826,20 @@ fn rar4_ppmd_solid() {
             table().rar29(4),
             file("prose-2.txt", 86_423).rar29(4).solid(),
             prose().rar29(4).solid(),
+        ],
+    );
+}
+
+fn rar4_ppmd_solid_auto() {
+    succeeds(
+        "rar4-ppmd-solid-auto",
+        None,
+        Format::Rar4,
+        &[
+            prose().rar29(5),
+            table().rar29(5).solid(),
+            file("prose-2.txt", 86_423).rar29(5).solid(),
+            file("records.dat", 640_000).rar29(5).solid(),
         ],
     );
 }

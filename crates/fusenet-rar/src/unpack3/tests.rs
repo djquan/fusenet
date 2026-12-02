@@ -186,6 +186,7 @@ const REQUIRED: &[&str] = &[
     "rar4-lz-records",
     "rar4-lz-solid",
     "rar4-lz-solid-multivolume",
+    "rar4-lz-wrap",
     "rar4-lz-solid-incompressible",
 ];
 
@@ -252,6 +253,11 @@ fn ppmd_fixtures_cover_their_paths() {
     // that continues that model.
     let solid = decode_case("rar4-ppmd-solid").unwrap().stats;
     assert!(solid.lz_blocks >= 1 && solid.ppmd_blocks >= 2, "{solid:?}");
+
+    // A solid chain that goes from PPMd to LZ and back, so a PPMd entry is followed by an LZ one
+    // that keeps the code lengths of the last LZ table, and by a PPMd one that keeps the model.
+    let auto = decode_case("rar4-ppmd-solid-auto").unwrap().stats;
+    assert!(auto.lz_blocks >= 2 && auto.ppmd_blocks >= 3, "{auto:?}");
 
     // An LZ block defines a filter and a PPMd block follows it.
     let mixed = decode_case("rar4-filter-then-ppmd").unwrap();
