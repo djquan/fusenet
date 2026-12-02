@@ -144,11 +144,11 @@ pub enum JobError {
     /// The job's password does not open the archive.
     #[error("the password is wrong")]
     WrongPassword,
-    /// An archive uses something the engine does not unpack.
+    /// A RAR archive uses something the engine does not unpack.
     #[error("unsupported archive: {reason}")]
     UnsupportedArchive {
         /// What is not supported.
-        reason: UnsupportedReason,
+        reason: RarUnsupported,
     },
     /// An archive could not be unpacked. Nothing was deleted and nothing was published.
     #[error("cannot unpack {archive}: {reason}")]
@@ -221,21 +221,6 @@ pub enum RepairFailure {
     /// The packets of the recovery set contradict each other.
     #[error("the PAR2 data contradicts itself")]
     InconsistentRecoveryData,
-}
-
-/// What the engine does not unpack.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum UnsupportedReason {
-    /// A 7z archive.
-    #[error("7z archives")]
-    SevenZip,
-    /// A zip archive.
-    #[error("zip archives")]
-    Zip,
-    /// A RAR feature the unpacker lacks.
-    #[error("{0}")]
-    Rar(RarUnsupported),
 }
 
 /// Why a RAR archive could not be unpacked.
@@ -445,9 +430,12 @@ mod tests {
             "cannot unpack a.part1.rar: volume 2 is missing"
         );
         let unsupported = JobError::UnsupportedArchive {
-            reason: UnsupportedReason::SevenZip,
+            reason: RarUnsupported::Symlink,
         };
-        assert_eq!(unsupported.to_string(), "unsupported archive: 7z archives");
+        assert_eq!(
+            unsupported.to_string(),
+            "unsupported archive: symbolic link"
+        );
         assert_eq!(
             JobError::PasswordRequired.to_string(),
             "a password is required"

@@ -41,7 +41,6 @@ pub use config::{
 pub use engine::Engine;
 pub use error::{
     ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure, SubmitError,
-    UnsupportedReason,
 };
 pub use events::{CorruptReason, JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 pub use fusenet_nzb as nzb;
@@ -50,8 +49,8 @@ pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
 pub use job::{EventReceiver, JobHandle};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
-    BufferStats, JobReport, MissingSegment, OutputFile, RepairReport, ServerCheck, ServerReport,
-    SkippedFile, StageTimings,
+    ArchiveFormat, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive, RepairReport,
+    ServerCheck, ServerReport, SkippedFile, StageTimings,
 };
 pub use state::{IllegalTransition, JobState};
 pub use tuning::Tuning;

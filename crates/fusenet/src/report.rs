@@ -1,5 +1,6 @@
 //! What a finished job reports.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -44,6 +45,8 @@ pub struct JobReport {
     pub extracted_files: u32,
     /// Their size in bytes.
     pub extracted_bytes: u64,
+    /// Archives the engine does not unpack, which are in the output as they were posted.
+    pub left_packed: Vec<PackedArchive>,
     /// The intermediate files, PAR2 data and unpacked archive volumes, that are not in the
     /// output, by name.
     pub removed: Vec<String>,
@@ -78,6 +81,36 @@ pub struct OutputFile {
     /// What the NZB's subject suggests it is. A guess. Unpacked and rebuilt files are
     /// [`FileKind::Payload`].
     pub kind: FileKind,
+}
+
+/// An archive format the engine does not unpack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ArchiveFormat {
+    /// A 7z archive.
+    SevenZip,
+    /// A zip archive.
+    Zip,
+}
+
+impl fmt::Display for ArchiveFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::SevenZip => "7z",
+            Self::Zip => "zip",
+        })
+    }
+}
+
+/// An archive that is in the output as it was posted, because the engine does not unpack its
+/// format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PackedArchive {
+    /// The archive's name in the output directory.
+    pub name: String,
+    /// Its format.
+    pub format: ArchiveFormat,
 }
 
 /// What PAR2 repair did.

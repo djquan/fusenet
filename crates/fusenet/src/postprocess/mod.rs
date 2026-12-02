@@ -48,7 +48,7 @@ use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning};
 use crate::ids::FileIndex;
 use crate::options::PostProcess;
-use crate::report::SkippedFile;
+use crate::report::{PackedArchive, SkippedFile};
 use crate::state::JobState;
 use crate::workdir::WorkDir;
 
@@ -154,6 +154,8 @@ pub(crate) struct PostReport {
     pub(crate) damaged_files: u32,
     /// What repair rebuilt, if it ran.
     pub(crate) repaired: Option<RepairStats>,
+    /// Archives the engine does not unpack, which are results as they are.
+    pub(crate) left_packed: Vec<PackedArchive>,
     /// Files unpacked from archives.
     pub(crate) extracted_files: u32,
     /// Their size.
@@ -494,7 +496,17 @@ impl PostProcessor {
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked
     /// is cleaned up, so a failure leaves every file in place.
     fn unpack(&mut self, observe: &Observe<'_>) -> Result<extract::Unpacked, JobError> {
-        let sets = extract::find_sets(&self.held)?;
+        let archives = extract::find_archives(&self.held)?;
+        for archive in archives.left_packed(&self.held) {
+            observe(Update::Event(JobEvent::Warning(
+                JobWarning::ArchiveLeftPacked {
+                    name: archive.name.clone(),
+                    format: archive.format,
+                },
+            )));
+            self.report.left_packed.push(archive);
+        }
+        let sets = archives.sets;
         if sets.is_empty() {
             return Ok(extract::Unpacked::default());
         }

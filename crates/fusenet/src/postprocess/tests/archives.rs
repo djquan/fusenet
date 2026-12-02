@@ -6,10 +6,11 @@ use std::path::Path;
 use fusenet_rar::Unsupported;
 
 use super::support::{Rig, expected, failure, finished, fixture_dir, hashes, names, sha256_hex};
-use crate::error::{ExtractFailure, JobError, UnsupportedReason};
-use crate::events::JobEvent;
+use crate::error::{ExtractFailure, JobError};
+use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
 use crate::postprocess::{Stage, Update};
+use crate::report::{ArchiveFormat, PackedArchive};
 
 const STORED: &str = "e2e/dod4-stored-multivolume";
 const PASSWORD: &str = "fusenet-test-pw";
@@ -374,9 +375,7 @@ fn archives_the_unpacker_does_not_handle_are_unsupported_archives() {
     ];
     for (case, want) in cases {
         expect_failure(case, |error| match error {
-            JobError::UnsupportedArchive {
-                reason: UnsupportedReason::Rar(got),
-            } => assert_eq!(*got, want, "{case}"),
+            JobError::UnsupportedArchive { reason: got } => assert_eq!(*got, want, "{case}"),
             other => panic!("{case}: {other:?}"),
         });
     }
@@ -391,33 +390,94 @@ fn a_dictionary_over_the_cap_is_unsupported() {
     assert!(matches!(
         error,
         JobError::UnsupportedArchive {
-            reason: UnsupportedReason::Rar(Unsupported::DictionaryTooLarge)
+            reason: Unsupported::DictionaryTooLarge
         }
     ));
 }
 
 #[test]
-fn seven_zip_and_zip_archives_are_unsupported_and_other_zip_containers_are_files() {
-    let mut rig = Rig::new("seven-zip");
-    rig.add_bytes("a.7z", b"7z\xbc\xaf\x27\x1c\0\x04 and the rest");
-    let error = failure(rig.run(PostProcess::Unpack).0);
-    assert!(matches!(
-        error,
-        JobError::UnsupportedArchive {
-            reason: UnsupportedReason::SevenZip
-        }
-    ));
+fn seven_zip_and_zip_archives_are_left_packed_with_a_warning_and_the_job_finishes() {
+    for (name, bytes, format) in [
+        (
+            "a.7z",
+            &b"7z\xbc\xaf\x27\x1c\0\x04 and the rest"[..],
+            ArchiveFormat::SevenZip,
+        ),
+        ("subs.zip", b"PK\x03\x04 and the rest", ArchiveFormat::Zip),
+    ] {
+        let mut rig = Rig::new(name);
+        rig.add_bytes(name, bytes);
+        let (outcome, recorder) = rig.run(PostProcess::Unpack);
+        let done = finished(outcome);
+        assert_eq!(names(&done.results), [name]);
+        assert!(done.removed.is_empty());
+        assert_eq!(
+            done.report.left_packed,
+            [PackedArchive {
+                name: name.into(),
+                format
+            }]
+        );
+        assert_eq!(done.report.extracted_files, 0);
+        assert_eq!(fs::read(&done.results[0].path).unwrap(), bytes);
+        let warned: Vec<JobWarning> = recorder
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                JobEvent::Warning(warning) => Some(warning),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            warned,
+            [JobWarning::ArchiveLeftPacked {
+                name: name.into(),
+                format
+            }]
+        );
+    }
+}
 
-    let mut rig = Rig::new("zip");
-    rig.add_bytes("subs.zip", b"PK\x03\x04 and the rest");
-    let error = failure(rig.run(PostProcess::Unpack).0);
-    assert!(matches!(
-        error,
-        JobError::UnsupportedArchive {
-            reason: UnsupportedReason::Zip
-        }
-    ));
+#[test]
+fn the_other_modes_say_nothing_of_a_zip_because_they_do_not_unpack() {
+    for mode in [
+        PostProcess::DownloadOnly,
+        PostProcess::Verify,
+        PostProcess::Repair,
+    ] {
+        let mut rig = Rig::new("zip-no-unpack");
+        rig.add_bytes("subs.zip", b"PK\x03\x04 and the rest");
+        let (outcome, recorder) = rig.run(mode);
+        let done = finished(outcome);
+        assert!(done.report.left_packed.is_empty(), "{mode:?}");
+        assert!(
+            recorder
+                .events()
+                .iter()
+                .all(|event| !matches!(event, JobEvent::Warning(_))),
+            "{mode:?}"
+        );
+    }
+}
 
+#[test]
+fn a_rar_set_is_unpacked_beside_a_zip_that_is_passed_through() {
+    let mut rig = Rig::new("rar-and-zip");
+    rig.add_case(STORED);
+    rig.add_bytes("extras.zip", b"PK\x03\x04 and the rest");
+    let (outcome, _) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(
+        names(&done.results),
+        ["extras.zip", "movie.bin", "readme.txt", "sub/extra.bin"]
+    );
+    assert_eq!(done.report.extracted_files, 3);
+    assert_eq!(done.report.left_packed.len(), 1);
+    assert_eq!(done.removed.len(), 9, "the volumes and the PAR2 files go");
+}
+
+#[test]
+fn other_zip_containers_are_files() {
     let mut rig = Rig::new("epub");
     rig.add_bytes("book.epub", b"PK\x03\x04 and the rest");
     let done = finished(rig.run(PostProcess::Unpack).0);

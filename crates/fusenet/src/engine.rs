@@ -427,6 +427,7 @@ fn finished_earlier(
         finished_earlier: true,
         damaged_files: 0,
         repair: None,
+        left_packed: Vec::new(),
         extracted_files: 0,
         extracted_bytes: 0,
         removed: Vec::new(),

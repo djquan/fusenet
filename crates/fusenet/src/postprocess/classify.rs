@@ -6,6 +6,8 @@ use std::path::Path;
 
 use fusenet_par2::looks_like_par2;
 
+use crate::report::ArchiveFormat;
+
 /// How many leading bytes tell the formats apart.
 const PREFIX: usize = 8;
 
@@ -21,10 +23,8 @@ pub(super) enum Signature {
     Par2,
     /// A RAR 4 or RAR 5 volume.
     Rar,
-    /// A 7z archive, which the engine does not unpack.
-    SevenZip,
-    /// A zip archive, which the engine does not unpack.
-    Zip,
+    /// An archive the engine does not unpack.
+    Packed(ArchiveFormat),
     /// Anything else: a result as it is.
     Other,
 }
@@ -55,9 +55,9 @@ impl Signature {
         } else if prefix.starts_with(RAR4) || prefix.starts_with(RAR5) {
             Self::Rar
         } else if prefix.starts_with(SEVEN_ZIP) {
-            Self::SevenZip
+            Self::Packed(ArchiveFormat::SevenZip)
         } else if prefix.starts_with(ZIP) && lower.ends_with(".zip") {
-            Self::Zip
+            Self::Packed(ArchiveFormat::Zip)
         } else {
             Self::Other
         }
@@ -77,9 +77,21 @@ mod tests {
             (b"Rar!\x1a\x07\x01\x00", "movie.mkv", Signature::Rar),
             (b"Rar!\x1a\x07\x02\x00", "x.rar", Signature::Other),
             (b"Rar!\x1a\x07", "x.rar", Signature::Other),
-            (b"7z\xbc\xaf\x27\x1c\0\x04", "blob", Signature::SevenZip),
-            (b"PK\x03\x04\x14\0\0\0", "a.zip", Signature::Zip),
-            (b"PK\x03\x04\x14\0\0\0", "A.ZIP", Signature::Zip),
+            (
+                b"7z\xbc\xaf\x27\x1c\0\x04",
+                "blob",
+                Signature::Packed(ArchiveFormat::SevenZip),
+            ),
+            (
+                b"PK\x03\x04\x14\0\0\0",
+                "a.zip",
+                Signature::Packed(ArchiveFormat::Zip),
+            ),
+            (
+                b"PK\x03\x04\x14\0\0\0",
+                "A.ZIP",
+                Signature::Packed(ArchiveFormat::Zip),
+            ),
             (b"PK\x03\x04\x14\0\0\0", "book.epub", Signature::Other),
             (b"PK\x03\x04\x14\0\0\0", "app.jar", Signature::Other),
             (b"", "empty", Signature::Other),
