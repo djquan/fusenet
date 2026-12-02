@@ -467,6 +467,15 @@ Every PAR2 set uses 8000-byte slices and par2's default volume layout (no `-n`),
 | `dod9-rar5-compressed` (16 slices) | `archive.part01.rar` 49152 (7), `archive.part02.rar` 49152 (7), `archive.part03.rar` 13544 (2) |
 | `dod9-rar4-solid` (16 slices) | `archive.part01.rar` 49152 (7), `archive.part02.rar` 49152 (7), `archive.part03.rar` 10874 (2) |
 
+The damage scenarios of `dod2-repair`. A post of these files cut into 10000-byte articles has 15 articles of `alpha.bin`, 7 of `beta.bin` and 3 of `gamma.txt`, and an article that is missing damages every 8000-byte slice it overlaps. A missing article is a gap of zero bytes in the assembled file. `postprocess::tests::damage` in `crates/fusenet/src/postprocess/tests/` asserts every number here.
+
+| Scenario | Missing articles | Slices lost | Outcome |
+|---|---|---|---|
+| Repairable | `alpha.bin` 3, `beta.bin` 2 | 4: slices 2 and 3 of `alpha.bin`, 1 and 2 of `beta.bin` | repaired from the 15 blocks on offer |
+| Needs a volume | the same, with only `post.par2` and `post.vol00+1.par2` downloaded | 4, with 1 block at hand | fetch `post.vol03+4.par2`, the cheapest volume that adds the 3 missing blocks |
+| Needs two volumes | `alpha.bin` 3 and 4, `beta.bin` 2, `gamma.txt` 1, same download | 7, with 1 block at hand | fetch `post.vol01+2.par2` and `post.vol03+4.par2`, which add exactly the 6 missing blocks |
+| Unrepairable | all 15 articles of `alpha.bin` | 19 | fails with 19 blocks needed and 15 on offer |
+
 `nested-archive` has no PAR2 files. Its `outer.rar` is 676 bytes and holds `inner.rar` (366 bytes) and `top.txt` (200 bytes).
 
 What the tools did, as observed:

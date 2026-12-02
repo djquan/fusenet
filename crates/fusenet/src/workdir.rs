@@ -5,6 +5,7 @@
 //!   job.nzb     the submitted NZB
 //!   partial/    files that are still receiving articles
 //!   files/      files whose articles have all arrived, under their final names
+//!   extracted/  where post-processing unpacks archives; it makes this when it needs it
 //! ```
 
 use std::fs;

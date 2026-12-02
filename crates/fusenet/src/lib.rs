@@ -17,6 +17,7 @@ mod messages;
 mod names;
 mod options;
 mod plan;
+mod postprocess;
 mod report;
 mod scheduler;
 mod segments;

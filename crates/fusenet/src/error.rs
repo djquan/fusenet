@@ -323,6 +323,55 @@ mod tests {
     }
 
     #[test]
+    fn the_messages_of_a_failed_repair_state_the_counts() {
+        let unrepairable = JobError::Unrepairable {
+            needed: 19,
+            available: 15,
+        };
+        assert_eq!(
+            unrepairable.to_string(),
+            "repair needs 19 recovery blocks and the post offers 15"
+        );
+        let damaged = JobError::Damaged {
+            files: 2,
+            blocks_needed: 4,
+            blocks_available: 15,
+        };
+        assert_eq!(
+            damaged.to_string(),
+            "2 files are damaged; repair needs 4 recovery blocks and the post offers 15"
+        );
+        let failed = JobError::RepairFailed {
+            reason: RepairFailure::StillDamaged { files: 1 },
+        };
+        assert_eq!(
+            failed.to_string(),
+            "repair failed: 1 files are still damaged after repair"
+        );
+    }
+
+    #[test]
+    fn the_messages_of_a_failed_unpack_name_the_archive_and_the_cause() {
+        let missing = JobError::ExtractFailed {
+            archive: "a.part1.rar".into(),
+            reason: ExtractFailure::MissingVolume { volume: 2 },
+        };
+        assert_eq!(
+            missing.to_string(),
+            "cannot unpack a.part1.rar: volume 2 is missing"
+        );
+        let unsupported = JobError::UnsupportedArchive {
+            reason: UnsupportedReason::SevenZip,
+        };
+        assert_eq!(unsupported.to_string(), "unsupported archive: 7z archives");
+        assert_eq!(
+            JobError::PasswordRequired.to_string(),
+            "a password is required"
+        );
+        assert_eq!(JobError::WrongPassword.to_string(), "the password is wrong");
+    }
+
+    #[test]
     fn server_failures_are_listed_by_server() {
         let error = JobError::AllServersFailed {
             failures: vec![(
