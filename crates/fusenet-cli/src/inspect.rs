@@ -4,6 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Context;
+use fusenet::human_size;
 use fusenet::nzb::{self, FileKind, InvalidSegment, Nzb, Warning};
 
 use crate::text::plural;
@@ -132,7 +133,7 @@ fn totals(nzb: &Nzb) -> Vec<String> {
         "totals:".to_owned(),
         format!("  files: {}", nzb.files.len()),
         format!("  segments: {segments}"),
-        format!("  bytes: {bytes} ({})", human_bytes(bytes)),
+        format!("  bytes: {bytes} ({})", human_size(bytes)),
         format!("  par2 recovery blocks: {blocks}"),
         format!("  missing segments: {gaps}"),
     ]
@@ -205,35 +206,9 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    match UNITS.get(unit) {
-        Some(&"B") | None => format!("{bytes} B"),
-        Some(name) => format!("{value:.1} {name}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn human_bytes_scales_by_1024() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(1023), "1023 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1536), "1.5 KiB");
-        assert_eq!(human_bytes(1024 * 1024), "1.0 MiB");
-        assert_eq!(human_bytes(15_210_456), "14.5 MiB");
-        assert_eq!(human_bytes(1 << 40), "1.0 TiB");
-        assert_eq!(human_bytes(u64::MAX), "16777216.0 TiB");
-    }
 
     #[test]
     fn clean_replaces_control_characters_only() {

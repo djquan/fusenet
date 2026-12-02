@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use fusenet::{
     DirectUnpackDiscard, Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
-    JobWarning, MissingReason, PostProcess, Progress,
+    JobWarning, MissingReason, PostProcess, Progress, human_size,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -296,7 +296,7 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         print_line(&format!(
             "An earlier run had already put {} ({}) in {}; nothing was fetched",
             plural(report.files.len(), "file"),
-            human_bytes(bytes),
+            human_size(bytes),
             report.output_dir.display()
         ));
         return;
@@ -310,8 +310,8 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
             "Downloaded"
         },
         plural(report.files.len(), "file"),
-        human_bytes(bytes),
-        human_bytes((bytes as f64 / seconds) as u64),
+        human_size(bytes),
+        human_size((bytes as f64 / seconds) as u64),
         report.output_dir.display()
     ));
     if report.damaged_files > 0 {
@@ -336,7 +336,7 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         print_line(&format!(
             "Unpacked {} ({}) {how} {:.1} s",
             plural(report.extracted_files as usize, "file"),
-            human_bytes(report.extracted_bytes),
+            human_size(report.extracted_bytes),
             report.timings.extract.as_secs_f64()
         ));
     }
@@ -497,7 +497,7 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         JobEvent::Resumed { segments, bytes } => Some(format!(
             "resuming: {} ({}) {} already downloaded",
             plural(*segments as usize, "segment"),
-            human_bytes(*bytes),
+            human_size(*bytes),
             agree(*segments as usize, "is", "are")
         )),
         JobEvent::RepairPlanned {
@@ -755,33 +755,9 @@ fn stage_name(state: JobState) -> String {
     }
 }
 
-fn human_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit < UNITS.len() - 1 {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn sizes_are_printed_in_binary_units() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(1023), "1023 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1_572_864), "1.5 MiB");
-        assert_eq!(human_bytes(50 * 1024 * 1024 * 1024), "50.0 GiB");
-    }
 
     #[test]
     fn missing_reasons_are_stable_snake_case_words() {
