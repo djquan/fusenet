@@ -122,3 +122,29 @@ exit_is() { [ "$(cat "$1/exit-code.txt")" = "$2" ]; }
 
 # lines_of FILE: how many lines FILE has.
 lines_of() { wc -l < "$1" | tr -d ' '; }
+
+# wait_for_early PID DIR SET...: waits until the early unpacker of each SET (0, 1, ...) has a file
+# in its directory of the job (work/<id>/early-<set>/.partial/), and takes the server's counters
+# a moment after each. Writes DIR/early-<set>.seen, holding yes if PID was still running then, and
+# DIR/server-stats-early-<set>.txt. Returns when all are seen or PID has ended. The counters refresh
+# every 100 ms, so waiting makes them larger, never smaller.
+wait_for_early() {
+  local pid=$1 dir=$2 set pending
+  shift 2
+  for _ in $(seq 6000); do
+    pending=0
+    for set in "$@"; do
+      [ -f "$dir/early-$set.seen" ] && continue
+      if compgen -G "$RUN/work/*/early-$set/.partial/*" > /dev/null; then
+        sleep 0.2
+        cp "$RUN/stats" "$dir/server-stats-early-$set.txt"
+        if kill -0 "$pid" 2> /dev/null; then echo yes; else echo no; fi > "$dir/early-$set.seen"
+      else
+        pending=1
+      fi
+    done
+    [ "$pending" = 0 ] && return 0
+    kill -0 "$pid" 2> /dev/null || return 0
+    sleep 0.01
+  done
+}
