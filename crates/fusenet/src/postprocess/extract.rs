@@ -16,6 +16,11 @@ use crate::error::{ExtractFailure, JobError, UnsupportedReason};
 use crate::fsutil::move_file;
 use crate::names::numbered;
 
+/// Where entries are written under a temporary name until their checksum has passed. It is
+/// inside the staging directory, so a rename out of it never crosses a filesystem, and no
+/// entry can be given its name.
+const SCRATCH: &str = ".partial";
+
 /// The volumes of one archive, as positions in the job's files, in volume order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct VolumeSet {
@@ -269,8 +274,8 @@ impl Unpack<'_> {
             }
             _ => {}
         }
-        fs::create_dir_all(self.staging)
-            .map_err(|source| JobError::from_io(self.staging, source))?;
+        let scratch = self.staging.join(SCRATCH);
+        fs::create_dir_all(&scratch).map_err(|source| JobError::from_io(&scratch, source))?;
 
         let mut archives = Vec::with_capacity(self.sets.len());
         for set in self.sets {
@@ -294,6 +299,7 @@ impl Unpack<'_> {
 
         let meter = Meter::new(self.observe, total);
         let mut claims = Claims::default();
+        claims.reserve(SCRATCH);
         for name in self.reserved {
             claims.reserve(name);
         }
@@ -308,7 +314,7 @@ impl Unpack<'_> {
                 let relative = claims
                     .claim(&entry.path)
                     .map_err(|path| failed(&set.name, ExtractFailure::PathConflict { path }))?;
-                let temporary = self.staging.join(format!(".entry-{counter}"));
+                let temporary = scratch.join(counter.to_string());
                 counter += 1;
                 let file = File::create_new(&temporary)
                     .map_err(|source| JobError::from_io(&temporary, source))?;
@@ -397,6 +403,17 @@ mod tests {
             claims.claim(&path("dir/A")).unwrap(),
             PathBuf::from("dir/A.1")
         );
+    }
+
+    #[test]
+    fn no_entry_can_take_the_name_of_the_scratch_directory() {
+        let mut claims = Claims::default();
+        claims.reserve(SCRATCH);
+        assert_eq!(
+            claims.claim(&path(".partial")).unwrap(),
+            PathBuf::from(".partial.1")
+        );
+        assert!(claims.claim(&path(".PARTIAL/0")).is_err());
     }
 
     #[test]

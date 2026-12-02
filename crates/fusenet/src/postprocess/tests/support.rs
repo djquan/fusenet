@@ -181,6 +181,11 @@ impl Rig {
         }
     }
 
+    /// A path under the rig's scratch directory, outside the job.
+    pub(super) fn scratch_path(&self, name: &str) -> PathBuf {
+        self._scratch.0.join(name)
+    }
+
     pub(super) fn path(&self, name: &str) -> PathBuf {
         self.work.files.join(name)
     }

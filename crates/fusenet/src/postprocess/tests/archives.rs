@@ -171,6 +171,7 @@ fn rar_sets_unpack_without_par2_data_by_their_own_checksums() {
     for (case, volumes) in [
         ("rar/rar5-stored-multivolume", 5),
         ("rar/rar4-stored-multivolume-old-naming", 4),
+        ("rar/rar4-stored-multivolume-part-naming", 4),
         ("rar/rar4-lz-solid-multivolume", 4),
         ("rar/rar5-compressed-multivolume", 0),
     ] {
@@ -415,4 +416,98 @@ fn unpacking_reports_a_failure_before_publishing_so_no_output_exists_to_clean() 
             .any(|event| matches!(event, JobEvent::FileRenamed { .. }))
     );
     assert_eq!(rig.listing(), before);
+}
+
+#[test]
+fn results_move_into_the_output_directory_with_their_directories_and_the_work_dir_goes() {
+    let mut rig = Rig::new("publish");
+    rig.add_case(STORED);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    let target = rig.scratch_path("out/release");
+    let placed = crate::finish::publish_results(&rig.work, &target, &done.results).unwrap();
+    assert_eq!(placed.len(), 3);
+    assert_eq!(
+        fs::read(target.join("sub/extra.bin")).unwrap().len(),
+        20_000
+    );
+    let mut got = std::collections::BTreeMap::new();
+    for (relative, path) in [
+        ("movie.bin", target.join("movie.bin")),
+        ("readme.txt", target.join("readme.txt")),
+        ("sub/extra.bin", target.join("sub/extra.bin")),
+    ] {
+        got.insert(relative.to_owned(), sha256_hex(&fs::read(path).unwrap()));
+    }
+    assert_eq!(got, expected(STORED));
+    assert!(!rig.work.root.exists());
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn a_processor_can_run_on_one_thread_and_resume_on_another() {
+    assert_send::<crate::postprocess::PostProcessor>();
+    assert_send::<Result<crate::postprocess::PostOutcome, JobError>>();
+    let mut rig = Rig::new("threads");
+    for name in [
+        "post.par2",
+        "post.vol00+1.par2",
+        "alpha.bin",
+        "beta.bin",
+        "gamma.txt",
+    ] {
+        rig.add("e2e/dod2-repair", name);
+    }
+    rig.skip("e2e/dod2-repair", "post.vol01+2.par2", 2);
+    rig.skip("e2e/dod2-repair", "post.vol03+4.par2", 4);
+    rig.skip("e2e/dod2-repair", "post.vol07+8.par2", 8);
+    rig.drop_bytes("alpha.bin", 20_000..30_000);
+    rig.drop_bytes("beta.bin", 10_000..20_000);
+    let processor = rig.processor(PostProcess::Unpack);
+    let (mut processor, volumes) = std::thread::spawn(move || {
+        let mut processor = processor;
+        let outcome = processor.run(&|_| {}).unwrap();
+        let crate::postprocess::PostOutcome::NeedRecoveryVolumes { volumes, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        (processor, volumes)
+    })
+    .join()
+    .unwrap();
+    processor.volumes_arrived(rig.deliver(&volumes));
+    let outcome = std::thread::spawn(move || processor.run(&|_| {}))
+        .join()
+        .unwrap();
+    assert_eq!(
+        hashes(&finished(outcome).results),
+        expected("e2e/dod2-repair")
+    );
+}
+
+#[test]
+fn a_failure_in_a_later_set_removes_what_the_earlier_set_unpacked_and_deletes_no_volume() {
+    let mut rig = Rig::new("second-set-fails");
+    rig.add_as("rar/rar5-stored", "archive.rar", "a-first.rar");
+    for name in [
+        "archive.part1.rar",
+        "archive.part2.rar",
+        "archive.part3.rar",
+        "archive.part4.rar",
+        "archive.part5.rar",
+    ] {
+        rig.add_as("rar/rar5-damaged-flipped-data", name, &format!("b-{name}"));
+    }
+    let before = rig.listing();
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(
+        matches!(
+            error,
+            JobError::ExtractFailed {
+                reason: ExtractFailure::ChecksumMismatch { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_untouched(&rig, &before);
 }
