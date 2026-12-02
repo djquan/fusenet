@@ -251,8 +251,8 @@ impl Ppmd {
         self.size != 0
     }
 
-    /// Starts a fresh model of `size` bytes and the given order, reusing the arena when the
-    /// size is unchanged.
+    /// Starts a fresh model of `size` bytes and the given order, reusing the arena when it is
+    /// big enough.
     pub(super) fn init(
         &mut self,
         size: usize,
@@ -265,13 +265,17 @@ impl Ppmd {
             return Err(corrupt());
         }
         let size = size as u32;
-        if self.mem.is_empty() || self.size != size {
+        let align = 4 - (size & 3);
+        let needed = (align + size + UNIT_SIZE) as usize;
+        if self.mem.len() < needed {
+            // Only grow: a stream that keeps declaring new sizes costs one allocation per size
+            // it has not yet seen, not one per block header.
             self.size = 0;
             self.mem = Vec::new();
-            self.align = 4 - (size & 3);
-            self.mem = vec![0u8; (self.align + size + UNIT_SIZE) as usize];
-            self.size = size;
+            self.mem = vec![0u8; needed];
         }
+        self.align = align;
+        self.size = size;
         self.max_order = max_order;
         self.restart();
         self.dummy_see = See {
@@ -1411,6 +1415,30 @@ mod tests {
                 .collect();
             model.init(2048, 2 + round % 40, MAX_MEMORY).unwrap();
             let _ = decode(&mut model, &bytes, 300);
+        }
+    }
+
+    #[test]
+    fn a_model_reusing_a_bigger_arena_decodes_as_a_fresh_one_does() {
+        let bytes: Vec<u8> = (0..6000u32)
+            .map(|i| (i.wrapping_mul(2_246_822_519) >> 11) as u8)
+            .collect();
+        for size in [MIN_MEMORY, 3000, 1 << 20] {
+            let mut fresh = Ppmd::new();
+            fresh.init(size, 8, MAX_MEMORY).unwrap();
+            let want = decode(&mut fresh, &bytes, 4000);
+
+            // The same model after a run in a larger arena, whose leftovers are still in it.
+            let mut reused = Ppmd::new();
+            reused.init(3 << 20, 12, MAX_MEMORY).unwrap();
+            let _ = decode(&mut reused, &bytes, 4000);
+            reused.init(size, 8, MAX_MEMORY).unwrap();
+            let got = decode(&mut reused, &bytes, 4000);
+            assert_eq!(
+                got.map_err(|e| e.to_string()),
+                want.map_err(|e| e.to_string()),
+                "arena of {size} bytes"
+            );
         }
     }
 

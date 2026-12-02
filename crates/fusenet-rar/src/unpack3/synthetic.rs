@@ -1105,7 +1105,7 @@ fn blocks_of_both_kinds_follow_each_other() {
     s.table();
     s.matched(100, 50);
     s.end_of_block(true, true);
-    s.ppmd_block(None, None); // the model continues; the escape byte is 2 again
+    s.ppmd_block(None, None); // the model and the escape byte 200 carry on
     s.ppmd_bytes(&[2, 3, 4]);
     s.ppmd_end(2);
     let (packed, expected) = s.finish();
@@ -1224,4 +1224,37 @@ fn every_bit_flip_of_a_ppmd_stream_decodes_or_fails_cleanly() {
             }
         }
     }
+}
+
+#[test]
+fn a_stream_cannot_queue_unbounded_filters_or_programs() {
+    let delta = programs::bytes(programs::DELTA);
+    // Adjacent blocks of 16 bytes: each one starts where the one before ends.
+    let queue = |count: u32, new_programs: bool| {
+        let mut s = Stream::new();
+        s.table();
+        for i in 0..count {
+            let mut definition = delta_def(
+                (new_programs || i == 0).then_some(&delta[..]),
+                if i == 0 { 0 } else { 16 * i },
+                16,
+                1,
+            );
+            if new_programs {
+                definition.program = Some(i + 1);
+            }
+            s.filter(&definition);
+        }
+        s.literals(&noise(28, 16 * count as usize));
+        let (packed, _) = s.finish();
+        decode_one(&packed, 16 * u64::from(count))
+    };
+    // The first block starts at the position of the definition, the rest where the one before
+    // ended: starts are offsets from the position of each definition, which has not moved.
+    queue(1024, false).unwrap();
+    let err = queue(1025, false).unwrap_err();
+    assert!(corrupt(CorruptReason::Rar4Filter)(&err), "{err:?}");
+    queue(1024, true).unwrap();
+    let err = queue(1025, true).unwrap_err();
+    assert!(corrupt(CorruptReason::Rar4Filter)(&err), "{err:?}");
 }

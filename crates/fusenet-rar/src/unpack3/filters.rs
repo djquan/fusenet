@@ -13,6 +13,10 @@ const MAX_PROGRAM_BYTES: u32 = 0x10000;
 const MAX_GLOBAL_BYTES: u32 = 0x2000 - 0x40;
 /// Most byte channels a delta or audio filter can have.
 const MAX_CHANNELS: u32 = 128;
+/// RAR defines each standard program once and queues blocks just ahead of the data they cover,
+/// so a stream that piles up more than this is hostile, and the cap keeps its memory bounded.
+const MAX_PROGRAMS: usize = 1024;
+const MAX_PENDING: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Standard {
@@ -169,6 +173,9 @@ impl Filters {
         }
 
         if index == self.programs.len() {
+            if index >= MAX_PROGRAMS {
+                return Err(bad_filter());
+            }
             let size = reader.number();
             if size == 0 || size > MAX_PROGRAM_BYTES {
                 return Err(bad_filter());
@@ -212,6 +219,9 @@ impl Filters {
             if !chains && block.start < last.end() {
                 return Err(bad_filter());
             }
+        }
+        if self.pending.len() >= MAX_PENDING {
+            return Err(bad_filter());
         }
         self.pending.push_back(block);
         Ok(())
