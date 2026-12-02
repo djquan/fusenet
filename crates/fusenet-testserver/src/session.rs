@@ -327,7 +327,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         }
         let per_tick = faults
             .slow_bytes_per_sec
-            .map(|rate| (rate * PACE_TICK.as_millis() as u64 / 1000).max(1) as usize);
+            .map(|rate| (rate.saturating_mul(PACE_TICK.as_millis() as u64) / 1000).max(1) as usize);
         let mut rest = bytes;
         while !rest.is_empty() {
             let mut piece = rest.len();
