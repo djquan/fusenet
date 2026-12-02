@@ -207,6 +207,9 @@ async fn counts_requests_per_message_id_and_connections() {
     assert_eq!(stats.total_bodies(), 4);
     assert_eq!((stats.connections_opened, stats.peak_connections), (2, 2));
     assert_eq!(stats.group_commands, 1);
+    assert_eq!(stats.quits, 0);
+    assert_eq!(one.code("QUIT").await, 205);
+    assert_eq!(server.stats().quits, 1);
     server.shutdown().await;
 }
 
@@ -418,6 +421,77 @@ async fn faults_change_while_the_server_runs() {
     assert_eq!(client.code(&format!("BODY <{id}>")).await, 430);
     server.set_faults(Faults::default());
     assert_eq!(client.code(&format!("STAT <{id}>")).await, 223);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_first_bodies_of_an_id_drop_the_connection_and_later_ones_are_served() {
+    let source = files();
+    let (flaky, steady) = (source.message_id(0, 1), source.message_id(0, 2));
+    let server = start(ServerConfig {
+        faults: Faults {
+            drop_first_bodies: [(flaky.clone(), 2)].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(source)
+    })
+    .await;
+    for _ in 0..2 {
+        let mut client = Client::connect(&server).await;
+        client.status().await;
+        client.send(&format!("BODY <{flaky}>")).await;
+        assert!(client.reads_eof().await, "closed without a reply");
+    }
+    let mut client = Client::connect(&server).await;
+    client.status().await;
+    assert_eq!(client.code(&format!("BODY <{steady}>")).await, 222);
+    client.block().await;
+    assert_eq!(client.code(&format!("BODY <{flaky}>")).await, 222);
+    client.block().await;
+    assert_eq!(server.stats().body_count(&flaky), 3);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn closed_new_sessions_answer_nothing_and_a_session_that_began_earlier_is_unaffected() {
+    let server = open().await;
+    let id = files().message_id(0, 1);
+    let mut before = Client::connect(&server).await;
+    before.status().await;
+    server.set_faults(Faults {
+        close_new_sessions: true,
+        ..Faults::default()
+    });
+    let mut closed = Client::connect(&server).await;
+    assert!(closed.reads_eof().await);
+    assert_eq!(before.code(&format!("STAT <{id}>")).await, 223);
+    server.set_faults(Faults::default());
+    let mut after = Client::connect(&server).await;
+    assert_eq!(after.status().await.0, 200);
+    assert_eq!(server.stats().connections_opened, 3);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn sessions_and_bodies_are_stamped_with_the_time_since_the_server_started() {
+    let server = open().await;
+    let source = files();
+    let mut first = Client::connect(&server).await;
+    first.status().await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let mut second = Client::connect(&server).await;
+    second.status().await;
+    for id in [source.message_id(0, 1), source.message_id(0, 2)] {
+        second.send(&format!("BODY <{id}>")).await;
+        second.status().await;
+        second.block().await;
+    }
+    let stats = server.stats();
+    assert_eq!(stats.connection_times.len(), 2);
+    assert!(stats.connection_times[1] >= stats.connection_times[0] + Duration::from_millis(50));
+    assert_eq!(stats.body_times.len(), stats.body_order.len());
+    assert!(stats.body_times[0] >= stats.connection_times[1]);
+    assert!(stats.body_times[1] >= stats.body_times[0]);
     server.shutdown().await;
 }
 

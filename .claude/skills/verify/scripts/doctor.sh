@@ -16,6 +16,14 @@ pid=$(cat "$RUN/server.pid" 2> /dev/null || echo 0)
 check "server process $pid is alive" kill -0 "$pid"
 check "pid $pid is our serve binary" sh -c "ps -p $pid -o command= | grep -q '$SERVE'"
 check "pid $pid owns port $PORT" sh -c "lsof -nP -a -p $pid -iTCP:$PORT -sTCP:LISTEN"
+if [ "${BACKUP_PORT:-0}" != 0 ]; then
+  backup_pid=$(cat "$RUN/backup.pid" 2> /dev/null || echo 0)
+  check "backup process $backup_pid is alive and is our serve binary" sh -c \
+    "kill -0 $backup_pid && ps -p $backup_pid -o command= | grep -q '$SERVE'"
+  check "backup pid $backup_pid owns port $BACKUP_PORT" sh -c "lsof -nP -a -p $backup_pid -iTCP:$BACKUP_PORT -sTCP:LISTEN"
+  check "greeting on the backup 127.0.0.1:$BACKUP_PORT starts with 200" sh -c \
+    "exec 3<>/dev/tcp/127.0.0.1/$BACKUP_PORT && read -t 3 line <&3 && case \"\$line\" in 200*) true ;; *) false ;; esac"
+fi
 check "fusenet binary exists" test -x "$FUSENET"
 check "fusenet is newer than the sources it is built from" sh -c \
   "! find '$ROOT/crates' -name '*.rs' -not -path '*/fusenet-testserver/*' -not -path '*/tests/*' -not -path '*/benches/*' -newer '$FUSENET' | grep -q ."

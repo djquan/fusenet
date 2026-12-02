@@ -1,0 +1,450 @@
+//! A post fetched from several servers: what the primary lacks comes from the backup, what
+//! fails is retried where it failed first, and a server that cannot be used is given up.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::HashSet;
+
+use fusenet::{
+    CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure, ServerId,
+};
+use fusenet_testserver::{ArticleSource, Faults};
+use support::*;
+
+fn post() -> ArticleSource {
+    files_source(
+        &[("a.bin", 900_000), ("b.bin", 450_000), ("c.nfo", 3_000)],
+        100_000,
+    )
+}
+
+fn set(ids: impl IntoIterator<Item = String>) -> HashSet<String> {
+    ids.into_iter().collect()
+}
+
+fn unavailable(events: &[JobEvent]) -> Vec<(ServerId, ServerFailure)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::ServerUnavailable { server, reason } => Some((*server, reason.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn missing_events(events: &[JobEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, JobEvent::SegmentMissing { .. }))
+        .count()
+}
+
+#[tokio::test]
+async fn the_backup_serves_exactly_what_the_primary_lacks() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let lacking = set(probe.every_id().into_iter().step_by(3));
+    drop(probe);
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                missing: lacking.clone(),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    assert_eq!(missing_events(&events), 0);
+    farm.assert_identical();
+    for id in farm.every_id() {
+        assert_eq!(farm.asked(0, &id), 1, "the primary is asked once for {id}");
+        let wanted = u64::from(lacking.contains(&id));
+        assert_eq!(farm.asked(1, &id), wanted, "the backup for {id}");
+    }
+    assert_eq!(report.servers.len(), 2);
+    assert_eq!(report.servers[0].articles_missing as usize, lacking.len());
+    assert_eq!(report.servers[1].articles_fetched as usize, lacking.len());
+    assert_eq!(report.servers[1].articles_missing, 0);
+    assert_eq!(
+        report.servers[0].articles_fetched as usize + lacking.len(),
+        farm.every_id().len()
+    );
+}
+
+#[tokio::test]
+async fn a_backup_that_is_never_needed_is_never_connected_to() {
+    let farm = Farm::start(
+        post(),
+        vec![Faults::default(), Faults::default()],
+        3,
+        quick(),
+    )
+    .await;
+    let report = farm.run().await.0.unwrap();
+    farm.assert_identical();
+    assert_eq!(farm.servers[1].stats().connections_opened, 0);
+    assert_eq!(farm.servers[1].stats().total_bodies(), 0);
+    assert_eq!(report.servers[1].articles_fetched, 0);
+}
+
+#[tokio::test]
+async fn a_backup_opens_only_as_many_connections_as_it_has_articles_to_fetch_at_once() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let ids = probe.every_id();
+    drop(probe);
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                missing: set([ids[2].clone()]),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        6,
+        quick(),
+    )
+    .await;
+    farm.run().await.0.unwrap();
+    farm.assert_identical();
+    assert_eq!(farm.servers[1].stats().connections_opened, 1);
+    assert_eq!(farm.asked(1, &ids[2]), 1);
+}
+
+#[tokio::test]
+async fn a_segment_missing_everywhere_is_reported_once_with_the_last_servers_reason() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let ids = probe.every_id();
+    drop(probe);
+    let (gone_then_corrupt, corrupt_then_gone) = (ids[1].clone(), ids[4].clone());
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                missing: set([gone_then_corrupt.clone()]),
+                corrupt: set([corrupt_then_gone.clone()]),
+                ..Faults::default()
+            },
+            Faults {
+                corrupt: set([gone_then_corrupt.clone()]),
+                missing: set([corrupt_then_gone.clone()]),
+                ..Faults::default()
+            },
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert_eq!(report.missing.len(), 2);
+    assert_eq!(
+        report.missing[0].reason,
+        MissingReason::Corrupt(CorruptReason::CrcMismatch)
+    );
+    assert_eq!(report.missing[1].reason, MissingReason::ArticleNotFound);
+    assert_eq!(
+        missing_events(&events),
+        2,
+        "a segment is missing once every server has been asked, and not before"
+    );
+    for id in [&gone_then_corrupt, &corrupt_then_gone] {
+        assert_eq!((farm.asked(0, id), farm.asked(1, id)), (1, 1), "{id}");
+    }
+    assert_eq!(report.servers[0].articles_missing, 2);
+    assert_eq!(report.servers[1].articles_missing, 2);
+}
+
+#[tokio::test]
+async fn a_failure_that_passes_is_retried_on_the_same_server_and_the_backup_never_hears_of_it() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let id = probe.every_id()[3].clone();
+    drop(probe);
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                drop_first_bodies: [(id.clone(), 2)].into(),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let report = farm.run().await.0.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    assert_eq!(farm.asked(0, &id), 3);
+    assert_eq!(farm.asked(1, &id), 0);
+    assert_eq!(report.servers[0].retries, 2);
+    assert_eq!(report.servers[1].articles_fetched, 0);
+}
+
+#[tokio::test]
+async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_then_the_backup() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let id = probe.every_id()[5].clone();
+    drop(probe);
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                disconnect_mid_body: set([id.clone()]),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    assert_eq!(farm.asked(0, &id), 4, "one try and three retries");
+    assert_eq!(farm.asked(1, &id), 1);
+    assert_eq!(report.servers[0].retries, 3);
+    assert_eq!(report.servers[0].unavailable, None);
+    assert_eq!(missing_events(&events), 0);
+}
+
+#[tokio::test]
+async fn a_primary_that_refuses_the_login_is_given_up_and_the_backup_does_all_of_it() {
+    let farm = Farm::start(
+        post(),
+        vec![
+            Faults {
+                auth_fail: true,
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    let gone = unavailable(&events);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].0, ServerId::new(0));
+    assert!(matches!(gone[0].1, ServerFailure::AuthFailed(_)));
+    assert!(matches!(
+        report.servers[0].unavailable,
+        Some(ServerFailure::AuthFailed(_))
+    ));
+    assert_eq!(report.servers[1].unavailable, None);
+    assert_eq!(farm.servers[0].stats().total_bodies(), 0);
+    assert_eq!(
+        report.servers[1].articles_fetched as usize,
+        farm.every_id().len()
+    );
+}
+
+#[tokio::test]
+async fn when_every_server_refuses_the_login_the_job_fails_naming_each_server() {
+    let refusing = || Faults {
+        auth_fail: true,
+        ..Faults::default()
+    };
+    let farm = Farm::start(post(), vec![refusing(), refusing()], 3, quick()).await;
+    let (result, events) = farm.run().await;
+    match result.unwrap_err() {
+        JobError::AllServersFailed { failures } => {
+            let ids: Vec<u32> = failures.iter().map(|(server, _)| server.get()).collect();
+            assert_eq!(ids, [0, 1]);
+            assert!(
+                failures
+                    .iter()
+                    .all(|(_, failure)| matches!(failure, ServerFailure::AuthFailed(_))),
+                "{failures:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(unavailable(&events).len(), 2);
+    assert_eq!(farm.servers[0].stats().total_bodies(), 0);
+    assert_eq!(farm.servers[1].stats().total_bodies(), 0);
+}
+
+#[tokio::test]
+async fn a_primary_that_never_answers_is_given_up_after_five_failures_and_the_backup_takes_over() {
+    let farm = Farm::start(
+        post(),
+        vec![
+            Faults {
+                close_new_sessions: true,
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    let gone = unavailable(&events);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert!(
+        matches!(gone[0].1, ServerFailure::Unreachable(_)),
+        "{gone:?}"
+    );
+    let tried = farm.servers[0].stats().connections_opened;
+    assert!((5..=8).contains(&tried), "{tried} attempts on the primary");
+    assert_eq!(farm.servers[0].stats().total_bodies(), 0);
+    let lost = warnings(&events)
+        .iter()
+        .filter(|w| matches!(w, JobWarning::ConnectionLost { .. }))
+        .count();
+    assert_eq!(lost, 1, "one warning for the run of failures");
+}
+
+#[tokio::test]
+async fn a_single_server_that_never_answers_fails_the_job_in_seconds() {
+    let farm = Farm::start(
+        post(),
+        vec![Faults {
+            close_new_sessions: true,
+            ..Faults::default()
+        }],
+        3,
+        quick(),
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let (result, _) = farm.run().await;
+    match result.unwrap_err() {
+        JobError::AllServersFailed { failures } => {
+            assert_eq!(failures.len(), 1);
+            assert!(matches!(failures[0].1, ServerFailure::Unreachable(_)));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn an_outvoted_article_is_fetched_again_from_the_backup() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let liar = probe.every_id()[2].clone();
+    drop(probe);
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                wrong_name: [(liar.clone(), "other.bin".to_owned())].into(),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    farm.assert_identical();
+    assert_eq!((farm.asked(0, &liar), farm.asked(1, &liar)), (1, 1));
+    assert_eq!(missing_events(&events), 0);
+    assert!(warnings(&events).contains(&JobWarning::DisputedFileLayout {
+        file: fusenet::FileIndex::new(0),
+        rejected_segments: 1
+    }));
+    let progress = report.servers[1].articles_fetched;
+    assert_eq!(progress, 1);
+}
+
+#[tokio::test]
+async fn an_outvoted_article_that_the_backup_also_gets_wrong_is_missing_once() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let liar = probe.every_id()[2].clone();
+    drop(probe);
+    let lying = || Faults {
+        wrong_name: [(liar.clone(), "other.bin".to_owned())].into(),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![lying(), lying()], 3, quick()).await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert_eq!(report.missing.len(), 1);
+    assert_eq!(report.missing[0].reason, MissingReason::Outlier);
+    assert_eq!(missing_events(&events), 1);
+    assert_eq!((farm.asked(0, &liar), farm.asked(1, &liar)), (1, 1));
+    assert_eq!(report.unlisted_segments, 0);
+    let output = std::fs::read(farm.output("a.bin")).unwrap();
+    assert_eq!(output.len(), 500_000);
+}
+
+#[tokio::test]
+async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let lacking_on_first = set(probe.every_id().into_iter().step_by(4));
+    drop(probe);
+    let first = Farm::start(
+        source.clone(),
+        vec![Faults {
+            missing: lacking_on_first.clone(),
+            ..Faults::default()
+        }],
+        2,
+        quick(),
+    )
+    .await;
+    let second = Farm::start(source.clone(), vec![Faults::default()], 2, quick()).await;
+    let mut config = fusenet::Config::new(vec![peer(&first), peer(&second)], first.scratch.work());
+    config.tuning = quick();
+    let engine = fusenet::Engine::new(config).unwrap();
+    let handle = engine.submit(first.nzb(), first.options()).await.unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty());
+    first.assert_identical();
+    let from_first = first.servers[0].stats().total_bodies();
+    let from_second = second.servers[0].stats().total_bodies();
+    assert!(
+        from_first > 0 && from_second > 0,
+        "{from_first} {from_second}"
+    );
+    for id in first.every_id() {
+        let (one, two) = (first.asked(0, &id), second.asked(0, &id));
+        assert!(one + two >= 1, "{id} was never fetched");
+        if lacking_on_first.contains(&id) && one == 1 {
+            assert_eq!(two, 1, "{id}: the peer covers what the first lacks");
+        } else {
+            assert_eq!(one + two, 1, "{id} is fetched once, from either");
+        }
+    }
+}
+
+fn peer(farm: &Farm) -> fusenet::ServerConfig {
+    let mut config = fusenet::ServerConfig::new("127.0.0.1", farm.servers[0].addr().port());
+    config.tls = fusenet::TlsMode::None;
+    config.credentials = Some(fusenet::Credentials::new(USER, PASSWORD));
+    config.max_connections = 2;
+    config.priority = 0;
+    config
+}

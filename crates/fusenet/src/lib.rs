@@ -12,18 +12,23 @@ mod finish;
 mod fsutil;
 mod ids;
 mod job;
+mod journal;
 mod layout;
+mod limiter;
 mod messages;
 mod names;
 mod options;
 mod plan;
 mod postprocess;
 mod report;
+mod resume;
 mod scheduler;
 mod segments;
+mod servers;
 mod sink;
 mod state;
 mod tally;
+mod tuning;
 mod workdir;
 mod writer;
 
@@ -43,3 +48,4 @@ pub use report::{
     BufferStats, JobReport, MissingSegment, OutputFile, ServerReport, SkippedFile, StageTimings,
 };
 pub use state::{IllegalTransition, JobState};
+pub use tuning::Tuning;

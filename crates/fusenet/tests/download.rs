@@ -442,7 +442,18 @@ async fn files_that_share_a_name_get_numbered_names_and_none_overwrites_another(
         .iter()
         .map(|file| file.path.file_name().unwrap().to_str().unwrap().to_owned())
         .collect();
-    assert_eq!(names, ["Same.bin", "same.1.BIN", "Same.2.bin"]);
+    // Which file keeps the plain name depends on which one is finished first, which is a race
+    // between connections. What does not depend on it: no two names are the same to a
+    // case-insensitive filesystem, one file keeps its name and the others are numbered, and
+    // every file holds its own bytes.
+    let folded: std::collections::HashSet<String> =
+        names.iter().map(|name| name.to_lowercase()).collect();
+    assert_eq!(folded.len(), 3, "{names:?}");
+    let numbered = folded
+        .iter()
+        .filter(|name| name.contains(".1.") || name.contains(".2."))
+        .count();
+    assert_eq!(numbered, 2, "{names:?}");
     for (file, file_report) in report.files.iter().enumerate() {
         assert_eq!(sha256_file(&file_report.path), expected(&rig, file));
     }

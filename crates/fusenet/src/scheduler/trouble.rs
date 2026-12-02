@@ -1,0 +1,172 @@
+//! What a failing connection or server means for the job: backoff, the penalty box, giving a
+//! server up, and giving up on a job that nothing reaches.
+
+use super::*;
+
+impl Scheduler {
+    /// A connection could not bring its article. What that says about the segment, the
+    /// connection and the server depends on how far it got and on what the failure was.
+    pub(super) fn failed(&mut self, conn: ConnId, failed: Failed) -> Result<(), Stop> {
+        let now = Instant::now();
+        let Some(server_id) = self.slots.get(conn).map(|slot| slot.server) else {
+            return Err(internal("a connection that is not in the table failed"));
+        };
+        let at = server_id.get() as usize;
+        self.pool.put(failed.buffer);
+        self.servers[at].stats.bytes_fetched += failed.wire_bytes;
+        let failure = failed.failure;
+        let mut backs_off = true;
+        let setback = match (&failure, failed.phase) {
+            (ServerFailure::AuthFailed(_) | ServerFailure::Protocol(_), Phase::Connecting) => {
+                self.disable(server_id, failure.clone())?;
+                backs_off = false;
+                Setback::Abandoned
+            }
+            (ServerFailure::ConnectionLimit(_), _) => {
+                backs_off = self.connection_limit(conn, server_id);
+                Setback::Abandoned
+            }
+            (_, Phase::Connecting) => Setback::Abandoned,
+            (_, Phase::Fetching) => Setback::Transient,
+        };
+        if backs_off && self.servers[at].usable() {
+            self.slot_failed(conn, server_id, &failure, now)?;
+        }
+        self.setback(failed.segment, server_id, setback)
+    }
+
+    /// A connection of `server` failed in a way that may pass: it waits, and so does the
+    /// server if this was one failure too many.
+    pub(super) fn slot_failed(
+        &mut self,
+        conn: ConnId,
+        server: ServerId,
+        failure: &ServerFailure,
+        now: Instant,
+    ) -> Result<(), Stop> {
+        let at = server.get() as usize;
+        let verdict = self.servers[at].note_failure(failure, now, &self.tuning);
+        if !self.servers[at].reported_failing {
+            self.servers[at].reported_failing = true;
+            self.warn(JobWarning::ConnectionLost {
+                server,
+                failure: failure.clone(),
+            });
+        }
+        match verdict {
+            Verdict::Retry => {}
+            Verdict::Penalise(duration) => {
+                self.warn(JobWarning::ServerPenalised { server, duration });
+                self.refresh(now);
+            }
+            Verdict::Disable => self.disable(server, failure.clone())?,
+        }
+        if let Some(slot) = self.slots.get_mut(conn) {
+            slot.failures += 1;
+            let key = mix(self.seed ^ mix(u64::from(server.get()) << 32 | conn as u64))
+                ^ u64::from(slot.failures);
+            let wait = jittered(self.tuning.backoff(slot.failures), key);
+            self.delayed.push(Reverse((now + wait, conn)));
+        }
+        Ok(())
+    }
+
+    /// The server refused a connection for having too many. Returns whether the connection is
+    /// to try again, which it does when it is the last one the server allows.
+    pub(super) fn connection_limit(&mut self, conn: ConnId, server: ServerId) -> bool {
+        let at = server.get() as usize;
+        let parked = self.servers[at].note_connection_limit();
+        self.warn(JobWarning::ConnectionLimit {
+            server,
+            connections: self.servers[at].target(),
+        });
+        if parked && let Some(slot) = self.slots.get_mut(conn) {
+            slot.parked = true;
+        }
+        !parked
+    }
+
+    /// The job will not use the server again. What it alone could still serve is lost, and
+    /// the job fails if no server is left.
+    pub(super) fn disable(&mut self, server: ServerId, failure: ServerFailure) -> Result<(), Stop> {
+        let at = server.get() as usize;
+        if !self.servers[at].usable() {
+            return Ok(());
+        }
+        self.servers[at].disable(failure.clone());
+        self.event(JobEvent::ServerUnavailable {
+            server,
+            reason: failure,
+        });
+        self.refresh(Instant::now());
+        if self.usable.is_empty() && self.counters.unresolved > self.counters.writing {
+            return Err(self.all_servers_failed());
+        }
+        for segment in self.queue.drain_exhausted(self.usable) {
+            let reason = self.table.exhaust(segment)?;
+            self.resolve_missing(segment, reason)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn all_servers_failed(&self) -> Stop {
+        let failures = self
+            .servers
+            .iter()
+            .map(|server| {
+                let failure = server.last_failure.clone().unwrap_or_else(|| {
+                    ServerFailure::Unreachable("no connection could be made".into())
+                });
+                (server.id(), failure)
+            })
+            .collect();
+        Stop::Failed(JobError::AllServersFailed { failures })
+    }
+
+    /// Fails the job when no article has come in for too long while there is still work: every
+    /// server it could use is backing off, in the penalty box, or failing every request. Looked
+    /// at on the progress tick, so the limit is kept to a fifth of a second.
+    pub(super) fn check_stall(&mut self) -> Result<(), Stop> {
+        if self.state != JobState::Downloading || self.counters.unresolved == 0 {
+            return Ok(());
+        }
+        if self.rate_wait.is_some() {
+            self.last_progress = Instant::now();
+            return Ok(());
+        }
+        if Instant::now().duration_since(self.last_progress) < self.tuning.stall_limit {
+            return Ok(());
+        }
+        let stuck: Vec<ServerId> = self
+            .servers
+            .iter()
+            .filter(|server| server.usable())
+            .map(ServerState::id)
+            .collect();
+        for server in stuck {
+            let reason = self.servers[server.get() as usize]
+                .last_failure
+                .clone()
+                .unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".into()));
+            self.event(JobEvent::ServerUnavailable { server, reason });
+        }
+        Err(self.all_servers_failed())
+    }
+
+    /// When the scheduler next has something to do without being told: a connection leaves its
+    /// backoff, a server leaves the penalty box, or the speed limit lets the next article go.
+    pub(super) fn next_wake(&self) -> Option<Instant> {
+        let now = Instant::now();
+        let backoffs = self.delayed.peek().map(|Reverse((at, _))| *at);
+        let penalties = self
+            .servers
+            .iter()
+            .filter_map(ServerState::penalty_until)
+            .filter(|&until| until > now);
+        backoffs
+            .into_iter()
+            .chain(penalties)
+            .chain(self.rate_wait)
+            .min()
+    }
+}

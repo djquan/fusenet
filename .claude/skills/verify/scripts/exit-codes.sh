@@ -50,7 +50,9 @@ case_ inspect-missing-nzb 2 - inspect "$RUN/does-not-exist.nzb"
 "$here/reset.sh" "$RUN"
 "$here/capture.sh" exit-first-failure -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
 "$here/capture.sh" exit-rerun -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
-expect "rerun after a failure: exit 2, error=work_dir_exists (resume lands in M5)" \
-  jq -es '.[-1] | .error == "work_dir_exists" and .exit_code == 2' "$d/exit-rerun/stdout.txt"
+expect "rerun after a failure resumes, and the same article is still missing: exit 4, incomplete" \
+  jq -es '.[-1] | .error == "incomplete" and .exit_code == 4' "$d/exit-rerun/stdout.txt"
+expect "rerun after a failure reports resumed with the five segments that were written" \
+  jq -es 'any(.[]; .event == "resumed" and .segments == 5)' "$d/exit-rerun/stdout.txt"
 "$here/reset.sh" "$RUN"
 finish

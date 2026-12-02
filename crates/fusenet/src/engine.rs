@@ -10,15 +10,20 @@ use fusenet_nzb::Nzb;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
-use crate::config::{Config, ConfigError};
+use crate::config::{ByteRate, Config, ConfigError};
 use crate::error::SubmitError;
 use crate::events::{JobEvent, JobWarning};
 use crate::ids::{JobId, ServerId};
 use crate::job::JobHandle;
+use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
+use crate::messages::Inbound;
 use crate::names::job_name;
 use crate::options::JobOptions;
 use crate::plan::Plan;
-use crate::scheduler::{Job, Resources, Scheduler, ServerRuntime, Wiring};
+use crate::resume::{Resume, reconcile};
+use crate::scheduler::{Job, Resources, Scheduler, Wiring};
+use crate::servers::ServerRuntime;
+use crate::tuning::Tuning;
 use crate::workdir::WorkDir;
 
 /// Events buffered for a receiver that has not read them yet.
@@ -43,7 +48,10 @@ pub struct Engine {
 
 struct Inner {
     work_dir: std::path::PathBuf,
+    /// By server id, which is the server's position in the configuration.
     servers: Vec<ServerRuntime>,
+    tuning: Tuning,
+    rate_limit: Option<ByteRate>,
     turn: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
@@ -89,15 +97,21 @@ impl Engine {
                 tls: server.tls,
                 tls_roots: server.tls_roots.clone(),
             };
+            let timeouts = Timeouts {
+                connect: config.tuning.connect_timeout,
+                tls: config.tuning.tls_timeout,
+                read_idle: config.tuning.read_idle_timeout,
+            };
             let connector =
-                Connector::new(address, server.credentials.clone(), Timeouts::default()).map_err(
-                    |error| ConfigError::Tls {
+                Connector::new(address, server.credentials.clone(), timeouts).map_err(|error| {
+                    ConfigError::Tls {
                         server: id,
                         reason: error.to_string(),
-                    },
-                )?;
+                    }
+                })?;
             servers.push(ServerRuntime {
                 id,
+                priority: server.priority,
                 connector: Arc::new(connector),
                 max_connections: server.max_connections,
             });
@@ -107,6 +121,8 @@ impl Engine {
             inner: Arc::new(Inner {
                 work_dir: config.work_dir,
                 servers,
+                tuning: config.tuning,
+                rate_limit: config.rate_limit,
                 turn: Arc::new(Semaphore::new(1)),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
@@ -120,7 +136,15 @@ impl Engine {
     /// The job's id is the SHA-256 of `nzb_bytes`, and the bytes are copied into the job's work
     /// directory. Everything that can be refused is refused here, before any article is
     /// fetched: an invalid NZB, an output directory that already holds something, a work
-    /// directory an earlier run left behind.
+    /// directory that belongs to another NZB or that another run is using.
+    ///
+    /// A work directory that an earlier run of the same NZB left behind is continued: the
+    /// segments its journal records, and whose bytes are still in its files, are not fetched
+    /// again ([`JobEvent::Resumed`] says how many). The journal is written after the bytes it
+    /// vouches for, so a run that dies, even by `kill -9`, loses at most the last second or
+    /// 256 segments. It is not synced to the disk: a power loss can lose more, and a
+    /// resumed job then fetches what it cannot find. Articles that were missing are asked for
+    /// again, because the servers may have changed.
     pub async fn submit(
         &self,
         nzb_bytes: Vec<u8>,
@@ -145,13 +169,21 @@ impl Engine {
         );
         let target = options.output_dir.join(&name);
         let guard = self.claim(id)?;
-        let work_dir = self.inner.work_dir.clone();
-        let checked = target.clone();
-        let work = blocking(move || {
-            refuse_occupied(&checked)?;
-            WorkDir::create(&work_dir, id, &nzb_bytes)
-        })
-        .await??;
+        let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
+        let preparing = Preparing {
+            work_dir: self.inner.work_dir.clone(),
+            target: target.clone(),
+            id,
+            layout: plan.layout,
+            segment_counts: plan.segment_counts.clone(),
+            scheduled: plan.files.iter().map(|file| file.scheduled).collect(),
+            policy: FlushPolicy {
+                interval: self.inner.tuning.journal_flush_interval,
+                records: self.inner.tuning.journal_flush_records,
+            },
+            reports: inbox_tx.clone(),
+        };
+        let (work, journal, resume) = blocking(move || prepare(&preparing, &nzb_bytes)).await??;
         self.start(
             guard,
             Job {
@@ -161,8 +193,11 @@ impl Engine {
                 post_process,
                 plan,
                 work,
+                resume,
             },
+            journal,
             &nzb,
+            (inbox_tx, inbox),
         )
     }
 
@@ -176,8 +211,14 @@ impl Engine {
         })
     }
 
-    fn start(&self, guard: RunningGuard, job: Job, nzb: &Nzb) -> Result<JobHandle, SubmitError> {
-        let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
+    fn start(
+        &self,
+        guard: RunningGuard,
+        job: Job,
+        journal: Journal,
+        nzb: &Nzb,
+        (inbox_tx, inbox): (mpsc::Sender<Inbound>, mpsc::Receiver<Inbound>),
+    ) -> Result<JobHandle, SubmitError> {
         let (events, first_events) = broadcast::channel(EVENT_BACKLOG);
         let initial = crate::events::Progress::new(
             crate::state::JobState::Queued,
@@ -205,6 +246,8 @@ impl Engine {
             servers: self.inner.servers.clone(),
             turn: Arc::clone(&self.inner.turn),
             shutdown: self.inner.shutdown.subscribe(),
+            tuning: self.inner.tuning.clone(),
+            rate_limit: self.inner.rate_limit,
         };
         let scheduler = Scheduler::new(
             job,
@@ -215,13 +258,16 @@ impl Engine {
                 progress,
                 events,
             },
+            journal,
         );
         let mut tasks = locked(&self.inner.tasks);
         // `shutdown` raises the flag before it takes the tasks, so a job spawned while the lock
         // is held either sees the flag here or is among the tasks `shutdown` waits for.
         if *self.inner.shutdown.borrow() {
             drop(tasks);
-            let _ = work.remove();
+            if work.fresh {
+                let _ = work.remove();
+            }
             return Err(SubmitError::EngineShutDown);
         }
         while tasks.try_join_next().is_some() {}
@@ -241,6 +287,58 @@ impl Engine {
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// What opening a job's work directory needs, gathered so the blocking part owns it.
+struct Preparing {
+    work_dir: std::path::PathBuf,
+    target: std::path::PathBuf,
+    id: JobId,
+    layout: [u8; 32],
+    segment_counts: Vec<u32>,
+    scheduled: Vec<bool>,
+    policy: FlushPolicy,
+    reports: mpsc::Sender<Inbound>,
+}
+
+/// Refuses an occupied output directory, opens the work directory, takes the journal's lock,
+/// and works out what an earlier run left that is still good.
+fn prepare(
+    preparing: &Preparing,
+    nzb_bytes: &[u8],
+) -> Result<(WorkDir, Journal, Resume), SubmitError> {
+    refuse_occupied(&preparing.target)?;
+    let work = WorkDir::open(&preparing.work_dir, preparing.id, nzb_bytes)?;
+    let identity = Identity {
+        job: preparing.id,
+        layout: preparing.layout,
+    };
+    let (journal, replay) = Journal::open(
+        &work.journal,
+        &identity,
+        &preparing.segment_counts,
+        preparing.policy,
+        preparing.reports.clone(),
+    )
+    .map_err(|error| match error {
+        OpenError::Locked => SubmitError::WorkDirInUse {
+            path: work.root.clone(),
+        },
+        OpenError::Mismatch(mismatch) => SubmitError::WorkDirMismatch {
+            path: work.root.clone(),
+            reason: mismatch.to_string(),
+        },
+        OpenError::Io(source) => SubmitError::Io {
+            path: work.journal.clone(),
+            source,
+        },
+    })?;
+    let resume =
+        reconcile(&work, &preparing.scheduled, &replay).map_err(|source| SubmitError::Io {
+            path: work.root.clone(),
+            source,
+        })?;
+    Ok((work, journal, resume))
 }
 
 /// Runs file and CPU work off the async workers.

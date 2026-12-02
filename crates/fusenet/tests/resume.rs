@@ -1,0 +1,515 @@
+//! A job that stopped, by shutdown, by failing, or by dying, is continued by submitting the
+//! same NZB again: what was written is not fetched again, and what cannot be trusted is.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use fusenet::{Engine, JobError, JobEvent, SubmitError};
+use fusenet_testserver::{ArticleSource, Faults, Stats};
+use support::*;
+
+const SLOW: u64 = 500_000;
+
+fn slow() -> Faults {
+    Faults {
+        slow_bytes_per_sec: Some(SLOW),
+        ..Faults::default()
+    }
+}
+
+fn big() -> ArticleSource {
+    files_source(&[("a.bin", 3_000_000)], 50_000)
+}
+
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn second_engine(rig: &Rig) -> Engine {
+    Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 2)).unwrap()
+}
+
+fn resumed(events: &[JobEvent]) -> Option<(u32, u64)> {
+    events.iter().find_map(|event| match event {
+        JobEvent::Resumed { segments, bytes } => Some((*segments, *bytes)),
+        _ => None,
+    })
+}
+
+/// How many times each id was asked for since `before`.
+fn fetched_since(rig: &Rig, before: &Stats) -> HashSet<String> {
+    let now = rig.server.stats();
+    now.bodies
+        .iter()
+        .filter(|(id, count)| **count > before.body_count(id))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+fn work_dir_of(rig: &Rig, id: fusenet::JobId) -> PathBuf {
+    rig.scratch.work().join(id.to_string())
+}
+
+/// Starts the source's job on `rig`'s engine, waits for `bytes` to be written, and shuts the
+/// engine down.
+async fn interrupted_after(rig: &Rig, bytes: u64) -> fusenet::JobId {
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let id = handle.id();
+    let progress = handle.progress();
+    until("some bytes", || progress.borrow().bytes_done >= bytes).await;
+    rig.engine.clone().shutdown().await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+    id
+}
+
+#[tokio::test]
+async fn a_shut_down_job_resumes_in_a_new_engine_without_fetching_what_it_wrote() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    let id = interrupted_after(&rig, 1_000_000).await;
+    let work = work_dir_of(&rig, id);
+    assert!(work.join("partial/file-0").is_file());
+    let after_first = rig.server.stats();
+    let first_run: HashSet<String> = after_first.bodies.keys().cloned().collect();
+    rig.server.set_faults(Faults::default());
+
+    let engine = second_engine(&rig);
+    let handle = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let events = handle.events();
+    let report = patiently(handle.wait()).await.unwrap();
+    let events = drain(events).await;
+    assert!(report.missing.is_empty());
+    assert_eq!(
+        sha256_file(&rig.output("a.bin")),
+        rig.source.expected_sha256(0).unwrap()
+    );
+    let (segments, bytes) = resumed(&events).expect("a resumed event");
+    assert_eq!(report.resumed_segments, segments);
+    assert!(segments >= 20, "{segments} segments were already written");
+    assert_eq!(bytes, u64::from(segments) * 50_000);
+
+    let second_run = fetched_since(&rig, &after_first);
+    assert_eq!(
+        second_run.len() as u32 + segments,
+        60,
+        "every segment is restored or fetched, and none is both"
+    );
+    let again: Vec<_> = first_run.intersection(&second_run).collect();
+    assert!(
+        again.len() <= 2,
+        "{} segments were fetched in both runs; only the two in flight may be",
+        again.len()
+    );
+    assert!(
+        !work.exists(),
+        "a finished job takes its work directory away"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_ended_for_want_of_articles_resumes_and_asks_only_for_those() {
+    let source = files_source(&[("a.bin", 1_000_000), ("b.bin", 400_000)], 100_000);
+    let probe = Rig::plain(source.clone()).await;
+    let (first_lost, second_lost) = (probe.ids_of(0)[3].clone(), probe.ids_of(1)[1].clone());
+    drop(probe);
+    let rig = Rig::start(
+        source,
+        Faults {
+            missing: [first_lost.clone(), second_lost.clone()].into(),
+            ..Faults::default()
+        },
+        false,
+        3,
+    )
+    .await;
+    let (result, _) = rig.run_observed(fusenet::PostProcess::Unpack).await;
+    let work = match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments,
+            work_dir,
+            ..
+        } => {
+            assert_eq!(missing_segments, 2);
+            work_dir
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(work.join("files/a.bin").is_file() && work.join("files/b.bin").is_file());
+    let before = rig.server.stats();
+    rig.server.set_faults(Faults::default());
+
+    let (result, events) = rig.run_observed(fusenet::PostProcess::Unpack).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    assert_eq!(report.resumed_segments, 12);
+    assert_eq!(resumed(&events), Some((12, 1_200_000)));
+    for (file, name) in [(0, "a.bin"), (1, "b.bin")] {
+        assert_eq!(
+            sha256_file(&rig.output(name)),
+            rig.source.expected_sha256(file).unwrap(),
+            "{name}"
+        );
+    }
+    let again = fetched_since(&rig, &before);
+    assert_eq!(again, HashSet::from([first_lost, second_lost]));
+    assert!(!work.exists());
+}
+
+#[tokio::test]
+async fn articles_still_missing_on_the_second_run_are_still_reported_and_the_rest_is_kept() {
+    let source = files_source(&[("a.bin", 600_000)], 100_000);
+    let probe = Rig::plain(source.clone()).await;
+    let lost = probe.ids_of(0)[2].clone();
+    drop(probe);
+    let rig = Rig::start(
+        source,
+        Faults {
+            missing: [lost.clone()].into(),
+            ..Faults::default()
+        },
+        false,
+        3,
+    )
+    .await;
+    for run in 0..2 {
+        let (result, _) = rig.run_observed(fusenet::PostProcess::Unpack).await;
+        match result.unwrap_err() {
+            JobError::Incomplete {
+                missing_segments, ..
+            } => assert_eq!(missing_segments, 1, "run {run}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        rig.server.stats().body_count(&lost),
+        2,
+        "asked once per run"
+    );
+    for id in rig.ids_of(0).iter().filter(|id| **id != lost) {
+        assert_eq!(
+            rig.server.stats().body_count(id),
+            1,
+            "{id} is fetched once in all"
+        );
+    }
+}
+
+/// The whole job, interrupted after it was downloaded and moved to `files/`, with the journal
+/// as the run left it.
+async fn finished_but_incomplete(rig: &Rig) -> PathBuf {
+    match rig
+        .run_observed(fusenet::PostProcess::Unpack)
+        .await
+        .0
+        .unwrap_err()
+    {
+        JobError::Incomplete { work_dir, .. } => work_dir,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Where each record of a journal starts, and its tag.
+fn records(journal: &[u8]) -> Vec<(usize, u8)> {
+    let mut at = 0;
+    let mut found = Vec::new();
+    while at + 8 < journal.len() {
+        let length = u32::from_le_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
+        found.push((at, journal[at + 8]));
+        at += 8 + length;
+    }
+    found
+}
+
+fn post_with_a_hole() -> (ArticleSource, String) {
+    let source = files_source(&[("a.bin", 400_000), ("b.bin", 300_000)], 100_000);
+    let lost = source.message_id(1, 2);
+    (source, lost)
+}
+
+/// The numbers a test needs to see that nothing but the lost file and the hole were fetched.
+async fn rerun_after(rig: &Rig, lost: &str, tamper: impl FnOnce(&Path)) -> (u64, HashSet<String>) {
+    let work = finished_but_incomplete(rig).await;
+    rig.server.set_faults(Faults::default());
+    tamper(&work);
+    let before = rig.server.stats();
+    let (result, _) = rig.run_observed(fusenet::PostProcess::Unpack).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    for (file, name) in [(0, "a.bin"), (1, "b.bin")] {
+        assert_eq!(
+            sha256_file(&rig.output(name)),
+            rig.source.expected_sha256(file).unwrap(),
+            "{name}"
+        );
+    }
+    let fetched = fetched_since(rig, &before);
+    assert!(fetched.contains(lost));
+    (u64::from(report.resumed_segments), fetched)
+}
+
+async fn rig_with_a_hole() -> (Rig, String) {
+    let (source, lost) = post_with_a_hole();
+    let rig = Rig::start(
+        source,
+        Faults {
+            missing: [lost.clone()].into(),
+            ..Faults::default()
+        },
+        false,
+        3,
+    )
+    .await;
+    (rig, lost)
+}
+
+#[tokio::test]
+async fn a_process_that_died_after_moving_a_file_and_before_writing_it_down_refetches_that_file() {
+    let (rig, lost) = rig_with_a_hole().await;
+    let (resumed, fetched) = rerun_after(&rig, &lost, |work| {
+        let path = work.join("journal");
+        let journal = std::fs::read(&path).unwrap();
+        let (last_move, _) = records(&journal)
+            .into_iter()
+            .rev()
+            .find(|(_, tag)| *tag == 3)
+            .expect("a record of a file that moved");
+        std::fs::write(&path, &journal[..last_move]).unwrap();
+    })
+    .await;
+    assert!(
+        resumed < 6,
+        "{resumed}: the file that moved is not believed"
+    );
+    assert!(
+        fetched.len() > 1,
+        "the file whose move was lost is fetched again"
+    );
+}
+
+#[tokio::test]
+async fn a_process_that_died_between_linking_and_unlinking_a_moved_file_leaves_no_duplicate() {
+    let (rig, lost) = rig_with_a_hole().await;
+    let (resumed, fetched) = rerun_after(&rig, &lost, |work| {
+        std::fs::hard_link(work.join("files/a.bin"), work.join("partial/file-0")).unwrap();
+    })
+    .await;
+    assert_eq!(resumed, 6);
+    assert_eq!(fetched, HashSet::from([lost]));
+    let output = std::fs::read_dir(rig.scratch.out().join("job"))
+        .unwrap()
+        .count();
+    assert_eq!(output, 2, "one file per name, no copies");
+}
+
+#[tokio::test]
+async fn a_journal_cut_in_the_middle_of_a_record_resumes_from_the_records_before_it() {
+    let (rig, lost) = rig_with_a_hole().await;
+    let (resumed, fetched) = rerun_after(&rig, &lost, |work| {
+        let path = work.join("journal");
+        let journal = std::fs::read(&path).unwrap();
+        let (last, _) = *records(&journal).last().unwrap();
+        std::fs::write(&path, &journal[..last + 5]).unwrap();
+    })
+    .await;
+    assert!(resumed <= 6);
+    assert!(fetched.contains(&lost));
+}
+
+#[tokio::test]
+async fn a_flipped_byte_in_the_last_record_discards_that_record_and_nothing_else() {
+    let (rig, lost) = rig_with_a_hole().await;
+    let (resumed, _) = rerun_after(&rig, &lost, |work| {
+        let path = work.join("journal");
+        let mut journal = std::fs::read(&path).unwrap();
+        let last = journal.len() - 1;
+        journal[last] ^= 0x40;
+        std::fs::write(&path, journal).unwrap();
+    })
+    .await;
+    assert!(resumed >= 1, "the records before it are believed");
+}
+
+#[tokio::test]
+async fn a_lost_journal_starts_the_job_over_and_still_ends_with_the_right_bytes() {
+    let (rig, lost) = rig_with_a_hole().await;
+    let (resumed, fetched) = rerun_after(&rig, &lost, |work| {
+        std::fs::remove_file(work.join("journal")).unwrap();
+    })
+    .await;
+    assert_eq!(resumed, 0);
+    assert_eq!(fetched.len(), 7, "every article is asked for again");
+}
+
+#[tokio::test]
+async fn a_file_that_vanished_from_the_work_directory_is_fetched_again() {
+    let (rig, lost) = rig_with_a_hole().await;
+    let (resumed, fetched) = rerun_after(&rig, &lost, |work| {
+        std::fs::remove_file(work.join("files/a.bin")).unwrap();
+    })
+    .await;
+    assert_eq!(resumed, 2, "only b.bin's articles are still there");
+    assert_eq!(fetched.len(), 5, "a.bin's four and the hole");
+}
+
+#[tokio::test]
+async fn a_work_directory_holding_another_nzb_is_refused_and_left_alone() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    let id = interrupted_after(&rig, 300_000).await;
+    let work = work_dir_of(&rig, id);
+    std::fs::write(work.join("job.nzb"), b"something else").unwrap();
+    let before = std::fs::read(work.join("partial/file-0")).unwrap();
+    let engine = second_engine(&rig);
+    let error = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, SubmitError::WorkDirMismatch { path, .. } if *path == work),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(work.join("partial/file-0")).unwrap(), before);
+    assert_eq!(
+        std::fs::read(work.join("job.nzb")).unwrap(),
+        b"something else"
+    );
+}
+
+#[tokio::test]
+async fn a_journal_that_belongs_to_another_job_is_refused_and_left_alone() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    let id = interrupted_after(&rig, 300_000).await;
+    let work = work_dir_of(&rig, id);
+    let mut journal = std::fs::read(work.join("journal")).unwrap();
+    journal[8 + 3] ^= 0xff;
+    let header_length = u32::from_le_bytes(journal[..4].try_into().unwrap()) as usize;
+    let payload_crc = fix_crc(&journal[8..8 + header_length]);
+    journal[4..8].copy_from_slice(&payload_crc.to_le_bytes());
+    std::fs::write(work.join("journal"), &journal).unwrap();
+    let engine = second_engine(&rig);
+    let error = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, SubmitError::WorkDirMismatch { path, .. } if *path == work),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(work.join("journal")).unwrap(), journal);
+}
+
+/// The CRC-32 of `payload`, so a test can alter a record and keep it whole.
+fn fix_crc(payload: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for byte in payload {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+#[tokio::test]
+async fn a_job_that_is_running_cannot_be_started_again_from_another_engine() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let work = work_dir_of(&rig, handle.id());
+    let other = second_engine(&rig);
+    let error = other
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, SubmitError::WorkDirInUse { path } if *path == work),
+        "{error}"
+    );
+    handle.cancel().await;
+    let _ = patiently(handle.wait()).await;
+    assert!(!work.exists());
+}
+
+#[tokio::test]
+async fn cancelling_a_resumed_job_deletes_the_work_directory_it_took_over() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    let id = interrupted_after(&rig, 500_000).await;
+    let work = work_dir_of(&rig, id);
+    assert!(work.is_dir());
+    let engine = second_engine(&rig);
+    let handle = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    until("the resumed bytes", || {
+        progress.borrow().bytes_done >= 500_000
+    })
+    .await;
+    handle.cancel().await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Cancelled)
+    ));
+    assert!(!work.exists());
+}
+
+#[tokio::test]
+async fn pausing_writes_the_journal_so_a_kill_while_paused_loses_nothing() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    let mut config = engine_config(&rig.server, false, rig.scratch.work(), 2);
+    config.tuning.journal_flush_interval = Duration::from_secs(3600);
+    config.tuning.journal_flush_records = 100_000;
+    let engine = Engine::new(config).unwrap();
+    let handle = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let work = work_dir_of(&rig, handle.id());
+    let progress = handle.progress();
+    until("some bytes", || progress.borrow().bytes_done >= 400_000).await;
+    let done_records = || {
+        let journal = std::fs::read(work.join("journal")).unwrap();
+        records(&journal)
+            .iter()
+            .filter(|(_, tag)| *tag == 2)
+            .count()
+    };
+    assert_eq!(
+        done_records(),
+        0,
+        "nothing is written before it is asked for"
+    );
+    handle.pause().await;
+    let written = progress.borrow().segments_done as usize;
+    assert!(written >= 8);
+    until("the journal to hold what was written", || {
+        done_records() >= written
+    })
+    .await;
+    handle.cancel().await;
+    let _ = patiently(handle.wait()).await;
+}

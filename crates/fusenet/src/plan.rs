@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use fusenet_nzb::{FileKind, Nzb};
+use sha2::{Digest, Sha256};
 
 use crate::error::SubmitError;
 use crate::ids::FileIndex;
@@ -46,6 +47,9 @@ pub(crate) struct Plan {
     /// Whether the post carries PAR2 data of any kind, by the NZB's file names.
     pub(crate) has_par2: bool,
     pub(crate) skipped: Vec<SkippedFile>,
+    /// A digest of every file's segment count and message-ids in order, so a journal can tell
+    /// whether the numbering it recorded is the one this plan has.
+    pub(crate) layout: [u8; 32],
 }
 
 impl Plan {
@@ -94,6 +98,7 @@ impl Plan {
             scheduled.fold(0u64, |sum, file| sum.saturating_add(file.estimated_bytes));
         let has_par2 = nzb.files.iter().any(|file| file.kind != FileKind::Payload);
         let segment_counts = files.iter().map(|file| file.segments).collect();
+        let layout = layout_digest(&nzb);
         Ok(Self {
             nzb,
             files,
@@ -103,8 +108,21 @@ impl Plan {
             bytes_estimate,
             has_par2,
             skipped,
+            layout,
         })
     }
+}
+
+fn layout_digest(nzb: &Nzb) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    for file in &nzb.files {
+        hasher.update((file.segments.len() as u64).to_le_bytes());
+        for segment in &file.segments {
+            hasher.update(segment.message_id.as_str().as_bytes());
+            hasher.update([0]);
+        }
+    }
+    hasher.finalize().into()
 }
 
 #[cfg(test)]

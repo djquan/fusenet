@@ -6,18 +6,34 @@ use std::path::PathBuf;
 pub use fusenet_nntp::{Credentials, TlsMode, TlsRoots};
 
 use crate::ids::ServerId;
+use crate::segments::MAX_SERVERS;
+use crate::tuning::Tuning;
 
 /// What an [`Engine`](crate::Engine) needs before it can download anything.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// The usenet servers to fetch from. This version fetches from exactly one.
+    /// The usenet servers to fetch from, at most 16. A server with a lower
+    /// [`priority`](ServerConfig::priority) is asked first.
     pub servers: Vec<ServerConfig>,
     /// Where in-progress jobs live, one directory per job.
     pub work_dir: PathBuf,
-    /// Cap on the download speed. Not supported yet: setting it makes [`Engine::new`] fail.
-    ///
-    /// [`Engine::new`]: crate::Engine::new
+    /// Cap on the download speed, counted in bytes read from the servers, over all of them.
+    /// It is held to the nearest article: a job may run one article ahead of the average.
     pub rate_limit: Option<ByteRate>,
+    /// Timeouts, retries and backoff. The defaults suit a download.
+    pub tuning: Tuning,
+}
+
+impl Config {
+    /// A config for `servers` and `work_dir` with no rate limit and the default tuning.
+    pub fn new(servers: Vec<ServerConfig>, work_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            servers,
+            work_dir: work_dir.into(),
+            rate_limit: None,
+            tuning: Tuning::default(),
+        }
+    }
 }
 
 /// One usenet server.
@@ -35,8 +51,9 @@ pub struct ServerConfig {
     pub credentials: Option<Credentials>,
     /// How many connections the engine may open to this server. Must not be zero.
     pub max_connections: u16,
-    /// 0 is a primary server; higher values are fill servers tried only when a lower one lacks
-    /// the article. With a single server it makes no difference.
+    /// 0 is a primary server; higher values are fill servers tried only when every server with
+    /// a lower value lacks the article, or cannot be reached. Servers with the same value share
+    /// the work. A fill server opens connections only while there is something it is asked for.
     pub priority: u8,
     /// Commands in flight per connection. Only 1 is supported yet.
     pub pipeline_depth: u8,
@@ -76,18 +93,20 @@ impl ByteRate {
 }
 
 /// Why [`Engine::new`](crate::Engine::new) refused a [`Config`]. Options that are not
-/// implemented yet are errors here, not settings that silently do nothing.
+/// implemented are errors here, not settings that silently do nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
     /// `servers` is empty.
     #[error("no server is configured")]
     NoServers,
-    /// More than one server is configured.
-    #[error("{count} servers are configured, but fetching from more than one is not supported yet")]
-    MultipleServers {
+    /// More servers are configured than a job can track.
+    #[error("{count} servers are configured, but at most {max} are supported")]
+    TooManyServers {
         /// How many servers the config lists.
         count: usize,
+        /// The most there can be.
+        max: usize,
     },
     /// A server may open no connections at all.
     #[error("server {server} allows no connections")]
@@ -95,9 +114,6 @@ pub enum ConfigError {
         /// The offending server.
         server: ServerId,
     },
-    /// `rate_limit` is set.
-    #[error("limiting the download rate is not supported yet")]
-    RateLimitUnsupported,
     /// `pipeline_depth` is not 1.
     #[error("server {server} asks for a pipeline depth of {depth}; only 1 is supported yet")]
     PipeliningUnsupported {
@@ -132,13 +148,15 @@ pub enum ConfigError {
 impl Config {
     /// Checks everything that does not need the network.
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        if self.rate_limit.is_some() {
-            return Err(ConfigError::RateLimitUnsupported);
-        }
         match self.servers.len() {
             0 => return Err(ConfigError::NoServers),
-            1 => {}
-            count => return Err(ConfigError::MultipleServers { count }),
+            count if count > MAX_SERVERS => {
+                return Err(ConfigError::TooManyServers {
+                    count,
+                    max: MAX_SERVERS,
+                });
+            }
+            _ => {}
         }
         for (position, server) in self.servers.iter().enumerate() {
             let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
@@ -170,11 +188,7 @@ mod tests {
     use super::*;
 
     fn config(servers: Vec<ServerConfig>) -> Config {
-        Config {
-            servers,
-            work_dir: PathBuf::from("work"),
-            rate_limit: None,
-        }
+        Config::new(servers, "work")
     }
 
     fn server() -> ServerConfig {
@@ -195,8 +209,8 @@ mod tests {
         };
         assert_eq!(config(vec![]).validate(), Err(ConfigError::NoServers));
         assert_eq!(
-            config(vec![server(), server()]).validate(),
-            Err(ConfigError::MultipleServers { count: 2 })
+            config(vec![server(); 17]).validate(),
+            Err(ConfigError::TooManyServers { count: 17, max: 16 })
         );
         assert_eq!(
             with(|s| s.max_connections = 0),
@@ -232,14 +246,24 @@ mod tests {
         );
         let mut limited = config(vec![server()]);
         limited.rate_limit = ByteRate::new(1_000_000);
-        assert_eq!(limited.validate(), Err(ConfigError::RateLimitUnsupported));
+        assert_eq!(
+            limited.validate(),
+            Ok(()),
+            "a rate limit is a setting like any other"
+        );
     }
 
     #[test]
-    fn a_fill_priority_on_the_only_server_changes_nothing_and_is_accepted() {
-        let mut only = server();
-        only.priority = 3;
-        assert_eq!(config(vec![only]).validate(), Ok(()));
+    fn several_servers_with_any_priorities_are_valid_up_to_sixteen() {
+        let mut backup = server();
+        backup.priority = 3;
+        assert_eq!(config(vec![server(), backup.clone()]).validate(), Ok(()));
+        assert_eq!(config(vec![backup; 16]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn the_default_tuning_is_the_plans() {
+        assert_eq!(config(vec![server()]).tuning, Tuning::default());
     }
 
     #[test]

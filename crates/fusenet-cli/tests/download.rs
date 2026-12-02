@@ -163,7 +163,7 @@ async fn an_output_directory_that_exists_is_refused_with_exit_2_before_anything_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_articles_without_par2_exit_4_and_keep_the_partial_files() {
+async fn missing_articles_without_par2_exit_4_and_a_rerun_resumes_what_was_kept() {
     let source = files_source(&[("a.bin", 450_000), ("b.bin", 100_000)], 100_000);
     let rig = Rig::start(
         source.clone(),
@@ -210,18 +210,20 @@ async fn missing_articles_without_par2_exit_4_and_keep_the_partial_files() {
         450_000
     );
     let again = rig.download(&["--json"]).await;
-    assert_eq!(
-        again.code(),
-        2,
-        "rerunning finds the earlier run's work directory"
-    );
-    assert!(
-        again
-            .last_event()
-            .get("message")
-            .str()
-            .contains("delete it to start over")
-    );
+    assert_eq!(again.code(), 4, "the same articles are still missing");
+    let resumed = again
+        .events()
+        .into_iter()
+        .find(|event| event.event() == "resumed")
+        .expect("the rerun continues the earlier run");
+    assert_eq!(resumed.get("segments").uint(), 4);
+    assert_eq!(resumed.get("bytes").uint(), 400_000);
+    let asked = |part| {
+        rig.server
+            .stats()
+            .body_count(&rig.source.message_id(0, part))
+    };
+    assert_eq!((asked(1), asked(2), asked(5)), (1, 2, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -407,16 +409,8 @@ async fn a_password_in_a_config_others_can_read_earns_a_warning_but_still_works(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn things_the_engine_cannot_do_yet_are_refused_with_exit_2() {
+async fn a_rate_that_is_not_a_rate_exits_2_in_the_flag_and_in_the_config() {
     let rig = Rig::plain(files_source(&[("a.bin", 120_000)], 100_000)).await;
-    let rate = rig.download(&["--rate", "10MB/s", "--json"]).await;
-    assert_eq!(rate.code(), 2);
-    assert!(
-        rate.last_event()
-            .get("message")
-            .str()
-            .contains("not supported yet")
-    );
     let bad_rate = rig.download(&["--rate", "fast"]).await;
     assert_eq!(bad_rate.code(), 2);
     assert!(
@@ -424,27 +418,17 @@ async fn things_the_engine_cannot_do_yet_are_refused_with_exit_2() {
         "{}",
         bad_rate.stderr()
     );
-    let second_server = rig.config(&Setup {
-        extra: "\n[[server]]\nhost = \"127.0.0.1\"\npriority = 1\ntls = false\n".into(),
-        ..rig.setup()
-    });
-    let two = rig.download_with(&second_server, &[], &[]).await;
-    assert_eq!(two.code(), 2);
-    assert!(
-        two.stderr().contains("more than one is not supported yet"),
-        "{}",
-        two.stderr()
-    );
-    assert_eq!(rig.server.stats().connections_opened, 0);
-    let in_config = rig.config(&Setup {
-        extra: String::new(),
-        ..rig.setup()
-    });
+    let in_config = rig.config(&rig.setup());
     let text = std::fs::read_to_string(&in_config).unwrap();
-    std::fs::write(&in_config, format!("rate_limit = \"5MB/s\"\n{text}")).unwrap();
+    std::fs::write(&in_config, format!("rate_limit = \"quickly\"\n{text}")).unwrap();
     let limited = rig.download_with(&in_config, &[], &[]).await;
     assert_eq!(limited.code(), 2);
-    assert!(limited.stderr().contains("not supported yet"));
+    assert!(
+        limited.stderr().contains("rate_limit"),
+        "{}",
+        limited.stderr()
+    );
+    assert_eq!(rig.server.stats().connections_opened, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -574,8 +558,14 @@ async fn ctrl_c_stops_the_job_cleanly_with_exit_130_and_keeps_the_partial_files(
     assert_eq!(failure.get("exit_code").uint(), 130);
     let kept: Vec<_> = std::fs::read_dir(rig.scratch.work()).unwrap().collect();
     assert_eq!(kept.len(), 1);
-    let partial = kept[0].as_ref().unwrap().path().join("files/a.bin");
-    assert_eq!(std::fs::metadata(&partial).unwrap().len(), 6_000_000);
+    let work = kept[0].as_ref().unwrap().path();
+    assert_eq!(
+        std::fs::metadata(work.join("partial/file-0"))
+            .unwrap()
+            .len(),
+        6_000_000
+    );
+    assert!(work.join("journal").is_file());
     assert!(!rig.scratch.out().join("post").exists());
 }
 
@@ -617,4 +607,50 @@ async fn a_closed_stdout_ends_the_process_with_the_io_exit_code_instead_of_a_pan
     assert_eq!(code, Some(7), "{stderr}");
     assert!(stderr.contains("cannot write to stdout"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rate_flag_holds_the_download_to_the_limit() {
+    let rig = Rig::plain(files_source(&[("a.bin", 4 * 1024 * 1024)], 512 * 1024)).await;
+    let started = std::time::Instant::now();
+    let run = rig
+        .download(&["--json", "--download-only", "--rate", "1MiB/s"])
+        .await;
+    let took = started.elapsed();
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(sha256_file(&rig.output("a.bin")), rig.expected(0));
+    assert!(
+        took >= std::time::Duration::from_millis(3300),
+        "4 MiB at 1 MiB/s took only {took:?}"
+    );
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
+    let rig = Rig::plain(files_source(&[("a.bin", 3 * 1024 * 1024)], 512 * 1024)).await;
+    let config = rig.config(&rig.setup());
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("rate_limit = \"1MiB/s\"\n{text}")).unwrap();
+    let started = std::time::Instant::now();
+    let slow = rig
+        .download_with(&config, &["--json", "--download-only"], &[])
+        .await;
+    assert_eq!(slow.code(), 0, "{}", slow.stderr());
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(2200),
+        "{:?}",
+        started.elapsed()
+    );
+    std::fs::remove_dir_all(rig.scratch.out()).unwrap();
+    let started = std::time::Instant::now();
+    let fast = rig
+        .download_with(
+            &config,
+            &["--json", "--download-only", "--rate", "500MiB/s"],
+            &[],
+        )
+        .await;
+    assert_eq!(fast.code(), 0, "{}", fast.stderr());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }

@@ -1,5 +1,7 @@
 //! What a running job tells its observers: a progress snapshot and a stream of events.
 
+use std::time::Duration;
+
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
@@ -85,6 +87,14 @@ pub enum JobEvent {
         /// The name the file has now.
         to: String,
     },
+    /// The job continues an earlier run: its work directory holds segments that are already
+    /// in their files, and they are not fetched again. Sent once, right after the job starts.
+    Resumed {
+        /// How many segments the earlier run left in their files.
+        segments: u32,
+        /// How many decoded bytes they are.
+        bytes: u64,
+    },
     /// Verification found damage that PAR2 recovery blocks can repair, or cannot.
     RepairPlanned {
         /// Slices to rebuild, each needing one recovery block.
@@ -141,12 +151,34 @@ pub enum JobWarning {
         /// The segment.
         segment: SegmentIndex,
     },
-    /// A connection ended and was not replaced.
+    /// A connection failed, or could not be made. The engine reconnects after a wait that
+    /// grows with every failure in a row. Reported once for each run of failures.
     ConnectionLost {
         /// The server.
         server: ServerId,
         /// Why.
         failure: ServerFailure,
+    },
+    /// A server failed to deliver anything for too long, so it gets no connections for a
+    /// while. What only it can serve waits; what others can serve goes on.
+    ServerPenalised {
+        /// The server.
+        server: ServerId,
+        /// How long it is left alone.
+        duration: Duration,
+    },
+    /// A server refused a connection because it has too many, so the engine uses fewer.
+    ConnectionLimit {
+        /// The server.
+        server: ServerId,
+        /// How many connections the engine now allows itself.
+        connections: u16,
+    },
+    /// The resume journal could not be written. The download goes on, but a rerun cannot
+    /// resume from the point the job has reached.
+    JournalFailed {
+        /// What the OS said.
+        reason: String,
     },
     /// The post has PAR2 files but none holds a usable recovery set, so nothing could be
     /// verified. Per-article checksums are all that vouch for the files.
@@ -188,6 +220,9 @@ pub enum MissingReason {
     Corrupt(CorruptReason),
     /// The article contradicted the name or size the other articles of its file agreed on.
     Outlier,
+    /// Every server that was asked failed in ways that may pass (timeouts, resets, replies that
+    /// are not answers) more often than the engine retries.
+    ServerFailed,
 }
 
 /// What is wrong with an article that arrived.

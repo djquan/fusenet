@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 /// What goes wrong. Everything defaults to "nothing", and [`TestServer::set_faults`] swaps the
 /// whole set while the server runs; sessions see the change on their next command.
@@ -49,14 +50,23 @@ pub struct Faults {
     /// `BODY` and `STAT` by message-id answer `412` until the session has selected this group.
     /// `GROUP` with any other name answers `411`.
     pub require_group: Option<String>,
+    /// The connection is closed, without a reply, on the first this many `BODY` requests for
+    /// each of these ids. Later requests are served.
+    pub drop_first_bodies: HashMap<String, u32>,
+    /// New sessions are closed at once, before the greeting: a server that is down while its
+    /// port still answers.
+    pub close_new_sessions: bool,
     /// New sessions get no greeting.
     pub stall_greeting: bool,
     /// On a TLS server, new sessions never answer the TLS handshake.
     pub stall_tls_handshake: bool,
 }
 
-/// How many `BODY` requests [`Stats::body_order`] remembers.
+/// How many `BODY` requests [`Stats::body_order`] and [`Stats::body_times`] remember.
 pub const BODY_ORDER_LIMIT: usize = 1024;
+
+/// How many sessions [`Stats::connection_times`] remembers.
+pub const CONNECTION_TIMES_LIMIT: usize = 4096;
 
 /// What the server has seen, from the moment it started.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,6 +76,8 @@ pub struct Stats {
     pub connections_refused: u64,
     /// The most sessions open at once.
     pub peak_connections: u64,
+    /// Sessions the client ended with `QUIT`.
+    pub quits: u64,
     /// `AUTHINFO` attempts that reached a verdict.
     pub auth_attempts: u64,
     pub auth_successes: u64,
@@ -75,6 +87,11 @@ pub struct Stats {
     /// The message-ids of the first [`BODY_ORDER_LIMIT`] `BODY` requests, in the order the
     /// server received them across all sessions.
     pub body_order: Vec<String>,
+    /// When each of those requests arrived, as time since the server started.
+    pub body_times: Vec<Duration>,
+    /// When each of the first [`CONNECTION_TIMES_LIMIT`] sessions that were not turned away at
+    /// the greeting began, as time since the server started.
+    pub connection_times: Vec<Duration>,
     /// `STAT` requests per message-id.
     pub stats: HashMap<String, u64>,
 }

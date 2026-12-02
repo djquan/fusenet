@@ -94,13 +94,19 @@ fn read_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 
 fn write_stats(server: &TestServer, path: &Path) -> std::io::Result<()> {
     let stats = server.stats();
-    let text = format!(
-        "connections_opened={}\npeak_connections={}\nauth_successes={}\nbodies={}\n",
+    let mut text = format!(
+        "connections_opened={}\npeak_connections={}\nauth_successes={}\nquits={}\nbodies={}\n",
         stats.connections_opened,
         stats.peak_connections,
         stats.auth_successes,
+        stats.quits,
         stats.total_bodies(),
     );
+    let mut asked: Vec<_> = stats.bodies.iter().collect();
+    asked.sort();
+    for (id, count) in asked {
+        text.push_str(&format!("body {id}={count}\n"));
+    }
     let partial = path.with_extension("partial");
     std::fs::write(&partial, text)?;
     std::fs::rename(partial, path)

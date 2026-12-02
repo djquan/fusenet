@@ -4,36 +4,54 @@
 //! cancel arrive as messages to it. Everything it decides happens in plain synchronous
 //! handlers, one message at a time, so there is no lock to take and no state to race on.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use fusenet_nntp::{ArticleId, Connector};
+use fusenet_nntp::ArticleId;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 
 use crate::buffers::BufferPool;
+use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
-use crate::finish;
+use crate::finish::{self, PublishError};
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
+use crate::journal::Journal;
 use crate::layout::{self, Placed};
+use crate::limiter::TokenBucket;
 use crate::messages::{
-    Assignment, ConnId, ConnectionLost, Control, FinalFile, FinalizeReport, Finished, Inbound,
+    Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Phase,
     WriteReport, WriterCommand,
 };
 use crate::names::{NameRegistry, generated_file_name};
 use crate::options::PostProcess;
 use crate::plan::Plan;
-use crate::report::{JobReport, MissingSegment, OutputFile, ServerReport, StageTimings};
-use crate::segments::{BadMove, FactsId, SegRef, SegmentState, SegmentTable, ServerSet, WorkQueue};
+use crate::report::{JobReport, MissingSegment, OutputFile, StageTimings};
+use crate::resume::Resume;
+use crate::segments::{
+    BadMove, FactsId, Fate, SegRef, SegmentState, SegmentTable, ServerSet, Setback, WorkQueue,
+};
+use crate::servers::{ServerRuntime, ServerState, Verdict};
 use crate::state::JobState;
 use crate::tally::{OVERFLOW, Tally};
+use crate::tuning::{Tuning, jittered, mix};
 use crate::workdir::WorkDir;
 use crate::writer;
+
+mod ending;
+mod outcomes;
+mod resuming;
+mod trouble;
 
 /// How often progress is published.
 const TICK: Duration = Duration::from_millis(200);
@@ -48,21 +66,16 @@ const WRITERS: usize = 2;
 /// write queue bound of PLAN 7.4).
 const BUFFERS_PER_CONNECTION: usize = 3;
 
-/// A server the engine can open connections to.
-#[derive(Clone)]
-pub(crate) struct ServerRuntime {
-    pub(crate) id: ServerId,
-    pub(crate) connector: Arc<Connector>,
-    pub(crate) max_connections: u16,
-}
-
 /// What the engine lends a job for its whole life.
 pub(crate) struct Resources {
+    /// By server id, which is the server's position in the configuration.
     pub(crate) servers: Vec<ServerRuntime>,
     /// One permit: the engine runs one job at a time, so no server sees more connections than
     /// its limit.
     pub(crate) turn: Arc<Semaphore>,
     pub(crate) shutdown: watch::Receiver<bool>,
+    pub(crate) tuning: Tuning,
+    pub(crate) rate_limit: Option<ByteRate>,
 }
 
 /// The job's channels, made by `submit` so the handle exists before the scheduler runs.
@@ -82,6 +95,8 @@ pub(crate) struct Job {
     pub(crate) post_process: PostProcess,
     pub(crate) plan: Plan,
     pub(crate) work: WorkDir,
+    /// What an earlier run left in the work directory.
+    pub(crate) resume: Resume,
 }
 
 /// Why the job stopped before it finished.
@@ -99,8 +114,14 @@ impl From<BadMove> for Stop {
 
 /// A connection task as the scheduler sees it.
 struct Slot {
+    server: ServerId,
     mailbox: Option<mpsc::Sender<Assignment>>,
+    /// Whether the task holds a socket.
     open: bool,
+    /// Never given work again: the server allows fewer connections than were configured.
+    parked: bool,
+    /// Failures in a row, for this connection's backoff.
+    failures: u32,
 }
 
 /// What the scheduler knows about one file.
@@ -133,16 +154,12 @@ struct Counters {
     /// Files whose finalize request has no answer yet.
     finalizing: u32,
     open_connections: u32,
-    live_tasks: u32,
+    /// Connections that have an article to fetch.
+    fetching: u32,
+    /// Segments decoded and not yet written.
+    writing: u32,
     /// Files whose articles wrote the same bytes twice, or left bytes nobody accounts for.
     inconsistent_files: u32,
-}
-
-#[derive(Default)]
-struct ServerStats {
-    articles_fetched: u32,
-    articles_missing: u32,
-    bytes_fetched: u64,
 }
 
 /// A moving average of decoded bytes per second.
@@ -181,6 +198,7 @@ impl RateMeter {
 pub(crate) struct Scheduler {
     job: Job,
     resources: Resources,
+    tuning: Tuning,
     inbox: mpsc::Receiver<Inbound>,
     inbox_tx: mpsc::Sender<Inbound>,
     progress: watch::Sender<Progress>,
@@ -193,22 +211,48 @@ pub(crate) struct Scheduler {
     names: NameRegistry,
     pool: BufferPool,
 
+    /// By server id.
+    servers: Vec<ServerState>,
+    /// Server ids, the ones that outrank the others first.
+    order: Vec<ServerId>,
+    /// The servers that can still be asked, now or later.
+    usable: ServerSet,
+    /// By server id: the servers that outrank it and can be given work now. Fresh segments are
+    /// the business of the highest ranking servers only; a server behind them takes what they
+    /// have been asked and could not deliver.
+    outranking: Vec<ServerSet>,
     slots: Vec<Slot>,
-    idle: VecDeque<ConnId>,
+    /// Connections that failed, and the time they may try again.
+    delayed: BinaryHeap<Reverse<(Instant, ConnId)>>,
     tasks: JoinSet<()>,
     writer_senders: Vec<std::sync::mpsc::Sender<WriterCommand>>,
     writer_joins: Vec<JoinHandle<()>>,
     turn: Option<OwnedSemaphorePermit>,
 
     counters: Counters,
-    server_stats: ServerStats,
-    failures: Vec<(ServerId, ServerFailure)>,
     meter: RateMeter,
     started: Instant,
+    /// When an article last arrived or was answered for, or the job last started or resumed.
+    last_progress: Instant,
+    /// The caller cancelled while the job was closing, which `complete` then honours.
+    cancel_requested: bool,
+    journal: Journal,
+    /// Files whose records from an earlier run are void.
+    journal_lost: Vec<FileIndex>,
+    /// Segments an earlier run left in their files.
+    resumed: u32,
+    /// Files that were whole when an earlier run ended, which have yet to be settled.
+    whole_at_start: Vec<FileIndex>,
+    limiter: Option<TokenBucket>,
+    /// While the speed limit holds the next article back, when it lets it go.
+    rate_wait: Option<Instant>,
+    /// Decides the jitter of backoffs. Differs between processes, so engines that fail
+    /// together do not retry together.
+    seed: u64,
 }
 
 impl Scheduler {
-    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring) -> Self {
+    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring, journal: Journal) -> Self {
         let plan = &job.plan;
         let mut table = SegmentTable::new(&plan.segment_counts);
         let mut files: Vec<FileState> = plan.files.iter().map(|_| FileState::default()).collect();
@@ -246,12 +290,32 @@ impl Scheduler {
                 }
             }
         }
+        let to_fetch: u32 = plan
+            .order
+            .iter()
+            .map(|file| plan.files[file.index()].segments)
+            .sum();
+        let servers: Vec<ServerState> = resources
+            .servers
+            .iter()
+            .map(|runtime| {
+                let count = u32::from(runtime.max_connections).min(to_fetch).max(1);
+                ServerState::new(runtime.clone(), u16::try_from(count).unwrap_or(u16::MAX))
+            })
+            .collect();
+        let mut order: Vec<ServerId> = servers.iter().map(ServerState::id).collect();
+        order.sort_by_key(|&id| servers[id.get() as usize].runtime.priority);
         let queue = WorkQueue::new(plan.order.clone(), plan.segment_counts.clone());
         let initial = Progress::new(JobState::Queued, counters.bytes_total, plan.segments_total);
         let _ = wiring.progress.send_replace(initial);
-        Self {
+        let tuning = resources.tuning.clone();
+        let limiter = resources
+            .rate_limit
+            .map(|rate| TokenBucket::new(rate, Instant::now()));
+        let mut scheduler = Self {
             job,
             resources,
+            tuning,
             inbox: wiring.inbox,
             inbox_tx: wiring.inbox_tx,
             progress: wiring.progress,
@@ -262,18 +326,32 @@ impl Scheduler {
             files,
             names: NameRegistry::default(),
             pool: BufferPool::new(0),
+            outranking: vec![ServerSet::default(); servers.len()],
+            servers,
+            order,
+            usable: ServerSet::default(),
             slots: Vec::new(),
-            idle: VecDeque::new(),
+            delayed: BinaryHeap::new(),
             tasks: JoinSet::new(),
             writer_senders: Vec::new(),
             writer_joins: Vec::new(),
             turn: None,
             counters,
-            server_stats: ServerStats::default(),
-            failures: Vec::new(),
             meter: RateMeter::new(),
             started: Instant::now(),
-        }
+            last_progress: Instant::now(),
+            cancel_requested: false,
+            journal,
+            journal_lost: Vec::new(),
+            resumed: 0,
+            whole_at_start: Vec::new(),
+            limiter,
+            rate_wait: None,
+            seed: RandomState::new().hash_one(0u8),
+        };
+        scheduler.refresh(Instant::now());
+        scheduler.restore();
+        scheduler
     }
 
     /// Runs the job to its end.
@@ -287,6 +365,7 @@ impl Scheduler {
     async fn drive(&mut self) -> Result<(), Stop> {
         let start_paused = self.await_turn().await?;
         self.started = Instant::now();
+        self.last_progress = self.started;
         self.enter(JobState::Downloading)?;
         if self.job.post_process != PostProcess::DownloadOnly {
             self.warn(JobWarning::PostProcessingUnavailable {
@@ -295,9 +374,11 @@ impl Scheduler {
         }
         self.start_writers();
         self.start_connections();
+        self.resume_from_earlier_run()?;
         if start_paused {
             self.enter(JobState::Paused)?;
         }
+        self.assign()?;
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -307,12 +388,16 @@ impl Scheduler {
             if self.state == JobState::Downloading && self.is_done() {
                 return Ok(());
             }
+            let wake = self.next_wake();
             tokio::select! {
                 message = self.inbox.recv() => match message {
                     Some(message) => self.handle(message)?,
                     None => return Err(internal("the job's inbox closed")),
                 },
-                _ = tick.tick() => self.publish(),
+                _ = tick.tick() => {
+                    self.publish();
+                    self.check_stall()?;
+                }
                 Some(ended) = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Err(error) = ended
                         && error.is_panic()
@@ -325,6 +410,7 @@ impl Scheduler {
                         return Err(Stop::Interrupted);
                     }
                 }
+                () = sleep_until(wake) => self.assign()?,
             }
         }
     }
@@ -386,56 +472,89 @@ impl Scheduler {
         }
     }
 
+    /// Starts the connection tasks of every server. They hold no socket until they are given
+    /// an article, so a fill server that is never asked never connects.
     fn start_connections(&mut self) {
-        let Some(server) = self.resources.servers.first().cloned() else {
-            return;
-        };
-        let to_fetch: u32 = self
-            .job
-            .plan
-            .order
-            .iter()
-            .map(|file| self.job.plan.files[file.index()].segments)
-            .sum();
-        let count = usize::from(server.max_connections)
-            .min(to_fetch as usize)
-            .max(1);
-        self.pool = BufferPool::new(count * BUFFERS_PER_CONNECTION);
         let writers: Arc<[_]> = self.writer_senders.clone().into();
-        for id in 0..count {
-            let (mailbox_tx, mailbox_rx) = mpsc::channel(1);
-            let context = connection::Context {
-                id,
-                connector: Arc::clone(&server.connector),
-                inbox: self.inbox_tx.clone(),
-                writers: Arc::clone(&writers),
+        let first_rank = self
+            .servers
+            .iter()
+            .map(|server| server.runtime.priority)
+            .min()
+            .unwrap_or(0);
+        for position in 0..self.servers.len() {
+            let runtime = self.servers[position].runtime.clone();
+            let idle_hangup = if runtime.priority == first_rank {
+                self.tuning.idle_hangup
+            } else {
+                self.tuning.backup_idle_hangup
             };
-            self.tasks.spawn(connection::run(context, mailbox_rx));
-            self.slots.push(Slot {
-                mailbox: Some(mailbox_tx),
-                open: false,
-            });
-            self.counters.live_tasks += 1;
+            for _ in 0..self.servers[position].target() {
+                let conn = self.slots.len();
+                let (mailbox_tx, mailbox_rx) = mpsc::channel(1);
+                let context = connection::Context {
+                    id: conn,
+                    connector: Arc::clone(&runtime.connector),
+                    inbox: self.inbox_tx.clone(),
+                    writers: Arc::clone(&writers),
+                    idle_hangup,
+                };
+                self.tasks.spawn(connection::run(context, mailbox_rx));
+                self.slots.push(Slot {
+                    server: runtime.id,
+                    mailbox: Some(mailbox_tx),
+                    open: false,
+                    parked: false,
+                    failures: 0,
+                });
+                self.servers[position].make_idle(conn, false);
+            }
         }
+        self.pool = BufferPool::new(self.slots.len() * BUFFERS_PER_CONNECTION);
     }
 
     fn handle(&mut self, message: Inbound) -> Result<(), Stop> {
         match message {
-            Inbound::Connected { conn } => self.set_open(conn, true),
-            Inbound::Disconnected { conn } => self.set_open(conn, false),
-            Inbound::Ready { conn, finished } => {
-                if let Some(finished) = finished {
-                    self.finished(finished)?;
+            Inbound::Connected { conn } => {
+                self.set_open(conn, true);
+                if let Some(server) = self.server_of(conn) {
+                    self.state_mut(server).note_connected();
                 }
-                self.idle.push_back(conn);
+            }
+            Inbound::Disconnected { conn } => {
+                self.set_open(conn, false);
+                if let Some(server) = self.server_of(conn) {
+                    self.state_mut(server).note_hung_up(conn);
+                }
+            }
+            Inbound::Ready { conn, finished } => {
+                self.counters.fetching = self.counters.fetching.saturating_sub(1);
+                self.charge_actual(&finished);
+                self.answered(conn);
+                self.finished(conn, finished)?;
+                self.make_idle(conn);
                 self.assign()?;
             }
-            Inbound::ConnectionEnded { conn, lost } => self.connection_ended(conn, lost)?,
+            Inbound::Failed { conn, failed } => {
+                self.counters.fetching = self.counters.fetching.saturating_sub(1);
+                self.settle_rate(failed.segment, failed.wire_bytes);
+                self.failed(conn, failed)?;
+                self.assign()?;
+            }
             Inbound::Written(report) => self.written(report)?,
             Inbound::Finalized(report) => self.finalized(report)?,
             Inbound::Control(control) => self.control(control)?,
+            Inbound::JournalFailed(reason) => self.warn(JobWarning::JournalFailed { reason }),
         }
         Ok(())
+    }
+
+    fn server_of(&self, conn: ConnId) -> Option<ServerId> {
+        self.slots.get(conn).map(|slot| slot.server)
+    }
+
+    fn state_mut(&mut self, server: ServerId) -> &mut ServerState {
+        &mut self.servers[server.get() as usize]
     }
 
     fn set_open(&mut self, conn: ConnId, open: bool) {
@@ -456,12 +575,14 @@ impl Scheduler {
             Control::Pause(ack) => {
                 if self.state == JobState::Downloading {
                     self.enter(JobState::Paused)?;
+                    self.journal.flush();
                 }
                 let _ = ack.send(());
             }
             Control::Resume(ack) => {
                 if self.state == JobState::Paused {
                     self.enter(JobState::Downloading)?;
+                    self.last_progress = Instant::now();
                     self.assign()?;
                 }
                 let _ = ack.send(());
@@ -474,75 +595,136 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Hands segments to idle connections while there is work, a free buffer and the job is
+    /// Works out which servers can be given work and which outrank which.
+    fn refresh(&mut self, now: Instant) {
+        self.usable = self
+            .servers
+            .iter()
+            .filter(|server| server.usable())
+            .fold(ServerSet::default(), |set, server| set.with(server.id()));
+        for server in &self.servers {
+            self.outranking[server.id().get() as usize] = self
+                .servers
+                .iter()
+                .filter(|other| {
+                    other.available(now) && other.runtime.priority < server.runtime.priority
+                })
+                .fold(ServerSet::default(), |set, other| set.with(other.id()));
+        }
+    }
+
+    /// Hands connections that waited out a backoff back to their servers, and notices servers
+    /// that left the penalty box.
+    fn housekeeping(&mut self, now: Instant) {
+        while let Some(&Reverse((at, conn))) = self.delayed.peek() {
+            if at > now {
+                break;
+            }
+            self.delayed.pop();
+            self.make_idle(conn);
+        }
+        self.refresh(now);
+    }
+
+    /// A connection has nothing to do. It is free to take an article unless its server has no
+    /// use for it any more.
+    fn make_idle(&mut self, conn: ConnId) {
+        let Some(slot) = self.slots.get(conn) else {
+            return;
+        };
+        let server = &mut self.servers[slot.server.get() as usize];
+        if !slot.parked && server.usable() {
+            server.make_idle(conn, slot.open);
+        }
+    }
+
+    /// An article, or the news that there is none, came back on `conn`.
+    fn answered(&mut self, conn: ConnId) {
+        self.last_progress = Instant::now();
+        if let Some(slot) = self.slots.get_mut(conn) {
+            slot.failures = 0;
+            let server = &mut self.servers[slot.server.get() as usize];
+            let was_penalised = server.penalty_until().is_some();
+            server.note_answer();
+            if was_penalised {
+                self.refresh(Instant::now());
+            }
+        }
+    }
+
+    /// Hands segments to free connections while there is work, a free buffer and the job is
     /// running. A paused job hands out nothing; the fetches under way finish.
     fn assign(&mut self) -> Result<(), Stop> {
+        let now = Instant::now();
+        self.housekeeping(now);
+        self.rate_wait = None;
         if self.state != JobState::Downloading {
             return Ok(());
         }
-        while let Some(&conn) = self.idle.front() {
-            if !self.pool.has_room() {
-                break;
-            }
-            let Some(segment) = self.queue.next() else {
-                break;
-            };
-            let listed = self.listed_segment(segment)?;
-            let Some(SegmentState::Pending { tried }) = self.table.get(segment) else {
-                return Err(internal("a queued segment is not pending"));
-            };
-            let Some(server) = self.pick_server(tried) else {
-                return Err(internal("a queued segment has been tried on every server"));
-            };
-            let wanted = usize::try_from(listed.1)
-                .unwrap_or(usize::MAX)
-                .max(self.files[segment.file.index()].size_floor);
-            let Some(buffer) = self.pool.take(wanted) else {
-                self.queue.push_front(segment);
-                break;
-            };
-            self.idle.pop_front();
-            self.table.start(segment, server)?;
-            let file = &self.job.plan.files[segment.file.index()];
-            let assignment = Assignment {
-                segment,
-                article: listed.0,
-                group: file.group.clone(),
-                multi_segment: file.is_multi_segment(),
-                buffer,
-            };
-            let sent = self
-                .slots
-                .get(conn)
-                .and_then(|slot| slot.mailbox.as_ref())
-                .map(|mailbox| mailbox.try_send(assignment));
-            match sent {
-                Some(Ok(())) => {}
-                Some(Err(TrySendError::Closed(assignment) | TrySendError::Full(assignment))) => {
-                    self.table.requeue(segment, server)?;
-                    self.queue.push_front(segment);
-                    self.pool.put(assignment.buffer);
+        for position in 0..self.order.len() {
+            let server = self.order[position];
+            let at = server.get() as usize;
+            while self.servers[at].available(now) && self.servers[at].has_idle() {
+                if !self.pool.has_room() {
+                    return Ok(());
                 }
-                None => return Err(internal("an idle connection has no mailbox")),
+                if let Some(wait) = self.limiter.as_mut().and_then(|bucket| bucket.wait(now)) {
+                    self.rate_wait = Some(now + wait);
+                    return Ok(());
+                }
+                let table = &self.table;
+                let Some(segment) = self.queue.next_for(server, self.outranking[at], |segment| {
+                    matches!(table.get(segment), Some(SegmentState::Pending(_)))
+                }) else {
+                    break;
+                };
+                let Some(conn) = self.servers[at].take_idle() else {
+                    return Err(internal("a server with a free connection has none"));
+                };
+                self.hand_out(conn, server, segment)?;
             }
         }
         Ok(())
     }
 
-    /// The server to ask next: the first by priority that has not been asked about this segment.
-    fn pick_server(&self, tried: ServerSet) -> Option<ServerId> {
-        self.resources
-            .servers
-            .iter()
-            .map(|server| server.id)
-            .find(|&server| !tried.contains(server))
-    }
-
-    fn server_id(&self) -> ServerId {
-        self.resources
-            .servers
-            .first()
-            .map_or(ServerId::new(0), |server| server.id)
+    fn hand_out(&mut self, conn: ConnId, server: ServerId, segment: SegRef) -> Result<(), Stop> {
+        let listed = self.listed_segment(segment)?;
+        if !matches!(self.table.get(segment), Some(SegmentState::Pending(_))) {
+            return Err(internal("a queued segment is not pending"));
+        }
+        let wanted = usize::try_from(listed.1)
+            .unwrap_or(usize::MAX)
+            .max(self.files[segment.file.index()].size_floor);
+        let Some(buffer) = self.pool.take(wanted) else {
+            return Err(internal("the buffer pool has no room after saying it has"));
+        };
+        self.table.start(segment, server)?;
+        if let Some(bucket) = &mut self.limiter {
+            bucket.take(listed.1);
+        }
+        let file = &self.job.plan.files[segment.file.index()];
+        let assignment = Assignment {
+            segment,
+            article: listed.0,
+            group: file.group.clone(),
+            multi_segment: file.is_multi_segment(),
+            buffer,
+            deadline: self.tuning.article_deadline(listed.1),
+        };
+        let sent = self
+            .slots
+            .get(conn)
+            .and_then(|slot| slot.mailbox.as_ref())
+            .map(|mailbox| mailbox.try_send(assignment));
+        match sent {
+            Some(Ok(())) => {
+                self.counters.fetching += 1;
+                Ok(())
+            }
+            Some(Err(TrySendError::Closed(_) | TrySendError::Full(_))) | None => Err(internal(
+                "a free connection did not take the article it was given",
+            )),
+        }
     }
 
     /// A segment's message-id and the NZB's size for it.
@@ -555,246 +737,6 @@ impl Scheduler {
             .and_then(|file| file.segments.get(segment.segment.index()))
             .and_then(|listed| Some((ArticleId::parse(listed.message_id.as_str())?, listed.bytes)))
             .ok_or_else(|| internal("a queued segment is not in the NZB"))
-    }
-
-    fn finished(&mut self, finished: Finished) -> Result<(), Stop> {
-        match finished {
-            Finished::Decoded {
-                segment,
-                facts,
-                offset,
-                len,
-                wire_bytes,
-                refetched,
-            } => {
-                let file = &mut self.files[segment.file.index()];
-                let vote = file.tally.vote(facts, segment.segment);
-                file.placed.push(Placed {
-                    offset,
-                    len: u32::try_from(len).unwrap_or(u32::MAX),
-                    claim: vote,
-                });
-                if refetched {
-                    file.size_floor = file.size_floor.max(len);
-                }
-                self.table.decoded(segment, vote)?;
-                self.server_stats.articles_fetched += 1;
-                self.server_stats.bytes_fetched += wire_bytes;
-                if refetched {
-                    self.warn(JobWarning::ArticleLargerThanListed {
-                        file: segment.file,
-                        segment: segment.segment,
-                    });
-                }
-                self.recount_bytes(segment.file);
-            }
-            Finished::Missing {
-                segment,
-                reason,
-                buffer,
-                wire_bytes,
-            } => {
-                self.pool.put(buffer);
-                self.table.fail(segment, reason)?;
-                self.server_stats.bytes_fetched += wire_bytes;
-                self.server_stats.articles_missing += 1;
-                self.resolve_missing(segment, reason)?;
-                self.assign()?;
-            }
-        }
-        Ok(())
-    }
-
-    /// A segment that will not be in its file.
-    fn resolve_missing(&mut self, segment: SegRef, reason: MissingReason) -> Result<(), Stop> {
-        self.counters.segments_missing += 1;
-        self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
-        self.event(JobEvent::SegmentMissing {
-            file: segment.file,
-            segment: segment.segment,
-            reason,
-        });
-        self.segment_resolved(segment.file)
-    }
-
-    /// One more segment of the file is settled; finalize the file when none is left.
-    fn segment_resolved(&mut self, file: FileIndex) -> Result<(), Stop> {
-        let state = &mut self.files[file.index()];
-        state.remaining = state.remaining.saturating_sub(1);
-        if state.remaining == 0 && state.created {
-            self.finalize_file(file)?;
-        }
-        Ok(())
-    }
-
-    fn written(&mut self, report: WriteReport) -> Result<(), Stop> {
-        self.pool.put(report.buffer);
-        if let Err(failure) = report.result {
-            return Err(Stop::Failed(JobError::from_io(
-                failure.path,
-                failure.source,
-            )));
-        }
-        let facts = self.table.written(report.segment)?;
-        self.files[report.segment.file.index()].created = true;
-        if facts == OVERFLOW {
-            self.table.reject_outlier(report.segment)?;
-            self.resolve_missing(report.segment, MissingReason::Outlier)?;
-        } else {
-            self.counters.segments_done += 1;
-            self.counters.bytes_done += report.len as u64;
-            self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
-            self.segment_resolved(report.segment.file)?;
-        }
-        self.assign()
-    }
-
-    fn finalized(&mut self, report: FinalizeReport) -> Result<(), Stop> {
-        self.counters.finalizing = self.counters.finalizing.saturating_sub(1);
-        match report.result {
-            Ok(file) => {
-                self.files[report.file.index()].output = Some(file);
-                Ok(())
-            }
-            Err(failure) => Err(Stop::Failed(JobError::from_io(
-                failure.path,
-                failure.source,
-            ))),
-        }
-    }
-
-    /// Settles a file: the majority names it and sizes it, the minority is rejected, and its
-    /// writer gives the partial file its final name and size.
-    fn finalize_file(&mut self, file: FileIndex) -> Result<(), Stop> {
-        let Some((leader, name, size)) = self.files[file.index()]
-            .tally
-            .leader()
-            .map(|(id, claim)| (id, claim.facts.name.clone(), claim.facts.size))
-        else {
-            return Err(internal("a file that was written has no votes"));
-        };
-        let outliers: Vec<usize> = self
-            .table
-            .file(file)
-            .iter()
-            .enumerate()
-            .filter_map(|(position, state)| match state {
-                SegmentState::Done { facts } if *facts != leader => Some(position),
-                _ => None,
-            })
-            .collect();
-        for &position in &outliers {
-            let segment = SegRef {
-                file,
-                segment: SegmentIndex::new(position as u32),
-            };
-            self.table.reject_outlier(segment)?;
-            self.counters.segments_done = self.counters.segments_done.saturating_sub(1);
-            self.counters.segments_missing += 1;
-            self.event(JobEvent::SegmentMissing {
-                file,
-                segment: segment.segment,
-                reason: MissingReason::Outlier,
-            });
-        }
-        if !outliers.is_empty() {
-            self.warn(JobWarning::DisputedFileLayout {
-                file,
-                rejected_segments: outliers.len() as u32,
-            });
-        }
-        if self.files[file.index()].remaining == 0 {
-            self.check_layout(file, leader, size);
-        }
-        self.files[file.index()].placed = Vec::new();
-        let name = match name {
-            Some(name) => name,
-            None => {
-                self.warn(JobWarning::UnsafeFileName { file });
-                generated_file_name(file.index())
-            }
-        };
-        let name = self.names.claim(&name);
-        let guess = self.job.plan.nzb.files[file.index()].name_guess.clone();
-        if let Some(from) = guess.filter(|guess| *guess != name) {
-            self.event(JobEvent::FileRenamed {
-                file,
-                from,
-                to: name.clone(),
-            });
-        }
-        self.files[file.index()].finalizing = true;
-        self.counters.finalizing += 1;
-        self.set_counted_bytes(file, size);
-        let shard = file.index() % self.writer_senders.len().max(1);
-        let sent = self
-            .writer_senders
-            .get(shard)
-            .map(|writer| writer.send(WriterCommand::Finalize { file, name, size }));
-        match sent {
-            Some(Ok(())) => Ok(()),
-            _ => Err(internal("a writer stopped before its files were finalized")),
-        }
-    }
-
-    /// A complete file whose articles overlap, or leave bytes that no missing segment accounts
-    /// for, is damaged in a way nothing else counts.
-    fn check_layout(&mut self, file: FileIndex, winner: FactsId, size: u64) {
-        let layout = layout::check(&mut self.files[file.index()].placed, winner, size);
-        let accounted = self.job.plan.files[file.index()].gaps > 0
-            || self
-                .table
-                .file(file)
-                .iter()
-                .any(|state| matches!(state, SegmentState::Missing { .. }));
-        if layout.overlapping || (layout.uncovered && !accounted) {
-            self.counters.inconsistent_files += 1;
-            self.warn(JobWarning::InconsistentFileLayout {
-                file,
-                overlapping: layout.overlapping,
-                uncovered: layout.uncovered,
-            });
-        }
-    }
-
-    fn connection_ended(&mut self, conn: ConnId, lost: ConnectionLost) -> Result<(), Stop> {
-        self.counters.live_tasks = self.counters.live_tasks.saturating_sub(1);
-        self.set_open(conn, false);
-        if let Some(slot) = self.slots.get_mut(conn) {
-            slot.mailbox = None;
-        }
-        self.idle.retain(|&idle| idle != conn);
-        let server = self.server_id();
-        if let Some((segment, buffer)) = lost.in_flight {
-            self.pool.put(buffer);
-            self.table.requeue(segment, server)?;
-            self.queue.push_front(segment);
-        }
-        self.warn(JobWarning::ConnectionLost {
-            server,
-            failure: lost.failure.clone(),
-        });
-        let refused = matches!(lost.failure, ServerFailure::AuthFailed(_));
-        if !self
-            .failures
-            .iter()
-            .any(|(_, known)| *known == lost.failure)
-            && self.failures.len() < 8
-        {
-            self.failures.push((server, lost.failure));
-        }
-        if refused || (self.counters.live_tasks == 0 && !self.queue.is_empty()) {
-            let reason = self
-                .failures
-                .last()
-                .map(|(_, failure)| failure.clone())
-                .unwrap_or_else(|| ServerFailure::Unreachable("no connection".into()));
-            self.event(JobEvent::ServerUnavailable { server, reason });
-            return Err(Stop::Failed(JobError::AllServersFailed {
-                failures: self.failures.clone(),
-            }));
-        }
-        self.assign()
     }
 
     fn enter(&mut self, to: JobState) -> Result<(), Stop> {
@@ -831,202 +773,13 @@ impl Scheduler {
         };
         self.progress.send_replace(snapshot);
     }
+}
 
-    /// What a file adds to the byte total: its size once the articles have said it, else the
-    /// NZB's estimate.
-    fn recount_bytes(&mut self, file: FileIndex) {
-        let size = self.files[file.index()]
-            .tally
-            .leader()
-            .map(|(_, claim)| claim.facts.size);
-        if let Some(size) = size {
-            self.set_counted_bytes(file, size);
-        }
-    }
-
-    fn set_counted_bytes(&mut self, file: FileIndex, size: u64) {
-        let state = &mut self.files[file.index()];
-        self.counters.bytes_total = self
-            .counters
-            .bytes_total
-            .saturating_sub(state.counted_bytes)
-            .saturating_add(size);
-        state.counted_bytes = size;
-    }
-
-    /// The download is done: say goodbye, collect the files, and either publish them or fail
-    /// for lack of repair data.
-    async fn complete(mut self) -> Result<JobReport, JobError> {
-        self.close_connections(true).await;
-        self.close_writers().await;
-        let download = self.started.elapsed();
-        let missing = self.missing_segments();
-        let unlisted = self
-            .job
-            .plan
-            .order
-            .iter()
-            .map(|file| self.job.plan.files[file.index()].gaps)
-            .sum::<u32>()
-            + self.counters.inconsistent_files;
-        let total_missing = u32::try_from(missing.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(unlisted);
-        let lost_for_good = total_missing > 0
-            && self.job.post_process != PostProcess::DownloadOnly
-            && !self.job.plan.has_par2;
-        if lost_for_good {
-            self.settle(JobState::Failed);
-            return Err(JobError::Incomplete {
-                missing_segments: total_missing,
-                total_segments: self.job.plan.segments_total,
-                work_dir: self.job.work.root.clone(),
-            });
-        }
-        let finished: Vec<(FileIndex, FinalFile)> = (0..self.files.len())
-            .filter_map(|position| {
-                let file = self.files[position].output.take()?;
-                Some((FileIndex::new(position as u32), file))
-            })
-            .collect();
-        let target = self.job.target.clone();
-        let work = self.job.work.clone();
-        let sources: Vec<PathBuf> = finished.iter().map(|(_, file)| file.path.clone()).collect();
-        let published =
-            tokio::task::spawn_blocking(move || finish::publish(&work, &target, &sources))
-                .await
-                .map_err(|error| JobError::Internal(format!("publishing panicked: {error}")))?;
-        let paths = match published {
-            Ok(paths) => paths,
-            Err(failure) => {
-                self.settle(JobState::Failed);
-                return Err(JobError::from_io(failure.path, failure.source));
-            }
-        };
-        self.settle(JobState::Completed);
-        let plan = &self.job.plan;
-        let files = finished
-            .iter()
-            .zip(paths)
-            .map(|((file, final_file), path)| OutputFile {
-                file: *file,
-                path,
-                size: final_file.size,
-                kind: plan.nzb.files[file.index()].kind,
-            })
-            .collect();
-        Ok(JobReport {
-            id: self.job.id,
-            name: self.job.name.clone(),
-            output_dir: self.job.target.clone(),
-            files,
-            skipped: plan.skipped.clone(),
-            missing,
-            unlisted_segments: unlisted,
-            servers: vec![ServerReport {
-                server: self.server_id(),
-                articles_fetched: self.server_stats.articles_fetched,
-                articles_missing: self.server_stats.articles_missing,
-                bytes_fetched: self.server_stats.bytes_fetched,
-            }],
-            timings: StageTimings { download },
-            buffers: self.pool.stats(),
-        })
-    }
-
-    /// Moves to a final state at the end of the job. The job is over either way, so a bug in
-    /// the table is logged, not turned into a second error.
-    fn settle(&mut self, to: JobState) {
-        if self.enter(to).is_err() {
-            tracing::error!(from = %self.state, to = %to, "the job's last state change is not in the table");
-        }
-    }
-
-    fn missing_segments(&self) -> Vec<MissingSegment> {
-        let mut missing = Vec::new();
-        for &file in &self.job.plan.order {
-            for (position, state) in self.table.file(file).iter().enumerate() {
-                if let SegmentState::Missing { reason, .. } = state {
-                    missing.push(MissingSegment {
-                        file,
-                        segment: SegmentIndex::new(position as u32),
-                        reason: *reason,
-                    });
-                }
-            }
-        }
-        missing
-    }
-
-    async fn stop(mut self, stop: Stop) -> Result<JobReport, JobError> {
-        match stop {
-            Stop::Cancelled => {
-                self.close_connections(false).await;
-                self.close_writers().await;
-                let work = self.job.work.clone();
-                let removed = tokio::task::spawn_blocking(move || work.remove()).await;
-                if !matches!(removed, Ok(Ok(()))) {
-                    tracing::warn!(dir = %self.job.work.root.display(), "could not remove the work directory");
-                }
-                self.settle(JobState::Cancelled);
-                Err(JobError::Cancelled)
-            }
-            Stop::Interrupted => {
-                self.keep_partial_files().await;
-                self.settle(JobState::Cancelled);
-                Err(JobError::Interrupted {
-                    work_dir: self.job.work.root.clone(),
-                })
-            }
-            Stop::Failed(error) => {
-                self.keep_partial_files().await;
-                self.settle(JobState::Failed);
-                Err(error)
-            }
-        }
-    }
-
-    /// Stops everything but leaves the files the writers have so far, under their best names,
-    /// for the user to inspect and for a later run to resume.
-    async fn keep_partial_files(&mut self) {
-        self.close_connections(false).await;
-        for position in 0..self.files.len() {
-            let state = &self.files[position];
-            if state.created && !state.finalizing {
-                let _ = self.finalize_file(FileIndex::new(position as u32));
-            }
-        }
-        self.close_writers().await;
-    }
-
-    /// Closes every connection. With `politely` the tasks get a moment to send `QUIT`.
-    async fn close_connections(&mut self, politely: bool) {
-        for slot in &mut self.slots {
-            slot.mailbox = None;
-        }
-        if politely {
-            let _ = tokio::time::timeout(GOODBYE, async {
-                while self.tasks.join_next().await.is_some() {}
-            })
-            .await;
-        }
-        self.tasks.abort_all();
-        while self.tasks.join_next().await.is_some() {}
-    }
-
-    /// Lets the writers finish what is queued, then waits for them. Their reports are read
-    /// and dropped meanwhile, so a full inbox cannot hold a writer back.
-    async fn close_writers(&mut self) {
-        self.writer_senders.clear();
-        for join in std::mem::take(&mut self.writer_joins) {
-            tokio::pin!(join);
-            loop {
-                tokio::select! {
-                    _ = &mut join => break,
-                    _ = self.inbox.recv() => {}
-                }
-            }
-        }
+/// Completes at `at`, or never when there is no time to wait for.
+async fn sleep_until(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 

@@ -162,7 +162,7 @@ pub(super) struct Rig {
 impl Rig {
     pub(super) fn new(name: &str) -> Self {
         let scratch = Scratch::new(name);
-        let work = WorkDir::create(
+        let work = WorkDir::open(
             &scratch.0.join("work"),
             JobId::from_nzb_bytes(name.as_bytes()),
             b"nzb",

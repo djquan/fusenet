@@ -1,8 +1,11 @@
 //! File moves that never replace what is already there.
 
 use std::fs::{self, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
+
+/// How much of a file is copied between looks at whether to go on.
+const COPY_CHUNK: usize = 1 << 20;
 
 /// Moves a file to a name nobody has, and fails with `AlreadyExists` instead of replacing one
 /// that is taken. `rename` would replace it silently.
@@ -10,16 +13,27 @@ use std::path::Path;
 /// A hard link then an unlink does it in place and atomically. Where hard links do not work,
 /// across filesystems or on one without them, it copies and then removes the source.
 pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    move_file_unless(from, to, &|| false)
+}
+
+/// [`move_file`] for a move that can be called off. A copy can take as long as the file is
+/// big, so it asks `cancelled` between chunks and, if told to stop, removes what it copied
+/// and fails with `Interrupted` with the source untouched.
+pub(crate) fn move_file_unless(
+    from: &Path,
+    to: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => fs::remove_file(from),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        Err(_) => copy_then_remove(from, to),
+        Err(_) => copy_then_remove(from, to, cancelled),
     }
 }
 
 /// Copies to a temporary name beside `to`, so a copy that is cut short never sits under the
 /// final name, then puts it in place the way `move_file` does and removes the source.
-fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_then_remove(from: &Path, to: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
     let name = to
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
@@ -29,7 +43,7 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    let copied = io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
+    let copied = copy_chunks(&mut source, &mut target, cancelled).and_then(|()| target.sync_all());
     drop(target);
     let placed = copied.and_then(|()| match fs::hard_link(&temp, to) {
         Ok(()) => Ok(()),
@@ -40,6 +54,24 @@ fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
     let _ = fs::remove_file(&temp);
     placed?;
     fs::remove_file(from)
+}
+
+fn copy_chunks(
+    source: &mut fs::File,
+    target: &mut fs::File,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    let mut chunk = vec![0u8; COPY_CHUNK];
+    loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let read = source.read(&mut chunk)?;
+        if read == 0 {
+            return Ok(());
+        }
+        target.write_all(&chunk[..read])?;
+    }
 }
 
 #[cfg(test)]
@@ -86,14 +118,37 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_is_told_to_stop_leaves_the_source_and_no_copy() {
+        let dir = scratch("stop");
+        fs::write(dir.join("a"), vec![1u8; 3 * COPY_CHUNK]).unwrap();
+        let chunks = std::cell::Cell::new(0);
+        let stop_after_two = || {
+            chunks.set(chunks.get() + 1);
+            chunks.get() > 2
+        };
+        let error = copy_then_remove(&dir.join("a"), &dir.join("b"), &stop_after_two).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(
+            fs::metadata(dir.join("a")).unwrap().len(),
+            3 * COPY_CHUNK as u64
+        );
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a"], "the half copy is removed");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_copy_path_moves_the_file_and_also_refuses_a_taken_name() {
         let dir = scratch("copy");
         fs::write(dir.join("a"), b"data").unwrap();
-        copy_then_remove(&dir.join("a"), &dir.join("b")).unwrap();
+        copy_then_remove(&dir.join("a"), &dir.join("b"), &|| false).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert!(!dir.join("a").exists());
         fs::write(dir.join("c"), b"mine").unwrap();
-        let error = copy_then_remove(&dir.join("c"), &dir.join("b")).unwrap_err();
+        let error = copy_then_remove(&dir.join("c"), &dir.join("b"), &|| false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"mine");

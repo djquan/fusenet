@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobWarning, MissingReason,
-    PostProcess, Progress, SubmitError,
+    PostProcess, Progress,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -44,7 +44,7 @@ pub struct DownloadArgs {
     /// Keep the PAR2 and archive files in the output. Nothing deletes them yet.
     #[arg(long)]
     keep: bool,
-    /// Limit the download speed, like `50MB/s`. Not supported yet.
+    /// Limit the download speed, like `50MB/s`. Overrides `rate_limit` in the config file.
     #[arg(long)]
     rate: Option<String>,
     /// Print one JSON event per line on stdout instead of a progress bar.
@@ -182,13 +182,7 @@ async fn download(args: DownloadArgs) -> u8 {
         Ok(handle) => handle,
         Err(error) => {
             let (code, kind) = exit::for_submit(&error);
-            let message = match &error {
-                SubmitError::WorkDirExists { .. } => {
-                    format!("{error}; resuming is not supported yet")
-                }
-                _ => error.to_string(),
-            };
-            return sink.fail(code, kind, &message);
+            return sink.fail(code, kind, &error.to_string());
         }
     };
     if sink.json {
@@ -356,6 +350,14 @@ fn completed_line(
             .uint("articles_fetched", u64::from(server.articles_fetched))
             .uint("articles_missing", u64::from(server.articles_missing))
             .uint("bytes_fetched", server.bytes_fetched)
+            .uint("retries", u64::from(server.retries))
+            .str(
+                "unavailable",
+                &server
+                    .unavailable
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string),
+            )
             .finish()
     }));
     let mut line = Object::new()
@@ -366,6 +368,7 @@ fn completed_line(
         .raw("files", &files)
         .raw("missing", &missing)
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
+        .uint("resumed_segments", u64::from(report.resumed_segments))
         .raw("skipped", &skipped)
         .raw("servers", &servers)
         .uint("buffers_allocated", u64::from(report.buffers.allocated))
@@ -400,6 +403,10 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         JobEvent::ServerUnavailable { server, reason } => {
             Some(format!("server {server} is unavailable: {reason}"))
         }
+        JobEvent::Resumed { segments, bytes } => Some(format!(
+            "resuming: {segments} segments ({}) are already downloaded",
+            human_bytes(*bytes)
+        )),
         JobEvent::RepairPlanned {
             blocks_needed,
             blocks_available,
@@ -422,6 +429,10 @@ fn event_line(event: &JobEvent) -> Object {
             .str("event", "state")
             .str("from", from.name())
             .str("to", to.name()),
+        JobEvent::Resumed { segments, bytes } => Object::new()
+            .str("event", "resumed")
+            .uint("segments", u64::from(*segments))
+            .uint("bytes", *bytes),
         JobEvent::ServerUnavailable { server, reason } => Object::new()
             .str("event", "server_unavailable")
             .uint("server", u64::from(server.get()))
@@ -459,6 +470,7 @@ fn reason_text(reason: MissingReason) -> String {
     match reason {
         MissingReason::ArticleNotFound => "article_not_found".to_owned(),
         MissingReason::Outlier => "outlier".to_owned(),
+        MissingReason::ServerFailed => "server_failed".to_owned(),
         MissingReason::Corrupt(corrupt) => format!("corrupt_{corrupt:?}").to_lowercase(),
         _ => "unknown".to_owned(),
     }
@@ -473,6 +485,8 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::InconsistentFileLayout { .. } => "inconsistent_file_layout",
         JobWarning::ArticleLargerThanListed { .. } => "article_larger_than_listed",
         JobWarning::ConnectionLost { .. } => "connection_lost",
+        JobWarning::ServerPenalised { .. } => "server_penalised",
+        JobWarning::ConnectionLimit { .. } => "connection_limit",
         JobWarning::NoUsableRecoveryData => "no_usable_recovery_data",
         JobWarning::EventsDropped { .. } => "events_dropped",
         _ => "unknown",
@@ -512,8 +526,16 @@ fn warning_text(warning: &JobWarning) -> String {
             "article {segment} of file {file} is larger than the NZB lists, so it was fetched again"
         ),
         JobWarning::ConnectionLost { server, failure } => {
-            format!("a connection to server {server} ended and is not replaced yet: {failure}")
+            format!("a connection to server {server} failed and will be retried: {failure}")
         }
+        JobWarning::ServerPenalised { server, duration } => format!(
+            "server {server} keeps failing, so it gets no connections for {} s",
+            duration.as_secs()
+        ),
+        JobWarning::ConnectionLimit {
+            server,
+            connections,
+        } => format!("server {server} has no room for more, so {connections} connections are used"),
         JobWarning::NoUsableRecoveryData => {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
                 .to_owned()

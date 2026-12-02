@@ -14,13 +14,16 @@
 
 mod support;
 
-use fusenet_testserver::ArticleSource;
+use std::collections::HashSet;
+
+use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
 const PART: usize = 716_800;
 const FILES: usize = 100;
 const FILE_SIZE: u64 = 500_000_000;
 const CONNECTIONS: u16 = 50;
+const BACKUP_CONNECTIONS: u16 = 10;
 
 /// Least-squares slope of `(seconds, MiB)` points, in MiB per second.
 fn slope(points: &[(f64, f64)]) -> f64 {
@@ -49,9 +52,25 @@ async fn fifty_connections_download_a_50_gb_post_in_flat_memory() {
         part_size: PART,
     };
     assert_eq!(source.part_count(0), Some(698));
-    let rig = Rig::plain(source).await;
+    // The primary lacks every sixtieth article of every file, so the backup is in use from the
+    // first file on and its connections count toward the memory too.
+    let lacking: HashSet<String> = (0..FILES)
+        .flat_map(|file| (1..=698u32).step_by(60).map(move |part| (file, part)))
+        .map(|(file, part)| source.message_id(file, part))
+        .collect();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: lacking.clone(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let backup = another_server(&source, Faults::default()).await;
     let config = rig.config(&Setup {
         connections: CONNECTIONS,
+        extra: server_table(backup.addr().port(), 1, BACKUP_CONNECTIONS),
         ..rig.setup()
     });
     let args = rig.download_args(&config, &["--download-only"]);
@@ -103,11 +122,15 @@ async fn fifty_connections_download_a_50_gb_post_in_flat_memory() {
     let mean =
         |points: &[(f64, f64)]| points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64;
     let (early, late) = steady.split_at(steady.len() / 2);
+    let backup_stats = backup.stats();
     println!(
-        "memtest: {:.2} GB in {seconds:.1} s = {:.0} MB/s, {peak_connections} connections open at most, {} sockets opened",
+        "memtest: {:.2} GB in {seconds:.1} s = {:.0} MB/s, {peak_connections} connections open at most, {} sockets opened on the primary, {} on the backup (peak {}), {} articles from the backup",
         bytes as f64 / 1e9,
         bytes as f64 / 1e6 / seconds,
         rig.server.stats().connections_opened,
+        backup_stats.connections_opened,
+        backup_stats.peak_connections,
+        backup_stats.total_bodies(),
     );
     println!(
         "memtest: RSS over {} samples: max {max:.1} MiB, mean {:.1} -> {:.1} MiB (first and second half of the second half of the run), slope {growth:+.3} MiB/s",
@@ -164,5 +187,12 @@ async fn fifty_connections_download_a_50_gb_post_in_flat_memory() {
         mean(late) - mean(early) < 10.0,
         "RSS drifted up between halves of the run"
     );
-    assert_eq!(peak_connections, u64::from(CONNECTIONS));
+    assert!(peak_connections >= u64::from(CONNECTIONS));
+    assert!(peak_connections <= u64::from(CONNECTIONS + BACKUP_CONNECTIONS));
+    assert!(backup_stats.peak_connections >= 1);
+    assert!(backup_stats.total_bodies() > 0, "the backup served nothing");
+    assert!(
+        backup_stats.bodies.keys().all(|id| lacking.contains(id)),
+        "the backup was asked for an article the primary has"
+    );
 }

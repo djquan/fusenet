@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use fusenet::{
     Config, Credentials, Engine, JobError, JobEvent, JobOptions, JobReport, JobState, PostProcess,
-    ServerConfig, TlsMode, TlsRoots,
+    ServerConfig, TlsMode, TlsRoots, Tuning,
 };
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
 use sha2::{Digest, Sha256};
@@ -96,11 +96,7 @@ pub fn engine_config(server: &TestServer, tls: bool, work: PathBuf, connections:
     } else {
         setup.tls = TlsMode::None;
     }
-    Config {
-        servers: vec![setup],
-        work_dir: work,
-        rate_limit: None,
-    }
+    Config::new(vec![setup], work)
 }
 
 /// A test server, an engine pointed at it, and a scratch directory.
@@ -256,4 +252,136 @@ pub fn states(events: &[JobEvent]) -> Vec<(JobState, JobState)> {
             _ => None,
         })
         .collect()
+}
+
+/// Timings short enough that a test need not wait a minute for a backoff or a penalty.
+pub fn quick() -> Tuning {
+    let mut tuning = Tuning::default();
+    tuning.connect_timeout = Duration::from_secs(2);
+    tuning.tls_timeout = Duration::from_secs(2);
+    tuning.read_idle_timeout = Duration::from_millis(400);
+    tuning.article_deadline_floor = Duration::from_secs(10);
+    tuning.backoff_initial = Duration::from_millis(20);
+    tuning.backoff_max = Duration::from_millis(160);
+    tuning.penalty = Duration::from_millis(400);
+    tuning.idle_hangup = Duration::from_secs(5);
+    tuning.backup_idle_hangup = Duration::from_secs(5);
+    tuning.stall_limit = Duration::from_secs(4);
+    tuning
+}
+
+/// Test servers that serve one post, in priority order, and an engine that uses them all.
+pub struct Farm {
+    pub servers: Vec<TestServer>,
+    pub source: ArticleSource,
+    pub engine: Engine,
+    pub scratch: Scratch,
+}
+
+impl Farm {
+    /// One server per entry of `faults`; the first is the primary and each later one ranks
+    /// below the one before it. Each gets `connections` connections.
+    pub async fn start(
+        source: ArticleSource,
+        faults: Vec<Faults>,
+        connections: u16,
+        tuning: Tuning,
+    ) -> Self {
+        let servers = faults.into_iter().map(|faults| (faults, None)).collect();
+        Self::start_limited(source, servers, connections, tuning).await
+    }
+
+    /// Like [`start`](Self::start), and a server may turn away sessions beyond a number.
+    pub async fn start_limited(
+        source: ArticleSource,
+        servers: Vec<(Faults, Option<u16>)>,
+        connections: u16,
+        tuning: Tuning,
+    ) -> Self {
+        let scratch = Scratch::new("farm");
+        let mut running = Vec::new();
+        let mut configs = Vec::new();
+        for (rank, (faults, max_connections)) in servers.into_iter().enumerate() {
+            let server = TestServer::start(ServerSetup {
+                credentials: Some((USER.into(), PASSWORD.into())),
+                faults,
+                max_connections,
+                ..ServerSetup::new(source.clone())
+            })
+            .await
+            .unwrap();
+            let mut config = ServerConfig::new("127.0.0.1", server.addr().port());
+            config.tls = TlsMode::None;
+            config.credentials = Some(Credentials::new(USER, PASSWORD));
+            config.max_connections = connections;
+            config.priority = rank as u8;
+            configs.push(config);
+            running.push(server);
+        }
+        let mut config = Config::new(configs, scratch.work());
+        config.tuning = tuning;
+        Self {
+            servers: running,
+            source,
+            engine: Engine::new(config).unwrap(),
+            scratch,
+        }
+    }
+
+    pub fn nzb(&self) -> Vec<u8> {
+        self.source.nzb("news.test").into_bytes()
+    }
+
+    pub fn options(&self) -> JobOptions {
+        JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(self.scratch.out())
+        }
+    }
+
+    /// Runs the source's NZB to its end and returns the result with every event.
+    pub async fn run(&self) -> Outcome {
+        let handle = self
+            .engine
+            .submit(self.nzb(), self.options())
+            .await
+            .unwrap();
+        let events = handle.events();
+        let result = patiently(handle.wait()).await;
+        (result, drain(events).await)
+    }
+
+    pub fn output(&self, name: &str) -> PathBuf {
+        self.scratch.out().join("job").join(name)
+    }
+
+    pub fn ids_of(&self, file: usize) -> Vec<String> {
+        (1..=self.source.part_count(file).unwrap())
+            .map(|part| self.source.message_id(file, part))
+            .collect()
+    }
+
+    pub fn every_id(&self) -> Vec<String> {
+        (0..self.source.file_count())
+            .flat_map(|file| self.ids_of(file))
+            .collect()
+    }
+
+    /// How many times `server` was asked for `id`.
+    pub fn asked(&self, server: usize, id: &str) -> u64 {
+        self.servers[server].stats().body_count(id)
+    }
+
+    /// Whether every file of the post is in the output, byte for byte.
+    pub fn assert_identical(&self) {
+        for file in 0..self.source.file_count() {
+            let name = self.source.file_name(file).unwrap();
+            assert_eq!(
+                sha256_file(&self.output(name)),
+                self.source.expected_sha256(file).unwrap(),
+                "{name}"
+            );
+        }
+    }
 }
