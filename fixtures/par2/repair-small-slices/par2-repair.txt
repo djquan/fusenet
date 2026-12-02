@@ -1,0 +1,11 @@
+Target: "alpha.bin" - damaged. Found 118 of 120 data blocks.
+Target: "alpha.bin" - found.
+Target: "beta.txt" - found.
+Target: "docs/delta.bin" - damaged. Found 168 of 170 data blocks.
+Target: "docs/delta.bin" - found.
+Target: "gamma.dat" - damaged. Found 78 of 82 data blocks.
+Target: "gamma.dat" - found.
+Repair is required.
+Repair is possible.
+Repair complete.
+exit status: 0

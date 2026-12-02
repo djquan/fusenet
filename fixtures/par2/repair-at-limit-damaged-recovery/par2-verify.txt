@@ -1,0 +1,17 @@
+Loaded 10 new packets
+Loaded 3 new packets including 3 recovery blocks
+Loaded 2 new packets including 2 recovery blocks
+Loaded 2 new packets including 2 recovery blocks
+File: "alpha.bin" - no data found.
+File: "gamma.dat" - no data found.
+Target: "beta.txt" - found.
+Target: "docs/delta.bin" - damaged. Found 3 of 5 data blocks.
+The block size used was 4096 bytes.
+There are a total of 11 data blocks.
+Repair is required.
+3 file(s) exist but are damaged.
+1 file(s) are ok.
+You have 4 out of 11 data blocks available.
+You have 7 recovery blocks available.
+Repair is possible.
+exit status: 1

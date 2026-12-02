@@ -1,0 +1,12 @@
+Loaded 6 new packets
+Loaded 3 new packets including 3 recovery blocks
+Target: "big.bin" - damaged. Found 2 of 4 data blocks.
+Target: "small.bin" - damaged. Found 1 of 2 data blocks.
+The block size used was 32768 bytes.
+There are a total of 6 data blocks.
+Repair is required.
+2 file(s) exist but are damaged.
+You have 3 out of 6 data blocks available.
+You have 3 recovery blocks available.
+Repair is possible.
+exit status: 1

@@ -36,6 +36,16 @@ const CASES: &[(&str, Case)] = &[
     ("obfuscated-identical-files", obfuscated_identical_files),
     ("recovery-volume-damaged", recovery_volume_damaged),
     ("recovery-volume-truncated", recovery_volume_truncated),
+    ("repair-at-limit", repair_at_limit),
+    (
+        "repair-at-limit-damaged-recovery",
+        repair_at_limit_damaged_recovery,
+    ),
+    ("repair-first-volume-missing", repair_first_volume_missing),
+    ("repair-high-exponents", repair_high_exponents),
+    ("repair-large-slices", repair_large_slices),
+    ("repair-short-last-slice", repair_short_last_slice),
+    ("repair-small-slices", repair_small_slices),
     ("single-file", single_file),
     ("unknown-packet-type", unknown_packet_type),
 ];
@@ -453,6 +463,61 @@ fn damaged_truncated() {
 fn damaged_missing_file() {
     let wants = with(base_wants(), "gamma.dat", Want::Missing);
     check_damaged("damaged-missing-file", &wants, 2, 8);
+}
+
+fn repair_at_limit() {
+    let wants = with(base_wants(), "alpha.bin", Want::Bad(&[0, 1, 2]));
+    let wants = with(wants, "gamma.dat", Want::Bad(&[0, 1]));
+    let wants = with(wants, "docs/delta.bin", Want::Bad(&[0, 2, 4]));
+    check_damaged("repair-at-limit", &wants, 8, 8);
+}
+
+fn repair_at_limit_damaged_recovery() {
+    let wants = with(base_wants(), "alpha.bin", Want::Bad(&[0, 1, 2]));
+    let wants = with(wants, "gamma.dat", Want::Bad(&[0, 1]));
+    let wants = with(wants, "docs/delta.bin", Want::Bad(&[0, 2]));
+    let (set, _) = check_damaged("repair-at-limit-damaged-recovery", &wants, 7, 7);
+    assert_eq!(exponents(&set), [0, 1, 2, 3, 5, 6, 7]);
+}
+
+fn repair_first_volume_missing() {
+    let wants = with(base_wants(), "alpha.bin", Want::Bad(&[0]));
+    let wants = with(wants, "gamma.dat", Want::Bad(&[1]));
+    let wants = with(wants, "docs/delta.bin", Want::Bad(&[2]));
+    let (set, _) = check_damaged("repair-first-volume-missing", &wants, 3, 5);
+    assert_eq!(exponents(&set), [3, 4, 5, 6, 7]);
+}
+
+fn repair_high_exponents() {
+    let wants = with(base_wants(), "alpha.bin", Want::Bad(&[0, 2]));
+    let wants = with(wants, "gamma.dat", Want::Bad(&[1]));
+    let wants = with(wants, "docs/delta.bin", Want::Bad(&[1, 4]));
+    let (set, _) = check_damaged("repair-high-exponents", &wants, 5, 8);
+    assert_eq!(exponents(&set), (100..108).collect::<Vec<u32>>());
+}
+
+fn repair_large_slices() {
+    let wants = vec![
+        ("big.bin", Want::Bad(&[1, 3])),
+        ("small.bin", Want::Bad(&[0])),
+    ];
+    let (set, _) = check_damaged("repair-large-slices", &wants, 3, 3);
+    assert_eq!(set.slice_size, 32768);
+}
+
+fn repair_short_last_slice() {
+    let wants = with(base_wants(), "alpha.bin", Want::Bad(&[2]));
+    let wants = with(wants, "docs/delta.bin", Want::Bad(&[4]));
+    check_damaged("repair-short-last-slice", &wants, 2, 8);
+}
+
+fn repair_small_slices() {
+    let wants = with(base_wants(), "alpha.bin", Want::Bad(&[0, 50]));
+    let wants = with(wants, "gamma.dat", Want::Bad(&[3, 4, 5, 81]));
+    let wants = with(wants, "docs/delta.bin", Want::Bad(&[80, 169]));
+    let (set, _) = check_damaged("repair-small-slices", &wants, 8, 12);
+    assert_eq!(set.slice_size, 100);
+    assert_eq!(set.total_slices(), 120 + 15 + 82 + 170);
 }
 
 fn damaged_zeroed_range() {

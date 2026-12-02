@@ -18,6 +18,12 @@ case also gets par2-verify.txt: the verdict of `par2 verify`, which is the oracl
 compare the crate's damage map against. Packet-level cases (corrupt-packet-middle,
 duplicate-packets, unknown-packet-type) patch the PAR2 files with the helpers below.
 
+Damaged cases that exist to be repaired (the repairable damaged-* cases and every repair-* case)
+also get par2-repair.txt, the normalised output of `par2 repair` run on a copy, and, when par2
+repaired everything, expected.sha256: the SHA-256 of every input file after `par2 repair`, in
+`sha256sum` format. The repaired bytes themselves are not stored. The tests repair a copy with
+the crate and compare its bytes with those hashes, so the oracle is par2's output.
+
 With --rows the script prints the fixtures/README.md table rows and runs nothing.
 """
 import hashlib
@@ -44,6 +50,7 @@ BASE_COMMAND = (
     "par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin"
 )
 VERIFY_COMMAND = "par2 v -B <scratch> multi.par2"
+REPAIR_COMMAND = "par2 r -B <scratch> -q multi.par2 (on a copy)"
 
 
 def stream(label, n):
@@ -166,6 +173,78 @@ def scratch_files(root):
     return out
 
 
+def par2_repair(scratch, index, extra=()):
+    """Normalised `par2 repair` output plus its exit status (0 repaired or nothing to do)."""
+    proc = subprocess.run(
+        [PAR2, "r", "-B", scratch, "-q", index, *extra], cwd=scratch, capture_output=True
+    )
+    lines = [line.split("\r")[-1] for line in proc.stdout.decode().split("\n")]
+    targets = sorted(l for l in lines if l.startswith(("Target:", "File:")))
+    summary = [
+        l
+        for l in lines
+        if re.match(
+            r"(Repair is|Repair complete|You need|You have|There are a total|The block size)", l
+        )
+    ]
+    return "\n".join(targets + summary + [f"exit status: {proc.returncode}"]) + "\n", proc.returncode
+
+
+def sha256_lines(root, names):
+    """`sha256sum`-style lines for the files of `names` that exist under `root`."""
+    out = []
+    for name in sorted(names):
+        path = os.path.join(root, name)
+        if os.path.isfile(path):
+            out.append(f"{hashlib.sha256(open(path, 'rb').read()).hexdigest()}  {name}")
+    return "\n".join(out) + "\n"
+
+
+def repair_outputs(par2, inputs, index, names):
+    """What `par2 repair` does to `inputs` next to `par2` files: the files par2-repair.txt and,
+    if par2 repaired the set, expected.sha256 (over the files in `names`)."""
+    d = os.path.realpath(tempfile.mkdtemp(prefix="fusenet-par2-r-"))
+    try:
+        for name, data in {**par2, **inputs}.items():
+            path = os.path.join(d, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").write(data)
+        text, status = par2_repair(d, index)
+        out = {"par2-repair.txt": text.encode()}
+        if status == 0:
+            out["expected.sha256"] = sha256_lines(d, names).encode()
+        return out
+    finally:
+        shutil.rmtree(d)
+
+
+def verdict_of(par2, inputs, index, extra=()):
+    """Runs `par2 verify` in a fresh directory holding `inputs` and the PAR2 files."""
+    d = os.path.realpath(tempfile.mkdtemp(prefix="fusenet-par2-v-"))
+    try:
+        for name, data in {**par2, **inputs}.items():
+            path = os.path.join(d, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").write(data)
+        return par2_verify(d, index, extra)
+    finally:
+        shutil.rmtree(d)
+
+
+def custom_set(inputs, args, index):
+    """The PAR2 files (name -> bytes) that `par2 create <args>` writes for `inputs`."""
+    d = os.path.realpath(tempfile.mkdtemp(prefix="fusenet-par2-c-"))
+    try:
+        for name, data in inputs.items():
+            path = os.path.join(d, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").write(data)
+        par2_create(d, index, args, list(inputs))
+        return {n: x for n, x in scratch_files(d).items() if n.endswith(".par2")}
+    finally:
+        shutil.rmtree(d)
+
+
 class Workspace:
     """A scratch directory holding the base inputs and the PAR2 set made from them."""
 
@@ -186,15 +265,7 @@ class Workspace:
 
     def verdict(self, inputs, index="multi.par2", par2=None, extra=()):
         """Runs `par2 verify` in a fresh directory holding `inputs` and the PAR2 files."""
-        d = os.path.realpath(tempfile.mkdtemp(prefix="fusenet-par2-v-"))
-        try:
-            for name, data in {**(par2 or self.par2), **inputs}.items():
-                path = os.path.join(d, name)
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                open(path, "wb").write(data)
-            return par2_verify(d, index, extra)
-        finally:
-            shutil.rmtree(d)
+        return verdict_of(par2 or self.par2, inputs, index, extra)
 
 
 # Cases --------------------------------------------------------------------------------------
@@ -215,6 +286,14 @@ def case(name, exercises, commands):
 def with_par2(ws, inputs, verify=True):
     files = {**ws.par2, **inputs}
     return files, (ws.verdict(inputs) if verify else None)
+
+
+def repairable(ws, inputs, par2=None):
+    """A damaged set with par2's verdict and the output of `par2 repair` next to it."""
+    par2 = par2 or ws.par2
+    files = {**par2, **inputs}
+    files.update(repair_outputs(par2, inputs, "multi.par2", ws.data))
+    return files, ws.verdict(inputs, par2=par2)
 
 
 @case(
@@ -255,12 +334,12 @@ def damaged(inputs_fn):
 @case(
     "damaged-one-slice",
     "One flipped bit at byte 5000 of alpha.bin (slice 1); par2 reports 1 block missing",
-    BASE_COMMAND + "; flip bit 0 of alpha.bin[5000]; " + VERIFY_COMMAND,
+    BASE_COMMAND + "; flip bit 0 of alpha.bin[5000]; " + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_one_slice(ws):
     d = dict(ws.data)
     d["alpha.bin"] = flip(d["alpha.bin"], 5000)
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 @case(
@@ -268,47 +347,47 @@ def damaged_one_slice(ws):
     "Flipped bits in alpha.bin slices 0 and 2, gamma.dat slice 1 and the short last slice of docs/delta.bin; par2 reports 4 blocks missing",
     BASE_COMMAND
     + "; flip bit 0 of alpha.bin[100], alpha.bin[9000], gamma.dat[4096], docs/delta.bin[16999]; "
-    + VERIFY_COMMAND,
+    + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_several(ws):
     d = dict(ws.data)
     d["alpha.bin"] = flip(flip(d["alpha.bin"], 100), 9000)
     d["gamma.dat"] = flip(d["gamma.dat"], 4096)
     d["docs/delta.bin"] = flip(d["docs/delta.bin"], 16999)
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 @case(
     "damaged-truncated",
     "docs/delta.bin cut to 9000 bytes: slices 0 and 1 survive, slice 2 is cut, 3 and 4 are gone",
-    BASE_COMMAND + "; truncate docs/delta.bin to 9000 bytes; " + VERIFY_COMMAND,
+    BASE_COMMAND + "; truncate docs/delta.bin to 9000 bytes; " + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_truncated(ws):
     d = dict(ws.data)
     d["docs/delta.bin"] = d["docs/delta.bin"][:9000]
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 @case(
     "damaged-missing-file",
     "gamma.dat (two slices) is absent",
-    BASE_COMMAND + "; delete gamma.dat; " + VERIFY_COMMAND,
+    BASE_COMMAND + "; delete gamma.dat; " + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_missing(ws):
     d = dict(ws.data)
     del d["gamma.dat"]
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 @case(
     "damaged-zeroed-range",
     "alpha.bin[3000..9000] set to zero, as the assembler leaves lost segments: slices 0, 1 and 2 are bad",
-    BASE_COMMAND + "; zero alpha.bin[3000..9000]; " + VERIFY_COMMAND,
+    BASE_COMMAND + "; zero alpha.bin[3000..9000]; " + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_zeroed(ws):
     d = dict(ws.data)
     d["alpha.bin"] = zero(d["alpha.bin"], 3000, 9000)
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 @case(
@@ -316,25 +395,25 @@ def damaged_zeroed(ws):
     "alpha.bin and docs/delta.bin absent and beta.txt damaged: 9 blocks needed, 8 recovery blocks exist, so par2 says repair is not possible",
     BASE_COMMAND
     + "; delete alpha.bin and docs/delta.bin; flip bit 0 of beta.txt[10]; "
-    + VERIFY_COMMAND,
+    + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_too_many(ws):
     d = dict(ws.data)
     del d["alpha.bin"]
     del d["docs/delta.bin"]
     d["beta.txt"] = flip(d["beta.txt"], 10)
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 @case(
     "damaged-oversize",
     "gamma.dat with 100 bytes appended: every slice still matches, the length does not",
-    BASE_COMMAND + "; append 100 bytes to gamma.dat; " + VERIFY_COMMAND,
+    BASE_COMMAND + "; append 100 bytes to gamma.dat; " + VERIFY_COMMAND + "; " + REPAIR_COMMAND,
 )
 def damaged_oversize(ws):
     d = dict(ws.data)
     d["gamma.dat"] = d["gamma.dat"] + stream("junk", 100)
-    return with_par2(ws, d)
+    return repairable(ws, d)
 
 
 def obfuscate(ws, inputs):
@@ -517,6 +596,141 @@ def recovery_truncated(ws):
     par2[name] = ws.par2[name][: last[0] + last[1] // 2]
     files = {**par2, **ws.data}
     return files, ws.verdict(ws.data, par2=par2)
+
+
+@case(
+    "repair-at-limit",
+    "Eight slices damaged, exactly as many as there are recovery blocks: alpha.bin slices 0, 1 and 2, gamma.dat slices 0 and 1, docs/delta.bin slices 0, 2 and the short last slice 4; repair needs every block of all three volumes",
+    BASE_COMMAND
+    + "; flip bit 0 of alpha.bin[10], [5000], [9000], gamma.dat[100], [5000], docs/delta.bin[20], [9000], [16999]; "
+    + VERIFY_COMMAND
+    + "; "
+    + REPAIR_COMMAND,
+)
+def repair_at_limit(ws):
+    d = dict(ws.data)
+    for at in (10, 5000, 9000):
+        d["alpha.bin"] = flip(d["alpha.bin"], at)
+    for at in (100, 5000):
+        d["gamma.dat"] = flip(d["gamma.dat"], at)
+    for at in (20, 9000, 16999):
+        d["docs/delta.bin"] = flip(d["docs/delta.bin"], at)
+    return repairable(ws, d)
+
+
+@case(
+    "repair-short-last-slice",
+    "The whole short last slice zeroed in two files: docs/delta.bin[16384..17000] (616 bytes) and alpha.bin[8192..12000] (3808 bytes); par2 reports 2 blocks missing",
+    BASE_COMMAND
+    + "; zero docs/delta.bin[16384..17000] and alpha.bin[8192..12000]; "
+    + VERIFY_COMMAND
+    + "; "
+    + REPAIR_COMMAND,
+)
+def repair_short_last_slice(ws):
+    d = dict(ws.data)
+    d["docs/delta.bin"] = zero(d["docs/delta.bin"], 16384, 17000)
+    d["alpha.bin"] = zero(d["alpha.bin"], 8192, 12000)
+    return repairable(ws, d)
+
+
+@case(
+    "repair-first-volume-missing",
+    "multi.vol0+3.par2 was never downloaded, so only exponents 3 to 7 exist; alpha.bin[100], gamma.dat[4096] and docs/delta.bin[9000] are damaged and repair uses blocks 3, 4 and 5 from multi.vol3+3.par2",
+    BASE_COMMAND
+    + "; delete multi.vol0+3.par2; flip bit 0 of alpha.bin[100], gamma.dat[4096], docs/delta.bin[9000]; "
+    + VERIFY_COMMAND
+    + "; "
+    + REPAIR_COMMAND,
+)
+def repair_first_volume_missing(ws):
+    d = dict(ws.data)
+    d["alpha.bin"] = flip(d["alpha.bin"], 100)
+    d["gamma.dat"] = flip(d["gamma.dat"], 4096)
+    d["docs/delta.bin"] = flip(d["docs/delta.bin"], 9000)
+    par2 = {n: x for n, x in ws.par2.items() if not n.startswith("multi.vol0+")}
+    assert len(par2) == len(ws.par2) - 1
+    return repairable(ws, d, par2=par2)
+
+
+@case(
+    "repair-high-exponents",
+    "The base inputs protected with recovery blocks 100 to 107 (par2 -f100) in three volumes; alpha.bin slices 0 and 2, gamma.dat slice 1 and docs/delta.bin slices 1 and 4 are damaged",
+    "par2 c -s4096 -f100 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip bit 0 of alpha.bin[100], [9000], gamma.dat[4096], docs/delta.bin[5000], [16999]; "
+    + VERIFY_COMMAND
+    + "; "
+    + REPAIR_COMMAND,
+)
+def repair_high_exponents(ws):
+    par2 = custom_set(ws.data, ["-s4096", "-f100", "-c8", "-n3"], "multi.par2")
+    d = dict(ws.data)
+    for at in (100, 9000):
+        d["alpha.bin"] = flip(d["alpha.bin"], at)
+    d["gamma.dat"] = flip(d["gamma.dat"], 4096)
+    for at in (5000, 16999):
+        d["docs/delta.bin"] = flip(d["docs/delta.bin"], at)
+    return repairable(ws, d, par2=par2)
+
+
+@case(
+    "repair-small-slices",
+    "The base inputs with 100-byte slices (387 of them, so slices that do not divide the file lengths and a 92-byte short last slice in gamma.dat) and 12 recovery blocks; eight slices are damaged, three of them by one zeroed range",
+    "par2 c -s100 -c12 -n2 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip bit 0 of alpha.bin[0], [5000], gamma.dat[8191], docs/delta.bin[8000], [16999]; zero gamma.dat[300..600]; "
+    + VERIFY_COMMAND
+    + "; "
+    + REPAIR_COMMAND,
+)
+def repair_small_slices(ws):
+    par2 = custom_set(ws.data, ["-s100", "-c12", "-n2"], "multi.par2")
+    d = dict(ws.data)
+    for at in (0, 5000):
+        d["alpha.bin"] = flip(d["alpha.bin"], at)
+    d["gamma.dat"] = zero(flip(d["gamma.dat"], 8191), 300, 600)
+    for at in (8000, 16999):
+        d["docs/delta.bin"] = flip(d["docs/delta.bin"], at)
+    return repairable(ws, d, par2=par2)
+
+
+@case(
+    "repair-at-limit-damaged-recovery",
+    "One recovery slice of multi.vol3+3.par2 (exponent 4) has a bit flipped in its data, so 7 of the 8 blocks are usable, and exactly 7 slices are damaged: alpha.bin slices 0, 1, 2, gamma.dat slices 0, 1 and docs/delta.bin slices 0 and 2",
+    BASE_COMMAND
+    + "; flip a bit in the data of the second recovery packet of the second volume; flip bit 0 of alpha.bin[100], [5000], [9000], gamma.dat[100], [5000], docs/delta.bin[100], [9000]; "
+    + VERIFY_COMMAND
+    + "; "
+    + REPAIR_COMMAND,
+)
+def repair_at_limit_damaged_recovery(ws):
+    name = sorted(n for n in ws.par2 if ".vol" in n)[1]
+    vol = ws.par2[name]
+    recv = [p for p in packets(vol) if p[2] == b"PAR 2.0\0RecvSlic"]
+    off, length, _, _ = recv[1]
+    par2 = dict(ws.par2)
+    par2[name] = flip(vol, off + length - 100)
+    d = dict(ws.data)
+    for at in (100, 5000, 9000):
+        d["alpha.bin"] = flip(d["alpha.bin"], at)
+    for at in (100, 5000):
+        d["gamma.dat"] = flip(d["gamma.dat"], at)
+    for at in (100, 9000):
+        d["docs/delta.bin"] = flip(d["docs/delta.bin"], at)
+    return repairable(ws, d, par2=par2)
+
+
+@case(
+    "repair-large-slices",
+    "Two files (100000 and 40000 bytes) with 32768-byte slices, three recovery blocks in one volume; big.bin slices 1 and 3 (the short 1696-byte last slice) and small.bin slice 0 are damaged, which is exactly the recovery limit",
+    "par2 c -s32768 -c3 -n1 -B <scratch> -q big.par2 big.bin small.bin; flip bit 0 of big.bin[40000], [99999], small.bin[0]; par2 v -B <scratch> big.par2; par2 r -B <scratch> -q big.par2 (on a copy)",
+)
+def repair_large_slices(ws):
+    original = {"big.bin": stream("big", 100000), "small.bin": stream("small", 40000)}
+    par2 = custom_set(original, ["-s32768", "-c3", "-n1"], "big.par2")
+    d = dict(original)
+    d["big.bin"] = flip(flip(d["big.bin"], 40000), 99999)
+    d["small.bin"] = flip(d["small.bin"], 0)
+    files = {**par2, **d}
+    files.update(repair_outputs(par2, d, "big.par2", original))
+    return files, verdict_of(par2, d, "big.par2")
 
 
 def write_case(root, name, files, verdict):

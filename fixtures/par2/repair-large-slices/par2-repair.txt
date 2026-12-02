@@ -1,0 +1,8 @@
+Target: "big.bin" - damaged. Found 2 of 4 data blocks.
+Target: "big.bin" - found.
+Target: "small.bin" - damaged. Found 1 of 2 data blocks.
+Target: "small.bin" - found.
+Repair is required.
+Repair is possible.
+Repair complete.
+exit status: 0
