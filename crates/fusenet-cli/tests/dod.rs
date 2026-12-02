@@ -903,6 +903,82 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
     );
 }
 
+/// A publish that stops after some results reached the output directory, here because a
+/// directory sits where the last one goes, leaves the job as a kill in that moment would. Once
+/// the way is clear, the same command finishes the output without fetching the articles of the
+/// results that already went.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_publish_that_stops_half_way_is_finished_by_the_rerun_without_fetching() {
+    let case = "dod2-repair";
+    let source = fixture_source(case, PART);
+    let missing: HashSet<String> = [
+        id_of(&source, "alpha.bin", 3),
+        id_of(&source, "beta.bin", 2),
+    ]
+    .into();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: missing.clone(),
+            slow_bytes_per_sec: Some(1_000_000),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let config = rig.config(&rig.setup());
+    let args = rig.download_args(&config, &[]);
+    let obstacle = rig.out_dir().join("gamma.txt");
+
+    let refused = {
+        let (args, obstacle) = (args.clone(), obstacle.clone());
+        tokio::task::spawn_blocking(move || {
+            follow(args, |_| {
+                std::fs::create_dir_all(&obstacle).unwrap();
+                Signal::Continue
+            })
+        })
+        .await
+        .unwrap()
+    };
+    assert_eq!(refused.code, Some(7), "the occupied output is not refused");
+    assert_eq!(
+        std::fs::read_dir(rig.out_dir()).unwrap().count(),
+        1,
+        "something moved into an output the job did not own"
+    );
+
+    let half = run_binary(args.clone(), Vec::new()).await;
+    assert_eq!(half.code(), 7, "{}", half.stdout());
+    let placed: Vec<String> = std::fs::read_dir(rig.out_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "gamma.txt")
+        .collect();
+    assert!(
+        !placed.is_empty(),
+        "no result reached the output before the one in the way"
+    );
+
+    std::fs::remove_dir(&obstacle).unwrap();
+    let rerun = run_binary(args, Vec::new()).await;
+    assert_eq!(rerun.code(), 0, "{}", rerun.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    let stats = rig.server.stats();
+    for name in ["alpha.bin", "beta.bin", "gamma.txt", "post.par2"] {
+        for id in ids_of_named(&source, name) {
+            if !missing.contains(&id) {
+                assert_eq!(
+                    stats.body_count(&id),
+                    1,
+                    "{id} of {name} was fetched again; {placed:?} had reached the output"
+                );
+            }
+        }
+    }
+}
+
 /// Starts the binary and kills it `delay` after its output directory appears, so the kill falls
 /// while the results move or while the job's directory is deleted. Returns the exit code, `None`
 /// if the signal ended the process. Blocks.
