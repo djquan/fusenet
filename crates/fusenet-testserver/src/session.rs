@@ -2,13 +2,16 @@
 
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::io::{
-    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf,
-    WriteHalf,
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, WriteHalf,
 };
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::faults::{BODY_ORDER_LIMIT, Faults};
 use crate::server::Shared;
@@ -19,6 +22,10 @@ const MAX_COMMAND: u64 = 8192;
 
 /// Output is paced in slices of this duration when `slow_bytes_per_sec` is set.
 const PACE_TICK: Duration = Duration::from_millis(20);
+
+/// Commands read ahead of the one being answered. A client that pipelines deeper than this is
+/// held back by TCP, as a real server's buffers would.
+const READ_AHEAD: usize = 256;
 
 pub(crate) async fn run(socket: TcpStream, shared: Arc<Shared>) {
     let _ = socket.set_nodelay(true);
@@ -46,8 +53,53 @@ enum Flow {
     Close,
 }
 
+/// A command line without its line break, and when it came off the socket.
+struct Command {
+    line: String,
+    arrived: Instant,
+}
+
+/// Reads commands as soon as they arrive, so a client that pipelines has its requests
+/// timestamped on arrival and not when the server gets to them. Ends at end of input or at a
+/// line longer than [`MAX_COMMAND`].
+async fn read_commands<R: AsyncRead + Unpin>(
+    mut reader: BufReader<R>,
+    commands: mpsc::Sender<Command>,
+    unanswered: Arc<AtomicU64>,
+) {
+    loop {
+        let mut line = Vec::new();
+        let mut limited = (&mut reader).take(MAX_COMMAND);
+        if limited.read_until(b'\n', &mut line).await.is_err() {
+            return;
+        }
+        let arrived = Instant::now();
+        let Some(line) = line.strip_suffix(b"\n") else {
+            return;
+        };
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let line = String::from_utf8_lossy(line).into_owned();
+        unanswered.fetch_add(1, Ordering::SeqCst);
+        if commands.send(Command { line, arrived }).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Stops the command reader when the session ends, which is what closes the socket: the
+/// reader holds half of it.
+struct Reader(JoinHandle<()>);
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct Session<S> {
-    reader: BufReader<ReadHalf<S>>,
+    commands: mpsc::Receiver<Command>,
+    /// Commands read and not yet answered.
+    unanswered: Arc<AtomicU64>,
     writer: WriteHalf<S>,
     shared: Arc<Shared>,
     /// Position in `chunk_sizes`, kept across writes.
@@ -57,10 +109,18 @@ struct Session<S> {
     group: Option<String>,
 }
 
-async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: Arc<Shared>) {
+async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: S, shared: Arc<Shared>) {
     let (reader, writer) = tokio::io::split(stream);
+    let (sender, commands) = mpsc::channel(READ_AHEAD);
+    let unanswered = Arc::new(AtomicU64::new(0));
+    let _reader = Reader(tokio::spawn(read_commands(
+        BufReader::new(reader),
+        sender,
+        Arc::clone(&unanswered),
+    )));
     let mut session = Session {
-        reader: BufReader::new(reader),
+        commands,
+        unanswered,
         writer,
         shared,
         chunk_cursor: 0,
@@ -88,29 +148,31 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             return Ok(());
         }
         if faults.stall_greeting {
-            park(&mut self.reader).await;
+            self.park().await;
             return Ok(());
         }
         self.reply(&faults, 200, "fusenet test server ready")
             .await?;
-        while let Some(line) = self.read_command().await {
+        while let Some(command) = self.commands.recv().await {
+            let waiting = self.unanswered.load(Ordering::SeqCst);
+            self.shared
+                .record(|stats| stats.peak_unanswered = stats.peak_unanswered.max(waiting));
             let faults = self.shared.faults();
-            if let Flow::Close = self.command(&line, &faults).await? {
+            if let Some(latency) = faults.latency {
+                tokio::time::sleep_until(command.arrived + latency).await;
+            }
+            let flow = self.command(&command.line, &faults).await?;
+            self.unanswered.fetch_sub(1, Ordering::SeqCst);
+            if let Flow::Close = flow {
                 break;
             }
         }
         Ok(())
     }
 
-    /// The next command line without its line break, or `None` at end of input or for a line
-    /// longer than [`MAX_COMMAND`].
-    async fn read_command(&mut self) -> Option<String> {
-        let mut line = Vec::new();
-        let mut limited = (&mut self.reader).take(MAX_COMMAND);
-        limited.read_until(b'\n', &mut line).await.ok()?;
-        let line = line.strip_suffix(b"\n")?;
-        let line = line.strip_suffix(b"\r").unwrap_or(line);
-        Some(String::from_utf8_lossy(line).into_owned())
+    /// Stays silent with the connection open until the client closes it.
+    async fn park(&mut self) {
+        while self.commands.recv().await.is_some() {}
     }
 
     async fn command(&mut self, line: &str, faults: &Faults) -> io::Result<Flow> {
@@ -338,7 +400,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         }
         if faults.stall.contains(id) {
             self.send(faults, &payload[..half]).await?;
-            park(&mut self.reader).await;
+            self.park().await;
             return Ok(Flow::Close);
         }
         self.send(faults, &payload).await?;
@@ -472,9 +534,11 @@ mod tests {
         ));
         let recorder = Recorder::default();
         let writes = Arc::clone(&recorder.writes);
-        let (reader, writer) = tokio::io::split(recorder);
+        let (_, writer) = tokio::io::split(recorder);
+        let (_, commands) = mpsc::channel(1);
         let mut session = Session {
-            reader: BufReader::new(reader),
+            commands,
+            unanswered: Arc::new(AtomicU64::new(0)),
             writer,
             shared,
             chunk_cursor: 0,

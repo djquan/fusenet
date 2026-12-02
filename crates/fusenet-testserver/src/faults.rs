@@ -36,6 +36,10 @@ pub struct Faults {
     pub respond_with: HashMap<String, (u16, String)>,
     /// Output is paced to about this many bytes per second.
     pub slow_bytes_per_sec: Option<u64>,
+    /// Each command is answered no sooner than this long after it arrived, as over a link with
+    /// this round-trip time. Commands that arrive together wait together, so a client that
+    /// pipelines pays it once per batch and not once per command.
+    pub latency: Option<Duration>,
     /// Every write to the client is cut into pieces of these sizes, used in turn and repeated.
     /// A size of 0 acts as 1. Empty writes each reply whole.
     pub chunk_sizes: Vec<usize>,
@@ -78,6 +82,10 @@ pub struct Stats {
     pub peak_connections: u64,
     /// Sessions the client ended with `QUIT`.
     pub quits: u64,
+    /// The most commands one session had received and not yet answered, counting the one
+    /// being answered: 1 for a client that waits for each answer, up to its depth for one that
+    /// pipelines.
+    pub peak_unanswered: u64,
     /// `AUTHINFO` attempts that reached a verdict.
     pub auth_attempts: u64,
     pub auth_successes: u64,
