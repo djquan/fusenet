@@ -39,7 +39,7 @@ async fn a_server_that_accepts_the_login_is_ok_and_the_command_exits_0() {
     let port = rig.server.addr().port();
     let line = run.stdout().lines().next().unwrap();
     assert!(
-        line.starts_with(&format!("server 0 127.0.0.1:{port}: ok (")),
+        line.starts_with(&format!("server 1 127.0.0.1:{port}: ok (")),
         "{line}"
     );
     assert_eq!(run.stdout().lines().count(), 1);
@@ -117,6 +117,34 @@ async fn a_server_with_no_room_is_a_connection_limit_not_a_bad_login() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn text_counts_servers_from_1_while_json_keeps_the_0_based_index_of_the_same_server() {
+    let rig = Rig::plain(post()).await;
+    let backup = another_server(&rig.source, Faults::default()).await;
+    let config = rig.config(&Setup {
+        extra: server_table(backup.addr().port(), 1, 2),
+        ..rig.setup()
+    });
+    let json = check(&rig, &config, &["--json"]).await;
+    let text = check(&rig, &config, &[]).await;
+    assert_eq!(json.code(), 0, "{}", json.stderr());
+    assert_eq!(text.code(), 0, "{}", text.stderr());
+    let events = json.events();
+    let lines: Vec<&str> = text.stdout().lines().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for (event, line) in events[..2].iter().zip(&lines) {
+        let index = event.get("server").uint();
+        let address = event.get("address").str();
+        assert!(
+            line.starts_with(&format!("server {} {address}: ", index + 1)),
+            "json server {index}, text {line}"
+        );
+    }
+    assert_eq!(events[0].get("server").uint(), 0);
+    assert_eq!(events[1].get("server").uint(), 1);
+    backup.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_server_is_listed_in_config_order_and_one_bad_one_fails_the_command() {
     let rig = Rig::plain(post()).await;
     let backup = another_server(&rig.source, Faults::default()).await;
@@ -160,7 +188,7 @@ async fn every_server_is_listed_in_config_order_and_one_bad_one_fails_the_comman
         lines[2],
         "  check `username` and the password of this server in the config file"
     );
-    assert!(lines[3].starts_with("server 2 "), "{lines:?}");
+    assert!(lines[3].starts_with("server 3 "), "{lines:?}");
     assert_eq!(
         events[1].get("hint").str(),
         "check `username` and the password of this server in the config file"

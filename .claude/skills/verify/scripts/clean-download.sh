@@ -46,7 +46,7 @@ expect "every output file has the sha256 of the file that was served" \
   sh -c "cd '$out' && shasum -a 256 -c '$RUN/expected.sha256'"
 expect "the completed event reports the sizes on disk" \
   sh -c "cd '$out' && for f in *; do echo \"\$f \$(wc -c < \"\$f\" | tr -d ' ')\"; done | sort > '$d/disk-sizes.txt' && jq -rs '.[-1].files[] | .name + \" \" + (.bytes|tostring)' '$d/stdout.txt' | sort | diff - '$d/disk-sizes.txt'"
-expect "the client says it fetched $segments articles from server 0" \
+expect "the client says it fetched $segments articles from the first server" \
   jq -es --argjson n "$segments" '.[-1].servers[0].articles_fetched == $n and .[-1].servers[0].articles_missing == 0' "$d/stdout.txt"
 expect "the server counted $segments new BODY requests (stats file, since before the download)" \
   test "$(( $(counter bodies) - bodies_before ))" = "$segments"

@@ -33,14 +33,14 @@ j=$RUN/evidence/config-check-json
 cp "$RUN/stats" "$d/server-stats.txt"
 
 expect "a good server: exit 0" exit_is "$d" 0
-expect "a good server: stdout is one line, server 0 127.0.0.1:$PORT: ok (N ms)" \
-  grep -Ex "server 0 127\\.0\\.0\\.1:$PORT: ok \\([0-9]+ ms\\)" "$d/stdout.txt"
+expect "a good server: stdout is one line, server 1 127.0.0.1:$PORT: ok (N ms)" \
+  grep -Ex "server 1 127\\.0\\.0\\.1:$PORT: ok \\([0-9]+ ms\\)" "$d/stdout.txt"
 expect "a good server: stdout has no other line" test "$(lines_of "$d/stdout.txt")" = 1
 expect "a good server: stderr is empty" test ! -s "$d/stderr.txt"
 expect "--json: exit 0" exit_is "$j" 0
 expect "--json: exactly two events, a server event and a checked event" \
   jq -es 'map(.event) == ["server", "checked"]' "$j/stdout.txt"
-expect "--json: the server event has server 0, address 127.0.0.1:$PORT, status ok, a millis number and no message" \
+expect "--json: the server event has server index 0 (text says server 1), address 127.0.0.1:$PORT, status ok, a millis number and no message" \
   jq -es --arg address "127.0.0.1:$PORT" '.[0] | .server == 0 and .address == $address and .status == "ok" and (.millis | type == "number") and (has("message") | not)' "$j/stdout.txt"
 expect "--json: the checked event has servers 1, failed 0, exit_code 0" \
   jq -es '.[1] | .servers == 1 and .failed == 0 and .exit_code == 0' "$j/stdout.txt"
@@ -54,7 +54,7 @@ expect "and no article was asked for: the check downloads nothing" test "$(count
 w=$RUN/evidence/config-check-wrong-password
 expect "a wrong password: exit 3" exit_is "$w" 3
 expect "a wrong password: the line names the server and says authentication failed" \
-  grep -q "^server 0 127\\.0\\.0\\.1:$PORT: authentication failed" "$w/stdout.txt"
+  grep -q "^server 1 127\\.0\\.0\\.1:$PORT: authentication failed" "$w/stdout.txt"
 expect "a wrong password: stderr counts 1 of 1 servers" grep -qx 'fusenet: 1 of 1 servers cannot be used' "$w/stderr.txt"
 
 "$here/capture.sh" config-check-dead-port -- "$FUSENET" config check --config "$RUN/dead-port.toml"
@@ -62,7 +62,7 @@ expect "a wrong password: stderr counts 1 of 1 servers" grep -qx 'fusenet: 1 of 
 p=$RUN/evidence/config-check-dead-port
 pj=$RUN/evidence/config-check-dead-port-json
 expect "a port nobody listens on: exit 3" exit_is "$p" 3
-expect "a port nobody listens on: the line says unreachable" grep -q '^server 0 127\.0\.0\.1:1: unreachable' "$p/stdout.txt"
+expect "a port nobody listens on: the line says unreachable" grep -q '^server 1 127\.0\.0\.1:1: unreachable' "$p/stdout.txt"
 expect "a port nobody listens on: stderr counts 1 of 1 servers" grep -qx 'fusenet: 1 of 1 servers cannot be used' "$p/stderr.txt"
 expect "a port nobody listens on, --json: exit 3" exit_is "$pj" 3
 expect "a port nobody listens on, --json: status unreachable with a message" \

@@ -465,7 +465,7 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            "no server could be used; server 0: authentication failed: 481 nope"
+            "no server could be used; server 1: authentication failed: 481 nope"
         );
     }
 }

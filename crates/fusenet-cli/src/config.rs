@@ -128,7 +128,7 @@ pub fn load(path: &Path, env: &Env, lookup: &dyn Fn(&str) -> Option<String>) -> 
             format!(
                 "invalid config file {}: in [[server]] number {}",
                 path.display(),
-                position + 1
+                ServerId::new(u32::try_from(position).unwrap_or(u32::MAX))
             )
         })?);
     }
@@ -213,12 +213,7 @@ pub fn start(config: Config, path: &Path) -> std::result::Result<Engine, Failure
 /// What `Engine::new` refused, said in the terms of the config file.
 pub fn start_error(error: &ConfigError, path: &Path) -> Failure {
     let file = path.display();
-    let server = |id: &ServerId| {
-        format!(
-            "invalid config file {file}: in [[server]] number {}",
-            u64::from(id.get()) + 1
-        )
-    };
+    let server = |id: &ServerId| format!("invalid config file {file}: in [[server]] number {id}");
     let message = match error {
         ConfigError::NoServers => {
             format!(

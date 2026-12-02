@@ -143,7 +143,7 @@ async fn when_no_server_can_be_used_the_exit_code_is_3_and_every_server_is_named
     assert_eq!(failure.get("error").str(), "server_failure");
     let message = failure.get("message").str();
     assert!(
-        message.contains("server 0") && message.contains("server 1"),
+        message.contains("server 1") && message.contains("server 2"),
         "{message}"
     );
     backup.shutdown().await;

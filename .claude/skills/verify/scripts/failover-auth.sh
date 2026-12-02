@@ -23,7 +23,7 @@ expect "exit code is 0" exit_is "$d" 0
 expect_path "$d/stdout.txt" "queued>downloading>verifying>completed"
 expect "the output is byte-identical to what the server was given" \
   sh -c "cd '$RUN/out/post' && shasum -a 256 -c '$RUN/expected.sha256'"
-expect "a server_unavailable event names server 0 and its 481" \
+expect "a server_unavailable event names server index 0 and its 481" \
   jq -es 'any(.[]; .event == "server_unavailable" and .server == 0 and (.reason | test("481")))' "$d/stdout.txt"
 expect "the primary was asked for no article" sh -c "[ \"\$(sed -n 's/^bodies=//p' '$d/primary-stats.txt')\" = 0 ]"
 expect "the backup was asked for all $segments articles" \
