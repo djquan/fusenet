@@ -92,6 +92,10 @@ pub(super) struct Decoded {
     pub(super) files: Vec<(String, Vec<u8>)>,
     /// The standard filters the streams defined.
     pub(super) filters: BTreeSet<String>,
+    /// What the decoding went through, summed over the entries.
+    pub(super) stats: Stats,
+    /// Times the PPMd model ran out of memory and restarted.
+    pub(super) restarts: u32,
 }
 
 /// Decodes every entry of a case in archive order with one decoder, the way a solid run does.
@@ -100,6 +104,8 @@ pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
     let mut decoder: Option<Unpack3> = None;
     let mut results = Vec::new();
     let mut kinds = BTreeSet::new();
+    let mut stats = Stats::default();
+    let mut restarts = 0;
     for entry in entries {
         if entry.file.kind == EntryKind::Directory {
             continue;
@@ -120,6 +126,8 @@ pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
                     &mut out,
                 )?;
                 kinds.extend(decoder.filter_kinds().iter().map(|k| format!("{k:?}")));
+                restarts = restarts.max(decoder.ppmd.model.restarts);
+                stats = decoder.stats();
             }
         }
         results.push((entry.path, out));
@@ -127,6 +135,8 @@ pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
     Ok(Decoded {
         files: results,
         filters: kinds,
+        stats,
+        restarts,
     })
 }
 
@@ -163,6 +173,7 @@ const REQUIRED: &[&str] = &[
     "rar4-filter-e8",
     "rar4-filter-e8e9",
     "rar4-filter-rgb",
+    "rar4-filter-then-ppmd",
     "rar4-lz-dict-4m",
     "rar4-lz-dict-64k",
     "rar4-lz-edge",
@@ -210,6 +221,38 @@ fn every_compressed_rar4_fixture_matches_unrar() {
             "{required} was not checked"
         );
     }
+}
+
+/// What the PPMd fixtures go through, so that none can quietly stop covering its path.
+#[test]
+fn ppmd_fixtures_cover_their_paths() {
+    // A mixed file switches between block types, with a PPMd block after LZ ones.
+    let auto = decode_case("rar4-ppmd-auto").unwrap().stats;
+    assert!(auto.lz_blocks >= 2 && auto.ppmd_blocks >= 1, "{auto:?}");
+
+    // A small model runs out of memory and restarts, which the stream never announces.
+    let restart = decode_case("rar4-ppmd-restart").unwrap();
+    assert!(restart.restarts >= 3, "{}", restart.restarts);
+    assert_eq!(decode_case("rar4-ppmd").unwrap().restarts, 0);
+
+    // Text with long repeats uses the in-band match commands; the chosen escape byte is not 2,
+    // so the block headers carry the escape flag.
+    let text = decode_case("rar4-ppmd").unwrap().stats;
+    assert!(
+        text.ppmd_long_matches > 0 && text.ppmd_repeats > 0,
+        "{text:?}"
+    );
+    assert!(text.ppmd_escaped_escapes > 0, "{text:?}");
+
+    // A solid chain goes from an LZ entry into a PPMd entry with a fresh model and on into one
+    // that continues that model.
+    let solid = decode_case("rar4-ppmd-solid").unwrap().stats;
+    assert!(solid.lz_blocks >= 1 && solid.ppmd_blocks >= 2, "{solid:?}");
+
+    // An LZ block defines a filter and a PPMd block follows it.
+    let mixed = decode_case("rar4-filter-then-ppmd").unwrap();
+    assert!(mixed.stats.lz_blocks >= 1 && mixed.stats.ppmd_blocks >= 1);
+    assert!(mixed.filters.contains("E8"));
 }
 
 /// The `-mc` switches and the data make rar choose a filter, so a fixture can silently stop

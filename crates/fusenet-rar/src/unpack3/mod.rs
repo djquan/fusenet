@@ -19,6 +19,7 @@
 mod bits;
 mod filters;
 mod huffman;
+mod ppmd;
 mod window;
 
 use std::io::{Read, Write};
@@ -26,6 +27,7 @@ use std::io::{Read, Write};
 use bits::BitReader;
 use filters::Filters;
 use huffman::Huffman;
+use ppmd::{Ppmd, RangeDecoder};
 use window::Window;
 
 use crate::error::{CorruptReason, RarError, Unsupported};
@@ -127,6 +129,35 @@ impl Lz {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Lz,
+    Ppmd,
+}
+
+/// What a block ended with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Continue,
+    /// The stream says the entry's data is over.
+    End,
+}
+
+/// What a decode went through, for tests that need to know a fixture really covers a path.
+#[cfg(test)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stats {
+    pub(super) lz_blocks: u32,
+    pub(super) ppmd_blocks: u32,
+    pub(super) ppmd_filters: u32,
+    pub(super) ppmd_long_matches: u32,
+    pub(super) ppmd_repeats: u32,
+    pub(super) ppmd_escaped_escapes: u32,
+}
+
+/// The state of the PPMd block type, which like the LZ one outlives a block and an entry.
+struct PpmdState {
+    model: Box<Ppmd>,
+    range: Option<RangeDecoder>,
+    /// The byte after which a code byte follows and carries a command.
+    escape: u8,
 }
 
 /// Decoder for RAR 2.9 / 3.x data. One value serves one run of solid entries: a non-solid call
@@ -138,6 +169,7 @@ pub(crate) struct Unpack3 {
     window_size: usize,
     window: Window,
     lz: Lz,
+    ppmd: PpmdState,
     filters: Filters,
     mode: Mode,
     /// The next block header has not been read.
@@ -145,6 +177,8 @@ pub(crate) struct Unpack3 {
     /// Whether the window and the model describe the entries decoded so far.
     started: bool,
     failed: bool,
+    #[cfg(test)]
+    stats: Stats,
 }
 
 impl Unpack3 {
@@ -157,12 +191,24 @@ impl Unpack3 {
             window_size: size,
             window: Window::new(),
             lz: Lz::new(),
+            ppmd: PpmdState {
+                model: Ppmd::new(),
+                range: None,
+                escape: 2,
+            },
             filters: Filters::new(),
             mode: Mode::Lz,
             need_table: true,
             started: false,
             failed: false,
+            #[cfg(test)]
+            stats: Stats::default(),
         }
+    }
+
+    #[cfg(test)]
+    fn stats(&self) -> Stats {
+        self.stats.clone()
     }
 
     /// The standard filter programs the stream has defined since the last reset.
@@ -200,6 +246,8 @@ impl Unpack3 {
     fn reset(&mut self) {
         self.window.reset(self.window_size);
         self.lz = Lz::new();
+        self.ppmd.escape = 2;
+        self.ppmd.range = None;
         self.filters.clear();
         self.mode = Mode::Lz;
         self.need_table = true;
@@ -249,7 +297,9 @@ impl Unpack3 {
             if stop <= pos {
                 return Err(corrupt(CorruptReason::Rar4Filter));
             }
-            self.decode_until(&mut br, stop)?;
+            if self.decode_until(&mut br, stop)? == Flow::End && self.window.pos < target {
+                return Err(corrupt(CorruptReason::Rar4EarlyEnd));
+            }
         }
         if let Some(block) = self.filters.first()
             && block.start < target
@@ -260,9 +310,10 @@ impl Unpack3 {
         Ok(())
     }
 
-    /// Reads the end-of-block marker that follows the last byte of an entry, which says whether
-    /// the next solid entry starts with a table header. Without a readable marker a header is
-    /// assumed, which is what RAR writes.
+    /// Reads the end-of-entry marker that follows the last byte of an entry. It matters for the
+    /// next solid entry: a PPMd marker is two more symbols the model learns from, and an LZ
+    /// marker says whether a table header follows. RAR starts every entry with a header, which
+    /// is what is assumed when the marker cannot be read.
     fn finish_entry(&mut self, br: &mut BitReader<'_>) {
         let mut new_table = true;
         if !self.need_table {
@@ -277,13 +328,20 @@ impl Unpack3 {
                         } else {
                             br.read(1).unwrap_or(1)
                         };
-                        new_table = second == 1;
+                        new_table = second == 1 || br.overrun();
+                    }
+                }
+                Mode::Ppmd => {
+                    if let Some(range) = self.ppmd.range.as_mut()
+                        && matches!(
+                            self.ppmd.model.decode_symbol(range, br),
+                            Ok(symbol) if symbol == self.ppmd.escape
+                        )
+                    {
+                        let _ = self.ppmd.model.decode_symbol(range, br);
                     }
                 }
             }
-        }
-        if br.overrun() {
-            new_table = true;
         }
         self.need_table = new_table;
     }
@@ -297,35 +355,153 @@ impl Unpack3 {
     }
 
     /// Decodes until the window position reaches `stop` (a match may carry it a little past),
-    /// or until a block ends.
-    fn decode_until(&mut self, br: &mut BitReader<'_>, stop: u64) -> Result<(), RarError> {
+    /// or until the stream says the entry is over.
+    fn decode_until(&mut self, br: &mut BitReader<'_>, stop: u64) -> Result<Flow, RarError> {
         while self.window.pos < stop {
             if self.need_table {
                 self.read_block_header(br)?;
             }
-            match self.mode {
+            let flow = match self.mode {
                 Mode::Lz => self.lz_run(br, stop)?,
+                Mode::Ppmd => self.ppmd_run(br, stop)?,
+            };
+            if flow == Flow::End {
+                return Ok(Flow::End);
             }
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
 
     fn read_block_header(&mut self, br: &mut BitReader<'_>) -> Result<(), RarError> {
         br.align();
         if br.read(1)? == 1 {
-            return Err(RarError::UnsupportedArchive {
-                reason: Unsupported::Compressed,
-            });
+            self.read_ppmd_header(br)?;
+        } else {
+            self.mode = Mode::Lz;
+            self.lz.low = 0;
+            self.lz.low_repeats = 0;
+            #[cfg(test)]
+            {
+                self.stats.lz_blocks += 1;
+            }
+            self.read_lz_tables(br)?;
         }
-        self.mode = Mode::Lz;
-        self.lz.low = 0;
-        self.lz.low_repeats = 0;
-        self.read_lz_tables(br)?;
         if br.overrun() {
             return Err(truncated());
         }
         self.need_table = false;
         Ok(())
+    }
+
+    /// A PPMd block starts with seven flag bits: the low five are the model order less one, 0x20
+    /// says a fresh model follows (with its memory in megabytes less one in the next byte), and
+    /// 0x40 says the next byte is the escape byte. A block without 0x20 continues the model of
+    /// the last PPMd block with a new range-coded stream.
+    fn read_ppmd_header(&mut self, br: &mut BitReader<'_>) -> Result<(), RarError> {
+        let flags = br.read(7)?;
+        let memory = if flags & 0x20 != 0 {
+            (br.read(8)? as usize + 1) << 20
+        } else {
+            0
+        };
+        if flags & 0x40 != 0 {
+            self.ppmd.escape = br.read_byte()?;
+        }
+        if flags & 0x20 != 0 {
+            let mut order = (flags & 0x1F) + 1;
+            if order > 16 {
+                order = 16 + (order - 16) * 3;
+            }
+            self.ppmd.model.init(memory, order)?;
+        } else if !self.ppmd.model.is_ready() {
+            return Err(corrupt(CorruptReason::Rar4Ppmd));
+        }
+        self.ppmd.range = Some(RangeDecoder::new(br)?);
+        self.mode = Mode::Ppmd;
+        #[cfg(test)]
+        {
+            self.stats.ppmd_blocks += 1;
+        }
+        Ok(())
+    }
+
+    fn ppmd_run(&mut self, br: &mut BitReader<'_>, stop: u64) -> Result<Flow, RarError> {
+        let Self {
+            window,
+            ppmd,
+            filters,
+            #[cfg(test)]
+            stats,
+            ..
+        } = self;
+        let Some(range) = ppmd.range.as_mut() else {
+            return Err(corrupt(CorruptReason::Rar4Ppmd));
+        };
+        let model = &mut ppmd.model;
+        while window.pos < stop {
+            let symbol = model.decode_symbol(range, br)?;
+            if br.overrun() {
+                return Err(truncated());
+            }
+            if symbol != ppmd.escape {
+                window.literal(symbol);
+                continue;
+            }
+            let code = model.decode_symbol(range, br)?;
+            match code {
+                0 => {
+                    self.need_table = true;
+                    return Ok(Flow::Continue);
+                }
+                2 => return Ok(Flow::End),
+                3 => {
+                    #[cfg(test)]
+                    {
+                        stats.ppmd_filters += 1;
+                    }
+                    let (flags, bytes) =
+                        filters::read_definition(|| model.decode_symbol(range, br))?;
+                    if br.overrun() {
+                        return Err(truncated());
+                    }
+                    filters.define(flags, &bytes, window.pos)?;
+                }
+                4 => {
+                    let mut distance = 0usize;
+                    for _ in 0..3 {
+                        distance = distance << 8 | usize::from(model.decode_symbol(range, br)?);
+                    }
+                    let length = usize::from(model.decode_symbol(range, br)?);
+                    if br.overrun() {
+                        return Err(truncated());
+                    }
+                    #[cfg(test)]
+                    {
+                        stats.ppmd_long_matches += 1;
+                    }
+                    window.copy(distance + 2, length + 32)?;
+                }
+                5 => {
+                    let length = usize::from(model.decode_symbol(range, br)?);
+                    if br.overrun() {
+                        return Err(truncated());
+                    }
+                    #[cfg(test)]
+                    {
+                        stats.ppmd_repeats += 1;
+                    }
+                    window.copy(1, length + 4)?;
+                }
+                _ => {
+                    #[cfg(test)]
+                    {
+                        stats.ppmd_escaped_escapes += 1;
+                    }
+                    window.literal(symbol);
+                }
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn read_lz_tables(&mut self, br: &mut BitReader<'_>) -> Result<(), RarError> {
@@ -397,7 +573,7 @@ impl Unpack3 {
         Ok(())
     }
 
-    fn lz_run(&mut self, br: &mut BitReader<'_>, stop: u64) -> Result<(), RarError> {
+    fn lz_run(&mut self, br: &mut BitReader<'_>, stop: u64) -> Result<Flow, RarError> {
         let Self {
             window,
             lz,
@@ -427,7 +603,7 @@ impl Unpack3 {
                         return Err(truncated());
                     }
                     self.need_table = new_tables;
-                    return Ok(());
+                    return Ok(Flow::Continue);
                 }
                 257 => {
                     let (flags, code) = filters::read_definition(|| br.read_byte())?;
@@ -512,7 +688,7 @@ impl Unpack3 {
             lz.last_length = length;
             window.copy(distance, length)?;
         }
-        Ok(())
+        Ok(Flow::Continue)
     }
 }
 
