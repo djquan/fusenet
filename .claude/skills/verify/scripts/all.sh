@@ -66,6 +66,7 @@ run resume.sh PAYLOAD="big.bin:6000000" -- --slow 800000 --part-size 100000
 run failover.sh PAYLOAD="a.bin:300000 b.bin:150000" -- --backup --missing 0.2@fusenet.test --missing 1.1@fusenet.test
 run failover-auth.sh -- --backup --auth-fail
 run rate-limit.sh PAYLOAD="big.bin:4194304" -- --part-size 524288
+run pipeline.sh PAYLOAD="big.bin:8000000" -- --latency-ms 100 --part-size 100000
 run repair.sh FIXTURE=dod2-repair -- --missing 0.3@fusenet.test --missing 1.2@fusenet.test
 run rename.sh FIXTURE=dod3-obfuscated
 run rename.sh FIXTURE=dod3-obfuscated-rar

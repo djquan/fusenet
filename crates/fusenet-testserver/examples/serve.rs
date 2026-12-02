@@ -1,6 +1,7 @@
-//! Runs a [`TestServer`] on its own so a person or an agent can point the real `fusenet`
-//! binary at it. It serves every regular file of `--dir` as a yEnc post, writes the matching
-//! NZB, prints `listening <addr>` on stdout and serves until it is killed.
+//! Runs a [`TestServer`] on its own so a person, an agent or the benchmark harness can point a
+//! real downloader at it. It serves every regular file of `--dir` (or synthetic files) as a yEnc
+//! post, writes the matching NZB, prints `listening <addr>` on stdout and serves until it is
+//! killed.
 //!
 //! ```text
 //! cargo run -p fusenet-testserver --example serve -- --dir DIR --nzb OUT.nzb [options]
@@ -16,11 +17,20 @@ use std::time::Duration;
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig, TestServer};
 
 const USAGE: &str = "\
-usage: serve --dir DIR --nzb FILE [options]
+usage: serve (--dir DIR | --synthetic NAME:BYTES ...) --nzb FILE [options]
 
   --dir DIR            serve every regular file in DIR, in name order
+  --synthetic NAME:BYTES
+                       serve a seeded pseudo-random file of this size instead (repeatable)
+  --seed N             seed of the synthetic files (default 1)
+  --expected FILE      write `sha256  name` for every served file to FILE before listening
   --nzb FILE           write the NZB for those files to FILE
   --part-size BYTES    bytes per article (default 100000)
+  --threads N          serve on N threads (default 1)
+  --cache              keep every encoded article after its first use
+  --latency-ms MS      answer each command MS milliseconds after it arrived
+  --missing-percent P  answer 430 for about P percent of the articles of the files that are
+                       not PAR2 files, chosen by a hash of the message-id
   --tls                implicit TLS with fixtures/nntp/tls
   --user NAME          require AUTHINFO with this user ...
   --password PASS      ... and this password
@@ -32,8 +42,15 @@ usage: serve --dir DIR --nzb FILE [options]
 #[derive(Default)]
 struct Args {
     dir: Option<PathBuf>,
+    synthetic: Vec<(String, u64)>,
+    seed: Option<u64>,
+    expected: Option<PathBuf>,
     nzb: Option<PathBuf>,
     part_size: Option<usize>,
+    threads: Option<usize>,
+    cache: bool,
+    latency_ms: Option<u64>,
+    missing_percent: Option<f64>,
     tls: bool,
     user: Option<String>,
     password: Option<String>,
@@ -49,6 +66,19 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
         let mut value = || raw.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--dir" => args.dir = Some(value()?.into()),
+            "--synthetic" => {
+                let text = value()?;
+                let (name, size) = text
+                    .rsplit_once(':')
+                    .ok_or(format!("--synthetic needs NAME:BYTES, not {text}"))?;
+                args.synthetic.push((name.to_owned(), number(&flag, size)?));
+            }
+            "--seed" => args.seed = Some(number(&flag, &value()?)?),
+            "--expected" => args.expected = Some(value()?.into()),
+            "--threads" => args.threads = Some(number(&flag, &value()?)?),
+            "--cache" => args.cache = true,
+            "--latency-ms" => args.latency_ms = Some(number(&flag, &value()?)?),
+            "--missing-percent" => args.missing_percent = Some(number(&flag, &value()?)?),
             "--nzb" => args.nzb = Some(value()?.into()),
             "--part-size" => args.part_size = Some(number(&flag, &value()?)?),
             "--tls" => args.tls = true,
@@ -95,12 +125,13 @@ fn read_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 fn write_stats(server: &TestServer, path: &Path) -> std::io::Result<()> {
     let stats = server.stats();
     let mut text = format!(
-        "connections_opened={}\npeak_connections={}\nauth_successes={}\nquits={}\nbodies={}\n",
+        "connections_opened={}\npeak_connections={}\nauth_successes={}\nquits={}\nbodies={}\npeak_unanswered={}\n",
         stats.connections_opened,
         stats.peak_connections,
         stats.auth_successes,
         stats.quits,
         stats.total_bodies(),
+        stats.peak_unanswered,
     );
     let mut asked: Vec<_> = stats.bodies.iter().collect();
     asked.sort();
@@ -114,38 +145,61 @@ fn write_stats(server: &TestServer, path: &Path) -> std::io::Result<()> {
 
 fn run() -> Result<Infallible, String> {
     let args = parse(std::env::args().skip(1))?;
-    let (Some(dir), Some(nzb)) = (&args.dir, &args.nzb) else {
-        return Err("--dir and --nzb are required".to_owned());
+    let Some(nzb) = &args.nzb else {
+        return Err("--nzb is required".to_owned());
     };
     let credentials = match (args.user, args.password) {
         (Some(user), Some(password)) => Some((user, password)),
         (None, None) => None,
         _ => return Err("--user and --password go together".to_owned()),
     };
-    let files = read_files(dir)?;
-    if files.is_empty() {
-        return Err(format!("{} holds no files to serve", dir.display()));
-    }
-    let source = ArticleSource::Files {
-        files,
-        part_size: args.part_size.unwrap_or(100_000),
+    let part_size = args.part_size.unwrap_or(100_000);
+    let source = match (&args.dir, args.synthetic.is_empty()) {
+        (Some(dir), true) => {
+            let files = read_files(dir)?;
+            if files.is_empty() {
+                return Err(format!("{} holds no files to serve", dir.display()));
+            }
+            ArticleSource::Files { files, part_size }
+        }
+        (None, false) => ArticleSource::Synthetic {
+            seed: args.seed.unwrap_or(1),
+            files: args.synthetic.clone(),
+            part_size,
+        },
+        _ => return Err("give either --dir or --synthetic".to_owned()),
     };
+    if let Some(path) = &args.expected {
+        write_expected(&source, path)?;
+    }
+    let mut missing = args.missing;
+    if let Some(percent) = args.missing_percent {
+        missing.extend(sampled(&source, percent));
+    }
     std::fs::write(nzb, source.nzb("news.verify"))
         .map_err(|e| format!("cannot write {}: {e}", nzb.display()))?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|e| e.to_string())?;
+    let runtime = match args.threads.unwrap_or(1) {
+        0 | 1 => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build(),
+        threads => tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build(),
+    }
+    .map_err(|e| e.to_string())?;
     runtime.block_on(async {
         let server = TestServer::start(ServerConfig {
             credentials,
             tls: args.tls,
             faults: Faults {
-                missing: args.missing,
+                missing,
                 auth_fail: args.auth_fail,
                 slow_bytes_per_sec: args.slow,
+                latency: args.latency_ms.map(Duration::from_millis),
                 ..Faults::default()
             },
+            cache_articles: args.cache,
             ..ServerConfig::new(source)
         })
         .await
@@ -160,6 +214,52 @@ fn run() -> Result<Infallible, String> {
             }
         }
     })
+}
+
+fn write_expected(source: &ArticleSource, path: &Path) -> Result<(), String> {
+    let mut text = String::new();
+    for file in 0..source.file_count() {
+        let hash = source
+            .expected_sha256(file)
+            .ok_or("a served file has no hash")?;
+        let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let name = source.file_name(file).unwrap_or_default();
+        text.push_str(&format!("{hex}  {name}\n"));
+    }
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// About `percent` percent of the articles of every file that is not a PAR2 file, picked by an
+/// FNV-1a hash of the message-id so every run of the server misses the same ones.
+fn sampled(source: &ArticleSource, percent: f64) -> Vec<String> {
+    let threshold = (percent / 100.0 * u64::MAX as f64) as u64;
+    let mut picked = Vec::new();
+    for file in 0..source.file_count() {
+        let name = source
+            .file_name(file)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if name.ends_with(".par2") {
+            continue;
+        }
+        for part in 1..=source.part_count(file).unwrap_or(0) {
+            let id = source.message_id(file, part);
+            let hash = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+            if mix(hash) < threshold {
+                picked.push(id);
+            }
+        }
+    }
+    picked
+}
+
+/// The splitmix64 finalizer, so neighbouring ids do not get neighbouring hashes.
+fn mix(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 fn main() -> ExitCode {

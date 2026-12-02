@@ -40,6 +40,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - [Archive passwords](./password.md) covers `--password`, the NZB's `password` meta and `{{password}}` in the NZB file name, exit 5 and what is kept (definition of done 5).
 - [Unrepairable posts fail fast](./unrepairable.md) covers the early stop, the exact message and exit 4 (definition of done 6).
 - [Config check](./config-check.md) covers `fusenet config check`, in text and `--json`.
+- [Pipelining](./pipeline.md) covers `pipeline_depth` in the config: several requests outstanding per connection, faster over a slow link, nothing else changed.
 
 ## Not mapped yet
 
