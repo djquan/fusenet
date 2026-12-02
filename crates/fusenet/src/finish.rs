@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::fsutil::move_file_unless;
+use crate::fsutil::link_or_copy_unless;
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::WorkDir;
@@ -13,24 +13,28 @@ use crate::workdir::WorkDir;
 #[derive(Debug)]
 pub(crate) enum PublishError {
     Failed(WriteFailure),
-    /// The caller cancelled. What had been moved is gone from the output directory again.
+    /// The caller cancelled. What had been placed is gone from the output directory again.
     Cancelled,
 }
 
-/// Moves each result to its relative path under `target`, which is created if needed, and
+/// Puts each result at its relative path under `target`, which is created if needed, and
 /// removes the job's work directory. Returns where each file ended up, in the order given.
+///
+/// A result is linked or copied, not moved, so the work directory keeps every file its journal
+/// accounts for until the directory itself goes. A run that stops part way, killed or failed,
+/// leaves a job the next run resumes without fetching any of it again.
 ///
 /// An existing `target` is accepted only if it is empty, and no file replaces another: the
 /// engine never overwrites. A relative path that is not plain components is refused before
 /// anything moves, so no result can leave `target`.
 ///
-/// Before the first file moves, the work directory is marked as publishing into `target`. A run
-/// that dies half way leaves the marker, and the next run of the same job finds `target` part
-/// full and carries on: a result whose file is already there with the size it has is taken as
-/// placed by the run that died, and anything else in the way is still refused.
+/// Before the first file is placed, the work directory is marked as publishing into `target`.
+/// A run that dies half way leaves the marker, and the next run of the same job finds `target`
+/// part full and carries on: a result whose file is already there with the size it has is taken
+/// as placed by the run that died, and anything else in the way is still refused.
 ///
 /// `cancelled` is asked before each file and, while a file is copied between filesystems,
-/// between chunks. When it says yes the files already moved are deleted and `target` is removed
+/// between chunks. When it says yes the files already placed are deleted and `target` is removed
 /// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
 /// left for the caller, who is about to delete it.
 pub(crate) fn publish_results(
@@ -86,7 +90,7 @@ pub(crate) fn publish_results(
                 Some(parent) => fs::create_dir_all(parent),
                 None => Ok(()),
             }
-            .and_then(|()| move_file_unless(&result.path, &to, cancelled))
+            .and_then(|()| link_or_copy_unless(&result.path, &to, cancelled))
         };
         match moved {
             Ok(()) => placed.push(to),
@@ -333,8 +337,8 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// What a run that died after moving some files leaves: the marker, a target with those
-    /// files in it, and a work directory that has made the sources again.
+    /// What a run that died after placing some files leaves: the marker, a target with those
+    /// files in it, and a work directory that still has the sources.
     fn after_a_crash(
         base: &Path,
         placed: &[(&str, &[u8])],
@@ -396,6 +400,29 @@ mod tests {
         assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(target.join("a")).unwrap(), b"someone else's");
         assert_eq!(fs::read(&sources[0]).unwrap(), b"1");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_publish_that_stops_part_way_leaves_every_source_in_the_work_directory() {
+        let base = scratch("part-way");
+        let (work, sources, target) = after_a_crash(
+            &base,
+            &[("b", b"someone else's")],
+            &[("a", b"1"), ("b", b"2")],
+        );
+        let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+        else {
+            panic!("the file in the way was not refused");
+        };
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"1");
+        assert_eq!(
+            fs::read(&sources[0]).unwrap(),
+            b"1",
+            "a placed file left the job"
+        );
+        assert_eq!(fs::read(&sources[1]).unwrap(), b"2");
         fs::remove_dir_all(&base).unwrap();
     }
 
