@@ -109,6 +109,28 @@ impl Plan {
     }
 }
 
+impl Plan {
+    /// Makes a file the plan skipped one the job fetches, after everything else. Returns
+    /// whether it was skipped.
+    pub(crate) fn activate(&mut self, file: FileIndex) -> bool {
+        let Some(entry) = self.files.get_mut(file.index()) else {
+            return false;
+        };
+        if entry.scheduled {
+            return false;
+        }
+        entry.scheduled = true;
+        self.order.push(file);
+        self.segments_total = self
+            .segments_total
+            .saturating_add(entry.segments)
+            .saturating_add(entry.gaps);
+        self.bytes_estimate = self.bytes_estimate.saturating_add(entry.estimated_bytes);
+        self.skipped.retain(|skipped| skipped.file != file);
+        true
+    }
+}
+
 fn layout_digest(nzb: &Nzb) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for file in &nzb.files {
@@ -197,6 +219,24 @@ mod tests {
         );
         assert!(plan.skipped.is_empty());
         assert_eq!(plan.segments_total, 2 + 2 + 1 + 1 + 2);
+    }
+
+    #[test]
+    fn an_activated_volume_is_fetched_last_and_counted_once() {
+        let mut plan = Plan::build(post(), PostProcess::Unpack).unwrap();
+        assert!(plan.activate(FileIndex::new(4)));
+        assert!(!plan.activate(FileIndex::new(4)), "already fetched");
+        assert!(!plan.activate(FileIndex::new(0)), "never skipped");
+        assert!(!plan.activate(FileIndex::new(99)), "not in the NZB");
+        assert_eq!(
+            names(&plan),
+            ["p.par2", "a.rar", "b.rar", "p.vol001+02.par2"]
+        );
+        assert!(plan.files[4].scheduled);
+        assert_eq!(plan.segments_total, 2 + 2 + 1 + 2);
+        assert_eq!(plan.bytes_estimate, 60 + 200 + 100 + 140);
+        let skipped: Vec<u32> = plan.skipped.iter().map(|s| s.file.get()).collect();
+        assert_eq!(skipped, [1]);
     }
 
     #[test]

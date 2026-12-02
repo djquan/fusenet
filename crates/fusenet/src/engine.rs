@@ -177,7 +177,7 @@ impl Engine {
         }
         let id = JobId::from_nzb_bytes(&nzb_bytes);
         let post_process = options.post_process;
-        let (nzb, plan, nzb_bytes) = blocking(move || {
+        let (nzb, mut plan, nzb_bytes) = blocking(move || {
             let nzb = Arc::new(fusenet_nzb::parse(&nzb_bytes)?);
             let plan = Plan::build(Arc::clone(&nzb), post_process)?;
             Ok::<_, SubmitError>((nzb, plan, nzb_bytes))
@@ -217,6 +217,9 @@ impl Engine {
                     return Ok(finished_earlier(id, name, target, &plan, files));
                 }
             };
+        for &file in &resume.scheduled {
+            plan.activate(file);
+        }
         self.start(
             guard,
             Job {

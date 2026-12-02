@@ -172,22 +172,15 @@ impl Scheduler {
             .collect())
     }
 
-    /// Makes a file the job skipped one it fetches.
+    /// Makes a file the job skipped one it fetches, and says so in the journal, so a run that
+    /// dies before the job ends leaves what it fetched of the file for the next.
     fn activate(&mut self, file: FileIndex) -> Result<(), Stop> {
-        let plan = &mut self.job.plan;
-        let entry = &mut plan.files[file.index()];
-        if entry.scheduled {
+        if !self.job.plan.activate(file) {
             return Ok(());
         }
-        entry.scheduled = true;
+        self.journal.scheduled(file.get());
+        let entry = &self.job.plan.files[file.index()];
         let (segments, gaps, bytes) = (entry.segments, entry.gaps, entry.estimated_bytes);
-        plan.order.push(file);
-        plan.segments_total = plan
-            .segments_total
-            .saturating_add(segments)
-            .saturating_add(gaps);
-        plan.bytes_estimate = plan.bytes_estimate.saturating_add(bytes);
-        plan.skipped.retain(|skipped| skipped.file != file);
         for segment in 0..segments {
             self.table.unskip(SegRef {
                 file,

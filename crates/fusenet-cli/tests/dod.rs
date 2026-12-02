@@ -928,8 +928,17 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
             "attempt {attempt}"
         );
         let stats = rig.server.stats();
-        let payload = ["alpha.bin", "beta.bin", "gamma.txt", "post.par2"];
-        for name in payload {
+        let everything = [
+            "alpha.bin",
+            "beta.bin",
+            "gamma.txt",
+            "post.par2",
+            "post.vol00+1.par2",
+            "post.vol01+2.par2",
+            "post.vol03+4.par2",
+            "post.vol07+8.par2",
+        ];
+        for name in everything {
             for id in ids_of_named(&source, name) {
                 let asked_again_on_purpose = if missing.contains(&id) { 2 } else { 1 };
                 assert!(
