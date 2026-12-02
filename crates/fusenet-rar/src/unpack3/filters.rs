@@ -30,6 +30,10 @@ pub(super) enum Standard {
 
 impl Standard {
     /// `length << 32 | crc32` of the program bytecode, including its leading XOR byte.
+    ///
+    /// Five of the six were read from archives made by rar 6.24. The Itanium one was not: no
+    /// rar release available here emits that filter, so its value is unconfirmed. A wrong value
+    /// only makes Itanium archives unsupported, and a wrong filter body fails the checksum.
     fn from_fingerprint(fingerprint: u64) -> Option<Self> {
         match fingerprint {
             0x1D_0E06_077D => Some(Self::Delta),
@@ -424,6 +428,9 @@ fn e8(data: &mut [u8], offset: u32, include_e9: bool) -> Result<(), RarError> {
 /// IA-64 instruction bundles are 16 bytes: a 5-bit template and three 41-bit slots. For the
 /// templates that hold a branch unit, a call (`opcode` 5) carries a 20-bit bundle-relative
 /// target that was made absolute; this subtracts the bundle number again.
+///
+/// Checked only against bundles built by hand: rar 6.24 never writes this filter, so no
+/// archive or `unrar` run confirms it.
 fn itanium(data: &mut [u8], offset: u32) -> Result<(), RarError> {
     const MASKS: [u8; 16] = [4, 4, 6, 6, 0, 0, 7, 7, 4, 4, 0, 0, 4, 4, 0, 0];
     if data.len() > WORK_SIZE as usize {
