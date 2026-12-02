@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, RootCertStore};
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -32,6 +33,23 @@ pub enum TlsRoots {
     Platform,
     /// Only these roots, for tests that run their own CA.
     Custom(Vec<CertificateDer<'static>>),
+}
+
+impl TlsRoots {
+    /// Roots read from PEM text, for a server whose certificate a private CA signed. Every
+    /// `CERTIFICATE` block counts; text between blocks is ignored.
+    ///
+    /// Fails with [`ErrorKind::Fatal`](crate::ErrorKind::Fatal) when a block is malformed or
+    /// the text holds no certificate at all, which would otherwise trust nothing.
+    pub fn from_pem(pem: &[u8]) -> Result<Self, NntpError> {
+        let certificates = CertificateDer::pem_slice_iter(pem)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| NntpError::config("the PEM text holds a malformed certificate"))?;
+        if certificates.is_empty() {
+            return Err(NntpError::config("the PEM text holds no certificate"));
+        }
+        Ok(Self::Custom(certificates))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -187,4 +205,51 @@ fn client_config(roots: &TlsRoots) -> Result<ClientConfig, rustls::Error> {
             builder.with_root_certificates(store).with_no_client_auth()
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CA_PEM: &[u8] = include_bytes!("../../../fixtures/nntp/tls/ca.pem");
+
+    #[test]
+    fn pem_with_a_certificate_becomes_custom_roots() {
+        let Ok(TlsRoots::Custom(certificates)) = TlsRoots::from_pem(CA_PEM) else {
+            panic!("the test CA should parse");
+        };
+        assert_eq!(certificates.len(), 1);
+        assert!(!certificates[0].is_empty());
+    }
+
+    #[test]
+    fn every_certificate_block_counts_and_other_text_is_ignored() {
+        let mut pem = b"ignored header\n".to_vec();
+        pem.extend_from_slice(CA_PEM);
+        pem.extend_from_slice(b"text between blocks\n");
+        pem.extend_from_slice(CA_PEM);
+        let Ok(TlsRoots::Custom(certificates)) = TlsRoots::from_pem(&pem) else {
+            panic!("two blocks should parse");
+        };
+        assert_eq!(certificates.len(), 2);
+    }
+
+    #[test]
+    fn text_without_a_certificate_is_refused_instead_of_trusting_nothing() {
+        for pem in [
+            &b""[..],
+            b"hello\n",
+            b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
+        ] {
+            let error = TlsRoots::from_pem(pem).unwrap_err();
+            assert_eq!(error.kind, crate::ErrorKind::Fatal);
+        }
+    }
+
+    #[test]
+    fn a_truncated_certificate_block_is_refused() {
+        let cut = &CA_PEM[..CA_PEM.len() / 2];
+        let error = TlsRoots::from_pem(cut).unwrap_err();
+        assert_eq!(error.kind, crate::ErrorKind::Fatal);
+    }
 }
