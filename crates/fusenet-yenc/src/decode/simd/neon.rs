@@ -6,8 +6,8 @@
 //! order before they are packed.
 
 use core::arch::aarch64::{
-    uint8x16_t, vandq_u8, vceqq_u8, vcnt_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vextq_u8,
-    vget_lane_u64, vgetq_lane_u64, vld4q_u8, vqtbl1q_u8, vqtbx1q_u8, vreinterpret_u64_u8,
+    uint8x16_t, vbslq_u8, vceqq_u8, vcnt_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vextq_u8,
+    vget_lane_u64, vgetq_lane_u64, vld1_u8, vld4q_u8, vqtbl1q_u8, vqtbx1q_u8, vreinterpret_u64_u8,
     vreinterpretq_u8_u16, vreinterpretq_u16_u8, vreinterpretq_u64_u8, vshrn_n_u16, vsriq_n_u8,
     vsubq_u8, vzip1q_u8, vzip1q_u16, vzip2q_u8, vzip2q_u16,
 };
@@ -42,17 +42,22 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
         prev_eq = eq[3];
         let decoded: [uint8x16_t; 4] = core::array::from_fn(|r| {
             vsubq_u8(
-                vsubq_u8(v[r], vdupq_n_u8(42)),
-                vandq_u8(escaped[r], vdupq_n_u8(64)),
+                v[r],
+                vbslq_u8(escaped[r], vdupq_n_u8(64 + 42), vdupq_n_u8(42)),
             )
         });
         let counts = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(vcreate_u8(keep))));
         for (k, bytes) in interleave(decoded).into_iter().enumerate() {
             let (low, high) = compact_indices((keep >> (16 * k)) as u16);
-            let packed = vreinterpretq_u64_u8(vqtbl1q_u8(
-                bytes,
-                vcombine_u8(vcreate_u8(low), vcreate_u8(high)),
-            ));
+            // SAFETY: `low` and `high` are references to `u64`s, the 8 bytes each load reads.
+            // Loading them as vectors keeps the indices out of the integer registers.
+            let index = unsafe {
+                vcombine_u8(
+                    vld1_u8(core::ptr::from_ref(low).cast()),
+                    vld1_u8(core::ptr::from_ref(high).cast()),
+                )
+            };
+            let packed = vreinterpretq_u64_u8(vqtbl1q_u8(bytes, index));
             let count = |half: usize| usize::from((counts >> (16 * k + 8 * half)) as u8);
             window.put(vgetq_lane_u64::<0>(packed), count(0));
             window.put(vgetq_lane_u64::<1>(packed), count(1));

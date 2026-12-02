@@ -224,15 +224,23 @@ static COMPACT: [u64; 256] = {
     table
 };
 
+/// [`COMPACT`] for the high half of a 16-byte vector: every index plus 8.
+static COMPACT_HIGH: [u64; 256] = {
+    let mut table = COMPACT;
+    let mut mask = 0;
+    while mask < 256 {
+        table[mask] += 0x0808_0808_0808_0808;
+        mask += 1;
+    }
+    table
+};
+
 /// Shuffle indices that pack the kept bytes of a 16-byte vector into two runs: the low half's
 /// in bytes 0..8 and the high half's in bytes 8..16.
 #[inline(always)]
-fn compact_indices(keep: u16) -> (u64, u64) {
+fn compact_indices(keep: u16) -> (&'static u64, &'static u64) {
     let [low, high] = keep.to_le_bytes();
-    (
-        COMPACT[usize::from(low)],
-        COMPACT[usize::from(high)] + 0x0808_0808_0808_0808,
-    )
+    (&COMPACT[usize::from(low)], &COMPACT_HIGH[usize::from(high)])
 }
 
 /// Where one block's kept bytes go: the 64 output bytes after the write position. Each block

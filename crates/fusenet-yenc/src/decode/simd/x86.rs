@@ -181,7 +181,7 @@ fn compact_sse2(window: &mut Window, decoded: __m128i, keep: u16) {
 #[inline]
 fn compact_ssse3(window: &mut Window, decoded: __m128i, keep: u16) {
     let (low, high) = compact_indices(keep);
-    let packed = _mm_shuffle_epi8(decoded, _mm_set_epi64x(high as i64, low as i64));
+    let packed = _mm_shuffle_epi8(decoded, _mm_set_epi64x(*high as i64, *low as i64));
     let [first, second] = halves(packed);
     let [low_keep, high_keep] = keep.to_le_bytes();
     window.put(first, low_keep.count_ones() as usize);
