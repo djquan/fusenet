@@ -40,11 +40,11 @@ impl Tables {
     }
 }
 
-/// What a symbol other than a literal asks of the window. Distances and lengths are as the
-/// stream gives them; the repeat cache and the filter positions are the window's to resolve.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a symbol other than a literal asks of the window. The repeat cache and the filter
+/// positions depend on earlier blocks, so they are the window's to resolve.
+#[derive(Debug, Clone, Copy)]
 pub(super) enum Command {
-    /// None: the op only carries literals.
+    /// Nothing: the op only carries literals.
     None,
     Match {
         len: u32,
@@ -64,7 +64,7 @@ pub(super) enum Command {
 }
 
 /// `literals` literal bytes, then `command`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Op {
     pub(super) literals: u32,
     pub(super) command: Command,
