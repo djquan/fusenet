@@ -21,6 +21,10 @@ sha2.workspace = true
 name = "verify"
 harness = false
 
+[[bench]]
+name = "repair"
+harness = false
+
 [lib]
 bench = false
 

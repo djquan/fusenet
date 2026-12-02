@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use fusenet_par2::{FileDescription, RecoverySet, RepairStorage, scan};
+use rayon::prelude::*;
 
 use super::{Built, encoder};
 
@@ -119,10 +120,12 @@ impl World {
         let datas: Vec<&[u8]> = built.files.iter().map(|f| &f.data[..]).collect();
         let size = usize::try_from(slice_size).unwrap();
         let mut bodies: Vec<Vec<u8>> = vec![built.index(); volume_count];
-        for (i, &e) in exponents.iter().enumerate() {
-            let data = encoder::recovery_data(size, &datas, e);
-            bodies[i * volume_count / exponents.len().max(1)]
-                .extend(built.recovery_with_data(e, &data));
+        let packets: Vec<Vec<u8>> = exponents
+            .par_iter()
+            .map(|&e| built.recovery_with_data(e, &encoder::recovery_data(size, &datas, e)))
+            .collect();
+        for (i, packet) in packets.iter().enumerate() {
+            bodies[i * volume_count / exponents.len().max(1)].extend_from_slice(packet);
         }
         let mut volumes = Vec::new();
         let mut scans = Vec::new();
