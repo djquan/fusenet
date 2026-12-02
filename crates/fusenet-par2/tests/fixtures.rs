@@ -242,14 +242,14 @@ fn assert_report(
     assert_eq!(order, set.files.iter().map(|f| f.id).collect::<Vec<_>>());
 }
 
-/// Opens the case's inputs under their real names (absent ones are `None`) and verifies them.
+/// Opens the case's inputs under their real names, as the set names them, and verifies them.
 fn verify_plain(case: &str, set: &RecoverySet) -> DamageReport {
-    let files = set
-        .files
-        .iter()
-        .map(|f| (f.id, File::open(case_dir(case).join(&f.name)).ok()))
-        .collect();
-    set.verify(files).unwrap()
+    set.verify_with(|f| match File::open(case_dir(case).join(&f.name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    })
+    .unwrap()
 }
 
 /// The damage map must say what `par2 v` said about the same directory.

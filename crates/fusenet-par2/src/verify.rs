@@ -122,7 +122,7 @@ impl RecoverySet {
         }
 
         let slice_size = self.slice_size;
-        let states: Vec<io::Result<FileState>> = slots
+        let states = slots
             .into_par_iter()
             .zip(self.files.par_iter())
             .map(|(reader, file)| match reader {
@@ -130,7 +130,37 @@ impl RecoverySet {
                 Some(reader) => check_file(slice_size, file, reader).map(FileState::from),
             })
             .collect();
+        self.assemble(states)
+    }
 
+    /// Like [`verify`](Self::verify), but each file is opened by `open` on the thread that checks
+    /// it, so a set of thousands of files never holds thousands of descriptors at once.
+    ///
+    /// `open` returns `Ok(None)` for a file that does not exist; any `Err` fails the whole
+    /// verification.
+    ///
+    /// # Errors
+    ///
+    /// [`Par2Error::Io`] if `open` or reading any file fails (the first failing file in Main
+    /// order).
+    pub fn verify_with<R, F>(&self, open: F) -> Result<DamageReport, Par2Error>
+    where
+        R: Read,
+        F: Fn(&FileDescription) -> io::Result<Option<R>> + Sync,
+    {
+        let slice_size = self.slice_size;
+        let states = self
+            .files
+            .par_iter()
+            .map(|file| match open(file)? {
+                None => Ok(FileState::Missing),
+                Some(reader) => check_file(slice_size, file, reader).map(FileState::from),
+            })
+            .collect();
+        self.assemble(states)
+    }
+
+    fn assemble(&self, states: Vec<io::Result<FileState>>) -> Result<DamageReport, Par2Error> {
         let mut needed = 0u64;
         let mut report = Vec::with_capacity(states.len());
         for (file, state) in self.files.iter().zip(states) {

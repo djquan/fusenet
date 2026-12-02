@@ -434,3 +434,55 @@ fn an_unreadable_file_fails_the_whole_verification() {
         .collect();
     assert!(matches!(set.verify(list), Err(Par2Error::Io(_))));
 }
+
+#[test]
+fn verify_with_opens_each_file_once_and_agrees_with_verify() {
+    use std::sync::Mutex;
+
+    let built = sample();
+    let set = set_of(&built, 4);
+    let mut a = built.file("a.bin").data.clone();
+    a[1500] ^= 1;
+    let mut contents = std::collections::HashMap::new();
+    contents.insert("a.bin", Some(a));
+    contents.insert("b.txt", Some(built.file("b.txt").data.clone()));
+    contents.insert("c.dat", None);
+
+    let opened = Mutex::new(Vec::new());
+    let with = set
+        .verify_with(|f| {
+            opened.lock().unwrap().push(f.name.clone());
+            Ok(contents[f.name.as_str()].clone().map(Cursor::new))
+        })
+        .unwrap();
+    let mut opened = opened.into_inner().unwrap();
+    opened.sort();
+    assert_eq!(opened, ["a.bin", "b.txt", "c.dat"]);
+
+    let plain = set
+        .verify(readers(
+            &built,
+            &[
+                ("a.bin", contents["a.bin"].clone()),
+                ("b.txt", contents["b.txt"].clone()),
+                ("c.dat", None),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(with, plain);
+    assert_eq!(with.blocks_needed, 1 + 4);
+}
+
+#[test]
+fn verify_with_fails_when_a_file_cannot_be_opened() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let got = set.verify_with(|f| {
+        if f.name == "b.txt" {
+            Err::<Option<Cursor<Vec<u8>>>, _>(io::Error::from(io::ErrorKind::PermissionDenied))
+        } else {
+            Ok(None)
+        }
+    });
+    assert!(matches!(got, Err(Par2Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied));
+}
