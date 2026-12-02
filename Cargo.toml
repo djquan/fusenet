@@ -21,10 +21,14 @@ aes = { version = "0.9.4", default-features = false }
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 cbc = { version = "0.2.1", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 crc32fast = { version = "1.5.6", default-features = false, features = ["std"] }
 hmac = { version = "0.13.0", default-features = false }
+md-5 = { version = "0.11.0", default-features = false }
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["sha2"] }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 quick-xml = { version = "0.42.0", default-features = false }
+rayon = "1.12.0"
 sha2 = { version = "0.11.3", default-features = false }
 thiserror = { version = "2.0.21", default-features = false }
 
