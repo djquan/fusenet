@@ -17,7 +17,7 @@ fusenet-rar = { path = "../crates/fusenet-rar", features = ["fuzzing"] }
 fusenet-yenc = { path = "../crates/fusenet-yenc" }
 libfuzzer-sys = "0.4.13"
 md-5 = { version = "0.11.0", default-features = false }
-tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "io-util", "macros"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "io-util", "macros", "test-util"] }
 
 [[bin]]
 name = "nzb_parse"
