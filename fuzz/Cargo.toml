@@ -8,12 +8,21 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+crc32fast = "1.5.6"
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
+fusenet-rar = { path = "../crates/fusenet-rar" }
 libfuzzer-sys = "0.4.13"
 
 [[bin]]
 name = "nzb_parse"
 path = "fuzz_targets/nzb_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rar_open"
+path = "fuzz_targets/rar_open.rs"
 test = false
 doc = false
 bench = false

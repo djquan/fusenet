@@ -17,3 +17,32 @@ The corpus is gitignored. Seed it from the fixtures first:
 mkdir -p fuzz/corpus/nzb_parse
 for f in fixtures/nzb/*/*; do cp "$f" "fuzz/corpus/nzb_parse/$(basename "$(dirname "$f")").nzb"; done
 ```
+
+## rar_open
+
+Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
+is written past an entry's `unpacked_size`. Even-length inputs also pass a password, so encrypted
+headers and data are reachable. Each input runs twice: as given, and with every header CRC
+rewritten (RAR 4 and RAR 5 framing), because a mutated header otherwise dies at its checksum
+and the field parsers never see it.
+
+Raw inputs can pick any PBKDF2 count up to 2^24, which costs seconds under ASAN, so expect a
+few slow units in a long run.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run rar_open -- -max_total_time=300 -rss_limit_mb=512 -max_len=131072
+```
+
+Seed the corpus from the fixtures (the volumes of every case except the BLAKE2sp vectors):
+
+```sh
+mkdir -p fuzz/corpus/rar_open
+for d in fixtures/rar/*/; do
+  c=$(basename "$d"); [ "$c" = blake2sp-vectors ] && continue
+  for f in "$d"*; do
+    b=$(basename "$f"); [ "$b" = expected.sha256 ] && continue
+    cp "$f" "fuzz/corpus/rar_open/$c--$b"
+  done
+done
+```
