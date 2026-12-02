@@ -408,22 +408,24 @@ impl Unpack3 {
         Ok(Flow::Continue)
     }
 
+    /// Reads a block header and switches to its block. A header that fails changes nothing:
+    /// past an entry's last byte a failed header is not an error, and the next solid entry goes
+    /// on from the state before it.
     fn read_block_header(&mut self, br: &mut BitReader<'_>) -> Result<(), RarError> {
         br.align();
         if br.read(1)? == 1 {
             self.read_ppmd_header(br)?;
         } else {
-            self.mode = Mode::Lz;
+            let (lengths, tables) = Self::read_lz_tables(br, &self.lz.lengths)?;
+            self.lz.lengths = lengths;
+            self.lz.tables = Some(tables);
             self.lz.low = 0;
             self.lz.low_repeats = 0;
+            self.mode = Mode::Lz;
             #[cfg(test)]
             {
                 self.stats.lz_blocks += 1;
             }
-            self.read_lz_tables(br)?;
-        }
-        if br.overrun() {
-            return Err(truncated());
         }
         self.need_table = false;
         Ok(())
@@ -440,9 +442,16 @@ impl Unpack3 {
         } else {
             0
         };
-        if flags & 0x40 != 0 {
-            self.ppmd.escape = br.read_byte()?;
+        let escape = if flags & 0x40 != 0 {
+            br.read_byte()?
+        } else {
+            self.ppmd.escape
+        };
+        let range = RangeDecoder::new(br)?;
+        if br.overrun() {
+            return Err(truncated());
         }
+        // The model cannot be put back, so it starts only once the rest of the header is read.
         if flags & 0x20 != 0 {
             let mut order = (flags & 0x1F) + 1;
             if order > 16 {
@@ -452,7 +461,8 @@ impl Unpack3 {
         } else if !self.ppmd.model.is_ready() {
             return Err(corrupt(CorruptReason::Rar4Ppmd));
         }
-        self.ppmd.range = Some(RangeDecoder::new(br)?);
+        self.ppmd.escape = escape;
+        self.ppmd.range = Some(range);
         self.mode = Mode::Ppmd;
         #[cfg(test)]
         {
@@ -540,10 +550,17 @@ impl Unpack3 {
         Ok(Flow::Continue)
     }
 
-    fn read_lz_tables(&mut self, br: &mut BitReader<'_>) -> Result<(), RarError> {
-        if br.read(1)? == 0 {
-            self.lz.lengths = [0; TABLE_SIZE];
-        }
+    /// Reads an LZ table header: whether to keep the `previous` code lengths, a precode, and the
+    /// new lengths as changes to the kept ones. Returns the lengths and the codes built from them.
+    fn read_lz_tables(
+        br: &mut BitReader<'_>,
+        previous: &[u8; TABLE_SIZE],
+    ) -> Result<([u8; TABLE_SIZE], Tables), RarError> {
+        let mut lengths = if br.read(1)? == 1 {
+            *previous
+        } else {
+            [0; TABLE_SIZE]
+        };
         let mut precode = [0u8; PRECODE_SYMBOLS];
         let mut i = 0;
         while i < PRECODE_SYMBOLS {
@@ -562,7 +579,6 @@ impl Unpack3 {
         }
         let precode = Huffman::new(&precode)?;
 
-        let lengths = &mut self.lz.lengths;
         let mut i = 0;
         while i < TABLE_SIZE {
             let symbol = precode.decode(br)?;
@@ -596,17 +612,20 @@ impl Unpack3 {
                 _ => return Err(corrupt(CorruptReason::Rar4PrefixCode)),
             }
         }
+        if br.overrun() {
+            return Err(truncated());
+        }
 
         let (main, rest) = lengths.split_at(MAIN_SYMBOLS);
         let (offset, rest) = rest.split_at(OFFSET_SYMBOLS);
         let (low, length) = rest.split_at(LOW_SYMBOLS);
-        self.lz.tables = Some(Tables {
+        let tables = Tables {
             main: Huffman::new(main)?,
             offset: Huffman::new(offset)?,
             low: Huffman::new(low)?,
             length: Huffman::new(length)?,
-        });
-        Ok(())
+        };
+        Ok((lengths, tables))
     }
 
     fn lz_run(&mut self, br: &mut BitReader<'_>, stop: u64) -> Result<Flow, RarError> {
