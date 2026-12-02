@@ -107,8 +107,17 @@ impl ServerState {
         self.usable() && self.penalty_until.is_none_or(|until| now >= until)
     }
 
+    /// When the penalty ends. It stays set until [`end_penalty`](Self::end_penalty) sees it
+    /// has run out, so the scheduler wakes for it however late it looks.
     pub(crate) fn penalty_until(&self) -> Option<Instant> {
         self.penalty_until
+    }
+
+    /// Lets the server out of the penalty box if its time is up.
+    pub(crate) fn end_penalty(&mut self, now: Instant) {
+        if self.penalty_until.is_some_and(|until| now >= until) {
+            self.penalty_until = None;
+        }
     }
 
     pub(crate) fn target(&self) -> u16 {
@@ -260,6 +269,23 @@ mod tests {
             server.penalty_until(),
             Some(start + Duration::from_secs(60))
         );
+    }
+
+    #[test]
+    fn a_penalty_ends_only_once_its_time_is_up() {
+        let tuning = Tuning::default();
+        let start = Instant::now();
+        let mut server = server(4);
+        server.note_connected();
+        for _ in 0..5 {
+            server.note_failure(&down(), start, &tuning);
+        }
+        let until = start + Duration::from_secs(60);
+        server.end_penalty(start + Duration::from_secs(59));
+        assert_eq!(server.penalty_until(), Some(until));
+        server.end_penalty(until);
+        assert_eq!(server.penalty_until(), None);
+        assert!(server.available(until));
     }
 
     #[test]

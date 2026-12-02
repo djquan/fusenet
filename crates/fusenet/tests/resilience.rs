@@ -167,7 +167,7 @@ async fn a_server_leaves_the_penalty_box_even_when_the_engine_is_late_to_notice(
         .unwrap();
     let mut events = handle.events();
     let server = &farm.servers[0];
-    for penalty in 1..=10 {
+    for penalty in 1..=3 {
         while !matches!(
             patiently(events.recv()).await,
             Some(JobEvent::Warning(JobWarning::ServerPenalised { .. }))

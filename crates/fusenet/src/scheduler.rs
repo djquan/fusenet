@@ -698,6 +698,9 @@ impl Scheduler {
             }
             self.offer(conn);
         }
+        for server in &mut self.servers {
+            server.end_penalty(now);
+        }
         self.refresh(now);
     }
 
