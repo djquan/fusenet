@@ -251,3 +251,26 @@ The `obfuscated` cases rename every file to the first 24 hex digits of the SHA-2
 with helpers in the script (valid MD5s are recomputed where a packet is added) and have no
 inputs. A fixture directory with no assertion in `crates/fusenet-par2/tests/fixtures.rs` fails
 that suite.
+
+### Making rar emit each RAR 4 feature
+
+Recorded from rar 6.24 with `-ma4`; the tests in `crates/fusenet-rar/src/unpack3/tests.rs` pin
+what each fixture really contains, so a rar release that chooses differently shows up there.
+
+| To get | Use | Notes |
+|---|---|---|
+| LZ only | `-m1` to `-m5`, no `-mc` | `-m3` and up add delta filters by themselves on record-like data |
+| PPMd on everything | `-mct+`, optionally `-mc<order>:<MB>t+` | order 2 to 63, 1 to 128 MB; the model restarts when it fills, which the 1 MB fixture forces |
+| PPMd and LZ blocks mixed | `-mct` (no sign), with `-m5` | rar picks per block |
+| E8 filter | `-mce+` | forced for all data, even where rar would pick E8E9 |
+| E8E9 filter | no switch, on code whose calls and jumps repeat their targets | rar picks it itself; `-mce+` never gives it |
+| Delta filter | `-mc<n>d+` | `n` byte channels |
+| RGB filter | `-mcc+` | |
+| Audio filter | `-mc<n>a+` | `n` byte channels; on data that does not suit it rar stores the file instead |
+| Itanium filter | not possible | rar 6.24 documents `-mc` modules A, C, D, E and T; `-mci+` is accepted and ignored, and Itanium-like data never gets the filter |
+| A filter inside a PPMd block | not possible | rar keeps filters to LZ blocks; the synthetic tests cover it |
+| Dictionary size | `-md64k` to `-md4096k` | rar picks a size from the input otherwise |
+
+The `legacy` cases copy `expected.sha256` from their source: it records what the data is, though
+`unrar` cannot extract the patched copies (it decodes them as RAR 2.0 and reports a checksum error).
+
