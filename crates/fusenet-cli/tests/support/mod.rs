@@ -264,3 +264,96 @@ pub async fn run_binary(args: Vec<String>, env: Vec<(String, String)>) -> Run {
     .unwrap();
     Run { output }
 }
+
+/// What a test tells a followed child to do after an event.
+pub enum Signal {
+    Continue,
+    Interrupt,
+}
+
+/// A child that was followed to its end.
+pub struct Followed {
+    pub code: Option<i32>,
+    /// Every stdout line, parsed, with the time since the child started.
+    pub events: Vec<(std::time::Duration, Json)>,
+    /// The child's resident set in KiB, sampled about every 100 ms.
+    pub rss_kib: Vec<(std::time::Duration, u64)>,
+}
+
+/// Runs `fusenet <args>` with piped stdout, calls `react` on every JSON line, samples the
+/// child's memory meanwhile, and returns when the child exits. Blocks: call it from
+/// `spawn_blocking`.
+#[cfg(unix)]
+pub fn follow(args: Vec<String>, mut react: impl FnMut(&Json) -> Signal) -> Followed {
+    use std::io::{BufRead, BufReader};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    let started = Instant::now();
+    let mut child = Command::new(fusenet_binary())
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let running = Arc::new(AtomicBool::new(true));
+    let sampler = {
+        let (running, pid) = (Arc::clone(&running), pid.clone());
+        std::thread::spawn(move || {
+            let mut samples = Vec::new();
+            while running.load(Ordering::Relaxed) {
+                let output = Command::new("ps")
+                    .args(["-o", "rss=", "-p", &pid])
+                    .output()
+                    .unwrap();
+                if let Ok(kib) = String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .parse::<u64>()
+                {
+                    samples.push((started.elapsed(), kib));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            samples
+        })
+    };
+    let mut events = Vec::new();
+    let mut interrupted = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(line) = line else { break };
+        let event = Json::parse(&line);
+        if !interrupted && matches!(react(&event), Signal::Interrupt) {
+            let status = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+            assert!(status.success());
+            interrupted = true;
+        }
+        events.push((started.elapsed(), event));
+    }
+    let status = child.wait().unwrap();
+    running.store(false, Ordering::Relaxed);
+    Followed {
+        code: status.code(),
+        events,
+        rss_kib: sampler.join().unwrap(),
+    }
+}
+
+impl Rig {
+    /// The arguments of `fusenet download` for this rig, with `--json`.
+    pub fn download_args(&self, config: &Path, extra: &[&str]) -> Vec<String> {
+        let mut args: Vec<String> = vec![
+            "download".into(),
+            self.scratch.nzb().display().to_string(),
+            "-o".into(),
+            self.scratch.out().display().to_string(),
+            "--config".into(),
+            config.display().to_string(),
+            "--json".into(),
+        ];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        args
+    }
+}
