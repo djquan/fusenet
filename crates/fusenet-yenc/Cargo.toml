@@ -1,0 +1,10 @@
+[package]
+name = "fusenet-yenc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "yEnc decoder and encoder for fusenet."
+
+[lints]
+workspace = true

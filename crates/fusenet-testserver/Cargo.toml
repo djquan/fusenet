@@ -1,0 +1,11 @@
+[package]
+name = "fusenet-testserver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Real NNTP server with fault injection for fusenet tests."
+publish = false
+
+[lints]
+workspace = true

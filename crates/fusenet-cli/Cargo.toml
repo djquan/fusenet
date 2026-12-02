@@ -1,0 +1,17 @@
+[package]
+name = "fusenet-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-line interface for fusenet."
+
+[[bin]]
+name = "fusenet"
+path = "src/main.rs"
+
+[dependencies]
+fusenet.workspace = true
+
+[lints]
+workspace = true

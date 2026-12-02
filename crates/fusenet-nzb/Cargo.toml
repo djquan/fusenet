@@ -1,0 +1,10 @@
+[package]
+name = "fusenet-nzb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NZB parsing and model for fusenet."
+
+[lints]
+workspace = true

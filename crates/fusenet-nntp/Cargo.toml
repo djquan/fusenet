@@ -1,0 +1,10 @@
+[package]
+name = "fusenet-nntp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "NNTP protocol and async client connection for fusenet."
+
+[lints]
+workspace = true
