@@ -1,0 +1,261 @@
+//! Telling, while the download runs, that PAR2 repair has become impossible.
+//!
+//! A post that cannot be repaired is better failed after its first few lost files than after the
+//! last gigabyte. Once the PAR2 index is read, the slice size and the names of the protected
+//! files are known, and every file the download settles with bytes missing damages a number of
+//! slices that no more fetching changes. Each damaged slice needs one recovery block, and the
+//! blocks that exist are the ones the NZB lists in its recovery volumes.
+//!
+//! The count is a lower bound. A loss only counts when it can be placed in the set by name, and
+//! articles still to come can only add damage, so a verdict of "hopeless" is never wrong. A post
+//! with obfuscated names never trips it, and is judged after the download as before.
+
+use fusenet_nzb::{FileKind, Nzb};
+
+use crate::options::PostProcess;
+use crate::postprocess::IndexFacts;
+
+/// What a settled file lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Loss {
+    /// None of the file arrived.
+    Whole { name: String },
+    /// A file of `size` bytes that has holes where articles are missing, as `start..end` ranges.
+    Holes {
+        name: String,
+        size: u64,
+        ranges: Vec<(u64, u64)>,
+    },
+}
+
+/// The slices a set file loses to `ranges`, each slice counted once.
+fn slices_in(ranges: &[(u64, u64)], slice_size: u64) -> u64 {
+    let mut counted_through: Option<u64> = None;
+    let mut slices = 0;
+    let mut ordered = ranges.to_vec();
+    ordered.sort_unstable();
+    for (start, end) in ordered {
+        if end <= start {
+            continue;
+        }
+        let last = (end - 1) / slice_size;
+        let first = (start / slice_size).max(counted_through.map_or(0, |through| through + 1));
+        if last >= first {
+            slices += last - first + 1;
+        }
+        counted_through = Some(counted_through.map_or(last, |through| through.max(last)));
+    }
+    slices
+}
+
+/// The running count of lost slices against recovery blocks on offer.
+pub(super) struct FailFast {
+    enabled: bool,
+    available: u32,
+    index: Option<IndexFacts>,
+    index_wanted: bool,
+    /// Losses of files settled before the index was read.
+    waiting: Vec<Loss>,
+    needed: u64,
+}
+
+impl FailFast {
+    /// Repair is possible only in the modes that repair.
+    pub(super) fn new(nzb: &Nzb, mode: PostProcess) -> Self {
+        let available = nzb
+            .files
+            .iter()
+            .filter_map(|file| match file.kind {
+                FileKind::Par2Volume { blocks, .. } => Some(blocks),
+                _ => None,
+            })
+            .fold(0u32, u32::saturating_add);
+        Self {
+            enabled: matches!(mode, PostProcess::Repair | PostProcess::Unpack) && available > 0,
+            available,
+            index: None,
+            index_wanted: true,
+            waiting: Vec::new(),
+            needed: 0,
+        }
+    }
+
+    /// Whether the caller should read a PAR2 index now. True once.
+    pub(super) fn wants_index(&mut self) -> bool {
+        std::mem::take(&mut self.index_wanted) && self.enabled
+    }
+
+    /// The index the caller read, if it could read one. Returns `(needed, available)` if repair
+    /// cannot work.
+    pub(super) fn index_read(&mut self, index: Option<IndexFacts>) -> Option<(u32, u32)> {
+        self.index = index;
+        for loss in std::mem::take(&mut self.waiting) {
+            self.count(&loss);
+        }
+        self.verdict()
+    }
+
+    /// A file settled with something missing. Returns `(needed, available)` if repair cannot
+    /// work.
+    pub(super) fn lost(&mut self, loss: Loss) -> Option<(u32, u32)> {
+        if !self.enabled {
+            return None;
+        }
+        if self.index.is_some() {
+            self.count(&loss);
+        } else {
+            self.waiting.push(loss);
+        }
+        self.verdict()
+    }
+
+    fn count(&mut self, loss: &Loss) {
+        let Some(index) = &self.index else {
+            return;
+        };
+        let (name, size, whole) = match loss {
+            Loss::Whole { name } => (name, None, true),
+            Loss::Holes { name, size, .. } => (name, Some(*size), false),
+        };
+        let Some(&(_, length)) = index
+            .files
+            .iter()
+            .find(|(set_name, length)| set_name == name && size.is_none_or(|size| size == *length))
+        else {
+            return;
+        };
+        self.needed += if whole {
+            length.div_ceil(index.slice_size)
+        } else if let Loss::Holes { ranges, .. } = loss {
+            slices_in(ranges, index.slice_size)
+        } else {
+            0
+        };
+    }
+
+    fn verdict(&self) -> Option<(u32, u32)> {
+        let needed = u32::try_from(self.needed).unwrap_or(u32::MAX);
+        (needed > self.available).then_some((needed, self.available))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index() -> IndexFacts {
+        IndexFacts {
+            slice_size: 8_000,
+            files: vec![("a.bin".into(), 150_000), ("b.bin".into(), 70_000)],
+        }
+    }
+
+    fn nzb(blocks: &[u32]) -> Nzb {
+        let mut xml = String::from("<nzb>");
+        for (position, count) in blocks.iter().enumerate() {
+            xml.push_str(&format!(
+                "<file poster=\"p\" date=\"1\" subject=\"&quot;p.vol{:03}+{count:02}.par2&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">v{position}@x</segment></segments></file>",
+                position * 10
+            ));
+        }
+        xml.push_str("</nzb>");
+        fusenet_nzb::parse(xml.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn slices_are_counted_once_however_many_holes_touch_them() {
+        assert_eq!(slices_in(&[(20_000, 30_000)], 8_000), 2);
+        assert_eq!(slices_in(&[(16_000, 16_001)], 8_000), 1);
+        assert_eq!(slices_in(&[(7_999, 8_001)], 8_000), 2);
+        assert_eq!(
+            slices_in(&[(100, 200), (300, 400), (7_000, 7_100)], 8_000),
+            1
+        );
+        assert_eq!(slices_in(&[(20_000, 30_000), (30_000, 40_000)], 8_000), 3);
+        assert_eq!(slices_in(&[(24_000, 32_000), (20_000, 30_000)], 8_000), 2);
+        assert_eq!(slices_in(&[(5, 5)], 8_000), 0);
+    }
+
+    #[test]
+    fn a_post_is_hopeless_when_the_lost_slices_outnumber_the_blocks() {
+        let mut fast = FailFast::new(&nzb(&[1, 2, 4, 8]), PostProcess::Unpack);
+        assert_eq!(fast.available, 15);
+        assert!(fast.wants_index());
+        assert!(!fast.wants_index());
+        assert_eq!(fast.index_read(Some(index())), None);
+        let hole = |from, to| Loss::Holes {
+            name: "b.bin".into(),
+            size: 70_000,
+            ranges: vec![(from, to)],
+        };
+        assert_eq!(fast.lost(hole(10_000, 20_000)), None, "2 slices of 15");
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "a.bin".into()
+            }),
+            Some((21, 15)),
+            "19 more slices"
+        );
+    }
+
+    #[test]
+    fn what_was_lost_before_the_index_arrived_counts_when_it_does() {
+        let mut fast = FailFast::new(&nzb(&[1]), PostProcess::Repair);
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "a.bin".into()
+            }),
+            None
+        );
+        assert_eq!(fast.index_read(Some(index())), Some((19, 1)));
+    }
+
+    #[test]
+    fn a_loss_that_the_set_does_not_describe_counts_for_nothing() {
+        let mut fast = FailFast::new(&nzb(&[1]), PostProcess::Unpack);
+        fast.index_read(Some(index()));
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "other.bin".into()
+            }),
+            None
+        );
+        assert_eq!(
+            fast.lost(Loss::Holes {
+                name: "a.bin".into(),
+                size: 149_999,
+                ranges: vec![(0, 149_999)],
+            }),
+            None,
+            "a file of another length is not the set's file"
+        );
+        assert_eq!(
+            fast.index_read(None),
+            None,
+            "an unreadable index changes nothing"
+        );
+    }
+
+    #[test]
+    fn jobs_that_do_not_repair_never_fail_fast() {
+        for mode in [PostProcess::DownloadOnly, PostProcess::Verify] {
+            let mut fast = FailFast::new(&nzb(&[1]), mode);
+            assert!(!fast.wants_index());
+            assert_eq!(
+                fast.lost(Loss::Whole {
+                    name: "a.bin".into()
+                }),
+                None
+            );
+        }
+        let payload_only = fusenet_nzb::parse(
+            b"<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;a.bin&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">a@x</segment></segments></file></nzb>",
+        )
+        .unwrap();
+        let mut no_volumes = FailFast::new(&payload_only, PostProcess::Unpack);
+        assert!(
+            !no_volumes.wants_index(),
+            "no recovery blocks, nothing to count against"
+        );
+    }
+}

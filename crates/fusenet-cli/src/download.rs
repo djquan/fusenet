@@ -1,9 +1,11 @@
 //! `fusenet download`: submit an NZB to the engine and show what happens.
 //!
 //! With `--json` every event is one JSON object per line on stdout. The `event` field is one
-//! of `job`, `state`, `warning`, `server_unavailable`, `segment_missing`, `file_renamed`,
-//! `progress`, and finally exactly one of `completed` or `failed`. Anything meant for a person
-//! goes to stderr.
+//! of `job`, `state`, `resumed`, `warning`, `server_unavailable`, `segment_missing`,
+//! `file_renamed`, `repair_planned`, `progress`, and finally exactly one of `completed` or
+//! `failed`. A `state` event names the stage the job enters (`downloading`, `verifying`,
+//! `repairing`, `extracting`), and a `progress` event carries `stage_fraction` while one of
+//! the last three runs. Anything meant for a person goes to stderr.
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -12,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use clap::Args;
 use fusenet::{
-    Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobWarning, MissingReason,
-    PostProcess, Progress,
+    Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState, JobWarning,
+    MissingReason, PostProcess, Progress,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -28,20 +30,21 @@ pub struct DownloadArgs {
     /// The directory the job's own directory is made in. The current directory by default.
     #[arg(short, long, default_value = ".")]
     output: PathBuf,
-    /// The password of the post's archives. Unpacking does not exist yet, so nothing uses it.
+    /// The password of the post's archives. The NZB's `password` metas and a `{{password}}` in
+    /// its file name are tried after it.
     #[arg(long)]
     password: Option<String>,
     /// The config file. `~/.config/fusenet/config.toml` by default.
     #[arg(long)]
     config: Option<PathBuf>,
-    /// Do not unpack. Unpacking does not exist yet, so this is what every download does; it
-    /// still fetches only what verification would need, as an unpacking job does.
+    /// Verify and repair, but leave archives packed. The output then holds the archive volumes.
     #[arg(long, conflicts_with = "download_only")]
     no_unpack: bool,
-    /// Fetch every file of the post, PAR2 recovery volumes included, and stop.
+    /// Fetch every file of the post, PAR2 recovery volumes included, and stop. Nothing is
+    /// verified, repaired or unpacked.
     #[arg(long)]
     download_only: bool,
-    /// Keep the PAR2 and archive files in the output. Nothing deletes them yet.
+    /// Keep the PAR2 files and the archive volumes that were unpacked in the output.
     #[arg(long)]
     keep: bool,
     /// Limit the download speed, like `50MB/s`. Overrides `rate_limit` in the config file.
@@ -115,16 +118,25 @@ impl Sink {
 
     /// Reports a failure and returns its exit code.
     fn fail(&self, code: u8, kind: &str, message: &str) -> u8 {
+        self.fail_with_hint(code, kind, message, None)
+    }
+
+    /// Reports a failure and what to do about it, and returns its exit code.
+    fn fail_with_hint(&self, code: u8, kind: &str, message: &str, hint: Option<&str>) -> u8 {
         if self.json {
-            self.line(
-                Object::new()
-                    .str("event", "failed")
-                    .str("error", kind)
-                    .str("message", message)
-                    .uint("exit_code", u64::from(code)),
-            );
+            let mut line = Object::new()
+                .str("event", "failed")
+                .str("error", kind)
+                .str("message", message);
+            if let Some(hint) = hint {
+                line = line.str("hint", hint);
+            }
+            self.line(line.uint("exit_code", u64::from(code)));
         } else {
             eprintln!("fusenet: {message}");
+            if let Some(hint) = hint {
+                eprintln!("  {hint}");
+            }
         }
         code
     }
@@ -257,16 +269,11 @@ fn finish(
 ) -> u8 {
     match result {
         Ok(report) => {
-            let code = exit::for_report(&report);
-            let missing = report.missing_segments();
+            let code = exit::for_report(&report, post_process);
             let message = (code != exit::OK).then(|| {
-                let repair = if post_process == PostProcess::DownloadOnly {
-                    ""
-                } else {
-                    " and PAR2 repair is not available yet"
-                };
                 format!(
-                    "{missing} segments are missing{repair}, so the files in {} are damaged",
+                    "{} segments are missing, so the files in {} are damaged; --download-only does not repair",
+                    report.missing_segments(),
                     report.output_dir.display()
                 )
             });
@@ -282,7 +289,7 @@ fn finish(
         }
         Err(error) => {
             let (code, kind) = exit::for_job(&error);
-            sink.fail(code, kind, &error.to_string())
+            sink.fail_with_hint(code, kind, &error.to_string(), exit::hint_for_job(&error))
         }
     }
 }
@@ -291,24 +298,54 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
     let bytes: u64 = report.files.iter().map(|file| file.size).sum();
     let seconds = elapsed.as_secs_f64().max(0.001);
     print_line(&format!(
-        "Downloaded {} {} ({}) in {seconds:.1} s ({}/s) to {}",
-        report.files.len(),
-        if report.files.len() == 1 {
-            "file"
+        "{} {} ({}) in {seconds:.1} s ({}/s) to {}",
+        if report.extracted_files > 0 {
+            "Finished"
         } else {
-            "files"
+            "Downloaded"
         },
+        plural(report.files.len(), "file"),
         human_bytes(bytes),
         human_bytes((bytes as f64 / seconds) as u64),
         report.output_dir.display()
     ));
+    if report.damaged_files > 0 {
+        let repaired = report.repair.map_or_else(String::new, |repair| {
+            format!(
+                "; repair rebuilt {} in {:.1} s",
+                plural(repair.slices_rebuilt as usize, "slice"),
+                report.timings.repair.as_secs_f64()
+            )
+        });
+        print_line(&format!(
+            "{} of the post did not verify{repaired}",
+            plural(report.damaged_files as usize, "file")
+        ));
+    }
+    if report.extracted_files > 0 {
+        print_line(&format!(
+            "Unpacked {} ({}) in {:.1} s",
+            plural(report.extracted_files as usize, "file"),
+            human_bytes(report.extracted_bytes),
+            report.timings.extract.as_secs_f64()
+        ));
+    }
     if !report.skipped.is_empty() {
         let blocks: u32 = report.skipped.iter().map(|file| file.recovery_blocks).sum();
         print_line(&format!(
-            "Skipped {} PAR2 recovery volumes ({blocks} blocks); nothing needed them yet",
-            report.skipped.len()
+            "Left {} ({blocks} blocks) on the server; nothing needed {}",
+            plural(report.skipped.len(), "PAR2 recovery volume"),
+            if report.skipped.len() == 1 {
+                "it"
+            } else {
+                "them"
+            }
         ));
     }
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 fn completed_line(
@@ -360,6 +397,28 @@ fn completed_line(
             )
             .finish()
     }));
+    let removed = array(
+        report
+            .removed
+            .iter()
+            .map(|name| Object::new().str("name", name).finish()),
+    );
+    let repair = report.repair.map_or_else(
+        || "null".to_owned(),
+        |repair| {
+            Object::new()
+                .uint("slices_rebuilt", u64::from(repair.slices_rebuilt))
+                .uint("bytes_written", repair.bytes_written)
+                .uint("files_touched", u64::from(repair.files_touched))
+                .finish()
+        },
+    );
+    let timings = Object::new()
+        .float("download", report.timings.download.as_secs_f64())
+        .float("verify", report.timings.verify.as_secs_f64())
+        .float("repair", report.timings.repair.as_secs_f64())
+        .float("extract", report.timings.extract.as_secs_f64())
+        .finish();
     let mut line = Object::new()
         .str("event", "completed")
         .str("id", &report.id.to_string())
@@ -370,6 +429,12 @@ fn completed_line(
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
         .uint("resumed_segments", u64::from(report.resumed_segments))
         .raw("skipped", &skipped)
+        .uint("damaged_files", u64::from(report.damaged_files))
+        .raw("repair", &repair)
+        .uint("extracted_files", u64::from(report.extracted_files))
+        .uint("extracted_bytes", report.extracted_bytes)
+        .raw("removed", &removed)
+        .raw("timings", &timings)
         .raw("servers", &servers)
         .uint("buffers_allocated", u64::from(report.buffers.allocated))
         .float("seconds", elapsed.as_secs_f64())
@@ -381,7 +446,7 @@ fn completed_line(
 }
 
 fn progress_line(progress: &Progress) -> Object {
-    Object::new()
+    let line = Object::new()
         .str("event", "progress")
         .str("state", progress.state.name())
         .uint("bytes_done", progress.bytes_done)
@@ -390,7 +455,11 @@ fn progress_line(progress: &Progress) -> Object {
         .uint("segments_done", u64::from(progress.segments_done))
         .uint("segments_missing", u64::from(progress.segments_missing))
         .uint("segments_total", u64::from(progress.segments_total))
-        .uint("connections", u64::from(progress.connections_active))
+        .uint("connections", u64::from(progress.connections_active));
+    match progress.stage_fraction {
+        Some(fraction) => line.float("stage_fraction", f64::from(fraction)),
+        None => line,
+    }
 }
 
 fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
@@ -413,6 +482,8 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         } => Some(format!(
             "repair needs {blocks_needed} recovery blocks; the post offers {blocks_available}"
         )),
+        JobEvent::FileRenamed { from, to, .. } => Some(format!("renamed {from} to {to}")),
+        JobEvent::StateChanged { from, to } if bar.is_none() => stage_line(*from, *to),
         _ => None,
     };
     if let Some(text) = text {
@@ -478,7 +549,6 @@ fn reason_text(reason: MissingReason) -> String {
 
 fn warning_kind(warning: &JobWarning) -> &'static str {
     match warning {
-        JobWarning::PostProcessingUnavailable { .. } => "post_processing_unavailable",
         JobWarning::NzbRepaired { .. } => "nzb_repaired",
         JobWarning::UnsafeFileName { .. } => "unsafe_file_name",
         JobWarning::DisputedFileLayout { .. } => "disputed_file_layout",
@@ -495,9 +565,6 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
 
 fn warning_text(warning: &JobWarning) -> String {
     match warning {
-        JobWarning::PostProcessingUnavailable { requested } => format!(
-            "{requested:?} was asked for, but verifying, repairing and unpacking do not exist yet; only the download ran"
-        ),
         JobWarning::NzbRepaired { warnings } => {
             format!("the NZB was sloppy; {warnings} items were dropped or repaired")
         }
@@ -545,23 +612,77 @@ fn warning_text(warning: &JobWarning) -> String {
     }
 }
 
+fn stage_line(from: JobState, to: JobState) -> Option<String> {
+    let verb = match to {
+        JobState::Verifying if from == JobState::Downloading => "downloaded; verifying",
+        JobState::Verifying => "verifying",
+        JobState::Repairing => "repairing",
+        JobState::Extracting => "unpacking",
+        JobState::Downloading if from == JobState::Verifying => {
+            "fetching the recovery volumes the repair needs"
+        }
+        _ => return None,
+    };
+    Some(verb.to_owned())
+}
+
+const DOWNLOAD_STYLE: &str = "{msg:<22} [{bar:30}] {bytes}/{total_bytes} {bytes_per_sec} eta {eta}";
+const STAGE_STYLE: &str = "{msg:<22} [{bar:30}] {percent:>3}%";
+
 fn new_bar() -> ProgressBar {
     let bar = ProgressBar::with_draw_target(None, ProgressDrawTarget::stderr());
-    if let Ok(style) = ProgressStyle::with_template(
-        "{msg:<22} [{bar:30}] {bytes}/{total_bytes} {bytes_per_sec} eta {eta}",
-    ) {
-        bar.set_style(style.progress_chars("=> "));
-    }
+    set_style(&bar, DOWNLOAD_STYLE);
     bar
 }
 
+fn set_style(bar: &ProgressBar, template: &str) {
+    if let Ok(style) = ProgressStyle::with_template(template) {
+        bar.set_style(style.progress_chars("=> "));
+    }
+}
+
+/// Shows the byte count while downloading, and the fraction of the stage while the job
+/// verifies, repairs or unpacks.
 fn update_bar(bar: &ProgressBar, progress: &Progress) {
-    bar.set_length(progress.bytes_total);
-    bar.set_position(progress.bytes_done);
-    bar.set_message(format!(
-        "{} ({} conn)",
-        progress.state, progress.connections_active
-    ));
+    match progress.stage_fraction {
+        Some(fraction) => {
+            set_style(bar, STAGE_STYLE);
+            bar.set_length(1000);
+            bar.set_position((f64::from(fraction) * 1000.0) as u64);
+            bar.set_message(stage_name(progress.state));
+        }
+        None if is_stage(progress.state) => {
+            set_style(bar, STAGE_STYLE);
+            bar.set_length(1000);
+            bar.set_position(0);
+            bar.set_message(stage_name(progress.state));
+        }
+        None => {
+            set_style(bar, DOWNLOAD_STYLE);
+            bar.set_length(progress.bytes_total);
+            bar.set_position(progress.bytes_done);
+            bar.set_message(format!(
+                "{} ({} conn)",
+                progress.state, progress.connections_active
+            ));
+        }
+    }
+}
+
+fn is_stage(state: JobState) -> bool {
+    matches!(
+        state,
+        JobState::Verifying | JobState::Repairing | JobState::Extracting
+    )
+}
+
+fn stage_name(state: JobState) -> String {
+    match state {
+        JobState::Verifying => "verifying".to_owned(),
+        JobState::Repairing => "repairing".to_owned(),
+        JobState::Extracting => "unpacking".to_owned(),
+        other => other.to_string(),
+    }
 }
 
 fn human_bytes(bytes: u64) -> String {

@@ -5,10 +5,10 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 ## Baseline preconditions
 
 - Run from the repo or worktree root. `cargo`, `jq`, `shasum`, `lsof` are on `PATH`.
-- Launch with `.claude/skills/verify/scripts/launch.sh`; each feature file says which flags and `PAYLOAD` it needs.
+- Launch with `.claude/skills/verify/scripts/launch.sh`; each feature file says which flags, `PAYLOAD` and `FIXTURE` it needs. `FIXTURE=<case>` serves `fixtures/e2e/<case>/` (PAR2 sets, RAR volumes, obfuscated names) instead of random files, and `.claude/skills/verify/scripts/all.sh` runs every journey with the launch its row names.
 - Run `scripts/doctor.sh` and require every line `ok` before driving.
 - Never drive a server this run did not start. `cleanup.sh` kills only the pid it recorded.
-- A failed or interrupted job leaves `work/<job id>/`; the next download of the same NZB exits 2 until `scripts/reset.sh` clears it.
+- A failed or interrupted job leaves `work/<job id>/`; the next download of the same NZB resumes it. A finished job leaves `out/<name>/`, and the next download of the same NZB exits 2 until `scripts/reset.sh` clears it.
 
 ## Driving conventions
 
@@ -34,7 +34,20 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - [Resume](./resume.md) covers the same command after Ctrl-C or a failure, the journal and the refetch count (definition of done 7).
 - [Failover to a backup server](./failover.md) covers `priority`, articles the primary lacks, a primary that refuses the login (definition of done 8).
 - [Rate limit](./rate-limit.md) covers `--rate` and `rate_limit`.
+- [Repair from PAR2](./repair.md) covers missing articles rebuilt from PAR2, the `repair_planned` event, and fetching only the recovery volume the repair needs (definition of done 2).
+- [Rename by hash](./rename.md) covers obfuscated file names restored from the PAR2 metadata (definition of done 3).
+- [Extract RAR archives](./extract.md) covers native unpacking of RAR5 and RAR4 sets without external tools, `--keep`, `--no-unpack` and `--download-only` (definition of done 4 and 9).
+- [Archive passwords](./password.md) covers `--password`, the NZB's `password` meta and `{{password}}` in the NZB file name, exit 5 and what is kept (definition of done 5).
+- [Unrepairable posts fail fast](./unrepairable.md) covers the early stop, the exact message and exit 4 (definition of done 6).
+- [Config check](./config-check.md) covers `fusenet config check`, in text and `--json`.
 
 ## Not mapped yet
 
-These do not exist in the product today or are only stubbed, so there is nothing to verify and no recipe. They land in M9 (PAR2 verify and repair, rename by hash, RAR extraction, `--password`, intermediate cleanup). `fusenet config check` from the plan's CLI sketch does not exist yet either. `/maintain-verification-skill` adds a feature file for each when it ships. Until then the CLI warns `post_processing_unavailable`. The engine's retries, backoff, penalty box, connection limits, pause and cancel have no CLI surface (pause and cancel are library calls) and are proved by the engine tests, not here.
+These have no journey here: either the CLI has no surface for them or the fixtures cannot reach them.
+
+- Pause and cancel are library calls with no CLI surface. The engine's retries, backoff, penalty box and connection limits likewise have none. The engine tests prove them, not this skill.
+- Nested archives are not unpacked: an archive inside an archive stays a file in the output (`fixtures/e2e/nested-archive`). There is nothing to verify beyond that, and no journey.
+- Exit codes 1, 6 (unsupported archive) and 7 (IO, disk full) have no journey. Damage that needs more than one recovery volume, corrupt or bad-CRC articles, `connection_limit` and TLS certificate failures in `config check` are covered by `crates/fusenet-cli/tests/` only.
+- `progress` events carry `stage_fraction` while a stage runs. The stages of these fixtures end within one 250 ms progress tick, so no run here has one to assert on.
+
+`/maintain-verification-skill` adds a feature file when one of these gets a CLI surface.

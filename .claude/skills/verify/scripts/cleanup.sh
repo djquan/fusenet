@@ -13,7 +13,7 @@ for name in server backup; do
     kill "$pid"
     for _ in $(seq 50); do kill -0 "$pid" 2> /dev/null || break; sleep 0.1; done
   fi
-  if kill -0 "$pid" 2> /dev/null; then echo "$name $pid did not stop" >&2; exit 1; fi
+  if [ "$pid" -gt 0 ] && kill -0 "$pid" 2> /dev/null; then echo "$name $pid did not stop" >&2; exit 1; fi
 done
 rm -rf "$RUN/payload" "$RUN/work" "$RUN/out"
 echo "cleaned $RUN; kept: $(ls "$RUN" | tr '\n' ' ')"

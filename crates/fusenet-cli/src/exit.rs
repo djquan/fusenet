@@ -1,6 +1,6 @@
 //! Exit codes (PLAN 7.7) and the machine-readable names of failures.
 
-use fusenet::{JobError, JobReport, SubmitError};
+use fusenet::{JobError, JobReport, PostProcess, SubmitError};
 
 pub const OK: u8 = 0;
 pub const INTERNAL: u8 = 1;
@@ -46,13 +46,41 @@ pub fn for_job(error: &JobError) -> (u8, &'static str) {
     }
 }
 
-/// A finished job still exits 4 when segments are missing: the files are not what the post
-/// was, and a script must be able to tell. Nothing can repair them yet.
-pub fn for_report(report: &JobReport) -> u8 {
-    if report.missing_segments() > 0 {
+/// A job that was asked to do more than download and did not fail has files that verify, so it
+/// exits 0 whatever it had to repair. A job that only downloads cannot say, so it exits 4 when
+/// segments are missing: the files are not what the post was, and a script must be able to tell.
+pub fn for_report(report: &JobReport, post_process: PostProcess) -> u8 {
+    if post_process == PostProcess::DownloadOnly && report.missing_segments() > 0 {
         INCOMPLETE
     } else {
         OK
+    }
+}
+
+/// What the user can do about a failure, for the line under its message.
+pub fn hint_for_job(error: &JobError) -> Option<&'static str> {
+    match error {
+        JobError::PasswordRequired => Some(
+            "pass --password, put the password in the NZB's `password` meta, or put {{password}} in the NZB's file name",
+        ),
+        JobError::WrongPassword => Some(
+            "pass the right one with --password, or put it in the NZB's file name as {{password}}",
+        ),
+        JobError::Incomplete { .. } | JobError::Unrepairable { .. } | JobError::Damaged { .. } => {
+            Some(
+                "the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again",
+            )
+        }
+        JobError::AllServersFailed { .. } => {
+            Some("run `fusenet config check` to test each server in the config file")
+        }
+        JobError::DiskFull { .. } => {
+            Some("free some space, then run the same command again to resume")
+        }
+        JobError::UnsupportedArchive { .. } => {
+            Some("the files are kept in the work directory; unpack them with another tool")
+        }
+        _ => None,
     }
 }
 

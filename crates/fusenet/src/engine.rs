@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use fusenet_nntp::{Connector, ServerAddr, Timeouts};
 use fusenet_nzb::Nzb;
@@ -11,15 +12,17 @@ use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::config::{ByteRate, Config, ConfigError};
+use crate::connection::failure_from;
 use crate::error::SubmitError;
 use crate::events::{JobEvent, JobWarning};
 use crate::ids::{JobId, ServerId};
 use crate::job::JobHandle;
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
 use crate::messages::Inbound;
-use crate::names::job_name;
+use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
+use crate::report::ServerCheck;
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
@@ -52,6 +55,9 @@ struct Inner {
     servers: Vec<ServerRuntime>,
     tuning: Tuning,
     rate_limit: Option<ByteRate>,
+    dictionary_cap: u64,
+    /// Verifying, repairing and unpacking run here, so they never take an async worker.
+    pool: Arc<rayon::ThreadPool>,
     turn: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
@@ -116,6 +122,12 @@ impl Engine {
                 max_connections: server.max_connections,
             });
         }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .thread_name(|number| format!("fusenet-post-{number}"))
+            .build()
+            .map_err(|error| ConfigError::Threads {
+                reason: error.to_string(),
+            })?;
         let (shutdown, _) = watch::channel(false);
         Ok(Engine {
             inner: Arc::new(Inner {
@@ -123,6 +135,8 @@ impl Engine {
                 servers,
                 tuning: config.tuning,
                 rate_limit: config.rate_limit,
+                dictionary_cap: config.dictionary_cap,
+                pool: Arc::new(pool),
                 turn: Arc::new(Semaphore::new(1)),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
@@ -168,6 +182,11 @@ impl Engine {
             id,
         );
         let target = options.output_dir.join(&name);
+        let passwords = candidate_passwords(
+            options.password.as_deref(),
+            &nzb.meta.passwords,
+            options.source_name.as_deref(),
+        );
         let guard = self.claim(id)?;
         let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
         let preparing = Preparing {
@@ -191,6 +210,8 @@ impl Engine {
                 name,
                 target,
                 post_process,
+                passwords,
+                keep_intermediates: options.keep_intermediates,
                 plan,
                 work,
                 resume,
@@ -248,6 +269,8 @@ impl Engine {
             shutdown: self.inner.shutdown.subscribe(),
             tuning: self.inner.tuning.clone(),
             rate_limit: self.inner.rate_limit,
+            pool: Arc::clone(&self.inner.pool),
+            dictionary_cap: self.inner.dictionary_cap,
         };
         let scheduler = Scheduler::new(
             job,
@@ -279,6 +302,40 @@ impl Engine {
         Ok(handle)
     }
 
+    /// Connects to every configured server at once and logs in, as a job's connections do, and
+    /// says what each answered. Nothing is downloaded, and no job is started or disturbed.
+    ///
+    /// The results are in the order of the configuration.
+    pub async fn check_servers(&self) -> Vec<ServerCheck> {
+        let mut checks = JoinSet::new();
+        for server in &self.inner.servers {
+            let (id, connector) = (server.id, Arc::clone(&server.connector));
+            checks.spawn(async move {
+                let started = Instant::now();
+                let outcome = match connector.connect().await {
+                    Ok(connection) => {
+                        let _ = connection.quit().await;
+                        Ok(())
+                    }
+                    Err(error) => Err(failure_from(&error)),
+                };
+                ServerCheck {
+                    server: id,
+                    outcome,
+                    elapsed: started.elapsed(),
+                }
+            });
+        }
+        let mut found = Vec::with_capacity(self.inner.servers.len());
+        while let Some(done) = checks.join_next().await {
+            if let Ok(check) = done {
+                found.push(check);
+            }
+        }
+        found.sort_by_key(|check| check.server);
+        found
+    }
+
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
@@ -307,7 +364,11 @@ fn prepare(
     preparing: &Preparing,
     nzb_bytes: &[u8],
 ) -> Result<(WorkDir, Journal, Resume), SubmitError> {
-    refuse_occupied(&preparing.target)?;
+    WorkDir::sweep(&preparing.work_dir);
+    let root = preparing.work_dir.join(preparing.id.to_string());
+    if !WorkDir::was_publishing(&root, &preparing.target) {
+        refuse_occupied(&preparing.target)?;
+    }
     let work = WorkDir::open(&preparing.work_dir, preparing.id, nzb_bytes)?;
     let identity = Identity {
         job: preparing.id,

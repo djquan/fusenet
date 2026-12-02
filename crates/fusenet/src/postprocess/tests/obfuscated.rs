@@ -40,7 +40,16 @@ fn obfuscated_files_get_their_par2_names_and_the_par2_files_need_no_extension_to
     assert_eq!(hashes(&done.results), expected(OBFUSCATED));
     assert_eq!(names(&done.results), PAYLOAD);
     assert_eq!(done.removed.len(), PAR2.len());
-    assert_eq!(rig.listing(), PAYLOAD);
+    let mut on_disk: Vec<String> = PAYLOAD
+        .iter()
+        .map(|name| hex_of(OBFUSCATED, name))
+        .collect();
+    on_disk.sort();
+    assert_eq!(
+        rig.left_in_files(&done),
+        on_disk,
+        "the files keep their own names on disk, and only the results are named by PAR2"
+    );
     assert_eq!(recorder.stages(), [Stage::Verify]);
 
     let mut renamed: Vec<(String, String)> = recorder
@@ -79,7 +88,10 @@ fn obfuscated_archive_volumes_are_named_back_so_they_can_be_grouped_and_unpacked
         .collect();
     assert_eq!(renamed.len(), 4);
     assert!(renamed.iter().all(|name| name.starts_with("archive.part")));
-    assert!(rig.listing().is_empty(), "every volume was an intermediate");
+    assert!(
+        rig.left_in_files(&done).is_empty(),
+        "every volume was an intermediate"
+    );
 }
 
 #[test]

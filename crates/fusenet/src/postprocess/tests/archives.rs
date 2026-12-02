@@ -9,7 +9,7 @@ use super::support::{Rig, expected, failure, finished, fixture_dir, hashes, name
 use crate::error::{ExtractFailure, JobError, UnsupportedReason};
 use crate::events::JobEvent;
 use crate::options::PostProcess;
-use crate::postprocess::Stage;
+use crate::postprocess::{Stage, Update};
 
 const STORED: &str = "e2e/dod4-stored-multivolume";
 const PASSWORD: &str = "fusenet-test-pw";
@@ -28,6 +28,41 @@ fn assert_untouched(rig: &Rig, before: &[String]) {
 }
 
 #[test]
+fn verification_that_is_told_to_stop_ends_with_an_error_and_leaves_every_file_where_it_was() {
+    let mut rig = Rig::new("stop-verify");
+    rig.add_case(STORED);
+    let before = rig.listing();
+    let observe = |update: Update| !matches!(update, Update::Fraction(fraction) if fraction > 0.0);
+    let outcome = rig.processor(PostProcess::Unpack).run(&observe);
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_untouched(&rig, &before);
+}
+
+#[test]
+fn unpacking_that_is_told_to_stop_ends_with_an_error_and_removes_only_its_own_directory() {
+    let mut rig = Rig::new("stop-extract");
+    rig.add_case(STORED);
+    let before = rig.listing();
+    let unpacking = std::sync::atomic::AtomicBool::new(false);
+    let observe = |update: Update| {
+        match update {
+            Update::Stage(Stage::Extract) => {
+                unpacking.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
+            Update::Fraction(fraction) if fraction > 0.0 => {
+                return !unpacking.load(std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => {}
+        }
+        true
+    };
+    let outcome = rig.processor(PostProcess::Unpack).run(&observe);
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_untouched(&rig, &before);
+    assert!(unpacking.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+#[test]
 fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted() {
     let mut rig = Rig::new("stored");
     rig.add_case(STORED);
@@ -39,7 +74,7 @@ fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted()
         ["movie.bin", "readme.txt", "sub/extra.bin"]
     );
     assert_eq!(done.removed.len(), 9);
-    assert!(rig.listing().is_empty());
+    assert!(rig.left_in_files(&done).is_empty());
     assert_eq!(recorder.stages(), [Stage::Verify, Stage::Extract]);
     assert_eq!(done.report.extracted_files, 3);
     assert_eq!(done.report.extracted_bytes, 224_000);
@@ -114,7 +149,7 @@ fn a_password_protected_set_unpacks_with_the_password_in_either_encryption_mode(
         let (rig, outcome) = password_case(case, Some(PASSWORD));
         let done = finished(outcome);
         assert_eq!(hashes(&done.results), expected(case), "{case}");
-        assert!(rig.listing().is_empty(), "{case}");
+        assert!(rig.left_in_files(&done).is_empty(), "{case}");
     }
 }
 
@@ -200,7 +235,7 @@ fn volumes_with_names_that_follow_no_scheme_are_one_set_whatever_order_they_come
     }
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(hashes(&done.results), expected(case));
-    assert!(rig.listing().is_empty());
+    assert!(rig.left_in_files(&done).is_empty());
 }
 
 #[test]
@@ -467,7 +502,7 @@ fn a_processor_can_run_on_one_thread_and_resume_on_another() {
     let processor = rig.processor(PostProcess::Unpack);
     let (mut processor, volumes) = std::thread::spawn(move || {
         let mut processor = processor;
-        let outcome = processor.run(&|_| {}).unwrap();
+        let outcome = processor.run(&|_| true).unwrap();
         let crate::postprocess::PostOutcome::NeedRecoveryVolumes { volumes, .. } = outcome else {
             panic!("{outcome:?}");
         };
@@ -476,7 +511,7 @@ fn a_processor_can_run_on_one_thread_and_resume_on_another() {
     .join()
     .unwrap();
     processor.volumes_arrived(rig.deliver(&volumes));
-    let outcome = std::thread::spawn(move || processor.run(&|_| {}))
+    let outcome = std::thread::spawn(move || processor.run(&|_| true))
         .join()
         .unwrap();
     assert_eq!(

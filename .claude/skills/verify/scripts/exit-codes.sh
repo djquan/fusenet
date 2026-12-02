@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Journey: --json failure events and exit codes (feature: json-and-exit-codes).
 # Needs a run launched with:  scripts/launch.sh --missing 0.2@fusenet.test
+# The post has no PAR2 data, so the missing article cannot be repaired.
 # Writes evidence/exit-<case>/ and evidence/json-and-exit-codes/result.txt in the run directory.
 #
 # usage: scripts/exit-codes.sh [run-dir]
@@ -21,7 +22,7 @@ case_() {
   "$here/reset.sh" "$RUN"
   "$here/capture.sh" "exit-$label" -- "$FUSENET" "$@" > /dev/null
   local d=$RUN/evidence/exit-$label
-  expect "$label: exit code is $want" test "$(cat "$d/exit-code.txt")" = "$want"
+  expect "$label: exit code is $want" exit_is "$d" "$want"
   if [ "$error" != - ]; then
     expect "$label: last event is failed with error=$error and the same exit_code" \
       jq -es --arg e "$error" --argjson c "$want" '.[-1] | .event == "failed" and .error == $e and .exit_code == $c' "$d/stdout.txt"
@@ -32,10 +33,37 @@ d=$RUN/evidence
 case_ missing-article 4 incomplete download --json --config "$CONFIG" -o "$RUN/out" "$NZB"
 expect "missing-article: a segment_missing event says article_not_found" \
   jq -es 'any(.[]; .event == "segment_missing" and .reason == "article_not_found")' "$d/exit-missing-article/stdout.txt"
-expect "missing-article: the message says 1 of 6 segments and names the partial files" \
-  jq -es '.[-1].message | test("^1 of 6 segments are missing") and test("partial files are in")' "$d/exit-missing-article/stdout.txt"
+expect_path "$d/exit-missing-article/stdout.txt" "queued>downloading>verifying>failed" missing-article
+expect "missing-article: the message says 1 of 6 segments are missing, that no PAR2 data covers them, and where the partial files are" \
+  jq -es '.[-1].message | test("^1 of 6 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in ")' "$d/exit-missing-article/stdout.txt"
+expect "missing-article: the hint says a rerun asks the servers for the missing articles again" \
+  jq -es '.[-1].hint | test("a rerun asks the servers for the missing articles again")' "$d/exit-missing-article/stdout.txt"
 expect "missing-article: partial files stay in the work directory, none in out/" \
   sh -c "[ -n \"\$(ls '$RUN'/work/*/files 2>/dev/null)\" ] && [ ! -e '$RUN/out/post' ]"
+
+case_ missing-article-no-unpack 4 incomplete download --json --no-unpack --config "$CONFIG" -o "$RUN/out" "$NZB"
+expect "missing-article-no-unpack: partial files stay in the work directory, none in out/" \
+  sh -c "[ -n \"\$(ls '$RUN'/work/*/files 2>/dev/null)\" ] && [ ! -e '$RUN/out/post' ]"
+
+case_ missing-article-download-only 4 - download --json --download-only --config "$CONFIG" -o "$RUN/out" "$NZB"
+o=$d/exit-missing-article-download-only/stdout.txt
+expect "missing-article-download-only: the job completes, with exit_code 4 and a message that --download-only does not repair" \
+  jq -es '.[-1] | .event == "completed" and .exit_code == 4 and (.message | test("--download-only does not repair"))' "$o"
+expect_path "$o" "queued>downloading>completed" missing-article-download-only
+expect "missing-article-download-only: the one missing segment is listed" \
+  jq -es '.[-1].missing | length == 1 and .[0].reason == "article_not_found"' "$o"
+expect "missing-article-download-only: the damaged files are published to out/post, three of them" \
+  test "$(ls "$RUN/out/post" | wc -l | tr -d ' ')" = 3
+
+"$here/reset.sh" "$RUN"
+"$here/capture.sh" exit-missing-article-text -- "$FUSENET" download --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
+t=$d/exit-missing-article-text
+expect "missing-article-text: exit code is 4" exit_is "$t" 4
+expect "missing-article-text: stderr says fusenet: 1 of 6 segments are missing and no PAR2 data covers them" \
+  grep -q '^fusenet: 1 of 6 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in ' "$t/stderr.txt"
+expect "missing-article-text: the next stderr line is the hint" \
+  grep -q '^  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again$' "$t/stderr.txt"
+expect "missing-article-text: stdout is empty" test ! -s "$t/stdout.txt"
 
 case_ wrong-password 3 server_failure download --json --config "$RUN/wrong-password.toml" -o "$RUN/out" "$NZB"
 expect "wrong-password: a server_unavailable event names the 481" \
@@ -50,6 +78,7 @@ case_ inspect-missing-nzb 2 - inspect "$RUN/does-not-exist.nzb"
 "$here/reset.sh" "$RUN"
 "$here/capture.sh" exit-first-failure -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
 "$here/capture.sh" exit-rerun -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
+expect_path "$d/exit-rerun/stdout.txt" "queued>downloading>verifying>failed" rerun
 expect "rerun after a failure resumes, and the same article is still missing: exit 4, incomplete" \
   jq -es '.[-1] | .error == "incomplete" and .exit_code == 4' "$d/exit-rerun/stdout.txt"
 expect "rerun after a failure reports resumed with the five segments that were written" \

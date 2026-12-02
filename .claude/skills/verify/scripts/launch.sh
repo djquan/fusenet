@@ -4,6 +4,10 @@
 #
 # usage: scripts/launch.sh [--backup] [serve options]
 #   PAYLOAD="a.bin:300000 b.bin:150000"   files to serve, name:bytes of random data
+#   FIXTURE=dod2-repair                   serve the files of fixtures/e2e/<case>/ instead (PAR2 files,
+#                                         RAR volumes, obfuscated names), with that case's hashes as the
+#                                         expected output. Articles are 10000 bytes unless --part-size
+#                                         says otherwise. PAYLOAD then adds random files to the case.
 #   serve options: --tls --slow BYTES_PER_SEC --missing ID --auth-fail --part-size BYTES
 #   --backup   also start a second server with the same files and no faults, and list it in
 #              the config as a priority 1 server; the faults above apply to the first server only
@@ -14,34 +18,55 @@ cd "$ROOT"
 cargo build -p fusenet-cli
 cargo build -p fusenet-testserver --example serve
 
-RUN=$EVIDENCE/run-$(date +%Y%m%d-%H%M%S)-$$
-mkdir -p "$RUN/payload" "$RUN/work" "$RUN/out" "$RUN/evidence"
-
-for spec in ${PAYLOAD:-a.bin:300000 b.bin:150000 c.bin:12345}; do
-  head -c "${spec#*:}" /dev/urandom > "$RUN/payload/${spec%%:*}"
-done
-(cd "$RUN/payload" && shasum -a 256 -- *) > "$RUN/expected.sha256"
+fixture=${FIXTURE:-}
+if [ -n "$fixture" ]; then
+  case_dir=$ROOT/fixtures/e2e/$fixture
+  [ -f "$case_dir/expected.sha256" ] || { echo "no fixture $fixture in fixtures/e2e" >&2; exit 2; }
+  random_files=${PAYLOAD:-}
+  part_size=10000
+else
+  random_files=${PAYLOAD:-a.bin:300000 b.bin:150000 c.bin:12345}
+  part_size=100000
+fi
 
 tls=0
 case " $* " in *" --tls "*) tls=1 ;; esac
 
-# --backup is ours; everything else goes to the first server. An empty array is expanded the
-# way that works in bash 3.2 as well.
+# --backup and --part-size are ours; everything else goes to the first server. An empty array is
+# expanded the way that works in bash 3.2 as well.
 backup=0
 serve_args=()
-part_size=()
 while [ $# -gt 0 ]; do
   case $1 in
     --backup) backup=1 ;;
-    --part-size) part_size=(--part-size "$2"); serve_args+=("$1" "$2"); shift ;;
+    --part-size) part_size=$2; shift ;;
     *) serve_args+=("$1") ;;
   esac
   shift
 done
 
+RUN=$EVIDENCE/run-$(date +%Y%m%d-%H%M%S)-$$
+mkdir -p "$RUN/payload" "$RUN/work" "$RUN/out" "$RUN/evidence"
+
+if [ -n "$fixture" ]; then
+  for file in "$case_dir"/*; do
+    case ${file##*/} in expected.sha256 | password.txt | mapping.txt) ;; *) cp "$file" "$RUN/payload/" ;; esac
+  done
+  for side in password.txt mapping.txt; do
+    if [ -f "$case_dir/$side" ]; then cp "$case_dir/$side" "$RUN/$side"; fi
+  done
+fi
+for spec in $random_files; do
+  head -c "${spec#*:}" /dev/urandom > "$RUN/payload/${spec%%:*}"
+done
+{
+  if [ -n "$fixture" ]; then cat "$case_dir/expected.sha256"; fi
+  for spec in $random_files; do (cd "$RUN/payload" && shasum -a 256 -- "${spec%%:*}"); done
+} | LC_ALL=C sort -k2 > "$RUN/expected.sha256"
+
 nohup "$SERVE" --dir "$RUN/payload" --nzb "$RUN/post.nzb" --stats-file "$RUN/stats" \
-  --user "$USER_NAME" --password "$USER_PASSWORD" ${serve_args[@]+"${serve_args[@]}"} \
-  > "$RUN/server.out" 2> "$RUN/server.err" &
+  --user "$USER_NAME" --password "$USER_PASSWORD" --part-size "$part_size" \
+  ${serve_args[@]+"${serve_args[@]}"} > "$RUN/server.out" 2> "$RUN/server.err" &
 echo $! > "$RUN/server.pid"
 disown
 
@@ -59,7 +84,7 @@ port=$(wait_listening "$RUN/server.out" "$RUN/server.err" "$RUN/server.pid") || 
 backup_port=0
 if [ "$backup" = 1 ]; then
   nohup "$SERVE" --dir "$RUN/payload" --nzb "$RUN/backup.nzb" --stats-file "$RUN/backup-stats" \
-    --user "$USER_NAME" --password "$USER_PASSWORD" ${part_size[@]+"${part_size[@]}"} \
+    --user "$USER_NAME" --password "$USER_PASSWORD" --part-size "$part_size" \
     > "$RUN/backup.out" 2> "$RUN/backup.err" &
   echo $! > "$RUN/backup.pid"
   disown
@@ -98,6 +123,8 @@ export FUSENET="$FUSENET"
 export PORT=$port
 export BACKUP_PORT=$backup_port
 export TLS=$tls
+export FIXTURE="$fixture"
+export PART_SIZE=$part_size
 export CONFIG="$RUN/config.toml"
 export NZB="$RUN/post.nzb"
 ENV

@@ -65,7 +65,7 @@ fn dropped_articles_are_repaired_and_the_result_is_byte_identical() {
         fractions.iter().all(|(_, f)| f.last() == Some(&1.0)),
         "{fractions:?}"
     );
-    assert_eq!(rig.listing(), PAYLOAD);
+    assert_eq!(rig.left_in_files(&done), PAYLOAD);
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn a_file_that_never_arrived_is_rebuilt_whole_under_its_par2_name() {
         blocks_needed: 9,
         blocks_available: 15,
     }));
-    assert_eq!(rig.listing(), PAYLOAD);
+    assert_eq!(rig.left_in_files(&done), PAYLOAD);
 }
 
 #[test]
@@ -226,9 +226,9 @@ fn skipped_volumes_are_asked_for_the_cheapest_way_and_repair_resumes_when_they_a
         "the plan is announced once however many rounds it takes"
     );
     assert_eq!(
-        rig.listing(),
+        rig.left_in_files(&done),
         PAYLOAD,
-        "the fetched volume is cleaned up with the rest"
+        "the fetched volume is left out with the rest of the intermediates"
     );
 }
 

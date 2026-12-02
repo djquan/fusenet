@@ -1,0 +1,221 @@
+//! `fusenet config check` against real servers: good logins, bad ones, a port nobody listens
+//! on, a server with no room, and TLS with and without the test CA.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use fusenet_testserver::Faults;
+use support::*;
+
+fn post() -> fusenet_testserver::ArticleSource {
+    files_source(&[("a.bin", 1_000)], 1_000)
+}
+
+async fn check(rig: &Rig, config: &std::path::Path, extra: &[&str]) -> Run {
+    let mut args = vec![
+        "config".to_owned(),
+        "check".to_owned(),
+        "--config".to_owned(),
+        config.display().to_string(),
+    ];
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    let _ = rig;
+    run_binary(args, Vec::new()).await
+}
+
+/// A port that nothing listens on.
+fn dead_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_accepts_the_login_is_ok_and_the_command_exits_0() {
+    let rig = Rig::plain(post()).await;
+    let config = rig.config(&rig.setup());
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let port = rig.server.addr().port();
+    let line = run.stdout().lines().next().unwrap();
+    assert!(
+        line.starts_with(&format!("server 0 127.0.0.1:{port}: ok (")),
+        "{line}"
+    );
+    assert_eq!(run.stdout().lines().count(), 1);
+    assert_eq!(run.stderr(), "");
+    let stats = rig.server.stats();
+    assert_eq!(stats.auth_successes, 1);
+    assert_eq!(stats.bodies.len(), 0, "nothing was downloaded");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(rig.server.stats().quits, 1, "the check says goodbye");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_password_is_named_and_exits_3() {
+    let rig = Rig::plain(post()).await;
+    let config = rig.config(&Setup {
+        password: Password::Wrong,
+        ..rig.setup()
+    });
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    assert!(
+        run.stdout().contains("authentication failed"),
+        "{}",
+        run.stdout()
+    );
+    assert!(
+        !run.stdout()
+            .contains("authentication failed: authentication failed"),
+        "the failure names its kind once: {}",
+        run.stdout()
+    );
+    assert!(
+        run.stderr().contains("1 of 1 servers cannot be used"),
+        "{}",
+        run.stderr()
+    );
+    let json = check(&rig, &config, &["--json"]).await;
+    assert_eq!(json.code(), 3);
+    let events = json.events();
+    assert_eq!(events[0].event(), "server");
+    assert_eq!(events[0].get("status").str(), "auth_failed");
+    assert_eq!(events[0].get("server").uint(), 0);
+    assert!(events[0].get("message").str().contains("authentication"));
+    assert_eq!(events[1].event(), "checked");
+    assert_eq!(events[1].get("failed").uint(), 1);
+    assert_eq!(events[1].get("exit_code").uint(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_port_nobody_listens_on_is_unreachable() {
+    let rig = Rig::plain(post()).await;
+    let config = write_config(&rig.scratch, dead_port(), &Setup::default());
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    assert!(run.stdout().contains("unreachable"), "{}", run.stdout());
+    let json = check(&rig, &config, &["--json"]).await;
+    assert_eq!(json.events()[0].get("status").str(), "unreachable");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_no_room_is_a_connection_limit_not_a_bad_login() {
+    let rig = Rig::start(
+        post(),
+        Faults {
+            too_many_connections_after: Some(0),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let config = rig.config(&rig.setup());
+    let run = check(&rig, &config, &["--json"]).await;
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    assert_eq!(run.events()[0].get("status").str(), "connection_limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_server_is_listed_in_config_order_and_one_bad_one_fails_the_command() {
+    let rig = Rig::plain(post()).await;
+    let backup = another_server(&rig.source, Faults::default()).await;
+    let broken = another_server(
+        &rig.source,
+        Faults {
+            auth_fail: true,
+            ..Faults::default()
+        },
+    )
+    .await;
+    let config = rig.config(&Setup {
+        extra: format!(
+            "{}{}",
+            server_table(broken.addr().port(), 1, 2),
+            server_table(backup.addr().port(), 2, 2)
+        ),
+        ..rig.setup()
+    });
+    let run = check(&rig, &config, &["--json"]).await;
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    let events = run.events();
+    let statuses: Vec<String> = events[..3]
+        .iter()
+        .map(|event| event.get("status").str().to_owned())
+        .collect();
+    assert_eq!(statuses, ["ok", "auth_failed", "ok"]);
+    let servers: Vec<u64> = events[..3]
+        .iter()
+        .map(|event| event.get("server").uint())
+        .collect();
+    assert_eq!(servers, [0, 1, 2]);
+    assert_eq!(events[3].get("servers").uint(), 3);
+    assert_eq!(events[3].get("failed").uint(), 1);
+    let human = check(&rig, &config, &[]).await;
+    assert_eq!(human.code(), 3);
+    let lines: Vec<&str> = human.stdout().lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].contains("authentication failed"), "{lines:?}");
+    assert!(human.stderr().contains("1 of 3 servers cannot be used"));
+    backup.shutdown().await;
+    broken.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls_is_ok_with_the_ca_file_and_names_the_certificate_without_it() {
+    let rig = Rig::start(post(), Faults::default(), true).await;
+    let with_ca = rig.config(&rig.setup());
+    let run = check(&rig, &with_ca, &[]).await;
+    assert_eq!(run.code(), 0, "{}{}", run.stdout(), run.stderr());
+    assert!(run.stdout().contains(": ok ("), "{}", run.stdout());
+
+    let without_ca = rig.config(&Setup {
+        tls: false,
+        ..rig.setup()
+    });
+    let text = std::fs::read_to_string(&without_ca)
+        .unwrap()
+        .replace("tls = false", "tls = true");
+    std::fs::write(&without_ca, text).unwrap();
+    let run = check(&rig, &without_ca, &["--json"]).await;
+    assert_eq!(run.code(), 3, "{}", run.stderr());
+    let server = &run.events()[0];
+    assert_eq!(
+        server.get("status").str(),
+        "protocol",
+        "a certificate no retry fixes is not an outage"
+    );
+    assert!(
+        server
+            .get("message")
+            .str()
+            .to_lowercase()
+            .contains("certificate"),
+        "{}",
+        server.get("message").str()
+    );
+    let human = check(&rig, &without_ca, &[]).await;
+    assert!(human.stdout().contains("`ca_file`"), "{}", human.stdout());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_that_is_not_usable_exits_2_and_says_why() {
+    let rig = Rig::plain(post()).await;
+    let missing = rig.scratch.root.join("none.toml");
+    let run = check(&rig, &missing, &[]).await;
+    assert_eq!(run.code(), 2);
+    assert!(run.stderr().contains("cannot read the config file"));
+
+    let no_servers = rig.scratch.root.join("empty.toml");
+    std::fs::write(&no_servers, "work_dir = \"/tmp/x\"\n").unwrap();
+    let run = check(&rig, &no_servers, &[]).await;
+    assert_eq!(run.code(), 2);
+    assert!(
+        run.stderr().contains("no server is configured"),
+        "{}",
+        run.stderr()
+    );
+    let json = check(&rig, &no_servers, &["--json"]).await;
+    assert_eq!(json.code(), 2);
+    assert_eq!(json.last_event().get("error").str(), "config");
+}

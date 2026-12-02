@@ -1,5 +1,6 @@
 //! The `fusenet` command-line binary: a thin consumer of the `fusenet` engine crate.
 
+mod check;
 mod config;
 mod download;
 mod exit;
@@ -35,6 +36,18 @@ enum Command {
         /// The NZB file to read.
         file: PathBuf,
     },
+    /// Work with the config file.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Connect and log in to each configured server, and say what each answered. Exits 0 only
+    /// if every server can be used, and 3 if one cannot.
+    Check(check::CheckArgs),
 }
 
 fn main() -> ExitCode {
@@ -42,6 +55,9 @@ fn main() -> ExitCode {
     init_logging(cli.verbose);
     match cli.command {
         Command::Download(args) => download::run(args),
+        Command::Config {
+            command: ConfigCommand::Check(args),
+        } => check::run(&args),
         Command::Inspect { file } => match inspect::run(&file) {
             Ok(report) => match std::io::stdout().lock().write_all(report.as_bytes()) {
                 Ok(()) => ExitCode::SUCCESS,

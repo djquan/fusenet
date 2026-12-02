@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use crate::buffers::Buffer;
 use crate::events::{MissingReason, ServerFailure};
 use crate::ids::FileIndex;
+use crate::postprocess::IndexFacts;
 use crate::segments::SegRef;
 
 /// Which connection task. Dense, so the scheduler indexes a vector with it.
@@ -120,6 +121,8 @@ pub(crate) enum Inbound {
     /// The journal thread could not write, so the job can no longer be resumed from the point
     /// it has reached.
     JournalFailed(String),
+    /// What the PAR2 index of the post says, if it could be read.
+    RecoveryIndex(Option<IndexFacts>),
     Control(Control),
 }
 

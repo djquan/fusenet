@@ -1,27 +1,31 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, the engine's download path, config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download` or `fusenet inspect` needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect` or `fusenet config check` needs evidence from the real binary.
 ---
 
 # Verify fusenet
 
-The surface is a CLI: `fusenet download <nzb>` (config file, `--json` line events, exit codes) and `fusenet inspect <nzb>`. There is no server of ours to keep alive except the NNTP test server, which `scripts/launch.sh` starts. Each journey runs the real `target/debug/fusenet` as a child process, so sockets, config parsing, signals and exit codes are all production paths. Nothing here mocks the client or the server's protocol.
+The surface is a CLI: `fusenet download <nzb>` (config file, `--json` line events, exit codes; it verifies, repairs from PAR2, renames by hash and unpacks RAR by default), `fusenet inspect <nzb>` and `fusenet config check`. There is no server of ours to keep alive except the NNTP test server, which `scripts/launch.sh` starts. Each journey runs the real `target/debug/fusenet` as a child process, so sockets, config parsing, signals and exit codes are all production paths. Nothing here mocks the client or the server's protocol.
 
-Features that exist today are in [features/](features/README.md). PAR2 repair, rename-by-hash and RAR extraction land in M9 and are not mapped yet; `/maintain-verification-skill` adds them. Do not call anything verified through this skill that the map does not list.
+Features that exist today are in [features/](features/README.md); what has no journey is listed at its end. Do not call anything verified through this skill that the map does not list.
 
-Requires `cargo`, `jq`, `shasum`, `lsof`, `openssl` (TLS doctor check only), run from inside the repo or a worktree of it.
+Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `openssl` (TLS doctor check only), run from inside the repo or a worktree of it. No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
 
 ## Launch
 
 ```sh
-.claude/skills/verify/scripts/launch.sh [--backup] [--tls] [--slow BYTES_PER_SEC] [--missing ID] [--auth-fail] [--part-size BYTES]
+[FIXTURE=<case>] [PAYLOAD="name:bytes ..."] .claude/skills/verify/scripts/launch.sh [--backup] [--tls] [--slow BYTES_PER_SEC] [--missing ID] [--auth-fail] [--part-size BYTES]
 ```
 
 `--backup` also starts a second server with the same files and no faults and lists it in the config as `priority = 1`; the fault flags then apply to the first server only. `$RUN/backup-stats` and `$BACKUP_PORT` belong to it.
 
-It builds `fusenet` and the server, makes `target/verify-evidence/run-<time>-<pid>/`, writes random payload files into it, starts `serve` in the background on a free port, writes the matching `post.nzb`, a `config.toml` (mode 600, pointing at the server, with `ca_file` when `--tls`) and `env.sh`, and prints `RUN=<dir>`. Ready means the server printed `listening 127.0.0.1:<port>`, which it does only after the socket is bound and, for `--tls`, the fixture certificate is loaded. Then run Doctor.
+It builds `fusenet` and the server, makes `target/verify-evidence/run-<time>-<pid>/`, writes the payload files into it (random ones, or a fixture's), starts `serve` in the background on a free port, writes the matching `post.nzb`, a `config.toml` (mode 600, pointing at the server, with `ca_file` when `--tls`) and `env.sh`, and prints `RUN=<dir>`. Ready means the server printed `listening 127.0.0.1:<port>`, which it does only after the socket is bound and, for `--tls`, the fixture certificate is loaded. Then run Doctor.
 
 `PAYLOAD="name:bytes ..."` sets the served files (default `a.bin:300000 b.bin:150000 c.bin:12345`, three files, six segments at the default 100000 bytes per article). Credentials are fixed test values (`verify` / `verify-pw`).
+
+`FIXTURE=<case>` serves the files of `fixtures/e2e/<case>/` instead (everything but `expected.sha256`, `password.txt` and `mapping.txt`): PAR2 sets, RAR volumes, obfuscated names. The case's `expected.sha256` becomes `$RUN/expected.sha256`; it lists the files the output must hold, under their real names, which for a RAR case are the unpacked files. `password.txt` and `mapping.txt`, when the case has them, are copied to `$RUN/`. Articles are 10000 bytes, which the damage tables in `fixtures/README.md` assume, unless `--part-size` says otherwise. `PAYLOAD` then adds random files to the case, and their hashes join `expected.sha256`. `$RUN/env.sh` also holds `FIXTURE` and `PART_SIZE`.
+
+The server numbers the payload files by their position in the byte-order sort of the payload directory (0-based) and calls article `part` (1-based) of file `index` `<index>.<part>@fusenet.test`. `scripts/common.sh` has `ids_of NAME`, `articles_of`, `fetched_of` and `asked_of`, which compute ids and read `$RUN/stats` from that rule; the journeys never write an id by hand except in the launch flags that name a missing article.
 
 The server is `crates/fusenet-testserver/examples/serve.rs`, a thin `main` over the real `TestServer`. It is an example, not a `[[bin]]`: it never ships or installs, and the library stays unchanged. The tests' in-process rig (`crates/fusenet-cli/tests/support`) cannot run standalone. `launch.sh` forwards its flags to it, and a bad flag prints its usage.
 
@@ -49,6 +53,15 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/failover.sh [run]` | `PAYLOAD="a.bin:300000 b.bin:150000" launch.sh --backup --missing 0.2@fusenet.test --missing 1.1@fusenet.test` | [failover](features/failover.md) |
 | `scripts/failover-auth.sh [run]` | `launch.sh --backup --auth-fail` | [failover](features/failover.md) |
 | `scripts/rate-limit.sh [run]` | `PAYLOAD="big.bin:4194304" launch.sh --part-size 524288` | [rate-limit](features/rate-limit.md) |
+| `scripts/repair.sh [run]` | `FIXTURE=dod2-repair launch.sh --missing 0.3@fusenet.test --missing 1.2@fusenet.test` | [repair](features/repair.md) |
+| `scripts/rename.sh [run]` | `FIXTURE=dod3-obfuscated launch.sh`, then again with `FIXTURE=dod3-obfuscated-rar` | [rename](features/rename.md) |
+| `scripts/extract.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh`, then `FIXTURE=dod9-rar5-compressed`, then `FIXTURE=dod9-rar4-solid` | [extract](features/extract.md) |
+| `scripts/password.sh [run]` | `FIXTURE=dod5-password-data launch.sh`, then again with `FIXTURE=dod5-password-headers` | [password](features/password.md) |
+| `scripts/unrepairable.sh [run]` | `FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" launch.sh --slow 2000000` plus `--missing 0.N@fusenet.test` for N from 1 to 15 | [unrepairable](features/unrepairable.md) |
+| `scripts/config-check.sh [run]` | `launch.sh` | [config-check](features/config-check.md) |
+| `scripts/config-check-auth.sh [run]` | `launch.sh --backup --auth-fail` | [config-check](features/config-check.md) |
+
+`scripts/all.sh [script.sh ...]` runs every row above one after another (launch, doctor, journey, cleanup) and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
 
 Helpers: `scripts/capture.sh <label> -- <command...>` runs one command and records `command.txt`, `stdout.txt`, `stderr.txt`, `exit-code.txt` under `$RUN/evidence/<label>/` (it always exits 0; read the exit code file). `scripts/reset.sh [run]` empties `work/` and `out/`: a failed or interrupted job leaves its work directory, and the next download of the same NZB resumes from it. Every journey script resets first so that it starts cold.
 
@@ -56,7 +69,7 @@ For anything the scripts do not cover, `. $RUN/env.sh` gives `$FUSENET`, `$CONFI
 
 ## Evidence
 
-Everything lands under `target/verify-evidence/run-*/` (gitignored, outside any `cleanup`). Per run: `expected.sha256` (hashes of what was served), `post.nzb`, `config.toml`, `server.out`, `server.err`, `stats`, and `evidence/<label>/` with the command, stdout, stderr, exit code and `result.txt` (one PASS or FAIL line per assertion). `cargo clean` deletes `target/`, so copy a run elsewhere if the proof must outlive a clean.
+Everything lands under `target/verify-evidence/run-*/` (gitignored, outside any `cleanup`). Per run: `expected.sha256` (hashes of the files the output must hold), `post.nzb`, `config.toml`, `server.out`, `server.err`, `stats`, and `evidence/<label>/` with the command, stdout, stderr, exit code and `result.txt` (one PASS or FAIL line per assertion). `cargo clean` deletes `target/`, so copy a run elsewhere if the proof must outlive a clean.
 
 Proof standards:
 
@@ -64,7 +77,8 @@ Proof standards:
 - Capture the command, the full stdout and stderr, and the exit code, not just the last line.
 - Check the side effects: bytes on disk compared by SHA-256 with what the server was given, the work directory left behind or removed, and the server's own counters (`bodies`, `auth_successes`) against what the client reports.
 - The server is a real NNTP server, not a mock. Faults (`--missing`, `--slow`, `--auth-fail`) are the server's own scripted behaviour. Break the client's config (wrong password, dead port, no CA) rather than faking a failure.
-- Expectations that say "lands in M9" describe today's behaviour and must flip when that milestone ships. Update them with `/maintain-verification-skill`; never loosen a check so a regression passes.
+- Every expectation describes what the product does today. When the product changes on purpose, update the journey and its feature file with `/maintain-verification-skill`; never loosen a check so a regression passes.
+- A journey whose precondition is unmet (a launch without its fixture or its `--missing` flags) fails on the checks that need it. That is the harness saying so; relaunch rather than edit the check.
 
 ## Cleanup
 

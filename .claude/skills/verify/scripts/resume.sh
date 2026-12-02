@@ -46,7 +46,10 @@ cp "$RUN/stats" "$d/stats-after-second.txt"
 kept=$(jq -es '[.[] | select(.event == "resumed") | .segments] | first // 0' "$d/stdout.txt")
 fetched_again=$(( $(bodies) - first_bodies ))
 
-expect "the same command exits 0" test "$(cat "$d/exit-code.txt")" = 0
+expect "the same command exits 0" exit_is "$d" 0
+expect_path "$d/stdout.txt" "queued>downloading>verifying>completed" "second run"
+expect "the second run verified the whole file: nothing damaged, nothing repaired" \
+  jq -es '.[-1] | .damaged_files == 0 and .repair == null and (.missing | length) == 0' "$d/stdout.txt"
 expect "it reports resumed with at least 10 segments kept" test "$kept" -ge 10
 expect "the completed event repeats the number it resumed" \
   jq -es --argjson kept "$kept" '.[-1] | .event == "completed" and .resumed_segments == $kept' "$d/stdout.txt"

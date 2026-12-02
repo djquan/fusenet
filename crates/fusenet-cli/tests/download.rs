@@ -76,12 +76,12 @@ async fn a_clean_multi_file_post_downloads_byte_identical_over_tcp_and_tls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn without_json_the_summary_goes_to_stdout_and_unavailable_stages_are_a_warning() {
+async fn without_json_the_summary_goes_to_stdout_and_noise_called_par2_is_a_warning() {
     let rig = Rig::plain(post_with_par2()).await;
     let run = rig.download(&[]).await;
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert!(
-        run.stdout().starts_with("Downloaded 4 files ("),
+        run.stdout().starts_with("Downloaded 3 files ("),
         "{}",
         run.stdout()
     );
@@ -91,15 +91,19 @@ async fn without_json_the_summary_goes_to_stdout_and_unavailable_stages_are_a_wa
     );
     assert!(
         run.stdout()
-            .contains("Skipped 1 PAR2 recovery volumes (2 blocks)")
+            .contains("Left 1 PAR2 recovery volume (2 blocks) on the server; nothing needed it")
     );
     assert!(
         run.stderr()
-            .contains("verifying, repairing and unpacking do not exist yet"),
+            .contains("the PAR2 files hold no usable recovery set"),
         "{}",
         run.stderr()
     );
     assert!(!rig.output("movie.vol000+02.par2").exists());
+    assert!(
+        !rig.output("movie.par2").exists(),
+        "a file called .par2 is an intermediate"
+    );
     assert_eq!(sha256_file(&rig.output("movie.part1.rar")), rig.expected(0));
 }
 
@@ -227,7 +231,7 @@ async fn missing_articles_without_par2_exit_4_and_a_rerun_resumes_what_was_kept(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_articles_leave_the_files_and_exit_4_with_par2_or_download_only_alike() {
+async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keeps_the_files() {
     let source = post_with_par2();
     let rig = Rig::start(
         source.clone(),
@@ -239,20 +243,28 @@ async fn missing_articles_leave_the_files_and_exit_4_with_par2_or_download_only_
     )
     .await;
     let run = rig.download(&["--json"]).await;
-    assert_eq!(run.code(), 4);
-    let done = run.last_event();
-    assert_eq!(done.event(), "completed");
-    assert_eq!(done.get("exit_code").uint(), 4);
-    assert_eq!(done.get("missing").arr().len(), 1);
+    assert_eq!(run.code(), 4, "{}", run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.event(), "failed");
+    assert_eq!(failed.get("error").str(), "incomplete");
+    assert_eq!(failed.get("exit_code").uint(), 4);
     assert!(
-        done.get("message")
+        failed
+            .get("message")
             .str()
-            .contains("PAR2 repair is not available yet")
+            .starts_with("1 of 15 segments are missing"),
+        "{}",
+        failed.get("message").str()
     );
-    assert!(rig.output("movie.part1.rar").is_file());
-    assert!(rig.output("movie.par2").is_file());
+    assert!(failed.get("hint").str().contains("rerun"));
+    assert!(!rig.scratch.out().join("post").exists());
     let human = rig.download(&[]).await;
-    assert_eq!(human.code(), 2, "the output exists now");
+    assert_eq!(human.code(), 4);
+    assert!(
+        human.stderr().contains("segments are missing"),
+        "{}",
+        human.stderr()
+    );
     let _ = std::fs::remove_dir_all(rig.scratch.out());
     let _ = std::fs::remove_dir_all(rig.scratch.work());
     let download_only = rig.download(&["--json", "--download-only"]).await;
@@ -265,11 +277,12 @@ async fn missing_articles_leave_the_files_and_exit_4_with_par2_or_download_only_
     assert_eq!(done.event(), "completed");
     assert_eq!(done.get("missing").arr().len(), 1);
     assert!(
-        !done.get("message").str().contains("PAR2 repair"),
+        done.get("message").str().contains("does not repair"),
         "{}",
         done.get("message").str()
     );
     assert!(rig.output("movie.part1.rar").is_file());
+    assert!(rig.output("movie.par2").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -492,10 +505,8 @@ async fn no_unpack_and_keep_are_accepted() {
     let rig = Rig::plain(files_source(&[("a.bin", 120_000)], 100_000)).await;
     let run = rig.download(&["--no-unpack", "--keep", "--json"]).await;
     assert_eq!(run.code(), 0, "{}", run.stderr());
-    assert!(run
-        .events()
-        .iter()
-        .any(|e| e.event() == "warning" && e.get("kind").str() == "post_processing_unavailable"));
+    assert!(run.events().iter().all(|e| e.event() != "warning"));
+    assert_eq!(sha256_file(&rig.output("a.bin")), rig.expected(0));
 }
 
 #[cfg(unix)]

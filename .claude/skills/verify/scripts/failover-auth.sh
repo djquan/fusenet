@@ -13,13 +13,14 @@ begin failover-auth
 "$here/reset.sh" "$RUN"
 
 d=$RUN/evidence/failover-auth
-"$here/capture.sh" failover-auth -- "$FUSENET" download --json --download-only --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
+"$here/capture.sh" failover-auth -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
 sleep 0.5
 cp "$RUN/stats" "$d/primary-stats.txt"
 cp "$RUN/backup-stats" "$d/backup-stats.txt"
 segments=$(grep -c '<segment ' "$NZB")
 
-expect "exit code is 0" test "$(cat "$d/exit-code.txt")" = 0
+expect "exit code is 0" exit_is "$d" 0
+expect_path "$d/stdout.txt" "queued>downloading>verifying>completed"
 expect "the output is byte-identical to what the server was given" \
   sh -c "cd '$RUN/out/post' && shasum -a 256 -c '$RUN/expected.sha256'"
 expect "a server_unavailable event names server 0 and its 481" \

@@ -7,6 +7,7 @@
 //!   partial/    files that are still receiving articles
 //!   files/      files whose articles have all arrived, under their final names
 //!   extracted/  where post-processing unpacks archives; it makes this when it needs it
+//!   publishing  the output directory the job has begun to fill, once it has
 //! ```
 
 use std::fs;
@@ -15,6 +16,15 @@ use std::path::{Path, PathBuf};
 
 use crate::error::SubmitError;
 use crate::ids::JobId;
+
+const PUBLISHING: &str = "publishing";
+
+/// The extension a job directory has while it is being deleted.
+const CONDEMNED: &str = "removing";
+
+fn condemned(root: &Path) -> PathBuf {
+    root.with_extension(CONDEMNED)
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorkDir {
@@ -71,11 +81,45 @@ impl WorkDir {
         Ok(dir)
     }
 
-    /// Deletes everything of the job.
+    /// Says that the job is about to put its results in `target`, so that a run that finds the
+    /// directory half full after a crash knows it is the job's own to finish.
+    pub(crate) fn mark_publishing(&self, target: &Path) -> io::Result<()> {
+        let marker = self.root.join(PUBLISHING);
+        let partial = self.root.join("publishing.partial");
+        fs::write(&partial, target.as_os_str().as_encoded_bytes())
+            .and_then(|()| fs::rename(&partial, marker))
+    }
+
+    /// Whether the job whose directory is `root` has begun to fill `target`.
+    pub(crate) fn was_publishing(root: &Path, target: &Path) -> bool {
+        fs::read(root.join(PUBLISHING))
+            .is_ok_and(|held| held == target.as_os_str().as_encoded_bytes())
+    }
+
+    /// Deletes everything of the job. The directory is renamed first, so a run that dies while
+    /// the files go leaves no job directory for the next run to take for a job it can resume.
     pub(crate) fn remove(&self) -> io::Result<()> {
-        match fs::remove_dir_all(&self.root) {
+        let condemned = condemned(&self.root);
+        let doomed = match fs::rename(&self.root, &condemned) {
+            Ok(()) => &condemned,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => &self.root,
+        };
+        match fs::remove_dir_all(doomed) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
+        }
+    }
+
+    /// Deletes what a run that died in [`remove`](Self::remove) left of other jobs. Best effort.
+    pub(crate) fn sweep(work_dir: &Path) {
+        let Ok(entries) = fs::read_dir(work_dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            if entry.path().extension().is_some_and(|ext| ext == CONDEMNED) {
+                let _ = fs::remove_dir_all(entry.path());
+            }
         }
     }
 }
@@ -161,6 +205,28 @@ mod tests {
         fs::write(&blocker, b"x").unwrap();
         let error = WorkDir::open(&blocker, JobId::from_nzb_bytes(b"n"), b"n").unwrap_err();
         assert!(matches!(&error, SubmitError::Io { path, .. } if path.starts_with(&blocker)));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_removed_job_leaves_nothing_a_run_could_resume_and_a_sweep_clears_what_a_crash_left() {
+        let base = scratch("removing");
+        let id = JobId::from_nzb_bytes(b"nzb");
+        let dir = WorkDir::open(&base, id, b"nzb").unwrap();
+        fs::write(dir.files.join("big"), b"data").unwrap();
+        dir.remove().unwrap();
+        assert_eq!(fs::read_dir(&base).unwrap().count(), 0);
+
+        let leftover = base.join(format!("{id}.removing"));
+        fs::create_dir_all(leftover.join("files")).unwrap();
+        fs::write(leftover.join("files/big"), b"data").unwrap();
+        let other = WorkDir::open(&base, JobId::from_nzb_bytes(b"other"), b"other").unwrap();
+        WorkDir::sweep(&base);
+        assert!(!leftover.exists());
+        assert!(
+            other.root.exists(),
+            "a job that is not condemned is left alone"
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 }

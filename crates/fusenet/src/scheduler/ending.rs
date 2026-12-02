@@ -3,16 +3,21 @@
 use super::*;
 
 impl Scheduler {
-    /// The download is done: say goodbye, collect the files, and either publish them or fail
-    /// for lack of repair data.
+    /// The download is done: verify, repair and unpack what it brought, publish the results, and
+    /// say goodbye.
     pub(super) async fn complete(mut self) -> Result<JobReport, JobError> {
+        let downloaded = self.started.elapsed();
+        let done = match self.post_process().await {
+            Ok(done) => done,
+            Err(stop) => return self.stop(stop).await,
+        };
         self.close_connections(true).await;
         self.close_writers().await;
         self.journal.close().await;
         if self.cancel_requested {
             return self.stop(Stop::Cancelled).await;
         }
-        let download = self.started.elapsed();
+        let processed = done.report.verify + done.report.repair + done.report.extract;
         let missing = self.missing_segments();
         let unlisted = self
             .job
@@ -22,43 +27,26 @@ impl Scheduler {
             .map(|file| self.job.plan.files[file.index()].gaps)
             .sum::<u32>()
             + self.counters.inconsistent_files;
-        let total_missing = u32::try_from(missing.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(unlisted);
-        let lost_for_good = total_missing > 0
-            && self.job.post_process != PostProcess::DownloadOnly
-            && !self.job.plan.has_par2;
-        if lost_for_good {
-            self.settle(JobState::Failed);
-            return Err(JobError::Incomplete {
-                missing_segments: total_missing,
-                total_segments: self.job.plan.segments_total,
-                work_dir: self.job.work.root.clone(),
-            });
-        }
-        let finished: Vec<(FileIndex, FinalFile)> = (0..self.files.len())
-            .filter_map(|position| {
-                let file = self.files[position].output.take()?;
-                Some((FileIndex::new(position as u32), file))
-            })
-            .collect();
-        let sources: Vec<PathBuf> = finished.iter().map(|(_, file)| file.path.clone()).collect();
-        let paths = match self.move_into_output(sources).await {
-            Ok(paths) => paths,
+        let placed = match self.move_into_output(done.results.clone()).await {
+            Ok(placed) => placed,
             Err(stop) => return self.stop(stop).await,
         };
         self.settle(JobState::Completed);
         let plan = &self.job.plan;
-        let files = finished
+        let files = done
+            .results
             .iter()
-            .zip(paths)
-            .map(|((file, final_file), path)| OutputFile {
-                file: *file,
+            .zip(placed)
+            .map(|(result, (path, size))| OutputFile {
+                file: result.file,
                 path,
-                size: final_file.size,
-                kind: plan.nzb.files[file.index()].kind,
+                size,
+                kind: result
+                    .file
+                    .map_or(FileKind::Payload, |file| plan.nzb.files[file.index()].kind),
             })
             .collect();
+        let report = &done.report;
         Ok(JobReport {
             id: self.job.id,
             name: self.job.name.clone(),
@@ -68,25 +56,48 @@ impl Scheduler {
             missing,
             unlisted_segments: unlisted,
             resumed_segments: self.resumed,
+            damaged_files: report.damaged_files,
+            repair: report.repaired.map(|stats| RepairReport {
+                slices_rebuilt: stats.slices_repaired,
+                bytes_written: stats.bytes_written,
+                files_touched: stats.files_touched,
+            }),
+            extracted_files: report.extracted_files,
+            extracted_bytes: report.extracted_bytes,
+            removed: done.removed.iter().map(|(_, name)| name.clone()).collect(),
             servers: self.servers.iter().map(ServerState::report).collect(),
-            timings: StageTimings { download },
+            timings: StageTimings {
+                download: downloaded.saturating_sub(processed),
+                verify: report.verify,
+                repair: report.repair,
+                extract: report.extract,
+            },
             buffers: self.pool.stats(),
         })
     }
 
-    /// Moves the finished files into the output directory. A cancel that arrives meanwhile
-    /// stops the move at the next file, or the next chunk of a copy, and takes back what was
-    /// moved. A shutdown does not: the download is done, and finishing the move is bounded by
-    /// the disk.
+    /// Moves the results into the output directory. A cancel that arrives meanwhile stops the
+    /// move at the next file, or the next chunk of a copy, and takes back what was moved. A
+    /// shutdown does not: the job is done, and finishing the move is bounded by the disk.
+    /// Returns where each result is and how big it is, in the order given.
     pub(super) async fn move_into_output(
         &mut self,
-        sources: Vec<PathBuf>,
-    ) -> Result<Vec<PathBuf>, Stop> {
+        results: Vec<ResultFile>,
+    ) -> Result<Vec<(PathBuf, u64)>, Stop> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (work, target) = (self.job.work.clone(), self.job.target.clone());
         let flag = Arc::clone(&cancel);
         let moving = tokio::task::spawn_blocking(move || {
-            finish::publish(&work, &target, &sources, &|| flag.load(Ordering::Relaxed))
+            let placed = finish::publish_results(&work, &target, &results, &|| {
+                flag.load(Ordering::Relaxed)
+            })?;
+            Ok(placed
+                .into_iter()
+                .map(|path| {
+                    let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+                    (path, size)
+                })
+                .collect::<Vec<_>>())
         });
         tokio::pin!(moving);
         let done = loop {
@@ -101,7 +112,7 @@ impl Scheduler {
             }
         };
         match done {
-            Ok(Ok(paths)) => Ok(paths),
+            Ok(Ok(placed)) => Ok(placed),
             Ok(Err(PublishError::Cancelled)) => Err(Stop::Cancelled),
             Ok(Err(PublishError::Failed(failure))) => Err(Stop::Failed(JobError::from_io(
                 failure.path,

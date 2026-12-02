@@ -46,8 +46,8 @@ pub(super) struct Unpacked {
 pub(super) fn find_sets(held: &[Held]) -> Result<Vec<VolumeSet>, JobError> {
     let mut rars = Vec::new();
     for (position, file) in held.iter().enumerate().filter(|(_, file)| !file.par2) {
-        let signature =
-            Signature::of(&file.path).map_err(|source| JobError::from_io(&file.path, source))?;
+        let signature = Signature::of(&file.path, &file.name)
+            .map_err(|source| JobError::from_io(&file.path, source))?;
         match signature {
             Signature::Rar => rars.push(position),
             Signature::SevenZip => return Err(unsupported(UnsupportedReason::SevenZip)),
@@ -210,7 +210,7 @@ impl<W: Write> Write for Budget<'_, W> {
         }
         let written = self.inner.write(buf)?;
         self.remaining -= written as u64;
-        self.meter.add(written as u64);
+        self.meter.add(written as u64)?;
         Ok(written)
     }
 
@@ -336,7 +336,11 @@ impl Unpack<'_> {
                 move_file(&temporary, &path).map_err(|source| JobError::from_io(&path, source))?;
                 unpacked.files += 1;
                 unpacked.bytes += entry.unpacked_size;
-                unpacked.results.push(ResultFile { path, relative });
+                unpacked.results.push(ResultFile {
+                    file: None,
+                    path,
+                    relative,
+                });
             }
         }
         meter.finish();
@@ -353,7 +357,9 @@ mod tests {
         EntryPath::new(name).unwrap()
     }
 
-    fn quiet(_: Update) {}
+    fn quiet(_: Update) -> bool {
+        true
+    }
 
     #[test]
     fn a_taken_path_gets_a_number_before_its_extension_and_each_path_is_given_once() {
@@ -468,12 +474,7 @@ mod tests {
     fn held(names: &[&str]) -> Vec<Held> {
         names
             .iter()
-            .map(|name| Held {
-                file: None,
-                path: PathBuf::from("/files").join(name),
-                missing_segments: 0,
-                par2: false,
-            })
+            .map(|name| Held::new(None, PathBuf::from("/files").join(name), 0, false))
             .collect()
     }
 

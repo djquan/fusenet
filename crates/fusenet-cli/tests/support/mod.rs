@@ -4,6 +4,7 @@
 
 pub mod json;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -401,4 +402,119 @@ pub fn the_work_dir(scratch: &Scratch) -> Option<PathBuf> {
     let first = entries.next()?.ok()?.path();
     assert!(entries.next().is_none(), "more than one job directory");
     Some(first)
+}
+
+/// `fixtures/e2e/<case>/`.
+pub fn fixture_dir(case: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/e2e")
+        .join(case)
+}
+
+const SIDE_FILES: [&str; 3] = ["expected.sha256", "password.txt", "mapping.txt"];
+
+/// The files of an e2e case as a poster uploads them: payload or archive volumes first, then
+/// the PAR2 files, each group by name. Obfuscated cases have no extensions, so every file is
+/// then in one group.
+pub fn fixture_files(case: &str) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(fixture_dir(case))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| !SIDE_FILES.contains(&entry.file_name().to_string_lossy().as_ref()))
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort_by_key(|(name, _)| (name.ends_with(".par2"), name.clone()));
+    files
+}
+
+/// The files of an e2e case, cut into articles of `part_size` bytes.
+pub fn fixture_source(case: &str, part_size: usize) -> ArticleSource {
+    ArticleSource::Files {
+        files: fixture_files(case),
+        part_size,
+    }
+}
+
+/// The password an e2e case records.
+pub fn fixture_password(case: &str) -> String {
+    std::fs::read_to_string(fixture_dir(case).join("password.txt"))
+        .unwrap()
+        .trim_end()
+        .to_owned()
+}
+
+/// What `expected.sha256` of an e2e case says the output holds: hex SHA-256 by relative path.
+pub fn expected_outputs(case: &str) -> BTreeMap<String, String> {
+    std::fs::read_to_string(fixture_dir(case).join("expected.sha256"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (hash, path) = line.split_once("  ").unwrap();
+            (path.to_owned(), hash.to_owned())
+        })
+        .collect()
+}
+
+/// Every file under `dir`, with its hex SHA-256, by path relative to `dir` with `/`.
+pub fn tree_hashes(dir: &Path) -> BTreeMap<String, String> {
+    fn walk(base: &Path, dir: &Path, found: &mut BTreeMap<String, String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(base, &path, found);
+            } else {
+                let relative = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let hash: String = sha256_file(&path)
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect();
+                found.insert(relative, hash);
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(dir, dir, &mut found);
+    found
+}
+
+/// The message-ids of every article of the file named `name` in a source.
+pub fn ids_of_named(source: &ArticleSource, name: &str) -> Vec<String> {
+    let file = (0..source.file_count())
+        .find(|&file| source.file_name(file) == Some(name))
+        .unwrap();
+    (1..=source.part_count(file).unwrap())
+        .map(|part| source.message_id(file, part))
+        .collect()
+}
+
+/// The message-id of article `part` (1-based) of the file named `name`.
+pub fn id_of(source: &ArticleSource, name: &str, part: u32) -> String {
+    let file = (0..source.file_count())
+        .find(|&file| source.file_name(file) == Some(name))
+        .unwrap();
+    source.message_id(file, part)
+}
+
+impl Rig {
+    /// Where the job's result is.
+    pub fn out_dir(&self) -> PathBuf {
+        self.scratch.out().join("post")
+    }
+
+    /// How many article bodies the server has sent, of the articles in `ids`.
+    pub fn fetched_of(&self, ids: &[String]) -> u64 {
+        let stats = self.server.stats();
+        ids.iter().map(|id| stats.body_count(id)).sum()
+    }
 }

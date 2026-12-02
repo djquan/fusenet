@@ -7,6 +7,7 @@ Running the same `fusenet download` command again after the job stopped, whether
 - `res-resumed` the rerun's stdout has a `resumed` event with `segments` and `bytes`, and the `completed` event repeats the count as `resumed_segments`. Text mode says `resuming: N segments (...) are already downloaded` on stderr.
 - `res-no-refetch` the articles kept plus the articles the second run asks the server for equal the NZB's segment count: nothing written before the interrupt is fetched again, and what was in flight at the signal is.
 - `res-bytes` the output is byte-identical to what the server was given.
+- `res-verified` the resumed job still goes on to verify: its states are `queued>downloading>verifying>completed`, with nothing damaged and nothing repaired.
 - `res-cleanup` the work directory is gone after the completed rerun.
 - `res-journal` after the interrupt `work/<id>/journal` exists and is not empty, beside `partial/file-<n>`.
 
