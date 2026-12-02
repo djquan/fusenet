@@ -271,7 +271,7 @@ fn tear_the_journal(work: &std::path::Path, round: u64, random: &mut Seeded) {
     if journal.len() < 100 {
         return;
     }
-    if round % 2 == 0 {
+    if round.is_multiple_of(2) {
         let cut = journal.len() - 1 - (random.between(0, 30) as usize);
         journal.truncate(cut);
     } else {
