@@ -12,6 +12,8 @@
 //! paths.
 
 mod error;
+#[allow(dead_code)]
+mod gf;
 mod ids;
 mod scan;
 mod set;
