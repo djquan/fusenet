@@ -221,6 +221,23 @@ mod tests {
         }
     }
 
+    /// Every pair, not a sample: 2^32 products against the definition, and every quotient of a
+    /// product. Takes seconds in release and a long time in debug.
+    #[test]
+    #[ignore = "2^32 products; run with --release -- --ignored"]
+    fn every_product_and_quotient_matches_the_definition() {
+        use rayon::prelude::*;
+        (0..=u16::MAX).into_par_iter().for_each(|a| {
+            for b in 0..=u16::MAX {
+                let product = mul(a, b);
+                assert_eq!(product, slow_mul(a, b), "{a:#x} * {b:#x}");
+                if let Some(divisor) = NonZeroU16::new(b) {
+                    assert_eq!(div(product, divisor), a, "{product:#x} / {b:#x}");
+                }
+            }
+        });
+    }
+
     #[test]
     fn field_axioms_hold_on_samples() {
         let s = samples();
