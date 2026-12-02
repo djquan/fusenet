@@ -63,10 +63,22 @@ pub fn recovery_data(slice_size: usize, files: &[&[u8]], exponent: u32) -> Vec<u
     out
 }
 
-/// `out ^= c * input` word by word, with two 256-entry tables for `c` (one per input byte).
+/// The products of `c` with every low byte and every high byte of a word. Multiplication by `c`
+/// is linear over XOR, so each table is built from the 16 products with single bits.
+fn tables(c: u16) -> ([u16; 256], [u16; 256]) {
+    let bit_products: Vec<u16> = (0..16).map(|k| mul(c, 1 << k)).collect();
+    let (mut low, mut high) = ([0u16; 256], [0u16; 256]);
+    for x in 1..256usize {
+        let k = x.trailing_zeros() as usize;
+        low[x] = low[x & (x - 1)] ^ bit_products[k];
+        high[x] = high[x & (x - 1)] ^ bit_products[8 + k];
+    }
+    (low, high)
+}
+
+/// `out ^= c * input` word by word.
 fn accumulate(out: &mut [u8], input: &[u8], c: u16) {
-    let low: Vec<u16> = (0..=255u16).map(|x| mul(c, x)).collect();
-    let high: Vec<u16> = (0..=255u16).map(|x| mul(c, x << 8)).collect();
+    let (low, high) = tables(c);
     let (out_words, _) = out.as_chunks_mut::<2>();
     let (input_words, _) = input.as_chunks::<2>();
     for (o, w) in out_words.iter_mut().zip(input_words) {
