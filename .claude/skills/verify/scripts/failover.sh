@@ -33,7 +33,7 @@ expect "the backup was asked for exactly the two articles the primary lacks" \
   sh -c "[ \"\$(grep -c '^body ' '$d/backup-stats.txt')\" = 2 ] && [ \"\$(sed -n 's/^bodies=//p' '$d/backup-stats.txt')\" = 2 ]"
 expect "0.2@fusenet.test and 1.1@fusenet.test came from the backup" \
   sh -c "[ \"\$(grep -c '^body \(0.2\|1.1\)@fusenet.test=1\$' '$d/backup-stats.txt')\" = 2 ]"
-expect "the report says server 0 lacked two and server 1 delivered two" \
+expect "the report says the first server lacked two and the second delivered two" \
   jq -es '.[-1] | .servers[0].articles_missing == 2 and .servers[1].articles_fetched == 2' "$d/stdout.txt"
 "$here/reset.sh" "$RUN"
 finish

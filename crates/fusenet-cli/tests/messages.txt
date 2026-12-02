@@ -248,12 +248,12 @@ fusenet: 3 of 120 segments are missing and no PAR2 data covers the loss, so it c
 
 ## AllServersFailed, one server
 exit 3 server_failure
-fusenet: no server could be used; server 0: authentication failed: 481 Authentication failed
+fusenet: no server could be used; server 1: authentication failed: 481 Authentication failed
   run `fusenet config check` to test each server in the config file
 
 ## AllServersFailed, two servers
 exit 3 server_failure
-fusenet: no server could be used; server 0: unreachable: connection refused; server 1: connection limit reached: 502 too many connections
+fusenet: no server could be used; server 1: unreachable: connection refused; server 2: connection limit reached: 502 too many connections
   run `fusenet config check` to test each server in the config file
 
 ## DiskFull
@@ -301,17 +301,17 @@ fusenet: internal error: a segment was written twice
 
 ## AllServersFailed: ConnectionLimit("502 too many connections")
 exit 3 server_failure
-fusenet: no server could be used; server 0: connection limit reached: 502 too many connections
+fusenet: no server could be used; server 1: connection limit reached: 502 too many connections
   run `fusenet config check` to test each server in the config file
 
 ## AllServersFailed: Unreachable("connection refused")
 exit 3 server_failure
-fusenet: no server could be used; server 0: unreachable: connection refused
+fusenet: no server could be used; server 1: unreachable: connection refused
   run `fusenet config check` to test each server in the config file
 
 ## AllServersFailed: Protocol("invalid peer certificate: UnknownIssuer")
 exit 3 server_failure
-fusenet: no server could be used; server 0: protocol failure: invalid peer certificate: UnknownIssuer
+fusenet: no server could be used; server 1: protocol failure: invalid peer certificate: UnknownIssuer
   run `fusenet config check` to test each server in the config file
 
 ## RepairFailed: Singular { needed: 4, determined: 3 }
@@ -646,30 +646,30 @@ warning: the NZB was sloppy; 3 items were dropped or given an estimated size, `f
 # config check
 
 ## status ok
-server 1 news.example:563: ok (12 ms)
+server 2 news.example:563: ok (12 ms)
 
 ## status auth_failed
-server 1 news.example:563: authentication failed: 481 Authentication failed (12 ms)
+server 2 news.example:563: authentication failed: 481 Authentication failed (12 ms)
   check `username` and the password of this server in the config file
 
 ## status connection_limit
-server 1 news.example:563: connection limit reached: 502 too many connections (12 ms)
+server 2 news.example:563: connection limit reached: 502 too many connections (12 ms)
   lower `connections` for this server, or stop other programs that use the same account
 
 ## status unreachable
-server 1 news.example:563: unreachable: connection refused (12 ms)
+server 2 news.example:563: unreachable: connection refused (12 ms)
   check `host`, `port` and `tls` for this server, and that this machine can reach it
 
 ## status unreachable
-server 1 news.example:563: unreachable: timed out after 10 s (12 ms)
+server 2 news.example:563: unreachable: timed out after 10 s (12 ms)
   check `host`, `port` and `tls` for this server, and that this machine can reach it
 
 ## status protocol
-server 1 news.example:563: protocol failure: invalid peer certificate: UnknownIssuer (12 ms)
+server 2 news.example:563: protocol failure: invalid peer certificate: UnknownIssuer (12 ms)
   the platform does not trust its certificate; a server with a private CA needs `ca_file` in its [[server]] table
 
 ## status protocol
-server 1 news.example:563: protocol failure: unexpected greeting: 'HTTP/1.1 400' (12 ms)
+server 2 news.example:563: protocol failure: unexpected greeting: 'HTTP/1.1 400' (12 ms)
   check `port` and `tls`: a TLS port (usually 563) needs tls = true, a plain one (usually 119) tls = false
 
 ## summary

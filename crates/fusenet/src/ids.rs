@@ -37,7 +37,7 @@ impl fmt::Debug for JobId {
 }
 
 macro_rules! index_newtype {
-    ($(#[$meta:meta])* $name:ident) => {
+    ($(#[$meta:meta])* $name:ident, shown_from $first:literal) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
         pub struct $name(u32);
@@ -56,25 +56,30 @@ macro_rules! index_newtype {
 
         impl fmt::Display for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}", self.0)
+                write!(f, "{}", u64::from(self.0) + $first)
             }
         }
     };
 }
 
 index_newtype!(
-    /// A server's position in [`Config::servers`](crate::Config::servers).
-    ServerId
+    /// A server's position in [`Config::servers`](crate::Config::servers). It is zero-based
+    /// for code and for `--json`; [`Display`](fmt::Display) counts from 1, the way a person
+    /// counts the `[[server]]` tables, and is the only place text gets that number.
+    ServerId,
+    shown_from 1
 );
 index_newtype!(
     /// A file's position in the NZB's file list, [`Nzb::files`](crate::nzb::Nzb::files). It
     /// stays the file's identity when the file is renamed.
-    FileIndex
+    FileIndex,
+    shown_from 0
 );
 index_newtype!(
     /// A segment's zero-based position in [`NzbFile::segments`](crate::nzb::NzbFile::segments),
     /// which is sorted by segment number. It is not the segment number the NZB prints.
-    SegmentIndex
+    SegmentIndex,
+    shown_from 0
 );
 
 impl FileIndex {
@@ -112,7 +117,15 @@ mod tests {
     #[test]
     fn indices_round_trip_and_print_as_numbers() {
         assert_eq!(FileIndex::new(7).get(), 7);
+        assert_eq!(FileIndex::new(7).to_string(), "7");
         assert_eq!(SegmentIndex::new(3).index(), 3);
-        assert_eq!(ServerId::new(1).to_string(), "1");
+    }
+
+    #[test]
+    fn a_server_prints_one_higher_than_its_index() {
+        assert_eq!(ServerId::new(0).get(), 0);
+        assert_eq!(ServerId::new(0).to_string(), "1");
+        assert_eq!(ServerId::new(1).to_string(), "2");
+        assert_eq!(ServerId::new(u32::MAX).to_string(), "4294967296");
     }
 }
