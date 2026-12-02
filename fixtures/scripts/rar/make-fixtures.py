@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates fixtures/rar/<case>/ with the real rar and unrar binaries.
 
-Usage: python3 -I make-fixtures.py <repo-root> [--rows | --only case ...]
+Usage: python3 -I make-fixtures.py <repo-root> [--rows | --readme | --only case ...]
 
 Needs RAR 7.23 (`rar7`, `unrar7`) for RAR5 and RAR 6.24 (`rar6`, `-ma4`) for RAR4; override the
 paths with RAR7, UNRAR7 and RAR6. The archive bytes are not reproducible (rar stamps times and
@@ -15,6 +15,17 @@ Content files are written to a scratch directory and archived from there:
   text.txt    20000 bytes of repeated text (compressible)
   tree/       directories, an empty directory, nested files
   link        symlink to alpha.bin
+  prose.txt, prose-2.txt   word-salad text from one lexicon, for LZ and PPMd (and solid) runs
+  code.x86    x86-like code with E8/E9 calls to scattered targets, for the E8 filter
+  calls.x86   the same with calls to 48 shared targets, which rar codes with the E8E9 filter
+  wave.pcm    16-bit stereo audio-like samples, for the audio filter
+  image.rgb   24-bit bitmap-like rows, for the RGB filter
+  table.dat   32-bit records with slowly rising fields, for the delta filter
+  records.dat 16-byte records, whose matches repeat their low distance bits
+  mixed.bin   text, binary and random segments in turn, for LZ and PPMd blocks in one file
+  far.bin     random bytes, 3 MiB of zeros, the same random bytes again: a match at 4 MiB
+  wrap.bin    a random block, 3.9 MB of zeros, the block, 1 MB of zeros, the block: 5.2 MB, so the 4 MiB window wraps
+  zeros.bin, random.bin, one.txt, two.txt   edge inputs
 
 Each non-error case also gets expected.sha256, written from `unrar x` output: the oracle, not
 this crate. With --rows the script prints the fixtures/README.md table rows and runs nothing.
@@ -52,6 +63,125 @@ def text(n: int) -> bytes:
     return (line * (n // len(line) + 1))[:n]
 
 
+class Prng:
+    """Deterministic 32-bit values from a SHA-256 counter stream, the same on every platform."""
+
+    def __init__(self, label: str):
+        self.label = label
+        self.counter = 0
+        self.pool: list = []
+
+    def u32(self) -> int:
+        if not self.pool:
+            digest = hashlib.sha256(f"{self.label}:{self.counter}".encode()).digest()
+            self.counter += 1
+            self.pool = list(struct.unpack("<8I", digest))[::-1]
+        return self.pool.pop()
+
+
+SYLLABLES = ["ka", "to", "ri", "men", "sta", "lo", "ve", "an", "dor", "quil", "pa", "ne", "su",
+             "bro", "ti", "gal", "fen", "ur", "mi", "zo"]
+
+
+def prose(words: int, text_label: str, lexicon_label: str = "lexicon") -> bytes:
+    """Word salad with a skewed word frequency, drawn from a 1500-word invented lexicon."""
+    lex_rng = Prng(lexicon_label)
+    lexicon = ["".join(SYLLABLES[lex_rng.u32() % len(SYLLABLES)] for _ in range(1 + lex_rng.u32() % 4))
+               for _ in range(1500)]
+    rng = Prng(text_label)
+    out, line = [], 0
+    for _ in range(words):
+        x = rng.u32() >> 8
+        index = (x * x // (1 << 24)) * x // (1 << 24) * 1500 // (1 << 24)
+        word = lexicon[min(index, 1499)]
+        if rng.u32() % 17 == 0:
+            word = word.capitalize()
+        if rng.u32() % 12 == 0:
+            word += "."
+        out.append(word)
+        line += len(word) + 1
+        if line > 70:
+            out.append("\n")
+            line = 0
+    return " ".join(out).replace(" \n ", "\n").encode()
+
+
+def x86_code(n: int, label: str, shared_targets: int = 0) -> bytes:
+    """Instruction-like bytes with call and jump instructions whose operands are relative.
+
+    With `shared_targets`, calls and jumps go to that many fixed addresses, which is what makes
+    the converted (absolute) operands repeat and the E8E9 filter pay off."""
+    rng = Prng(label)
+    out = bytearray()
+    targets = [rng.u32() % 0x20000 for _ in range(shared_targets)]
+
+    def pick() -> int:
+        return targets[rng.u32() % shared_targets] if shared_targets else rng.u32() % 0x20000
+
+    while len(out) < n:
+        kind = rng.u32() % 10
+        if kind < 3:
+            out += b"\xE8" + struct.pack("<i", pick() - len(out) - 5)
+        elif kind == 3:
+            out += b"\xE9" + struct.pack("<i", pick() - len(out) - 5)
+        elif kind < 7:
+            out += bytes([0x8B, 0x45, rng.u32() % 256, 0x89, 0x5D, rng.u32() % 256])
+        else:
+            out += bytes([0x55, 0x8B, 0xEC, 0x83, 0xEC, rng.u32() % 64, 0x90])
+    return bytes(out[:n])
+
+
+def pcm16(n: int, label: str) -> bytes:
+    """Stereo 16-bit samples: two integer triangle waves plus noise, a different phase per channel."""
+    rng = Prng(label)
+    out = bytearray()
+    t = 0
+    while len(out) < n:
+        for channel in range(2):
+            phase = (t * (5 + channel * 3)) % 400
+            wave = abs(phase - 200) * 90 - 9000
+            phase2 = (t * 23) % 97
+            wave += (phase2 - 48) * 40
+            wave += rng.u32() % 160 - 80
+            out += struct.pack("<h", wave)
+        t += 1
+    return bytes(out[:n])
+
+
+def rgb_bitmap(width: int, height: int, label: str) -> bytes:
+    rng = Prng(label)
+    out = bytearray()
+    for y in range(height):
+        for x in range(width):
+            out += bytes([(x * 3 + y) & 255, (x * 2 + y * 2) & 255, ((x + y) // 2 + rng.u32() % 8) & 255])
+    return bytes(out)
+
+
+def records32(rows: int, label: str) -> bytes:
+    rng = Prng(label)
+    out = bytearray()
+    base = 1000
+    for i in range(rows):
+        base += rng.u32() % 7
+        out += struct.pack("<IIII", base, base * 3 + rng.u32() % 5, i, 0xDEADBEEF)
+    return bytes(out)
+
+
+def records16(rows: int, label: str) -> bytes:
+    rng = Prng(label)
+    out = bytearray()
+    for i in range(rows):
+        out += struct.pack("<IHHII", i * 4, rng.u32() % 4, 7, 0x01020304, rng.u32() % 3)
+    return bytes(out)
+
+
+def mixed(label: str) -> bytes:
+    parts = [prose(5000, label + "a"), stream(label + "r1", 12000), prose(4000, label + "b"),
+             x86_code(20000, label + "x"), prose(6000, label + "c"), stream(label + "r2", 9000),
+             records32(2000, label + "t"), prose(3000, label + "d")]
+    return b"".join(parts)
+
+
 def write_content(root: str) -> None:
     def put(name: str, data: bytes) -> None:
         path = os.path.join(root, name)
@@ -66,6 +196,22 @@ def write_content(root: str) -> None:
     put("empty.dat", b"")
     put("text.txt", text(20_000))
     put("unicode-üñï 日本.txt", text(300))
+    put("prose.txt", prose(30_000, "prose"))
+    put("prose-2.txt", prose(12_000, "prose-2"))
+    put("code.x86", x86_code(150_000, "x86"))
+    put("calls.x86", x86_code(150_000, "calls", shared_targets=48))
+    put("wave.pcm", pcm16(160_000, "pcm"))
+    put("image.rgb", rgb_bitmap(256, 180, "rgb"))
+    put("table.dat", records32(10_000, "table"))
+    put("records.dat", records16(40_000, "records"))
+    put("mixed.bin", mixed("mixed"))
+    put("far.bin", stream("far", 100_000) + bytes(3 * 1024 * 1024) + stream("far", 100_000))
+    block = stream("wrap", 100_000)
+    put("wrap.bin", block + bytes(3_900_000) + block + bytes(1_000_000) + block)
+    put("zeros.bin", bytes(2_000_000))
+    put("random.bin", stream("random", 60_000))
+    put("one.txt", b"x")
+    put("two.txt", b"ab")
     put("tree/top.txt", text(120))
     put("tree/dir-a/file1.txt", text(500))
     put("tree/dir-a/sub/file2.bin", stream("file2", 1500))
@@ -133,6 +279,65 @@ BUILT = [
      "RAR4 comment and recovery record blocks, which must be skipped"),
     ("rar4-compressed", "rar6", "a -ma4 -m3 -ep OUT/archive.rar text.txt alpha.bin",
      "Compressed RAR4 entries: listed, but extraction reports `Compressed` until M8c"),
+    ("rar4-lz-m1", "rar6", "a -ma4 -m1 -ep OUT/archive.rar prose.txt table.dat",
+     "LZ method 1 (fastest) over text and 32-bit records"),
+    ("rar4-lz-m2", "rar6", "a -ma4 -m2 -ep OUT/archive.rar prose.txt table.dat",
+     "LZ method 2 over text and 32-bit records"),
+    ("rar4-lz-m3", "rar6", "a -ma4 -m3 -ep OUT/archive.rar prose.txt table.dat",
+     "LZ method 3 (normal) over text and 32-bit records"),
+    ("rar4-lz-m4", "rar6", "a -ma4 -m4 -ep OUT/archive.rar prose.txt table.dat",
+     "LZ method 4 over text and 32-bit records"),
+    ("rar4-lz-m5", "rar6", "a -ma4 -m5 -ep OUT/archive.rar prose.txt table.dat",
+     "LZ method 5 (best) over text and 32-bit records"),
+    ("rar4-lz-dict-64k", "rar6", "a -ma4 -m5 -md64k -ep OUT/archive.rar prose.txt records.dat",
+     "LZ with the smallest dictionary, 64 KiB"),
+    ("rar4-lz-dict-4m", "rar6", "a -ma4 -m5 -md4096k -ep OUT/archive.rar far.bin",
+     "LZ with the largest dictionary: a 100000-byte block repeated after 3 MiB of zeros, which "
+     "is the longest distance slots"),
+    ("rar4-lz-wrap", "rar6", "a -ma4 -m5 -md4096k -ep OUT/archive.rar wrap.bin",
+     "LZ over 5.2 MB with matches of 4 MB and 1 MB, so the largest window wraps while matches reach across it"),
+    ("rar4-lz-records", "rar6", "a -ma4 -m5 -ep OUT/archive.rar records.dat",
+     "LZ over 16-byte records, whose matches reuse the low distance bits"),
+    ("rar4-lz-edge", "rar6", "a -ma4 -m3 -ep OUT/archive.rar one.txt two.txt random.bin zeros.bin",
+     "A 1-byte and a 2-byte file, incompressible data that rar stores, and 2 MB of zeros that compress to bytes"),
+    ("rar4-lz-solid", "rar6", "a -ma4 -m3 -s -ep OUT/archive.rar prose.txt prose-2.txt table.dat records.dat",
+     "Solid LZ: later files match earlier ones, and the window carries over"),
+    ("rar4-lz-solid-incompressible", "rar6", "a -ma4 -m5 -s -ep OUT/archive.rar prose.txt random.bin table.dat",
+     "Solid LZ with an incompressible file, which rar still codes as compressed data inside a solid chain"),
+    ("rar4-lz-solid-delta", "rar6", "a -ma4 -m3 -s -ds -mc2d+ -ep OUT/archive.rar prose.txt prose-2.txt table.dat one.txt",
+     "Solid LZ with the delta filter forced on, where rar ends an entry with an empty block before the end marker, so the next entry has no table header"),
+    ("rar4-lz-multivolume", "rar6", "a -ma4 -m3 -vn -v16k -ep OUT/archive.rar prose.txt table.dat",
+     "Compressed LZ data split across volumes (`.rar`, `.r00`, ...), entries continuing between volumes"),
+    ("rar4-lz-solid-multivolume", "rar6", "a -ma4 -m3 -s -v24k -ep OUT/archive.rar prose.txt prose-2.txt table.dat",
+     "Solid LZ split across `.partN.rar` volumes"),
+    ("rar4-ppmd", "rar6", "a -ma4 -m3 -mct+ -ep OUT/archive.rar prose.txt mixed.bin",
+     "PPMd (`-mct+`) over text and a file of text, binary and random segments"),
+    ("rar4-ppmd-order2", "rar6", "a -ma4 -m3 -mc2:16t+ -ep OUT/archive.rar prose.txt",
+     "PPMd at order 2 with 16 MB of model memory"),
+    ("rar4-ppmd-order63", "rar6", "a -ma4 -m3 -mc63:16t+ -ep OUT/archive.rar prose.txt",
+     "PPMd at order 63, which the header encodes as a stepped value"),
+    ("rar4-ppmd-restart", "rar6", "a -ma4 -m3 -mc12:1t+ -ep OUT/archive.rar prose.txt mixed.bin",
+     "PPMd with 1 MB of model memory, so the model runs out and restarts many times"),
+    ("rar4-ppmd-auto", "rar6", "a -ma4 -m5 -mct -ep OUT/archive.rar mixed.bin",
+     "PPMd chosen by rar for the text parts of a mixed file, so LZ and PPMd blocks alternate"),
+    ("rar4-ppmd-solid", "rar6", "a -ma4 -m3 -mct+ -s -ep OUT/archive.rar prose.txt prose-2.txt table.dat",
+     "Solid PPMd: the model carries over between entries"),
+    ("rar4-ppmd-solid-auto", "rar6", "a -ma4 -m5 -s -ds -mct -ep OUT/archive.rar prose.txt table.dat prose-2.txt records.dat",
+     "Solid entries in the order given (`-ds`) that rar codes with PPMd or LZ as the data suggests, so a solid chain goes from PPMd to LZ and back"),
+    ("rar4-ppmd-multivolume", "rar6", "a -ma4 -m3 -mct+ -v12k -ep OUT/archive.rar prose.txt",
+     "PPMd data split across volumes"),
+    ("rar4-filter-then-ppmd", "rar6", "a -ma4 -m3 -mce+ -mct+ -ep OUT/archive.rar code.x86",
+     "An E8 filter in an LZ block, then a PPMd block, in one file"),
+    ("rar4-filter-e8", "rar6", "a -ma4 -m3 -mce+ -ep OUT/archive.rar code.x86",
+     "x86 call filter over code-like data"),
+    ("rar4-filter-e8e9", "rar6", "a -ma4 -m3 -ep OUT/archive.rar calls.x86",
+     "x86 call and jump filter, which rar picks itself (with no `-mc` switch) when calls repeat their targets"),
+    ("rar4-filter-rgb", "rar6", "a -ma4 -m3 -mcc+ -ep OUT/archive.rar image.rgb",
+     "True-colour filter over 24-bit bitmap-like rows"),
+    ("rar4-filter-audio", "rar6", "a -ma4 -m3 -mc4a+ -ep OUT/archive.rar wave.pcm",
+     "Audio filter over 16-bit stereo samples (4 byte channels)"),
+    ("rar4-filter-delta", "rar6", "a -ma4 -m3 -mc4d+ -ep OUT/archive.rar table.dat",
+     "Delta filter over 32-bit records (4 byte channels)"),
     ("rar4-symlink", "rar6", "a -ma4 -m0 -ol -ep OUT/archive.rar alpha.bin link",
      "A RAR4 symlink entry, rejected as unsupported"),
     ("rar4-encrypted-data", "rar6", f"a -ma4 -m0 -ep -p{PASSWORD} OUT/archive.rar alpha.bin beta.txt",
@@ -253,6 +458,23 @@ def patch_rar4_name(data: bytes, old: bytes, new: bytes) -> bytes:
     raise SystemExit(f"{old!r} not found")
 
 
+def patch_rar4_unpack_version(data: bytes, version: int) -> bytes:
+    """Sets the unpack version of every compressed file header and fixes the header CRC16."""
+    out = bytearray(data)
+    pos = 7
+    while pos < len(out):
+        _, kind, _, size = struct.unpack_from("<HBHH", out, pos)
+        add = 0
+        if kind == 0x74:
+            add = struct.unpack_from("<I", out, pos + 7)[0]
+            method_at = pos + 7 + 4 + 4 + 1 + 4 + 4 + 1
+            if out[method_at] != 0x30:
+                out[method_at - 1] = version
+                struct.pack_into("<H", out, pos, zlib.crc32(bytes(out[pos + 2:pos + size])) & 0xFFFF)
+        pos += size + add
+    return bytes(out)
+
+
 class Op:
     """A change to one volume: `apply` maps its bytes to new bytes, or is None to drop it."""
 
@@ -317,6 +539,12 @@ def derived_specs():
     specs.append(("rar5-traversal-nul", "rar5-directories",
                   {"archive.rar": rename(patch_rar5_name, "rar5", b"tree/to\0p.tx")},
                   "Entry name with a NUL byte; must be rejected"))
+    for version, what in ((15, "RAR 1.5"), (20, "RAR 2.0"), (26, "RAR 2.0 with large file support")):
+        specs.append((f"rar4-legacy-v{version}", "rar4-compressed",
+                      {"archive.rar": Op(lambda d, v=version: patch_rar4_unpack_version(d, v),
+                                         f"unpack version of compressed entries set to {version}, "
+                                         "header CRC recomputed")},
+                      f"A compressed entry that claims to need {what} to extract; must be refused as a legacy method"))
     multi5 = "rar5-stored-multivolume"
     multi4 = "rar4-stored-multivolume-old-naming"
     specs += [
@@ -357,6 +585,9 @@ def build_derived(out_root, spec):
     dst = os.path.join(out_root, name)
     shutil.rmtree(dst, ignore_errors=True)
     os.makedirs(dst)
+    if name.startswith("rar4-legacy-"):
+        # The content is the source's; only the claimed unpack version differs.
+        shutil.copy(os.path.join(src_dir, "expected.sha256"), dst)
     for volume in sorted(os.listdir(src_dir)):
         if volume == "expected.sha256":
             continue
@@ -371,7 +602,7 @@ def build_derived(out_root, spec):
 
 # ---- README rows -----------------------------------------------------------------------------
 
-def rows() -> None:
+def table_rows() -> list:
     lines = []
     for name, tool, args, text in BUILT:
         command = f"`{tool} {args}`".replace("OUT/", "<case>/")
@@ -383,8 +614,32 @@ def rows() -> None:
         lines.append((f"fixtures/rar/{name}/",
                       f"| `fixtures/rar/{name}/` | {text} | copy of `fixtures/rar/{src}/`, {how}, made by "
                       f"`make-fixtures.py` | patched copy; no `rar` run |"))
-    for _, line in sorted(lines):
+    return sorted(lines)
+
+
+def rows() -> None:
+    for _, line in table_rows():
         print(line)
+
+
+def update_readme(repo: str) -> None:
+    """Replaces the rows of the cases this script makes in fixtures/README.md, keeping the rest."""
+    path = os.path.join(repo, "fixtures", "README.md")
+    with open(path) as f:
+        lines = f.read().split("\n")
+    made = {key for key, _ in table_rows()}
+    first = next(i for i, line in enumerate(lines) if line.startswith("| `fixtures/"))
+    last = max(i for i, line in enumerate(lines) if line.startswith("| `fixtures/"))
+    kept = []
+    for line in lines[first:last + 1]:
+        key = line.split("|")[1].strip().strip("`")
+        if key not in made:
+            kept.append((key, line))
+    others = [row for row in kept if not row[0].startswith("fixtures/rar/")]
+    ours = sorted([row for row in kept if row[0].startswith("fixtures/rar/")] + table_rows())
+    lines[first:last + 1] = [line for _, line in others + ours]
+    with open(path, "w") as f:
+        f.write("\n".join(lines))
 
 
 def main() -> None:
@@ -393,6 +648,9 @@ def main() -> None:
         rows()
         return
     repo = os.path.abspath(args[0])
+    if "--readme" in args:
+        update_readme(repo)
+        return
     only = set(args[args.index("--only") + 1:]) if "--only" in args else None
     out_root = os.path.join(repo, "fixtures", "rar")
     with tempfile.TemporaryDirectory() as content:
@@ -405,4 +663,5 @@ def main() -> None:
             build_derived(out_root, spec)
 
 
-main()
+if __name__ == "__main__":
+    main()

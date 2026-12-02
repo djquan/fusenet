@@ -12,7 +12,7 @@ crc32fast = "1.5.6"
 fusenet-nntp = { path = "../crates/fusenet-nntp" }
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
 fusenet-par2 = { path = "../crates/fusenet-par2" }
-fusenet-rar = { path = "../crates/fusenet-rar" }
+fusenet-rar = { path = "../crates/fusenet-rar", features = ["fuzzing"] }
 fusenet-yenc = { path = "../crates/fusenet-yenc" }
 libfuzzer-sys = "0.4.13"
 md-5 = { version = "0.11.0", default-features = false }
@@ -28,6 +28,13 @@ bench = false
 [[bin]]
 name = "rar_open"
 path = "fuzz_targets/rar_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rar4_unpack"
+path = "fuzz_targets/rar4_unpack.rs"
 test = false
 doc = false
 bench = false

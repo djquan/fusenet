@@ -47,6 +47,38 @@ const CASES: &[(&str, Case)] = &[
     ("rar4-empty-file", rar4_empty_file),
     ("rar4-encrypted-data", rar4_encrypted_data),
     ("rar4-encrypted-headers", rar4_encrypted_headers),
+    ("rar4-filter-audio", rar4_filter_audio),
+    ("rar4-filter-delta", rar4_filter_delta),
+    ("rar4-filter-e8", rar4_filter_e8),
+    ("rar4-filter-e8e9", rar4_filter_e8e9),
+    ("rar4-filter-rgb", rar4_filter_rgb),
+    ("rar4-legacy-v15", rar4_legacy_v15),
+    ("rar4-legacy-v20", rar4_legacy_v20),
+    ("rar4-legacy-v26", rar4_legacy_v26),
+    ("rar4-lz-dict-4m", rar4_lz_dict_4m),
+    ("rar4-lz-dict-64k", rar4_lz_dict_64k),
+    ("rar4-lz-edge", rar4_lz_edge),
+    ("rar4-lz-m1", rar4_lz_m1),
+    ("rar4-lz-m2", rar4_lz_m2),
+    ("rar4-lz-m3", rar4_lz_m3),
+    ("rar4-lz-m4", rar4_lz_m4),
+    ("rar4-lz-m5", rar4_lz_m5),
+    ("rar4-lz-multivolume", rar4_lz_multivolume),
+    ("rar4-lz-records", rar4_lz_records),
+    ("rar4-lz-wrap", rar4_lz_wrap),
+    ("rar4-lz-solid", rar4_lz_solid),
+    ("rar4-lz-solid-delta", rar4_lz_solid_delta),
+    ("rar4-lz-solid-incompressible", rar4_lz_solid_incompressible),
+    ("rar4-lz-solid-multivolume", rar4_lz_solid_multivolume),
+    ("rar4-filter-then-ppmd", rar4_filter_then_ppmd),
+    ("rar4-ppmd", rar4_ppmd),
+    ("rar4-ppmd-auto", rar4_ppmd_auto),
+    ("rar4-ppmd-multivolume", rar4_ppmd_multivolume),
+    ("rar4-ppmd-order2", rar4_ppmd_order2),
+    ("rar4-ppmd-order63", rar4_ppmd_order63),
+    ("rar4-ppmd-restart", rar4_ppmd_restart),
+    ("rar4-ppmd-solid", rar4_ppmd_solid),
+    ("rar4-ppmd-solid-auto", rar4_ppmd_solid_auto),
     ("rar4-service-headers", rar4_service_headers),
     ("rar4-split-file", rar4_split_file),
     ("rar4-stored", rar4_stored),
@@ -220,6 +252,7 @@ struct Want {
     size: u64,
     method: Method,
     encrypted: bool,
+    solid: bool,
     checksum: Kind,
 }
 
@@ -237,6 +270,7 @@ fn file(path: &'static str, size: u64) -> Want {
         size,
         method: Method::Stored,
         encrypted: false,
+        solid: false,
         checksum: Kind::Crc32,
     }
 }
@@ -248,6 +282,7 @@ fn dir(path: &'static str) -> Want {
         size: 0,
         method: Method::Stored,
         encrypted: false,
+        solid: false,
         checksum: Kind::None,
     }
 }
@@ -266,6 +301,18 @@ impl Want {
             version,
             dictionary: 128 * 1024,
         };
+        self
+    }
+    /// Compressed by RAR 2.9 (LZ or PPMd) with a dictionary of `64 KiB << dictionary_step`.
+    fn rar29(mut self, dictionary_step: u32) -> Self {
+        self.method = Method::Compressed {
+            version: 29,
+            dictionary: (64 * 1024) << dictionary_step,
+        };
+        self
+    }
+    fn solid(mut self) -> Self {
+        self.solid = true;
         self
     }
 }
@@ -288,19 +335,26 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
                 e.unpacked_size,
                 e.method,
                 e.encrypted,
+                e.solid,
                 checksum_kind(e.checksum),
             )
         })
         .collect();
     let want: Vec<_> = wants
         .iter()
-        .map(|w| (w.path, w.kind, w.size, w.method, w.encrypted, w.checksum))
+        .map(|w| {
+            (
+                w.path,
+                w.kind,
+                w.size,
+                w.method,
+                w.encrypted,
+                w.solid,
+                w.checksum,
+            )
+        })
         .collect();
     assert_eq!(got, want, "{case}");
-    assert!(
-        entries.iter().all(|e| !e.solid),
-        "{case}: no entry is solid"
-    );
 }
 
 /// What extracting an entry should do.
@@ -553,6 +607,296 @@ fn rar4_compressed() {
         Format::Rar4,
         &[file("text.txt", 20_000).compressed(29), alpha()],
     );
+}
+
+// ---- compressed RAR 4 ------------------------------------------------------------------------
+//
+// The listings come from the archives' own headers (read with an independent parser) and the
+// sizes of the generated inputs. Extraction of compressed entries still reports `Compressed`
+// here; `unpack3`'s own tests decode every one of these against `unrar`'s hashes.
+
+fn prose() -> Want {
+    file("prose.txt", 215_575)
+}
+fn table() -> Want {
+    file("table.dat", 160_000)
+}
+
+fn rar4_lz_method(case: &str, step: u32) {
+    succeeds(
+        case,
+        None,
+        Format::Rar4,
+        &[prose().rar29(step), table().rar29(step)],
+    );
+}
+
+fn rar4_lz_m1() {
+    rar4_lz_method("rar4-lz-m1", 2);
+}
+fn rar4_lz_m2() {
+    rar4_lz_method("rar4-lz-m2", 2);
+}
+fn rar4_lz_m3() {
+    rar4_lz_method("rar4-lz-m3", 2);
+}
+fn rar4_lz_m4() {
+    rar4_lz_method("rar4-lz-m4", 2);
+}
+fn rar4_lz_m5() {
+    rar4_lz_method("rar4-lz-m5", 2);
+}
+
+fn rar4_lz_dict_64k() {
+    succeeds(
+        "rar4-lz-dict-64k",
+        None,
+        Format::Rar4,
+        &[prose().rar29(0), file("records.dat", 640_000).rar29(0)],
+    );
+}
+
+fn rar4_lz_dict_4m() {
+    succeeds(
+        "rar4-lz-dict-4m",
+        None,
+        Format::Rar4,
+        &[file("far.bin", 3_345_728).rar29(6)],
+    );
+}
+
+fn rar4_lz_wrap() {
+    succeeds(
+        "rar4-lz-wrap",
+        None,
+        Format::Rar4,
+        &[file("wrap.bin", 5_200_000).rar29(6)],
+    );
+}
+
+fn rar4_lz_records() {
+    succeeds(
+        "rar4-lz-records",
+        None,
+        Format::Rar4,
+        &[file("records.dat", 640_000).rar29(4)],
+    );
+}
+
+fn rar4_lz_edge() {
+    succeeds(
+        "rar4-lz-edge",
+        None,
+        Format::Rar4,
+        &[
+            file("one.txt", 1),
+            file("two.txt", 2),
+            file("random.bin", 60_000),
+            file("zeros.bin", 2_000_000).rar29(5),
+        ],
+    );
+}
+
+fn rar4_lz_solid() {
+    succeeds(
+        "rar4-lz-solid",
+        None,
+        Format::Rar4,
+        &[
+            file("records.dat", 640_000).rar29(5),
+            table().rar29(5).solid(),
+            file("prose-2.txt", 86_423).rar29(5).solid(),
+            prose().rar29(5).solid(),
+        ],
+    );
+}
+
+fn rar4_lz_solid_delta() {
+    succeeds(
+        "rar4-lz-solid-delta",
+        None,
+        Format::Rar4,
+        &[
+            prose().rar29(4),
+            file("prose-2.txt", 86_423).rar29(4).solid(),
+            table().rar29(4).solid(),
+            file("one.txt", 1).rar29(4).solid(),
+        ],
+    );
+}
+
+fn rar4_lz_solid_incompressible() {
+    succeeds(
+        "rar4-lz-solid-incompressible",
+        None,
+        Format::Rar4,
+        &[
+            file("random.bin", 60_000).rar29(4),
+            table().rar29(4).solid(),
+            prose().rar29(4).solid(),
+        ],
+    );
+}
+
+fn rar4_lz_multivolume() {
+    assert!(volume_paths("rar4-lz-multivolume").len() > 3);
+    rar4_lz_method("rar4-lz-multivolume", 2);
+}
+
+fn rar4_lz_solid_multivolume() {
+    assert!(volume_paths("rar4-lz-solid-multivolume").len() > 3);
+    succeeds(
+        "rar4-lz-solid-multivolume",
+        None,
+        Format::Rar4,
+        &[
+            table().rar29(4),
+            file("prose-2.txt", 86_423).rar29(4).solid(),
+            prose().rar29(4).solid(),
+        ],
+    );
+}
+
+fn rar4_filter_audio() {
+    succeeds(
+        "rar4-filter-audio",
+        None,
+        Format::Rar4,
+        &[file("wave.pcm", 160_000).rar29(2)],
+    );
+}
+
+fn rar4_filter_delta() {
+    succeeds("rar4-filter-delta", None, Format::Rar4, &[table().rar29(2)]);
+}
+
+fn rar4_filter_e8() {
+    succeeds(
+        "rar4-filter-e8",
+        None,
+        Format::Rar4,
+        &[file("code.x86", 150_000).rar29(2)],
+    );
+}
+
+fn rar4_filter_e8e9() {
+    succeeds(
+        "rar4-filter-e8e9",
+        None,
+        Format::Rar4,
+        &[file("calls.x86", 150_000).rar29(2)],
+    );
+}
+
+fn rar4_filter_rgb() {
+    succeeds(
+        "rar4-filter-rgb",
+        None,
+        Format::Rar4,
+        &[file("image.rgb", 138_240).rar29(2)],
+    );
+}
+
+fn rar4_ppmd() {
+    succeeds(
+        "rar4-ppmd",
+        None,
+        Format::Rar4,
+        &[prose().rar29(2), file("mixed.bin", 202_361).rar29(2)],
+    );
+}
+
+fn rar4_ppmd_order2() {
+    succeeds("rar4-ppmd-order2", None, Format::Rar4, &[prose().rar29(2)]);
+}
+
+fn rar4_ppmd_order63() {
+    succeeds("rar4-ppmd-order63", None, Format::Rar4, &[prose().rar29(2)]);
+}
+
+fn rar4_ppmd_restart() {
+    succeeds(
+        "rar4-ppmd-restart",
+        None,
+        Format::Rar4,
+        &[prose().rar29(2), file("mixed.bin", 202_361).rar29(2)],
+    );
+}
+
+fn rar4_ppmd_auto() {
+    succeeds(
+        "rar4-ppmd-auto",
+        None,
+        Format::Rar4,
+        &[file("mixed.bin", 202_361).rar29(2)],
+    );
+}
+
+fn rar4_ppmd_solid() {
+    succeeds(
+        "rar4-ppmd-solid",
+        None,
+        Format::Rar4,
+        &[
+            table().rar29(4),
+            file("prose-2.txt", 86_423).rar29(4).solid(),
+            prose().rar29(4).solid(),
+        ],
+    );
+}
+
+fn rar4_ppmd_solid_auto() {
+    succeeds(
+        "rar4-ppmd-solid-auto",
+        None,
+        Format::Rar4,
+        &[
+            prose().rar29(5),
+            table().rar29(5).solid(),
+            file("prose-2.txt", 86_423).rar29(5).solid(),
+            file("records.dat", 640_000).rar29(5).solid(),
+        ],
+    );
+}
+
+fn rar4_ppmd_multivolume() {
+    assert!(volume_paths("rar4-ppmd-multivolume").len() > 3);
+    succeeds(
+        "rar4-ppmd-multivolume",
+        None,
+        Format::Rar4,
+        &[prose().rar29(2)],
+    );
+}
+
+fn rar4_filter_then_ppmd() {
+    succeeds(
+        "rar4-filter-then-ppmd",
+        None,
+        Format::Rar4,
+        &[file("code.x86", 150_000).rar29(2)],
+    );
+}
+
+/// A compressed entry whose header names an old unpack version. Its bytes are those of the
+/// current format, so listing works and extraction must refuse.
+fn rar4_legacy(case: &str, version: u8) {
+    succeeds(
+        case,
+        None,
+        Format::Rar4,
+        &[file("text.txt", 20_000).compressed(version), alpha()],
+    );
+}
+
+fn rar4_legacy_v15() {
+    rar4_legacy("rar4-legacy-v15", 15);
+}
+fn rar4_legacy_v20() {
+    rar4_legacy("rar4-legacy-v20", 20);
+}
+fn rar4_legacy_v26() {
+    rar4_legacy("rar4-legacy-v26", 26);
 }
 
 // ---- RAR 5.0 encryption ---------------------------------------------------------------------

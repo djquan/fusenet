@@ -84,6 +84,38 @@ not be checked in.
 | `fixtures/rar/rar4-empty-file/` | A zero-byte RAR4 file | `rar6 a -ma4 -m0 -ep <case>/archive.rar empty.dat beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-encrypted-data/` | RAR4 encrypted data with visible names; listed, extraction reports RAR 4 encryption; password `secret` | `rar6 a -ma4 -m0 -ep -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-encrypted-headers/` | RAR4 encrypted headers; opening reports RAR 4 encryption; password `secret` | `rar6 a -ma4 -m0 -ep -hpsecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-audio/` | Audio filter over 16-bit stereo samples (4 byte channels) | `rar6 a -ma4 -m3 -mc4a+ -ep <case>/archive.rar wave.pcm`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-delta/` | Delta filter over 32-bit records (4 byte channels) | `rar6 a -ma4 -m3 -mc4d+ -ep <case>/archive.rar table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-e8/` | x86 call filter over code-like data | `rar6 a -ma4 -m3 -mce+ -ep <case>/archive.rar code.x86`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-e8e9/` | x86 call and jump filter, which rar picks itself (with no `-mc` switch) when calls repeat their targets | `rar6 a -ma4 -m3 -ep <case>/archive.rar calls.x86`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-rgb/` | True-colour filter over 24-bit bitmap-like rows | `rar6 a -ma4 -m3 -mcc+ -ep <case>/archive.rar image.rgb`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-then-ppmd/` | An E8 filter in an LZ block, then a PPMd block, in one file | `rar6 a -ma4 -m3 -mce+ -mct+ -ep <case>/archive.rar code.x86`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-legacy-v15/` | A compressed entry that claims to need RAR 1.5 to extract; must be refused as a legacy method | copy of `fixtures/rar/rar4-compressed/`, `archive.rar` unpack version of compressed entries set to 15, header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
+| `fixtures/rar/rar4-legacy-v20/` | A compressed entry that claims to need RAR 2.0 to extract; must be refused as a legacy method | copy of `fixtures/rar/rar4-compressed/`, `archive.rar` unpack version of compressed entries set to 20, header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
+| `fixtures/rar/rar4-legacy-v26/` | A compressed entry that claims to need RAR 2.0 with large file support to extract; must be refused as a legacy method | copy of `fixtures/rar/rar4-compressed/`, `archive.rar` unpack version of compressed entries set to 26, header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
+| `fixtures/rar/rar4-lz-dict-4m/` | LZ with the largest dictionary: a 100000-byte block repeated after 3 MiB of zeros, which is the longest distance slots | `rar6 a -ma4 -m5 -md4096k -ep <case>/archive.rar far.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-dict-64k/` | LZ with the smallest dictionary, 64 KiB | `rar6 a -ma4 -m5 -md64k -ep <case>/archive.rar prose.txt records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-edge/` | A 1-byte and a 2-byte file, incompressible data that rar stores, and 2 MB of zeros that compress to bytes | `rar6 a -ma4 -m3 -ep <case>/archive.rar one.txt two.txt random.bin zeros.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m1/` | LZ method 1 (fastest) over text and 32-bit records | `rar6 a -ma4 -m1 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m2/` | LZ method 2 over text and 32-bit records | `rar6 a -ma4 -m2 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m3/` | LZ method 3 (normal) over text and 32-bit records | `rar6 a -ma4 -m3 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m4/` | LZ method 4 over text and 32-bit records | `rar6 a -ma4 -m4 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m5/` | LZ method 5 (best) over text and 32-bit records | `rar6 a -ma4 -m5 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-multivolume/` | Compressed LZ data split across volumes (`.rar`, `.r00`, ...), entries continuing between volumes | `rar6 a -ma4 -m3 -vn -v16k -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-records/` | LZ over 16-byte records, whose matches reuse the low distance bits | `rar6 a -ma4 -m5 -ep <case>/archive.rar records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid-delta/` | Solid LZ with the delta filter forced on, where rar ends an entry with an empty block before the end marker, so the next entry has no table header | `rar6 a -ma4 -m3 -s -ds -mc2d+ -ep <case>/archive.rar prose.txt prose-2.txt table.dat one.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid-incompressible/` | Solid LZ with an incompressible file, which rar still codes as compressed data inside a solid chain | `rar6 a -ma4 -m5 -s -ep <case>/archive.rar prose.txt random.bin table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid-multivolume/` | Solid LZ split across `.partN.rar` volumes | `rar6 a -ma4 -m3 -s -v24k -ep <case>/archive.rar prose.txt prose-2.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid/` | Solid LZ: later files match earlier ones, and the window carries over | `rar6 a -ma4 -m3 -s -ep <case>/archive.rar prose.txt prose-2.txt table.dat records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-wrap/` | LZ over 5.2 MB with matches of 4 MB and 1 MB, so the largest window wraps while matches reach across it | `rar6 a -ma4 -m5 -md4096k -ep <case>/archive.rar wrap.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-auto/` | PPMd chosen by rar for the text parts of a mixed file, so LZ and PPMd blocks alternate | `rar6 a -ma4 -m5 -mct -ep <case>/archive.rar mixed.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-multivolume/` | PPMd data split across volumes | `rar6 a -ma4 -m3 -mct+ -v12k -ep <case>/archive.rar prose.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-order2/` | PPMd at order 2 with 16 MB of model memory | `rar6 a -ma4 -m3 -mc2:16t+ -ep <case>/archive.rar prose.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-order63/` | PPMd at order 63, which the header encodes as a stepped value | `rar6 a -ma4 -m3 -mc63:16t+ -ep <case>/archive.rar prose.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-restart/` | PPMd with 1 MB of model memory, so the model runs out and restarts many times | `rar6 a -ma4 -m3 -mc12:1t+ -ep <case>/archive.rar prose.txt mixed.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-solid-auto/` | Solid entries in the order given (`-ds`) that rar codes with PPMd or LZ as the data suggests, so a solid chain goes from PPMd to LZ and back | `rar6 a -ma4 -m5 -s -ds -mct -ep <case>/archive.rar prose.txt table.dat prose-2.txt records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-solid/` | Solid PPMd: the model carries over between entries | `rar6 a -ma4 -m3 -mct+ -s -ep <case>/archive.rar prose.txt prose-2.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd/` | PPMd (`-mct+`) over text and a file of text, binary and random segments | `rar6 a -ma4 -m3 -mct+ -ep <case>/archive.rar prose.txt mixed.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-service-headers/` | RAR4 comment and recovery record blocks, which must be skipped | `rar6 a -ma4 -m0 -ep -rr3 -z<case>/comment.txt <case>/archive.rar alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-split-file/` | One 100000-byte RAR4 file across 51 volumes; `.r00` to `.r49` | `rar6 a -ma4 -m0 -ep -vn -v2k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-stored-multivolume-old-naming/` | RAR4 with `.rar`, `.r00`, `.r01`, `.r02`; volume numbers come from the end-of-archive headers | `rar6 a -ma4 -m0 -ep -vn -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
@@ -164,6 +196,16 @@ so the output is checked in. The content is deterministic:
 | `unicode-üñï 日本.txt` | 300 bytes of text |
 | `tree/` | `top.txt`, `dir-a/file1.txt`, `dir-a/sub/file2.bin`, and an empty `empty-dir/` |
 | `link` | symlink to `alpha.bin` |
+| `prose.txt`, `prose-2.txt` | 215575 and 86423 bytes of word salad drawn from one invented lexicon, so the second compresses against the first in a solid archive |
+| `code.x86`, `calls.x86` | 150000 bytes each of x86-like instructions with relative `E8` and `E9` operands; the calls of `calls.x86` go to 48 shared targets |
+| `wave.pcm` | 160000 bytes of 16-bit stereo samples (integer triangle waves plus noise) |
+| `image.rgb` | 138240 bytes: 180 rows of 256 24-bit pixels |
+| `table.dat` | 160000 bytes of 32-bit records with slowly rising fields |
+| `records.dat` | 640000 bytes of 16-byte records, whose matches reuse the same low distance bits |
+| `mixed.bin` | 202361 bytes: text, random, x86-like and 32-bit record segments in turn |
+| `far.bin` | 3345728 bytes: 100000 random bytes, 3 MiB of zeros, the same random bytes again |
+| `wrap.bin` | 5200000 bytes: a 100000-byte random block, 3.9 MB of zeros, the block, 1 MB of zeros, the block |
+| `zeros.bin`, `random.bin`, `one.txt`, `two.txt` | 2000000 zero bytes, 60000 random bytes, a 1-byte and a 2-byte file |
 
 Archives with a password use `secret`, except `rar5-encrypted-unicode-password`, which uses
 `pässwörd☃`. Both are test values.
@@ -177,6 +219,42 @@ store `..` names. The new name has the same length as `tree/top.txt` (RAR4 store
 `tree\top.txt`), so only the name bytes and the header CRC change. The `damaged` cases copy a
 healthy multi-volume archive and cut, flip or drop one volume. Both kinds are made by
 `make-fixtures.py` from the checked-in sources, with no `rar` run.
+
+### Making rar emit each RAR 4 feature
+
+Recorded from rar 6.24 with `-ma4`; the tests in `crates/fusenet-rar/src/unpack3/tests.rs` pin
+what each fixture really contains, so a rar release that chooses differently shows up there.
+
+| To get | Use | Notes |
+|---|---|---|
+| LZ only | `-m1` to `-m5`, no `-mc` | `-m3` and up add delta filters by themselves on record-like data |
+| PPMd on everything | `-mct+`, optionally `-mc<order>:<MB>t+` | order 2 to 63, 1 to 128 MB; the model restarts when it fills, which the 1 MB fixture forces |
+| PPMd and LZ blocks mixed | `-mct` (no sign), with `-m5` | rar picks per block |
+| E8 filter | `-mce+` | forced for all data, even where rar would pick E8E9 |
+| E8E9 filter | no switch, on code whose calls and jumps repeat their targets | rar picks it itself; `-mce+` never gives it |
+| Delta filter | `-mc<n>d+` | `n` byte channels |
+| RGB filter | `-mcc+` | |
+| Audio filter | `-mc<n>a+` | `n` byte channels; on data that does not suit it rar stores the file instead |
+| Itanium filter | not possible | rar 6.24 documents `-mc` modules A, C, D, E and T; `-mci+` is accepted and ignored, and Itanium-like data never gets the filter |
+| A filter inside a PPMd block | not possible | rar keeps filters to LZ blocks; the synthetic tests cover it |
+| Dictionary size | `-md64k` to `-md4096k` | rar picks a size from the input otherwise |
+
+The `legacy` cases copy `expected.sha256` from their source: it records what the data is, though
+`unrar` cannot extract the patched copies (it decodes them as RAR 2.0 and reports a checksum error).
+
+### Randomized differential run
+
+`python3 -I fixtures/scripts/rar/rar4-campaign.py . <dir> <seed> <count>` makes a corpus of random
+RAR 4 archives (inputs from the generators above, random switches, each case with the hashes
+`unrar` extracted), and the ignored test `campaign_archives_match_unrar` decodes all of them:
+
+```sh
+FUSENET_RAR4_CAMPAIGN=<dir> cargo test -p fusenet-rar --release --lib -- --ignored campaign
+```
+
+It is not part of the default suite because it needs `rar` and `unrar`. A run of 2080 archives
+(seeds 1 to 5, 11 to 16 and 21 to 26) found the empty block that can end an entry, which the fixed
+corpus had not reached, and now decodes byte-identically.
 
 ## PAR2 fixtures
 
@@ -215,6 +293,7 @@ The `obfuscated` cases rename every file to the first 24 hex digits of the SHA-2
 with helpers in the script (valid MD5s are recomputed where a packet is added) and have no
 inputs. A fixture directory with no assertion in `crates/fusenet-par2/tests/fixtures.rs` fails
 that suite.
+
 ## yEnc fixtures
 
 Produced by node `yencode` 1.2.4 (CC0-1.0), used only through its documented API as a black box
