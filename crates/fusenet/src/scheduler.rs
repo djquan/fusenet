@@ -272,6 +272,8 @@ pub(crate) struct Scheduler {
     stage_fraction: Option<f32>,
     /// Whether repair can still work, judged from what the download has lost so far.
     fast: hope::FailFast,
+    /// Whether a PAR2 index has been sent to be read.
+    index_asked: bool,
     /// The set that is unpacked while it downloads.
     direct: Direct,
     /// Files that were whole when an earlier run ended, which have yet to be settled.
@@ -381,6 +383,7 @@ impl Scheduler {
             resumed: 0,
             stage_fraction: None,
             fast,
+            index_asked: false,
             direct,
             whole_at_start: Vec::new(),
             limiter,
@@ -511,6 +514,7 @@ impl Scheduler {
                 self.inbox_tx.clone(),
                 self.job.work.partial.clone(),
                 self.job.work.files.clone(),
+                Arc::clone(&self.resources.pool),
             ));
             self.writer_senders.push(sender);
         }
@@ -621,6 +625,11 @@ impl Scheduler {
             Inbound::Control(control) => self.control(control)?,
             Inbound::JournalFailed(reason) => self.warn(JobWarning::JournalFailed { reason }),
             Inbound::RecoveryIndex(index) => {
+                if let Some(index) = &index {
+                    for writer in &self.writer_senders {
+                        let _ = writer.send(WriterCommand::Index(index.clone()));
+                    }
+                }
                 if let Some((needed, available)) = self.fast.index_read(index) {
                     return Err(unrepairable(needed, available));
                 }

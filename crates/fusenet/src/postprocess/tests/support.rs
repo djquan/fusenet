@@ -4,21 +4,25 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
+use crate::buffers::Buffer;
 use crate::error::JobError;
 use crate::events::JobEvent;
-use crate::ids::{FileIndex, JobId};
+use crate::ids::{FileIndex, JobId, SegmentIndex};
+use crate::messages::{Inbound, WriteJob, WriterCommand};
 use crate::options::PostProcess;
 use crate::postprocess::{
     DirectPlan, DirectSettings, DirectUnpack, DownloadedFile, Finished, PostInput, PostOutcome,
-    PostProcessor, ResultFile, Stage, Update, staging_of,
+    PostProcessor, ResultFile, Stage, Update, read_index, staging_of,
 };
 use crate::report::SkippedFile;
+use crate::segments::SegRef;
 use crate::workdir::WorkDir;
+use crate::writer;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -208,6 +212,7 @@ impl Rig {
             file,
             path: path.clone(),
             missing_segments: 0,
+            hashes: None,
         });
         path
     }
@@ -271,6 +276,7 @@ impl Rig {
                     file: *file,
                     path,
                     missing_segments: 0,
+                    hashes: None,
                 }
             })
             .collect()
@@ -298,6 +304,109 @@ impl Rig {
             .find(|file| file.path == path)
             .unwrap()
             .missing_segments += 1;
+    }
+
+    /// Writes every file the download got whole again the way the download writes one: through
+    /// the writer, in articles of `PIECE` bytes that arrive last first, after the PAR2 index
+    /// `index` was read. The files keep their bytes and take the slice hashes the writer made.
+    /// A file the download lost articles of is left alone, as the writer makes no hashes of it.
+    pub(super) fn written_by_the_download(&mut self, index: &str) {
+        const PIECE: usize = 3000;
+        let facts = read_index(&self.path(index)).expect("a readable index");
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap(),
+        );
+        let (commands, receiver) = std::sync::mpsc::channel();
+        commands.send(WriterCommand::Index(facts)).unwrap();
+        let mut finalizing = 0;
+        for file in self.files.iter().filter(|file| file.missing_segments == 0) {
+            let bytes = fs::read(&file.path).unwrap();
+            fs::remove_file(&file.path).unwrap();
+            let size = bytes.len() as u64;
+            for (number, piece) in bytes.chunks(PIECE).enumerate().rev() {
+                let mut buffer = Buffer::allocate(piece.len());
+                buffer.as_mut_slice()[..piece.len()].copy_from_slice(piece);
+                let job = WriteJob {
+                    segment: SegRef {
+                        file: file.file,
+                        segment: SegmentIndex::new(number as u32),
+                    },
+                    file_size: size,
+                    offset: (number * PIECE) as u64,
+                    len: piece.len(),
+                    buffer,
+                };
+                commands.send(WriterCommand::Write(job)).unwrap();
+            }
+            let name = file
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            commands
+                .send(WriterCommand::Finalize {
+                    file: file.file,
+                    name,
+                    size,
+                })
+                .unwrap();
+            finalizing += 1;
+        }
+        drop(commands);
+        let (partial, files) = (self.work.partial.clone(), self.work.files.clone());
+        let finals = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let (reports, mut inbox) = tokio::sync::mpsc::channel(1024);
+                let writer = writer::spawn(receiver, reports, partial, files, pool);
+                let mut finals = Vec::new();
+                while finals.len() < finalizing {
+                    match inbox.recv().await.unwrap() {
+                        Inbound::Finalized(done) => finals.push(done),
+                        Inbound::Written(done) => done.result.unwrap(),
+                        _ => {}
+                    }
+                }
+                writer.await.unwrap();
+                finals
+            });
+        for done in finals {
+            let output = done.result.unwrap();
+            let file = self
+                .files
+                .iter_mut()
+                .find(|file| file.file == done.file)
+                .unwrap();
+            assert_eq!(output.path, file.path, "the writer put the file back");
+            file.hashes = output.hashes;
+        }
+    }
+
+    /// Whether the writer made slice hashes of the file.
+    pub(super) fn hashed(&self, name: &str) -> bool {
+        let path = self.path(name);
+        self.files
+            .iter()
+            .any(|file| file.path == path && file.hashes.is_some())
+    }
+
+    /// Flips one byte of a file and puts its modification time back, so that nothing but its
+    /// content tells it changed.
+    pub(super) fn flip_byte_unseen(&self, name: &str, offset: usize) {
+        let path = self.path(name);
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        self.flip_byte(name, offset);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
     }
 
     /// Flips one byte of a file, with no word to the processor.

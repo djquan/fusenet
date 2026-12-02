@@ -116,6 +116,7 @@ impl Scheduler {
                     file,
                     path: output.path.clone(),
                     missing_segments: self.lost_segments(file),
+                    hashes: output.hashes.clone(),
                 }),
                 None => absent.push(AbsentFile {
                     name: plan.nzb.files[position].name_guess.clone(),
@@ -169,6 +170,7 @@ impl Scheduler {
                     file,
                     path: output.path.clone(),
                     missing_segments: self.lost_segments(file),
+                    hashes: output.hashes.clone(),
                 })
             })
             .collect())

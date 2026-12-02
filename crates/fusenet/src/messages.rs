@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 use crate::buffers::Buffer;
 use crate::events::{MissingReason, ServerFailure};
+use crate::hashing::WrittenHashes;
 use crate::ids::FileIndex;
 use crate::postprocess::IndexFacts;
 use crate::segments::SegRef;
@@ -168,6 +169,8 @@ pub(crate) enum WriterCommand {
         name: String,
         size: u64,
     },
+    /// What the PAR2 index says: hash the slices of the files as they are written.
+    Index(IndexFacts),
 }
 
 #[derive(Debug)]
@@ -192,4 +195,6 @@ pub(crate) struct FinalizeReport {
 pub(crate) struct FinalFile {
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
+    /// Its PAR2 slice hashes, if they were made as it was written.
+    pub(crate) hashes: Option<Arc<WrittenHashes>>,
 }

@@ -6,5 +6,6 @@
 mod archives;
 mod classes;
 mod damage;
+mod hashed;
 mod obfuscated;
 mod support;

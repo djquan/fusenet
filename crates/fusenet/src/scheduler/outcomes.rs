@@ -214,7 +214,8 @@ impl Scheduler {
             Ok(file) => {
                 self.journal_finalized(report.file, &file);
                 if self.job.plan.nzb.files[report.file.index()].kind == FileKind::Par2Index
-                    && self.fast.wants_index()
+                    && self.job.post_process != PostProcess::DownloadOnly
+                    && !std::mem::replace(&mut self.index_asked, true)
                 {
                     self.read_index(file.path.clone());
                 }

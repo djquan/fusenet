@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use fusenet_par2::{
     DamageReport, FileDescription, FileId, FileState, FileStatus, Par2Error, RecoverySet,
-    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, first_16k_md5, scan,
+    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, Source,
+    first_16k_md5, scan,
 };
 use md5::{Digest, Md5};
 
@@ -306,18 +307,35 @@ pub(super) fn rename(held: &mut [Held], wanted: &[(usize, String)], observe: &Ob
     }
 }
 
-fn open_member<'m>(
-    paths: &HashMap<FileId, &Path>,
+/// How to check the file that stands for `file`: by the slice hashes the download made, while
+/// the file is still the one they were made of, else by reading it.
+fn open_member<'m, 'h>(
+    members: &HashMap<FileId, &'h Held>,
     file: &FileDescription,
     meter: &'m Meter<'m>,
-) -> io::Result<Option<Counted<'m, File>>> {
-    let Some(path) = paths.get(&file.id) else {
-        return Ok(None);
+) -> io::Result<Source<'h, Counted<'m, File>>> {
+    let Some(&held) = members.get(&file.id) else {
+        return Ok(Source::Missing);
     };
-    match File::open(path) {
-        Ok(handle) => Ok(Some(Counted::new(handle, meter))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(at(path, error)),
+    let handle = match File::open(&held.path) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Source::Missing),
+        Err(error) => return Err(at(&held.path, error)),
+    };
+    let hashes = match held.hashes.as_deref() {
+        Some(written) => {
+            let metadata = handle.metadata().map_err(|error| at(&held.path, error))?;
+            written.still_describe(&metadata).then_some(&written.hashes)
+        }
+        None => None,
+    };
+    let reader = Counted::new(handle, meter);
+    match hashes {
+        Some(hashes) => {
+            meter.add(file.length)?;
+            Ok(Source::Hashed(hashes, reader))
+        }
+        None => Ok(Source::Read(reader)),
     }
 }
 
@@ -329,9 +347,9 @@ pub(super) fn verify(
     files_dir: &Path,
     observe: &Observe<'_>,
 ) -> Result<DamageReport, JobError> {
-    let paths: HashMap<FileId, &Path> = members
+    let members: HashMap<FileId, &Held> = members
         .iter()
-        .map(|(id, position)| (*id, held[*position].path.as_path()))
+        .map(|(id, position)| (*id, &held[*position]))
         .collect();
     let total = set
         .files
@@ -339,7 +357,7 @@ pub(super) fn verify(
         .fold(0u64, |sum, file| sum.saturating_add(file.length));
     let meter = Meter::new(observe, total);
     let report = set
-        .verify_with(|file| open_member(&paths, file, &meter))
+        .verify_with(|file| open_member(&members, file, &meter))
         .map_err(|error| par2_error(files_dir, "verifying", error))?;
     meter.finish();
     Ok(report)
