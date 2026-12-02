@@ -97,10 +97,21 @@ impl Engine {
     }
 
     /// Decodes whole blocks of `input`, which starts in `Mode::Line`, writing from `out[at]`.
-    /// It never writes past `out.len()`, but it may write past the bytes it reports. `None`
-    /// for the scalar engine.
+    /// It never writes at or past `room`, but it may write past the bytes it reports. `None`
+    /// for the scalar engine, which this checks first because the scalar decoder asks once per
+    /// line.
     #[inline]
-    pub(super) fn decode(self, input: &[u8], out: &mut [u8], at: usize) -> Option<Run> {
+    pub(super) fn decode(
+        self,
+        input: &[u8],
+        out: &mut [u8],
+        room: usize,
+        at: usize,
+    ) -> Option<Run> {
+        if self.0 == Tier::Scalar {
+            return None;
+        }
+        let out = out.get_mut(..room)?;
         match self.0 {
             Tier::Scalar => None,
             // SAFETY: NEON is part of the aarch64 baseline.
@@ -153,6 +164,16 @@ impl Carry {
     }
 }
 
+/// `.`, `y` and CR: bytes that need the scalar decoder when they start a line or follow an
+/// `=` that does.
+static LINE_START_SPECIAL: [bool; 256] = {
+    let mut table = [false; 256];
+    table[b'.' as usize] = true;
+    table[b'y' as usize] = true;
+    table[b'\r' as usize] = true;
+    table
+};
+
 /// The bytes of `block` to keep, or `None` when the block needs the scalar decoder.
 #[inline(always)]
 fn plan(block: &[u8; BLOCK], c: Classes, carry: Carry) -> Option<(u64, Carry)> {
@@ -161,14 +182,15 @@ fn plan(block: &[u8; BLOCK], c: Classes, carry: Carry) -> Option<(u64, Carry)> {
     let start_eq = start & c.eq;
     let after_start_eq = (start_eq << 1) | carry.start_eq;
     let check = start | after_start_eq;
-    let special = |lane: Option<u32>| {
-        lane.and_then(|lane| block.get(lane as usize))
-            .is_some_and(|b| matches!(b, b'.' | b'y' | b'\r'))
-    };
+    // Lowest and highest lane to check; `check` has no more than these two when it is not bad.
+    let low = check.trailing_zeros() as usize & (BLOCK - 1);
+    let high = 63u32.wrapping_sub(check.leading_zeros()) as usize & (BLOCK - 1);
+    let above_two = check & check.wrapping_sub(1);
+    let above_two = above_two & above_two.wrapping_sub(1);
+    let special = |lane: usize| LINE_START_SPECIAL[usize::from(block[lane])];
     let bad = (escaped & c.drop != 0)
-        | (check.count_ones() > 2)
-        | special((check != 0).then(|| check.trailing_zeros()))
-        | special(check.checked_ilog2());
+        | (above_two != 0)
+        | ((check != 0) & (special(low) | special(high)));
     if bad {
         return None;
     }
@@ -178,6 +200,39 @@ fn plan(block: &[u8; BLOCK], c: Classes, carry: Carry) -> Option<(u64, Carry)> {
         start_eq: start_eq >> 63,
     };
     Some((!c.drop, next))
+}
+
+/// For each 8-bit keep mask, the indices of its set bits in order, one per byte, padded with
+/// 0x80 (which a byte shuffle turns into zero).
+static COMPACT: [u64; 256] = {
+    let mut table = [0u64; 256];
+    let mut mask = 0;
+    while mask < 256 {
+        let mut entry = u64::MAX / 255 * 0x80;
+        let mut kept = 0;
+        let mut lane = 0;
+        while lane < 8 {
+            if mask >> lane & 1 == 1 {
+                entry = (entry & !(0xff << (8 * kept))) | ((lane as u64) << (8 * kept));
+                kept += 1;
+            }
+            lane += 1;
+        }
+        table[mask] = entry;
+        mask += 1;
+    }
+    table
+};
+
+/// Shuffle indices that pack the kept bytes of a 16-byte vector into two runs: the low half's
+/// in bytes 0..8 and the high half's in bytes 8..16.
+#[inline(always)]
+fn compact_indices(keep: u16) -> (u64, u64) {
+    let [low, high] = keep.to_le_bytes();
+    (
+        COMPACT[usize::from(low)],
+        COMPACT[usize::from(high)] + 0x0808_0808_0808_0808,
+    )
 }
 
 /// Where one block's kept bytes go: the 64 output bytes after the write position. Each block
@@ -205,5 +260,20 @@ impl<'a> Window<'a> {
             slot.copy_from_slice(&bytes.to_le_bytes());
         }
         self.len += kept;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::COMPACT;
+
+    #[test]
+    fn compact_table_lists_kept_lanes_in_order() {
+        for (mask, entry) in COMPACT.iter().enumerate() {
+            let entry = entry.to_le_bytes();
+            let kept: Vec<u8> = (0..8u8).filter(|lane| mask >> lane & 1 == 1).collect();
+            assert_eq!(&entry[..kept.len()], kept.as_slice());
+            assert!(entry[kept.len()..].iter().all(|&b| b == 0x80));
+        }
     }
 }

@@ -10,7 +10,7 @@ use core::arch::x86_64::{
     _mm256_set1_epi8, _mm256_setzero_si256, _mm256_sub_epi8,
 };
 
-use super::{BLOCK, Carry, Classes, Run, Window, plan};
+use super::{BLOCK, Carry, Classes, Run, Window, compact_indices, plan};
 
 #[target_feature(enable = "sse2")]
 pub(super) fn decode_sse2(input: &[u8], out: &mut [u8], at: usize) -> Run {
@@ -177,17 +177,6 @@ fn compact_sse2(window: &mut Window, decoded: __m128i, keep: u16) {
     }
 }
 
-/// Shuffle indices that pack the kept bytes of a 16-byte vector into two runs: the low half's
-/// in bytes 0..8 and the high half's in bytes 8..16.
-#[inline(always)]
-fn compact_indices(keep: u16) -> (u64, u64) {
-    let [low, high] = keep.to_le_bytes();
-    (
-        COMPACT[usize::from(low)],
-        COMPACT[usize::from(high)] + 0x0808_0808_0808_0808,
-    )
-}
-
 #[target_feature(enable = "ssse3")]
 #[inline]
 fn compact_ssse3(window: &mut Window, decoded: __m128i, keep: u16) {
@@ -197,41 +186,4 @@ fn compact_ssse3(window: &mut Window, decoded: __m128i, keep: u16) {
     let [low_keep, high_keep] = keep.to_le_bytes();
     window.put(first, low_keep.count_ones() as usize);
     window.put(second, high_keep.count_ones() as usize);
-}
-
-/// For each 8-bit keep mask, the indices of its set bits in order, one per byte, padded with
-/// 0x80 (which a byte shuffle turns into zero).
-static COMPACT: [u64; 256] = {
-    let mut table = [0u64; 256];
-    let mut mask = 0;
-    while mask < 256 {
-        let mut entry = u64::MAX / 255 * 0x80;
-        let mut kept = 0;
-        let mut lane = 0;
-        while lane < 8 {
-            if mask >> lane & 1 == 1 {
-                entry = (entry & !(0xff << (8 * kept))) | ((lane as u64) << (8 * kept));
-                kept += 1;
-            }
-            lane += 1;
-        }
-        table[mask] = entry;
-        mask += 1;
-    }
-    table
-};
-
-#[cfg(test)]
-mod tests {
-    use super::COMPACT;
-
-    #[test]
-    fn compact_table_lists_kept_lanes_in_order() {
-        for (mask, entry) in COMPACT.iter().enumerate() {
-            let entry = entry.to_le_bytes();
-            let kept: Vec<u8> = (0..8u8).filter(|lane| mask >> lane & 1 == 1).collect();
-            assert_eq!(&entry[..kept.len()], kept.as_slice());
-            assert!(entry[kept.len()..].iter().all(|&b| b == 0x80));
-        }
-    }
 }

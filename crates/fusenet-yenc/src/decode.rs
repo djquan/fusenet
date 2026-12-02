@@ -343,10 +343,7 @@ impl Decoder {
         let room = self.limit.min(out.len());
         let mut at = usize::try_from(self.produced).unwrap_or(usize::MAX);
         let mut used = 0;
-        if let Some(run) = out
-            .get_mut(..room)
-            .and_then(|out| self.engine.decode(input, out, at))
-        {
+        if let Some(run) = self.engine.decode(input, out, room, at) {
             at = run.at;
             used = run.used;
             if run.mode != Mode::Line {

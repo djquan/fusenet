@@ -2,15 +2,17 @@
 //!
 //! The block is loaded deinterleaved: register `r`, lane `i` holds byte `4i + r`. That order
 //! makes a byte mask cheap to turn into bits in input order, and makes "the previous byte" of
-//! registers 1 to 3 simply the register before.
+//! registers 1 to 3 simply the register before. The decoded bytes are zipped back into input
+//! order before they are packed.
 
 use core::arch::aarch64::{
-    uint8x16_t, uint8x16x4_t, vandq_u8, vceqq_u8, vcnt_u8, vcombine_u8, vcreate_u8, vdupq_n_u8,
-    vextq_u8, vget_lane_u64, vld4q_u8, vqtbl4_u8, vqtbx1q_u8, vreinterpret_u64_u8,
-    vreinterpretq_u16_u8, vshrn_n_u16, vsriq_n_u8, vsubq_u8,
+    uint8x16_t, vandq_u8, vceqq_u8, vcnt_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vextq_u8,
+    vget_lane_u64, vgetq_lane_u64, vld4q_u8, vqtbl1q_u8, vqtbx1q_u8, vreinterpret_u64_u8,
+    vreinterpretq_u8_u16, vreinterpretq_u16_u8, vreinterpretq_u64_u8, vshrn_n_u16, vsriq_n_u8,
+    vsubq_u8, vzip1q_u8, vzip1q_u16, vzip2q_u8, vzip2q_u16,
 };
 
-use super::{BLOCK, Carry, Classes, Run, Window, plan};
+use super::{BLOCK, Carry, Classes, Run, Window, compact_indices, plan};
 
 #[target_feature(enable = "neon")]
 pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
@@ -44,16 +46,16 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
                 vandq_u8(escaped[r], vdupq_n_u8(64)),
             )
         });
-        let decoded = uint8x16x4_t(decoded[0], decoded[1], decoded[2], decoded[3]);
         let counts = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(vcreate_u8(keep))));
-        for (group, table) in GATHER.iter().enumerate() {
-            let shift = 8 * group;
-            let index = vcreate_u8(table[usize::from((keep >> shift) as u8)]);
-            let packed = vqtbl4_u8(decoded, index);
-            window.put(
-                vget_lane_u64::<0>(vreinterpret_u64_u8(packed)),
-                usize::from((counts >> shift) as u8),
-            );
+        for (k, bytes) in interleave(decoded).into_iter().enumerate() {
+            let (low, high) = compact_indices((keep >> (16 * k)) as u16);
+            let packed = vreinterpretq_u64_u8(vqtbl1q_u8(
+                bytes,
+                vcombine_u8(vcreate_u8(low), vcreate_u8(high)),
+            ));
+            let count = |half: usize| usize::from((counts >> (16 * k + 8 * half)) as u8);
+            window.put(vgetq_lane_u64::<0>(packed), count(0));
+            window.put(vgetq_lane_u64::<1>(packed), count(1));
         }
         at += window.len;
         carry = next;
@@ -83,31 +85,22 @@ fn bits(m: [uint8x16_t; 4]) -> u64 {
     ))))
 }
 
-/// For each group of 8 input bytes and each 8-bit keep mask, the `vqtbl4` indices of the kept
-/// bytes in order, padded with 0xFF (out of range, so zero). Byte `p` lives at index
-/// `16 * (p % 4) + p / 4`.
-static GATHER: [[u64; 256]; 8] = {
-    let mut table = [[0u64; 256]; 8];
-    let mut group = 0;
-    while group < 8 {
-        let mut mask = 0;
-        while mask < 256 {
-            let mut entry = u64::MAX;
-            let mut kept = 0;
-            let mut lane = 0;
-            while lane < 8 {
-                if mask >> lane & 1 == 1 {
-                    let p = 8 * group + lane;
-                    let index = (16 * (p % 4) + p / 4) as u64;
-                    entry = (entry & !(0xff << (8 * kept))) | (index << (8 * kept));
-                    kept += 1;
-                }
-                lane += 1;
-            }
-            table[group][mask] = entry;
-            mask += 1;
-        }
-        group += 1;
-    }
-    table
-};
+/// Undoes the deinterleaving load: returns the block's bytes as four vectors in input order.
+#[target_feature(enable = "neon")]
+#[inline]
+fn interleave(d: [uint8x16_t; 4]) -> [uint8x16_t; 4] {
+    let pairs = [
+        vzip1q_u8(d[0], d[1]),
+        vzip1q_u8(d[2], d[3]),
+        vzip2q_u8(d[0], d[1]),
+        vzip2q_u8(d[2], d[3]),
+    ]
+    .map(|x| vreinterpretq_u16_u8(x));
+    [
+        vzip1q_u16(pairs[0], pairs[1]),
+        vzip2q_u16(pairs[0], pairs[1]),
+        vzip1q_u16(pairs[2], pairs[3]),
+        vzip2q_u16(pairs[2], pairs[3]),
+    ]
+    .map(|x| vreinterpretq_u8_u16(x))
+}
