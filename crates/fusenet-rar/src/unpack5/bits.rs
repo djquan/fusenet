@@ -78,6 +78,7 @@ impl BitReader {
     }
 
     /// Consumes and returns the next `n` bits (0 to 57).
+    #[inline]
     pub(super) fn read_wide(&mut self, n: u32) -> u64 {
         if n == 0 {
             return 0;

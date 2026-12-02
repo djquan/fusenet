@@ -8,6 +8,9 @@ use std::io::{self, Write};
 /// more match arrives first. A match is at most 4100 bytes.
 const SLACK: usize = 8 * 1024;
 
+/// Matches of up to this many bytes are copied as one block of this size.
+const SMALL_COPY: usize = 16;
+
 /// The decoded history of one archive, or of one solid chain of entries.
 ///
 /// Matches reach back at most `dictionary` bytes. The ring is [`SLACK`] bytes longer, and its
@@ -86,7 +89,14 @@ impl Window {
         let dst = self.pos;
         if dist <= dst && dst + len <= n {
             let src = dst - dist;
-            if dist >= len {
+            if len <= SMALL_COPY && dist >= SMALL_COPY && dst + SMALL_COPY <= n {
+                // Most matches are a few bytes. Copying a fixed block, which can run past the
+                // match, is cheaper than a call to `memmove`; what it writes beyond the match
+                // is not yet history, or is older than any distance the dictionary allows.
+                let mut block = [0u8; SMALL_COPY];
+                block.copy_from_slice(&self.buf[src..src + SMALL_COPY]);
+                self.buf[dst..dst + SMALL_COPY].copy_from_slice(&block);
+            } else if dist >= len {
                 self.buf.copy_within(src..src + len, dst);
             } else {
                 // Each pass copies everything produced so far, so the pattern doubles.
