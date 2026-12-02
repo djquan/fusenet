@@ -17,6 +17,9 @@
 //! caller must check before using as paths.
 
 mod error;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 mod gf;
 mod ids;
 mod plan;

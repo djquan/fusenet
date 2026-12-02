@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 description = "PAR2 parse, verify and repair for fusenet."
 
+[features]
+# Exposes the GF(2^16) kernels to the fuzz targets and to this crate's own tests and benches,
+# which sit outside the crate. Not a supported API.
+fuzzing = []
+
 [dependencies]
 crc32fast.workspace = true
 md-5.workspace = true
@@ -13,6 +18,7 @@ rayon.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fusenet-par2 = { path = ".", features = ["fuzzing"] }
 criterion.workspace = true
 proptest.workspace = true
 sha2.workspace = true

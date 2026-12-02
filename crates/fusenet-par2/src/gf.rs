@@ -145,6 +145,7 @@ pub(crate) fn mul_acc_words(dst: &mut [u16], src: &[u16], c: u16) {
     }
 }
 
+pub(crate) mod kernel;
 #[cfg(kani)]
 mod proofs;
 

@@ -8,6 +8,7 @@ use rayon::prelude::*;
 
 use crate::error::RepairError;
 use crate::gf;
+use crate::gf::kernel::{self, MulTable};
 use crate::plan::RepairPlan;
 use crate::set::{FileDescription, RecoverySet};
 
@@ -354,13 +355,16 @@ impl<'a> Job<'a> {
             .par_chunks_mut(len)
             .enumerate()
             .for_each(|(k, row)| {
-                let weights = &inverse[k * m..(k + 1) * m];
+                let weights: Vec<MulTable> = inverse[k * m..(k + 1) * m]
+                    .iter()
+                    .map(|&w| MulTable::new(w))
+                    .collect();
                 row.par_chunks_mut(BLOCK).enumerate().for_each(|(b, dst)| {
                     dst.fill(0);
                     let from = b * BLOCK;
-                    for (t, &weight) in weights.iter().enumerate() {
+                    for (t, weight) in weights.iter().enumerate() {
                         let src = &rows[t * len + from..t * len + from + dst.len()];
-                        gf::mul_acc(dst, src, weight);
+                        kernel::mul_acc(dst, src, weight);
                     }
                 });
             });
@@ -442,11 +446,15 @@ fn add_batch(
         .par_chunks_mut(len)
         .zip(exponents)
         .for_each(|(row, &exponent)| {
+            let weights: Vec<MulTable> = constants[..count]
+                .iter()
+                .map(|&c| MulTable::new(gf::pow(c, exponent)))
+                .collect();
             row.par_chunks_mut(BLOCK).enumerate().for_each(|(b, dst)| {
                 let from = b * BLOCK;
-                for (input, &constant) in constants[..count].iter().enumerate() {
+                for (input, weight) in weights.iter().enumerate() {
                     let src = &batch[input * len + from..input * len + from + dst.len()];
-                    gf::mul_acc(dst, src, gf::pow(constant, exponent));
+                    kernel::mul_acc(dst, src, weight);
                 }
             });
         });
