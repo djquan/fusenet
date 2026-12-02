@@ -10,7 +10,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use fusenet_nntp::ArticleId;
@@ -259,8 +259,13 @@ pub(crate) struct Scheduler {
     counters: Counters,
     meter: RateMeter,
     started: Instant,
-    /// When an article last arrived or was answered for, or the job last started or resumed.
+    /// When a byte of an article last arrived, an article was last answered for or written,
+    /// or the job last started or resumed.
     last_progress: Instant,
+    /// Body bytes the connections have received, shared with them.
+    heard: Arc<AtomicU64>,
+    /// `heard` when the stall limit last looked at it.
+    heard_seen: u64,
     /// The caller cancelled while the job was closing, which `complete` then honours.
     cancel_requested: bool,
     journal: Journal,
@@ -375,6 +380,8 @@ impl Scheduler {
             meter: RateMeter::new(),
             started: Instant::now(),
             last_progress: Instant::now(),
+            heard: Arc::new(AtomicU64::new(0)),
+            heard_seen: 0,
             cancel_requested: false,
             journal,
             journal_lost: Vec::new(),
@@ -544,6 +551,7 @@ impl Scheduler {
                     writers: Arc::clone(&writers),
                     idle_hangup,
                     depth,
+                    heard: Arc::clone(&self.heard),
                 };
                 self.tasks.spawn(connection::run(context, mailbox_rx));
                 self.slots.push(Slot {
