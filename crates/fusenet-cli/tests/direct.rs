@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use fusenet_testserver::Faults;
+use fusenet_testserver::{ArticleSource, Faults};
 use support::json::Json;
 use support::*;
 
@@ -27,14 +27,7 @@ fn slow() -> Faults {
 
 /// The unpacked files `expected.sha256` of the case lists, by path.
 fn expected() -> BTreeMap<String, String> {
-    std::fs::read_to_string(fixture_dir(CASE).join("expected.sha256"))
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let (hash, name) = line.split_once("  ").unwrap();
-            (name.to_owned(), hash.to_owned())
-        })
-        .collect()
+    expected_outputs(CASE)
 }
 
 fn hex(hash: [u8; 32]) -> String {
@@ -42,6 +35,10 @@ fn hex(hash: [u8; 32]) -> String {
 }
 
 fn assert_output_is_the_archive(rig: &Rig) {
+    assert_output_is(rig, &expected());
+}
+
+fn assert_output_is(rig: &Rig, want: &BTreeMap<String, String>) {
     let root = rig.scratch.out().join("post");
     let mut found = BTreeMap::new();
     let mut pending = vec![root.clone()];
@@ -60,7 +57,7 @@ fn assert_output_is_the_archive(rig: &Rig) {
             }
         }
     }
-    assert_eq!(found, expected());
+    assert_eq!(&found, want);
 }
 
 /// The index of the first event named `name`.
@@ -118,7 +115,7 @@ async fn kill_nine_while_a_set_unpacks_and_the_same_command_again_finish_with_th
     let deadline = Instant::now() + Duration::from_secs(60);
     let staging = loop {
         if let Some(work) = the_work_dir(&rig.scratch) {
-            let staging = work.join("extracted");
+            let staging = work.join("early-0");
             if has_a_file(&staging) {
                 break staging;
             }
@@ -158,4 +155,103 @@ fn has_a_file(dir: &Path) -> bool {
             .file_type()
             .is_ok_and(|kind| !kind.is_dir() || has_a_file(&entry.path()))
     })
+}
+
+/// The stored set of `dod4-stored-multivolume` with its PAR2 files, and beside it a second set,
+/// the compressed volumes of `dod9-rar5-compressed` under another name and with no PAR2 data.
+fn two_sets() -> ArticleSource {
+    let mut files = fixture_files(CASE);
+    let par2: Vec<_> = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".par2"))
+        .cloned()
+        .collect();
+    files.retain(|(name, _)| !name.ends_with(".par2"));
+    for (name, bytes) in fixture_files("dod9-rar5-compressed") {
+        if name.ends_with(".rar") {
+            files.push((name.replace("archive.", "subs."), bytes));
+        }
+    }
+    files.extend(par2);
+    ArticleSource::Files {
+        files,
+        part_size: PART,
+    }
+}
+
+fn two_sets_expected() -> BTreeMap<String, String> {
+    let mut want = expected();
+    want.extend(expected_outputs("dod9-rar5-compressed"));
+    want
+}
+
+fn started_before_the_download_ended(events: &[Json]) -> Vec<String> {
+    let ended = events.iter().position(left_downloading).unwrap();
+    events[..ended]
+        .iter()
+        .filter(|event| event.event() == "direct_unpack_started")
+        .map(|event| event.get("archive").str().to_owned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_binary_unpacks_two_sets_while_downloading_and_names_the_set_it_discards() {
+    for damaged in [false, true] {
+        let source = two_sets();
+        let faults = if damaged {
+            let file = (0..source.file_count())
+                .find(|&file| source.file_name(file) == Some("archive.part3.rar"))
+                .unwrap();
+            Faults {
+                missing: [source.message_id(file, 3)].into(),
+                ..slow()
+            }
+        } else {
+            slow()
+        };
+        let rig = Rig::start(source, faults, false).await;
+        let config = rig.config(&rig.setup());
+        let run = run_binary(rig.download_args(&config, &[]), Vec::new()).await;
+        assert_eq!(run.code(), 0, "{}", run.stderr());
+        let events = run.events();
+        let done = events.last().unwrap();
+        assert_eq!(done.get("extracted_files").uint(), 5);
+        assert_eq!(done.get("direct_unpack").bool(), true, "damaged: {damaged}");
+        assert_output_is(&rig, &two_sets_expected());
+        let early = started_before_the_download_ended(&events);
+        let discarded: Vec<&Json> = events
+            .iter()
+            .filter(|event| event.event() == "direct_unpack_discarded")
+            .collect();
+        if damaged {
+            assert!(early.contains(&"subs.part01.rar".to_owned()), "{early:?}");
+            assert_eq!(discarded.len(), 1);
+            assert_eq!(discarded[0].get("archive").str(), "archive.part1.rar");
+            assert_eq!(discarded[0].get("reason").str(), "damaged_volume");
+            assert_eq!(done.get("damaged_files").uint(), 1);
+        } else {
+            assert_eq!(early, ["archive.part1.rar", "subs.part01.rar"]);
+            assert!(discarded.is_empty());
+            assert_eq!(done.get("damaged_files").uint(), 0);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_binary_unpacks_an_obfuscated_post_while_downloading_and_says_what_the_set_is_called() {
+    // The names are random and the first of them is the PAR2 index (the one that sorts first),
+    // so what the post is can be known before its volumes are in.
+    let case = "dod3-obfuscated-rar";
+    let rig = Rig::start(fixture_source(case, PART), slow(), false).await;
+    let config = rig.config(&rig.setup());
+    let run = run_binary(rig.download_args(&config, &[]), Vec::new()).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let events = run.events();
+    assert_eq!(
+        started_before_the_download_ended(&events),
+        ["archive.part1.rar"]
+    );
+    assert!(at(&events, "direct_unpack_discarded").is_none());
+    assert_eq!(events.last().unwrap().get("direct_unpack").bool(), true);
+    assert_output_is(&rig, &expected_outputs(case));
 }
