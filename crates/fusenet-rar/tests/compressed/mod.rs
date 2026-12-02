@@ -187,7 +187,7 @@ fn dict_256m() {
     rar5(
         "rar5-dict-256m",
         None,
-        &[packed("far.bin", 136_321_380, 256 * MIB)],
+        &[packed("far-256m.bin", 136_321_380, 256 * MIB)],
     );
 }
 
@@ -262,9 +262,9 @@ fn solid_mixed() {
         &[
             packed("audio16.bin", 150_000, 4 * MIB),
             packed("bitmap.bin", 150_000, 4 * MIB).solid(),
-            packed("random.bin", 100_000, 4 * MIB).solid(),
+            packed("random-100k.bin", 100_000, 4 * MIB).solid(),
             packed("x86.bin", 200_000, 4 * MIB).solid(),
-            packed("zeros.bin", 3_000_000, 4 * MIB).solid(),
+            packed("zeros-3m.bin", 3_000_000, 4 * MIB).solid(),
             packed("words.txt", 300_000, 4 * MIB).solid(),
             packed("words2.txt", 120_000, 4 * MIB).solid(),
         ],
@@ -294,7 +294,7 @@ fn solid_reused_tables() {
         &[
             packed("pattern.bin", 2_000_000, 8 * MIB),
             packed("small.bin", 4000, 8 * MIB).solid(),
-            packed("zeros.bin", 3_000_000, 8 * MIB).solid(),
+            packed("zeros-3m.bin", 3_000_000, 8 * MIB).solid(),
         ],
     );
 }
@@ -433,7 +433,7 @@ fn data_constant() {
         "rar5-data-constant",
         None,
         &[
-            packed("zeros.bin", 3_000_000, 4 * MIB),
+            packed("zeros-3m.bin", 3_000_000, 4 * MIB),
             packed("pattern.bin", 2_000_000, 4 * MIB),
         ],
     );
@@ -444,7 +444,7 @@ fn data_incompressible() {
     rar5(
         "rar5-data-incompressible",
         None,
-        &[file("random.bin", 100_000)],
+        &[file("random-100k.bin", 100_000)],
     );
 }
 
@@ -762,6 +762,12 @@ fn solid_entries_extract_in_any_order() {
         ("rar5-solid-multivolume", None),
         ("rar5-solid-encrypted", Some(PASSWORD)),
         ("rar5-data-tiny-solid", None),
+        ("rar4-lz-solid", None),
+        ("rar4-lz-solid-delta", None),
+        ("rar4-lz-solid-incompressible", None),
+        ("rar4-lz-solid-multivolume", None),
+        ("rar4-ppmd-solid", None),
+        ("rar4-ppmd-solid-auto", None),
     ];
     for &(case, password) in cases {
         let mut archive = open_memory(volume_bytes(case), password).unwrap();
@@ -823,26 +829,39 @@ fn a_damaged_entry_does_not_poison_the_next_independent_one() {
 /// never a panic and never different bytes that pass as good.
 #[test]
 fn a_flipped_bit_never_yields_wrong_bytes() {
-    let cases: &[(&str, Option<&str>)] = &[
-        ("rar5-method-3", None),
-        ("rar5-filter-x86", None),
-        ("rar5-filter-delta-audio", None),
-        ("rar5-dict-128k", None),
-        ("rar5-solid-m5", None),
-        ("rar5-compressed-encrypted", Some(PASSWORD)),
-        ("rar5-data-tiny-solid", None),
-        ("rar5-crafted-filters", None),
-        ("rar5-crafted-matches", None),
-        ("rar5-crafted-tables", None),
-        ("rar5-crafted-solid", None),
+    // (case, password, step): archives that are costly to decode, because they build a PPMd model
+    // or derive a key for every attempt, are sampled more sparsely.
+    let cases: &[(&str, Option<&str>, usize)] = &[
+        ("rar5-method-3", None, 1),
+        ("rar5-filter-x86", None, 1),
+        ("rar5-filter-delta-audio", None, 1),
+        ("rar5-dict-128k", None, 1),
+        ("rar5-solid-m5", None, 1),
+        ("rar5-compressed-encrypted", Some(PASSWORD), 6),
+        ("rar5-data-tiny-solid", None, 1),
+        ("rar5-crafted-filters", None, 1),
+        ("rar5-crafted-matches", None, 1),
+        ("rar5-crafted-tables", None, 1),
+        ("rar5-crafted-solid", None, 1),
+        ("rar4-lz-m3", None, 1),
+        ("rar4-lz-solid", None, 1),
+        ("rar4-ppmd", None, 6),
+        ("rar4-ppmd-solid-auto", None, 6),
+        ("rar4-filter-e8e9", None, 1),
+        ("rar4-filter-rgb", None, 1),
+        ("rar4-filter-audio", None, 1),
+        ("rar4-filter-delta", None, 1),
     ];
-    for &(case, password) in cases {
+    for &(case, password, step) in cases {
         let pristine = volume_bytes(case);
         let oracle = expected_hashes(case);
         let len = pristine[0].len();
         // The first 160 bytes hold the headers and the first block's header and tables; after
         // that every 997th byte.
-        let positions: Vec<usize> = (0..160.min(len)).chain((160..len).step_by(997)).collect();
+        let positions: Vec<usize> = (0..160.min(len))
+            .step_by(step)
+            .chain((160..len).step_by(997 * step))
+            .collect();
         for &pos in &positions {
             for bit in [1u8, 6] {
                 let mut volumes = pristine.clone();
@@ -881,7 +900,13 @@ fn a_flipped_bit_never_yields_wrong_bytes() {
 /// Cutting a compressed volume anywhere either fails to open or fails to extract.
 #[test]
 fn a_truncated_compressed_volume_fails_cleanly() {
-    for case in ["rar5-method-3", "rar5-solid-m5", "rar5-filter-delta-audio"] {
+    for case in [
+        "rar5-method-3",
+        "rar5-solid-m5",
+        "rar5-filter-delta-audio",
+        "rar4-lz-m3",
+        "rar4-ppmd",
+    ] {
         let pristine = volume_bytes(case);
         let len = pristine[0].len();
         for cut in (0..len).step_by((len / 40).max(1)) {
@@ -898,6 +923,34 @@ fn a_truncated_compressed_volume_fails_cleanly() {
             }
         }
     }
+}
+
+/// A PPMd block declares its own model memory, apart from the dictionary. The cap bounds it
+/// too: a block that asks for more than the cap is corrupt, and the same archive extracts when
+/// the cap allows it.
+#[test]
+fn the_dictionary_cap_also_bounds_ppmd_memory() {
+    // `-mc2:16t+` asks for a 16 MiB model.
+    let case = "rar4-ppmd-order2";
+    let oracle = expected_hashes(case);
+    let extract = |cap: u64| {
+        let options = OpenOptions {
+            dictionary_cap: cap,
+            ..OpenOptions::default()
+        };
+        let mut archive = Archive::open_with(
+            volume_paths(case)
+                .iter()
+                .map(|p| File::open(p).unwrap())
+                .collect(),
+            &options,
+        )?;
+        let mut out = Vec::new();
+        archive.extract(0, &mut out).map(|()| sha256_hex(&out))
+    };
+    assert_eq!(extract(32 * MIB).unwrap(), oracle["prose.txt"]);
+    let refused = extract(8 * MIB).unwrap_err();
+    assert!(matches!(refused, RarError::Corrupt { .. }), "{refused:?}");
 }
 
 #[test]

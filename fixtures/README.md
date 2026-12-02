@@ -72,31 +72,68 @@ not be checked in.
 | `fixtures/par2/recovery-volume-truncated/` | Intact inputs; multi.vol3+3.par2 is cut in the middle of its last recovery packet, as an interrupted download leaves it | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; cut multi.vol3+3.par2 in the middle of its last recovery packet; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
 | `fixtures/par2/single-file/` | One 33000-byte file with 16384-byte slices (three, the last one short), an index and one recovery volume of two blocks; every file verifies | `par2 c -s16384 -c2 -n1 -B <scratch> -q data.bin.par2 data.bin` | par2cmdline 2.0.0 (Homebrew) |
 | `fixtures/par2/unknown-packet-type/` | The index with three valid packets of types the crate does not interpret inserted: an application-specific type, the optional ASCII comment type, and a Unicode filename type | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; patched index made by make-fixtures.py (valid MD5, the set's recovery set id)` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/yenc/all-byte-values/` | Every byte value ascending then descending (512 bytes), line length 64 | `y.post('all.bin', input, 64)` then framing, see below | node `yencode` 1.2.4 |
+| `fixtures/yenc/leading-dots/` | 2560 bytes of `0x04`, which encode to `.`, so every line starts with one. yencode escapes a leading dot as `=n`, so framing has nothing to double | `y.post('dots.bin', input)` then framing | node `yencode` 1.2.4 |
+| `fixtures/yenc/multipart-3-parts/` | A 2 MiB file in parts of 700000, 700000 and 697152 bytes; `=ypart` ranges, `pcrc32`, and a whole-file `crc32` on the last part. The input is not checked in; the test regenerates it | `y.multi_post('multipart.bin', 2097152, 3)` then `enc.encode(chunk)` per part, then framing | node `yencode` 1.2.4 |
+| `fixtures/yenc/name-spaces-non-ascii/` | A name with a leading and trailing space, interior spaces, `=`, a second ` name=`, and UTF-8 text (`é`, `★`) | `y.post(' my résumé = final ★ name=x.bin ', input)` then framing | node `yencode` 1.2.4 |
+| `fixtures/yenc/single-part-small/` | One article, 5000 pseudo-random bytes, `crc32` in `=yend` | `y.post('small.bin', input)` then framing | node `yencode` 1.2.4 |
 | `fixtures/rar/blake2sp-vectors/` | BLAKE2sp digests: the 256 unkeyed `blake2sp` known-answer vectors (inputs `00`, `00 01`, ..., 255 bytes) and 6 longer ones from an independent implementation | `curl -O https://raw.githubusercontent.com/BLAKE2/BLAKE2/ed1974ea83433eba7b2d95c5dcd9ac33cb847913/testvectors/blake2-kat.json`, then `python3 -I fixtures/scripts/rar/make-blake2sp-vectors.py blake2-kat.json fixtures/rar/blake2sp-vectors/vectors.txt` | BLAKE2 reference repo (CC0-1.0, OpenSSL or Apache-2.0) at commit `ed1974ea83433eba7b2d95c5dcd9ac33cb847913`; Python 3 `hashlib.blake2s` for the long vectors |
-| `fixtures/rar/rar4-compressed/` | Compressed RAR4 entries: listed, but extraction reports `Compressed` until M8c | `rar6 a -ma4 -m3 -ep <case>/archive.rar text.txt alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-compressed/` | Compressed RAR4 entries: listed, but extraction reports `Compressed` until M8c | `rar6 a -ma4 -m3 -ep <case>/archive.rar text.txt alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-damaged-flipped-data/` | One bit flipped in the data of `.r00`; headers stay valid, so only the final checksum fails | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.r00` bit 0 of byte 700 flipped, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-damaged-flipped-header/` | One bit flipped in the file header of `.r00`, whose CRC16 no longer matches | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.r00` bit 0 of byte 30 flipped, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-damaged-missing-first-volume/` | `.rar` absent | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.rar` left out, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-damaged-missing-last-volume/` | `.r02` absent; `.r01` says another volume follows | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.r02` left out, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-damaged-missing-middle-volume/` | `.r00` absent | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.r00` left out, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-damaged-truncated-volume/` | `.r01` cut inside the file data | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.r01` cut to 600 bytes, made by `make-fixtures.py` | patched copy; no `rar` run |
-| `fixtures/rar/rar4-directories/` | RAR4 directory entries, an empty directory and nested files | `rar6 a -ma4 -m0 -r <case>/archive.rar tree`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-empty-file/` | A zero-byte RAR4 file | `rar6 a -ma4 -m0 -ep <case>/archive.rar empty.dat beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-encrypted-data/` | RAR4 encrypted data with visible names; listed, extraction reports RAR 4 encryption; password `secret` | `rar6 a -ma4 -m0 -ep -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-encrypted-headers/` | RAR4 encrypted headers; opening reports RAR 4 encryption; password `secret` | `rar6 a -ma4 -m0 -ep -hpsecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-service-headers/` | RAR4 comment and recovery record blocks, which must be skipped | `rar6 a -ma4 -m0 -ep -rr3 -z<case>/comment.txt <case>/archive.rar alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-split-file/` | One 100000-byte RAR4 file across 51 volumes; `.r00` to `.r49` | `rar6 a -ma4 -m0 -ep -vn -v2k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-stored-multivolume-old-naming/` | RAR4 with `.rar`, `.r00`, `.r01`, `.r02`; volume numbers come from the end-of-archive headers | `rar6 a -ma4 -m0 -ep -vn -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-stored-multivolume-part-naming/` | RAR4 with `.partN.rar` names | `rar6 a -ma4 -m0 -ep -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-stored/` | Single-volume stored RAR4 | `rar6 a -ma4 -m0 -ep <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
-| `fixtures/rar/rar4-symlink/` | A RAR4 symlink entry, rejected as unsupported | `rar6 a -ma4 -m0 -ol -ep <case>/archive.rar alpha.bin link`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-directories/` | RAR4 directory entries, an empty directory and nested files | `rar6 a -ma4 -m0 -r <case>/archive.rar tree`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-empty-file/` | A zero-byte RAR4 file | `rar6 a -ma4 -m0 -ep <case>/archive.rar empty.dat beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-encrypted-data/` | RAR4 encrypted data with visible names; listed, extraction reports RAR 4 encryption; password `secret` | `rar6 a -ma4 -m0 -ep -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-encrypted-headers/` | RAR4 encrypted headers; opening reports RAR 4 encryption; password `secret` | `rar6 a -ma4 -m0 -ep -hpsecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-audio/` | Audio filter over 16-bit stereo samples (4 byte channels) | `rar6 a -ma4 -m3 -mc4a+ -ep <case>/archive.rar wave.pcm`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-delta/` | Delta filter over 32-bit records (4 byte channels) | `rar6 a -ma4 -m3 -mc4d+ -ep <case>/archive.rar table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-e8/` | x86 call filter over code-like data | `rar6 a -ma4 -m3 -mce+ -ep <case>/archive.rar code.x86`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-e8e9/` | x86 call and jump filter, which rar picks itself (with no `-mc` switch) when calls repeat their targets | `rar6 a -ma4 -m3 -ep <case>/archive.rar calls.x86`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-rgb/` | True-colour filter over 24-bit bitmap-like rows | `rar6 a -ma4 -m3 -mcc+ -ep <case>/archive.rar image.rgb`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-filter-then-ppmd/` | An E8 filter in an LZ block, then a PPMd block, in one file | `rar6 a -ma4 -m3 -mce+ -mct+ -ep <case>/archive.rar code.x86`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-legacy-v15/` | A compressed entry that claims to need RAR 1.5 to extract; must be refused as a legacy method | copy of `fixtures/rar/rar4-compressed/`, `archive.rar` unpack version of compressed entries set to 15, header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
+| `fixtures/rar/rar4-legacy-v20/` | A compressed entry that claims to need RAR 2.0 to extract; must be refused as a legacy method | copy of `fixtures/rar/rar4-compressed/`, `archive.rar` unpack version of compressed entries set to 20, header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
+| `fixtures/rar/rar4-legacy-v26/` | A compressed entry that claims to need RAR 2.0 with large file support to extract; must be refused as a legacy method | copy of `fixtures/rar/rar4-compressed/`, `archive.rar` unpack version of compressed entries set to 26, header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
+| `fixtures/rar/rar4-lz-dict-4m/` | LZ with the largest dictionary: a 100000-byte block repeated after 3 MiB of zeros, which is the longest distance slots | `rar6 a -ma4 -m5 -md4096k -ep <case>/archive.rar far.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-dict-64k/` | LZ with the smallest dictionary, 64 KiB | `rar6 a -ma4 -m5 -md64k -ep <case>/archive.rar prose.txt records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-edge/` | A 1-byte and a 2-byte file, incompressible data that rar stores, and 2 MB of zeros that compress to bytes | `rar6 a -ma4 -m3 -ep <case>/archive.rar one.txt two.txt random.bin zeros.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m1/` | LZ method 1 (fastest) over text and 32-bit records | `rar6 a -ma4 -m1 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m2/` | LZ method 2 over text and 32-bit records | `rar6 a -ma4 -m2 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m3/` | LZ method 3 (normal) over text and 32-bit records | `rar6 a -ma4 -m3 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m4/` | LZ method 4 over text and 32-bit records | `rar6 a -ma4 -m4 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-m5/` | LZ method 5 (best) over text and 32-bit records | `rar6 a -ma4 -m5 -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-multivolume/` | Compressed LZ data split across volumes (`.rar`, `.r00`, ...), entries continuing between volumes | `rar6 a -ma4 -m3 -vn -v16k -ep <case>/archive.rar prose.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-records/` | LZ over 16-byte records, whose matches reuse the low distance bits | `rar6 a -ma4 -m5 -ep <case>/archive.rar records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid-delta/` | Solid LZ with the delta filter forced on, where rar ends an entry with an empty block before the end marker, so the next entry has no table header | `rar6 a -ma4 -m3 -s -ds -mc2d+ -ep <case>/archive.rar prose.txt prose-2.txt table.dat one.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid-incompressible/` | Solid LZ with an incompressible file, which rar still codes as compressed data inside a solid chain | `rar6 a -ma4 -m5 -s -ep <case>/archive.rar prose.txt random.bin table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid-multivolume/` | Solid LZ split across `.partN.rar` volumes | `rar6 a -ma4 -m3 -s -v24k -ep <case>/archive.rar prose.txt prose-2.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-solid/` | Solid LZ: later files match earlier ones, and the window carries over | `rar6 a -ma4 -m3 -s -ep <case>/archive.rar prose.txt prose-2.txt table.dat records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-lz-wrap/` | LZ over 5.2 MB with matches of 4 MB and 1 MB, so the largest window wraps while matches reach across it | `rar6 a -ma4 -m5 -md4096k -ep <case>/archive.rar wrap.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-auto/` | PPMd chosen by rar for the text parts of a mixed file, so LZ and PPMd blocks alternate | `rar6 a -ma4 -m5 -mct -ep <case>/archive.rar mixed.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-multivolume/` | PPMd data split across volumes | `rar6 a -ma4 -m3 -mct+ -v12k -ep <case>/archive.rar prose.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-order2/` | PPMd at order 2 with 16 MB of model memory | `rar6 a -ma4 -m3 -mc2:16t+ -ep <case>/archive.rar prose.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-order63/` | PPMd at order 63, which the header encodes as a stepped value | `rar6 a -ma4 -m3 -mc63:16t+ -ep <case>/archive.rar prose.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-restart/` | PPMd with 1 MB of model memory, so the model runs out and restarts many times | `rar6 a -ma4 -m3 -mc12:1t+ -ep <case>/archive.rar prose.txt mixed.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-solid-auto/` | Solid entries in the order given (`-ds`) that rar codes with PPMd or LZ as the data suggests, so a solid chain goes from PPMd to LZ and back | `rar6 a -ma4 -m5 -s -ds -mct -ep <case>/archive.rar prose.txt table.dat prose-2.txt records.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd-solid/` | Solid PPMd: the model carries over between entries | `rar6 a -ma4 -m3 -mct+ -s -ep <case>/archive.rar prose.txt prose-2.txt table.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-ppmd/` | PPMd (`-mct+`) over text and a file of text, binary and random segments | `rar6 a -ma4 -m3 -mct+ -ep <case>/archive.rar prose.txt mixed.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-service-headers/` | RAR4 comment and recovery record blocks, which must be skipped | `rar6 a -ma4 -m0 -ep -rr3 -z<case>/comment.txt <case>/archive.rar alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-split-file/` | One 100000-byte RAR4 file across 51 volumes; `.r00` to `.r49` | `rar6 a -ma4 -m0 -ep -vn -v2k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-stored-multivolume-old-naming/` | RAR4 with `.rar`, `.r00`, `.r01`, `.r02`; volume numbers come from the end-of-archive headers | `rar6 a -ma4 -m0 -ep -vn -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-stored-multivolume-part-naming/` | RAR4 with `.partN.rar` names | `rar6 a -ma4 -m0 -ep -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-stored/` | Single-volume stored RAR4 | `rar6 a -ma4 -m0 -ep <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-symlink/` | A RAR4 symlink entry, rejected as unsupported | `rar6 a -ma4 -m0 -ol -ep <case>/archive.rar alpha.bin link`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-traversal-absolute/` | Entry name `/tmp/evil.sh`; must be rejected | copy of `fixtures/rar/rar4-directories/`, `archive.rar` name `tree\top.txt` replaced by `/tmp/evil.sh` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-traversal-backslash-parent/` | Entry name `..\evil2.txt`; must be rejected | copy of `fixtures/rar/rar4-directories/`, `archive.rar` name `tree\top.txt` replaced by `..\evil2.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-traversal-drive/` | Entry name `C:\tempp.txt`; must be rejected | copy of `fixtures/rar/rar4-directories/`, `archive.rar` name `tree\top.txt` replaced by `C:\tempp.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-traversal-embedded-parent/` | Entry name `a/../b/c.txt`; must be rejected | copy of `fixtures/rar/rar4-directories/`, `archive.rar` name `tree\top.txt` replaced by `a/../b/c.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-traversal-nested-parent/` | Entry name `../../ab.txt`; must be rejected | copy of `fixtures/rar/rar4-directories/`, `archive.rar` name `tree\top.txt` replaced by `../../ab.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar4-traversal-parent/` | Entry name `../toppp.txt`; must be rejected | copy of `fixtures/rar/rar4-directories/`, `archive.rar` name `tree\top.txt` replaced by `../toppp.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
-| `fixtures/rar/rar4-unicode-name/` | RAR4 name with the zero-separated, compressed UTF-16 form | `rar6 a -ma4 -m0 -ep <case>/archive.rar unicode-*.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
+| `fixtures/rar/rar4-unicode-name/` | RAR4 name with the zero-separated, compressed UTF-16 form | `rar6 a -ma4 -m0 -ep <case>/archive.rar unicode-*.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar5-bad-block-checksum/` | The first block's checksum byte is wrong; extraction must fail | written by `corpus.bad_block_checksum()` through `craft5.archive()`; no `expected.sha256` | `craft5.py` |
 | `fixtures/rar/rar5-bad-block-ends-inside-a-code/` | The last block's bit count ends before its last code does; extraction must fail | written by `corpus.block_ends_inside_a_code()` through `craft5.archive()`; no `expected.sha256` | `craft5.py` |
 | `fixtures/rar/rar5-bad-block-size-field/` | The first block's flags say its size takes four bytes; three is the most; extraction must fail | written by `corpus.bad_block_size_field()` through `craft5.archive()`; no `expected.sha256` | `craft5.py` |
@@ -117,13 +154,13 @@ not be checked in.
 | `fixtures/rar/rar5-bad-too-many-filters/` | 8193 filters waiting at once, one more than the decoder holds; extraction must fail | written by `corpus.too_many_filters()` through `craft5.archive()`; no `expected.sha256` | `craft5.py` |
 | `fixtures/rar/rar5-bad-truncated-block/` | The first block says it is 100 bytes longer than the data that follows; extraction must fail | written by `corpus.truncated_block()` through `craft5.archive()`; no `expected.sha256` | `craft5.py` |
 | `fixtures/rar/rar5-bench-64m/` | 64 MiB of 4 KiB pages drawn from a set of 256, which the decompression benchmark extracts: 256 literal pages and 16384 long matches in a 1.1 MB archive | `rar7 a -m3 -ep <case>/archive.rar pages.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-blake2sp-multivolume/` | BLAKE2sp over a file split across volumes; only the last part holds the whole-file hash | `rar7 a -m0 -ep -htb -v16k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-blake2sp/` | BLAKE2sp file hashes (`-htb`) over inputs of many blocks, with no CRC32 | `rar7 a -m0 -ep -htb <case>/archive.rar big.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-blake2sp-multivolume/` | BLAKE2sp over a file split across volumes; only the last part holds the whole-file hash | `rar7 a -m0 -ep -htb -v16k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-blake2sp/` | BLAKE2sp file hashes (`-htb`) over inputs of many blocks, with no CRC32 | `rar7 a -m0 -ep -htb <case>/archive.rar big.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-compressed-encrypted-headers/` | Compressed data with encrypted headers; password `secret` | `rar7 a -m3 -ep -hpsecret <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-compressed-encrypted-multivolume/` | Compressed, encrypted and split: one CBC stream across volumes; password `secret` | `rar7 a -m3 -ep -v64k -psecret <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-compressed-encrypted/` | Compressed and encrypted data, plain headers; password `secret` | `rar7 a -m3 -ep -psecret <case>/archive.rar words.txt x86.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-compressed-multivolume/` | Compressed entry split across `.partN.rar` volumes; blocks straddle the volume boundaries | `rar7 a -m3 -ep -v64k <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-compressed/` | Compressed RAR5 entries: listed, but extraction reports `Compressed` until M8b | `rar7 a -m3 -ep <case>/archive.rar text.txt alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-compressed/` | Compressed RAR5 entries: listed, but extraction reports `Compressed` until M8b | `rar7 a -m3 -ep <case>/archive.rar text.txt alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-crafted-filters/` | Hand-written stream with every filter kind including ARM, which rar never writes: lengths 3 to 262143, one- and two-byte offsets, filters declared together and back to back, one spanning a block boundary, delta channels 1 to 32 | written by `corpus.crafted_filters()` through `craft5.archive()`; `expected.sha256` from `unrar7 x -md16g archive.rar out/` | `craft5.py` + RAR 7.23 `unrar` |
 | `fixtures/rar/rar5-crafted-matches/` | Hand-written stream with every length code and distance slot at both ends of its range, a 1.6 MB history, and the four-entry repeat cache in every position | written by `corpus.crafted_matches()` through `craft5.archive()`; `expected.sha256` from `unrar7 x -md16g archive.rar out/` | `craft5.py` + RAR 7.23 `unrar` |
 | `fixtures/rar/rar5-crafted-solid/` | Hand-written solid chain of three entries that reach into earlier entries and reuse the repeat distances and last length they leave behind | written by `corpus.crafted_solid()` through `craft5.archive()`; `expected.sha256` from `unrar7 x -md16g archive.rar out/` | `craft5.py` + RAR 7.23 `unrar` |
@@ -143,25 +180,25 @@ not be checked in.
 | `fixtures/rar/rar5-damaged-missing-middle-volume/` | Volume 3 absent | copy of `fixtures/rar/rar5-stored-multivolume/`, `archive.part3.rar` left out, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar5-damaged-solid-flipped-data/` | One bit flipped in the first entry of a solid chain, which every entry after it depends on | copy of `fixtures/rar/rar5-solid-m5/`, `archive.rar` bit 0 of byte 30000 flipped, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar5-damaged-truncated-volume/` | Volume 3 of 5 cut inside the file data | copy of `fixtures/rar/rar5-stored-multivolume/`, `archive.part3.rar` cut to 600 bytes, made by `make-fixtures.py` | patched copy; no `rar` run |
-| `fixtures/rar/rar5-data-constant/` | 3 MB of zeros and 2 MB of a ten-byte pattern: a handful of very long matches each | `rar7 a -m3 -ep <case>/archive.rar zeros.bin pattern.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-data-incompressible/` | Random bytes at -m3: rar stores them, so the entry is method 0 | `rar7 a -m3 -ep <case>/archive.rar random.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-data-constant/` | 3 MB of zeros and 2 MB of a ten-byte pattern: a handful of very long matches each | `rar7 a -m3 -ep <case>/archive.rar zeros-3m.bin pattern.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-data-incompressible/` | Random bytes at -m3: rar stores them, so the entry is method 0 | `rar7 a -m3 -ep <case>/archive.rar random-100k.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-data-tiny-solid/` | The same tiny entries in a solid chain | `rar7 a -s -m3 -ep <case>/archive.rar tiny-1.bin tiny-100.txt tiny-2k.txt empty.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-data-tiny/` | Entries of 1, 100 and 2000 bytes and an empty one, at -m3 | `rar7 a -m3 -ep <case>/archive.rar tiny-1.bin tiny-100.txt tiny-2k.txt empty.dat`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-dict-128k/` | 128 KiB dictionary over 600 KB of data, so the window wraps; decoders use at least 256 KiB | `rar7 a -m3 -md128k -ep <case>/archive.rar words.txt x86.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-dict-256m-small-data/` | 256 MiB requested over 300 KB of data: rar records 512 KiB, not 256 MiB | `rar7 a -m3 -md256m -ep <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-dict-256m/` | A real 256 MiB dictionary: 136 MB of zeros between two copies of a 3000-byte marker, so the second is a match 130 MiB back; the archive is 10 KB | `rar7 a -m3 -md256m -ep <case>/archive.rar far.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-dict-256m/` | A real 256 MiB dictionary: 136 MB of zeros between two copies of a 3000-byte marker, so the second is a match 130 MiB back; the archive is 10 KB | `rar7 a -m3 -md256m -ep <case>/archive.rar far-256m.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-dict-4608m-version1/` | Algorithm version 1 with a 4.5 GiB dictionary: 4.7 GB of zeros between two markers, a match 4.7 GB back (distance slots 64 and up); needs a raised dictionary cap and a 4.7 GB window, so its extraction test is ignored by default | `rar7 a -m1 -md8g -ep <case>/archive.rar huge.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-dict-4m/` | 4 MiB requested over 500 KB of data: rar records the 512 KiB it needs | `rar7 a -m3 -md4m -ep <case>/archive.rar words.txt bitmap.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-directories/` | Directory entries, an empty directory and nested files | `rar7 a -m0 -r <case>/archive.rar tree`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-empty-file/` | A zero-byte file, which has no data area | `rar7 a -m0 -ep <case>/archive.rar empty.dat beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-blake2sp/` | Encrypted data with BLAKE2sp hashes, which are HMAC-converted; password `secret` | `rar7 a -m0 -ep -htb -psecret <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-data/` | Encrypted data, plain headers; password `secret`; CRC32 values are HMAC-converted | `rar7 a -m0 -ep -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-headers-blake2sp/` | Encrypted headers with BLAKE2sp hashes; password `secret` | `rar7 a -m0 -ep -htb -hpsecret <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-headers-multivolume/` | Encrypted headers across five volumes, each with its own encryption header; password `secret` | `rar7 a -m0 -ep -hpsecret -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-headers/` | Encrypted headers and data (`-hp`); password `secret` | `rar7 a -m0 -ep -hpsecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-long-password/` | 130-character password; RAR keeps only the first 127 UTF-16 units | `rar7 a -m0 -ep -p0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 <case>/archive.rar beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-multivolume/` | Encrypted file whose AES blocks straddle volume boundaries; password `secret` | `rar7 a -m0 -ep -v1k -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-encrypted-unicode-password/` | Password with non-ASCII characters (`pässwörd☃`), hashed as UTF-8 | `rar7 a -m0 -ep -ppässwörd☃ <case>/archive.rar beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-directories/` | Directory entries, an empty directory and nested files | `rar7 a -m0 -r <case>/archive.rar tree`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-empty-file/` | A zero-byte file, which has no data area | `rar7 a -m0 -ep <case>/archive.rar empty.dat beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-blake2sp/` | Encrypted data with BLAKE2sp hashes, which are HMAC-converted; password `secret` | `rar7 a -m0 -ep -htb -psecret <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-data/` | Encrypted data, plain headers; password `secret`; CRC32 values are HMAC-converted | `rar7 a -m0 -ep -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-headers-blake2sp/` | Encrypted headers with BLAKE2sp hashes; password `secret` | `rar7 a -m0 -ep -htb -hpsecret <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-headers-multivolume/` | Encrypted headers across five volumes, each with its own encryption header; password `secret` | `rar7 a -m0 -ep -hpsecret -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-headers/` | Encrypted headers and data (`-hp`); password `secret` | `rar7 a -m0 -ep -hpsecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-long-password/` | 130-character password; RAR keeps only the first 127 UTF-16 units | `rar7 a -m0 -ep -p0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 <case>/archive.rar beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-multivolume/` | Encrypted file whose AES blocks straddle volume boundaries; password `secret` | `rar7 a -m0 -ep -v1k -psecret <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-encrypted-unicode-password/` | Password with non-ASCII characters (`pässwörd☃`), hashed as UTF-8 | `rar7 a -m0 -ep -ppässwörd☃ <case>/archive.rar beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-filter-delta-2ch/` | Delta filter forced to 2 channels | `rar7 a -m3 -mc2D+ -ep <case>/archive.rar audio16.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-filter-delta-3ch/` | Delta filter forced to 3 channels | `rar7 a -m3 -mc3D+ -ep <case>/archive.rar bitmap.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-filter-delta-4ch/` | Delta filter forced to 4 channels | `rar7 a -m3 -mc4D+ -ep <case>/archive.rar audio16.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
@@ -174,17 +211,17 @@ not be checked in.
 | `fixtures/rar/rar5-method-3/` | Method 3 (normal) on 300 KB of text | `rar7 a -m3 -ep <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-method-4/` | Method 4 (good) on 300 KB of text | `rar7 a -m4 -ep <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-method-5/` | Method 5 (best) on 300 KB of text | `rar7 a -m5 -ep <case>/archive.rar words.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-service-headers/` | Archive comment and recovery record service headers, which must be skipped | `rar7 a -m0 -ep -rr3 -z<case>/comment.txt <case>/archive.rar alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-service-headers/` | Archive comment and recovery record service headers, which must be skipped | `rar7 a -m0 -ep -rr3 -z<case>/comment.txt <case>/archive.rar alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-solid-dict128k/` | Solid archive whose window wraps while it moves from one entry to the next | `rar7 a -s -m3 -md128k -ep <case>/archive.rar words.txt words2.txt x86.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-solid-encrypted/` | Solid chain of encrypted entries, each with its own salt and IV; password `secret` | `rar7 a -s -m3 -ep -psecret <case>/archive.rar words.txt words2.txt x86.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-solid-m5/` | Solid archive at method 5 | `rar7 a -s -m5 -ep <case>/archive.rar words.txt words2.txt x86.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-solid-mixed/` | Solid archive of text, x86 code, audio, a bitmap, incompressible and constant data; later entries match earlier ones | `rar7 a -s -m3 -ep <case>/archive.rar words.txt words2.txt x86.bin audio16.bin bitmap.bin random.bin zeros.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-solid-mixed/` | Solid archive of text, x86 code, audio, a bitmap, incompressible and constant data; later entries match earlier ones | `rar7 a -s -m3 -ep <case>/archive.rar words.txt words2.txt x86.bin audio16.bin bitmap.bin random-100k.bin zeros-3m.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-solid-multivolume/` | Solid chain across volumes | `rar7 a -s -m3 -ep -v100k <case>/archive.rar words.txt words2.txt x86.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-solid-reused-tables/` | Solid chain whose second entry opens with a block that has no tables of its own: rar ends each entry with a block that carries the next entry's tables, so the decoder has to read to the block marked last and not stop when the output is complete | `rar7 a -s -m3 -ep <case>/archive.rar pattern.bin small.bin zeros.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-split-file/` | One 100000-byte file split across 53 volumes of 2 KiB; part numbers pass 10 | `rar7 a -m0 -ep -v2k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-stored-multivolume/` | Five `.partN.rar` volumes; `alpha.bin` spans volumes 1 to 4, `beta.txt` volumes 4 and 5 | `rar7 a -m0 -ep -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-stored/` | Single-volume stored RAR5 with CRC32 checksums | `rar7 a -m0 -ep <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/rar/rar5-symlink/` | A symlink entry (`-ol`), rejected as unsupported | `rar7 a -m0 -ol -ep <case>/archive.rar alpha.bin link`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-solid-reused-tables/` | Solid chain whose second entry opens with a block that has no tables of its own: rar ends each entry with a block that carries the next entry's tables, so the decoder has to read to the block marked last and not stop when the output is complete | `rar7 a -s -m3 -ep <case>/archive.rar pattern.bin small.bin zeros-3m.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-split-file/` | One 100000-byte file split across 53 volumes of 2 KiB; part numbers pass 10 | `rar7 a -m0 -ep -v2k <case>/archive.rar big.bin`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-stored-multivolume/` | Five `.partN.rar` volumes; `alpha.bin` spans volumes 1 to 4, `beta.txt` volumes 4 and 5 | `rar7 a -m0 -ep -v1k <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-stored/` | Single-volume stored RAR5 with CRC32 checksums | `rar7 a -m0 -ep <case>/archive.rar alpha.bin beta.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
+| `fixtures/rar/rar5-symlink/` | A symlink entry (`-ol`), rejected as unsupported | `rar7 a -m0 -ol -ep <case>/archive.rar alpha.bin link`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 | `fixtures/rar/rar5-traversal-absolute/` | Entry name `/tmp/evil.sh`; must be rejected | copy of `fixtures/rar/rar5-directories/`, `archive.rar` name `tree/top.txt` replaced by `/tmp/evil.sh` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar5-traversal-backslash-parent/` | Entry name `..\evil2.txt`; must be rejected | copy of `fixtures/rar/rar5-directories/`, `archive.rar` name `tree/top.txt` replaced by `..\evil2.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar5-traversal-drive/` | Entry name `C:\tempp.txt`; must be rejected | copy of `fixtures/rar/rar5-directories/`, `archive.rar` name `tree/top.txt` replaced by `C:\tempp.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
@@ -192,12 +229,7 @@ not be checked in.
 | `fixtures/rar/rar5-traversal-nested-parent/` | Entry name `../../ab.txt`; must be rejected | copy of `fixtures/rar/rar5-directories/`, `archive.rar` name `tree/top.txt` replaced by `../../ab.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar5-traversal-nul/` | Entry name with a NUL byte; must be rejected | copy of `fixtures/rar/rar5-directories/`, `archive.rar` name `tree/top.txt` replaced by `tree/to\0p.tx` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
 | `fixtures/rar/rar5-traversal-parent/` | Entry name `../toppp.txt`; must be rejected | copy of `fixtures/rar/rar5-directories/`, `archive.rar` name `tree/top.txt` replaced by `../toppp.txt` (same length), header CRC recomputed, made by `make-fixtures.py` | patched copy; no `rar` run |
-| `fixtures/rar/rar5-unicode-name/` | A UTF-8 file name with accents, a space and CJK characters | `rar7 a -m0 -ep <case>/archive.rar unicode-*.txt`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 7.23 |
-| `fixtures/yenc/all-byte-values/` | Every byte value ascending then descending (512 bytes), line length 64 | `y.post('all.bin', input, 64)` then framing, see below | node `yencode` 1.2.4 |
-| `fixtures/yenc/leading-dots/` | 2560 bytes of `0x04`, which encode to `.`, so every line starts with one. yencode escapes a leading dot as `=n`, so framing has nothing to double | `y.post('dots.bin', input)` then framing | node `yencode` 1.2.4 |
-| `fixtures/yenc/multipart-3-parts/` | A 2 MiB file in parts of 700000, 700000 and 697152 bytes; `=ypart` ranges, `pcrc32`, and a whole-file `crc32` on the last part. The input is not checked in; the test regenerates it | `y.multi_post('multipart.bin', 2097152, 3)` then `enc.encode(chunk)` per part, then framing | node `yencode` 1.2.4 |
-| `fixtures/yenc/name-spaces-non-ascii/` | A name with a leading and trailing space, interior spaces, `=`, a second ` name=`, and UTF-8 text (`é`, `★`) | `y.post(' my résumé = final ★ name=x.bin ', input)` then framing | node `yencode` 1.2.4 |
-| `fixtures/yenc/single-part-small/` | One article, 5000 pseudo-random bytes, `crc32` in `=yend` | `y.post('small.bin', input)` then framing | node `yencode` 1.2.4 |
+| `fixtures/rar/rar5-unicode-name/` | A UTF-8 file name with accents, a space and CJK characters | `rar7 a -m0 -ep <case>/archive.rar unicode-*.txt`, run in the content directory; `expected.sha256` from `unrar7 x -md16g -p<password> archive.rar out/` | RAR 7.23 |
 
 The NZB fixtures are text written by hand. A throwaway script assembled the ones that hold raw
 bytes (`latin1-subject`, `gzip-magic`, `utf8-bom`, `empty-file`) or repeat content
@@ -228,14 +260,24 @@ bytes:
 | `unicode-üñï 日本.txt` | 300 bytes of text |
 | `tree/` | `top.txt`, `dir-a/file1.txt`, `dir-a/sub/file2.bin`, and an empty `empty-dir/` |
 | `link` | symlink to `alpha.bin` |
+| `prose.txt`, `prose-2.txt` | 215575 and 86423 bytes of word salad drawn from one invented lexicon, so the second compresses against the first in a solid archive |
+| `code.x86`, `calls.x86` | 150000 bytes each of x86-like instructions with relative `E8` and `E9` operands; the calls of `calls.x86` go to 48 shared targets |
+| `wave.pcm` | 160000 bytes of 16-bit stereo samples (integer triangle waves plus noise) |
+| `image.rgb` | 138240 bytes: 180 rows of 256 24-bit pixels |
+| `table.dat` | 160000 bytes of 32-bit records with slowly rising fields |
+| `records.dat` | 640000 bytes of 16-byte records, whose matches reuse the same low distance bits |
+| `mixed.bin` | 202361 bytes: text, random, x86-like and 32-bit record segments in turn |
+| `far.bin` | 3345728 bytes: 100000 random bytes, 3 MiB of zeros, the same random bytes again |
+| `wrap.bin` | 5200000 bytes: a 100000-byte random block, 3.9 MB of zeros, the block, 1 MB of zeros, the block |
+| `zeros.bin`, `random.bin`, `one.txt`, `two.txt` | 2000000 zero bytes, 60000 random bytes, a 1-byte and a 2-byte file |
 | `words.txt`, `words2.txt` | 300000 and 120000 bytes of lower-case words from a made-up vocabulary; about 3 to 1 |
 | `x86.bin` | 200000 bytes of imitation x86 code: opcode-like bytes with `E8` calls and `E9` jumps to 40 function addresses |
 | `audio16.bin`, `audio24.bin`, `audio8.bin` | 150000, 100000 and 80000 bytes of interleaved integer PCM (stereo 16-bit, stereo 24-bit, mono 8-bit) |
 | `bitmap.bin` | 150000 bytes of 24-bit pixel rows, 160 pixels wide |
-| `zeros.bin`, `pattern.bin` | 3000000 zero bytes; 2000000 bytes of `abcdefghij` repeated |
-| `random.bin` | 100000 bytes of a SHA-256 counter stream, which rar cannot compress |
+| `zeros-3m.bin`, `pattern.bin` | 3000000 zero bytes; 2000000 bytes of `abcdefghij` repeated |
+| `random-100k.bin` | 100000 bytes of a SHA-256 counter stream, which rar cannot compress |
 | `tiny-1.bin`, `tiny-100.txt`, `tiny-2k.txt` | 1 byte, and 100 and 2000 bytes of the repeated line |
-| `far.bin` | made only for `rar5-dict-256m`: a 3000-byte marker, 130 MiB of zeros, the marker again and 500 bytes |
+| `far-256m.bin` | made only for `rar5-dict-256m`: a 3000-byte marker, 130 MiB of zeros, the marker again and 500 bytes |
 | `huge.bin` | made only for `rar5-dict-4608m-version1`: a 3000-byte marker, 4500 MiB of zeros, the marker and 500 bytes; the run needs 4.4 GiB of scratch disk and about a minute |
 
 Archives with a password use `secret`, except `rar5-encrypted-unicode-password`, which uses
@@ -268,6 +310,42 @@ reads 80 distance slots for every algorithm version 1 entry and 64 for version 0
 version 2 and up as an unknown method; and `rar` writes the `tables present` flag on every block,
 which is why the crafted blocks all carry tables (`unrar` decodes a block that omits them only
 when it is short).
+
+### Making rar emit each RAR 4 feature
+
+Recorded from rar 6.24 with `-ma4`; the tests in `crates/fusenet-rar/src/unpack3/tests.rs` pin
+what each fixture really contains, so a rar release that chooses differently shows up there.
+
+| To get | Use | Notes |
+|---|---|---|
+| LZ only | `-m1` to `-m5`, no `-mc` | `-m3` and up add delta filters by themselves on record-like data |
+| PPMd on everything | `-mct+`, optionally `-mc<order>:<MB>t+` | order 2 to 63, 1 to 128 MB; the model restarts when it fills, which the 1 MB fixture forces |
+| PPMd and LZ blocks mixed | `-mct` (no sign), with `-m5` | rar picks per block |
+| E8 filter | `-mce+` | forced for all data, even where rar would pick E8E9 |
+| E8E9 filter | no switch, on code whose calls and jumps repeat their targets | rar picks it itself; `-mce+` never gives it |
+| Delta filter | `-mc<n>d+` | `n` byte channels |
+| RGB filter | `-mcc+` | |
+| Audio filter | `-mc<n>a+` | `n` byte channels; on data that does not suit it rar stores the file instead |
+| Itanium filter | not possible | rar 6.24 documents `-mc` modules A, C, D, E and T; `-mci+` is accepted and ignored, and Itanium-like data never gets the filter |
+| A filter inside a PPMd block | not possible | rar keeps filters to LZ blocks; the synthetic tests cover it |
+| Dictionary size | `-md64k` to `-md4096k` | rar picks a size from the input otherwise |
+
+The `legacy` cases copy `expected.sha256` from their source: it records what the data is, though
+`unrar` cannot extract the patched copies (it decodes them as RAR 2.0 and reports a checksum error).
+
+### Randomized differential run
+
+`python3 -I fixtures/scripts/rar/rar4-campaign.py . <dir> <seed> <count>` makes a corpus of random
+RAR 4 archives (inputs from the generators above, random switches, each case with the hashes
+`unrar` extracted), and the ignored test `campaign_archives_match_unrar` decodes all of them:
+
+```sh
+FUSENET_RAR4_CAMPAIGN=<dir> cargo test -p fusenet-rar --release --lib -- --ignored campaign
+```
+
+It is not part of the default suite because it needs `rar` and `unrar`. A run of 2080 archives
+(seeds 1 to 5, 11 to 16 and 21 to 26) found the empty block that can end an entry, which the fixed
+corpus had not reached, and now decodes byte-identically.
 
 ## PAR2 fixtures
 
@@ -306,6 +384,7 @@ The `obfuscated` cases rename every file to the first 24 hex digits of the SHA-2
 with helpers in the script (valid MD5s are recomputed where a packet is added) and have no
 inputs. A fixture directory with no assertion in `crates/fusenet-par2/tests/fixtures.rs` fails
 that suite.
+
 ## yEnc fixtures
 
 Produced by node `yencode` 1.2.4 (CC0-1.0), used only through its documented API as a black box
@@ -408,3 +487,36 @@ function write(caseName, file, data) {
   write('leading-dots', 'article.yenc', frame(y.post('dots.bin', input)));
 }
 ```
+
+## NNTP TLS fixtures
+
+`fixtures/nntp/tls/` holds the certificates `fusenet-testserver` uses for its TLS mode and the
+`fusenet-nntp` tests trust as a custom root. They are test material: the server key is public on
+purpose, and nothing outside the test suite should ever trust the CA.
+
+| File | Content |
+|---|---|
+| `ca.pem` | Self-signed test CA (`CN = fusenet test CA`), EC P-256, `CA:TRUE, pathlen:0`, valid 2024-01-01 to 2124-01-01 (100 years) |
+| `server.pem` | Server certificate signed by that CA, `CN = localhost`, SAN `DNS:localhost, IP:127.0.0.1`, EKU `serverAuth`, same validity window |
+| `server.key` | Its private key, PKCS#8, EC P-256 with a named curve |
+
+The CA key is not kept: `sh fixtures/scripts/nntp/make-tls.sh <repo root>` makes everything again
+with a fresh CA and fresh keys, so regenerating means replacing all three files. The script runs
+these `openssl` commands (shown with `$work` for its scratch directory; the config file `$work/openssl.cnf`
+is written by the script and holds the extension sections `v3_ca` and `v3_leaf`):
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -out $work/ca.key
+openssl req -new -key $work/ca.key -config $work/openssl.cnf -out $work/ca.csr
+openssl ca -batch -config $work/openssl.cnf -selfsign -keyfile $work/ca.key -in $work/ca.csr \
+    -extensions v3_ca -startdate 20240101000000Z -enddate 21240101000000Z -notext -out fixtures/nntp/tls/ca.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -out fixtures/nntp/tls/server.key
+openssl req -new -key fixtures/nntp/tls/server.key -subj /CN=localhost -out $work/server.csr
+openssl ca -batch -config $work/openssl.cnf -cert fixtures/nntp/tls/ca.pem -keyfile $work/ca.key -in $work/server.csr \
+    -extensions v3_leaf -startdate 20240101000000Z -enddate 21240101000000Z -notext -out fixtures/nntp/tls/server.pem
+```
+
+Made with the LibreSSL 3.3.6 that ships with macOS (`/usr/bin/openssl`); OpenSSL 1.1 and later take the
+same commands. The window starts in 2024 so a CI clock that is behind the generating machine's still
+accepts the files. The named-curve option matters: LibreSSL writes explicit curve parameters
+otherwise, which rustls rejects.

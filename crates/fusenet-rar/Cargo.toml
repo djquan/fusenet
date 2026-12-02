@@ -15,6 +15,10 @@ pbkdf2.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 
+[features]
+# Exposes the decoders to the fuzz targets, which sit outside the crate. Not a supported API.
+fuzzing = []
+
 [dev-dependencies]
 criterion.workspace = true
 

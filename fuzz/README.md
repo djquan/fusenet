@@ -120,3 +120,58 @@ for f in fixtures/yenc/single-part-small fixtures/yenc/all-byte-values fixtures/
   { printf '\x00\x10\x00\x01\x07\x40\x03\x80\x11\x20'; cat "$f/article.yenc"; } > "fuzz/corpus/yenc_decode/$(basename "$f")"
 done
 ```
+
+## nntp_response
+
+Plays arbitrary bytes as an NNTP server to the client, over an in-memory pipe, and runs one
+request after another on the connection: the handshake, `BODY` into a sink that only finds the
+terminator, `BODY` into the real yEnc decoder, `STAT`, `GROUP`, `DATE` and `QUIT`. It fails on a
+panic, on a hang (the pipe closes after the input, so any wait is a bug), or if what the requests
+come to depends on how the stream is cut into reads: every input runs once through a pipe of
+1 to 4096 bytes and once through a 1 MiB pipe, and the outcomes must be identical.
+
+The first 3 bytes are control: two pick the pipe size (little-endian `u16`), and the low two bits
+of the third say whether the client logs in and whether it offers a group for the `412` retry.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run nntp_response -- -max_total_time=300 -rss_limit_mb=512 -max_len=65536
+```
+
+Seed the corpus with whole sessions built from the yEnc fixtures (a greeting, a login, two bodies
+and the single-line replies) and one `412` retry:
+
+```sh
+mkdir -p fuzz/corpus/nntp_response
+for f in fixtures/yenc/single-part-small fixtures/yenc/all-byte-values fixtures/yenc/name-spaces-non-ascii fixtures/yenc/leading-dots; do
+  { printf '\x40\x00\x03'; printf '200 ready\r\n381 pw\r\n281 ok\r\n222 0 <a@b> body\r\n'
+    cat "$f/article.yenc"; printf '222 0 <a@b> body\r\n'; cat "$f/article.yenc"
+    printf '223 0 <a@b>\r\n211 0 0 0 alt.test\r\n111 20260101000000\r\n205 bye\r\n'
+  } > "fuzz/corpus/nntp_response/$(basename "$f")"
+done
+printf '\x00\x00\x02200 hi\r\n412 no group\r\n211 1 1 1 alt.test\r\n430 gone\r\n430 gone\r\n430 gone\r\n' \
+  > fuzz/corpus/nntp_response/group-retry
+```
+
+## rar4_unpack
+
+Drives the RAR 2.9 / 3.x decoder directly on arbitrary bytes, so LZ blocks, PPMd blocks and filters
+are reachable without the container in the way. The first byte picks the dictionary (64 KiB
+shifted left by its low three bits) and whether the rest is two entries, the second solid. Four
+bytes give the first entry's unpacked size (cut to 4 MiB); a second entry takes its size from its
+first three bytes. The target asserts that nothing is written past the declared size, that success
+writes exactly that many bytes, and, for a quarter of the inputs, that feeding the packed stream a
+few bytes at a time changes nothing. PPMd memory is held to 8 MiB (`Unpack3::with_ppmd_limit`) so a
+model's allocation does not dominate; a header that asks for more is corrupt.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run rar4_unpack -- -max_total_time=3600 -rss_limit_mb=512 -max_len=32768
+```
+
+Seed the corpus from the RAR 4 fixtures (one seed per compressed entry, and two-entry seeds for
+solid runs):
+
+```sh
+python3 -I fixtures/scripts/rar/make-fuzz-seeds.py . fuzz/corpus/rar4_unpack
+```

@@ -7,5 +7,16 @@ license.workspace = true
 description = "Real NNTP server with fault injection for fusenet tests."
 publish = false
 
+[dependencies]
+fusenet-yenc.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net", "time", "io-util", "rt", "sync", "macros"] }
+tokio-rustls.workspace = true
+
+[dev-dependencies]
+fusenet-nzb.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
 [lints]
 workspace = true

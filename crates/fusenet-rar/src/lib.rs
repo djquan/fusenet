@@ -4,10 +4,11 @@
 //! volumes by their header volume numbers, and lists the merged [`Entry`] values.
 //! [`Archive::open_with`] does the same with [`OpenOptions`], which also set the largest
 //! dictionary an archive may ask this crate to allocate. [`Archive::extract`] streams one entry
-//! to a writer, decrypting RAR 5.0 data and decompressing RAR 5.0 methods 1 to 5 (LZ with
-//! Huffman coding, the delta, x86 and ARM filters, solid archives), and verifies its CRC32 or
-//! BLAKE2sp checksum. Stored (method 0) entries are extracted as they are; compressed RAR 4.x
-//! entries report [`Unsupported::Compressed`] until the RAR 4.x unpacker lands.
+//! to a writer, decrypting RAR 5.0 data and decompressing it, and verifies its CRC32 or BLAKE2sp
+//! checksum. RAR 5.0 methods 1 to 5 are LZ with Huffman coding, the delta, x86 and ARM filters,
+//! solid archives and dictionaries up to the cap; RAR 2.9 and 3.x are LZ and PPMd with the
+//! standard filters. Stored (method 0) entries are extracted as they are. RAR 4.x encryption and
+//! the RAR 1.5 and 2.0 methods report [`Unsupported`].
 //!
 //! Solid archives: entries are decoded in order, because each continues the dictionary of the
 //! one before. Extracting them in archive order decodes each once; asking for one out of order
@@ -25,11 +26,15 @@ pub mod blake2sp;
 mod crypto;
 mod cursor;
 mod error;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 mod model;
 mod naming;
 mod path;
 mod rar4;
 mod rar5;
+mod unpack3;
 mod unpack5;
 mod volume;
 

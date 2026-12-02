@@ -9,12 +9,14 @@ cargo-fuzz = true
 
 [dependencies]
 crc32fast = "1.5.6"
+fusenet-nntp = { path = "../crates/fusenet-nntp" }
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
 fusenet-par2 = { path = "../crates/fusenet-par2" }
-fusenet-rar = { path = "../crates/fusenet-rar" }
+fusenet-rar = { path = "../crates/fusenet-rar", features = ["fuzzing"] }
 fusenet-yenc = { path = "../crates/fusenet-yenc" }
 libfuzzer-sys = "0.4.13"
 md-5 = { version = "0.11.0", default-features = false }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "io-util", "macros"] }
 
 [[bin]]
 name = "nzb_parse"
@@ -38,8 +40,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rar4_unpack"
+path = "fuzz_targets/rar4_unpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "par2_scan"
 path = "fuzz_targets/par2_scan.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nntp_response"
+path = "fuzz_targets/nntp_response.rs"
 test = false
 doc = false
 bench = false

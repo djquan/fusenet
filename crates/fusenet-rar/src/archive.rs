@@ -5,6 +5,7 @@ use crate::blake2sp::Blake2sp;
 use crate::crypto::{Decryptor, KeyCache, Password, convert_blake2sp, convert_crc32};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
+use crate::unpack3::{self, Unpack3};
 use crate::unpack5::Unpack5;
 use crate::volume::{Encryption, Fail, FileCrypto, ParsedVolume, RawFile, read_exact_at};
 use crate::{rar4, rar5};
@@ -58,6 +59,9 @@ pub struct Archive<R> {
     password: Option<Password>,
     keys: KeyCache,
     unpacker: Option<Unpacker>,
+    /// The most memory a RAR 4.x PPMd model may take, which is the dictionary cap: a PPMd block
+    /// declares its own memory, up to 256 MiB, apart from the dictionary.
+    ppmd_limit: usize,
     /// The entry the live unpacker last decoded to the end, which is the state a solid entry
     /// that follows it continues from. `None` when there is none or a decode failed.
     decoded: Option<usize>,
@@ -68,10 +72,20 @@ pub struct Archive<R> {
 
 /// The decompressor of the archive's format, with the history of the entries decoded so far.
 enum Unpacker {
-    Rar5(Unpack5),
+    Rar4(Box<Unpack3>),
+    Rar5(Box<Unpack5>),
 }
 
 impl Unpacker {
+    fn new(format: Format, dictionary: u64, version: u8, ppmd_limit: usize) -> Self {
+        match format {
+            Format::Rar4 => Self::Rar4(Box::new(
+                Unpack3::new(dictionary).with_ppmd_limit(ppmd_limit),
+            )),
+            Format::Rar5 => Self::Rar5(Box::new(Unpack5::new(dictionary, version))),
+        }
+    }
+
     fn unpack(
         &mut self,
         packed: &mut dyn Read,
@@ -80,6 +94,7 @@ impl Unpacker {
         out: &mut dyn Write,
     ) -> Result<(), RarError> {
         match self {
+            Self::Rar4(unpack) => unpack.unpack(packed, unpacked_size, solid, out),
             Self::Rar5(unpack) => unpack.unpack(packed, unpacked_size, solid, out),
         }
     }
@@ -174,6 +189,7 @@ impl<R: Read + Seek> Archive<R> {
             password,
             keys,
             unpacker: None,
+            ppmd_limit: usize::try_from(options.dictionary_cap).unwrap_or(usize::MAX),
             decoded: None,
             #[cfg(test)]
             coverage: crate::unpack5::Coverage::default(),
@@ -205,12 +221,15 @@ impl<R: Read + Seek> Archive<R> {
     ///
     /// # Errors
     ///
-    /// [`RarError::UnsupportedArchive`] for compressed RAR 4 entries and RAR 4 encrypted
-    /// entries, [`RarError::PasswordRequired`] and [`RarError::WrongPassword`] for encrypted
+    /// [`RarError::UnsupportedArchive`] for RAR 4 encrypted entries, for compressed entries
+    /// that need the RAR 1.5 or 2.0 methods or a newer algorithm version, and for RAR 4 filters
+    /// this crate does not recognise, [`RarError::PasswordRequired`] and [`RarError::WrongPassword`] for encrypted
     /// data, [`RarError::Truncated`] when a volume is shorter than its headers said,
     /// [`RarError::Corrupt`] when compressed data is invalid (its `volume` is the one the entry
     /// starts in, because a decoder cannot tell where in a split entry the bad bytes were),
-    /// and [`RarError::Io`] for read and write failures.
+    /// [`RarError::Truncated`] also when the compressed data ends before the entry does (its
+    /// `volume` is the one the packed data ran out in), and [`RarError::Io`] for read and write
+    /// failures.
     pub fn extract(&mut self, index: usize, out: &mut impl Write) -> Result<(), RarError> {
         let entry = self
             .entries
@@ -222,11 +241,6 @@ impl<R: Read + Seek> Archive<R> {
         let (method, unpacked_size, checksum) = (entry.method, entry.unpacked_size, entry.checksum);
         let compressed = method != Method::Stored;
         if compressed {
-            if self.format == Format::Rar4 {
-                return Err(RarError::UnsupportedArchive {
-                    reason: Unsupported::Compressed,
-                });
-            }
             self.prepare_unpacker(index)?;
         }
         let (decryptor, hash_key) = self.open_stream(index)?;
@@ -314,6 +328,7 @@ impl<R: Read + Seek> Archive<R> {
         let entry = &self.entries[index];
         let record = &self.records[index];
         let first_volume = record.parts.first().map_or(0, |p| p.volume);
+        let last_volume = record.parts.last().map_or(0, |p| p.volume);
         let (version, dictionary) = match entry.method {
             Method::Compressed {
                 version,
@@ -321,26 +336,36 @@ impl<R: Read + Seek> Archive<R> {
             } => (version, dictionary),
             Method::Stored => (0, 0),
         };
-        if version > MAX_RAR5_VERSION {
-            return Err(RarError::UnsupportedArchive {
-                reason: Unsupported::CompressionVersion(version),
-            });
+        match self.format {
+            Format::Rar4 => unpack3::check_version(version)?,
+            Format::Rar5 if version > MAX_RAR5_VERSION => {
+                return Err(RarError::UnsupportedArchive {
+                    reason: Unsupported::CompressionVersion(version),
+                });
+            }
+            Format::Rar5 => {}
         }
+        let (format, ppmd_limit) = (self.format, self.ppmd_limit);
         let unpacker = self
             .unpacker
-            .get_or_insert_with(|| Unpacker::Rar5(Unpack5::new(dictionary, version)));
+            .get_or_insert_with(|| Unpacker::new(format, dictionary, version, ppmd_limit));
         let mut packed = PackedReader::new(&mut self.volumes, &record.parts, decryptor);
         let result = unpacker.unpack(&mut packed, entry.unpacked_size, entry.solid, out);
         #[cfg(test)]
-        {
-            let Unpacker::Rar5(unpack) = unpacker;
+        if let Unpacker::Rar5(unpack) = unpacker {
             self.coverage.add(unpack.take_coverage());
         }
+        // A decoder reads one byte stream and cannot say which volume of a split entry a bad or
+        // missing byte was in. Corrupt data is reported against the volume the entry starts in,
+        // and a stream that ends early against the volume where its packed data ran out.
         result.map_err(|e| {
             packed.failure.take().unwrap_or(match e {
                 RarError::Corrupt { volume: 0, reason } => RarError::Corrupt {
                     volume: first_volume,
                     reason,
+                },
+                RarError::Truncated { volume: 0 } => RarError::Truncated {
+                    volume: last_volume,
                 },
                 other => other,
             })
@@ -349,10 +374,10 @@ impl<R: Read + Seek> Archive<R> {
 
     #[cfg(test)]
     fn window_allocated(&self) -> usize {
-        self.unpacker.as_ref().map_or(0, |u| {
-            let Unpacker::Rar5(unpack) = u;
-            unpack.window_allocated()
-        })
+        match &self.unpacker {
+            Some(Unpacker::Rar5(unpack)) => unpack.window_allocated(),
+            _ => 0,
+        }
     }
 
     /// Whether entry `index` is a file whose data goes through the dictionary.
@@ -394,7 +419,9 @@ impl<R: Read + Seek> Archive<R> {
             } = self.entries[index].method
             {
                 dictionary = dictionary.max(d);
-                version = version.max(v.min(MAX_RAR5_VERSION));
+                if self.format == Format::Rar5 {
+                    version = version.max(v.min(MAX_RAR5_VERSION));
+                }
             }
             member = self
                 .next_member(index)
@@ -405,7 +432,12 @@ impl<R: Read + Seek> Archive<R> {
 
     fn start_chain(&mut self, head: usize) {
         let (dictionary, version) = self.chain_parameters(head);
-        self.unpacker = Some(Unpacker::Rar5(Unpack5::new(dictionary, version)));
+        self.unpacker = Some(Unpacker::new(
+            self.format,
+            dictionary,
+            version,
+            self.ppmd_limit,
+        ));
         self.decoded = None;
     }
 
