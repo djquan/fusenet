@@ -35,7 +35,7 @@ impl BitWriter {
         }
     }
 
-    fn align(&mut self) {
+    pub(super) fn align(&mut self) {
         self.used = 0;
     }
 }

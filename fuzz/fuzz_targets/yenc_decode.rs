@@ -60,7 +60,14 @@ fuzz_target!(|data: &[u8]| {
     let oracle = decode(Kernel::Scalar, stream, &chunk_sizes, capacity);
     let whole = decode(Kernel::Scalar, stream, &[usize::MAX], capacity);
     assert_eq!(oracle, whole);
-    for kernel in Kernel::ALL.into_iter().filter(|&k| k != Kernel::Scalar && k.is_supported()) {
-        assert_eq!(decode(kernel, stream, &chunk_sizes, capacity), oracle, "{kernel:?}");
+    for kernel in Kernel::ALL
+        .into_iter()
+        .filter(|&k| k != Kernel::Scalar && k.is_supported())
+    {
+        assert_eq!(
+            decode(kernel, stream, &chunk_sizes, capacity),
+            oracle,
+            "{kernel:?}"
+        );
     }
 });

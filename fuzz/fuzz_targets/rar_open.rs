@@ -77,15 +77,23 @@ fn repair_rar5(buf: &mut [u8]) {
         }
         let crc = crc32fast::hash(&buf[pos + 4..end]);
         buf[pos..pos + 4].copy_from_slice(&crc.to_le_bytes());
-        let Some((kind, p)) = vint(buf, body, 10) else { return };
-        let Some((flags, mut p)) = vint(buf, p, 10) else { return };
+        let Some((kind, p)) = vint(buf, body, 10) else {
+            return;
+        };
+        let Some((flags, mut p)) = vint(buf, p, 10) else {
+            return;
+        };
         if flags & 1 != 0 {
-            let Some((_, next)) = vint(buf, p, 10) else { return };
+            let Some((_, next)) = vint(buf, p, 10) else {
+                return;
+            };
             p = next;
         }
         let mut data = 0u64;
         if flags & 2 != 0 {
-            let Some((d, _)) = vint(buf, p, 10) else { return };
+            let Some((d, _)) = vint(buf, p, 10) else {
+                return;
+            };
             data = d;
         }
         if kind == 5 {

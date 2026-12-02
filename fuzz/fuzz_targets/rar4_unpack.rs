@@ -14,7 +14,10 @@ struct Bounded {
 impl Write for Bounded {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.data.extend_from_slice(buf);
-        assert!(self.data.len() as u64 <= self.limit, "wrote past unpacked_size");
+        assert!(
+            self.data.len() as u64 <= self.limit,
+            "wrote past unpacked_size"
+        );
         Ok(buf.len())
     }
 
@@ -32,7 +35,9 @@ struct Drip<'a> {
 impl Read for Drip<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         const STEPS: [usize; 6] = [1, 2, 3, 5, 8, 13];
-        let n = STEPS[self.step % STEPS.len()].min(buf.len()).min(self.data.len());
+        let n = STEPS[self.step % STEPS.len()]
+            .min(buf.len())
+            .min(self.data.len());
         self.step += 1;
         buf[..n].copy_from_slice(&self.data[..n]);
         self.data = &self.data[n..];
@@ -47,14 +52,29 @@ fn run(dictionary: u64, entries: &[(&[u8], u64, bool)], drip: bool) -> Vec<Outco
     let mut decoder = Unpack3::new(dictionary);
     let mut outcomes = Vec::new();
     for &(packed, size, solid) in entries {
-        let mut sink = Bounded { limit: size, data: Vec::new() };
+        let mut sink = Bounded {
+            limit: size,
+            data: Vec::new(),
+        };
         let result = if drip {
-            decoder.unpack(&mut Drip { data: packed, step: 0 }, size, solid, &mut sink)
+            decoder.unpack(
+                &mut Drip {
+                    data: packed,
+                    step: 0,
+                },
+                size,
+                solid,
+                &mut sink,
+            )
         } else {
             decoder.unpack(&mut &packed[..], size, solid, &mut sink)
         };
         if result.is_ok() {
-            assert_eq!(sink.data.len() as u64, size, "success must write the whole entry");
+            assert_eq!(
+                sink.data.len() as u64,
+                size,
+                "success must write the whole entry"
+            );
         }
         let failed = result.is_err();
         outcomes.push((result.map_err(|e| format!("{e:?}")), sink.data));
@@ -91,6 +111,9 @@ fuzz_target!(|data: &[u8]| {
     // Decoding twice costs as much again, so a quarter of the inputs check chunking.
     if data.len() % 4 == 0 {
         let dripped = run(dictionary, &entries, true);
-        assert_eq!(whole, dripped, "the result depends on how the input is chunked");
+        assert_eq!(
+            whole, dripped,
+            "the result depends on how the input is chunked"
+        );
     }
 });

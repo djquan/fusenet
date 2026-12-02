@@ -500,16 +500,7 @@ mod tests {
     #[test]
     fn a_real_filesystem_refuses_an_absurd_demand_and_accepts_none() {
         let dir = std::env::temp_dir();
-        let huge = Demand::of(
-            &Plan::build(
-                nzb(&[("a.bin", &[u64::MAX / 4, u64::MAX / 4])]),
-                PostProcess::Repair,
-            )
-            .unwrap(),
-            &Resume::default(),
-            PostProcess::Repair,
-        );
-        assert!(shortfall(huge, measure(&dir, &dir)).is_some());
+        assert!(shortfall(need(u64::MAX, u64::MAX), measure(&dir, &dir)).is_some());
         assert!(shortfall(need(0, 0), measure(&dir, &dir)).is_none());
     }
 
