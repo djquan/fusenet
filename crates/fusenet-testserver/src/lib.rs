@@ -14,7 +14,7 @@ mod synthetic;
 mod tamper;
 mod tls;
 
-pub use faults::{BODY_ORDER_LIMIT, Faults, Stats};
+pub use faults::{BODY_ORDER_LIMIT, CONNECTION_TIMES_LIMIT, Faults, Stats};
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};
 pub use tls::test_ca_der;

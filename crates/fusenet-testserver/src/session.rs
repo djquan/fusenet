@@ -84,6 +84,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
                 )
                 .await;
         };
+        if faults.close_new_sessions {
+            return Ok(());
+        }
         if faults.stall_greeting {
             park(&mut self.reader).await;
             return Ok(());
@@ -230,16 +233,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             self.reply(faults, 412, "No newsgroup selected").await?;
             return Ok(Flow::Continue);
         };
-        self.shared.record(|stats| {
+        let at = self.shared.elapsed();
+        let attempt = self.shared.record(|stats| {
             if body && stats.body_order.len() < BODY_ORDER_LIMIT {
                 stats.body_order.push(id.to_owned());
+                stats.body_times.push(at);
             }
             let counts = if body {
                 &mut stats.bodies
             } else {
                 &mut stats.stats
             };
-            *counts.entry(id.to_owned()).or_insert(0) += 1;
+            let count = counts.entry(id.to_owned()).or_insert(0);
+            *count += 1;
+            *count
         });
         if body {
             let number = self.shared.next_body_number();
@@ -251,6 +258,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
                     .await?;
                 return Ok(Flow::Close);
             }
+        }
+        if body
+            && faults
+                .drop_first_bodies
+                .get(id)
+                .is_some_and(|&dropped| attempt <= u64::from(dropped))
+        {
+            return Ok(Flow::Close);
         }
         if let Some((code, text)) = faults.respond_with.get(id) {
             self.reply(faults, *code, text).await?;

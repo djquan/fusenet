@@ -4,14 +4,14 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_rustls::TlsAcceptor;
 
-use crate::faults::{Faults, Stats};
+use crate::faults::{CONNECTION_TIMES_LIMIT, Faults, Stats};
 use crate::session;
 use crate::source::ArticleSource;
 use crate::tls;
@@ -59,6 +59,7 @@ pub(crate) struct Shared {
     open: AtomicU64,
     bodies_requested: AtomicU64,
     cache: Option<ArticleCache>,
+    started: Instant,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -77,7 +78,13 @@ impl Shared {
             open: AtomicU64::new(0),
             bodies_requested: AtomicU64::new(0),
             cache: config.cache_articles.then(|| Mutex::new(HashMap::new())),
+            started: Instant::now(),
         }
+    }
+
+    /// Time since the server started.
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.started.elapsed()
     }
 
     pub(crate) fn faults(&self) -> Arc<Faults> {
@@ -109,9 +116,13 @@ impl Shared {
             self.record(|stats| stats.connections_refused += 1);
             return None;
         }
+        let at = self.elapsed();
         self.record(|stats| {
             stats.connections_opened += 1;
             stats.peak_connections = stats.peak_connections.max(open);
+            if stats.connection_times.len() < CONNECTION_TIMES_LIMIT {
+                stats.connection_times.push(at);
+            }
         });
         Some(slot)
     }
