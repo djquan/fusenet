@@ -265,6 +265,7 @@ impl Unpack3 {
         self.lz = Lz::new();
         self.ppmd.escape = 2;
         self.ppmd.range = None;
+        self.ppmd.model.forget();
         self.filters.clear();
         self.mode = Mode::Lz;
         self.need_table = true;

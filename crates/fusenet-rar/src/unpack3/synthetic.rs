@@ -1206,6 +1206,27 @@ fn a_solid_ppmd_entry_continues_the_model() {
 }
 
 #[test]
+fn a_fresh_entry_cannot_continue_the_model_of_an_earlier_one() {
+    let mut s = Stream::new();
+    s.ppmd_block(Some(6), None);
+    s.ppmd_bytes(b"first entry");
+    s.ppmd_end(2);
+    let first = s.next_entry();
+    s.ppmd_block(None, None);
+    s.ppmd_bytes(b"second entry");
+    s.ppmd_end(2);
+    let (second, _) = s.finish();
+    let mut decoder = Unpack3::new(1 << 20);
+    decode(&mut decoder, &first, 11, false).0.unwrap();
+    // Solid: the model carries over. Not solid: there is none, and the stream says to use it.
+    let (result, _) = decode(&mut decoder, &second, 12, false);
+    assert!(
+        result.is_err_and(|e| corrupt(CorruptReason::Rar4Ppmd)(&e)),
+        "a block without a reset needs a model from the same run"
+    );
+}
+
+#[test]
 fn bad_ppmd_blocks_are_corrupt() {
     // A block without a reset flag, before any model exists.
     let mut s = Stream::new();

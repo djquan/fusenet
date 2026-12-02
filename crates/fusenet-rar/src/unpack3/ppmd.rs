@@ -246,6 +246,12 @@ impl Ppmd {
         })
     }
 
+    /// Drops the model but keeps its memory for the next one, so that a block without a reset
+    /// flag cannot continue a model from another run.
+    pub(super) fn forget(&mut self) {
+        self.size = 0;
+    }
+
     /// Whether a model exists to continue, as a block without a reset flag needs.
     pub(super) fn is_ready(&self) -> bool {
         self.size != 0
