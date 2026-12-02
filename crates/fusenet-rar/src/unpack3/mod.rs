@@ -45,6 +45,8 @@ const MAX_WINDOW: usize = 4 * 1024 * 1024;
 const SLACK: u64 = 300;
 /// How much output is gathered before it is written.
 const CHUNK: u64 = 64 * 1024;
+/// Blocks that may follow an entry's last byte before its end marker; RAR writes at most one.
+const MAX_TRAILING_BLOCKS: usize = 16;
 
 const MAIN_SYMBOLS: usize = 299;
 const OFFSET_SYMBOLS: usize = 60;
@@ -154,6 +156,7 @@ pub(super) struct Stats {
     pub(super) ppmd_long_matches: u32,
     pub(super) ppmd_repeats: u32,
     pub(super) ppmd_escaped_escapes: u32,
+    pub(super) trailing_blocks: u32,
 }
 
 /// The state of the PPMd block type, which like the LZ one outlives a block and an entry.
@@ -324,40 +327,58 @@ impl Unpack3 {
         Ok(())
     }
 
-    /// Reads the end-of-entry marker that follows the last byte of an entry. It matters for the
-    /// next solid entry: a PPMd marker is two more symbols the model learns from, and an LZ
-    /// marker says whether a table header follows. RAR starts every entry with a header, which
-    /// is what is assumed when the marker cannot be read.
+    /// Reads what follows the last byte of an entry, up to and including the end-of-entry
+    /// marker. The marker matters for the next solid entry: a PPMd marker is two more symbols
+    /// the model learns from, and an LZ marker says whether a table header follows. A block can
+    /// also end exactly at the last byte and be followed by an empty one that holds only the
+    /// marker. RAR starts every entry with a header, which is what is assumed when the marker
+    /// cannot be read.
     fn finish_entry(&mut self, br: &mut BitReader<'_>) {
-        let mut new_table = true;
-        if !self.need_table {
+        for _ in 0..MAX_TRAILING_BLOCKS {
+            if self.need_table && self.read_block_header(br).is_err() {
+                break;
+            }
             match self.mode {
                 Mode::Lz => {
-                    if let Some(tables) = self.lz.tables.as_ref()
-                        && matches!(tables.main.decode(br), Ok(256))
-                    {
-                        let first = br.read(1).unwrap_or(1);
-                        let second = if first == 1 {
-                            1
-                        } else {
-                            br.read(1).unwrap_or(1)
-                        };
-                        new_table = second == 1 || br.overrun();
+                    let Some(tables) = self.lz.tables.as_ref() else {
+                        break;
+                    };
+                    if !matches!(tables.main.decode(br), Ok(256)) || br.overrun() {
+                        break;
                     }
+                    if br.read(1).unwrap_or(1) == 1 {
+                        #[cfg(test)]
+                        {
+                            self.stats.trailing_blocks += 1;
+                        }
+                        self.need_table = true;
+                        continue;
+                    }
+                    let header_follows = br.read(1).unwrap_or(1) == 1 || br.overrun();
+                    self.need_table = header_follows;
+                    return;
                 }
                 Mode::Ppmd => {
-                    if let Some(range) = self.ppmd.range.as_mut()
-                        && matches!(
-                            self.ppmd.model.decode_symbol(range, br),
-                            Ok(symbol) if symbol == self.ppmd.escape
-                        )
-                    {
-                        let _ = self.ppmd.model.decode_symbol(range, br);
+                    let Some(range) = self.ppmd.range.as_mut() else {
+                        break;
+                    };
+                    let model = &mut self.ppmd.model;
+                    if !matches!(model.decode_symbol(range, br), Ok(s) if s == self.ppmd.escape) {
+                        break;
                     }
+                    if matches!(model.decode_symbol(range, br), Ok(0)) {
+                        #[cfg(test)]
+                        {
+                            self.stats.trailing_blocks += 1;
+                        }
+                        self.need_table = true;
+                        continue;
+                    }
+                    break;
                 }
             }
         }
-        self.need_table = new_table;
+        self.need_table = true;
     }
 
     /// Writes the decoded bytes in `[from, to)` to `out`.

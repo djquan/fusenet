@@ -372,6 +372,64 @@ fn a_solid_entry_continues_the_window_distances_and_tables() {
 }
 
 #[test]
+fn an_empty_block_before_the_end_marker_leaves_the_next_entry_without_a_header() {
+    // rar ends an entry whose data stops at a block boundary with `end of block, table follows`,
+    // a table, and the end marker. The next entry continues with that table and no header.
+    let mut s = Stream::new();
+    s.table();
+    s.literals(&noise(29, 120));
+    s.end_of_block(true, true);
+    s.table_keeping();
+    s.end_of_block(false, false);
+    let first = s.next_entry();
+    let first_expected = s.history.clone();
+    s.literals(b"no header here");
+    s.matched(100, 30);
+    s.end_of_block(false, true);
+    let (second, expected) = s.finish();
+
+    let mut decoder = Unpack3::new(1 << 20);
+    let (r, out) = decode(&mut decoder, &first, first_expected.len() as u64, false);
+    r.unwrap();
+    assert_eq!(out, first_expected);
+    let (r, out) = decode(&mut decoder, &second, expected.len() as u64, true);
+    r.unwrap();
+    assert_eq!(out, expected);
+    assert_eq!(decoder.stats().trailing_blocks, 1);
+}
+
+#[test]
+fn a_trailing_ppmd_block_teaches_the_model_both_markers() {
+    let text: Vec<u8> = b"jackdaws love my big sphinx of quartz. "
+        .iter()
+        .copied()
+        .cycle()
+        .take(3000)
+        .collect();
+    let mut s = Stream::new();
+    s.ppmd_block(Some(6), None);
+    s.ppmd_bytes(&text);
+    s.ppmd_end(0); // another block header follows the data
+    s.ppmd_block(None, None);
+    s.ppmd_end(2);
+    let first = s.next_entry();
+    let first_expected = s.history.clone();
+    s.ppmd_block(None, None);
+    s.ppmd_bytes(&text);
+    s.ppmd_end(2);
+    let (second, expected) = s.finish();
+
+    let mut decoder = Unpack3::new(1 << 20);
+    let (r, out) = decode(&mut decoder, &first, first_expected.len() as u64, false);
+    r.unwrap();
+    assert_eq!(out, first_expected);
+    let (r, out) = decode(&mut decoder, &second, expected.len() as u64, true);
+    r.unwrap();
+    assert_eq!(out, expected);
+    assert_eq!(decoder.stats().trailing_blocks, 1);
+}
+
+#[test]
 fn a_solid_entry_that_starts_with_a_header_reads_it() {
     let mut s = Stream::new();
     s.table();

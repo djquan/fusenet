@@ -187,6 +187,7 @@ const REQUIRED: &[&str] = &[
     "rar4-lz-solid",
     "rar4-lz-solid-multivolume",
     "rar4-lz-wrap",
+    "rar4-lz-solid-delta",
     "rar4-lz-solid-incompressible",
 ];
 
@@ -258,6 +259,11 @@ fn ppmd_fixtures_cover_their_paths() {
     // that keeps the code lengths of the last LZ table, and by a PPMd one that keeps the model.
     let auto = decode_case("rar4-ppmd-solid-auto").unwrap().stats;
     assert!(auto.lz_blocks >= 2 && auto.ppmd_blocks >= 3, "{auto:?}");
+
+    // rar ends an entry with an empty block before the end marker, and the entries after it
+    // start without a table header.
+    let delta = decode_case("rar4-lz-solid-delta").unwrap().stats;
+    assert!(delta.trailing_blocks >= 2, "{delta:?}");
 
     // An LZ block defines a filter and a PPMd block follows it.
     let mixed = decode_case("rar4-filter-then-ppmd").unwrap();

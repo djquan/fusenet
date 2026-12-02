@@ -67,6 +67,7 @@ const CASES: &[(&str, Case)] = &[
     ("rar4-lz-records", rar4_lz_records),
     ("rar4-lz-wrap", rar4_lz_wrap),
     ("rar4-lz-solid", rar4_lz_solid),
+    ("rar4-lz-solid-delta", rar4_lz_solid_delta),
     ("rar4-lz-solid-incompressible", rar4_lz_solid_incompressible),
     ("rar4-lz-solid-multivolume", rar4_lz_solid_multivolume),
     ("rar4-filter-then-ppmd", rar4_filter_then_ppmd),
@@ -706,6 +707,20 @@ fn rar4_lz_solid() {
             table().rar29(5).solid(),
             file("prose-2.txt", 86_423).rar29(5).solid(),
             prose().rar29(5).solid(),
+        ],
+    );
+}
+
+fn rar4_lz_solid_delta() {
+    succeeds(
+        "rar4-lz-solid-delta",
+        None,
+        Format::Rar4,
+        &[
+            prose().rar29(4),
+            file("prose-2.txt", 86_423).rar29(4).solid(),
+            table().rar29(4).solid(),
+            file("one.txt", 1).rar29(4).solid(),
         ],
     );
 }

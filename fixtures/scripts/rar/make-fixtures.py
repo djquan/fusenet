@@ -304,6 +304,8 @@ BUILT = [
      "Solid LZ: later files match earlier ones, and the window carries over"),
     ("rar4-lz-solid-incompressible", "rar6", "a -ma4 -m5 -s -ep OUT/archive.rar prose.txt random.bin table.dat",
      "Solid LZ with an incompressible file, which rar still codes as compressed data inside a solid chain"),
+    ("rar4-lz-solid-delta", "rar6", "a -ma4 -m3 -s -ds -mc2d+ -ep OUT/archive.rar prose.txt prose-2.txt table.dat one.txt",
+     "Solid LZ with the delta filter forced on, where rar ends an entry with an empty block before the end marker, so the next entry has no table header"),
     ("rar4-lz-multivolume", "rar6", "a -ma4 -m3 -vn -v16k -ep OUT/archive.rar prose.txt table.dat",
      "Compressed LZ data split across volumes (`.rar`, `.r00`, ...), entries continuing between volumes"),
     ("rar4-lz-solid-multivolume", "rar6", "a -ma4 -m3 -s -v24k -ep OUT/archive.rar prose.txt prose-2.txt table.dat",
