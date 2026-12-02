@@ -9,7 +9,7 @@
 pub(super) enum Kind {
     /// Bytes are stored per channel as differences from the previous byte of that channel;
     /// the channels are stored one after another.
-    Delta { channels: usize },
+    Delta { channels: u8 },
     /// x86 `CALL` (0xE8) operands turned from absolute into relative addresses.
     X86,
     /// Like [`Kind::X86`], and also `JMP` (0xE9).
@@ -31,7 +31,7 @@ pub(super) struct Filter {
 /// entry. `scratch` is working space for the filters that cannot run in place.
 pub(super) fn apply(kind: Kind, start: u64, data: &mut [u8], scratch: &mut Vec<u8>) {
     match kind {
-        Kind::Delta { channels } => delta(channels, data, scratch),
+        Kind::Delta { channels } => delta(usize::from(channels), data, scratch),
         Kind::X86 => x86(data, start, false),
         Kind::X86WithJumps => x86(data, start, true),
         Kind::Arm => arm(data, start),
@@ -134,11 +134,11 @@ mod tests {
     #[test]
     fn delta_is_the_inverse_of_a_straightforward_encoder() {
         let original: Vec<u8> = (0..1000u32).map(|i| (i * i / 7 + i) as u8).collect();
-        for channels in 1..=7usize {
+        for channels in 1..=7u8 {
             let mut encoded = Vec::new();
-            for channel in 0..channels {
+            for channel in 0..usize::from(channels) {
                 let mut previous = 0u8;
-                for &byte in original.iter().skip(channel).step_by(channels) {
+                for &byte in original.iter().skip(channel).step_by(usize::from(channels)) {
                     encoded.push(previous.wrapping_sub(byte));
                     previous = byte;
                 }

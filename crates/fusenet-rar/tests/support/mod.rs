@@ -274,3 +274,41 @@ pub fn simple4(files: &[File4<'_>]) -> Vec<u8> {
     parts.push(end4(false, None));
     archive4(&parts)
 }
+
+/// Splits a RAR 5 archive into its blocks, each with its data area.
+pub fn blocks5(bytes: &[u8]) -> Vec<(u64, Vec<u8>)> {
+    fn vint(bytes: &[u8], at: &mut usize) -> u64 {
+        let mut value = 0u64;
+        let mut shift = 0;
+        loop {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                return value;
+            }
+            shift += 7;
+        }
+    }
+    let mut blocks = Vec::new();
+    let mut pos = SIG5.len();
+    while pos < bytes.len() {
+        let start = pos;
+        let mut at = pos + 4;
+        let size = vint(bytes, &mut at) as usize;
+        let body_start = at;
+        let kind = vint(bytes, &mut at);
+        let flags = vint(bytes, &mut at);
+        if flags & 1 != 0 {
+            vint(bytes, &mut at);
+        }
+        let data = if flags & 2 != 0 {
+            vint(bytes, &mut at) as usize
+        } else {
+            0
+        };
+        pos = body_start + size + data;
+        blocks.push((kind, bytes[start..pos].to_vec()));
+    }
+    blocks
+}

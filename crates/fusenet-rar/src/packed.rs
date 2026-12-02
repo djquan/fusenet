@@ -33,9 +33,6 @@ pub(crate) struct PackedReader<'a, S: VolumeSource> {
     ready: usize,
     end: usize,
     carry: usize,
-    /// Why a read failed, in the terms of [`RarError`]. The `io::Error` a failed read returns
-    /// cannot say that.
-    pub(crate) failure: Option<RarError>,
 }
 
 impl<'a, S: VolumeSource> PackedReader<'a, S> {
@@ -52,7 +49,6 @@ impl<'a, S: VolumeSource> PackedReader<'a, S> {
             ready: 0,
             end: 0,
             carry: 0,
-            failure: None,
         }
     }
 
@@ -117,16 +113,23 @@ impl<S: VolumeSource> Read for PackedReader<'_, S> {
             match self.refill() {
                 Ok(true) => {}
                 Ok(false) => return Ok(0),
-                Err(e) => {
-                    self.failure = Some(e);
-                    return Err(io::Error::other("a volume could not be read"));
-                }
+                // The `RarError` rides in the `io::Error`; see [`read_failure`].
+                Err(e) => return Err(io::Error::other(e)),
             }
         }
         let n = out.len().min(self.end - self.ready);
         out[..n].copy_from_slice(&self.buf[self.ready..self.ready + n]);
         self.ready += n;
         Ok(n)
+    }
+}
+
+/// The error a read of the packed data failed with, if `error` is one: [`PackedReader`] says
+/// why a read failed in the terms of [`RarError`], inside the `io::Error` its `Read` returns.
+pub(crate) fn read_failure(error: RarError) -> RarError {
+    match error {
+        RarError::Io(e) => e.downcast::<RarError>().unwrap_or_else(RarError::Io),
+        other => other,
     }
 }
 

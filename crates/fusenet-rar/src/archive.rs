@@ -5,7 +5,7 @@ use crate::blake2sp::Blake2sp;
 use crate::crypto::{Decryptor, convert_blake2sp, convert_crc32};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
-use crate::packed::{CHUNK, PackedReader};
+use crate::packed::{CHUNK, PackedReader, read_failure};
 use crate::set::Set;
 use crate::source::VolumeSource;
 use crate::unpack3::{self, Unpack3};
@@ -310,8 +310,7 @@ impl<S: VolumeSource> Archive<S> {
     ) -> Result<(), RarError> {
         let unpacked_size = self.set.entries[index].unpacked_size;
         let mut packed = PackedReader::new(&mut self.set, index, decryptor);
-        let result = copy_stored(&mut packed, unpacked_size, out);
-        result.map_err(|e| packed.failure.take().unwrap_or(e))
+        copy_stored(&mut packed, unpacked_size, out).map_err(read_failure)
     }
 
     fn stream_compressed(
@@ -349,24 +348,23 @@ impl<S: VolumeSource> Archive<S> {
         if let Decoder::Rar5(unpack) = &mut unpacker.decoder {
             self.coverage.add(unpack.take_coverage());
         }
-        let failure = packed.failure.take();
         // A decoder reads one byte stream and cannot say which volume of a split entry a bad or
         // missing byte was in. Corrupt data is reported against the volume the entry starts in,
-        // and a stream that ends early against the volume where its packed data ran out.
-        result.map_err(|e| {
-            failure.unwrap_or(match e {
-                RarError::Corrupt { volume: 0, reason } => RarError::Corrupt {
-                    volume: first_volume,
-                    reason,
-                },
-                RarError::Truncated { volume: 0 } => RarError::Truncated {
-                    volume: self.set.records[index]
-                        .parts
-                        .last()
-                        .map_or(0, |p| p.volume as usize),
-                },
-                other => other,
-            })
+        // and a stream that ends early against the volume where its packed data ran out. A
+        // failed read already says where.
+        result.map_err(|e| match e {
+            RarError::Io(e) => read_failure(RarError::Io(e)),
+            RarError::Corrupt { volume: 0, reason } => RarError::Corrupt {
+                volume: first_volume,
+                reason,
+            },
+            RarError::Truncated { volume: 0 } => RarError::Truncated {
+                volume: self.set.records[index]
+                    .parts
+                    .last()
+                    .map_or(0, |p| p.volume as usize),
+            },
+            other => other,
         })
     }
 
@@ -688,5 +686,32 @@ mod tests {
         }
         let encrypted = coverage_of("rar5-compressed-encrypted", Some("secret"));
         assert!(encrypted.x86_with_jumps > 0, "{encrypted:?}");
+    }
+
+    /// Every block of an entry but the first is decoded on a helper thread, and the corpus
+    /// sends long, filtered, solid, split, encrypted and ring-wrapping entries that way. Their
+    /// output is checked against unrar's by the fixture tests, so this is what makes those
+    /// tests evidence for the helpers.
+    #[test]
+    fn the_corpus_decodes_blocks_on_helper_threads() {
+        for (case, password) in [
+            ("rar5-bench-64m", None),
+            ("rar5-filter-delta-audio", None),
+            ("rar5-filter-x86", None),
+            ("rar5-filter-x86-calls", None),
+            ("rar5-solid-mixed", None),
+            ("rar5-solid-multivolume", None),
+            ("rar5-solid-dict128k", None),
+            ("rar5-compressed-multivolume", None),
+            ("rar5-compressed-encrypted", Some("secret")),
+            ("rar5-crafted-filters", None),
+            ("rar5-crafted-tables", None),
+        ] {
+            let counts = coverage_of(case, password);
+            assert!(counts.blocks_on_helpers > 0, "{case}: {counts:?}");
+        }
+        // One block per entry stays on the calling thread: no threads for small files.
+        let tiny = coverage_of("rar5-data-tiny-solid", None);
+        assert_eq!(tiny.blocks_on_helpers, 0, "{tiny:?}");
     }
 }

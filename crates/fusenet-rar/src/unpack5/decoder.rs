@@ -1,19 +1,24 @@
-//! The RAR 5.0 block decoder: block headers, Huffman tables, LZ symbols and filter scheduling.
+//! The RAR 5.0 block decoder: block headers, Huffman tables, the window's side of the LZ
+//! commands, and filter scheduling.
+//!
+//! The calling thread reads blocks a few ahead with their tables, and hands each but the first
+//! to [`helpers`](super::helpers), which turn its bits into commands. It applies the commands
+//! to the window in block order, so the output, and the first error, are what a decoder that
+//! did everything in turn would give.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::thread;
 
 use super::bits::{BitReader, PAD};
 use super::filters::{self, Filter, Kind};
+use super::helpers::{self, Helpers};
 use super::huffman::Table;
+use super::symbols::{self, Batch, Command, End, Tables};
 use super::window::Window;
 use crate::error::{CorruptReason, RarError};
-
-/// Symbols of the literal/length alphabet.
-const SYMBOL_FILTER: u16 = 256;
-const SYMBOL_REPEAT_LAST: u16 = 257;
-const SYMBOL_REPEAT_CACHED: std::ops::RangeInclusive<u16> = 258..=261;
-const SYMBOL_MATCH: u16 = 262;
 
 /// Alphabet sizes: code lengths, literals and lengths, distance slots, low distance bits, and
 /// lengths of repeated distances.
@@ -36,13 +41,18 @@ const MAX_PENDING_FILTERS: usize = 8192;
 /// Decoded bytes are written out in pieces of at most this size, so the window never holds
 /// more than that much unwritten data.
 const MAX_FLUSH: u64 = 1 << 20;
+/// Blocks read ahead of the one being applied: one for each helper to decode and one more each
+/// to start on. Fewer when they are long, so that hostile 16 MiB blocks cannot pile up.
+const BLOCKS_AHEAD: usize = 2 * helpers::HELPERS;
+const BYTES_AHEAD: usize = 4 << 20;
 
 fn corrupt(reason: CorruptReason) -> RarError {
     RarError::Corrupt { volume: 0, reason }
 }
 
-/// How many filters of each kind, and how many blocks without tables, a decoder has met.
-/// Corpus tests use it to prove that the fixtures exercise what their names promise.
+/// How many filters of each kind, how many blocks without tables, and how many blocks decoded
+/// on a helper thread a decoder has met. Corpus tests use it to prove that the fixtures
+/// exercise what their names promise.
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Coverage {
@@ -51,6 +61,7 @@ pub(crate) struct Coverage {
     pub(crate) x86_with_jumps: u64,
     pub(crate) arm: u64,
     pub(crate) blocks_without_tables: u64,
+    pub(crate) blocks_on_helpers: u64,
 }
 
 #[cfg(test)]
@@ -61,15 +72,8 @@ impl Coverage {
         self.x86_with_jumps += other.x86_with_jumps;
         self.arm += other.arm;
         self.blocks_without_tables += other.blocks_without_tables;
+        self.blocks_on_helpers += other.blocks_on_helpers;
     }
-}
-
-struct Tables {
-    code_lengths: Table,
-    literals: Table,
-    distances: Table,
-    low_distances: Table,
-    repeats: Table,
 }
 
 /// A RAR 5.0 decompressor for one archive, or one solid chain of entries.
@@ -78,12 +82,14 @@ pub(crate) struct Unpack5 {
     /// Number of distance slots.
     distance_slots: usize,
     window: Window,
-    tables: Box<Tables>,
-    have_tables: bool,
+    code_lengths: Table,
+    /// The tables of the last block that had them; `None` until one has.
+    tables: Option<Arc<Tables>>,
     dist_cache: [u64; 4],
     last_len: usize,
     filters: VecDeque<Filter>,
-    block: Vec<u8>,
+    /// The batch that blocks decoded on the calling thread go through.
+    batch: Batch,
     filter_data: Vec<u8>,
     filter_scratch: Vec<u8>,
     #[cfg(test)]
@@ -112,6 +118,25 @@ struct BlockHeader {
     last: bool,
 }
 
+/// What reading the packed stream gave, in stream order.
+enum Ahead {
+    /// A block to decode on the calling thread.
+    Here {
+        bits: BitReader,
+        tables: Arc<Tables>,
+        last: bool,
+    },
+    /// A block a helper decodes, and where its batches come.
+    Helper {
+        batches: Receiver<Batch>,
+        last: bool,
+    },
+    /// The stream ended where a block header would start.
+    End,
+    /// Reading failed. It is reported only if nothing before it fails.
+    Failed(RarError),
+}
+
 impl Unpack5 {
     /// A decoder for entries whose dictionary is `dictionary_size` bytes and whose algorithm
     /// version is `version` (0 or 1). Nothing is allocated until an entry is unpacked, and
@@ -124,18 +149,12 @@ impl Unpack5 {
             limit,
             distance_slots: if version >= 1 { DC_EXTENDED } else { DC },
             window: Window::new(limit),
-            tables: Box::new(Tables {
-                code_lengths: Table::new(),
-                literals: Table::new(),
-                distances: Table::new(),
-                low_distances: Table::new(),
-                repeats: Table::new(),
-            }),
-            have_tables: false,
+            code_lengths: Table::new(),
+            tables: None,
             dist_cache: [0; 4],
             last_len: 0,
             filters: VecDeque::new(),
-            block: Vec::new(),
+            batch: Batch::default(),
             filter_data: Vec::new(),
             filter_scratch: Vec::new(),
             #[cfg(test)]
@@ -157,7 +176,9 @@ impl Unpack5 {
     /// Decodes one entry, writing exactly `unpacked_size` bytes to `out`.
     ///
     /// `packed` yields the entry's packed bytes, which are read up to the block marked last;
-    /// anything after it is ignored.
+    /// anything after it is ignored. Blocks are read a few ahead of the one being written, and
+    /// an entry of more than one block is decoded on [`helpers::HELPERS`] threads besides the
+    /// calling one, which end before this returns.
     /// With `solid` false the window, tables and repeat state are reset first; with it true
     /// they continue from the previous entry. A failed call leaves the decoder unusable for
     /// further solid entries.
@@ -191,18 +212,11 @@ impl Unpack5 {
             last_filter_end: 0,
         };
         self.schedule(&mut run);
-        // The blocks run to the one marked last, even when the data is complete before it:
-        // rar ends a file with a block that only carries the tables the next solid entry's
-        // first block, which has none of its own, will use.
-        while let Some(header) = read_header(packed, run.produced == run.size)? {
-            let mut bits = self.read_block(packed, &header)?;
-            let result = self.decode_block(&mut bits, &header, &mut run, out);
-            self.block = bits.into_data();
-            result?;
-            if header.last {
-                break;
-            }
-        }
+        let (jobs, shared) = helpers::queue();
+        thread::scope(|scope| {
+            let mut helpers = Helpers::new(scope, &shared, jobs);
+            self.decode_blocks(packed, &mut run, out, &mut helpers)
+        })?;
         if run.produced != run.size {
             return Err(corrupt(CorruptReason::OutputShort));
         }
@@ -215,147 +229,219 @@ impl Unpack5 {
 
     fn reset(&mut self) {
         self.window.reset();
-        self.have_tables = false;
+        self.tables = None;
         self.dist_cache = [0; 4];
         self.last_len = 0;
     }
 
-    fn read_block(
+    /// Reads and applies blocks up to the one marked last, or to the end of the stream.
+    ///
+    /// The blocks run to the one marked last, even when the data is complete before it: rar
+    /// ends a file with a block that only carries the tables the next solid entry's first
+    /// block, which has none of its own, will use.
+    fn decode_blocks(
         &mut self,
         packed: &mut dyn Read,
-        header: &BlockHeader,
-    ) -> Result<BitReader, RarError> {
-        let mut data = std::mem::take(&mut self.block);
-        data.clear();
-        let got = (&mut *packed)
-            .take(header.size as u64)
-            .read_to_end(&mut data)?;
-        if got != header.size {
-            return Err(corrupt(CorruptReason::BlockTruncated));
-        }
-        data.extend_from_slice(&[0; PAD]);
-        // The last byte holds `bit_size` valid bits.
-        let end = header
-            .size
-            .checked_sub(1)
-            .map_or(0, |whole| whole * 8 + usize::from(header.bit_size));
-        Ok(BitReader::new(data, end))
-    }
-
-    fn decode_block(
-        &mut self,
-        bits: &mut BitReader,
-        header: &BlockHeader,
         run: &mut Run,
         out: &mut dyn Write,
+        helpers: &mut Helpers<'_, '_>,
     ) -> Result<(), RarError> {
+        let mut ahead: VecDeque<(Ahead, usize)> = VecDeque::new();
+        let mut bytes_ahead = 0;
+        let mut reading = true;
+        loop {
+            while reading
+                && (ahead.is_empty() || (ahead.len() < BLOCKS_AHEAD && bytes_ahead < BYTES_AHEAD))
+            {
+                let (block, size) = self.read_ahead(packed, ahead.is_empty(), helpers);
+                reading = matches!(
+                    block,
+                    Ahead::Here { last: false, .. } | Ahead::Helper { last: false, .. }
+                );
+                bytes_ahead += size;
+                ahead.push_back((block, size));
+            }
+            let Some((block, size)) = ahead.pop_front() else {
+                return Ok(());
+            };
+            bytes_ahead -= size;
+            let last = match block {
+                Ahead::Here {
+                    mut bits,
+                    tables,
+                    last,
+                } => {
+                    let mut batch = std::mem::take(&mut self.batch);
+                    let applied = loop {
+                        symbols::decode(&mut bits, &tables, &mut batch);
+                        match self.apply(&batch, run, out) {
+                            Ok(false) => {}
+                            done => break done,
+                        }
+                    };
+                    self.batch = batch;
+                    applied?;
+                    last
+                }
+                Ahead::Helper { batches, last } => {
+                    loop {
+                        // A helper drops a block's channel before its last batch only if it
+                        // panicked, which the scope raises again when it ends.
+                        let batch = batches.recv().map_err(|_| {
+                            RarError::Io(io::Error::other("a decoder thread failed"))
+                        })?;
+                        let applied = self.apply(&batch, run, out);
+                        helpers.recycle(batch);
+                        if applied? {
+                            break;
+                        }
+                    }
+                    last
+                }
+                // A stream that ends where a block header would start is whole only if the
+                // data is.
+                Ahead::End if run.produced == run.size => return Ok(()),
+                Ahead::End => return Err(corrupt(CorruptReason::BlockTruncated)),
+                Ahead::Failed(error) => return Err(error),
+            };
+            if last {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Reads the next block and its tables, and hands the block to a helper unless `here`.
+    /// Returns it with its packed size.
+    fn read_ahead(
+        &mut self,
+        packed: &mut dyn Read,
+        here: bool,
+        helpers: &mut Helpers<'_, '_>,
+    ) -> (Ahead, usize) {
+        let header = match read_header(packed) {
+            Ok(Some(header)) => header,
+            Ok(None) => return (Ahead::End, 0),
+            Err(error) => return (Ahead::Failed(error), 0),
+        };
+        let mut bits = match read_block(packed, &header) {
+            Ok(bits) => bits,
+            Err(error) => return (Ahead::Failed(error), 0),
+        };
         if header.tables {
-            self.read_tables(bits)?;
-        } else if !self.have_tables {
-            return Err(corrupt(CorruptReason::MissingTables));
+            if let Err(error) = self.read_tables(&mut bits) {
+                return (Ahead::Failed(error), 0);
+            }
         } else {
             #[cfg(test)]
             {
-                self.coverage.blocks_without_tables += 1;
+                self.coverage.blocks_without_tables += u64::from(self.tables.is_some());
             }
         }
-        while !bits.at_end() {
+        let Some(tables) = self.tables.clone() else {
+            return (Ahead::Failed(corrupt(CorruptReason::MissingTables)), 0);
+        };
+        let last = header.last;
+        if here {
+            return (Ahead::Here { bits, tables, last }, header.size);
+        }
+        match helpers.decode(bits, tables) {
+            Ok(batches) => {
+                #[cfg(test)]
+                {
+                    self.coverage.blocks_on_helpers += 1;
+                }
+                (Ahead::Helper { batches, last }, header.size)
+            }
+            Err((bits, tables)) => (Ahead::Here { bits, tables, last }, header.size),
+        }
+    }
+
+    /// Applies a batch to the window, writing out what can be written on the way. True once
+    /// the block is done.
+    ///
+    /// The window is serviced before each symbol that finds an event due, as a decoder that
+    /// took one symbol at a time would, so the same bytes reach the same filters.
+    fn apply(
+        &mut self,
+        batch: &Batch,
+        run: &mut Run,
+        out: &mut dyn Write,
+    ) -> Result<bool, RarError> {
+        let mut literals = &batch.literals[..];
+        for op in &batch.ops {
+            let len = op.literals as usize;
+            self.put_literals(literals, len, run, out)?;
+            literals = &literals[len..];
+            if !matches!(op.command, Command::None) {
+                if run.produced >= run.next_event {
+                    self.service(run, out)?;
+                }
+                self.command(op.command, run)?;
+            }
+        }
+        match batch.end {
+            None => Ok(false),
+            Some(End::Block) => Ok(true),
+            Some(End::Corrupt(reason)) => {
+                if run.produced >= run.next_event {
+                    self.service(run, out)?;
+                }
+                Err(corrupt(reason))
+            }
+            Some(End::Overran) => Err(corrupt(CorruptReason::BlockTruncated)),
+        }
+    }
+
+    /// Puts the first `len` bytes of `literals`, which holds [`symbols::LITERALS_PAD`] more.
+    fn put_literals(
+        &mut self,
+        mut literals: &[u8],
+        mut len: usize,
+        run: &mut Run,
+        out: &mut dyn Write,
+    ) -> Result<(), RarError> {
+        while len > 0 {
             if run.produced >= run.next_event {
                 self.service(run, out)?;
             }
-            let symbol = self
-                .tables
-                .literals
-                .decode(bits)
-                .ok_or_else(|| corrupt(CorruptReason::HuffmanCode))?;
-            if symbol < SYMBOL_FILTER {
-                if run.produced >= run.size {
-                    return Err(corrupt(CorruptReason::OutputOverrun));
-                }
-                self.window.put(symbol as u8);
-                run.produced += 1;
-            } else {
-                self.command(symbol, bits, run)?;
+            if run.produced >= run.size {
+                return Err(corrupt(CorruptReason::OutputOverrun));
             }
-        }
-        if bits.overran() {
-            return Err(corrupt(CorruptReason::BlockTruncated));
+            let room = (run.next_event - run.produced).min(run.size - run.produced);
+            let now = len.min(room as usize);
+            self.window.put(literals, now);
+            run.produced += now as u64;
+            literals = &literals[now..];
+            len -= now;
         }
         Ok(())
     }
 
-    /// Everything but a literal: a filter, a repeat or a new match.
-    fn command(
-        &mut self,
-        symbol: u16,
-        bits: &mut BitReader,
-        run: &mut Run,
-    ) -> Result<(), RarError> {
-        match symbol {
-            SYMBOL_FILTER => self.read_filter(bits, run),
-            SYMBOL_REPEAT_LAST => {
+    fn command(&mut self, command: Command, run: &mut Run) -> Result<(), RarError> {
+        match command {
+            Command::None => Ok(()),
+            Command::Filter { offset, len, kind } => self.add_filter(offset, len, kind, run),
+            Command::RepeatLast => {
                 if self.last_len != 0 {
                     self.copy(self.last_len, self.dist_cache[0], run)?;
                 }
                 Ok(())
             }
-            s if SYMBOL_REPEAT_CACHED.contains(&s) => {
-                let index = usize::from(s - SYMBOL_REPEAT_CACHED.start());
+            Command::RepeatCached { index, len } => {
+                let index = usize::from(index);
                 let dist = self.dist_cache[index];
                 self.dist_cache.copy_within(0..index, 1);
                 self.dist_cache[0] = dist;
-                let slot = self
-                    .tables
-                    .repeats
-                    .decode(bits)
-                    .ok_or_else(|| corrupt(CorruptReason::HuffmanCode))?;
-                let len = read_length(slot, bits);
-                self.last_len = len;
-                self.copy(len, dist, run)
+                self.last_len = len as usize;
+                self.copy(len as usize, dist, run)
             }
-            _ => {
-                let len = read_length(symbol - SYMBOL_MATCH, bits);
-                let dist = self.read_distance(bits)?;
-                // Far matches are at least one to three bytes longer than their code says.
-                let len = len
-                    + usize::from(dist > 0x100)
-                    + usize::from(dist > 0x2000)
-                    + usize::from(dist > 0x4_0000);
+            Command::Match { len, dist } => {
                 self.dist_cache.copy_within(0..3, 1);
                 self.dist_cache[0] = dist;
-                self.last_len = len;
-                self.copy(len, dist, run)
+                self.last_len = len as usize;
+                self.copy(len as usize, dist, run)
             }
         }
-    }
-
-    fn read_distance(&self, bits: &mut BitReader) -> Result<u64, RarError> {
-        let slot = self
-            .tables
-            .distances
-            .decode(bits)
-            .ok_or_else(|| corrupt(CorruptReason::HuffmanCode))?;
-        let slot = u32::from(slot);
-        if slot < 4 {
-            return Ok(1 + u64::from(slot));
-        }
-        let extra_bits = slot / 2 - 1;
-        let mut dist = 1 + (u64::from(2 | (slot & 1)) << extra_bits);
-        if extra_bits >= 4 {
-            // The top bits come from the stream, the low four from a Huffman code.
-            if extra_bits > 4 {
-                dist += bits.read_wide(extra_bits - 4) << 4;
-            }
-            let low = self
-                .tables
-                .low_distances
-                .decode(bits)
-                .ok_or_else(|| corrupt(CorruptReason::HuffmanCode))?;
-            dist += u64::from(low);
-        } else {
-            dist += u64::from(bits.read(extra_bits));
-        }
-        Ok(dist)
     }
 
     fn copy(&mut self, len: usize, dist: u64, run: &mut Run) -> Result<(), RarError> {
@@ -370,19 +456,15 @@ impl Unpack5 {
         Ok(())
     }
 
-    fn read_filter(&mut self, bits: &mut BitReader, run: &mut Run) -> Result<(), RarError> {
-        let offset = u64::from(read_filter_value(bits));
-        let len = read_filter_value(bits) as usize;
-        let kind = match bits.read(3) {
-            0 => Kind::Delta {
-                channels: bits.read(5) as usize + 1,
-            },
-            1 => Kind::X86,
-            2 => Kind::X86WithJumps,
-            3 => Kind::Arm,
-            _ => return Err(corrupt(CorruptReason::BadFilter)),
-        };
-        let start = run.produced + offset;
+    fn add_filter(
+        &mut self,
+        offset: u32,
+        len: u32,
+        kind: Kind,
+        run: &mut Run,
+    ) -> Result<(), RarError> {
+        let len = len as usize;
+        let start = run.produced + u64::from(offset);
         let end = start + len as u64;
         // A range must lie inside the entry, after the previous filter, and be shorter than the
         // window so it can wait there until it is complete.
@@ -458,8 +540,10 @@ impl Unpack5 {
         };
     }
 
+    /// Reads the tables at the start of a block. Until they are whole and valid the decoder
+    /// has none.
     fn read_tables(&mut self, bits: &mut BitReader) -> Result<(), RarError> {
-        self.have_tables = false;
+        let previous = self.tables.take();
         let truncated = |bits: &BitReader| {
             bits.overran()
                 .then(|| corrupt(CorruptReason::BlockTruncated))
@@ -486,7 +570,7 @@ impl Unpack5 {
                 return Err(e);
             }
         }
-        if !self.tables.code_lengths.build(&lengths) {
+        if !self.code_lengths.build(&lengths) {
             return Err(corrupt(CorruptReason::HuffmanTable));
         }
 
@@ -495,7 +579,6 @@ impl Unpack5 {
         let mut i = 0;
         while i < table_len {
             let code = self
-                .tables
                 .code_lengths
                 .decode(bits)
                 .ok_or_else(|| corrupt(CorruptReason::HuffmanTable))?;
@@ -529,33 +612,30 @@ impl Unpack5 {
         let (literals, rest) = lengths[..table_len].split_at(NC);
         let (distances, rest) = rest.split_at(self.distance_slots);
         let (low_distances, repeats) = rest.split_at(LDC);
-        let built = self.tables.literals.build(literals)
-            && self.tables.distances.build(distances)
-            && self.tables.low_distances.build(low_distances)
-            && self.tables.repeats.build(repeats);
+        // Helpers may still be decoding with the previous tables; those are reused only if not.
+        let mut tables = previous
+            .and_then(Arc::into_inner)
+            .unwrap_or_else(Tables::new);
+        let built = tables.literals.build(literals)
+            && tables.distances.build(distances)
+            && tables.low_distances.build(low_distances)
+            && tables.repeats.build(repeats);
         if !built {
             return Err(corrupt(CorruptReason::HuffmanTable));
         }
-        self.have_tables = true;
+        self.tables = Some(Arc::new(tables));
         Ok(())
     }
 }
 
-/// Reads the two-byte block header and its size field. With `may_end`, a stream that ends
-/// before the first byte of a header is simply over, which is how a stream looks that omits
-/// the block marked last.
-fn read_header(packed: &mut dyn Read, may_end: bool) -> Result<Option<BlockHeader>, RarError> {
+/// Reads the two-byte block header and its size field. `None` when the stream ends before the
+/// first byte of a header, which is how a stream looks that omits the block marked last.
+fn read_header(packed: &mut dyn Read) -> Result<Option<BlockHeader>, RarError> {
     let mut head = [0u8; 2];
-    if may_end {
-        let mut first = [0u8; 1];
-        if packed.read(&mut first)? == 0 {
-            return Ok(None);
-        }
-        head[0] = first[0];
-        read_exact(packed, &mut head[1..])?;
-    } else {
-        read_exact(packed, &mut head)?;
+    if packed.read(&mut head[..1])? == 0 {
+        return Ok(None);
     }
+    read_exact(packed, &mut head[1..])?;
     let [flags, checksum] = head;
     let size_bytes = usize::from((flags >> 3) & 7) + 1;
     if size_bytes > 3 {
@@ -574,6 +654,23 @@ fn read_header(packed: &mut dyn Read, may_end: bool) -> Result<Option<BlockHeade
     }))
 }
 
+fn read_block(packed: &mut dyn Read, header: &BlockHeader) -> Result<BitReader, RarError> {
+    let mut data = Vec::new();
+    let got = (&mut *packed)
+        .take(header.size as u64)
+        .read_to_end(&mut data)?;
+    if got != header.size {
+        return Err(corrupt(CorruptReason::BlockTruncated));
+    }
+    data.extend_from_slice(&[0; PAD]);
+    // The last byte holds `bit_size` valid bits.
+    let end = header
+        .size
+        .checked_sub(1)
+        .map_or(0, |whole| whole * 8 + usize::from(header.bit_size));
+    Ok(BitReader::new(data, end))
+}
+
 fn read_exact(packed: &mut dyn Read, buf: &mut [u8]) -> Result<(), RarError> {
     packed.read_exact(buf).map_err(|e| {
         if e.kind() == io::ErrorKind::UnexpectedEof {
@@ -582,20 +679,4 @@ fn read_exact(packed: &mut dyn Read, buf: &mut [u8]) -> Result<(), RarError> {
             RarError::Io(e)
         }
     })
-}
-
-/// The length a length code stands for, with its extra bits.
-fn read_length(code: u16, bits: &mut BitReader) -> usize {
-    let code = usize::from(code);
-    if code < 8 {
-        return 2 + code;
-    }
-    let extra_bits = (code / 4 - 1) as u32;
-    2 + ((4 | (code & 3)) << extra_bits) + bits.read(extra_bits) as usize
-}
-
-/// A one-to-four byte little-endian number, preceded by its byte count minus one.
-fn read_filter_value(bits: &mut BitReader) -> u32 {
-    let count = bits.read(2) + 1;
-    (0..count).fold(0, |value, i| value | (bits.read(8) << (8 * i)))
 }
