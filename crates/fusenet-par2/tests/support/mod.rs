@@ -76,7 +76,7 @@ impl BuiltFile {
 /// A recovery set as a creator would describe it.
 pub struct Built {
     pub slice_size: u64,
-    /// In Main-packet order, which is ascending file id.
+    /// In Main-packet order: ascending file id, read as a little-endian integer.
     pub files: Vec<BuiltFile>,
     pub main_body: Vec<u8>,
     pub set: [u8; 16],
@@ -104,7 +104,8 @@ impl Built {
                 }
             })
             .collect();
-        files.sort_by_key(|f| f.id);
+        // The spec sorts ids as 16-byte little-endian integers, as real clients write them.
+        files.sort_by_key(|f| std::array::from_fn::<u8, 16, _>(|i| f.id[15 - i]));
         let mut main_body = slice_size.to_le_bytes().to_vec();
         main_body.extend_from_slice(&(files.len() as u32).to_le_bytes());
         for f in &files {
