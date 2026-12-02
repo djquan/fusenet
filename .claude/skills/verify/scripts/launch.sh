@@ -11,6 +11,9 @@
 #                                         RAR volumes, obfuscated names), with that case's hashes as the
 #                                         expected output. Articles are 10000 bytes unless --part-size
 #                                         says otherwise. PAYLOAD then adds random files to the case.
+#   ALSO_FIXTURE=dod9-rar5-compressed     with FIXTURE, also serve that case's RAR volumes, renamed from
+#                                         archive.* to subs.* and without its PAR2 files, so the post
+#                                         has a second RAR set; its expected files join the first's
 #   serve options: --tls --slow BYTES_PER_SEC --latency-ms MS --missing ID --auth-fail
 #                  --part-size BYTES
 #   --backup   also start a second server with the same files and no faults, and list it in
@@ -60,6 +63,15 @@ if [ -n "$fixture" ]; then
     if [ -f "$case_dir/$side" ]; then cp "$case_dir/$side" "$RUN/$side"; fi
   done
 fi
+also=${ALSO_FIXTURE:-}
+if [ -n "$also" ]; then
+  also_dir=$ROOT/fixtures/e2e/$also
+  [ -f "$also_dir/expected.sha256" ] || { echo "no fixture $also in fixtures/e2e" >&2; exit 2; }
+  for file in "$also_dir"/*.rar; do
+    name=${file##*/}
+    cp "$file" "$RUN/payload/subs.${name#archive.}"
+  done
+fi
 archive_password=fusenet-test-pw
 for spec in $random_files; do
   name=${spec%%:*}
@@ -81,6 +93,7 @@ for spec in $random_files; do
 done
 {
   if [ -n "$fixture" ]; then cat "$case_dir/expected.sha256"; fi
+  if [ -n "$also" ]; then cat "$also_dir/expected.sha256"; fi
   for spec in $random_files; do (cd "$RUN/payload" && shasum -a 256 -- "${spec%%:*}"); done
 } | LC_ALL=C sort -k2 > "$RUN/expected.sha256"
 

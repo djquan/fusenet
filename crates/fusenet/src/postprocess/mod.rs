@@ -24,10 +24,11 @@
 //! rayon pool that PAR2 verification and repair should use, and never from a tokio worker. The
 //! module knows nothing of tokio.
 //!
-//! A RAR set may already have been unpacked while the download ran ([`DirectUnpack`]). That
+//! RAR sets may already have been unpacked while the download ran ([`DirectUnpack`]). Each
 //! result is used only when the download and verification leave no doubt that it is what
-//! unpacking after the download would make; otherwise it is discarded and unpacking goes on as
-//! if it had never been tried.
+//! unpacking that set after the download would make, and every set before it is used; otherwise
+//! it is discarded and that set is unpacked as if it had never been tried, beside the sets that
+//! were used. The job's result is the one unpacking every set after the download gives.
 //!
 //! Nothing here deletes a file the download made: a job that fails keeps every file it was given,
 //! and the unpacking directory is the only thing removed. The intermediates a finished job leaves
@@ -48,7 +49,11 @@ use std::time::{Duration, Instant};
 use fusenet_par2::RepairStats;
 
 use self::classify::Signature;
-pub(crate) use self::direct::{DirectPlan, DirectUnpack, Settings as DirectSettings};
+pub(crate) use self::direct::{
+    Arrival as DirectArrival, Bound, DirectPlan, DirectUnpack, Permits as DirectPermits,
+    Place as DirectPlace, Settings as DirectSettings, read_described,
+};
+use self::extract::Claims;
 pub(crate) use self::par2::{IndexFacts, read_index};
 use self::par2::{Plan, Recovery, Scanned};
 use crate::error::JobError;
@@ -141,13 +146,18 @@ pub(crate) struct PostInput {
     pub(crate) dictionary_cap: u64,
     /// Segments the job needed, for the message of an incomplete job.
     pub(crate) total_segments: u32,
-    /// The set that is being unpacked while the download runs, or has been.
-    pub(crate) direct: Option<DirectUnpack>,
+    /// The sets that are being unpacked while the download runs, or have been.
+    pub(crate) direct: Vec<DirectUnpack>,
 }
 
 /// Where unpacked files are made before they are published.
 pub(crate) fn staging_of(work: &WorkDir) -> PathBuf {
     work.root.join("extracted")
+}
+
+/// Where the unpacking of set `set` of the early plan makes its files.
+pub(crate) fn early_staging_of(work: &WorkDir, set: usize) -> PathBuf {
+    work.root.join(format!("early-{set}"))
 }
 
 /// A file for the output directory.
@@ -170,7 +180,7 @@ pub(crate) struct PostReport {
     pub(crate) repaired: Option<RepairStats>,
     /// Archives the engine does not unpack, which are results as they are.
     pub(crate) left_packed: Vec<PackedArchive>,
-    /// The unpacked files are those that were made while the download ran.
+    /// The files of at least one set are those that were made while the download ran.
     pub(crate) direct_unpack: bool,
     /// Files unpacked from archives.
     pub(crate) extracted_files: u32,
@@ -244,6 +254,11 @@ impl Held {
     }
 }
 
+/// The files that an unpacker was told were whole volumes.
+fn delivered(direct: &DirectUnpack) -> Vec<FileIndex> {
+    direct.members().iter().flatten().copied().collect()
+}
+
 /// What is known about the post's PAR2 data.
 enum Par2State {
     /// Not looked at yet.
@@ -268,7 +283,7 @@ pub(crate) struct PostProcessor {
     par2: Par2State,
     /// Where files in the PAR2 set were found damaged by the first verification.
     damaged: HashSet<usize>,
-    direct: Option<DirectUnpack>,
+    direct: Vec<DirectUnpack>,
     announced: bool,
     /// The archive volumes that were unpacked, which are intermediates.
     unpacked_volumes: HashSet<usize>,
@@ -440,13 +455,13 @@ impl PostProcessor {
     /// A set whose volume is damaged will be unpacked again after repair, so there is no use in
     /// letting its unpacking go on.
     fn stop_direct_if_a_volume_is_damaged(&mut self) {
-        let Some(mut direct) = self.direct.take() else {
-            return;
-        };
-        if self.damaged_among(direct.plan().volumes()) {
-            direct.halt(DirectUnpackDiscard::DamagedVolume);
+        let mut direct = std::mem::take(&mut self.direct);
+        for set in &mut direct {
+            if self.damaged_among(&delivered(set)) {
+                set.halt(DirectUnpackDiscard::DamagedVolume);
+            }
         }
-        self.direct = Some(direct);
+        self.direct = direct;
     }
 
     /// Repairs what verification found, or says what is needed to.
@@ -561,7 +576,7 @@ impl PostProcessor {
             self.report.left_packed.push(archive);
         }
         let sets = archives.sets;
-        let direct = self.direct.take();
+        let direct = std::mem::take(&mut self.direct);
         if sets.is_empty() {
             return Ok(extract::Unpacked::default());
         }
@@ -585,22 +600,53 @@ impl PostProcessor {
                 .map(|word| Some(word.as_str()))
                 .collect()
         };
-        let early = direct.and_then(|direct| {
-            self.adopt(
-                direct,
-                &sets,
-                &reserved,
-                candidates.first().copied().flatten(),
-                observe,
-            )
-        });
-        let unpacked = match early {
-            Some(unpacked) => {
-                self.report.direct_unpack = true;
-                unpacked
-            }
-            None => self.unpack_sets(&sets, &reserved, &candidates, observe)?,
+        let reserved = Claims::reserving(&reserved);
+        let mut claims = reserved.clone();
+        let mut early = self.adopt_all(direct, &sets, &mut claims, candidates[0], observe);
+        let left = &sets[early.len()..];
+        // Unpacking after the download tries each password on every set at once, and the sets
+        // used were unpacked with the first. With it the others unpack as they would beside
+        // them. If it is wrong for one of them, it is wrong for the whole post, and every set
+        // is unpacked as if none had been used, from the second password on.
+        let rest = match (early.is_empty(), left.is_empty()) {
+            (true, _) => self.unpack_sets(&sets, &claims, &candidates, observe),
+            (false, true) => Ok(extract::Unpacked::default()),
+            (false, false) => match self.unpack_sets(left, &claims, &candidates[..1], observe) {
+                Err(JobError::WrongPassword) if candidates.len() > 1 => {
+                    for (archive, done) in early.drain(..) {
+                        let _ = std::fs::remove_dir_all(done.staging);
+                        observe(Update::Event(JobEvent::DirectUnpackDiscarded {
+                            archive,
+                            reason: DirectUnpackDiscard::Password,
+                        }));
+                    }
+                    self.unpack_sets(&sets, &reserved, &candidates[1..], observe)
+                }
+                other => other,
+            },
         };
+        let mut unpacked = extract::Unpacked::default();
+        let mut stagings = Vec::new();
+        for (_, done) in early {
+            stagings.push(done.staging);
+            unpacked.files += done.unpacked.files;
+            unpacked.bytes += done.unpacked.bytes;
+            unpacked.results.extend(done.unpacked.results);
+        }
+        match rest {
+            Ok(rest) => {
+                unpacked.files += rest.files;
+                unpacked.bytes += rest.bytes;
+                unpacked.results.extend(rest.results);
+            }
+            Err(error) => {
+                for staging in stagings {
+                    let _ = std::fs::remove_dir_all(staging);
+                }
+                return Err(error);
+            }
+        }
+        self.report.direct_unpack = !stagings.is_empty();
         self.report.extracted_files = unpacked.files;
         self.report.extracted_bytes = unpacked.bytes;
         self.report.extract += started.elapsed();
@@ -612,7 +658,7 @@ impl PostProcessor {
     fn unpack_sets(
         &self,
         sets: &[extract::RarSet],
-        reserved: &[String],
+        claims: &Claims,
         candidates: &[Option<&str>],
         observe: &Observe<'_>,
     ) -> Result<extract::Unpacked, JobError> {
@@ -624,7 +670,7 @@ impl PostProcessor {
                 password: *password,
                 dictionary_cap: self.dictionary_cap,
                 staging: &staging,
-                reserved,
+                claims,
                 observe,
             }
             .run();
@@ -636,88 +682,115 @@ impl PostProcessor {
         Err(JobError::Internal("no password was tried".into()))
     }
 
-    /// The files of the set that was unpacked while the download ran, if they are the files that
-    /// unpacking `sets` now would make. Waits for the unpacking to end. Otherwise says why they
-    /// are not, and the caller unpacks.
+    /// Judges each set that was unpacked while the download ran, one at a time in the order of
+    /// the post's sets, and returns the ones that are used, by the name of their first volume.
+    /// They are the first sets of the post: the caller unpacks the rest after the download, as
+    /// if no one had tried, beside them. Waits for the unpackers to end.
     ///
     /// The unpacking saw the volumes as they arrived, so each condition is one that could make
-    /// its files differ: it unpacked the same volumes in the same set, none of them lost an
-    /// article or was found damaged by PAR2 (a repaired volume is a different volume), every
-    /// checksum of the archive passed, it used the password that is tried first, and no name it
-    /// gave a file is a name of a downloaded file that unpacking would have kept off it.
+    /// its files differ from what unpacking now would make: the set has the same volumes as one
+    /// that the post's files make, none of them lost an article or was found damaged by PAR2 (a
+    /// repaired volume is a different volume), every checksum of the archive passed, it used the
+    /// password that is tried first, every set before it is used, and no path it gave a file is
+    /// one that unpacking now would have kept off it, because a downloaded file or a set before
+    /// it has it. A set unpacked after the download takes its paths before every set after it,
+    /// so a set is used only when every set before it is: the paths each used set's files have
+    /// are then the paths unpacking every set after the download gives them.
+    fn adopt_all(
+        &self,
+        direct: Vec<DirectUnpack>,
+        sets: &[extract::RarSet],
+        claims: &mut Claims,
+        password: Option<&str>,
+        observe: &Observe<'_>,
+    ) -> Vec<(String, direct::Done)> {
+        let mut judged: Vec<(Option<usize>, DirectUnpack)> = direct
+            .into_iter()
+            .map(|unpacking| (self.set_of(&unpacking, sets), unpacking))
+            .collect();
+        judged.sort_by_key(|(set, _)| set.unwrap_or(usize::MAX));
+        let mut used = Vec::new();
+        for (set, unpacking) in judged {
+            let archive = unpacking.name().to_owned();
+            match self.adopt(unpacking, set, used.len(), claims, password, observe) {
+                Ok(done) => used.push((archive, done)),
+                Err(reason) => {
+                    observe(Update::Event(JobEvent::DirectUnpackDiscarded {
+                        archive,
+                        reason,
+                    }));
+                }
+            }
+        }
+        used
+    }
+
+    /// The set among `sets` that is made of the files `direct` was given, if there is one.
+    fn set_of(&self, direct: &DirectUnpack, sets: &[extract::RarSet]) -> Option<usize> {
+        let mut given = delivered(direct);
+        given.sort_unstable();
+        sets.iter().position(|set| {
+            let mut found: Vec<FileIndex> = set
+                .volumes
+                .iter()
+                .filter_map(|&position| self.held[position].file)
+                .collect();
+            found.sort_unstable();
+            found == given
+        })
+    }
+
+    /// Uses `direct` for set `set` of the post when nothing contradicts it, and `turn` is the
+    /// first set not yet used.
     fn adopt(
         &self,
         mut direct: DirectUnpack,
-        sets: &[extract::RarSet],
-        reserved: &[String],
+        set: Option<usize>,
+        turn: usize,
+        claims: &mut Claims,
         password: Option<&str>,
         observe: &Observe<'_>,
-    ) -> Option<extract::Unpacked> {
-        let planned = direct.plan().volumes().to_vec();
-        let contradiction = self.contradicts(&planned, sets);
-        if let Some(reason) = contradiction {
+    ) -> Result<direct::Done, DirectUnpackDiscard> {
+        let given = delivered(&direct);
+        let contradiction = match set {
+            None => Some(DirectUnpackDiscard::DifferentSet),
+            Some(_) if self.damaged_among(&given) => Some(DirectUnpackDiscard::DamagedVolume),
+            Some(set) if set != turn => Some(DirectUnpackDiscard::EarlierSet),
+            Some(_) => None,
+        };
+        let contradiction = contradiction.map(|reason| {
             direct.halt(reason);
-        }
+            // The first reason given stays: a set that lost a volume says so.
+            direct.halted().unwrap_or(reason)
+        });
         // The thread may have ended before it was halted, with every file made: what the post
         // says counts against it all the same.
         let ended = direct.finish(&|| observe(Update::Fraction(0.0)));
-        let verdict = match (contradiction, ended) {
-            (Some(reason), _) | (None, Err(reason)) => Err(reason),
-            (None, Ok(done)) => {
-                let same_volumes = done.volumes as usize == planned.len();
-                let same_password = done.password.as_deref() == password;
-                let keeps_off = done.unpacked.results.iter().all(|result| {
-                    let top = result
-                        .relative
-                        .iter()
-                        .next()
-                        .map(|name| name.to_string_lossy());
-                    top.is_none_or(|top| {
-                        reserved
-                            .iter()
-                            .all(|name| name.to_lowercase() != top.to_lowercase())
-                    })
-                });
-                if same_volumes && same_password && keeps_off {
-                    Ok(done.unpacked)
-                } else {
-                    Err(DirectUnpackDiscard::DifferentSet)
+        let done = match (contradiction, ended) {
+            (Some(reason), ended) => {
+                if let Ok(done) = ended {
+                    let _ = std::fs::remove_dir_all(done.staging);
                 }
+                return Err(reason);
             }
+            (None, Err(reason)) => return Err(reason),
+            (None, Ok(done)) => done,
         };
-        match verdict {
-            Ok(unpacked) => Some(unpacked),
-            Err(reason) => {
-                let _ = std::fs::remove_dir_all(staging_of(&self.work));
-                observe(Update::Event(JobEvent::DirectUnpackDiscarded { reason }));
-                None
-            }
-        }
-    }
-
-    /// What the post says against the set that was unpacked as it came, without waiting for the
-    /// unpacking to end.
-    fn contradicts(
-        &self,
-        planned: &[FileIndex],
-        sets: &[extract::RarSet],
-    ) -> Option<DirectUnpackDiscard> {
-        let [set] = sets else {
-            return Some(DirectUnpackDiscard::DifferentSet);
-        };
-        let mut found: Vec<Option<FileIndex>> = set
-            .volumes
+        let mut trial = claims.clone();
+        let same_volumes = done.volumes as usize == given.len();
+        let same_password = done.password.as_deref() == password;
+        let keeps_off = done
+            .unpacked
+            .results
             .iter()
-            .map(|&position| self.held[position].file)
-            .collect();
-        let mut wanted: Vec<Option<FileIndex>> = planned.iter().copied().map(Some).collect();
-        found.sort_unstable();
-        wanted.sort_unstable();
-        if found != wanted {
-            return Some(DirectUnpackDiscard::DifferentSet);
+            .all(|result| trial.claim_exact(&result.relative));
+        if same_volumes && same_password && keeps_off {
+            *claims = trial;
+            Ok(done)
+        } else {
+            let _ = std::fs::remove_dir_all(&done.staging);
+            Err(DirectUnpackDiscard::DifferentSet)
         }
-        self.damaged_among(planned)
-            .then_some(DirectUnpackDiscard::DamagedVolume)
     }
 
     /// Splits the files into results and intermediates. The intermediates stay where they are,

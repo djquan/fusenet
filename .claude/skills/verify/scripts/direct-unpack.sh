@@ -48,7 +48,7 @@ pid=$!
 # so waiting makes them larger, never smaller).
 seen=no
 for _ in $(seq 6000); do
-  if compgen -G "$RUN/work/*/extracted/.partial/*" > /dev/null; then seen=yes; break; fi
+  if compgen -G "$RUN/work/*/early-0/.partial/*" > /dev/null; then seen=yes; break; fi
   kill -0 "$pid" 2> /dev/null || break
   sleep 0.01
 done

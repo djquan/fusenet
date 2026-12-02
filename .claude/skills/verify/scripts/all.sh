@@ -75,6 +75,10 @@ run extract.sh FIXTURE=dod9-rar5-compressed
 run extract.sh FIXTURE=dod9-rar4-solid
 run direct-unpack.sh FIXTURE=dod4-stored-multivolume -- --slow 40000
 run direct-unpack-damaged.sh FIXTURE=dod4-stored-multivolume -- --slow 40000 --missing 3.3@fusenet.test
+run direct-unpack-sets.sh FIXTURE=dod4-stored-multivolume ALSO_FIXTURE=dod9-rar5-compressed -- --slow 40000
+run direct-unpack-sets-damaged.sh FIXTURE=dod4-stored-multivolume ALSO_FIXTURE=dod9-rar5-compressed -- --slow 40000 --missing 3.3@fusenet.test
+run direct-unpack-obfuscated.sh FIXTURE=dod3-obfuscated-rar -- --slow 40000
+run direct-unpack-obfuscated-damaged.sh FIXTURE=dod3-obfuscated-rar -- --slow 40000 --missing 2.3@fusenet.test
 run passthrough.sh PAYLOAD="post.7z:300000 post.zip:150000 locked.7z:60000 locked.zip:60000 c.bin:12345"
 run password.sh FIXTURE=dod5-password-data
 run password.sh FIXTURE=dod5-password-headers
