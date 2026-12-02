@@ -3,3 +3,6 @@
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
+
+# Some global ignore lists drop *.rar, which would silently drop the RAR fixtures.
+!/fixtures/**/*.rar

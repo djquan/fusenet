@@ -71,6 +71,12 @@ def write_content(root: str) -> None:
     put("tree/dir-a/sub/file2.bin", stream("file2", 1500))
     os.makedirs(os.path.join(root, "tree/empty-dir"), exist_ok=True)
     os.symlink("alpha.bin", os.path.join(root, "link"))
+    # rar stores directory and link times too, so pin them for stable archive bytes.
+    for base, dirs, _ in os.walk(root):
+        for name in dirs:
+            os.utime(os.path.join(base, name), (1_700_000_000, 1_700_000_000))
+    os.utime(root, (1_700_000_000, 1_700_000_000))
+    os.utime(os.path.join(root, "link"), (1_700_000_000, 1_700_000_000), follow_symlinks=False)
 
 
 # ---- archives made with rar ------------------------------------------------------------------
