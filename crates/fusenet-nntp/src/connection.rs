@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
@@ -35,6 +36,15 @@ pub struct Connection<S> {
     end: usize,
     idle: Duration,
     usable: bool,
+}
+
+impl<S> fmt::Debug for Connection<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Connection")
+            .field("buffered", &(self.end - self.start))
+            .field("usable", &self.usable)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
@@ -260,6 +270,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             self.buf.copy_within(self.start..self.end, 0);
             self.end -= self.start;
             self.start = 0;
+        }
+        if self.end == self.buf.len() {
+            return Err(NntpError::protocol(
+                "the read buffer is full of unread bytes",
+            ));
         }
         let read = within(self.idle, self.stream.read(&mut self.buf[self.end..])).await?;
         match read {
