@@ -387,7 +387,90 @@ fn utc_timestamp(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::ReadBuf;
+
     use super::*;
+    use crate::server::ServerConfig;
+    use crate::source::ArticleSource;
+
+    /// Records the size of every write and never produces input.
+    #[derive(Default)]
+    struct Recorder {
+        writes: Arc<std::sync::Mutex<Vec<usize>>>,
+    }
+
+    impl AsyncRead for Recorder {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Recorder {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.writes.lock().unwrap().push(buf.len());
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn writes_for(faults: Faults, len: usize) -> Vec<usize> {
+        let shared = Arc::new(Shared::new(
+            ServerConfig::new(ArticleSource::Files {
+                files: vec![],
+                part_size: 1,
+            }),
+            None,
+        ));
+        let recorder = Recorder::default();
+        let writes = Arc::clone(&recorder.writes);
+        let (reader, writer) = tokio::io::split(recorder);
+        let mut session = Session {
+            reader: BufReader::new(reader),
+            writer,
+            shared,
+            chunk_cursor: 0,
+            authenticated: false,
+            pending_user: None,
+            group: None,
+        };
+        session.send(&faults, &vec![b'x'; len]).await.unwrap();
+        writes.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn chunk_sizes_cut_every_write_in_turn_and_repeat() {
+        let faults = Faults {
+            chunk_sizes: vec![1, 0, 7, 300],
+            ..Faults::default()
+        };
+        assert_eq!(
+            writes_for(faults, 700).await,
+            [1, 1, 7, 300, 1, 1, 7, 300, 1, 1, 7, 73]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_faults_a_reply_is_one_write() {
+        assert_eq!(writes_for(Faults::default(), 5000).await, [5000]);
+    }
 
     #[test]
     fn timestamps_match_known_instants() {

@@ -66,7 +66,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Shared {
-    fn new(config: ServerConfig, acceptor: Option<TlsAcceptor>) -> Self {
+    pub(crate) fn new(config: ServerConfig, acceptor: Option<TlsAcceptor>) -> Self {
         Self {
             source: config.articles,
             credentials: config.credentials,
