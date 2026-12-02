@@ -47,6 +47,29 @@ pub(crate) fn check(placed: &mut [Placed], winner: FactsId, size: u64) -> Layout
     layout
 }
 
+/// The byte ranges of a file of `size` bytes that the articles of the winning claim leave
+/// unwritten, as `start..end` pairs in order.
+pub(crate) fn holes(placed: &[Placed], winner: FactsId, size: u64) -> Vec<(u64, u64)> {
+    let mut won: Vec<&Placed> = placed
+        .iter()
+        .filter(|article| article.claim == winner && article.len > 0)
+        .collect();
+    won.sort_unstable_by_key(|article| (article.offset, article.len));
+    let mut found = Vec::new();
+    let mut written = 0u64;
+    for article in won {
+        if article.offset > written {
+            found.push((written, article.offset.min(size)));
+        }
+        written = written.max(article.offset.saturating_add(u64::from(article.len)));
+    }
+    if written < size {
+        found.push((written, size));
+    }
+    found.retain(|&(start, end)| start < end);
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +181,24 @@ mod tests {
     fn huge_offsets_do_not_overflow() {
         let layout = check_parts(&[(u64::MAX - 5, 100, WIN)], u64::MAX);
         assert!(layout.uncovered);
+    }
+
+    #[test]
+    fn holes_are_the_ranges_the_winning_articles_leave() {
+        let found = |parts: &[(u64, u32, FactsId)], size| holes(&placed(parts), WIN, size);
+        assert_eq!(found(&[(0, 100, WIN), (100, 100, WIN)], 200), []);
+        assert_eq!(found(&[(0, 100, WIN), (200, 100, WIN)], 300), [(100, 200)]);
+        assert_eq!(found(&[(100, 100, WIN)], 300), [(0, 100), (200, 300)]);
+        assert_eq!(found(&[], 300), [(0, 300)]);
+        assert_eq!(
+            found(&[(0, 100, WIN), (100, 100, LOSE), (200, 100, WIN)], 300),
+            [(100, 200)],
+            "a losing claim does not fill a hole"
+        );
+        assert_eq!(
+            found(&[(0, 500, WIN)], 300),
+            [],
+            "an article past the end leaves none"
+        );
     }
 }

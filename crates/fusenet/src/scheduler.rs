@@ -51,6 +51,7 @@ use crate::workdir::WorkDir;
 use crate::writer;
 
 mod ending;
+mod hope;
 mod outcomes;
 mod post;
 mod resuming;
@@ -257,6 +258,8 @@ pub(crate) struct Scheduler {
     resumed: u32,
     /// How far the stage the job is in has come, while it is in one.
     stage_fraction: Option<f32>,
+    /// Whether repair can still work, judged from what the download has lost so far.
+    fast: hope::FailFast,
     /// Files that were whole when an earlier run ended, which have yet to be settled.
     whole_at_start: Vec<FileIndex>,
     limiter: Option<TokenBucket>,
@@ -328,6 +331,7 @@ impl Scheduler {
         let limiter = resources
             .rate_limit
             .map(|rate| TokenBucket::new(rate, Instant::now()));
+        let fast = hope::FailFast::new(&job.plan.nzb, job.post_process);
         let mut scheduler = Self {
             job,
             resources,
@@ -361,6 +365,7 @@ impl Scheduler {
             journal_lost: Vec::new(),
             resumed: 0,
             stage_fraction: None,
+            fast,
             whole_at_start: Vec::new(),
             limiter,
             rate_wait: None,
@@ -568,6 +573,11 @@ impl Scheduler {
             Inbound::Finalized(report) => self.finalized(report)?,
             Inbound::Control(control) => self.control(control)?,
             Inbound::JournalFailed(reason) => self.warn(JobWarning::JournalFailed { reason }),
+            Inbound::RecoveryIndex(index) => {
+                if let Some((needed, available)) = self.fast.index_read(index) {
+                    return Err(unrepairable(needed, available));
+                }
+            }
         }
         Ok(())
     }
@@ -805,6 +815,10 @@ async fn sleep_until(at: Option<Instant>) {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
+}
+
+fn unrepairable(needed: u32, available: u32) -> Stop {
+    Stop::Failed(JobError::Unrepairable { needed, available })
 }
 
 fn internal(what: &str) -> Stop {

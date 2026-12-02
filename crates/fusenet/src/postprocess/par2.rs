@@ -126,6 +126,29 @@ pub(super) fn build_set(scans: &[Scanned]) -> Result<Option<RecoverySet>, JobErr
     }
 }
 
+/// What a PAR2 index says before any recovery block is at hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexFacts {
+    /// Bytes per slice.
+    pub(crate) slice_size: u64,
+    /// The protected files by the name each gets on disk, with their length.
+    pub(crate) files: Vec<(String, u64)>,
+}
+
+/// Reads the facts out of a PAR2 file, or `None` when it holds no usable recovery set.
+pub(crate) fn read_index(path: &Path) -> Option<IndexFacts> {
+    let scan = scan_file(path).ok()?;
+    let set = RecoverySet::from_scans([scan]).ok()?;
+    Some(IndexFacts {
+        slice_size: set.slice_size,
+        files: set
+            .files
+            .iter()
+            .filter_map(|file| Some((par2_file_name(&file.name)?, file.length)))
+            .collect(),
+    })
+}
+
 /// The name a set's file gets on disk: its last path component, if that is one safe name.
 fn par2_file_name(name: &str) -> Option<String> {
     let last = name.rsplit(['/', '\\']).next().unwrap_or(name);

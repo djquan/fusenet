@@ -133,8 +133,14 @@ impl Scheduler {
     pub(super) fn segment_resolved(&mut self, file: FileIndex) -> Result<(), Stop> {
         let state = &mut self.files[file.index()];
         state.remaining = state.remaining.saturating_sub(1);
-        if state.remaining == 0 && state.created {
-            self.finalize_file(file, true)?;
+        if state.remaining == 0 {
+            if state.created {
+                self.finalize_file(file, true)?;
+            } else if let Some(name) = self.job.plan.nzb.files[file.index()].name_guess.clone()
+                && let Some((needed, available)) = self.fast.lost(hope::Loss::Whole { name })
+            {
+                return Err(unrepairable(needed, available));
+            }
         }
         Ok(())
     }
@@ -192,11 +198,25 @@ impl Scheduler {
         }
     }
 
+    /// Reads the PAR2 index the download just settled, off the scheduler's thread.
+    fn read_index(&self, path: PathBuf) {
+        let inbox = self.inbox_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let facts = crate::postprocess::read_index(&path);
+            let _ = inbox.blocking_send(Inbound::RecoveryIndex(facts));
+        });
+    }
+
     pub(super) fn finalized(&mut self, report: FinalizeReport) -> Result<(), Stop> {
         self.counters.finalizing = self.counters.finalizing.saturating_sub(1);
         match report.result {
             Ok(file) => {
                 self.journal_finalized(report.file, &file);
+                if self.job.plan.nzb.files[report.file.index()].kind == FileKind::Par2Index
+                    && self.fast.wants_index()
+                {
+                    self.read_index(file.path.clone());
+                }
                 self.files[report.file.index()].output = Some(file);
                 Ok(())
             }
@@ -245,8 +265,10 @@ impl Scheduler {
         if asked_again {
             return Ok(());
         }
+        let mut holes = Vec::new();
         if self.files[file.index()].remaining == 0 {
             self.check_layout(file, leader, size);
+            holes = layout::holes(&self.files[file.index()].placed, leader, size);
         }
         self.files[file.index()].placed = Vec::new();
         let name = match name {
@@ -257,6 +279,15 @@ impl Scheduler {
             }
         };
         let name = self.names.claim(&name);
+        if !holes.is_empty()
+            && let Some((needed, available)) = self.fast.lost(hope::Loss::Holes {
+                name: name.clone(),
+                size,
+                ranges: holes,
+            })
+        {
+            return Err(unrepairable(needed, available));
+        }
         let guess = self.job.plan.nzb.files[file.index()].name_guess.clone();
         if let Some(from) = guess.filter(|guess| *guess != name) {
             self.event(JobEvent::FileRenamed {

@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use fusenet_par2::RepairStats;
 
 use self::classify::Signature;
+pub(crate) use self::par2::{IndexFacts, read_index};
 use self::par2::{Plan, Recovery, Scanned};
 use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning};

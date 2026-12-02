@@ -521,3 +521,132 @@ async fn dod9_compressed_rar5_and_solid_rar4_sets_are_extracted_without_external
         assert_eq!(done.get("extracted_files").uint(), 2, "{case}");
     }
 }
+
+const SLICE: usize = 8_000;
+
+/// The dod2 post with a long file after the damaged ones, so a job that fails fast has
+/// something it visibly did not fetch.
+fn post_with_a_long_tail() -> fusenet_testserver::ArticleSource {
+    let mut files = fixture_files("dod2-repair");
+    files.push(("tail.bin".to_owned(), noise(99, 800_000)));
+    fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    }
+}
+
+/// Slices of 8000 bytes that losing the 1-based `parts` of a file of `length` bytes damages.
+fn damaged_slices(length: usize, parts: &[u32]) -> usize {
+    let mut slices = std::collections::BTreeSet::new();
+    for &part in parts {
+        let start = (part as usize - 1) * PART;
+        let end = (part as usize * PART).min(length);
+        slices.extend(start / SLICE..=(end - 1) / SLICE);
+    }
+    slices.len()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod6_an_unrepairable_post_fails_fast_and_says_how_many_blocks_it_needed() {
+    let source = post_with_a_long_tail();
+    let alpha = ids_of_named(&source, "alpha.bin");
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: alpha.iter().cloned().collect(),
+            slow_bytes_per_sec: Some(2_000_000),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 4, "{}", run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.event(), "failed");
+    assert_eq!(failed.get("error").str(), "unrepairable");
+    assert_eq!(
+        failed.get("message").str(),
+        "repair needs 19 recovery blocks and the post offers 15"
+    );
+    assert!(failed.get("hint").str().contains("work directory"));
+    let tail = ids_of_named(&source, "tail.bin");
+    let fetched_tail = rig.fetched_of(&tail);
+    assert!(
+        fetched_tail < tail.len() as u64 / 4,
+        "the job failed fast: {fetched_tail} of {} tail articles were fetched",
+        tail.len()
+    );
+    assert_eq!(
+        rig.fetched_of(&ids_of_named(&source, "post.vol07+8.par2")),
+        0,
+        "no recovery volume was fetched for a repair that cannot work"
+    );
+    assert!(!rig.out_dir().exists());
+    assert!(
+        the_work_dir(&rig.scratch).is_some(),
+        "the files stay for a look"
+    );
+
+    let human = rig.download(&[]).await;
+    assert_eq!(human.code(), 4);
+    assert!(
+        human
+            .stderr()
+            .contains("fusenet: repair needs 19 recovery blocks and the post offers 15\n"),
+        "{}",
+        human.stderr()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod6_holes_that_outnumber_the_blocks_fail_fast_too() {
+    let source = post_with_a_long_tail();
+    let lost: Vec<u32> = (1..=15).step_by(2).collect();
+    let needed = damaged_slices(150_000, &lost);
+    assert!(
+        needed > 15,
+        "the scenario must exceed the 15 blocks: {needed}"
+    );
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: lost
+                .iter()
+                .map(|&part| id_of(&source, "alpha.bin", part))
+                .collect(),
+            slow_bytes_per_sec: Some(2_000_000),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 4, "{}", run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.get("error").str(), "unrepairable");
+    assert_eq!(
+        failed.get("message").str(),
+        format!("repair needs {needed} recovery blocks and the post offers 15")
+    );
+    let tail = ids_of_named(&source, "tail.bin");
+    assert!(rig.fetched_of(&tail) < tail.len() as u64 / 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod6_damage_the_blocks_cover_does_not_fail_fast() {
+    let source = post_with_a_long_tail();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [id_of(&source, "alpha.bin", 3)].into(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let tail = ids_of_named(&source, "tail.bin");
+    assert_eq!(rig.fetched_of(&tail), tail.len() as u64);
+}
