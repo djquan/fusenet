@@ -235,6 +235,40 @@ fn the_input_that_hung_the_fuzzer_ends_in_an_error() {
     assert!(outcome.0 || outcome.1);
 }
 
+/// Symbol 256 and a 0 bit end the entry, whichever way the bit after says the next entry starts.
+/// unrar 6.24 and 7.23 stop the file there, so an entry that declares more is cut short.
+#[test]
+fn an_lz_end_marker_before_the_declared_size_is_an_early_end() {
+    for table_after_entry in [false, true] {
+        let mut s = Stream::new();
+        s.table();
+        s.literals(b"short");
+        s.end_of_block(false, table_after_entry);
+        if table_after_entry {
+            s.table();
+        }
+        s.literals(b", and more that is never read");
+        s.end_of_block(false, true);
+        let (packed, expected) = s.finish();
+        let err = decode_one(&packed, expected.len() as u64).unwrap_err();
+        assert!(corrupt(CorruptReason::Rar4EarlyEnd)(&err), "{err:?}");
+        assert_eq!(decode_one(&packed, 5).unwrap(), b"short");
+    }
+    // Symbol 256 and a 1 bit only start a new table.
+    let mut s = Stream::new();
+    s.table();
+    s.literals(b"short");
+    s.end_of_block(true, true);
+    s.table();
+    s.literals(b", and more in the next block");
+    s.end_of_block(false, true);
+    let (packed, expected) = s.finish();
+    assert_eq!(
+        decode_one(&packed, expected.len() as u64).unwrap(),
+        expected
+    );
+}
+
 #[test]
 fn repeating_with_no_previous_match_does_nothing() {
     let mut s = Stream::new();
@@ -1374,6 +1408,50 @@ fn a_ppmd_end_marker_before_the_declared_size_is_an_early_end() {
     let err = decode_one(&packed, 50).unwrap_err();
     assert!(corrupt(CorruptReason::Rar4EarlyEnd)(&err), "{err:?}");
     assert_eq!(decode_one(&packed, 5).unwrap(), b"short");
+}
+
+/// unrar 6.24 and 7.23 read past the end of an entry's packed bytes as zeros, and learn an end
+/// marker whose last bits lie there like any other: they decode the next solid entry of such a
+/// pair. Here an entry's trailing zero bytes are cut off, so the marker comes from the padding.
+#[test]
+fn a_ppmd_end_marker_read_from_the_padding_past_an_entry_is_learned() {
+    let text: Vec<u8> = b"pack my box with five dozen liquor jugs. "
+        .iter()
+        .copied()
+        .cycle()
+        .take(3000)
+        .collect();
+    let (first, first_expected, second) = (1000..5000)
+        .find_map(|n| {
+            let mut s = Stream::new();
+            s.ppmd_block(Some(6), None);
+            s.ppmd_bytes(&noise(n, n as usize));
+            s.ppmd_end(2);
+            let first = s.next_entry();
+            let first_expected = s.history.clone();
+            s.ppmd_block(None, None);
+            s.ppmd_bytes(&text);
+            s.ppmd_end(2);
+            let (second, _) = s.finish();
+            first
+                .ends_with(&[0, 0])
+                .then_some((first, first_expected, second))
+        })
+        .expect("an entry that ends in zero bytes");
+    let kept = first.len() - first.iter().rev().take_while(|&&b| b == 0).count();
+
+    let mut decoder = Unpack3::new(1 << 20);
+    let (r, out) = decode(
+        &mut decoder,
+        &first[..kept],
+        first_expected.len() as u64,
+        false,
+    );
+    r.unwrap();
+    assert_eq!(out, first_expected);
+    let (r, out) = decode(&mut decoder, &second, text.len() as u64, true);
+    r.unwrap();
+    assert_eq!(out, text);
 }
 
 #[test]
