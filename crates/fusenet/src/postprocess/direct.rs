@@ -332,6 +332,12 @@ impl DirectUnpack {
         self.close();
     }
 
+    /// Whether the thread has ended.
+    #[cfg(test)]
+    pub(crate) fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// Waits for the thread to end: with what it made, or with why it made nothing.
     pub(super) fn finish(mut self) -> Result<Done, DirectUnpackDiscard> {
         self.close();

@@ -654,30 +654,37 @@ impl PostProcessor {
         observe: &Observe<'_>,
     ) -> Option<extract::Unpacked> {
         let planned = direct.plan().volumes().to_vec();
-        if let Some(reason) = self.contradicts(&planned, sets) {
+        let contradiction = self.contradicts(&planned, sets);
+        if let Some(reason) = contradiction {
             direct.halt(reason);
         }
-        let verdict = direct.finish().and_then(|done| {
-            let same_volumes = done.volumes as usize == planned.len();
-            let same_password = done.password.as_deref() == password;
-            let keeps_off = done.unpacked.results.iter().all(|result| {
-                let top = result
-                    .relative
-                    .iter()
-                    .next()
-                    .map(|name| name.to_string_lossy());
-                top.is_none_or(|top| {
-                    reserved
+        // The thread may have ended before it was halted, with every file made: what the post
+        // says counts against it all the same.
+        let ended = direct.finish();
+        let verdict = match (contradiction, ended) {
+            (Some(reason), _) | (None, Err(reason)) => Err(reason),
+            (None, Ok(done)) => {
+                let same_volumes = done.volumes as usize == planned.len();
+                let same_password = done.password.as_deref() == password;
+                let keeps_off = done.unpacked.results.iter().all(|result| {
+                    let top = result
+                        .relative
                         .iter()
-                        .all(|name| name.to_lowercase() != top.to_lowercase())
-                })
-            });
-            if same_volumes && same_password && keeps_off {
-                Ok(done.unpacked)
-            } else {
-                Err(DirectUnpackDiscard::DifferentSet)
+                        .next()
+                        .map(|name| name.to_string_lossy());
+                    top.is_none_or(|top| {
+                        reserved
+                            .iter()
+                            .all(|name| name.to_lowercase() != top.to_lowercase())
+                    })
+                });
+                if same_volumes && same_password && keeps_off {
+                    Ok(done.unpacked)
+                } else {
+                    Err(DirectUnpackDiscard::DifferentSet)
+                }
             }
-        });
+        };
         match verdict {
             Ok(unpacked) => Some(unpacked),
             Err(reason) => {

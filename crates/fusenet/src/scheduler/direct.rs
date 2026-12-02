@@ -100,7 +100,12 @@ impl Scheduler {
             remaining: self.bytes_remaining(),
         };
         match DirectUnpack::start(plan, settings, arrived, self.events.clone()) {
-            Ok(running) => Direct::Running(running),
+            Ok(running) => {
+                if self.state == JobState::Paused {
+                    running.pause();
+                }
+                Direct::Running(running)
+            }
             Err(error) => {
                 tracing::debug!(%error, "could not start unpacking while downloading");
                 Direct::Off

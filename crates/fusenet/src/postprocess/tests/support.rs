@@ -14,7 +14,8 @@ use crate::events::JobEvent;
 use crate::ids::{FileIndex, JobId};
 use crate::options::PostProcess;
 use crate::postprocess::{
-    DownloadedFile, Finished, PostInput, PostOutcome, PostProcessor, ResultFile, Stage, Update,
+    DirectPlan, DirectSettings, DirectUnpack, DownloadedFile, Finished, PostInput, PostOutcome,
+    PostProcessor, ResultFile, Stage, Update, staging_of,
 };
 use crate::report::SkippedFile;
 use crate::workdir::WorkDir;
@@ -330,6 +331,56 @@ impl Rig {
     pub(super) fn run(&self, mode: PostProcess) -> (Result<PostOutcome, JobError>, Recorder) {
         let recorder = Recorder::default();
         let outcome = self.processor(mode).run(&recorder.observer());
+        (outcome, recorder)
+    }
+
+    /// Unpacks the set whose volumes are `volumes`, as the download would have while it ran, with
+    /// every volume whole at once, and waits until that has ended.
+    pub(super) fn unpack_early(&self, volumes: &[&str]) -> DirectUnpack {
+        let names: Vec<(FileIndex, String)> = self
+            .files
+            .iter()
+            .map(|file| {
+                let name = file.path.file_name().unwrap().to_string_lossy();
+                (file.file, name.into_owned())
+            })
+            .filter(|(_, name)| volumes.contains(&name.as_str()))
+            .collect();
+        let plan = DirectPlan::of(names.iter().map(|(file, name)| (*file, name.as_str()))).unwrap();
+        let arrived = self
+            .files
+            .iter()
+            .filter_map(|file| Some((plan.number_of(file.file)?, file.path.clone())))
+            .collect();
+        let settings = DirectSettings {
+            staging: staging_of(&self.work),
+            password: self.password.clone(),
+            dictionary_cap: self.dictionary_cap,
+            remaining: 0,
+        };
+        let (events, _) = tokio::sync::broadcast::channel(16);
+        let direct = DirectUnpack::start(plan, settings, arrived, events).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !direct.ended() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the unpack never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        direct
+    }
+
+    /// Runs a fresh processor once, which is handed the unpack that was started early.
+    pub(super) fn run_after(
+        &self,
+        mode: PostProcess,
+        direct: DirectUnpack,
+    ) -> (Result<PostOutcome, JobError>, Recorder) {
+        let recorder = Recorder::default();
+        let mut input = self.input(mode);
+        input.direct = Some(direct);
+        let outcome = PostProcessor::new(input).run(&recorder.observer());
         (outcome, recorder)
     }
 

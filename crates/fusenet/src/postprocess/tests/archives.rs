@@ -14,6 +14,12 @@ use crate::report::{ArchiveFormat, PackedArchive};
 
 const STORED: &str = "e2e/dod4-stored-multivolume";
 const PASSWORD: &str = "fusenet-test-pw";
+const STORED_VOLUMES: [&str; 4] = [
+    "archive.part1.rar",
+    "archive.part2.rar",
+    "archive.part3.rar",
+    "archive.part4.rar",
+];
 
 fn extracted_dir(rig: &Rig) -> std::path::PathBuf {
     rig.work.root.join("extracted")
@@ -606,4 +612,91 @@ fn a_failure_in_a_later_set_removes_what_the_earlier_set_unpacked_and_deletes_no
         "{error:?}"
     );
     assert_untouched(&rig, &before);
+}
+
+fn discards(recorder: &super::support::Recorder) -> Vec<crate::events::DirectUnpackDiscard> {
+    recorder
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            JobEvent::DirectUnpackDiscarded { reason } => Some(reason),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_unpack_that_ended_before_verification_is_used_when_nothing_contradicts_it() {
+    let mut rig = Rig::new("early-used");
+    rig.add_case(STORED);
+    let direct = rig.unpack_early(&STORED_VOLUMES);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
+    let done = finished(outcome);
+    assert!(done.report.direct_unpack);
+    assert_eq!(hashes(&done.results), expected(STORED));
+    assert!(discards(&recorder).is_empty());
+    assert_eq!(recorder.stages(), [Stage::Verify, Stage::Extract]);
+    assert_eq!(done.removed.len(), 9);
+}
+
+#[test]
+fn an_unpack_that_ended_before_verification_is_not_used_when_par2_finds_a_volume_changed() {
+    // The last volume has bytes after the archive's end: the archive unpacks whole and every
+    // checksum passes, and PAR2 says the volume is not the one it protects. Verification comes
+    // after the unpack here, whatever the order a real job's threads happen to run in.
+    let mut rig = Rig::new("early-changed");
+    rig.add_case(STORED);
+    let path = rig.path("archive.part4.rar");
+    let mut volume = fs::read(&path).unwrap();
+    volume.extend_from_slice(&[0x5a; 123]);
+    fs::write(&path, volume).unwrap();
+    let direct = rig.unpack_early(&STORED_VOLUMES);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
+    let done = finished(outcome);
+    assert!(!done.report.direct_unpack);
+    assert_eq!(hashes(&done.results), expected(STORED));
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::DamagedVolume]
+    );
+    assert_eq!(
+        recorder.stages(),
+        [Stage::Verify, Stage::Repair, Stage::Extract]
+    );
+}
+
+#[test]
+fn an_unpack_that_ended_before_verification_is_not_used_when_a_downloaded_file_has_a_name_it_made()
+{
+    let mut rig = Rig::new("early-name");
+    rig.add_case(STORED);
+    rig.add_bytes("readme.txt", b"a downloaded file");
+    let direct = rig.unpack_early(&STORED_VOLUMES);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
+    let done = finished(outcome);
+    assert!(!done.report.direct_unpack);
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::DifferentSet]
+    );
+    assert_eq!(
+        names(&done.results),
+        ["movie.bin", "readme.1.txt", "readme.txt", "sub/extra.bin"]
+    );
+}
+
+#[test]
+fn an_unpack_that_ended_before_verification_is_not_used_when_the_post_has_another_archive() {
+    let mut rig = Rig::new("early-two");
+    rig.add_case(STORED);
+    rig.add("rar/rar5-stored", "archive.rar");
+    let direct = rig.unpack_early(&STORED_VOLUMES);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
+    let done = finished(outcome);
+    assert!(!done.report.direct_unpack);
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::DifferentSet]
+    );
+    assert_eq!(done.report.extracted_files, 3 + 2);
 }
