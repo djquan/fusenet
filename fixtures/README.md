@@ -285,7 +285,7 @@ RAR 4 archives (inputs from the generators above, random switches, each case wit
 FUSENET_RAR4_CAMPAIGN=<dir> cargo test -p fusenet-rar --release --lib -- --ignored campaign
 ```
 
-It is not part of the default suite because it needs `rar` and `unrar`. A run of 1180 archives
-(seeds 1 to 5 and 11 to 16) found the empty block that can end an entry, which the fixed corpus had
-not reached, and now decodes byte-identically.
+It is not part of the default suite because it needs `rar` and `unrar`. A run of 2080 archives
+(seeds 1 to 5, 11 to 16 and 21 to 26) found the empty block that can end an entry, which the fixed
+corpus had not reached, and now decodes byte-identically.
 
