@@ -22,7 +22,7 @@ mod rar4;
 mod rar5;
 mod volume;
 
-pub use archive::Archive;
+pub use archive::{Archive, DEFAULT_DICTIONARY_CAP, OpenOptions};
 pub use error::{CorruptReason, RarError, Unsupported};
 pub use model::{Checksum, Entry, EntryKind, Format, Method};
 pub use naming::group_volume_names;

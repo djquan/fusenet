@@ -8,7 +8,7 @@ mod support;
 use std::io::Cursor;
 
 use fusenet_rar::{
-    Archive, Checksum, CorruptReason, EntryKind, Format, Method, RarError, Unsupported,
+    Archive, Checksum, CorruptReason, EntryKind, Format, Method, OpenOptions, RarError, Unsupported,
 };
 use support::*;
 
@@ -429,10 +429,14 @@ fn rar5_compression_information_decoding() {
             },
         ),
     ];
+    let uncapped = OpenOptions {
+        dictionary_cap: u64::MAX,
+        ..OpenOptions::default()
+    };
     for (compression, method) in cases {
         let mut file = File5::new("a", b"x");
         file.compression = compression;
-        let archive = open1(simple5(&[file])).unwrap();
+        let archive = Archive::open_with(vec![Cursor::new(simple5(&[file]))], &uncapped).unwrap();
         assert_eq!(archive.entries()[0].method, method, "{compression:#x}");
     }
 }

@@ -120,9 +120,13 @@ pub enum CorruptReason {
 /// A RAR feature that this crate does not implement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unsupported {
-    /// The entry is compressed. Decompression arrives with the RAR5 and RAR4 unpackers.
+    /// The entry is compressed with a method this build cannot decompress yet (RAR 4.x).
     #[error("compressed data")]
     Compressed,
+    /// A compressed entry declares a dictionary larger than
+    /// [`OpenOptions::dictionary_cap`](crate::OpenOptions::dictionary_cap).
+    #[error("dictionary larger than the configured cap")]
+    DictionaryTooLarge,
     /// RAR 4.x encryption (headers or data).
     #[error("RAR 4 encryption")]
     Rar4Encryption,
