@@ -109,6 +109,33 @@ pub enum CorruptReason {
     /// The packed and unpacked sizes of a stored entry disagree.
     #[error("packed and unpacked sizes disagree")]
     SizeMismatch,
+    /// A compressed block header is malformed or fails its checksum byte.
+    #[error("invalid compressed block header")]
+    BlockHeader,
+    /// The compressed data ends inside a block, or a code runs past the end of its block.
+    #[error("compressed data ends inside a block")]
+    BlockTruncated,
+    /// A block that has no Huffman tables follows no block that did.
+    #[error("compressed block without Huffman tables")]
+    MissingTables,
+    /// A Huffman table describes an over-subscribed code, or its definition is malformed.
+    #[error("invalid Huffman table")]
+    HuffmanTable,
+    /// A bit pattern that no code of the current Huffman table starts with.
+    #[error("invalid Huffman code")]
+    HuffmanCode,
+    /// A match points before the start of the data or beyond the dictionary.
+    #[error("back-reference outside the dictionary")]
+    BackReference,
+    /// A filter declaration is invalid: unknown type, bad range, or too many pending.
+    #[error("invalid filter")]
+    BadFilter,
+    /// Decoded data would exceed the declared unpacked size.
+    #[error("decoded data exceeds the declared size")]
+    OutputOverrun,
+    /// The compressed data ends before the declared unpacked size is reached.
+    #[error("decoded data ends before the declared size")]
+    OutputShort,
     /// A RAR 4 block declares Huffman code lengths that cannot form a prefix code.
     #[error("invalid Huffman table in RAR 4 data")]
     Rar4HuffmanTable,
@@ -141,9 +168,13 @@ pub enum CorruptReason {
 /// A RAR feature that this crate does not implement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unsupported {
-    /// The entry is compressed. Decompression arrives with the RAR5 and RAR4 unpackers.
-    #[error("compressed data")]
-    Compressed,
+    /// A compressed entry uses a compression algorithm version newer than this crate knows.
+    #[error("compression algorithm version {0}")]
+    CompressionVersion(u8),
+    /// A compressed entry declares a dictionary larger than
+    /// [`OpenOptions::dictionary_cap`](crate::OpenOptions::dictionary_cap).
+    #[error("dictionary larger than the configured cap")]
+    DictionaryTooLarge,
     /// RAR 4.x encryption (headers or data).
     #[error("RAR 4 encryption")]
     Rar4Encryption,

@@ -469,6 +469,7 @@ dependencies = [
  "aes",
  "cbc",
  "crc32fast",
+ "criterion",
  "hmac",
  "pbkdf2",
  "sha2",

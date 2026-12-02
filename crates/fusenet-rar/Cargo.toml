@@ -19,5 +19,12 @@ thiserror.workspace = true
 # Exposes the decoders to the fuzz targets, which sit outside the crate. Not a supported API.
 fuzzing = []
 
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "unpack5"
+harness = false
+
 [lints]
 workspace = true

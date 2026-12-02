@@ -8,7 +8,7 @@ mod support;
 use std::io::Cursor;
 
 use fusenet_rar::{
-    Archive, Checksum, CorruptReason, EntryKind, Format, Method, RarError, Unsupported,
+    Archive, Checksum, CorruptReason, EntryKind, Format, Method, OpenOptions, RarError, Unsupported,
 };
 use support::*;
 
@@ -429,10 +429,14 @@ fn rar5_compression_information_decoding() {
             },
         ),
     ];
+    let uncapped = OpenOptions {
+        dictionary_cap: u64::MAX,
+        ..OpenOptions::default()
+    };
     for (compression, method) in cases {
         let mut file = File5::new("a", b"x");
         file.compression = compression;
-        let archive = open1(simple5(&[file])).unwrap();
+        let archive = Archive::open_with(vec![Cursor::new(simple5(&[file]))], &uncapped).unwrap();
         assert_eq!(archive.entries()[0].method, method, "{compression:#x}");
     }
 }
@@ -575,18 +579,15 @@ fn rar5_huge_unpacked_size_does_not_allocate_or_overflow() {
         corrupt(&err1(simple5(&[file]))),
         Some(CorruptReason::SizeMismatch)
     );
-    // A compressed entry may legitimately claim a large size; opening must not allocate for it.
+    // A compressed entry may legitimately claim a large size; neither opening nor extracting
+    // allocates for it beyond the declared dictionary, and the one packed byte is no block.
     let mut file = File5::new("a", b"x");
     file.unpacked = Some(u64::MAX);
     file.compression = 3 << 7;
     let mut archive = open1(simple5(&[file])).unwrap();
     assert_eq!(archive.entries()[0].unpacked_size, u64::MAX);
-    assert!(matches!(
-        extract_all(&mut archive, 0),
-        Err(RarError::UnsupportedArchive {
-            reason: Unsupported::Compressed
-        })
-    ));
+    let error = extract_all(&mut archive, 0).unwrap_err();
+    assert_eq!(corrupt(&error), Some(CorruptReason::BlockTruncated));
 }
 
 // ---- RAR 5.0 volumes ------------------------------------------------------------------------

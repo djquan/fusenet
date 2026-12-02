@@ -108,12 +108,14 @@ impl<'a> BitReader<'a> {
     }
 
     /// Forgets an overrun, for a read that was allowed to fail.
+    #[cfg(test)]
     pub(super) fn clear_overrun(&mut self) {
         self.overrun = false;
     }
 
     /// Whether every byte of the source has been consumed, ignoring the unread bits of the
     /// current byte.
+    #[cfg(test)]
     pub(super) fn at_end(&mut self) -> Result<bool, RarError> {
         if self.pos < self.end {
             return Ok(false);

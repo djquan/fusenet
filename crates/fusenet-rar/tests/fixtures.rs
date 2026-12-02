@@ -11,14 +11,16 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use fusenet_rar::{
-    Archive, Checksum, CorruptReason, Entry, EntryKind, Format, Method, RarError, Unsupported,
-    blake2sp::blake2sp,
+    Archive, Checksum, CorruptReason, Entry, EntryKind, Format, Method, OpenOptions, RarError,
+    Unsupported, blake2sp::blake2sp,
 };
 use sha2::{Digest, Sha256};
 
 const PASSWORD: &str = "secret";
 const UNICODE_PASSWORD: &str = "p\u{e4}ssw\u{f6}rd\u{2603}";
 const UNICODE_NAME: &str = "unicode-\u{fc}\u{f1}\u{ef} \u{65e5}\u{672c}.txt";
+
+mod compressed;
 
 type Case = fn();
 
@@ -173,6 +175,10 @@ const CASES: &[(&str, Case)] = &[
     ("rar5-unicode-name", rar5_unicode_name),
 ];
 
+fn all_cases() -> impl Iterator<Item = &'static (&'static str, Case)> {
+    CASES.iter().chain(compressed::CASES)
+}
+
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rar")
 }
@@ -199,7 +205,13 @@ fn open_in_order(
         .iter()
         .map(|&i| File::open(&paths[i]).unwrap())
         .collect();
-    Archive::open(volumes, password)
+    // The dictionary cap has its own tests; these fixtures include entries that declare more
+    // than the default allows.
+    let options = OpenOptions {
+        password: password.map(str::to_owned),
+        dictionary_cap: u64::MAX,
+    };
+    Archive::open_with(volumes, &options)
 }
 
 fn natural(case: &str) -> Vec<usize> {
@@ -251,8 +263,8 @@ struct Want {
     kind: EntryKind,
     size: u64,
     method: Method,
-    encrypted: bool,
     solid: bool,
+    encrypted: bool,
     checksum: Kind,
 }
 
@@ -269,8 +281,8 @@ fn file(path: &'static str, size: u64) -> Want {
         kind: EntryKind::File,
         size,
         method: Method::Stored,
-        encrypted: false,
         solid: false,
+        encrypted: false,
         checksum: Kind::Crc32,
     }
 }
@@ -281,8 +293,8 @@ fn dir(path: &'static str) -> Want {
         kind: EntryKind::Directory,
         size: 0,
         method: Method::Stored,
-        encrypted: false,
         solid: false,
+        encrypted: false,
         checksum: Kind::None,
     }
 }
@@ -296,10 +308,10 @@ impl Want {
         self.encrypted = true;
         self
     }
-    fn compressed(mut self, version: u8) -> Self {
+    fn compressed(mut self, version: u8, dictionary: u64) -> Self {
         self.method = Method::Compressed {
             version,
-            dictionary: 128 * 1024,
+            dictionary,
         };
         self
     }
@@ -313,6 +325,10 @@ impl Want {
     }
     fn solid(mut self) -> Self {
         self.solid = true;
+        self
+    }
+    fn no_checksum(mut self) -> Self {
+        self.checksum = Kind::None;
         self
     }
 }
@@ -334,8 +350,8 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
                 e.kind,
                 e.unpacked_size,
                 e.method,
-                e.encrypted,
                 e.solid,
+                e.encrypted,
                 checksum_kind(e.checksum),
             )
         })
@@ -348,8 +364,8 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
                 w.kind,
                 w.size,
                 w.method,
-                w.encrypted,
                 w.solid,
+                w.encrypted,
                 w.checksum,
             )
         })
@@ -357,7 +373,8 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
     assert_eq!(got, want, "{case}");
 }
 
-/// What extracting an entry should do.
+/// What extracting an entry should do: the bytes `unrar` extracted, and the checksum the archive
+/// stores.
 fn assert_extraction(
     case: &str,
     archive: &mut Archive<File>,
@@ -372,40 +389,23 @@ fn assert_extraction(
             assert!(out.is_empty(), "{case}: directory wrote bytes");
             continue;
         }
-        match (want.method, want.encrypted, Format::Rar5) {
-            (Method::Compressed { .. }, _, _) => {
-                assert!(
-                    matches!(
-                        result,
-                        Err(RarError::UnsupportedArchive {
-                            reason: Unsupported::Compressed
-                        })
-                    ),
-                    "{case} {}: {result:?}",
-                    want.path
-                );
-                assert!(out.is_empty());
+        result.unwrap_or_else(|e| panic!("{case} {}: {e}", want.path));
+        assert_eq!(out.len() as u64, want.size, "{case} {}", want.path);
+        assert_eq!(
+            &sha256_hex(&out),
+            &oracle[want.path],
+            "{case} {}",
+            want.path
+        );
+        let entry = &archive.entries()[index];
+        match entry.checksum {
+            Checksum::Crc32(crc) if !entry.encrypted => {
+                assert_eq!(crc, crc32fast::hash(&out))
             }
-            _ => {
-                result.unwrap_or_else(|e| panic!("{case} {}: {e}", want.path));
-                assert_eq!(out.len() as u64, want.size, "{case} {}", want.path);
-                assert_eq!(
-                    &sha256_hex(&out),
-                    &oracle[want.path],
-                    "{case} {}",
-                    want.path
-                );
-                let entry = &archive.entries()[index];
-                match entry.checksum {
-                    Checksum::Crc32(crc) if !entry.encrypted => {
-                        assert_eq!(crc, crc32fast::hash(&out))
-                    }
-                    Checksum::Blake2sp(hash) if !entry.encrypted => {
-                        assert_eq!(hash, blake2sp(&out))
-                    }
-                    _ => {}
-                }
+            Checksum::Blake2sp(hash) if !entry.encrypted => {
+                assert_eq!(hash, blake2sp(&out))
             }
+            _ => {}
         }
     }
 }
@@ -424,7 +424,11 @@ fn succeeds(case: &str, password: Option<&str>, format: Format, wants: &[Want]) 
         "{case}: listing and unrar disagree on the files"
     );
 
+    let mut seen = BTreeSet::new();
     for order in orders(volume_paths(case).len()) {
+        if !seen.insert(order.clone()) {
+            continue;
+        }
         let mut archive = open_in_order(case, &order, password)
             .unwrap_or_else(|e| panic!("{case} order {order:?}: {e}"));
         assert_eq!(archive.format(), format, "{case}");
@@ -532,7 +536,7 @@ fn rar5_compressed() {
         "rar5-compressed",
         None,
         Format::Rar5,
-        &[file("text.txt", 20_000).compressed(0), alpha()],
+        &[file("text.txt", 20_000).compressed(0, 128 * 1024), alpha()],
     );
 }
 
@@ -605,7 +609,7 @@ fn rar4_compressed() {
         "rar4-compressed",
         None,
         Format::Rar4,
-        &[file("text.txt", 20_000).compressed(29), alpha()],
+        &[file("text.txt", 20_000).compressed(29, 128 * 1024), alpha()],
     );
 }
 
@@ -881,12 +885,30 @@ fn rar4_filter_then_ppmd() {
 /// A compressed entry whose header names an old unpack version. Its bytes are those of the
 /// current format, so listing works and extraction must refuse.
 fn rar4_legacy(case: &str, version: u8) {
-    succeeds(
+    let mut archive = open(case, None).unwrap();
+    assert_listing(
         case,
-        None,
-        Format::Rar4,
-        &[file("text.txt", 20_000).compressed(version), alpha()],
+        archive.entries(),
+        &[
+            file("text.txt", 20_000).compressed(version, 128 * 1024),
+            alpha(),
+        ],
     );
+    let mut out = Vec::new();
+    let refused = archive.extract(0, &mut out);
+    assert!(
+        matches!(
+            refused,
+            Err(RarError::UnsupportedArchive {
+                reason: Unsupported::LegacyMethod
+            })
+        ),
+        "{case}: {refused:?}"
+    );
+    assert!(out.is_empty());
+    // The stored entry beside it is unaffected.
+    archive.extract(1, &mut out).unwrap();
+    assert_eq!(sha256_hex(&out), expected_hashes(case)["alpha.bin"]);
 }
 
 fn rar4_legacy_v15() {
@@ -1240,7 +1262,7 @@ fn every_fixture_directory_has_an_assertion() {
         .filter(|e| e.file_type().unwrap().is_dir())
         .map(|e| e.file_name().into_string().unwrap())
         .collect();
-    let registered: BTreeSet<String> = CASES.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let registered: BTreeSet<String> = all_cases().map(|(name, _)| (*name).to_owned()).collect();
     assert_eq!(
         on_disk.difference(&registered).collect::<Vec<_>>(),
         Vec::<&String>::new(),
@@ -1251,14 +1273,18 @@ fn every_fixture_directory_has_an_assertion() {
         Vec::<&String>::new(),
         "registered cases with no fixture directory"
     );
-    assert_eq!(registered.len(), CASES.len(), "a case is registered twice");
+    assert_eq!(
+        registered.len(),
+        all_cases().count(),
+        "a case is registered twice"
+    );
 }
 
 #[test]
 fn every_fixture_case() {
     let mut failed = Vec::new();
-    for (name, case) in CASES {
-        if std::panic::catch_unwind(case).is_err() {
+    for (name, case) in all_cases() {
+        if std::panic::catch_unwind(*case).is_err() {
             failed.push(*name);
         }
     }
