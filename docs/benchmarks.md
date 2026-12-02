@@ -19,7 +19,7 @@ What fusenet costs and how fast it is, measured on one machine, with the command
 
 The machine was shared: other agents' builds and fuzzers ran at the same time. Each table gives the load average around its runs. The runs of one table were interleaved, so load hits every column alike, but a single run can be slow for reasons that have nothing to do with the code.
 
-## Section 8 targets
+## Performance targets
 
 | Target | Measured | Verdict |
 |---|---|---|
@@ -146,9 +146,9 @@ Load 5.8 to 8.2. **fusenet loses by 32%.** Two reasons, both measured: fusenet u
 
 Load 5.4 to 11.1. fusenet is 4% slower than SABnzbd by the medians. Both run at about 3.5 GB/s, which is the test server's rate here: it generates and encodes every article on request (about 2 CPU seconds per GB on its 8 threads; see [Profile of a download](#profile-of-a-download)). fusenet alone on the same server, alternating `pipeline_depth` 1 and 2, took 13.7, 13.8, 13.9 and 14.5 s, so the gap is inside the run-to-run spread, and pipelining does not change it. Peak RSS is lower here than in [Memory](#memory) because this run has 20 connections, not 50.
 
-#### Against the section 8 goal
+#### Against the goal
 
-The goal is at least as fast as SABnzbd in total wall time on every scenario, with lower peak memory.
+The project's goal is at least as fast as SABnzbd in total wall time on every scenario, with lower peak memory.
 
 | Scenario | Wall time | Peak memory |
 |---|---|---|
@@ -174,7 +174,7 @@ A traced 50 GB run rises to 132 MB in four seconds and then stays between 131.8 
 
 ## Component numbers
 
-These come from earlier milestones, measured on the same machine on the dates given, while it was shared. They are recorded here so every section 8 row has its source; they were not rerun for this document.
+These come from earlier milestones, measured on the same machine on the dates given, while it was shared. They are recorded here so every target above has its source; they were not rerun for this document.
 
 | What | Number | When, how |
 |---|---|---|
