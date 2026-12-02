@@ -16,6 +16,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use fusenet_nntp::{BodyError, Connection, Connector, ErrorKind, NntpError, NntpStream};
@@ -53,6 +54,9 @@ pub(crate) struct Context {
     pub(crate) idle_hangup: Duration,
     /// Requests the task may have in flight at once.
     pub(crate) depth: usize,
+    /// Body bytes received by every connection of the job, counted as they arrive, so the
+    /// scheduler can tell an article that is slow from a connection that is dead.
+    pub(crate) heard: Arc<AtomicU64>,
 }
 
 /// Runs until the scheduler drops the mailbox and the task has answered what it holds.
@@ -326,7 +330,7 @@ impl Task {
         let (Some(link), Some(head)) = (self.link.as_mut(), self.asked.front_mut()) else {
             return Outcome::Again;
         };
-        let mut sink = YencSink::new(head.assignment.buffer.as_mut_slice());
+        let mut sink = YencSink::new(head.assignment.buffer.as_mut_slice(), &self.context.heard);
         let result = tokio::time::timeout_at(due, link.read_body(&mut sink)).await;
         let wire_bytes = sink.consumed();
         let part = sink.into_part();

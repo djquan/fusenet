@@ -43,9 +43,10 @@ pub struct Tuning {
     pub idle_hangup: Duration,
     /// The same for a server that only serves what the primary lacks. Default 10 s.
     pub backup_idle_hangup: Duration,
-    /// How long a job may wait for servers that are in backoff or the penalty box, with
-    /// nothing to download, before it fails with
-    /// [`JobError::AllServersFailed`](crate::JobError::AllServersFailed). Default 10 min.
+    /// How long a job with work left may go without a byte of an article arriving, while its
+    /// servers back off, sit in the penalty box, fail every request or fall silent, before it
+    /// fails with [`JobError::AllServersFailed`](crate::JobError::AllServersFailed). An article
+    /// that keeps arriving is never cut by it, however slow. Default 10 min.
     pub stall_limit: Duration,
     /// How long the resume journal holds records before it writes them. Default 1 s.
     pub journal_flush_interval: Duration,
