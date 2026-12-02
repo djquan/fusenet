@@ -266,3 +266,88 @@ async fn a_server_that_allows_no_connection_at_all_is_given_up_not_waited_for() 
         other => panic!("{other:?}"),
     }
 }
+
+#[tokio::test]
+async fn an_article_that_drips_past_its_deadline_is_cut_off_even_though_bytes_keep_coming() {
+    let source = files_source(&[("a.bin", 60_000)], 20_000);
+    let drip = || Faults {
+        slow_bytes_per_sec: Some(15_000),
+        ..Faults::default()
+    };
+    let mut strict = tuning(10, 40);
+    strict.read_idle_timeout = Duration::from_secs(5);
+    strict.article_deadline_floor = Duration::from_millis(400);
+    let farm = Farm::start(source.clone(), vec![drip()], 3, strict).await;
+    let report = farm.run().await.0.unwrap();
+    assert_eq!(report.missing.len(), 3);
+    assert!(
+        report
+            .missing
+            .iter()
+            .all(|missing| missing.reason == MissingReason::ServerFailed)
+    );
+    for id in farm.every_id() {
+        assert_eq!(
+            farm.asked(0, &id),
+            4,
+            "{id}: cut off at the deadline each time"
+        );
+    }
+
+    let mut lenient = tuning(10, 40);
+    lenient.read_idle_timeout = Duration::from_secs(5);
+    lenient.article_deadline_floor = Duration::from_secs(30);
+    let farm = Farm::start(source, vec![drip()], 3, lenient).await;
+    let report = farm.run().await.0.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+}
+
+#[tokio::test]
+async fn a_backup_hangs_up_when_the_job_has_nothing_more_for_it_and_the_primary_goes_on() {
+    let source = files_source(&[("a.bin", 2_400_000)], 40_000);
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let first = probe.every_id()[0].clone();
+    drop(probe);
+    let mut impatient = quick();
+    impatient.backup_idle_hangup = Duration::from_millis(300);
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                missing: [first].into(),
+                slow_bytes_per_sec: Some(300_000),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        2,
+        impatient,
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let backup = &farm.servers[1];
+    let started = std::time::Instant::now();
+    loop {
+        if backup.stats().quits >= 1 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the backup never hung up"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        handle.progress().borrow().state,
+        fusenet::JobState::Downloading
+    );
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    assert_eq!(backup.stats().connections_opened, 1);
+}
