@@ -33,6 +33,38 @@ pub(crate) fn bad_crc(body: &mut [u8]) {
     }
 }
 
+/// Rewrites the file size and the file name on the `=ybegin` line. `None` keeps the original.
+pub(crate) fn rewrite_begin(body: &mut Vec<u8>, size: Option<u64>, name: Option<&[u8]>) {
+    let Some(line_end) = find_line_end(body, 0) else {
+        return;
+    };
+    let line = &body[..line_end];
+    let Some(size_at) = find(line, b" size=").map(|at| at + b" size=".len()) else {
+        return;
+    };
+    let Some(name_at) = find(line, b" name=").map(|at| at + b" name=".len()) else {
+        return;
+    };
+    if name_at < size_at {
+        return;
+    }
+    let size_end = find(&line[size_at..], b" ").map_or(line.len(), |at| size_at + at);
+    let mut rewritten = line[..size_at].to_vec();
+    match size {
+        Some(size) => rewritten.extend_from_slice(size.to_string().as_bytes()),
+        None => rewritten.extend_from_slice(&line[size_at..size_end]),
+    }
+    rewritten.extend_from_slice(&line[size_end..name_at]);
+    rewritten.extend_from_slice(name.unwrap_or(&line[name_at..]));
+    body.splice(..line_end, rewritten);
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
 /// Cuts the body at the first line break after its midpoint and ends it with a proper
 /// terminator.
 pub(crate) fn truncate(body: &mut Vec<u8>) {
@@ -109,6 +141,35 @@ mod tests {
         ));
     }
 
+    fn begin_line(body: &[u8]) -> String {
+        let end = find_line_end(body, 0).unwrap();
+        String::from_utf8_lossy(&body[..end]).into_owned()
+    }
+
+    #[test]
+    fn rewrite_begin_changes_the_size_and_name_and_keeps_the_data_decodable() {
+        let (original, data) = article();
+        let mut body = original.clone();
+        rewrite_begin(&mut body, Some(9999), None);
+        assert_eq!(
+            begin_line(&body),
+            begin_line(&original).replace("size=5000", "size=9999")
+        );
+        assert_eq!(decode(&body), Ok(data.clone()));
+
+        let mut body = original.clone();
+        rewrite_begin(&mut body, None, Some(b"../evil name.bin"));
+        assert!(begin_line(&body).ends_with(" size=5000 name=../evil name.bin"));
+        assert_eq!(decode(&body), Ok(data.clone()));
+
+        let mut body = original.clone();
+        rewrite_begin(&mut body, Some(7), Some(b"x"));
+        assert!(begin_line(&body).ends_with(" size=7 name=x"));
+        assert!(matches!(decode(&body), Err(DecodeError::BadHeader { .. })));
+        rewrite_begin(&mut body, Some(5000), Some(b"x"));
+        assert_eq!(decode(&body), Ok(data));
+    }
+
     #[test]
     fn truncate_ends_the_nntp_body_but_not_the_article() {
         let (mut body, _) = article();
@@ -129,6 +190,7 @@ mod tests {
             let copy = body.clone();
             corrupt(&mut body);
             bad_crc(&mut body);
+            rewrite_begin(&mut body, Some(1), Some(b"x"));
             assert_eq!(body, copy);
             truncate(&mut body);
         }

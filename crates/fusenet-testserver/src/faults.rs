@@ -15,6 +15,11 @@ pub struct Faults {
     pub corrupt: HashSet<String>,
     /// The article is intact but its `pcrc32` is wrong.
     pub bad_crc: HashSet<String>,
+    /// The article is intact but its `=ybegin` line declares this file size, as a poster's
+    /// client that mixes up parts of two uploads does.
+    pub wrong_file_size: HashMap<String, u64>,
+    /// The article is intact but its `=ybegin` line declares this file name.
+    pub wrong_name: HashMap<String, String>,
     /// The body ends early, at a line break, and is then terminated properly: a short article
     /// the NNTP layer takes for complete.
     pub truncate: HashSet<String>,

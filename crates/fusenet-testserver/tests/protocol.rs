@@ -466,6 +466,40 @@ async fn a_body_fault_damages_only_its_own_article() {
 }
 
 #[tokio::test]
+async fn a_lying_begin_line_changes_the_declared_size_and_name_of_its_article_only() {
+    let source = files();
+    let (id, other) = (source.message_id(0, 2), source.message_id(0, 3));
+    let server = start(ServerConfig {
+        faults: Faults {
+            wrong_file_size: [(id.clone(), 4096)].into(),
+            wrong_name: [(id.clone(), "../liar.bin".to_owned())].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(source.clone())
+    })
+    .await;
+    let mut client = Client::connect(&server).await;
+    client.status().await;
+    client.send(&format!("BODY <{id}>")).await;
+    assert_eq!(client.status().await.0, 222);
+    let body = client.block().await;
+    let mut out = vec![0; 1000];
+    let feed = Decoder::new().feed(&body, &mut out).unwrap();
+    let Status::Done(part) = feed.status else {
+        panic!("body not complete");
+    };
+    assert_eq!(
+        (part.file_size, part.name.as_slice()),
+        (4096, &b"../liar.bin"[..])
+    );
+    assert_eq!(&out[..part.len], &source.read(0, 1000..2000).unwrap()[..]);
+    client.send(&format!("BODY <{other}>")).await;
+    assert_eq!(client.status().await.0, 222);
+    assert_eq!(client.block().await, source.article(0, 3).unwrap());
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn disconnect_mid_body_sends_half_then_closes() {
     let source = files();
     let id = source.message_id(0, 1);
