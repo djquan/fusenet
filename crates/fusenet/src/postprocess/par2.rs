@@ -1,0 +1,663 @@
+//! The PAR2 half of post-processing: find the recovery set, match files to it, rename the ones
+//! a poster obfuscated, verify, and repair.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use fusenet_par2::{
+    DamageReport, FileDescription, FileId, FileState, FileStatus, Par2Error, RecoverySet,
+    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, first_16k_md5, scan,
+};
+use md5::{Digest, Md5};
+
+use super::meter::{Counted, Meter};
+use super::volumes::cheapest_cover;
+use super::{Held, Observe, Update};
+use crate::error::{JobError, RepairFailure};
+use crate::events::JobEvent;
+use crate::fsutil::move_file;
+use crate::ids::FileIndex;
+use crate::names::{NameRegistry, article_file_name, generated_file_name};
+use crate::report::SkippedFile;
+
+/// A PAR2 file and what its packets held.
+pub(super) struct Scanned {
+    /// The file's position in the job's files.
+    pub(super) held: usize,
+    pub(super) scan: Scan,
+}
+
+/// The recovery set of the post, which of the job's files belong to it, and what verification
+/// found.
+pub(super) struct Recovery {
+    /// Every PAR2 file scanned so far. [`RecoveryBlock::source`](fusenet_par2::RecoveryBlock)
+    /// is a position in this list.
+    pub(super) scans: Vec<Scanned>,
+    pub(super) set: RecoverySet,
+    /// The job's file that stands for each file of the set.
+    pub(super) members: HashMap<FileId, usize>,
+    pub(super) report: DamageReport,
+}
+
+impl Recovery {
+    /// Slices to rebuild.
+    pub(super) fn blocks_needed(&self) -> u32 {
+        self.report.blocks_needed
+    }
+
+    /// Whether anything about the files differs from what the set describes.
+    pub(super) fn is_damaged(&self) -> bool {
+        self.report
+            .files
+            .iter()
+            .any(|(_, state)| *state != FileState::Complete)
+    }
+
+    pub(super) fn damaged_files(&self) -> u32 {
+        let damaged = self
+            .report
+            .files
+            .iter()
+            .filter(|(_, state)| *state != FileState::Complete)
+            .count();
+        u32::try_from(damaged).unwrap_or(u32::MAX)
+    }
+
+    /// Recovery blocks in the volumes read so far.
+    pub(super) fn blocks_found(&self) -> u32 {
+        u32::try_from(self.set.recovery_blocks.len()).unwrap_or(u32::MAX)
+    }
+
+    fn mark_clean(&mut self) {
+        for (_, state) in &mut self.report.files {
+            *state = FileState::Complete;
+        }
+        self.report.blocks_needed = 0;
+    }
+}
+
+fn internal(what: &str, error: impl std::fmt::Display) -> JobError {
+    JobError::Internal(format!("{what}: {error}"))
+}
+
+fn par2_error(path: &Path, what: &str, error: Par2Error) -> JobError {
+    match error {
+        Par2Error::Io(source) => JobError::from_io(path, source),
+        other => internal(what, other),
+    }
+}
+
+/// `error`, with the path it happened on in its message, so a failure inside a parallel
+/// verification can still say which file.
+fn at(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
+    let mut file = File::open(path).map_err(|error| JobError::from_io(path, error))?;
+    scan(&mut file).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
+}
+
+/// The recovery set the scans describe, or `None` when they hold no usable one.
+///
+/// # Errors
+///
+/// A set the engine cannot trust: several sets in one post, or packets that contradict each
+/// other.
+pub(super) fn build_set(scans: &[Scanned]) -> Result<Option<RecoverySet>, JobError> {
+    use fusenet_par2::Inconsistency as Gap;
+    match RecoverySet::from_scans(scans.iter().map(|scanned| scanned.scan.clone())) {
+        Ok(set) => Ok(Some(set)),
+        Err(Par2Error::NoMainPacket) => Ok(None),
+        Err(Par2Error::Inconsistent {
+            reason: Gap::MissingDescription(_) | Gap::MissingChecksums(_),
+        }) => Ok(None),
+        Err(Par2Error::MultipleRecoverySets(ids)) => Err(JobError::RepairFailed {
+            reason: RepairFailure::MultipleRecoverySets {
+                sets: u32::try_from(ids.len()).unwrap_or(u32::MAX),
+            },
+        }),
+        Err(Par2Error::Inconsistent { .. }) => Err(JobError::RepairFailed {
+            reason: RepairFailure::InconsistentRecoveryData,
+        }),
+        Err(other) => Err(internal("building the recovery set", other)),
+    }
+}
+
+/// The name a set's file gets on disk: its last path component, if that is one safe name.
+fn par2_file_name(name: &str) -> Option<String> {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    article_file_name(last.as_bytes())
+}
+
+fn full_md5(path: &Path) -> io::Result<[u8; 16]> {
+    let mut file = File::open(path)?;
+    let mut hasher = Md5::new();
+    let mut buffer = vec![0u8; 1 << 20];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            return Ok(hasher.finalize().into());
+        }
+        hasher.update(&buffer[..read]);
+    }
+}
+
+/// A file's length and the MD5 of its first 16 KiB, which is how the set identifies it.
+fn identity(path: &Path) -> Result<(u64, [u8; 16]), JobError> {
+    let io_error = |source| JobError::from_io(path, source);
+    let length = fs::metadata(path).map_err(io_error)?.len();
+    let file = File::open(path).map_err(io_error)?;
+    let head =
+        first_16k_md5(file).map_err(|error| par2_error(path, "reading a file head", error))?;
+    Ok((length, head))
+}
+
+/// Several files of the set look alike (same length, same first 16 KiB). The one `file` is
+/// the one with its name, or else the one with its whole-file hash.
+fn among_lookalikes(
+    set: &RecoverySet,
+    lookalikes: &[FileId],
+    file: &Held,
+) -> Result<FileId, JobError> {
+    let described = |id: &FileId| set.file(*id);
+    let name = file.name();
+    if let Some(id) = lookalikes
+        .iter()
+        .find(|id| described(id).is_some_and(|d| d.name == name))
+    {
+        return Ok(*id);
+    }
+    let hash = full_md5(&file.path).map_err(|source| JobError::from_io(&file.path, source))?;
+    let by_hash = lookalikes
+        .iter()
+        .find(|id| described(id).is_some_and(|d| d.hash == hash));
+    Ok(*by_hash.unwrap_or(&lookalikes[0]))
+}
+
+/// Which of the job's files stand for which files of the set.
+///
+/// A file is matched by what it is: its length and first 16 KiB. Failing that, by its name; and
+/// failing that, a file the download knows is damaged is matched by its length when it is the
+/// only one of that length on either side. Two matches that disagree only cost repair some
+/// extra slices, since repair rebuilds whatever verification finds wrong; none of them can pass
+/// as good bytes.
+pub(super) fn pair(set: &RecoverySet, held: &[Held]) -> Result<HashMap<FileId, usize>, JobError> {
+    let mut members: HashMap<FileId, usize> = HashMap::new();
+    let mut unmatched: Vec<usize> = Vec::new();
+    for (position, file) in held.iter().enumerate().filter(|(_, file)| !file.par2) {
+        let (length, head) = identity(&file.path)?;
+        let lookalikes: Vec<FileId> = set
+            .candidates(head, length)
+            .filter(|id| !members.contains_key(id))
+            .collect();
+        match lookalikes.as_slice() {
+            [] => unmatched.push(position),
+            [only] => {
+                members.insert(*only, position);
+            }
+            several => {
+                members.insert(among_lookalikes(set, several, file)?, position);
+            }
+        }
+    }
+
+    let mut still_unmatched = Vec::new();
+    for position in unmatched {
+        let name = held[position].name();
+        let named = set
+            .files
+            .iter()
+            .find(|file| file.name == name && !members.contains_key(&file.id));
+        match named {
+            Some(file) => {
+                members.insert(file.id, position);
+            }
+            None => still_unmatched.push(position),
+        }
+    }
+
+    let mut damaged: Vec<(usize, u64)> = Vec::new();
+    for position in still_unmatched {
+        if held[position].missing_segments > 0 {
+            let length = fs::metadata(&held[position].path)
+                .map_err(|source| JobError::from_io(&held[position].path, source))?
+                .len();
+            damaged.push((position, length));
+        }
+    }
+    for &(position, length) in &damaged {
+        let rivals = damaged
+            .iter()
+            .filter(|&&(_, other)| other == length)
+            .count();
+        let mut open = set
+            .files
+            .iter()
+            .filter(|file| file.length == length && !members.contains_key(&file.id));
+        if let (1, Some(file), None) = (rivals, open.next(), open.next()) {
+            members.insert(file.id, position);
+        }
+    }
+    Ok(members)
+}
+
+/// What each matched file should be called, for the files that are called something else.
+pub(super) fn wanted_names(
+    set: &RecoverySet,
+    members: &HashMap<FileId, usize>,
+    held: &[Held],
+) -> Vec<(usize, String)> {
+    set.files
+        .iter()
+        .filter_map(|file| {
+            let position = *members.get(&file.id)?;
+            let wanted = par2_file_name(&file.name)?;
+            (wanted != held[position].name()).then_some((position, wanted))
+        })
+        .collect()
+}
+
+/// Gives each file its new name, never replacing a file and never leaving two files to wait for
+/// the same name: a file whose wanted name is taken gets a numbered one, and every move goes
+/// through a temporary name so files that swap names do not collide.
+pub(super) fn rename(
+    held: &mut [Held],
+    wanted: &[(usize, String)],
+    observe: &Observe<'_>,
+) -> Result<(), JobError> {
+    let moving: HashSet<usize> = wanted.iter().map(|(position, _)| *position).collect();
+    let mut names = NameRegistry::default();
+    for (position, file) in held.iter().enumerate() {
+        if !moving.contains(&position) {
+            names.claim(&file.name());
+        }
+    }
+    let targets: Vec<(usize, String)> = wanted
+        .iter()
+        .map(|(position, name)| (*position, names.claim(name)))
+        .collect();
+    let mut parked = Vec::with_capacity(targets.len());
+    for (number, (position, _)) in targets.iter().enumerate() {
+        let from = &held[*position].path;
+        let temporary = from.with_file_name(format!(".fusenet-rename-{number}"));
+        move_file(from, &temporary).map_err(|source| JobError::from_io(from, source))?;
+        parked.push(temporary);
+    }
+    for ((position, name), temporary) in targets.into_iter().zip(parked) {
+        let to = temporary.with_file_name(&name);
+        move_file(&temporary, &to).map_err(|source| JobError::from_io(&to, source))?;
+        let from = held[position].name();
+        held[position].path = to;
+        if let Some(file) = held[position].file {
+            observe(Update::Event(JobEvent::FileRenamed {
+                file,
+                from,
+                to: name,
+            }));
+        }
+    }
+    Ok(())
+}
+
+fn open_member<'m>(
+    paths: &HashMap<FileId, &Path>,
+    file: &FileDescription,
+    meter: &'m Meter<'m>,
+) -> io::Result<Option<Counted<'m, File>>> {
+    let Some(path) = paths.get(&file.id) else {
+        return Ok(None);
+    };
+    match File::open(path) {
+        Ok(handle) => Ok(Some(Counted::new(handle, meter))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(at(path, error)),
+    }
+}
+
+/// Checks every file of the set, in parallel.
+pub(super) fn verify(
+    set: &RecoverySet,
+    members: &HashMap<FileId, usize>,
+    held: &[Held],
+    files_dir: &Path,
+    observe: &Observe<'_>,
+) -> Result<DamageReport, JobError> {
+    let paths: HashMap<FileId, &Path> = members
+        .iter()
+        .map(|(id, position)| (*id, held[*position].path.as_path()))
+        .collect();
+    let total = set
+        .files
+        .iter()
+        .fold(0u64, |sum, file| sum.saturating_add(file.length));
+    let meter = Meter::new(observe, total);
+    let report = set
+        .verify_with(|file| open_member(&paths, file, &meter))
+        .map_err(|error| par2_error(files_dir, "verifying", error))?;
+    meter.finish();
+    Ok(report)
+}
+
+/// What to do about damage.
+pub(super) enum Plan {
+    /// The recovery blocks at hand rebuild every lost slice.
+    Ready(RepairPlan),
+    /// They do not, but skipped recovery volumes would. Fetch these, add them, and plan again.
+    Fetch {
+        volumes: Vec<FileIndex>,
+        shortfall: u32,
+    },
+}
+
+pub(super) fn skipped_blocks(skipped: &[SkippedFile]) -> u32 {
+    skipped
+        .iter()
+        .fold(0u32, |sum, file| sum.saturating_add(file.recovery_blocks))
+}
+
+/// Takes the cheapest skipped volumes that add `shortfall` blocks out of `skipped`.
+fn take_volumes(skipped: &mut Vec<SkippedFile>, shortfall: u32) -> Option<Vec<FileIndex>> {
+    let offered: Vec<u32> = skipped.iter().map(|file| file.recovery_blocks).collect();
+    let chosen = cheapest_cover(&offered, shortfall)?;
+    let files = chosen
+        .iter()
+        .map(|&position| skipped[position].file)
+        .collect();
+    for position in chosen.into_iter().rev() {
+        skipped.remove(position);
+    }
+    Some(files)
+}
+
+/// Chooses the recovery blocks for the damage, or the skipped volumes to fetch to have enough.
+///
+/// # Errors
+///
+/// [`JobError::Unrepairable`] when the downloaded blocks and every skipped volume together fall
+/// short, and [`JobError::RepairFailed`] when no more blocks are on offer and the ones at hand
+/// cannot be combined, or the set is beyond what repair can solve.
+pub(super) fn plan(recovery: &Recovery, skipped: &mut Vec<SkippedFile>) -> Result<Plan, JobError> {
+    match recovery.set.plan_repair(&recovery.report) {
+        Ok(plan) => Ok(Plan::Ready(plan)),
+        Err(RepairError::Unrepairable { needed, available }) => {
+            let shortfall = needed.saturating_sub(available);
+            match take_volumes(skipped, shortfall) {
+                Some(volumes) => Ok(Plan::Fetch { volumes, shortfall }),
+                None => Err(JobError::Unrepairable {
+                    needed,
+                    available: available.saturating_add(skipped_blocks(skipped)),
+                }),
+            }
+        }
+        Err(RepairError::Singular { needed, rank }) => {
+            if skipped.is_empty() {
+                return Err(JobError::RepairFailed {
+                    reason: RepairFailure::Singular {
+                        needed,
+                        determined: rank,
+                    },
+                });
+            }
+            let shortfall = needed.saturating_sub(rank).max(1);
+            let volumes = take_volumes(skipped, shortfall)
+                .unwrap_or_else(|| skipped.drain(..).map(|file| file.file).collect());
+            Ok(Plan::Fetch { volumes, shortfall })
+        }
+        Err(other) => Err(repair_failure(other, None, &HashMap::new(), &recovery.set)),
+    }
+}
+
+/// Maps what repair reports to what the job reports.
+fn repair_failure(
+    error: RepairError,
+    touched: Option<PathBuf>,
+    paths: &HashMap<FileId, PathBuf>,
+    set: &RecoverySet,
+) -> JobError {
+    let name_of = |id: FileId| {
+        set.file(id)
+            .map_or_else(|| id.to_string(), |file| file.name.clone())
+    };
+    match error {
+        RepairError::Unrepairable { needed, available } => {
+            JobError::Unrepairable { needed, available }
+        }
+        RepairError::Singular { needed, rank } => JobError::RepairFailed {
+            reason: RepairFailure::Singular {
+                needed,
+                determined: rank,
+            },
+        },
+        RepairError::TooManySlices { slices } => JobError::RepairFailed {
+            reason: RepairFailure::TooManySlices { slices },
+        },
+        RepairError::TooManyLost { lost, max } => JobError::RepairFailed {
+            reason: RepairFailure::TooManyLost { lost, max },
+        },
+        RepairError::ChecksumMismatch { file, .. } => JobError::RepairFailed {
+            reason: RepairFailure::BadRecoveryData {
+                file: name_of(file),
+            },
+        },
+        RepairError::InputMissing(file) => JobError::from_io(
+            paths
+                .get(&file)
+                .cloned()
+                .unwrap_or_else(|| PathBuf::from(name_of(file))),
+            io::Error::from(io::ErrorKind::NotFound),
+        ),
+        RepairError::Io(source) => JobError::from_io(touched.unwrap_or_default(), source),
+        error @ (RepairError::ReportMismatch { .. } | RepairError::PlanMismatch { .. }) => {
+            internal("repairing", error)
+        }
+    }
+}
+
+/// Repair over the job's files: the set's files where they are, new files beside them, recovery
+/// volumes where they were downloaded.
+struct Storage<'a> {
+    files_dir: &'a Path,
+    set: &'a RecoverySet,
+    paths: HashMap<FileId, PathBuf>,
+    recovery: Vec<PathBuf>,
+    names: NameRegistry,
+    created: Vec<(FileId, PathBuf)>,
+    touched: Option<PathBuf>,
+    meter: &'a Meter<'a>,
+}
+
+impl Storage<'_> {
+    /// Where a file of the set lives, made on first use for a file the post never delivered.
+    fn path_of(&mut self, file: &FileDescription) -> PathBuf {
+        if let Some(path) = self.paths.get(&file.id) {
+            return path.clone();
+        }
+        let index = self.set.files.iter().position(|other| other.id == file.id);
+        let wanted = par2_file_name(&file.name)
+            .unwrap_or_else(|| generated_file_name(index.unwrap_or_default()));
+        let path = loop {
+            let candidate = self.files_dir.join(self.names.claim(&wanted));
+            if !candidate.exists() {
+                break candidate;
+            }
+        };
+        self.paths.insert(file.id, path.clone());
+        self.created.push((file.id, path.clone()));
+        path
+    }
+}
+
+impl<'a> RepairStorage for Storage<'a> {
+    type Reader = Counted<'a, File>;
+    type Writer = File;
+
+    fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Self::Reader>> {
+        let Some(path) = self.paths.get(&file.id) else {
+            return Ok(None);
+        };
+        self.touched = Some(path.clone());
+        match File::open(path) {
+            Ok(handle) => Ok(Some(Counted::new(handle, self.meter))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn open_output(&mut self, file: &FileDescription) -> io::Result<Self::Writer> {
+        let path = self.path_of(file);
+        self.touched = Some(path.clone());
+        let handle = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        handle.set_len(file.length)?;
+        Ok(handle)
+    }
+
+    fn open_recovery(&mut self, source: usize) -> io::Result<Self::Reader> {
+        let path = self.recovery.get(source).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "a recovery volume has no file")
+        })?;
+        self.touched = Some(path.clone());
+        Ok(Counted::new(File::open(path)?, self.meter))
+    }
+}
+
+/// Rebuilds what the plan says is lost, then checks the files that were damaged again.
+///
+/// # Errors
+///
+/// [`JobError::RepairFailed`] when repair fails or the repaired files still do not verify, and
+/// [`JobError::Io`] or [`JobError::DiskFull`] when a file cannot be read or written.
+pub(super) fn repair(
+    recovery: &mut Recovery,
+    plan: &RepairPlan,
+    held: &mut Vec<Held>,
+    files_dir: &Path,
+    observe: &Observe<'_>,
+) -> Result<RepairStats, JobError> {
+    let set = &recovery.set;
+    let paths: HashMap<FileId, PathBuf> = recovery
+        .members
+        .iter()
+        .map(|(id, position)| (*id, held[*position].path.clone()))
+        .collect();
+    let mut names = NameRegistry::default();
+    for file in held.iter() {
+        names.claim(&file.name());
+    }
+    let to_read = recovery
+        .report
+        .files
+        .iter()
+        .filter(|(_, state)| *state != FileState::Complete)
+        .filter_map(|(id, _)| set.file(*id))
+        .fold(0u64, |sum, file| sum.saturating_add(file.length))
+        .saturating_add((plan.blocks_used().len() as u64).saturating_mul(set.slice_size));
+    let meter = Meter::new(observe, to_read);
+    let mut storage = Storage {
+        files_dir,
+        set,
+        paths: paths.clone(),
+        recovery: recovery
+            .scans
+            .iter()
+            .map(|scanned| held[scanned.held].path.clone())
+            .collect(),
+        names,
+        created: Vec::new(),
+        touched: None,
+        meter: &meter,
+    };
+    let stats = set
+        .repair(plan, &mut storage, &RepairOptions::default())
+        .map_err(|error| repair_failure(error, storage.touched.take(), &paths, set));
+    let created = std::mem::take(&mut storage.created);
+    drop(storage);
+    meter.finish();
+    for (id, path) in created {
+        held.push(Held {
+            file: None,
+            path,
+            missing_segments: 0,
+            par2: false,
+        });
+        recovery.members.insert(id, held.len() - 1);
+    }
+    let stats = stats?;
+
+    let mut still_damaged = 0u32;
+    for (id, state) in &recovery.report.files {
+        if *state == FileState::Complete {
+            continue;
+        }
+        let Some(&position) = recovery.members.get(id) else {
+            still_damaged += 1;
+            continue;
+        };
+        let path = &held[position].path;
+        let file = File::open(path).map_err(|source| JobError::from_io(path, source))?;
+        match recovery.set.verify_file(*id, file) {
+            Ok(FileStatus::Complete) => {}
+            Ok(FileStatus::Damaged { .. }) => still_damaged += 1,
+            Err(error) => return Err(par2_error(path, "verifying a repaired file", error)),
+        }
+    }
+    if still_damaged > 0 {
+        return Err(JobError::RepairFailed {
+            reason: RepairFailure::StillDamaged {
+                files: still_damaged,
+            },
+        });
+    }
+    recovery.mark_clean();
+    Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_from_the_set_becomes_one_safe_file_name_or_nothing() {
+        let cases = [
+            ("alpha.bin", Some("alpha.bin")),
+            ("docs/delta.bin", Some("delta.bin")),
+            ("docs\\delta.bin", Some("delta.bin")),
+            ("../../escape", Some("escape")),
+            ("/etc/passwd", Some("passwd")),
+            ("a/b/c.txt", Some("c.txt")),
+            ("..", None),
+            (".", None),
+            ("a/..", None),
+            ("dir/", None),
+            ("", None),
+            ("nul\0byte", None),
+            ("tab\tname", None),
+            ("   ", None),
+        ];
+        for (name, want) in cases {
+            assert_eq!(par2_file_name(name).as_deref(), want, "{name:?}");
+        }
+        assert_eq!(par2_file_name(&"x".repeat(256)), None);
+        assert!(par2_file_name(&"x".repeat(255)).is_some());
+    }
+
+    #[test]
+    fn an_error_with_its_path_keeps_its_kind_so_a_full_disk_is_still_recognised() {
+        let error = at(
+            Path::new("/work/files/a.bin"),
+            io::Error::from(io::ErrorKind::StorageFull),
+        );
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(error.to_string().starts_with("/work/files/a.bin: "));
+        assert!(matches!(
+            JobError::from_io("/work/files", error),
+            JobError::DiskFull { .. }
+        ));
+    }
+}

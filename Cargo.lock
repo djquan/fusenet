@@ -450,6 +450,8 @@ dependencies = [
  "fusenet-rar",
  "fusenet-testserver",
  "fusenet-yenc",
+ "md-5",
+ "proptest",
  "sha2",
  "thiserror",
  "tokio",

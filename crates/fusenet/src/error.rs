@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use fusenet_nzb::ParseError;
+pub use fusenet_rar::{CorruptReason as RarCorruption, Unsupported as RarUnsupported};
 
 use crate::events::ServerFailure;
 use crate::ids::{JobId, ServerId};
@@ -91,6 +92,56 @@ pub enum JobError {
         #[source]
         source: io::Error,
     },
+    /// Verification found damaged files and the job was asked to verify, not to repair. The
+    /// files stay in the work directory.
+    #[error(
+        "{files} files are damaged; repair needs {blocks_needed} recovery blocks and the post \
+         offers {blocks_available}"
+    )]
+    Damaged {
+        /// Files that are not intact.
+        files: u32,
+        /// Recovery blocks a repair would use: the lost slices.
+        blocks_needed: u32,
+        /// Recovery blocks the post offers, downloaded or not.
+        blocks_available: u32,
+    },
+    /// The post does not hold enough PAR2 recovery blocks to repair the damage. The files stay
+    /// in the work directory.
+    #[error("repair needs {needed} recovery blocks and the post offers {available}")]
+    Unrepairable {
+        /// Recovery blocks a repair would use: the lost slices.
+        needed: u32,
+        /// Recovery blocks the post offers, downloaded or not.
+        available: u32,
+    },
+    /// Repair could not be completed, or its result does not verify. The files stay in the work
+    /// directory.
+    #[error("repair failed: {reason}")]
+    RepairFailed {
+        /// What went wrong.
+        reason: RepairFailure,
+    },
+    /// An archive is encrypted and the job has no password.
+    #[error("a password is required")]
+    PasswordRequired,
+    /// The job's password does not open the archive.
+    #[error("the password is wrong")]
+    WrongPassword,
+    /// An archive uses something the engine does not unpack.
+    #[error("unsupported archive: {reason}")]
+    UnsupportedArchive {
+        /// What is not supported.
+        reason: UnsupportedReason,
+    },
+    /// An archive could not be unpacked. Nothing was deleted and nothing was published.
+    #[error("cannot unpack {archive}: {reason}")]
+    ExtractFailed {
+        /// The archive's first volume.
+        archive: String,
+        /// What went wrong.
+        reason: ExtractFailure,
+    },
     /// The caller cancelled the job. Its work directory is gone.
     #[error("the job was cancelled")]
     Cancelled,
@@ -103,6 +154,107 @@ pub enum JobError {
     /// A bug: the engine broke one of its own invariants.
     #[error("internal error: {0}")]
     Internal(String),
+}
+
+/// Why PAR2 repair stopped short of a verified result.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RepairFailure {
+    /// Recovery blocks exist in the number needed, but they cannot determine every lost slice,
+    /// and the post has no more.
+    #[error("the recovery blocks determine only {determined} of {needed} lost slices")]
+    Singular {
+        /// Slices to rebuild.
+        needed: u32,
+        /// How many of them the blocks determine.
+        determined: u32,
+    },
+    /// More slices are lost than one repair solves.
+    #[error("{lost} lost slices, repair solves at most {max} at once")]
+    TooManyLost {
+        /// Slices to rebuild.
+        lost: u32,
+        /// The most one repair solves.
+        max: u32,
+    },
+    /// The recovery set has more slices than the format can repair.
+    #[error("the recovery set has {slices} slices, repair supports at most 32768")]
+    TooManySlices {
+        /// Slices in the set.
+        slices: u32,
+    },
+    /// A rebuilt slice does not match its checksum, so the recovery data is wrong.
+    #[error("a rebuilt slice of {file} does not match its checksum")]
+    BadRecoveryData {
+        /// The file the slice belongs to.
+        file: String,
+    },
+    /// Repair finished and verification still finds damage.
+    #[error("{files} files are still damaged after repair")]
+    StillDamaged {
+        /// Files that do not verify.
+        files: u32,
+    },
+    /// The PAR2 files of the post describe more than one recovery set. The engine verifies one.
+    #[error("the post holds {sets} PAR2 recovery sets")]
+    MultipleRecoverySets {
+        /// How many.
+        sets: u32,
+    },
+    /// The packets of the recovery set contradict each other.
+    #[error("the PAR2 data contradicts itself")]
+    InconsistentRecoveryData,
+}
+
+/// What the engine does not unpack.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum UnsupportedReason {
+    /// A 7z archive.
+    #[error("7z archives")]
+    SevenZip,
+    /// A zip archive.
+    #[error("zip archives")]
+    Zip,
+    /// A RAR feature the unpacker lacks.
+    #[error("{0}")]
+    Rar(RarUnsupported),
+}
+
+/// Why a RAR archive could not be unpacked.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ExtractFailure {
+    /// A volume of the set is not in the job.
+    #[error("volume {volume} is missing")]
+    MissingVolume {
+        /// The volume's number in the set, from zero.
+        volume: u32,
+    },
+    /// A volume ends before the archive says it should.
+    #[error("a volume is truncated")]
+    Truncated,
+    /// The archive's structure or compressed data is invalid.
+    #[error("the archive is corrupt: {0}")]
+    Corrupt(RarCorruption),
+    /// A file's data does not match the checksum stored with it.
+    #[error("{file} does not match its checksum")]
+    ChecksumMismatch {
+        /// The entry's path in the archive.
+        file: String,
+    },
+    /// An entry's name would leave the output directory.
+    #[error("unsafe entry name {name:?}")]
+    UnsafeName {
+        /// The name as stored.
+        name: String,
+    },
+    /// An entry's path is taken by a file of another entry, so it has no directory to go in.
+    #[error("{path} is both a file and a directory")]
+    PathConflict {
+        /// The entry's path.
+        path: String,
+    },
 }
 
 fn describe_failures(failures: &[(ServerId, ServerFailure)]) -> String {
@@ -168,6 +320,55 @@ mod tests {
     fn a_disk_full_message_names_the_file() {
         let error = JobError::from_io("/w/f", io::Error::from(io::ErrorKind::StorageFull));
         assert_eq!(error.to_string(), "the disk is full while writing /w/f");
+    }
+
+    #[test]
+    fn the_messages_of_a_failed_repair_state_the_counts() {
+        let unrepairable = JobError::Unrepairable {
+            needed: 19,
+            available: 15,
+        };
+        assert_eq!(
+            unrepairable.to_string(),
+            "repair needs 19 recovery blocks and the post offers 15"
+        );
+        let damaged = JobError::Damaged {
+            files: 2,
+            blocks_needed: 4,
+            blocks_available: 15,
+        };
+        assert_eq!(
+            damaged.to_string(),
+            "2 files are damaged; repair needs 4 recovery blocks and the post offers 15"
+        );
+        let failed = JobError::RepairFailed {
+            reason: RepairFailure::StillDamaged { files: 1 },
+        };
+        assert_eq!(
+            failed.to_string(),
+            "repair failed: 1 files are still damaged after repair"
+        );
+    }
+
+    #[test]
+    fn the_messages_of_a_failed_unpack_name_the_archive_and_the_cause() {
+        let missing = JobError::ExtractFailed {
+            archive: "a.part1.rar".into(),
+            reason: ExtractFailure::MissingVolume { volume: 2 },
+        };
+        assert_eq!(
+            missing.to_string(),
+            "cannot unpack a.part1.rar: volume 2 is missing"
+        );
+        let unsupported = JobError::UnsupportedArchive {
+            reason: UnsupportedReason::SevenZip,
+        };
+        assert_eq!(unsupported.to_string(), "unsupported archive: 7z archives");
+        assert_eq!(
+            JobError::PasswordRequired.to_string(),
+            "a password is required"
+        );
+        assert_eq!(JobError::WrongPassword.to_string(), "the password is wrong");
     }
 
     #[test]
