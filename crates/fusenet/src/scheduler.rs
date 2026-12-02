@@ -276,8 +276,6 @@ impl Scheduler {
         }
     }
 
-    // ------------------------------------------------------------------ driving
-
     async fn drive(&mut self) -> Result<(), Stop> {
         self.await_turn().await?;
         self.started = Instant::now();
@@ -396,8 +394,6 @@ impl Scheduler {
             self.counters.live_tasks += 1;
         }
     }
-
-    // ------------------------------------------------------------------ messages
 
     fn handle(&mut self, message: Inbound) -> Result<(), Stop> {
         match message {
@@ -744,8 +740,6 @@ impl Scheduler {
         self.assign()
     }
 
-    // ------------------------------------------------------------------ state
-
     fn enter(&mut self, to: JobState) -> Result<(), Stop> {
         let from = self.state;
         self.state = from
@@ -802,8 +796,6 @@ impl Scheduler {
             .saturating_add(size);
         state.counted_bytes = size;
     }
-
-    // ------------------------------------------------------------------ endings
 
     /// The download is done: say goodbye, collect the files, and either publish them or fail
     /// for lack of repair data.

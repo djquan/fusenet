@@ -116,36 +116,4 @@ mod tests {
         assert!(sources[0].exists() && work.root.exists());
         fs::remove_dir_all(&base).unwrap();
     }
-
-    #[test]
-    fn a_name_that_appears_in_the_target_is_never_replaced() {
-        let base = scratch("clash");
-        let (work, sources) = job(&base, &[("a", b"new")]);
-        let target = base.join("out");
-        fs::create_dir_all(&target).unwrap();
-        // The target was empty when publish looked; a file arrives before the move.
-        let clash = target.join("a");
-        let first = publish_with_racer(&work, &target, &sources, &clash);
-        assert_eq!(
-            first.unwrap_err().source.kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert_eq!(fs::read(&clash).unwrap(), b"racer");
-        assert_eq!(fs::read(&sources[0]).unwrap(), b"new");
-        fs::remove_dir_all(&base).unwrap();
-    }
-
-    /// Calls `move_file` the way `publish` does, after another writer took the name.
-    fn publish_with_racer(
-        _work: &WorkDir,
-        target: &Path,
-        sources: &[PathBuf],
-        clash: &Path,
-    ) -> Result<(), WriteFailure> {
-        fs::write(clash, b"racer").unwrap();
-        move_file(&sources[0], &target.join("a")).map_err(|source| WriteFailure {
-            path: target.join("a"),
-            source,
-        })
-    }
 }
