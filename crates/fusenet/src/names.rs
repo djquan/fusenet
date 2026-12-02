@@ -5,6 +5,8 @@
 //! options but are not attackers; they get separators replaced instead of being refused.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 
 use fusenet_nzb::split_filename_password;
 
@@ -12,6 +14,25 @@ use crate::ids::JobId;
 
 /// The longest name the common filesystems accept, in bytes.
 const MAX_NAME_BYTES: usize = 255;
+
+/// Whether the platform reads `name` as one plain path component. A name like `C:x` is not one
+/// on Windows: joined onto a directory it would replace the whole path.
+fn is_one_component(name: &str) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == OsStr::new(name)
+    )
+}
+
+/// Cuts `text` to at most `max` bytes at a character boundary.
+fn truncated(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
 
 /// Reads the bytes after `name=` as text: UTF-8 if it is, else Latin-1, as the other parsers in
 /// this project do.
@@ -64,7 +85,11 @@ fn directory_name(text: &str) -> Option<String> {
         name.pop();
     }
     let name = name.trim_end().to_owned();
-    let usable = !name.is_empty() && name != "." && name != ".." && name.chars().any(|c| c != '_');
+    let usable = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.chars().any(|c| c != '_')
+        && is_one_component(&name);
     usable.then_some(name)
 }
 
@@ -103,11 +128,16 @@ impl NameRegistry {
     }
 }
 
-fn numbered(name: &str, number: u32) -> String {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => format!("{}.{number}{}", &name[..dot], &name[dot..]),
-        _ => format!("{name}.{number}"),
-    }
+/// `name` with `.number` before its extension, cut to fit a filesystem's name limit.
+pub(crate) fn numbered(name: &str, number: u32) -> String {
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let suffix = format!(".{number}");
+    let room = MAX_NAME_BYTES.saturating_sub(suffix.len() + extension.len());
+    let numbered = format!("{}{suffix}{extension}", truncated(stem, room));
+    truncated(&numbered, MAX_NAME_BYTES).to_owned()
 }
 
 #[cfg(test)]
@@ -221,6 +251,35 @@ mod tests {
         assert_eq!(names.claim("a.BIN"), "a.1.BIN");
         assert_eq!(names.claim("a.1.bin"), "a.1.1.bin");
         assert_eq!(names.claim("a.1.BIN"), "a.1.2.BIN");
+    }
+
+    #[test]
+    fn numbering_never_pushes_a_name_past_the_filesystem_limit() {
+        let long = format!("{}.bin", "a".repeat(251));
+        assert_eq!(long.len(), 255);
+        let numbered = numbered(&long, 2);
+        assert_eq!(numbered.len(), 255);
+        assert!(numbered.ends_with("a.2.bin") || numbered.ends_with(".2.bin"));
+        let wide = format!("{}.bin", "\u{e9}".repeat(125));
+        assert!(super::numbered(&wide, 12).len() <= 255);
+        let mut names = NameRegistry::default();
+        assert_eq!(names.claim(&long), long);
+        let second = names.claim(&long);
+        assert_ne!(second, long);
+        assert!(second.len() <= 255);
+    }
+
+    #[test]
+    fn a_name_that_is_not_one_plain_component_is_refused() {
+        assert!(is_one_component("movie.mkv"));
+        assert!(
+            is_one_component("a:b"),
+            "a colon is a plain character on unix"
+        );
+        assert!(!is_one_component(".."));
+        assert!(!is_one_component("."));
+        assert!(!is_one_component("a/b"));
+        assert!(!is_one_component(""));
     }
 
     #[test]

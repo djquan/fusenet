@@ -64,7 +64,10 @@ impl Plan {
                 scheduled,
                 segments: u32::try_from(file.segments.len()).unwrap_or(u32::MAX),
                 gaps: u32::try_from(file.gaps.len()).unwrap_or(u32::MAX),
-                estimated_bytes: file.segments.iter().map(|s| s.bytes).sum(),
+                estimated_bytes: file
+                    .segments
+                    .iter()
+                    .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes)),
                 group: file.groups.first().map(|group| Arc::from(group.as_str())),
             });
             match file.kind {
@@ -87,7 +90,8 @@ impl Plan {
         let segments_total = scheduled.clone().fold(0u32, |sum, file| {
             sum.saturating_add(file.segments).saturating_add(file.gaps)
         });
-        let bytes_estimate = scheduled.map(|file| file.estimated_bytes).sum();
+        let bytes_estimate =
+            scheduled.fold(0u64, |sum, file| sum.saturating_add(file.estimated_bytes));
         let has_par2 = nzb.files.iter().any(|file| file.kind != FileKind::Payload);
         let segment_counts = files.iter().map(|file| file.segments).collect();
         Ok(Self {

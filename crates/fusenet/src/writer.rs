@@ -15,6 +15,10 @@ use crate::ids::FileIndex;
 use crate::messages::{
     FinalFile, FinalizeReport, Inbound, WriteFailure, WriteJob, WriteReport, WriterCommand,
 };
+use crate::names::numbered;
+
+/// How many names a finished file tries before the job fails.
+const MOVE_ATTEMPTS: u32 = 100;
 
 /// Where a file lives while articles are still arriving: a name no article can choose.
 pub(crate) fn partial_path(partial_dir: &Path, file: FileIndex) -> PathBuf {
@@ -94,22 +98,47 @@ impl Writer {
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
         let from = partial_path(&self.partial_dir, file);
-        let to = self.files_dir.join(name);
-        let result = self
-            .open
-            .remove(&file)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "the file was never written"))
-            .and_then(|handle| {
-                handle.set_len(size)?;
-                drop(handle);
-                move_file(&from, &to)
-            })
-            .map(|()| FinalFile {
-                path: to.clone(),
-                size,
-            })
-            .map_err(|source| WriteFailure { path: to, source });
-        FinalizeReport { file, result }
+        let result = match self.open.remove(&file) {
+            None => Err((
+                from.clone(),
+                io::Error::new(io::ErrorKind::NotFound, "the file was never written"),
+            )),
+            Some(handle) => match handle.set_len(size) {
+                Err(source) => Err((from.clone(), source)),
+                Ok(()) => {
+                    drop(handle);
+                    self.move_into_place(&from, name)
+                }
+            },
+        }
+        .map(|path| FinalFile { path, size });
+        FinalizeReport {
+            file,
+            result: result.map_err(|(path, source)| WriteFailure { path, source }),
+        }
+    }
+
+    /// Moves a finished file to `name`. The scheduler's names do not collide, but a filesystem
+    /// may think two of them are the same name (it folds case or Unicode differently), so a
+    /// taken name gets a number instead of failing a job whose download is done.
+    fn move_into_place(&self, from: &Path, name: &str) -> Result<PathBuf, (PathBuf, io::Error)> {
+        let mut candidate = name.to_owned();
+        for attempt in 1..=MOVE_ATTEMPTS {
+            let to = self.files_dir.join(&candidate);
+            match move_file(from, &to) {
+                Ok(()) => return Ok(to),
+                Err(error)
+                    if error.kind() == io::ErrorKind::AlreadyExists && attempt < MOVE_ATTEMPTS =>
+                {
+                    candidate = numbered(name, attempt);
+                }
+                Err(error) => return Err((to, error)),
+            }
+        }
+        Err((
+            self.files_dir.join(name),
+            io::ErrorKind::AlreadyExists.into(),
+        ))
     }
 }
 
@@ -262,7 +291,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn finalizing_onto_an_existing_name_fails_and_leaves_the_other_file_alone() {
+    async fn finalizing_onto_an_existing_name_takes_a_numbered_one_and_leaves_the_other_file_alone()
+    {
         let dir = scratch("clash");
         std::fs::write(dir.join("files/taken"), b"precious").unwrap();
         let reports = run_commands(
@@ -280,8 +310,9 @@ mod tests {
         let Inbound::Finalized(done) = &reports[1] else {
             panic!();
         };
-        let failure = done.result.as_ref().unwrap_err();
-        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        let file = done.result.as_ref().unwrap();
+        assert_eq!(file.path, dir.join("files/taken.1"));
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"x");
         assert_eq!(std::fs::read(dir.join("files/taken")).unwrap(), b"precious");
         std::fs::remove_dir_all(&dir).unwrap();
     }
