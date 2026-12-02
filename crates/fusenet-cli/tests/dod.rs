@@ -20,7 +20,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -875,8 +875,21 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
         };
         if first.is_none() {
             landed += 1;
+            let found = if rig.out_dir().exists() {
+                tree_hashes(&rig.out_dir())
+            } else {
+                BTreeMap::new()
+            };
             let rerun = run_binary(args, Vec::new()).await;
-            assert_eq!(rerun.code(), 0, "attempt {attempt}: {}", rerun.stderr());
+            match rerun.code() {
+                0 => {}
+                2 => assert_eq!(
+                    found,
+                    expected_outputs(case),
+                    "attempt {attempt}: exit 2 is only right when the kill came after a whole publish"
+                ),
+                other => panic!("attempt {attempt}: exit {other}: {}", rerun.stderr()),
+            }
         }
         assert_eq!(
             tree_hashes(&rig.out_dir()),
