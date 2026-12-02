@@ -1,13 +1,14 @@
 # Interrupt
 
-Pressing Ctrl-C (SIGINT) during `fusenet download` shuts the job down gracefully: it exits 130, reports `failed` with `error` `interrupted` when `--json` is on, keeps the partially downloaded files in the work directory and moves nothing into the output directory. A second Ctrl-C leaves at once with 130.
+Pressing Ctrl-C (SIGINT) during `fusenet download` shuts the job down gracefully: it exits 130, reports `failed` with `error` `interrupted` when `--json` is on, keeps the partially downloaded files and the resume journal in the work directory and moves nothing into the output directory. A second Ctrl-C leaves at once with 130. Running the same command again resumes the job, see [resume](./resume.md).
 
 ## Sub-features
 
 - `int-exit` exit status 130 and a final `failed`/`interrupted` event with `exit_code` 130.
-- `int-partial` the partial file stays in `work/<id>/files/`; `out/<name>/` does not exist.
+- `int-partial` the partial file stays in `work/<id>/partial/file-<n>` beside `work/<id>/journal`, as it is, not finished under its name; `out/<name>/` does not exist.
 - `int-early` the server received fewer `BODY` requests than the NZB has segments, and the process is gone.
-- `int-rerun` rerunning the same command is refused with `work_dir_exists`; resume does not exist yet.
+- `int-message` the `failed` event's message says that running the job again resumes it.
+- `int-rerun` rerunning the same command resumes: a `resumed` event with segments already written, and exit 0.
 
 ## How to get to it (user POV)
 
@@ -27,5 +28,5 @@ Preconditions:
 
 - Use the default launch payload and the download finishes before the signal lands, so the journey reports a failure on `bytes were flowing before the interrupt`. That is a precondition failure; relaunch with the slow payload.
 - Send the signal to the `fusenet` pid, not to a shell wrapper. The script backgrounds the binary directly for that reason.
-- Resume after an interrupt is an M5 feature. Today the rerun refusal is the correct behaviour and `interrupt.sh` asserts it; flip that assertion, and add a refetch count check, when M5 lands.
+- The refetch count after a resume is checked by [resume](./resume.md), not here.
 - Timing depends on `--slow`; do not raise the rate or shrink the file to speed the run up.

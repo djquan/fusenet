@@ -34,5 +34,5 @@ Preconditions:
 - The default post-processing is `Unpack`, which does not exist yet, so a `warning` event with `kind` `post_processing_unavailable` is expected on every download (stderr in text mode). When M9 ships it disappears; update `clean-download.sh` then.
 - The output directory is `-o <dir>/<nzb file name without .nzb>`. A name like `Some.Release{{pw}}.nzb` drops the password part.
 - The server's `stats` file refreshes every 100 ms and counts from server start. Sleep, and compare against a before-value, never against an absolute number.
-- A second download of the same NZB into the same run fails with exit 2 (`output_exists` or `work_dir_exists`) until `scripts/reset.sh`; that is the product's behaviour, not a harness fault.
+- A second download of the same NZB into the same run fails with exit 2 (`output_exists`) once the first has finished, until `scripts/reset.sh`; that is the product's behaviour, not a harness fault. After a *failed* or interrupted first run the same command resumes instead, see [resume](./resume.md).
 - The payload is random bytes. The test does not exercise yEnc edge cases such as escaped critical characters at line ends, because random data rarely hits all of them.

@@ -31,7 +31,10 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - [JSON events and exit codes](./json-and-exit-codes.md) covers the event stream and exit codes 0, 2, 3 and 4.
 - [Interrupt](./interrupt.md) covers Ctrl-C, exit 130 and what stays on disk.
 - [TLS](./tls.md) covers `tls = true` with `ca_file`.
+- [Resume](./resume.md) covers the same command after Ctrl-C or a failure, the journal and the refetch count (definition of done 7).
+- [Failover to a backup server](./failover.md) covers `priority`, articles the primary lacks, a primary that refuses the login (definition of done 8).
+- [Rate limit](./rate-limit.md) covers `--rate` and `rate_limit`.
 
 ## Not mapped yet
 
-These do not exist in the product today or are only stubbed, so there is nothing to verify and no recipe. They land in M5 (resume journal, failover to a backup server, retries and backoff, rate limit `--rate`, pause and cancel) and M9 (PAR2 verify and repair, rename by hash, RAR extraction, `--password`, intermediate cleanup). `fusenet config check` from the plan's CLI sketch does not exist yet either. `/maintain-verification-skill` adds a feature file for each when it ships. Until then the CLI warns `post_processing_unavailable` and refuses a rerun with `work_dir_exists`.
+These do not exist in the product today or are only stubbed, so there is nothing to verify and no recipe. They land in M9 (PAR2 verify and repair, rename by hash, RAR extraction, `--password`, intermediate cleanup). `fusenet config check` from the plan's CLI sketch does not exist yet either. `/maintain-verification-skill` adds a feature file for each when it ships. Until then the CLI warns `post_processing_unavailable`. The engine's retries, backoff, penalty box, connection limits, pause and cancel have no CLI surface (pause and cancel are library calls) and are proved by the engine tests, not here.
