@@ -774,12 +774,12 @@ fn the_engine_refuses_a_config_it_cannot_use_instead_of_ignoring_it() {
         ConfigError::TooManyServers { count: 17, max: 16 }
     );
     let mut deep = base();
-    deep.pipeline_depth = 8;
+    deep.pipeline_depth = 0;
     assert_eq!(
         refused(config(vec![deep])),
-        ConfigError::PipeliningUnsupported {
+        ConfigError::PipelineDepth {
             server: ServerId::new(0),
-            depth: 8
+            depth: 0
         }
     );
     let mut bad_name = ServerConfig::new("not a valid tls name", 563);

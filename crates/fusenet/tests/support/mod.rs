@@ -298,6 +298,18 @@ impl Farm {
         connections: u16,
         tuning: Tuning,
     ) -> Self {
+        Self::start_pipelined(source, servers, connections, 1, tuning).await
+    }
+
+    /// Like [`start_limited`](Self::start_limited), with `depth` requests in flight on each
+    /// connection.
+    pub async fn start_pipelined(
+        source: ArticleSource,
+        servers: Vec<(Faults, Option<u16>)>,
+        connections: u16,
+        depth: u8,
+        tuning: Tuning,
+    ) -> Self {
         let scratch = Scratch::new("farm");
         let mut running = Vec::new();
         let mut configs = Vec::new();
@@ -314,6 +326,7 @@ impl Farm {
             config.tls = TlsMode::None;
             config.credentials = Some(Credentials::new(USER, PASSWORD));
             config.max_connections = connections;
+            config.pipeline_depth = depth;
             config.priority = rank as u8;
             configs.push(config);
             running.push(server);

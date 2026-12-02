@@ -1,7 +1,10 @@
 //! The fault-injection matrix: every fault the test server has, against a single server and
-//! against a primary that has the fault with a clean backup behind it. Each cell is its own
-//! test, named `<fault>::single_server` or `<fault>::primary_and_backup`, and asserts what the
-//! job did (the bytes, or the exact typed failure) and what each server was asked.
+//! against a primary that has the fault with a clean backup behind it, with one request in
+//! flight per connection and with a pipeline of four. Each cell is its own test, named
+//! `<fault>::single_server`, `<fault>::primary_and_backup`, `<fault>::single_server_pipelined`
+//! or `<fault>::primary_and_backup_pipelined`, and asserts what the job did (the bytes, or the
+//! exact typed failure) and what each server was asked. The pipelined cells assert the same as
+//! the others: pipelining changes nothing a server or a user can see but the speed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -30,6 +33,9 @@ const HOLE: Range<usize> = 2 * PART..3 * PART;
 
 const CONNECTIONS: u16 = 3;
 
+/// Requests in flight per connection in the pipelined cells.
+const PIPELINED: u8 = 4;
+
 struct Cell {
     farm: Farm,
     outcome: Outcome,
@@ -38,14 +44,19 @@ struct Cell {
 }
 
 impl Cell {
-    async fn run(faults: impl FnOnce(&str) -> Faults, backup: bool, tuning: Tuning) -> Self {
+    async fn run(
+        faults: impl FnOnce(&str) -> Faults,
+        backup: bool,
+        depth: u8,
+        tuning: Tuning,
+    ) -> Self {
         let source = post();
         let id = source.message_id(0, 3);
-        let mut servers = vec![faults(&id)];
+        let mut servers = vec![(faults(&id), None)];
         if backup {
-            servers.push(Faults::default());
+            servers.push((Faults::default(), None));
         }
-        let farm = Farm::start(source, servers, CONNECTIONS, tuning).await;
+        let farm = Farm::start_pipelined(source, servers, CONNECTIONS, depth, tuning).await;
         let outcome = farm.run().await;
         Self { farm, outcome, id }
     }
@@ -137,13 +148,25 @@ macro_rules! cells {
 
             #[tokio::test]
             async fn single_server() {
-                let cell = Cell::run($faults, false, $tuning).await;
+                let cell = Cell::run($faults, false, 1, $tuning).await;
                 ($single)(&cell);
             }
 
             #[tokio::test]
             async fn primary_and_backup() {
-                let cell = Cell::run($faults, true, $tuning).await;
+                let cell = Cell::run($faults, true, 1, $tuning).await;
+                ($backup)(&cell);
+            }
+
+            #[tokio::test]
+            async fn single_server_pipelined() {
+                let cell = Cell::run($faults, false, PIPELINED, $tuning).await;
+                ($single)(&cell);
+            }
+
+            #[tokio::test]
+            async fn primary_and_backup_pipelined() {
+                let cell = Cell::run($faults, true, PIPELINED, $tuning).await;
                 ($backup)(&cell);
             }
         }

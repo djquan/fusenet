@@ -66,9 +66,9 @@ const GOODBYE: Duration = Duration::from_secs(2);
 /// Writer threads per job. Files are sharded across them, so one file's handle has one owner.
 const WRITERS: usize = 2;
 
-/// Buffers per connection: one being decoded into, and two queued for or being written (the
-/// write queue bound of PLAN 7.4).
-const BUFFERS_PER_CONNECTION: usize = 3;
+/// Buffers per connection beyond one per request in flight: two queued for or being written
+/// (the write queue bound of PLAN 7.4).
+const WRITE_QUEUE_PER_CONNECTION: usize = 2;
 
 /// What the engine lends a job for its whole life.
 pub(crate) struct Resources {
@@ -134,6 +134,16 @@ struct Slot {
     parked: bool,
     /// Failures in a row, for this connection's backoff.
     failures: u32,
+    /// Requests it may have in flight.
+    depth: usize,
+    /// Assignments sent to it that have not come back as ready, failed or returned.
+    in_flight: usize,
+    /// It is in its server's list of free connections.
+    offered: bool,
+    /// It is waiting out a backoff.
+    cooling: bool,
+    /// Failures it has reported, stamped on its assignments.
+    generation: u32,
 }
 
 /// What the scheduler knows about one file.
@@ -169,8 +179,6 @@ struct Counters {
     /// Files whose finalize request has no answer yet.
     finalizing: u32,
     open_connections: u32,
-    /// Connections that have an article to fetch.
-    fetching: u32,
     /// Segments decoded and not yet written.
     writing: u32,
     /// Files whose articles wrote the same bytes twice, or left bytes nobody accounts for.
@@ -519,13 +527,15 @@ impl Scheduler {
             };
             for _ in 0..self.servers[position].target() {
                 let conn = self.slots.len();
-                let (mailbox_tx, mailbox_rx) = mpsc::channel(1);
+                let depth = runtime.pipeline_depth.max(1);
+                let (mailbox_tx, mailbox_rx) = mpsc::channel(depth);
                 let context = connection::Context {
                     id: conn,
                     connector: Arc::clone(&runtime.connector),
                     inbox: self.inbox_tx.clone(),
                     writers: Arc::clone(&writers),
                     idle_hangup,
+                    depth,
                 };
                 self.tasks.spawn(connection::run(context, mailbox_rx));
                 self.slots.push(Slot {
@@ -534,11 +544,21 @@ impl Scheduler {
                     open: false,
                     parked: false,
                     failures: 0,
+                    depth,
+                    in_flight: 0,
+                    offered: false,
+                    cooling: false,
+                    generation: 0,
                 });
-                self.servers[position].make_idle(conn, false);
+                self.offer(conn);
             }
         }
-        self.pool = BufferPool::new(self.slots.len() * BUFFERS_PER_CONNECTION);
+        let buffers = self
+            .slots
+            .iter()
+            .map(|slot| slot.depth + WRITE_QUEUE_PER_CONNECTION)
+            .sum();
+        self.pool = BufferPool::new(buffers);
     }
 
     fn handle(&mut self, message: Inbound) -> Result<(), Stop> {
@@ -556,17 +576,36 @@ impl Scheduler {
                 }
             }
             Inbound::Ready { conn, finished } => {
-                self.counters.fetching = self.counters.fetching.saturating_sub(1);
+                self.came_back(conn);
                 self.charge_actual(&finished);
                 self.answered(conn);
                 self.finished(conn, finished)?;
-                self.make_idle(conn);
+                self.offer(conn);
                 self.assign()?;
             }
             Inbound::Failed { conn, failed } => {
-                self.counters.fetching = self.counters.fetching.saturating_sub(1);
+                self.came_back(conn);
+                if let Some(slot) = self.slots.get_mut(conn) {
+                    slot.generation = slot.generation.wrapping_add(1);
+                    slot.offered = false;
+                    let server = slot.server;
+                    self.state_mut(server).forget(conn);
+                }
                 self.settle_rate(failed.segment, failed.wire_bytes);
                 self.failed(conn, failed)?;
+                self.assign()?;
+            }
+            Inbound::Returned {
+                conn,
+                segment,
+                buffer,
+            } => {
+                self.came_back(conn);
+                self.settle_rate(segment, 0);
+                self.pool.put(buffer);
+                let server = self.server_of(conn).unwrap_or(ServerId::new(0));
+                self.setback(segment, server, Setback::Abandoned)?;
+                self.offer(conn);
                 self.assign()?;
             }
             Inbound::Written(report) => self.written(report)?,
@@ -654,20 +693,38 @@ impl Scheduler {
                 break;
             }
             self.delayed.pop();
-            self.make_idle(conn);
+            if let Some(slot) = self.slots.get_mut(conn) {
+                slot.cooling = false;
+            }
+            self.offer(conn);
         }
         self.refresh(now);
     }
 
-    /// A connection has nothing to do. It is free to take an article unless its server has no
-    /// use for it any more.
-    fn make_idle(&mut self, conn: ConnId) {
-        let Some(slot) = self.slots.get(conn) else {
+    /// Puts a connection in its server's list of free connections if it has room for another
+    /// request, is not waiting out a backoff, and its server still has use for it. A connection
+    /// is in the list at most once, however much room it has.
+    fn offer(&mut self, conn: ConnId) {
+        let Some(slot) = self.slots.get_mut(conn) else {
             return;
         };
         let server = &mut self.servers[slot.server.get() as usize];
-        if !slot.parked && server.usable() {
-            server.make_idle(conn, slot.open);
+        if slot.offered
+            || slot.parked
+            || slot.cooling
+            || slot.in_flight >= slot.depth
+            || !server.usable()
+        {
+            return;
+        }
+        server.make_idle(conn, slot.open);
+        slot.offered = true;
+    }
+
+    /// An assignment of `conn` is settled, one way or another.
+    fn came_back(&mut self, conn: ConnId) {
+        if let Some(slot) = self.slots.get_mut(conn) {
+            slot.in_flight = slot.in_flight.saturating_sub(1);
         }
     }
 
@@ -714,7 +771,11 @@ impl Scheduler {
                 let Some(conn) = self.servers[at].take_idle() else {
                     return Err(internal("a server with a free connection has none"));
                 };
+                if let Some(slot) = self.slots.get_mut(conn) {
+                    slot.offered = false;
+                }
                 self.hand_out(conn, server, segment)?;
+                self.offer(conn);
             }
         }
         Ok(())
@@ -736,7 +797,9 @@ impl Scheduler {
             bucket.take(listed.1);
         }
         let file = &self.job.plan.files[segment.file.index()];
+        let generation = self.slots.get(conn).map_or(0, |slot| slot.generation);
         let assignment = Assignment {
+            generation,
             segment,
             article: listed.0,
             group: file.group.clone(),
@@ -751,7 +814,9 @@ impl Scheduler {
             .map(|mailbox| mailbox.try_send(assignment));
         match sent {
             Some(Ok(())) => {
-                self.counters.fetching += 1;
+                if let Some(slot) = self.slots.get_mut(conn) {
+                    slot.in_flight += 1;
+                }
                 Ok(())
             }
             Some(Err(TrySendError::Closed(_) | TrySendError::Full(_))) | None => Err(internal(

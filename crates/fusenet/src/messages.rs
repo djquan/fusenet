@@ -37,8 +37,13 @@ pub(crate) struct Assignment {
     /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
     pub(crate) multi_segment: bool,
     pub(crate) buffer: Buffer,
-    /// How long the article may take in all, whatever it sends meanwhile.
+    /// How long the article's answer may take in all, from the moment the connection starts
+    /// reading it, whatever the server sends meanwhile.
     pub(crate) deadline: Duration,
+    /// How many failures of the connection the scheduler had heard of when it sent this. A
+    /// connection that has reported more takes it for one meant for its earlier life and
+    /// returns it unasked: the scheduler had not yet seen the failure, nor started the backoff.
+    pub(crate) generation: u32,
 }
 
 /// How a connection finished the segment it had.
@@ -115,6 +120,14 @@ pub(crate) enum Inbound {
     Failed {
         conn: ConnId,
         failed: Failed,
+    },
+    /// A connection task gives a segment back without an answer for it: its connection failed
+    /// while the segment waited behind another in the pipeline, or the assignment was meant for
+    /// its life before a failure. The server was not at fault for it.
+    Returned {
+        conn: ConnId,
+        segment: SegRef,
+        buffer: Buffer,
     },
     Written(WriteReport),
     Finalized(FinalizeReport),

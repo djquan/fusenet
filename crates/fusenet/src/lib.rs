@@ -32,7 +32,9 @@ mod tuning;
 mod workdir;
 mod writer;
 
-pub use config::{ByteRate, Config, ConfigError, Credentials, ServerConfig, TlsMode, TlsRoots};
+pub use config::{
+    ByteRate, Config, ConfigError, Credentials, MAX_PIPELINE_DEPTH, ServerConfig, TlsMode, TlsRoots,
+};
 pub use engine::Engine;
 pub use error::{
     ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure, SubmitError,

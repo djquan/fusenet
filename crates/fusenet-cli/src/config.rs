@@ -27,6 +27,7 @@ struct Server {
     password_env: Option<String>,
     connections: Option<u16>,
     priority: Option<u8>,
+    pipeline_depth: Option<u8>,
     ca_file: Option<String>,
 }
 
@@ -154,6 +155,9 @@ fn server_config(
     }
     if let Some(priority) = server.priority {
         config.priority = priority;
+    }
+    if let Some(depth) = server.pipeline_depth {
+        config.pipeline_depth = depth;
     }
     let password = match (&server.password, &server.password_env) {
         (Some(_), Some(_)) => bail!("`password` and `password_env` are both set; choose one"),
@@ -294,6 +298,7 @@ username = "user"
 password = "literal"
 connections = 5
 priority = 1
+pipeline_depth = 4
 "#,
             &[("FUSENET_NEWS_PASSWORD", "from-env")],
         )
@@ -323,9 +328,15 @@ priority = 1
         );
         let second = &config.servers[1];
         assert_eq!(
-            (second.port, second.priority, second.max_connections),
-            (563, 1, 5)
+            (
+                second.port,
+                second.priority,
+                second.max_connections,
+                second.pipeline_depth
+            ),
+            (563, 1, 5, 4)
         );
+        assert_eq!(first.pipeline_depth, 1, "no pipelining unless asked");
         assert_eq!(second.credentials.as_ref().unwrap().password, "literal");
     }
 
