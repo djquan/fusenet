@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use super::ppmd::Paths;
 use super::*;
 use crate::model::{Checksum, EntryKind, Method};
 use crate::rar4;
@@ -94,8 +95,8 @@ pub(super) struct Decoded {
     pub(super) filters: BTreeSet<String>,
     /// What the decoding went through, summed over the entries.
     pub(super) stats: Stats,
-    /// Times the PPMd model ran out of memory and restarted.
-    pub(super) restarts: u32,
+    /// The rare paths of the PPMd model, taken over the entries.
+    pub(super) paths: Paths,
 }
 
 /// Decodes every entry of a case in archive order with one decoder, the way a solid run does.
@@ -105,7 +106,7 @@ pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
     let mut results = Vec::new();
     let mut kinds = BTreeSet::new();
     let mut stats = Stats::default();
-    let mut restarts = 0;
+    let mut paths = Paths::default();
     for entry in entries {
         if entry.file.kind == EntryKind::Directory {
             continue;
@@ -126,7 +127,7 @@ pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
                     &mut out,
                 )?;
                 kinds.extend(decoder.filter_kinds().iter().map(|k| format!("{k:?}")));
-                restarts = restarts.max(decoder.ppmd.model.restarts);
+                paths = decoder.ppmd.model.paths;
                 stats = decoder.stats();
             }
         }
@@ -136,7 +137,7 @@ pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
         files: results,
         filters: kinds,
         stats,
-        restarts,
+        paths,
     })
 }
 
@@ -238,8 +239,20 @@ fn ppmd_fixtures_cover_their_paths() {
 
     // A small model runs out of memory and restarts, which the stream never announces.
     let restart = decode_case("rar4-ppmd-restart").unwrap();
-    assert!(restart.restarts >= 3, "{}", restart.restarts);
-    assert_eq!(decode_case("rar4-ppmd").unwrap().restarts, 0);
+    let paths = restart.paths;
+    assert!(paths.restarts >= 3, "{paths:?}");
+    // Running out of memory exercises the allocator's slow paths: merging free blocks, splitting
+    // a bigger block, and shrinking a symbol list; the frequency rescale drops symbols and can
+    // leave one.
+    assert!(
+        paths.glued > 0 && paths.split_blocks > 0 && paths.shrunk > 0,
+        "{paths:?}"
+    );
+    assert!(
+        paths.rescaled > 0 && paths.dropped_symbols > 0 && paths.collapsed_to_one > 0,
+        "{paths:?}"
+    );
+    assert_eq!(decode_case("rar4-ppmd").unwrap().paths.restarts, 0);
 
     // Text with long repeats uses the in-band match commands; the chosen escape byte is not 2,
     // so the block headers carry the escape flag.

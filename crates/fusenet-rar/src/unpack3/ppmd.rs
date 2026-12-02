@@ -143,10 +143,25 @@ struct State {
     successor: u32,
 }
 
-pub(super) struct Ppmd {
-    /// Times the model ran out of memory and started over, which both sides must agree on.
-    #[cfg(test)]
+/// How often the model took each of its rarer paths, for tests that must know a fixture reaches
+/// them.
+#[cfg(test)]
+#[derive(Default, Debug, Clone, Copy)]
+pub(super) struct Paths {
     pub(super) restarts: u32,
+    pub(super) glued: u32,
+    pub(super) shrunk: u32,
+    pub(super) rescaled: u32,
+    pub(super) dropped_symbols: u32,
+    pub(super) collapsed_to_one: u32,
+    pub(super) split_blocks: u32,
+}
+
+pub(super) struct Ppmd {
+    /// Times the model ran out of memory and started over, which both sides must agree on, and
+    /// the other rare paths.
+    #[cfg(test)]
+    pub(super) paths: Paths,
     mem: Vec<u8>,
     size: u32,
     align: u32,
@@ -215,7 +230,7 @@ impl Ppmd {
 
         Box::new(Self {
             #[cfg(test)]
-            restarts: 0,
+            paths: Paths::default(),
             mem: Vec::new(),
             size: 0,
             align: 0,
@@ -452,6 +467,10 @@ impl Ppmd {
     // Free-block node: stamp u16 @0, nu u16 @2, next u32 @4, prev u32 @8. Stamp 0 means free; it
     // overlaps the first field of every allocated block, which is never 0 there.
     fn glue_free_blocks(&mut self) {
+        #[cfg(test)]
+        {
+            self.paths.glued += 1;
+        }
         let head = self.align + self.size;
         let mut n = head;
         self.glue_count = 255;
@@ -542,6 +561,10 @@ impl Ppmd {
                 break;
             }
         }
+        #[cfg(test)]
+        {
+            self.paths.split_blocks += 1;
+        }
         let block = self.remove_node(i);
         self.split_block(block, i, index);
         block
@@ -571,6 +594,10 @@ impl Ppmd {
     }
 
     fn shrink_units(&mut self, old: u32, old_units: u32, new_units: u32) -> u32 {
+        #[cfg(test)]
+        {
+            self.paths.shrunk += 1;
+        }
         let i0 = self.u2i(old_units);
         let i1 = self.u2i(new_units);
         if i0 == i1 {
@@ -592,7 +619,7 @@ impl Ppmd {
     fn restart_exhausted(&mut self) {
         #[cfg(test)]
         {
-            self.restarts += 1;
+            self.paths.restarts += 1;
         }
         self.restart();
     }
@@ -887,6 +914,10 @@ impl Ppmd {
     }
 
     fn rescale(&mut self) {
+        #[cfg(test)]
+        {
+            self.paths.rescaled += 1;
+        }
         let mc = self.min_context;
         let stats = self.stats(mc);
         let mut s = self.found_state;
@@ -929,6 +960,10 @@ impl Ppmd {
         }
 
         if self.freq(s) == 0 {
+            #[cfg(test)]
+            {
+                self.paths.dropped_symbols += 1;
+            }
             let num_stats = self.num_stats(mc);
             let mut dropped = 0;
             loop {
@@ -942,6 +977,10 @@ impl Ppmd {
             let remaining = num_stats - dropped;
             self.set_num_stats(mc, remaining);
             if remaining == 1 {
+                #[cfg(test)]
+                {
+                    self.paths.collapsed_to_one += 1;
+                }
                 let mut tmp = self.state(stats);
                 loop {
                     tmp.freq -= tmp.freq >> 1;
@@ -1456,6 +1495,6 @@ mod tests {
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();
         let _ = decode(&mut model, &bytes, 3000);
-        assert!(model.restarts > 0);
+        assert!(model.paths.restarts > 0);
     }
 }
