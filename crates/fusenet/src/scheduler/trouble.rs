@@ -124,7 +124,8 @@ impl Scheduler {
     }
 
     /// Fails the job when no article has come in for too long while there is still work: every
-    /// server it could use is backing off, in the penalty box, or failing every request.
+    /// server it could use is backing off, in the penalty box, or failing every request. Looked
+    /// at on the progress tick, so the limit is kept to a fifth of a second.
     pub(super) fn check_stall(&mut self) -> Result<(), Stop> {
         if self.state != JobState::Downloading || self.counters.unresolved == 0 {
             return Ok(());
@@ -153,7 +154,7 @@ impl Scheduler {
     }
 
     /// When the scheduler next has something to do without being told: a connection leaves its
-    /// backoff, a server leaves the penalty box, or the job has waited too long.
+    /// backoff, a server leaves the penalty box, or the speed limit lets the next article go.
     pub(super) fn next_wake(&self) -> Option<Instant> {
         let now = Instant::now();
         let backoffs = self.delayed.peek().map(|Reverse((at, _))| *at);
@@ -162,12 +163,9 @@ impl Scheduler {
             .iter()
             .filter_map(ServerState::penalty_until)
             .filter(|&until| until > now);
-        let stall = (self.state == JobState::Downloading && self.counters.unresolved > 0)
-            .then(|| self.last_progress + self.tuning.stall_limit);
         backoffs
             .into_iter()
             .chain(penalties)
-            .chain(stall)
             .chain(self.rate_wait)
             .min()
     }

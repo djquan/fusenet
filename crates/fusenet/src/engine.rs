@@ -136,7 +136,15 @@ impl Engine {
     /// The job's id is the SHA-256 of `nzb_bytes`, and the bytes are copied into the job's work
     /// directory. Everything that can be refused is refused here, before any article is
     /// fetched: an invalid NZB, an output directory that already holds something, a work
-    /// directory an earlier run left behind.
+    /// directory that belongs to another NZB or that another run is using.
+    ///
+    /// A work directory that an earlier run of the same NZB left behind is continued: the
+    /// segments its journal records, and whose bytes are still in its files, are not fetched
+    /// again ([`JobEvent::Resumed`] says how many). The journal is written after the bytes it
+    /// vouches for, so a run that dies, even by `kill -9`, loses at most the last second or
+    /// 256 segments. It is not synced to the disk: a power loss can lose more, and a
+    /// resumed job then fetches what it cannot find. Articles that were missing are asked for
+    /// again, because the servers may have changed.
     pub async fn submit(
         &self,
         nzb_bytes: Vec<u8>,

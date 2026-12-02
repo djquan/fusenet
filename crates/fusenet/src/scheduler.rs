@@ -394,7 +394,10 @@ impl Scheduler {
                     Some(message) => self.handle(message)?,
                     None => return Err(internal("the job's inbox closed")),
                 },
-                _ = tick.tick() => self.publish(),
+                _ = tick.tick() => {
+                    self.publish();
+                    self.check_stall()?;
+                }
                 Some(ended) = self.tasks.join_next(), if !self.tasks.is_empty() => {
                     if let Err(error) = ended
                         && error.is_panic()
@@ -409,7 +412,6 @@ impl Scheduler {
                 }
                 () = sleep_until(wake) => self.assign()?,
             }
-            self.check_stall()?;
         }
     }
 
