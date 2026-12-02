@@ -157,13 +157,8 @@ impl Scheduler {
     /// When the scheduler next has something to do without being told: a connection leaves its
     /// backoff, a server leaves the penalty box, or the speed limit lets the next article go.
     pub(super) fn next_wake(&self) -> Option<Instant> {
-        let now = Instant::now();
         let backoffs = self.delayed.peek().map(|Reverse((at, _))| *at);
-        let penalties = self
-            .servers
-            .iter()
-            .filter_map(ServerState::penalty_until)
-            .filter(|&until| until > now);
+        let penalties = self.servers.iter().filter_map(ServerState::penalty_until);
         backoffs
             .into_iter()
             .chain(penalties)

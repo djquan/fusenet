@@ -8,7 +8,7 @@ mod support;
 
 use std::time::Duration;
 
-use fusenet::{JobError, JobWarning, MissingReason, ServerFailure, Tuning};
+use fusenet::{JobError, JobEvent, JobWarning, MissingReason, ServerFailure, Tuning};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -139,6 +139,53 @@ async fn five_failures_in_a_row_leave_a_server_that_has_answered_alone_for_the_p
         .filter(|warning| matches!(warning, JobWarning::ServerPenalised { .. }))
         .count();
     assert!(penalised >= 1);
+}
+
+/// The engine shares this thread, so blocking it makes the end of a penalty and the progress
+/// tick fall due together, whichever the engine then serves first.
+#[tokio::test]
+async fn a_server_leaves_the_penalty_box_even_when_the_engine_is_late_to_notice() {
+    let mut tuning = quick();
+    tuning.backoff_initial = Duration::from_millis(1);
+    tuning.backoff_max = Duration::from_millis(1);
+    tuning.penalty = Duration::from_millis(100);
+    tuning.stall_limit = Duration::from_secs(30);
+    let farm = Farm::start(
+        small_post(20),
+        vec![Faults {
+            transient_400_every: Some(1),
+            ..Faults::default()
+        }],
+        1,
+        tuning,
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let mut events = handle.events();
+    let server = &farm.servers[0];
+    for penalty in 1..=3 {
+        while !matches!(
+            patiently(events.recv()).await,
+            Some(JobEvent::Warning(JobWarning::ServerPenalised { .. }))
+        ) {}
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let opened = server.stats().connections_opened;
+        std::thread::sleep(Duration::from_millis(350));
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            until("a connection", || {
+                server.stats().connections_opened > opened
+            }),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("no connection after penalty {penalty} ran out"));
+    }
+    server.set_faults(Faults::default());
+    patiently(handle.wait()).await.unwrap();
 }
 
 async fn until(what: &str, mut condition: impl FnMut() -> bool) {
