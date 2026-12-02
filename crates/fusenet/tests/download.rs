@@ -627,6 +627,70 @@ async fn a_nzb_that_lists_articles_smaller_than_they_are_costs_a_few_refetches_n
     assert!(buffers.peak_in_use <= buffers.limit, "{buffers:?}");
 }
 
+/// The NZB with the `bytes` attribute of the segment `id` set to `bytes`, or removed for `None`.
+fn with_bytes_of(nzb: &[u8], id: &str, bytes: Option<&str>) -> Vec<u8> {
+    let attribute = bytes.map_or_else(String::new, |bytes| format!("bytes=\"{bytes}\" "));
+    String::from_utf8(nzb.to_vec())
+        .unwrap()
+        .lines()
+        .map(|line| match line.find("bytes=\"") {
+            Some(start) if line.contains(&format!(">{id}<")) => {
+                let end = start + line[start..].find("\" ").unwrap() + 2;
+                format!("{}{attribute}{}", &line[..start], &line[end..])
+            }
+            _ => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+}
+
+#[tokio::test]
+async fn a_nzb_whose_sizes_are_broken_still_fetches_every_article() {
+    let source = files_source(
+        &[("a.bin", 600_000), ("b.bin", 250_000), ("c.bin", 1_000)],
+        100_000,
+    );
+    let rig = Rig::plain(source.clone()).await;
+    let broken = [
+        (0, 1, None),
+        (0, 2, Some("x")),
+        (0, 3, Some("0")),
+        (0, 4, Some("18446744073709551616")),
+        (0, 5, Some("-5")),
+        (1, 1, Some(" ")),
+        (1, 2, None),
+        (1, 3, Some("12x")),
+    ];
+    let nzb = broken.iter().fold(rig.nzb(), |nzb, &(file, part, bytes)| {
+        with_bytes_of(&nzb, &source.message_id(file, part), bytes)
+    });
+    let (result, events) = rig.run_nzb_observed(nzb, PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.missing_segments(), 0);
+    assert_all_files_identical(&rig);
+    let stats = rig.server.stats();
+    for (file, parts) in [(0, 6), (1, 3), (2, 1)] {
+        for part in 1..=parts {
+            let id = source.message_id(file, part);
+            assert_eq!(stats.body_count(&id), 1, "{id}");
+        }
+    }
+    assert_eq!(stats.total_bodies(), 10, "no article outgrew its estimate");
+    let warnings = warnings(&events);
+    assert!(
+        warnings.contains(&JobWarning::NzbRepaired { warnings: 8 }),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| matches!(w, JobWarning::ArticleLargerThanListed { .. })),
+        "{warnings:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_nzb_that_lists_one_article_under_two_numbers_leaves_a_file_nobody_can_trust() {
     let source = files_source(&[("a.bin", 500_000)], 100_000);
