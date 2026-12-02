@@ -513,3 +513,123 @@ async fn pausing_writes_the_journal_so_a_kill_while_paused_loses_nothing() {
     handle.cancel().await;
     let _ = patiently(handle.wait()).await;
 }
+
+/// A directory in the job's work directory that the job cannot delete, so the removal at the
+/// end of a publish stops after the results are in place, as a kill in that moment would.
+/// Returns where it ends up once the job condemns its directory.
+#[cfg(unix)]
+fn undeletable(rig: &Rig) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let root = work_dir_of(rig, fusenet::JobId::from_nzb_bytes(&rig.nzb()));
+    let stuck = root.join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("pinned"), b"x").unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+    root.with_extension("removing").join("stuck")
+}
+
+#[cfg(unix)]
+fn deletable(stuck: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_job_whose_run_died_while_deleting_its_work_directory_completes_on_the_next_run() {
+    let rig = Rig::plain(files_source(
+        &[("a.bin", 250_000), ("b.bin", 1_000)],
+        100_000,
+    ))
+    .await;
+    let stuck = undeletable(&rig);
+    let first = rig.run(fusenet::PostProcess::Repair).await.unwrap();
+    assert!(!first.finished_earlier);
+    assert!(
+        stuck.parent().unwrap().join("published").is_file(),
+        "the record outlives what could not be deleted"
+    );
+    deletable(&stuck);
+    let before = rig.server.stats();
+
+    let (second, events) = rig.run_observed(fusenet::PostProcess::Repair).await;
+    let second = second.unwrap();
+    assert!(second.finished_earlier);
+    assert_eq!(second.files, first.files);
+    assert_eq!(second.output_dir, first.output_dir);
+    assert_eq!(
+        events,
+        [JobEvent::StateChanged {
+            from: fusenet::JobState::Queued,
+            to: fusenet::JobState::Completed
+        }]
+    );
+    assert!(fetched_since(&rig, &before).is_empty());
+    assert_eq!(
+        std::fs::read_dir(rig.scratch.work()).unwrap().count(),
+        0,
+        "what the dead run left is gone"
+    );
+    for (file, name) in [(0, "a.bin"), (1, "b.bin")] {
+        assert_eq!(
+            sha256_file(&rig.output(name)),
+            rig.source.expected_sha256(file).unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_output_that_changed_after_the_job_finished_is_not_taken_for_its_own() {
+    let rig = Rig::plain(files_source(
+        &[("a.bin", 250_000), ("b.bin", 1_000)],
+        100_000,
+    ))
+    .await;
+    let stuck = undeletable(&rig);
+    rig.run(fusenet::PostProcess::Repair).await.unwrap();
+    deletable(&stuck);
+    std::fs::write(rig.output("b.bin"), b"edited by the user").unwrap();
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::Repair))
+        .await;
+    assert!(
+        matches!(handle, Err(SubmitError::OutputExists { .. })),
+        "{handle:?}"
+    );
+    assert_eq!(
+        std::fs::read(rig.output("b.bin")).unwrap(),
+        b"edited by the user"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_download_that_was_missing_segments_is_never_taken_for_a_finished_job() {
+    let source = files_source(&[("a.bin", 250_000)], 100_000);
+    let lost = source.message_id(0, 2);
+    let rig = Rig::start(
+        source,
+        Faults {
+            missing: [lost].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let stuck = undeletable(&rig);
+    let first = rig.run(fusenet::PostProcess::DownloadOnly).await.unwrap();
+    assert_eq!(first.missing.len(), 1);
+    assert!(!stuck.parent().unwrap().join("published").exists());
+    deletable(&stuck);
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await;
+    assert!(
+        matches!(handle, Err(SubmitError::OutputExists { .. })),
+        "{handle:?}"
+    );
+}

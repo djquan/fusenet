@@ -683,8 +683,59 @@ fn run_and_kill(args: &[String], trigger: impl Fn(&Json) -> bool, delay: Duratio
 }
 
 /// What the job's output directory holds, if it has one.
-fn out_tree_if_any(rig: &Rig) -> Option<std::collections::BTreeMap<String, String>> {
+fn out_tree_if_any(rig: &Rig) -> Option<BTreeMap<String, String>> {
     rig.out_dir().is_dir().then(|| tree_hashes(&rig.out_dir()))
+}
+
+/// What a killed run left: its output directory, and whether anything of its job is still in
+/// the work directory (a job directory, or the record of a finished one being deleted).
+struct Left {
+    output: Option<BTreeMap<String, String>>,
+    job: bool,
+}
+
+fn what_the_dead_run_left(rig: &Rig) -> Left {
+    let job = std::fs::read_dir(rig.scratch.work()).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            path.extension().is_none_or(|ext| ext != "removing") || path.join("published").is_file()
+        })
+    });
+    Left {
+        output: out_tree_if_any(rig),
+        job,
+    }
+}
+
+/// Checks the rerun of a killed run and returns whether it found the job finished. It exits 0
+/// whenever the dead run left anything of its job: a job to continue, or the record of one that
+/// had finished. Exit 2 (`output_exists`) is right only when the dead run had finished in full
+/// and the kill came before it could exit, which a rerun cannot tell from a second download.
+fn check_rerun(left: &Left, rerun: &Run, case: &str, when: &str) -> bool {
+    let whole = left.output.as_ref() == Some(&expected_outputs(case));
+    match rerun.code() {
+        0 => {}
+        2 if whole && !left.job => return false,
+        other => panic!(
+            "{when}: the rerun exited {other} (the dead run left its job: {}, a whole output: {whole}): {}",
+            left.job,
+            rerun.stderr()
+        ),
+    }
+    let completed = rerun
+        .events()
+        .into_iter()
+        .find(|event| event.event() == "completed")
+        .unwrap_or_else(|| panic!("{when}: no completed event"));
+    let earlier = *completed.get("finished_earlier") == Json::Bool(true);
+    if earlier {
+        assert!(
+            whole,
+            "{when}: a job whose output was not whole was taken for finished"
+        );
+        assert!(completed.get("servers").arr().is_empty(), "{when}");
+    }
+    earlier
 }
 
 fn enters(state: &'static str) -> impl Fn(&Json) -> bool {
@@ -711,19 +762,10 @@ async fn kill_after_the_download(case: &str, stage: &'static str, flags: &[&str]
         };
         if first.is_none() {
             landed += 1;
-            let found = out_tree_if_any(&rig);
+            let left = what_the_dead_run_left(&rig);
             let rerun = run_binary(args, Vec::new()).await;
             let when = format!("{case} attempt {attempt}, killed {delay:?} after {stage}");
-            match rerun.code() {
-                0 => {}
-                2 => assert_eq!(
-                    found,
-                    Some(expected_outputs(case)),
-                    "{when}: the rerun refused an output that is not whole: {}",
-                    rerun.stderr()
-                ),
-                other => panic!("{when}: the rerun exited {other}: {}", rerun.stderr()),
-            }
+            check_rerun(&left, &rerun, case, &when);
         } else {
             assert_eq!(first, Some(0), "{case} attempt {attempt}");
         }
@@ -875,21 +917,10 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
         };
         if first.is_none() {
             landed += 1;
-            let found = if rig.out_dir().exists() {
-                tree_hashes(&rig.out_dir())
-            } else {
-                BTreeMap::new()
-            };
+            let left = what_the_dead_run_left(&rig);
             let rerun = run_binary(args, Vec::new()).await;
-            match rerun.code() {
-                0 => {}
-                2 => assert_eq!(
-                    found,
-                    expected_outputs(case),
-                    "attempt {attempt}: exit 2 is only right when the kill came after a whole publish"
-                ),
-                other => panic!("attempt {attempt}: exit {other}: {}", rerun.stderr()),
-            }
+            let when = format!("attempt {attempt}, killed {delay:?} after repairing");
+            check_rerun(&left, &rerun, case, &when);
         }
         assert_eq!(
             tree_hashes(&rig.out_dir()),
@@ -1026,7 +1057,7 @@ fn kill_when_the_output_appears(
 async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cannot_finish() {
     let case = "dod4-stored-multivolume";
     let mut random = Seeded(20_261_204);
-    let (mut landed, mut partial, mut complete_already) = (0, 0, 0);
+    let (mut landed, mut partial, mut complete_already, mut finished_earlier) = (0, 0, 0, 0);
     for attempt in 0..24 {
         let rig = Rig::plain(fixture_source(case, PART)).await;
         let config = rig.config(&rig.setup());
@@ -1045,6 +1076,7 @@ async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cann
             continue;
         }
         landed += 1;
+        let left = what_the_dead_run_left(&rig);
         let found = tree_hashes(&rig.out_dir());
         if found == expected_outputs(case) {
             complete_already += 1;
@@ -1052,18 +1084,9 @@ async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cann
             partial += 1;
         }
         let rerun = run_binary(args, Vec::new()).await;
-        match rerun.code() {
-            0 => {}
-            2 => assert_eq!(
-                found,
-                expected_outputs(case),
-                "attempt {attempt}: the rerun refused an output that is not whole: {}",
-                rerun.stderr()
-            ),
-            other => panic!(
-                "attempt {attempt}: the rerun exited {other}: {}",
-                rerun.stderr()
-            ),
+        let when = format!("attempt {attempt}, killed {delay:?} after the output appeared");
+        if check_rerun(&left, &rerun, case, &when) {
+            finished_earlier += 1;
         }
         assert_eq!(
             tree_hashes(&rig.out_dir()),
@@ -1084,10 +1107,59 @@ async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cann
         );
     }
     println!(
-        "publish: {landed} kills landed; {partial} left a target that was not whole, {complete_already} a whole one"
+        "publish: {landed} kills landed; {partial} left a target that was not whole, {complete_already} a whole one, {finished_earlier} reruns found the job finished"
     );
     assert!(landed >= 12, "only {landed} of 24 kills landed");
     assert!(partial >= 1, "no kill fell while the results were moving");
+}
+
+/// A run that put every result in place and died while it deleted its work directory, which
+/// a directory it cannot delete stands in for here, has finished the job. The same command
+/// then exits 0, says so, fetches nothing and clears what the dead run left.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_run_that_died_while_deleting_its_work_directory_is_finished_by_the_rerun() {
+    use std::os::unix::fs::PermissionsExt;
+    let case = "dod4-stored-multivolume";
+    let rig = Rig::plain(fixture_source(case, PART)).await;
+    let config = rig.config(&rig.setup());
+    let args = rig.download_args(&config, &[]);
+    let nzb = std::fs::read(rig.scratch.nzb()).unwrap();
+    let id = fusenet::JobId::from_nzb_bytes(&nzb).to_string();
+    let stuck = rig.scratch.work().join(&id).join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("pinned"), b"x").unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let first = run_binary(args.clone(), Vec::new()).await;
+    assert_eq!(first.code(), 0, "{}", first.stderr());
+    let condemned = rig.scratch.work().join(format!("{id}.removing"));
+    assert!(condemned.join("published").is_file());
+    let stuck = condemned.join("stuck");
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fetched = rig.server.stats().total_bodies();
+
+    let rerun = run_binary(args, Vec::new()).await;
+    assert_eq!(rerun.code(), 0, "{}", rerun.stderr());
+    let left = Left {
+        output: Some(expected_outputs(case)),
+        job: true,
+    };
+    assert!(check_rerun(&left, &rerun, case, "rerun"));
+    let first_files = names(first.last_event().get("files"));
+    assert_eq!(names(rerun.last_event().get("files")), first_files);
+    assert_eq!(transitions(&rerun.events()), ["queued>completed"]);
+    assert_eq!(rig.server.stats().total_bodies(), fetched);
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    assert_eq!(std::fs::read_dir(rig.scratch.work()).unwrap().count(), 0);
+
+    let again = run_binary(rig.download_args(&config, &[]), Vec::new()).await;
+    assert_eq!(
+        again.code(),
+        2,
+        "a finished job leaves nothing to recognise it by"
+    );
+    assert_eq!(again.last_event().get("error").str(), "output_exists");
 }
 
 #[tokio::test(flavor = "multi_thread")]

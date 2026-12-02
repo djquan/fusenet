@@ -32,6 +32,12 @@ impl Object {
         self
     }
 
+    pub fn bool(mut self, key: &str, value: bool) -> Self {
+        self.key(key);
+        self.text.push_str(if value { "true" } else { "false" });
+        self
+    }
+
     pub fn float(mut self, key: &str, value: f64) -> Self {
         self.key(key);
         if value.is_finite() {

@@ -460,7 +460,7 @@ fn results_move_into_the_output_directory_with_their_directories_and_the_work_di
     let done = finished(rig.run(PostProcess::Unpack).0);
     let target = rig.scratch_path("out/release");
     let placed =
-        crate::finish::publish_results(&rig.work, &target, &done.results, &|| false).unwrap();
+        crate::finish::publish_results(&rig.work, &target, &done.results, true, &|| false).unwrap();
     assert_eq!(placed.len(), 3);
     assert_eq!(
         fs::read(target.join("sub/extra.bin")).unwrap().len(),

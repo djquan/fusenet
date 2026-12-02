@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use crate::config::{ByteRate, Config, ConfigError};
 use crate::connection::failure_from;
 use crate::error::SubmitError;
-use crate::events::{JobEvent, JobWarning};
+use crate::events::{JobEvent, JobWarning, Progress};
 use crate::ids::{JobId, ServerId};
 use crate::job::JobHandle;
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
@@ -22,12 +22,13 @@ use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
-use crate::report::ServerCheck;
+use crate::report::{JobReport, OutputFile, ServerCheck, StageTimings};
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
+use crate::state::JobState;
 use crate::tuning::Tuning;
-use crate::workdir::WorkDir;
+use crate::workdir::{Published, WorkDir};
 
 /// Events buffered for a receiver that has not read them yet.
 const EVENT_BACKLOG: usize = 4096;
@@ -160,6 +161,12 @@ impl Engine {
     /// 256 segments. It is not synced to the disk: a power loss can lose more, and a
     /// resumed job then fetches what it cannot find. Articles that were missing are asked for
     /// again, because the servers may have changed.
+    ///
+    /// An earlier run that put every file in the output directory and died while it deleted its
+    /// work directory has finished the job. The same NZB with the same output directory then
+    /// completes at once, with [`JobReport::finished_earlier`] set, and fetches nothing. This
+    /// holds only while every file it recorded is still there with its size, and never for a
+    /// download that was missing segments.
     pub async fn submit(
         &self,
         nzb_bytes: Vec<u8>,
@@ -203,7 +210,13 @@ impl Engine {
             },
             reports: inbox_tx.clone(),
         };
-        let (work, journal, resume) = blocking(move || prepare(&preparing, &nzb_bytes)).await??;
+        let (work, journal, resume) =
+            match blocking(move || prepare(&preparing, &nzb_bytes)).await?? {
+                Prepared::Resumable(work, journal, resume) => (work, journal, resume),
+                Prepared::Finished(files) => {
+                    return Ok(finished_earlier(id, name, target, &plan, files));
+                }
+            };
         self.start(
             guard,
             Job {
@@ -359,12 +372,91 @@ struct Preparing {
     reports: mpsc::Sender<Inbound>,
 }
 
-/// Refuses an occupied output directory, opens the work directory, takes the journal's lock,
-/// and works out what an earlier run left that is still good.
-fn prepare(
-    preparing: &Preparing,
-    nzb_bytes: &[u8],
-) -> Result<(WorkDir, Journal, Resume), SubmitError> {
+/// What a submitted job finds in its work directory.
+enum Prepared {
+    /// A job to run: its directory, its journal, and what an earlier run left.
+    Resumable(WorkDir, Journal, Resume),
+    /// An earlier run put these files in the output directory and died while it cleaned up.
+    Finished(Vec<Published>),
+}
+
+/// The handle of a job that an earlier run finished: it is complete from the start, and its
+/// report lists the files that are in the output directory.
+fn finished_earlier(
+    id: JobId,
+    name: String,
+    target: std::path::PathBuf,
+    plan: &Plan,
+    files: Vec<Published>,
+) -> JobHandle {
+    let files: Vec<OutputFile> = files
+        .into_iter()
+        .map(|published| OutputFile {
+            file: published.file,
+            path: target.join(&published.relative),
+            size: published.size,
+            kind: published
+                .file
+                .and_then(|file| plan.nzb.files.get(file.index()))
+                .map_or(fusenet_nzb::FileKind::Payload, |file| file.kind),
+        })
+        .collect();
+    let bytes = files.iter().map(|file| file.size).sum();
+    let mut progress = Progress::new(JobState::Completed, bytes, 0);
+    progress.bytes_done = bytes;
+    let (_, progress) = watch::channel(progress);
+    let (events, first_events) = broadcast::channel(1);
+    let _ = events.send(JobEvent::StateChanged {
+        from: JobState::Queued,
+        to: JobState::Completed,
+    });
+    let (control, _) = mpsc::channel(1);
+    let (outcome_tx, outcome) = oneshot::channel();
+    let _ = outcome_tx.send(Ok(JobReport {
+        id,
+        name: name.clone(),
+        output_dir: target,
+        files,
+        skipped: Vec::new(),
+        missing: Vec::new(),
+        unlisted_segments: 0,
+        resumed_segments: 0,
+        finished_earlier: true,
+        damaged_files: 0,
+        repair: None,
+        extracted_files: 0,
+        extracted_bytes: 0,
+        removed: Vec::new(),
+        servers: Vec::new(),
+        timings: StageTimings {
+            download: std::time::Duration::ZERO,
+            verify: std::time::Duration::ZERO,
+            repair: std::time::Duration::ZERO,
+            extract: std::time::Duration::ZERO,
+        },
+        buffers: crate::report::BufferStats::default(),
+    }));
+    JobHandle {
+        id,
+        name,
+        progress,
+        first_events: Mutex::new(Some(first_events)),
+        events: events.downgrade(),
+        control,
+        outcome,
+    }
+}
+
+/// Recognises a job an earlier run finished, else refuses an occupied output directory, opens
+/// the work directory, takes the journal's lock, and works out what an earlier run left that is
+/// still good.
+fn prepare(preparing: &Preparing, nzb_bytes: &[u8]) -> Result<Prepared, SubmitError> {
+    if let Some(files) = WorkDir::finished(&preparing.work_dir, preparing.id, &preparing.target) {
+        if let Err(error) = WorkDir::clear_finished(&preparing.work_dir, preparing.id) {
+            tracing::warn!(%error, "could not remove what the finished job left");
+        }
+        return Ok(Prepared::Finished(files));
+    }
     WorkDir::sweep(&preparing.work_dir);
     let root = preparing.work_dir.join(preparing.id.to_string());
     if !WorkDir::was_publishing(&root, &preparing.target) {
@@ -400,7 +492,7 @@ fn prepare(
             path: work.root.clone(),
             source,
         })?;
-    Ok((work, journal, resume))
+    Ok(Prepared::Resumable(work, journal, resume))
 }
 
 /// Runs file and CPU work off the async workers.

@@ -27,7 +27,9 @@ impl Scheduler {
             .map(|file| self.job.plan.files[file.index()].gaps)
             .sum::<u32>()
             + self.counters.inconsistent_files;
-        let placed = match self.move_into_output(done.results.clone()).await {
+        let whole = self.job.post_process != PostProcess::DownloadOnly
+            || (missing.is_empty() && unlisted == 0);
+        let placed = match self.move_into_output(done.results.clone(), whole).await {
             Ok(placed) => placed,
             Err(stop) => return self.stop(stop).await,
         };
@@ -56,6 +58,7 @@ impl Scheduler {
             missing,
             unlisted_segments: unlisted,
             resumed_segments: self.resumed,
+            finished_earlier: false,
             damaged_files: report.damaged_files,
             repair: report.repaired.map(|stats| RepairReport {
                 slices_rebuilt: stats.slices_repaired,
@@ -79,25 +82,20 @@ impl Scheduler {
     /// Moves the results into the output directory. A cancel that arrives meanwhile stops the
     /// move at the next file, or the next chunk of a copy, and takes back what was moved. A
     /// shutdown does not: the job is done, and finishing the move is bounded by the disk.
-    /// Returns where each result is and how big it is, in the order given.
+    /// Returns where each result is and how big it is, in the order given. `whole` says the
+    /// results are the post as it was posted.
     pub(super) async fn move_into_output(
         &mut self,
         results: Vec<ResultFile>,
+        whole: bool,
     ) -> Result<Vec<(PathBuf, u64)>, Stop> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (work, target) = (self.job.work.clone(), self.job.target.clone());
         let flag = Arc::clone(&cancel);
         let moving = tokio::task::spawn_blocking(move || {
-            let placed = finish::publish_results(&work, &target, &results, &|| {
+            finish::publish_results(&work, &target, &results, whole, &|| {
                 flag.load(Ordering::Relaxed)
-            })?;
-            Ok(placed
-                .into_iter()
-                .map(|path| {
-                    let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
-                    (path, size)
-                })
-                .collect::<Vec<_>>())
+            })
         });
         tokio::pin!(moving);
         let done = loop {

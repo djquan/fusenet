@@ -8,6 +8,7 @@
 //!   files/      files whose articles have all arrived, under their final names
 //!   extracted/  where post-processing unpacks archives; it makes this when it needs it
 //!   publishing  the output directory the job has begun to fill, once it has
+//!   published   the output directory and what the job put in it, once it is all there
 //! ```
 
 use std::fs;
@@ -15,15 +16,32 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::SubmitError;
-use crate::ids::JobId;
+use crate::ids::{FileIndex, JobId};
 
 const PUBLISHING: &str = "publishing";
+
+const PUBLISHED: &str = "published";
+
+const PUBLISHED_MAGIC: &[u8] = b"fusenet published 1\n";
+
+/// A file record has a 2-byte length; result paths are a few names deep.
+const MAX_RELATIVE: usize = 4096;
 
 /// The extension a job directory has while it is being deleted.
 const CONDEMNED: &str = "removing";
 
 fn condemned(root: &Path) -> PathBuf {
     root.with_extension(CONDEMNED)
+}
+
+/// A file a finished job put in its output directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Published {
+    /// The file's position in the NZB, `None` for one that post-processing made.
+    pub(crate) file: Option<FileIndex>,
+    /// Where it is under the output directory, as plain components.
+    pub(crate) relative: PathBuf,
+    pub(crate) size: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -96,8 +114,41 @@ impl WorkDir {
             .is_ok_and(|held| held == target.as_os_str().as_encoded_bytes())
     }
 
+    /// Records that every result is in `target`, as `files` says, so that a run that dies
+    /// while the directory is deleted leaves a job the next run can recognise as finished.
+    /// Returns `false`, writing nothing, when a path cannot be recorded.
+    pub(crate) fn mark_published(&self, target: &Path, files: &[Published]) -> io::Result<bool> {
+        let Some(record) = encode_published(target, files) else {
+            return Ok(false);
+        };
+        let partial = self.root.join("published.partial");
+        fs::write(&partial, record)
+            .and_then(|()| fs::rename(&partial, self.root.join(PUBLISHED)))?;
+        Ok(true)
+    }
+
+    /// What the job whose NZB has id `id` put in `target`, if an earlier run of it finished:
+    /// its directory is being deleted, its record names `target`, and every file the record
+    /// lists is in `target` with its size. A job that is not being deleted is not finished,
+    /// and nothing another job or the user made is ever taken for this job's output.
+    pub(crate) fn finished(work_dir: &Path, id: JobId, target: &Path) -> Option<Vec<Published>> {
+        let root = work_dir.join(id.to_string());
+        if fs::symlink_metadata(&root).is_ok() {
+            return None;
+        }
+        let record = fs::read(condemned(&root).join(PUBLISHED)).ok()?;
+        let files = decode_published(&record, target)?;
+        let whole = files.iter().all(|file| {
+            fs::symlink_metadata(target.join(&file.relative))
+                .is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
+        });
+        whole.then_some(files)
+    }
+
     /// Deletes everything of the job. The directory is renamed first, so a run that dies while
     /// the files go leaves no job directory for the next run to take for a job it can resume.
+    /// The record of a finished publish goes last, so until the directory is gone a rerun can
+    /// still tell that the job finished.
     pub(crate) fn remove(&self) -> io::Result<()> {
         let condemned = condemned(&self.root);
         let doomed = match fs::rename(&self.root, &condemned) {
@@ -105,23 +156,121 @@ impl WorkDir {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(_) => &self.root,
         };
-        match fs::remove_dir_all(doomed) {
+        match demolish(doomed, false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
     }
 
     /// Deletes what a run that died in [`remove`](Self::remove) left of other jobs. Best effort.
+    /// The record of a finished publish stays, a few hundred bytes, until that job runs again
+    /// and finds it.
     pub(crate) fn sweep(work_dir: &Path) {
         let Ok(entries) = fs::read_dir(work_dir) else {
             return;
         };
         for entry in entries.filter_map(Result::ok) {
             if entry.path().extension().is_some_and(|ext| ext == CONDEMNED) {
-                let _ = fs::remove_dir_all(entry.path());
+                let _ = demolish(&entry.path(), true);
             }
         }
     }
+
+    /// Deletes what is left of a finished job that [`finished`](Self::finished) recognised.
+    pub(crate) fn clear_finished(work_dir: &Path, id: JobId) -> io::Result<()> {
+        match fs::remove_dir_all(condemned(&work_dir.join(id.to_string()))) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+}
+
+/// Deletes `dir` and what is in it, the record of a finished publish last. With `keep_record`
+/// a directory that holds one is left with only the record in it.
+fn demolish(dir: &Path, keep_record: bool) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name() == PUBLISHED {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    let record = dir.join(PUBLISHED);
+    if keep_record && fs::symlink_metadata(&record).is_ok() {
+        return Ok(());
+    }
+    match fs::remove_file(record) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    fs::remove_dir(dir)
+}
+
+/// ```text
+/// record = magic | target-len u32 | target | count u32 | count * file
+/// file   = file u32 (u32::MAX for none) | size u64 | path-len u16 | path (UTF-8)
+/// ```
+fn encode_published(target: &Path, files: &[Published]) -> Option<Vec<u8>> {
+    let target = target.as_os_str().as_encoded_bytes();
+    let mut out = PUBLISHED_MAGIC.to_vec();
+    out.extend_from_slice(&u32::try_from(target.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(target);
+    out.extend_from_slice(&u32::try_from(files.len()).ok()?.to_le_bytes());
+    for file in files {
+        let path = file.relative.to_str()?;
+        let length = u16::try_from(path.len())
+            .ok()
+            .filter(|&n| usize::from(n) <= MAX_RELATIVE)?;
+        out.extend_from_slice(&file.file.map_or(u32::MAX, FileIndex::get).to_le_bytes());
+        out.extend_from_slice(&file.size.to_le_bytes());
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+    }
+    Some(out)
+}
+
+/// The files of a record that names `target`. `None` for a record of another directory, one
+/// that is cut short or has bytes left over, and one with a path that is not plain components.
+fn decode_published(record: &[u8], target: &Path) -> Option<Vec<Published>> {
+    fn take<'a>(rest: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
+        let (head, tail) = rest.split_at_checked(count)?;
+        *rest = tail;
+        Some(head)
+    }
+    fn number<const N: usize>(rest: &mut &[u8]) -> Option<[u8; N]> {
+        take(rest, N)?.try_into().ok()
+    }
+    let mut rest = record.strip_prefix(PUBLISHED_MAGIC)?;
+    let length = u32::from_le_bytes(number(&mut rest)?) as usize;
+    if take(&mut rest, length)? != target.as_os_str().as_encoded_bytes() {
+        return None;
+    }
+    let count = u32::from_le_bytes(number(&mut rest)?);
+    let mut files = Vec::new();
+    for _ in 0..count {
+        let file = u32::from_le_bytes(number(&mut rest)?);
+        let size = u64::from_le_bytes(number(&mut rest)?);
+        let length = usize::from(u16::from_le_bytes(number(&mut rest)?));
+        let path = std::str::from_utf8(take(&mut rest, length)?).ok()?;
+        let relative = PathBuf::from(path);
+        let plain = !path.is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)));
+        if !plain {
+            return None;
+        }
+        files.push(Published {
+            file: (file != u32::MAX).then_some(FileIndex::new(file)),
+            relative,
+            size,
+        });
+    }
+    rest.is_empty().then_some(files)
 }
 
 #[cfg(test)]
@@ -227,6 +376,176 @@ mod tests {
             other.root.exists(),
             "a job that is not condemned is left alone"
         );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn published(files: &[(Option<u32>, &str, u64)]) -> Vec<Published> {
+        files
+            .iter()
+            .map(|&(file, relative, size)| Published {
+                file: file.map(FileIndex::new),
+                relative: PathBuf::from(relative),
+                size,
+            })
+            .collect()
+    }
+
+    /// A job whose run placed `files` in `target`, recorded them, and died while its directory
+    /// was deleted, which a directory it cannot delete stands in for here.
+    fn died_while_removing(base: &Path, target: &Path, files: &[Published]) -> JobId {
+        let id = JobId::from_nzb_bytes(b"nzb");
+        let dir = WorkDir::open(base, id, b"nzb").unwrap();
+        for file in files {
+            let path = target.join(&file.relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, vec![7; file.size as usize]).unwrap();
+        }
+        assert!(dir.mark_published(target, files).unwrap());
+        fs::rename(&dir.root, condemned(&dir.root)).unwrap();
+        fs::remove_dir_all(condemned(&dir.root).join("files")).unwrap();
+        id
+    }
+
+    #[test]
+    fn a_job_that_died_while_its_directory_went_is_finished_with_the_files_it_recorded() {
+        let base = scratch("finished");
+        let target = base.join("out/release");
+        let files = published(&[(Some(0), "a.bin", 10), (None, "dir/unpacked", 3)]);
+        let id = died_while_removing(&base.join("work"), &target, &files);
+        assert_eq!(
+            WorkDir::finished(&base.join("work"), id, &target),
+            Some(files)
+        );
+        WorkDir::clear_finished(&base.join("work"), id).unwrap();
+        assert_eq!(fs::read_dir(base.join("work")).unwrap().count(), 0);
+        assert_eq!(WorkDir::finished(&base.join("work"), id, &target), None);
+        WorkDir::clear_finished(&base.join("work"), id).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_finished_job_is_not_recognised_when_its_output_is_not_what_it_recorded() {
+        type Change = fn(&Path, &Path);
+        let changes: [(&str, Change); 5] = [
+            ("a file is gone", |_, target| {
+                fs::remove_file(target.join("a.bin")).unwrap();
+            }),
+            ("a file has another size", |_, target| {
+                fs::write(target.join("dir/unpacked"), b"four").unwrap();
+            }),
+            ("a directory is where a file was", |_, target| {
+                fs::remove_file(target.join("a.bin")).unwrap();
+                fs::create_dir(target.join("a.bin")).unwrap();
+            }),
+            ("the job's directory is alive", |work, _| {
+                let id = JobId::from_nzb_bytes(b"nzb");
+                fs::create_dir(work.join(id.to_string())).unwrap();
+            }),
+            ("the record is cut short", |work, _| {
+                let id = JobId::from_nzb_bytes(b"nzb");
+                let record = condemned(&work.join(id.to_string())).join(PUBLISHED);
+                let bytes = fs::read(&record).unwrap();
+                fs::write(&record, &bytes[..bytes.len() - 1]).unwrap();
+            }),
+        ];
+        for (what, change) in changes {
+            let base = scratch("not-finished");
+            let (work, target) = (base.join("work"), base.join("out/release"));
+            let files = published(&[(Some(0), "a.bin", 10), (None, "dir/unpacked", 3)]);
+            let id = died_while_removing(&work, &target, &files);
+            change(&work, &target);
+            assert_eq!(WorkDir::finished(&work, id, &target), None, "{what}");
+            fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_record_names_one_output_directory_and_one_job() {
+        let base = scratch("other-target");
+        let (work, target) = (base.join("work"), base.join("out/release"));
+        let files = published(&[(Some(0), "a.bin", 10)]);
+        let id = died_while_removing(&work, &target, &files);
+        for elsewhere in [
+            base.join("out/other"),
+            base.join("out"),
+            target.join("a.bin"),
+        ] {
+            assert_eq!(
+                WorkDir::finished(&work, id, &elsewhere),
+                None,
+                "{elsewhere:?}"
+            );
+        }
+        assert_eq!(
+            WorkDir::finished(&work, JobId::from_nzb_bytes(b"another"), &target),
+            None
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_record_with_a_path_that_leaves_the_output_directory_is_refused() {
+        let target = Path::new("/out/release");
+        for hostile in ["../escape", "/etc/passwd", "a/../../b", "", "."] {
+            let mut record = encode_published(target, &published(&[(None, "ok", 1)])).unwrap();
+            let end = record.len() - 2;
+            record.truncate(end - 2);
+            record.extend_from_slice(&(hostile.len() as u16).to_le_bytes());
+            record.extend_from_slice(hostile.as_bytes());
+            assert_eq!(decode_published(&record, target), None, "{hostile:?}");
+        }
+        let fine = encode_published(target, &published(&[(None, "ok", 1)])).unwrap();
+        assert!(decode_published(&fine, target).is_some());
+        let mut longer = fine.clone();
+        longer.push(0);
+        assert_eq!(decode_published(&longer, target), None);
+        for cut in 0..fine.len() {
+            assert_eq!(decode_published(&fine[..cut], target), None, "{cut}");
+        }
+    }
+
+    #[test]
+    fn removal_takes_the_record_last_and_a_sweep_leaves_only_the_record() {
+        let base = scratch("record-last");
+        let target = base.join("out");
+        let files = published(&[(Some(0), "a.bin", 4)]);
+        let id = died_while_removing(&base.join("work"), &target, &files);
+        let leftover = condemned(&base.join("work").join(id.to_string()));
+        fs::create_dir_all(leftover.join("partial")).unwrap();
+        fs::write(leftover.join("journal"), b"records").unwrap();
+        WorkDir::sweep(&base.join("work"));
+        let left: Vec<_> = fs::read_dir(&leftover)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [PUBLISHED]);
+        assert_eq!(
+            WorkDir::finished(&base.join("work"), id, &target),
+            Some(files)
+        );
+
+        let dir = WorkDir::open(&base.join("job"), id, b"nzb").unwrap();
+        assert!(dir.mark_published(&target, &[]).unwrap());
+        dir.remove().unwrap();
+        assert_eq!(fs::read_dir(base.join("job")).unwrap().count(), 0);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_path_that_is_not_text_is_not_recorded_and_nothing_is_written() {
+        let base = scratch("not-text");
+        let dir = WorkDir::open(&base, JobId::from_nzb_bytes(b"nzb"), b"nzb").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let odd = Published {
+                file: None,
+                relative: PathBuf::from(std::ffi::OsStr::from_bytes(b"\xff.bin")),
+                size: 1,
+            };
+            assert!(!dir.mark_published(&base.join("out"), &[odd]).unwrap());
+            assert!(!dir.root.join(PUBLISHED).exists());
+        }
         fs::remove_dir_all(&base).unwrap();
     }
 }

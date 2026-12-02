@@ -296,6 +296,15 @@ fn finish(
 
 fn print_summary(report: &JobReport, elapsed: Duration) {
     let bytes: u64 = report.files.iter().map(|file| file.size).sum();
+    if report.finished_earlier {
+        print_line(&format!(
+            "An earlier run had already put {} ({}) in {}; nothing was fetched",
+            plural(report.files.len(), "file"),
+            human_bytes(bytes),
+            report.output_dir.display()
+        ));
+        return;
+    }
     let seconds = elapsed.as_secs_f64().max(0.001);
     print_line(&format!(
         "{} {} ({}) in {seconds:.1} s ({}/s) to {}",
@@ -428,6 +437,7 @@ fn completed_line(
         .raw("missing", &missing)
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
         .uint("resumed_segments", u64::from(report.resumed_segments))
+        .bool("finished_earlier", report.finished_earlier)
         .raw("skipped", &skipped)
         .uint("damaged_files", u64::from(report.damaged_files))
         .raw("repair", &repair)

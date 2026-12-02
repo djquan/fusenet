@@ -11,7 +11,7 @@ Running the same `fusenet download` command again after the job stopped, whether
 - `res-cleanup` the work directory is gone after the completed rerun.
 - `res-journal` after the interrupt `work/<id>/journal` exists and is not empty, beside `partial/file-<n>`.
 
-Not driven here: `kill -9` at random points and torn journal tails (the CLI tests `kill_nine_*` and `a_journal_cut_in_a_record_or_with_a_flipped_bit...` do it with a seeded loop), another process holding the job (`work_dir_in_use`), a work directory that holds another NZB (`work_dir_mismatch`), and power loss, which the journal does not guard against (it is written but not fsynced).
+Not driven here: a kill after every result is in the output and before the work directory is gone. The rerun of that job exits 0 at once with `finished_earlier: true` in its `completed` event and fetches nothing (the CLI tests `dod7_a_run_that_died_while_deleting_its_work_directory_is_finished_by_the_rerun` and `dod7_a_kill_while_the_results_move...` do it); a kill after the work directory is gone leaves a finished job the rerun cannot tell from a second download, which exits 2 (`output_exists`) as [download-clean](./download-clean.md) says. Also not driven: `kill -9` at random points and torn journal tails (the CLI tests `kill_nine_*` and `a_journal_cut_in_a_record_or_with_a_flipped_bit...` do it with a seeded loop), another process holding the job (`work_dir_in_use`), a work directory that holds another NZB (`work_dir_mismatch`), and power loss, which the journal does not guard against (it is written but not fsynced).
 
 ## How to get to it (user POV)
 

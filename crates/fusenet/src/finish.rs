@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::fsutil::link_or_copy_unless;
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
-use crate::workdir::WorkDir;
+use crate::workdir::{Published, WorkDir};
 
 /// Why files did not reach the output directory.
 #[derive(Debug)]
@@ -18,7 +18,8 @@ pub(crate) enum PublishError {
 }
 
 /// Puts each result at its relative path under `target`, which is created if needed, and
-/// removes the job's work directory. Returns where each file ended up, in the order given.
+/// removes the job's work directory. Returns where each file ended up and its size, in the
+/// order given.
 ///
 /// A result is linked or copied, not moved, so the work directory keeps every file its journal
 /// accounts for until the directory itself goes. A run that stops part way, killed or failed,
@@ -33,6 +34,11 @@ pub(crate) enum PublishError {
 /// part full and carries on: a result whose file is already there with the size it has is taken
 /// as placed by the run that died, and anything else in the way is still refused.
 ///
+/// With `whole`, the results are the post as it was posted, and once they are all in place the
+/// work directory records them before it goes: a run that dies while it is deleted leaves a
+/// job the next run of it recognises as finished. Without, a rerun finds the output occupied,
+/// so a damaged download is never reported as a success after the fact.
+///
 /// `cancelled` is asked before each file and, while a file is copied between filesystems,
 /// between chunks. When it says yes the files already placed are deleted and `target` is removed
 /// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
@@ -41,8 +47,9 @@ pub(crate) fn publish_results(
     work: &WorkDir,
     target: &Path,
     results: &[ResultFile],
+    whole: bool,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<PathBuf>, PublishError> {
+) -> Result<Vec<(PathBuf, u64)>, PublishError> {
     let fail = |path: &Path| {
         let path = path.to_owned();
         move |source| PublishError::Failed(WriteFailure { path, source })
@@ -78,7 +85,7 @@ pub(crate) fn publish_results(
         }
         Err(error) => return Err(fail(target)(error)),
     };
-    let mut placed: Vec<PathBuf> = Vec::with_capacity(results.len());
+    let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
     for result in results {
         let to = target.join(&result.relative);
         let moved = if cancelled() {
@@ -92,13 +99,27 @@ pub(crate) fn publish_results(
             }
             .and_then(|()| link_or_copy_unless(&result.path, &to, cancelled))
         };
-        match moved {
-            Ok(()) => placed.push(to),
+        match moved.and_then(|()| fs::metadata(&to)) {
+            Ok(meta) => placed.push((to, meta.len())),
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
                 take_back(target, &placed, made);
                 return Err(PublishError::Cancelled);
             }
             Err(error) => return Err(fail(&to)(error)),
+        }
+    }
+    if whole {
+        let record: Vec<Published> = results
+            .iter()
+            .zip(&placed)
+            .map(|(result, (_, size))| Published {
+                file: result.file,
+                relative: result.relative.clone(),
+                size: *size,
+            })
+            .collect();
+        if let Err(error) = work.mark_published(target, &record) {
+            tracing::warn!(dir = %work.root.display(), %error, "could not record the finished job");
         }
     }
     if let Err(error) = work.remove() {
@@ -118,15 +139,15 @@ fn already_placed(from: &Path, to: &Path) -> bool {
 
 /// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
 /// and `target` itself if the publish made it.
-fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
-    for path in placed {
+fn take_back(target: &Path, placed: &[(PathBuf, u64)], made: bool) {
+    for (path, _) in placed {
         let _ = fs::remove_file(path);
     }
     if made {
         let _ = fs::remove_dir_all(target);
         return;
     }
-    for path in placed {
+    for (path, _) in placed {
         for directory in path.ancestors().skip(1) {
             if directory == target || fs::remove_dir(directory).is_err() {
                 break;
@@ -163,7 +184,8 @@ mod tests {
                 relative: PathBuf::from(source.file_name().unwrap()),
             })
             .collect();
-        publish_results(work, target, &results, cancelled)
+        publish_results(work, target, &results, true, cancelled)
+            .map(|placed| placed.into_iter().map(|(path, _)| path).collect())
     }
 
     fn job(base: &Path, files: &[(&str, &[u8])]) -> (WorkDir, Vec<PathBuf>) {
@@ -267,10 +289,14 @@ mod tests {
             })
             .collect();
         let target = base.join("out/release");
-        let placed = publish_results(&work, &target, &results, &|| false).unwrap();
+        let placed = publish_results(&work, &target, &results, true, &|| false).unwrap();
         assert_eq!(
             placed,
-            [target.join("x/y/a"), target.join("b"), target.join("x/c")]
+            [
+                (target.join("x/y/a"), 1),
+                (target.join("b"), 1),
+                (target.join("x/c"), 1)
+            ]
         );
         assert_eq!(fs::read(target.join("x/y/a")).unwrap(), b"1");
         assert_eq!(fs::read(target.join("x/c")).unwrap(), b"3");
@@ -297,7 +323,7 @@ mod tests {
             ];
             let target = base.join("out");
             let Err(PublishError::Failed(failure)) =
-                publish_results(&work, &target, &results, &|| false)
+                publish_results(&work, &target, &results, true, &|| false)
             else {
                 panic!("{hostile:?} was not refused");
             };
@@ -327,7 +353,7 @@ mod tests {
             .collect();
         let target = base.join("out");
         let Err(PublishError::Failed(failure)) =
-            publish_results(&work, &target, &results, &|| false)
+            publish_results(&work, &target, &results, true, &|| false)
         else {
             panic!("the second result was not refused");
         };
