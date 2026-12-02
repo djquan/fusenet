@@ -6,11 +6,11 @@ impl Scheduler {
     /// The download is done: verify, repair and unpack what it brought, publish the results, and
     /// say goodbye.
     pub(super) async fn complete(mut self) -> Result<JobReport, JobError> {
-        let downloaded = self.started.elapsed();
         let done = match self.post_process().await {
             Ok(done) => done,
             Err(stop) => return self.stop(stop).await,
         };
+        let downloaded = self.started.elapsed();
         self.close_connections(true).await;
         self.close_writers().await;
         self.journal.close().await;
