@@ -192,16 +192,32 @@ pub(crate) enum PostOutcome {
 struct Held {
     /// Its position in the NZB. `None` for a file repair made.
     file: Option<FileIndex>,
+    /// Where it is on disk. Nothing here ever moves or renames a downloaded file, so a run that
+    /// dies finds the job's directory as the download left it.
     path: PathBuf,
+    /// What it is called: the name it takes in the output, and the name archive volumes are
+    /// grouped by. It starts as the file's own name and changes when PAR2 says what the file is.
+    name: String,
     missing_segments: u32,
     par2: bool,
 }
 
 impl Held {
-    fn name(&self) -> String {
-        self.path
+    fn new(file: Option<FileIndex>, path: PathBuf, missing_segments: u32, par2: bool) -> Self {
+        let name = path
             .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        Self {
+            file,
+            path,
+            name,
+            missing_segments,
+            par2,
+        }
+    }
+
+    fn name(&self) -> String {
+        self.name.clone()
     }
 }
 
@@ -301,16 +317,21 @@ impl PostProcessor {
     fn absorb(&mut self, classify: bool) -> Result<(), JobError> {
         let mut volumes_added = false;
         for file in std::mem::take(&mut self.pending) {
-            let par2 = classify
-                && Signature::of(&file.path)
+            let par2 = classify && {
+                let name = file
+                    .path
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                Signature::of(&file.path, &name)
                     .map_err(|source| JobError::from_io(&file.path, source))?
-                    == Signature::Par2;
-            self.held.push(Held {
-                file: Some(file.file),
-                path: file.path,
-                missing_segments: file.missing_segments,
+                    == Signature::Par2
+            };
+            self.held.push(Held::new(
+                Some(file.file),
+                file.path,
+                file.missing_segments,
                 par2,
-            });
+            ));
             if let (true, Par2State::Loaded(recovery)) = (par2, &mut self.par2) {
                 let held = self.held.len() - 1;
                 recovery.scans.push(Scanned {
@@ -349,7 +370,7 @@ impl PostProcessor {
         };
         let members = par2::pair(&set, &self.held)?;
         let wanted = par2::wanted_names(&set, &members, &self.held);
-        par2::rename(&mut self.held, &wanted, observe)?;
+        par2::rename(&mut self.held, &wanted, observe);
         let report = par2::verify(&set, &members, &self.held, &self.work.files, observe)?;
         self.report.damaged_files = report
             .files

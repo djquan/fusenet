@@ -17,9 +17,8 @@ use super::volumes::cheapest_cover;
 use super::{Held, Observe, Update};
 use crate::error::{JobError, RepairFailure};
 use crate::events::JobEvent;
-use crate::fsutil::move_file;
 use crate::ids::FileIndex;
-use crate::names::{NameRegistry, article_file_name, generated_file_name};
+use crate::names::{NameRegistry, article_file_name, generated_file_name, numbered};
 use crate::report::SkippedFile;
 
 /// A PAR2 file and what its packets held.
@@ -283,14 +282,10 @@ pub(super) fn wanted_names(
         .collect()
 }
 
-/// Gives each file its new name, never replacing a file and never leaving two files to wait for
-/// the same name: a file whose wanted name is taken gets a numbered one, and every move goes
-/// through a temporary name so files that swap names do not collide.
-pub(super) fn rename(
-    held: &mut [Held],
-    wanted: &[(usize, String)],
-    observe: &Observe<'_>,
-) -> Result<(), JobError> {
+/// Gives each file its new name, never giving two files one name: a file whose wanted name is
+/// taken gets a numbered one. The files stay where they are on disk, so a name is only what the
+/// file is called in the output, and files that swap names need no care.
+pub(super) fn rename(held: &mut [Held], wanted: &[(usize, String)], observe: &Observe<'_>) {
     let moving: HashSet<usize> = wanted.iter().map(|(position, _)| *position).collect();
     let mut names = NameRegistry::default();
     for (position, file) in held.iter().enumerate() {
@@ -298,23 +293,10 @@ pub(super) fn rename(
             names.claim(&file.name());
         }
     }
-    let targets: Vec<(usize, String)> = wanted
-        .iter()
-        .map(|(position, name)| (*position, names.claim(name)))
-        .collect();
-    let mut parked = Vec::with_capacity(targets.len());
-    for (number, (position, _)) in targets.iter().enumerate() {
-        let from = &held[*position].path;
-        let temporary = from.with_file_name(format!(".fusenet-rename-{number}"));
-        move_file(from, &temporary).map_err(|source| JobError::from_io(from, source))?;
-        parked.push(temporary);
-    }
-    for ((position, name), temporary) in targets.into_iter().zip(parked) {
-        let to = temporary.with_file_name(&name);
-        move_file(&temporary, &to).map_err(|source| JobError::from_io(&to, source))?;
-        let from = held[position].name();
-        held[position].path = to;
-        if let Some(file) = held[position].file {
+    for (position, name) in wanted {
+        let name = names.claim(name);
+        let from = std::mem::replace(&mut held[*position].name, name.clone());
+        if let Some(file) = held[*position].file {
             observe(Update::Event(JobEvent::FileRenamed {
                 file,
                 from,
@@ -322,7 +304,6 @@ pub(super) fn rename(
             }));
         }
     }
-    Ok(())
 }
 
 fn open_member<'m>(
@@ -487,7 +468,7 @@ struct Storage<'a> {
     paths: HashMap<FileId, PathBuf>,
     recovery: Vec<PathBuf>,
     names: NameRegistry,
-    created: Vec<(FileId, PathBuf)>,
+    created: Vec<(FileId, PathBuf, String)>,
     touched: Option<PathBuf>,
     meter: &'a Meter<'a>,
 }
@@ -501,14 +482,19 @@ impl Storage<'_> {
         let index = self.set.files.iter().position(|other| other.id == file.id);
         let wanted = par2_file_name(&file.name)
             .unwrap_or_else(|| generated_file_name(index.unwrap_or_default()));
-        let path = loop {
-            let candidate = self.files_dir.join(self.names.claim(&wanted));
-            if !candidate.exists() {
-                break candidate;
-            }
-        };
+        let name = self.names.claim(&wanted);
+        let path = (0u32..)
+            .map(|number| {
+                self.files_dir.join(if number == 0 {
+                    name.clone()
+                } else {
+                    numbered(&name, number)
+                })
+            })
+            .find(|candidate| !candidate.exists())
+            .unwrap_or_else(|| self.files_dir.join(&name));
         self.paths.insert(file.id, path.clone());
-        self.created.push((file.id, path.clone()));
+        self.created.push((file.id, path.clone(), name));
         path
     }
 }
@@ -602,13 +588,10 @@ pub(super) fn repair(
     let created = std::mem::take(&mut storage.created);
     drop(storage);
     meter.finish();
-    for (id, path) in created {
-        held.push(Held {
-            file: None,
-            path,
-            missing_segments: 0,
-            par2: false,
-        });
+    for (id, path, name) in created {
+        let mut made = Held::new(None, path, 0, false);
+        made.name = name;
+        held.push(made);
         recovery.members.insert(id, held.len() - 1);
     }
     let stats = stats?;

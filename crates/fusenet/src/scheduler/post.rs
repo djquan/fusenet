@@ -83,21 +83,9 @@ impl Scheduler {
                 Ok(())
             }
             Update::Event(event) => {
-                if let JobEvent::FileRenamed { file, to, .. } = &event {
-                    self.journal_renamed(*file, to);
-                }
                 self.event(event);
                 Ok(())
             }
-        }
-    }
-
-    /// A file of the post is under a new name in `files/`, and a run that finds the work
-    /// directory later must look for it there.
-    fn journal_renamed(&self, file: FileIndex, name: &str) {
-        if let Some(output) = &self.files[file.index()].output {
-            self.journal
-                .finalized(file.get(), name.to_owned(), output.size);
         }
     }
 

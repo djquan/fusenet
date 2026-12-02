@@ -46,8 +46,8 @@ pub(super) struct Unpacked {
 pub(super) fn find_sets(held: &[Held]) -> Result<Vec<VolumeSet>, JobError> {
     let mut rars = Vec::new();
     for (position, file) in held.iter().enumerate().filter(|(_, file)| !file.par2) {
-        let signature =
-            Signature::of(&file.path).map_err(|source| JobError::from_io(&file.path, source))?;
+        let signature = Signature::of(&file.path, &file.name)
+            .map_err(|source| JobError::from_io(&file.path, source))?;
         match signature {
             Signature::Rar => rars.push(position),
             Signature::SevenZip => return Err(unsupported(UnsupportedReason::SevenZip)),
@@ -472,12 +472,7 @@ mod tests {
     fn held(names: &[&str]) -> Vec<Held> {
         names
             .iter()
-            .map(|name| Held {
-                file: None,
-                path: PathBuf::from("/files").join(name),
-                missing_segments: 0,
-                par2: false,
-            })
+            .map(|name| Held::new(None, PathBuf::from("/files").join(name), 0, false))
             .collect()
     }
 

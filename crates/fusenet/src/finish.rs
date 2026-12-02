@@ -24,6 +24,11 @@ pub(crate) enum PublishError {
 /// engine never overwrites. A relative path that is not plain components is refused before
 /// anything moves, so no result can leave `target`.
 ///
+/// Before the first file moves, the work directory is marked as publishing into `target`. A run
+/// that dies half way leaves the marker, and the next run of the same job finds `target` part
+/// full and carries on: a result whose file is already there with the size it has is taken as
+/// placed by the run that died, and anything else in the way is still refused.
+///
 /// `cancelled` is asked before each file and, while a file is copied between filesystems,
 /// between chunks. When it says yes the files already moved are deleted and `target` is removed
 /// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
@@ -54,11 +59,15 @@ pub(crate) fn publish_results(
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(fail(parent))?;
     }
+    let continuing = WorkDir::was_publishing(&work.root, target);
+    if !continuing {
+        work.mark_publishing(target).map_err(fail(&work.root))?;
+    }
     let made = match fs::create_dir(target) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             let empty = fs::read_dir(target).map_err(fail(target))?.next().is_none();
-            if !empty {
+            if !empty && !continuing {
                 return Err(fail(target)(error));
             }
             false
@@ -70,6 +79,8 @@ pub(crate) fn publish_results(
         let to = target.join(&result.relative);
         let moved = if cancelled() {
             Err(io::ErrorKind::Interrupted.into())
+        } else if continuing && already_placed(&result.path, &to) {
+            Ok(())
         } else {
             match to.parent() {
                 Some(parent) => fs::create_dir_all(parent),
@@ -90,6 +101,15 @@ pub(crate) fn publish_results(
         tracing::warn!(dir = %work.root.display(), %error, "could not remove the work directory");
     }
     Ok(placed)
+}
+
+/// Whether `to` is a file of the size `from` has: a result that an earlier run of the job
+/// already put in place.
+fn already_placed(from: &Path, to: &Path) -> bool {
+    match (fs::metadata(from), fs::metadata(to)) {
+        (Ok(source), Ok(placed)) => placed.is_file() && placed.len() == source.len(),
+        _ => false,
+    }
 }
 
 /// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
@@ -310,6 +330,90 @@ mod tests {
         assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(target.join("same")).unwrap(), b"first");
         assert_eq!(fs::read(&sources[1]).unwrap(), b"second");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// What a run that died after moving some files leaves: the marker, a target with those
+    /// files in it, and a work directory that has made the sources again.
+    fn after_a_crash(
+        base: &Path,
+        placed: &[(&str, &[u8])],
+        sources: &[(&str, &[u8])],
+    ) -> (WorkDir, Vec<PathBuf>, PathBuf) {
+        let (work, paths) = job(base, sources);
+        let target = base.join("out/release");
+        fs::create_dir_all(&target).unwrap();
+        work.mark_publishing(&target).unwrap();
+        for (name, data) in placed {
+            fs::write(target.join(name), data).unwrap();
+        }
+        (work, paths, target)
+    }
+
+    #[test]
+    fn a_run_that_died_half_way_is_finished_by_the_next_without_overwriting() {
+        let base = scratch("crashed");
+        let (work, sources, target) = after_a_crash(
+            &base,
+            &[("a", b"1"), ("b", b"2")],
+            &[("a", b"1"), ("b", b"2"), ("c", b"3")],
+        );
+        let placed = publish(&work, &target, &sources, &|| false).unwrap();
+        assert_eq!(
+            placed,
+            [target.join("a"), target.join("b"), target.join("c")]
+        );
+        assert_eq!(fs::read(target.join("c")).unwrap(), b"3");
+        assert!(!work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_half_full_target_is_the_jobs_only_if_the_job_marked_it() {
+        let base = scratch("unmarked");
+        let (work, sources) = job(&base, &[("a", b"1")]);
+        let target = base.join("out/release");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a"), b"1").unwrap();
+        let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+        else {
+            panic!("a directory nobody marked was adopted");
+        };
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert!(work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_marked_target_still_refuses_a_file_that_is_not_the_one_the_job_made() {
+        let base = scratch("different");
+        let (work, sources, target) =
+            after_a_crash(&base, &[("a", b"someone else's")], &[("a", b"1")]);
+        let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+        else {
+            panic!("a file of another size was taken for the job's");
+        };
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"someone else's");
+        assert_eq!(fs::read(&sources[0]).unwrap(), b"1");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_marker_names_one_directory_and_no_other() {
+        let base = scratch("marker");
+        let (work, _) = job(&base, &[]);
+        assert!(!WorkDir::was_publishing(&work.root, &base.join("out")));
+        work.mark_publishing(&base.join("out")).unwrap();
+        assert!(WorkDir::was_publishing(&work.root, &base.join("out")));
+        assert!(!WorkDir::was_publishing(
+            &work.root,
+            &base.join("elsewhere")
+        ));
+        assert!(!WorkDir::was_publishing(
+            &work.root,
+            &base.join("out/inside")
+        ));
         fs::remove_dir_all(&base).unwrap();
     }
 }

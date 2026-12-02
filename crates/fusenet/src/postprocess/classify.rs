@@ -30,8 +30,9 @@ pub(super) enum Signature {
 }
 
 impl Signature {
-    /// Reads the start of `path` and judges it with the name it has now.
-    pub(super) fn of(path: &Path) -> io::Result<Self> {
+    /// Reads the start of `path` and judges it with `name`, which is what the file is called,
+    /// not necessarily what it is called on disk.
+    pub(super) fn of(path: &Path, name: &str) -> io::Result<Self> {
         let mut prefix = [0u8; PREFIX];
         let mut filled = 0;
         let mut file = File::open(path)?;
@@ -41,11 +42,7 @@ impl Signature {
                 read => filled += read,
             }
         }
-        let name = path.file_name().map(|name| name.to_string_lossy());
-        Ok(Self::sniff(
-            &prefix[..filled],
-            name.as_deref().unwrap_or(""),
-        ))
+        Ok(Self::sniff(&prefix[..filled], name))
     }
 
     /// A PAR2 file whose first packet was damaged has no magic, but its later packets still
@@ -101,11 +98,22 @@ mod tests {
         std::fs::write(dir.join("short"), b"PAR2").unwrap();
         std::fs::write(dir.join("rar"), b"Rar!\x1a\x07\x00").unwrap();
         std::fs::write(dir.join("empty"), b"").unwrap();
-        assert_eq!(Signature::of(&dir.join("short")).unwrap(), Signature::Other);
-        assert_eq!(Signature::of(&dir.join("rar")).unwrap(), Signature::Rar);
-        assert_eq!(Signature::of(&dir.join("empty")).unwrap(), Signature::Other);
         assert_eq!(
-            Signature::of(&dir.join("missing")).unwrap_err().kind(),
+            Signature::of(&dir.join("short"), "short").unwrap(),
+            Signature::Other
+        );
+        assert_eq!(
+            Signature::of(&dir.join("rar"), "rar").unwrap(),
+            Signature::Rar
+        );
+        assert_eq!(
+            Signature::of(&dir.join("empty"), "empty").unwrap(),
+            Signature::Other
+        );
+        assert_eq!(
+            Signature::of(&dir.join("missing"), "missing")
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::NotFound
         );
         std::fs::remove_dir_all(&dir).unwrap();

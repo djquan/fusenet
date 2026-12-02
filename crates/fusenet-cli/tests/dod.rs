@@ -20,6 +20,11 @@
 
 mod support;
 
+use std::collections::HashSet;
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
 use fusenet_testserver::Faults;
 use support::json::Json;
 use support::*;
@@ -649,4 +654,433 @@ async fn dod6_damage_the_blocks_cover_does_not_fail_fast() {
     assert_eq!(run.code(), 0, "{}", run.stderr());
     let tail = ids_of_named(&source, "tail.bin");
     assert_eq!(rig.fetched_of(&tail), tail.len() as u64);
+}
+
+/// Runs the binary with piped stdout, and kills it with SIGKILL `delay` after the first line
+/// that `trigger` accepts. Returns the exit code, which is `None` when the signal ended it, and
+/// so says whether the kill landed before the job finished. Blocks.
+fn run_and_kill(args: &[String], trigger: impl Fn(&Json) -> bool, delay: Duration) -> Option<i32> {
+    let mut child = Command::new(fusenet_binary())
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut killed = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(line) = line else { break };
+        if !killed && trigger(&Json::parse(&line)) {
+            let until = std::time::Instant::now() + delay;
+            while std::time::Instant::now() < until {
+                std::hint::spin_loop();
+            }
+            let _ = child.kill();
+            killed = true;
+        }
+    }
+    child.wait().unwrap().code()
+}
+
+/// What the job's output directory holds, if it has one.
+fn out_tree_if_any(rig: &Rig) -> Option<std::collections::BTreeMap<String, String>> {
+    rig.out_dir().is_dir().then(|| tree_hashes(&rig.out_dir()))
+}
+
+fn enters(state: &'static str) -> impl Fn(&Json) -> bool {
+    move |event| event.event() == "state" && event.get("to").str() == state
+}
+
+/// Kills the binary at the start of a post-processing stage, a few milliseconds one way or the
+/// other, many times over fresh posts, and runs the same command again each time. However far
+/// the job got, the rerun must finish with the right bytes, and no article of the post may be
+/// fetched twice: the work directory a dead run leaves is the download as it was.
+async fn kill_after_the_download(case: &str, stage: &'static str, flags: &[&str]) -> usize {
+    let mut random = Seeded(20_261_202);
+    let mut landed = 0;
+    for attempt in 0..16 {
+        let rig = Rig::plain(fixture_source(case, PART)).await;
+        let config = rig.config(&rig.setup());
+        let args = rig.download_args(&config, flags);
+        let delay = Duration::from_micros(random.between(0, 4_000));
+        let first = {
+            let args = args.clone();
+            tokio::task::spawn_blocking(move || run_and_kill(&args, enters(stage), delay))
+                .await
+                .unwrap()
+        };
+        if first.is_none() {
+            landed += 1;
+            let found = out_tree_if_any(&rig);
+            let rerun = run_binary(args, Vec::new()).await;
+            let when = format!("{case} attempt {attempt}, killed {delay:?} after {stage}");
+            match rerun.code() {
+                0 => {}
+                2 => assert_eq!(
+                    found,
+                    Some(expected_outputs(case)),
+                    "{when}: the rerun refused an output that is not whole: {}",
+                    rerun.stderr()
+                ),
+                other => panic!("{when}: the rerun exited {other}: {}", rerun.stderr()),
+            }
+        } else {
+            assert_eq!(first, Some(0), "{case} attempt {attempt}");
+        }
+        assert_eq!(
+            tree_hashes(&rig.out_dir()),
+            expected_outputs(case),
+            "{case} attempt {attempt}"
+        );
+        let twice: Vec<_> = rig
+            .server
+            .stats()
+            .bodies
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(id, _)| id.clone())
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "{case} attempt {attempt}: articles fetched twice: {twice:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(rig.scratch.work()).unwrap().count(),
+            0,
+            "{case} attempt {attempt}: the finished job removes its work directory"
+        );
+    }
+    println!("{case}: {landed} of 16 kills landed before the job finished");
+    landed
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_kill_in_the_middle_of_the_download_of_a_post_that_unpacks_resumes_without_refetching()
+ {
+    let case = "dod4-stored-multivolume";
+    let source = fixture_source(case, PART);
+    let articles: u64 = [
+        "archive.par2",
+        "archive.part1.rar",
+        "archive.part2.rar",
+        "archive.part3.rar",
+        "archive.part4.rar",
+    ]
+    .iter()
+    .map(|name| ids_of_named(&source, name).len() as u64)
+    .sum();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            slow_bytes_per_sec: Some(150_000),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let config = rig.config(&rig.setup());
+    let args = rig.download_args(&config, &[]);
+    let mut child = Command::new(fusenet_binary())
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let target = 22;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while rig.server.stats().total_bodies() < target {
+        assert!(child.try_wait().unwrap().is_none(), "it ended on its own");
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!rig.out_dir().exists());
+
+    let rerun = run_binary(args, Vec::new()).await;
+    assert_eq!(rerun.code(), 0, "{}", rerun.stderr());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    let resumed = rerun
+        .events()
+        .into_iter()
+        .find(|event| event.event() == "resumed")
+        .expect("the rerun continues the dead run");
+    let kept = resumed.get("segments").uint();
+    let fetched = rig.server.stats().total_bodies();
+    println!("{kept} segments resumed; {fetched} requests for {articles} articles");
+    assert!(kept >= 8, "only {kept} segments were resumed");
+    assert!(
+        fetched - articles <= target - kept + 4,
+        "{} articles were fetched again; the dead run's journal held {kept} of its {target}",
+        fetched - articles
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_kill_while_verifying_or_unpacking_loses_nothing_and_the_rerun_fetches_nothing() {
+    let mut landed = 0;
+    for (case, stage) in [
+        ("dod3-obfuscated-rar", "verifying"),
+        ("dod3-obfuscated-rar", "extracting"),
+        ("dod4-stored-multivolume", "extracting"),
+        ("dod5-password-headers", "extracting"),
+    ] {
+        let password = if case.starts_with("dod5") {
+            fixture_password(case)
+        } else {
+            String::new()
+        };
+        let mut flags: Vec<&str> = Vec::new();
+        if !password.is_empty() {
+            flags.extend(["--password", &password]);
+        }
+        landed += kill_after_the_download(case, stage, &flags).await;
+    }
+    assert!(
+        landed >= 8,
+        "only {landed} of 64 kills landed inside post-processing; the stages are too short to hit"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without_fetching() {
+    let case = "dod2-repair";
+    let mut random = Seeded(20_261_203);
+    let mut landed = 0;
+    for attempt in 0..16 {
+        let source = fixture_source(case, PART);
+        let missing: HashSet<String> = [
+            id_of(&source, "alpha.bin", 3),
+            id_of(&source, "beta.bin", 2),
+        ]
+        .into();
+        let rig = Rig::start(
+            source.clone(),
+            Faults {
+                missing: missing.clone(),
+                ..Faults::default()
+            },
+            false,
+        )
+        .await;
+        let config = rig.config(&rig.setup());
+        let args = rig.download_args(&config, &[]);
+        let delay = Duration::from_micros(random.between(0, 3_000));
+        let first = {
+            let args = args.clone();
+            tokio::task::spawn_blocking(move || run_and_kill(&args, enters("repairing"), delay))
+                .await
+                .unwrap()
+        };
+        if first.is_none() {
+            landed += 1;
+            let rerun = run_binary(args, Vec::new()).await;
+            assert_eq!(rerun.code(), 0, "attempt {attempt}: {}", rerun.stderr());
+        }
+        assert_eq!(
+            tree_hashes(&rig.out_dir()),
+            expected_outputs(case),
+            "attempt {attempt}"
+        );
+        let stats = rig.server.stats();
+        let payload = ["alpha.bin", "beta.bin", "gamma.txt", "post.par2"];
+        for name in payload {
+            for id in ids_of_named(&source, name) {
+                let asked_again_on_purpose = if missing.contains(&id) { 2 } else { 1 };
+                assert!(
+                    stats.body_count(&id) <= asked_again_on_purpose,
+                    "attempt {attempt}: {id} fetched {} times",
+                    stats.body_count(&id)
+                );
+            }
+        }
+    }
+    println!("repair: {landed} of 16 kills landed before the job finished");
+    assert!(
+        landed >= 2,
+        "only {landed} of 16 kills landed inside repair"
+    );
+}
+
+/// Starts the binary and kills it `delay` after its output directory appears, so the kill falls
+/// while the results move or while the job's directory is deleted. Returns the exit code, `None`
+/// if the signal ended the process. Blocks.
+fn kill_when_the_output_appears(
+    args: &[String],
+    output: &std::path::Path,
+    delay: Duration,
+) -> Option<i32> {
+    let mut child = Command::new(fusenet_binary())
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !output.exists() {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code();
+        }
+        assert!(std::time::Instant::now() < deadline, "no output appeared");
+    }
+    let until = std::time::Instant::now() + delay;
+    while std::time::Instant::now() < until {
+        std::hint::spin_loop();
+    }
+    let _ = child.kill();
+    child.wait().unwrap().code()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cannot_finish() {
+    let case = "dod4-stored-multivolume";
+    let mut random = Seeded(20_261_204);
+    let (mut landed, mut partial, mut complete_already) = (0, 0, 0);
+    for attempt in 0..24 {
+        let rig = Rig::plain(fixture_source(case, PART)).await;
+        let config = rig.config(&rig.setup());
+        let args = rig.download_args(&config, &[]);
+        let delay = Duration::from_micros(random.between(0, 1_500));
+        let first = {
+            let args = args.clone();
+            let output = rig.out_dir();
+            tokio::task::spawn_blocking(move || kill_when_the_output_appears(&args, &output, delay))
+                .await
+                .unwrap()
+        };
+        if first.is_some() {
+            assert_eq!(first, Some(0), "attempt {attempt}");
+            assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+            continue;
+        }
+        landed += 1;
+        let found = tree_hashes(&rig.out_dir());
+        if found == expected_outputs(case) {
+            complete_already += 1;
+        } else {
+            partial += 1;
+        }
+        let rerun = run_binary(args, Vec::new()).await;
+        match rerun.code() {
+            0 => {}
+            2 => assert_eq!(
+                found,
+                expected_outputs(case),
+                "attempt {attempt}: the rerun refused an output that is not whole: {}",
+                rerun.stderr()
+            ),
+            other => panic!(
+                "attempt {attempt}: the rerun exited {other}: {}",
+                rerun.stderr()
+            ),
+        }
+        assert_eq!(
+            tree_hashes(&rig.out_dir()),
+            expected_outputs(case),
+            "attempt {attempt}"
+        );
+        assert_eq!(
+            std::fs::read_dir(rig.out_dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .contains("fusenet-partial"))
+                .count(),
+            0,
+            "attempt {attempt}: no temporary file is left in the output"
+        );
+    }
+    println!(
+        "publish: {landed} kills landed; {partial} left a target that was not whole, {complete_already} a whole one"
+    );
+    assert!(landed >= 12, "only {landed} of 24 kills landed");
+    assert!(partial >= 1, "no kill fell while the results were moving");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod8_a_backup_server_covers_what_the_primary_lacks_in_a_post_that_unpacks() {
+    let case = "dod4-stored-multivolume";
+    let source = fixture_source(case, PART);
+    let lacking: HashSet<String> = [
+        id_of(&source, "archive.part1.rar", 2),
+        id_of(&source, "archive.part2.rar", 5),
+        id_of(&source, "archive.part3.rar", 1),
+        id_of(&source, "archive.part4.rar", 4),
+    ]
+    .into();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: lacking.clone(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let backup = another_server(&source, Faults::default()).await;
+    let config = rig.config(&Setup {
+        extra: server_table(backup.addr().port(), 1, 2),
+        ..rig.setup()
+    });
+    let run = rig.download_with(&config, &["--json"], &[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    assert!(
+        run.events()
+            .iter()
+            .all(|event| !matches!(event.event(), "segment_missing" | "repair_planned")),
+        "the backup had every article, so nothing is missing and nothing needs repair"
+    );
+    let fallback = backup.stats();
+    for id in &lacking {
+        assert_eq!(fallback.body_count(id), 1, "the backup for {id}");
+    }
+    assert_eq!(fallback.total_bodies(), lacking.len() as u64);
+    backup.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod8_a_recovery_volume_only_the_backup_has_is_fetched_from_it_when_repair_needs_it() {
+    let case = "dod2-repair";
+    let source = fixture_source(case, PART);
+    let mut lacking: HashSet<String> = ids_of_named(&source, "post.vol03+4.par2")
+        .into_iter()
+        .collect();
+    let damage = [
+        id_of(&source, "alpha.bin", 3),
+        id_of(&source, "beta.bin", 2),
+    ];
+    lacking.extend(damage.iter().cloned());
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: lacking,
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let backup = another_server(
+        &source,
+        Faults {
+            missing: damage.iter().cloned().collect(),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let config = rig.config(&Setup {
+        extra: server_table(backup.addr().port(), 1, 2),
+        ..rig.setup()
+    });
+    let run = rig.download_with(&config, &["--json"], &[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    let volume = ids_of_named(&source, "post.vol03+4.par2");
+    let from_backup: u64 = volume.iter().map(|id| backup.stats().body_count(id)).sum();
+    assert_eq!(from_backup, volume.len() as u64);
+    backup.shutdown().await;
 }

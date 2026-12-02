@@ -327,7 +327,11 @@ fn prepare(
     preparing: &Preparing,
     nzb_bytes: &[u8],
 ) -> Result<(WorkDir, Journal, Resume), SubmitError> {
-    refuse_occupied(&preparing.target)?;
+    WorkDir::sweep(&preparing.work_dir);
+    let root = preparing.work_dir.join(preparing.id.to_string());
+    if !WorkDir::was_publishing(&root, &preparing.target) {
+        refuse_occupied(&preparing.target)?;
+    }
     let work = WorkDir::open(&preparing.work_dir, preparing.id, nzb_bytes)?;
     let identity = Identity {
         job: preparing.id,
