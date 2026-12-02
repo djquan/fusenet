@@ -207,6 +207,9 @@ async fn counts_requests_per_message_id_and_connections() {
     assert_eq!(stats.total_bodies(), 4);
     assert_eq!((stats.connections_opened, stats.peak_connections), (2, 2));
     assert_eq!(stats.group_commands, 1);
+    assert_eq!(stats.quits, 0);
+    assert_eq!(one.code("QUIT").await, 205);
+    assert_eq!(server.stats().quits, 1);
     server.shutdown().await;
 }
 

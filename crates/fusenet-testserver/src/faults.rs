@@ -76,6 +76,8 @@ pub struct Stats {
     pub connections_refused: u64,
     /// The most sessions open at once.
     pub peak_connections: u64,
+    /// Sessions the client ended with `QUIT`.
+    pub quits: u64,
     /// `AUTHINFO` attempts that reached a verdict.
     pub auth_attempts: u64,
     pub auth_successes: u64,

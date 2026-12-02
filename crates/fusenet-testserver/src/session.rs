@@ -129,6 +129,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         }
         match keyword.as_str() {
             "QUIT" => {
+                self.shared.record(|stats| stats.quits += 1);
                 self.reply(faults, 205, "Closing connection").await?;
                 return Ok(Flow::Close);
             }

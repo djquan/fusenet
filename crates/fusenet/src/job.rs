@@ -60,8 +60,9 @@ impl JobHandle {
         EventReceiver { receiver }
     }
 
-    /// Stops handing out articles. The fetches under way finish. Returns when the job has
-    /// paused, or at once if the job is over.
+    /// Stops handing out articles. The fetches under way finish, and a connection that is
+    /// waiting out a backoff or a penalty stays unused until [`resume`](Self::resume). Returns
+    /// when the job has paused, or at once if the job is over.
     pub async fn pause(&self) {
         self.control(Control::Pause).await;
     }
@@ -72,8 +73,10 @@ impl JobHandle {
     }
 
     /// Stops the job and deletes its work directory. [`wait`](Self::wait) then returns
-    /// [`JobError::Cancelled`]. A job that has fetched everything and is moving its files
-    /// into the output directory finishes the move first and then completes.
+    /// [`JobError::Cancelled`]. A cancel that arrives while the finished files are being
+    /// moved into the output directory stops the move at the next file, or the next chunk of
+    /// a copy between filesystems, and deletes the files already moved; one that arrives after
+    /// the last file is in place changes nothing, and the job completes.
     pub async fn cancel(&self) {
         self.control(Control::Cancel).await;
     }

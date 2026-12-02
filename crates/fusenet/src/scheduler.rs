@@ -10,6 +10,7 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fusenet_nntp::ArticleId;
@@ -23,7 +24,7 @@ use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
-use crate::finish;
+use crate::finish::{self, PublishError};
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
 use crate::journal::Journal;
 use crate::layout::{self, Placed};
@@ -228,6 +229,8 @@ pub(crate) struct Scheduler {
     started: Instant,
     /// When an article last arrived or was answered for, or the job last started or resumed.
     last_progress: Instant,
+    /// The caller cancelled while the job was closing, which `complete` then honours.
+    cancel_requested: bool,
     journal: Journal,
     /// Files whose records from an earlier run are void.
     journal_lost: Vec<FileIndex>,
@@ -332,6 +335,7 @@ impl Scheduler {
             meter: RateMeter::new(),
             started: Instant::now(),
             last_progress: Instant::now(),
+            cancel_requested: false,
             journal,
             journal_lost: Vec::new(),
             resumed: 0,
@@ -1342,6 +1346,9 @@ impl Scheduler {
         self.close_connections(true).await;
         self.close_writers().await;
         self.journal.close().await;
+        if self.cancel_requested {
+            return self.stop(Stop::Cancelled).await;
+        }
         let download = self.started.elapsed();
         let missing = self.missing_segments();
         let unlisted = self
@@ -1372,19 +1379,10 @@ impl Scheduler {
                 Some((FileIndex::new(position as u32), file))
             })
             .collect();
-        let target = self.job.target.clone();
-        let work = self.job.work.clone();
         let sources: Vec<PathBuf> = finished.iter().map(|(_, file)| file.path.clone()).collect();
-        let published =
-            tokio::task::spawn_blocking(move || finish::publish(&work, &target, &sources))
-                .await
-                .map_err(|error| JobError::Internal(format!("publishing panicked: {error}")))?;
-        let paths = match published {
+        let paths = match self.move_into_output(sources).await {
             Ok(paths) => paths,
-            Err(failure) => {
-                self.settle(JobState::Failed);
-                return Err(JobError::from_io(failure.path, failure.source));
-            }
+            Err(stop) => return self.stop(stop).await,
         };
         self.settle(JobState::Completed);
         let plan = &self.job.plan;
@@ -1411,6 +1409,40 @@ impl Scheduler {
             timings: StageTimings { download },
             buffers: self.pool.stats(),
         })
+    }
+
+    /// Moves the finished files into the output directory. A cancel that arrives meanwhile
+    /// stops the move at the next file, or the next chunk of a copy, and takes back what was
+    /// moved. A shutdown does not: the download is done, and finishing the move is bounded by
+    /// the disk.
+    async fn move_into_output(&mut self, sources: Vec<PathBuf>) -> Result<Vec<PathBuf>, Stop> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (work, target) = (self.job.work.clone(), self.job.target.clone());
+        let flag = Arc::clone(&cancel);
+        let moving = tokio::task::spawn_blocking(move || {
+            finish::publish(&work, &target, &sources, &|| flag.load(Ordering::Relaxed))
+        });
+        tokio::pin!(moving);
+        let done = loop {
+            tokio::select! {
+                done = &mut moving => break done,
+                message = self.inbox.recv() => {
+                    self.note_while_closing(message);
+                    if self.cancel_requested {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        };
+        match done {
+            Ok(Ok(paths)) => Ok(paths),
+            Ok(Err(PublishError::Cancelled)) => Err(Stop::Cancelled),
+            Ok(Err(PublishError::Failed(failure))) => Err(Stop::Failed(JobError::from_io(
+                failure.path,
+                failure.source,
+            ))),
+            Err(error) => Err(internal(&format!("publishing panicked: {error}"))),
+        }
     }
 
     /// Moves to a final state at the end of the job. The job is over either way, so a bug in
@@ -1469,7 +1501,7 @@ impl Scheduler {
     /// Stops everything and leaves the work directory as a later run can continue from: the
     /// partial files as they are, and a journal that says which of their bytes are good.
     async fn keep_for_resume(&mut self) {
-        self.close_connections(false).await;
+        self.close_connections(true).await;
         self.close_writers().await;
         self.journal.close().await;
     }
@@ -1480,10 +1512,24 @@ impl Scheduler {
             slot.mailbox = None;
         }
         if politely {
-            let _ = tokio::time::timeout(GOODBYE, async {
-                while self.tasks.join_next().await.is_some() {}
-            })
-            .await;
+            let deadline = tokio::time::sleep(GOODBYE);
+            tokio::pin!(deadline);
+            loop {
+                tokio::select! {
+                    ended = self.tasks.join_next() => {
+                        if ended.is_none() {
+                            break;
+                        }
+                    }
+                    () = &mut deadline => break,
+                    message = self.inbox.recv() => {
+                        self.note_while_closing(message);
+                        if self.cancel_requested {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
@@ -1508,8 +1554,18 @@ impl Scheduler {
         }
     }
 
+    /// Reads a message that arrives while the job is closing down. What the writers report
+    /// still reaches the journal, and the caller still gets its answers: a cancel is
+    /// remembered for the end of whatever is under way.
     fn note_while_closing(&mut self, message: Option<Inbound>) {
         match message {
+            Some(Inbound::Control(Control::Cancel(ack))) => {
+                let _ = ack.send(());
+                self.cancel_requested = true;
+            }
+            Some(Inbound::Control(Control::Pause(ack) | Control::Resume(ack))) => {
+                let _ = ack.send(());
+            }
             Some(Inbound::Written(report)) if report.result.is_ok() => {
                 self.journal_done(report.segment, report.offset, report.len);
             }
