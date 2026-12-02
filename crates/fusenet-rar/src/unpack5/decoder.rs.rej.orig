@@ -1,8 +1,0 @@
-@@ -161,6 +161,7 @@
-         self.schedule(&mut run);
-         loop {
-             let header = read_header(packed)?;
-+            if std::env::var_os("RAR5_TRACE").is_some() { eprintln!("block size {} bit_size {} tables {} last {}", header.size, header.bit_size, header.tables, header.last); }
-             let mut bits = self.read_block(packed, &header)?;
-             let result = self.decode_block(&mut bits, &header, &mut run, out);
-             self.block = bits.into_data();
