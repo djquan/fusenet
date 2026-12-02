@@ -241,16 +241,18 @@ fn ppmd_fixtures_cover_their_paths() {
     let restart = decode_case("rar4-ppmd-restart").unwrap();
     let paths = restart.paths;
     assert!(paths.restarts >= 3, "{paths:?}");
-    // Running out of memory exercises the allocator's slow paths: merging free blocks, splitting
-    // a bigger block, and shrinking a symbol list; the frequency rescale drops symbols and can
-    // leave one.
+    // Running out of memory exercises the allocator's slow paths: merging free blocks and
+    // splitting a bigger block.
     assert!(
-        paths.glued > 0 && paths.split_blocks > 0 && paths.shrunk > 0,
+        paths.glued > 0 && paths.split_blocks > 0 && paths.rescaled > 0,
         "{paths:?}"
     );
+    // With more memory the frequencies rescale instead: symbols are dropped from a context,
+    // its symbol list shrinks, and a context can be left with one symbol.
+    let roomy = decode_case("rar4-ppmd-order2").unwrap().paths;
     assert!(
-        paths.rescaled > 0 && paths.dropped_symbols > 0 && paths.collapsed_to_one > 0,
-        "{paths:?}"
+        roomy.shrunk > 0 && roomy.dropped_symbols > 0 && roomy.collapsed_to_one > 0,
+        "{roomy:?}"
     );
     assert_eq!(decode_case("rar4-ppmd").unwrap().paths.restarts, 0);
 
