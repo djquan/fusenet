@@ -1,0 +1,512 @@
+//! The config file: `~/.config/fusenet/config.toml` (PLAN 7.7).
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use fusenet::{ByteRate, Config, Credentials, ServerConfig, TlsMode, TlsRoots};
+use serde::Deserialize;
+
+/// What the file may say. Unknown keys are errors: a typo must not silently turn a setting off.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    work_dir: Option<String>,
+    rate_limit: Option<String>,
+    #[serde(default, rename = "server")]
+    servers: Vec<Server>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Server {
+    host: String,
+    port: Option<u16>,
+    tls: Option<bool>,
+    username: Option<String>,
+    password: Option<String>,
+    password_env: Option<String>,
+    connections: Option<u16>,
+    priority: Option<u8>,
+    ca_file: Option<String>,
+}
+
+/// A loaded config and what to tell the user about it.
+pub struct Loaded {
+    pub config: Config,
+    pub warnings: Vec<String>,
+}
+
+/// The environment the config's defaults come from, passed in so tests need not change the
+/// process's own.
+pub struct Env {
+    pub home: Option<PathBuf>,
+    pub xdg_config_home: Option<PathBuf>,
+    pub xdg_state_home: Option<PathBuf>,
+}
+
+impl Env {
+    pub fn from_process() -> Self {
+        let var = |name| {
+            std::env::var_os(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        Self {
+            home: var("HOME"),
+            xdg_config_home: var("XDG_CONFIG_HOME"),
+            xdg_state_home: var("XDG_STATE_HOME"),
+        }
+    }
+
+    /// Where the config lives when `--config` is not given.
+    pub fn default_config_path(&self) -> Result<PathBuf> {
+        match (&self.xdg_config_home, &self.home) {
+            (Some(config), _) => Ok(config.join("fusenet/config.toml")),
+            (None, Some(home)) => Ok(home.join(".config/fusenet/config.toml")),
+            (None, None) => {
+                bail!("cannot find the config file: neither HOME nor XDG_CONFIG_HOME is set")
+            }
+        }
+    }
+
+    fn default_work_dir(&self) -> Result<PathBuf> {
+        match (&self.xdg_state_home, &self.home) {
+            (Some(state), _) => Ok(state.join("fusenet/work")),
+            (None, Some(home)) => Ok(home.join(".local/state/fusenet/work")),
+            (None, None) => bail!("cannot choose a work directory: set work_dir in the config"),
+        }
+    }
+
+    /// `~` and `~/rest` mean the home directory.
+    fn expand(&self, path: &str) -> Result<PathBuf> {
+        let rest = if path == "~" {
+            Some("")
+        } else {
+            path.strip_prefix("~/")
+        };
+        match (rest, &self.home) {
+            (Some(rest), Some(home)) => Ok(home.join(rest)),
+            (Some(_), None) => bail!("{path} needs HOME, which is not set"),
+            (None, _) => Ok(PathBuf::from(path)),
+        }
+    }
+}
+
+/// Reads and checks the file at `path`. `lookup` reads environment variables, for
+/// `password_env`.
+pub fn load(path: &Path, env: &Env, lookup: &dyn Fn(&str) -> Option<String>) -> Result<Loaded> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read the config file {}", path.display()))?;
+    let file: File =
+        toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))?;
+    let mut warnings = Vec::new();
+    if file.servers.iter().any(|server| server.password.is_some()) && readable_by_others(path) {
+        warnings.push(format!(
+            "{} holds a password and other users can read it; run `chmod 600` on it",
+            path.display()
+        ));
+    }
+    let base = path.parent().unwrap_or(Path::new("."));
+    let mut servers = Vec::new();
+    for (position, server) in file.servers.iter().enumerate() {
+        servers.push(
+            server_config(server, env, base, lookup)
+                .with_context(|| format!("in [[server]] number {}", position + 1))?,
+        );
+    }
+    let work_dir = match &file.work_dir {
+        Some(dir) => env.expand(dir)?,
+        None => env.default_work_dir()?,
+    };
+    let rate_limit = file
+        .rate_limit
+        .as_deref()
+        .map(parse_rate)
+        .transpose()
+        .context("in rate_limit")?;
+    Ok(Loaded {
+        config: Config {
+            servers,
+            work_dir,
+            rate_limit,
+        },
+        warnings,
+    })
+}
+
+fn server_config(
+    server: &Server,
+    env: &Env,
+    base: &Path,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<ServerConfig> {
+    let tls = server.tls.unwrap_or(true);
+    let mut config = ServerConfig::new(
+        &server.host,
+        server.port.unwrap_or(if tls { 563 } else { 119 }),
+    );
+    config.tls = if tls {
+        TlsMode::Implicit
+    } else {
+        TlsMode::None
+    };
+    if let Some(connections) = server.connections {
+        config.max_connections = connections;
+    }
+    if let Some(priority) = server.priority {
+        config.priority = priority;
+    }
+    let password = match (&server.password, &server.password_env) {
+        (Some(_), Some(_)) => bail!("`password` and `password_env` are both set; choose one"),
+        (Some(password), None) => Some(password.clone()),
+        (None, Some(name)) => Some(lookup(name).ok_or_else(|| {
+            anyhow!("the environment variable {name} named by `password_env` is not set")
+        })?),
+        (None, None) => None,
+    };
+    config.credentials = match (&server.username, password) {
+        (Some(user), Some(password)) => Some(Credentials::new(user, password)),
+        (None, None) => None,
+        (Some(_), None) => bail!("`username` is set but there is no `password` or `password_env`"),
+        (None, Some(_)) => bail!("a password is set but there is no `username`"),
+    };
+    if let Some(file) = &server.ca_file {
+        if !tls {
+            bail!("`ca_file` is set but `tls` is false");
+        }
+        let path = base.join(env.expand(file)?);
+        let pem = std::fs::read(&path)
+            .with_context(|| format!("cannot read ca_file {}", path.display()))?;
+        config.tls_roots = TlsRoots::from_pem(&pem)
+            .map_err(|error| anyhow!("ca_file {}: {error}", path.display()))?;
+    }
+    Ok(config)
+}
+
+#[cfg(unix)]
+fn readable_by_others(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o044 != 0)
+}
+
+#[cfg(not(unix))]
+fn readable_by_others(_: &Path) -> bool {
+    false
+}
+
+/// `50MB/s`, `1.5 MiB/s`, `800k`, `1000000`. KB, MB and GB are powers of 1000; KiB, MiB and
+/// GiB powers of 1024. A bare number is bytes per second.
+pub fn parse_rate(text: &str) -> Result<ByteRate> {
+    let lowered = text.trim().to_ascii_lowercase();
+    let without_time = lowered
+        .strip_suffix("/s")
+        .or_else(|| lowered.strip_suffix("ps"))
+        .unwrap_or(&lowered)
+        .trim_end();
+    let split = without_time
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(without_time.len());
+    let (number, unit) = without_time.split_at(split);
+    let multiplier: f64 = match unit.trim() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1e3,
+        "m" | "mb" => 1e6,
+        "g" | "gb" => 1e9,
+        "kib" => 1024.0,
+        "mib" => 1024.0 * 1024.0,
+        "gib" => 1024.0 * 1024.0 * 1024.0,
+        other => {
+            bail!("`{text}` has an unknown unit `{other}`; use B, KB, MB, GB, KiB, MiB or GiB")
+        }
+    };
+    let value: f64 = number
+        .parse()
+        .map_err(|_| anyhow!("`{text}` is not a rate like 50MB/s"))?;
+    let bytes = value * multiplier;
+    if !bytes.is_finite() || bytes < 1.0 || bytes > u64::MAX as f64 {
+        bail!("`{text}` is not a usable rate");
+    }
+    ByteRate::new(bytes as u64).ok_or_else(|| anyhow!("`{text}` is not a usable rate"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fusenet-cli-config-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn env() -> Env {
+        Env {
+            home: Some("/home/me".into()),
+            xdg_config_home: None,
+            xdg_state_home: None,
+        }
+    }
+
+    fn load_text(name: &str, text: &str, vars: &[(&str, &str)]) -> Result<Loaded> {
+        let dir = scratch(name);
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        let lookup = move |name: &str| {
+            vars.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        let loaded = load(&path, &env(), &lookup);
+        std::fs::remove_dir_all(&dir).unwrap();
+        loaded
+    }
+
+    #[test]
+    fn the_example_of_the_plan_loads() {
+        let loaded = load_text(
+            "plan",
+            r#"
+work_dir = "~/.local/state/fusenet/work"
+rate_limit = "50MB/s"
+
+[[server]]
+host = "news.example.com"
+port = 563
+tls = true
+username = "user"
+password_env = "FUSENET_NEWS_PASSWORD"
+connections = 20
+priority = 0
+
+[[server]]
+host = "backup.example.net"
+username = "user"
+password = "literal"
+connections = 5
+priority = 1
+"#,
+            &[("FUSENET_NEWS_PASSWORD", "from-env")],
+        )
+        .unwrap();
+        let config = loaded.config;
+        assert_eq!(
+            config.work_dir,
+            PathBuf::from("/home/me/.local/state/fusenet/work")
+        );
+        assert_eq!(config.rate_limit.unwrap().bytes_per_second(), 50_000_000);
+        assert_eq!(config.servers.len(), 2);
+        let first = &config.servers[0];
+        assert_eq!(
+            (
+                first.host.as_str(),
+                first.port,
+                first.max_connections,
+                first.priority
+            ),
+            ("news.example.com", 563, 20, 0)
+        );
+        assert_eq!(first.tls, TlsMode::Implicit);
+        let login = first.credentials.as_ref().unwrap();
+        assert_eq!(
+            (login.username.as_str(), login.password.as_str()),
+            ("user", "from-env")
+        );
+        let second = &config.servers[1];
+        assert_eq!(
+            (second.port, second.priority, second.max_connections),
+            (563, 1, 5)
+        );
+        assert_eq!(second.credentials.as_ref().unwrap().password, "literal");
+    }
+
+    #[test]
+    fn defaults_follow_tls_and_the_home_directory() {
+        let loaded = load_text("defaults", "[[server]]\nhost = \"a\"\ntls = false\n", &[]).unwrap();
+        assert_eq!(
+            loaded.config.work_dir,
+            PathBuf::from("/home/me/.local/state/fusenet/work")
+        );
+        let server = &loaded.config.servers[0];
+        assert_eq!(
+            (server.port, server.tls, server.max_connections),
+            (119, TlsMode::None, 10)
+        );
+        assert!(server.credentials.is_none());
+        assert!(loaded.config.rate_limit.is_none());
+        let loaded = load_text("tls-default", "[[server]]\nhost = \"a\"\n", &[]).unwrap();
+        assert_eq!(
+            (loaded.config.servers[0].port, loaded.config.servers[0].tls),
+            (563, TlsMode::Implicit)
+        );
+    }
+
+    #[test]
+    fn xdg_directories_win_over_home() {
+        let env = Env {
+            home: Some("/home/me".into()),
+            xdg_config_home: Some("/xdg/config".into()),
+            xdg_state_home: Some("/xdg/state".into()),
+        };
+        assert_eq!(
+            env.default_config_path().unwrap(),
+            PathBuf::from("/xdg/config/fusenet/config.toml")
+        );
+        assert_eq!(
+            env.default_work_dir().unwrap(),
+            PathBuf::from("/xdg/state/fusenet/work")
+        );
+        assert_eq!(
+            self::env().default_config_path().unwrap(),
+            PathBuf::from("/home/me/.config/fusenet/config.toml")
+        );
+        let nowhere = Env {
+            home: None,
+            xdg_config_home: None,
+            xdg_state_home: None,
+        };
+        assert!(nowhere.default_config_path().is_err());
+        assert!(nowhere.default_work_dir().is_err());
+    }
+
+    #[test]
+    fn each_mistake_is_an_error_that_says_what_to_fix() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "typo",
+                "[[server]]\nhost = \"a\"\nconections = 3\n",
+                "conections",
+            ),
+            (
+                "top-typo",
+                "wrk_dir = \"x\"\n[[server]]\nhost = \"a\"\n",
+                "wrk_dir",
+            ),
+            (
+                "both",
+                "[[server]]\nhost = \"a\"\nusername = \"u\"\npassword = \"p\"\npassword_env = \"X\"\n",
+                "both set",
+            ),
+            (
+                "no-password",
+                "[[server]]\nhost = \"a\"\nusername = \"u\"\n",
+                "no `password`",
+            ),
+            (
+                "no-user",
+                "[[server]]\nhost = \"a\"\npassword = \"p\"\n",
+                "no `username`",
+            ),
+            (
+                "env-unset",
+                "[[server]]\nhost = \"a\"\nusername = \"u\"\npassword_env = \"NOPE\"\n",
+                "NOPE",
+            ),
+            (
+                "rate",
+                "rate_limit = \"fast\"\n[[server]]\nhost = \"a\"\n",
+                "rate",
+            ),
+            (
+                "ca-plain",
+                "[[server]]\nhost = \"a\"\ntls = false\nca_file = \"x.pem\"\n",
+                "tls",
+            ),
+            (
+                "ca-missing",
+                "[[server]]\nhost = \"a\"\nca_file = \"nope.pem\"\n",
+                "nope.pem",
+            ),
+            ("syntax", "[[server\n", "invalid config"),
+        ];
+        for (name, text, wants) in cases {
+            let error = load_text(name, text, &[])
+                .err()
+                .unwrap_or_else(|| panic!("{name} loaded"));
+            let shown = format!("{error:#}");
+            assert!(shown.contains(wants), "{name}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_ca_file_next_to_the_config_replaces_the_platform_roots() {
+        let dir = scratch("ca");
+        let pem = include_bytes!("../../../fixtures/nntp/tls/ca.pem");
+        std::fs::write(dir.join("ca.pem"), pem).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[[server]]\nhost = \"a\"\nca_file = \"ca.pem\"\n").unwrap();
+        let loaded = load(&path, &env(), &|_| None).unwrap();
+        assert!(
+            matches!(loaded.config.servers[0].tls_roots, TlsRoots::Custom(ref roots) if roots.len() == 1)
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_config_with_a_password_that_others_can_read_earns_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("perms");
+        let path = dir.join("config.toml");
+        let with_password = "[[server]]\nhost = \"a\"\nusername = \"u\"\npassword = \"p\"\n";
+        std::fs::write(&path, with_password).unwrap();
+        let mode =
+            |mode| std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o644);
+        let warned = load(&path, &env(), &|_| None).unwrap().warnings;
+        assert_eq!(warned.len(), 1);
+        assert!(warned[0].contains("chmod 600"));
+        mode(0o640);
+        assert_eq!(load(&path, &env(), &|_| None).unwrap().warnings.len(), 1);
+        mode(0o600);
+        assert!(load(&path, &env(), &|_| None).unwrap().warnings.is_empty());
+        std::fs::write(
+            &path,
+            "[[server]]\nhost = \"a\"\nusername = \"u\"\npassword_env = \"X\"\n",
+        )
+        .unwrap();
+        mode(0o644);
+        assert!(
+            load(&path, &env(), &|_| Some("v".into()))
+                .unwrap()
+                .warnings
+                .is_empty()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn rates_parse_with_decimal_and_binary_units() {
+        let bytes = |text: &str| parse_rate(text).unwrap().bytes_per_second();
+        assert_eq!(bytes("50MB/s"), 50_000_000);
+        assert_eq!(bytes("50 mb/s"), 50_000_000);
+        assert_eq!(bytes("1.5MiB/s"), 1_572_864);
+        assert_eq!(bytes("800k"), 800_000);
+        assert_eq!(bytes("2GiB"), 2_147_483_648);
+        assert_eq!(bytes("1000000"), 1_000_000);
+        assert_eq!(bytes("100KB/s"), 100_000);
+        assert_eq!(bytes("100KiBps"), 102_400);
+        for bad in [
+            "",
+            "MB",
+            "0",
+            "0MB/s",
+            "-5MB/s",
+            "12 parsecs",
+            "1.2.3MB",
+            "inf",
+        ] {
+            assert!(parse_rate(bad).is_err(), "{bad:?}");
+        }
+    }
+}
