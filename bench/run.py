@@ -39,6 +39,13 @@ PART_SIZE = 716_800
 SAMPLE_EVERY = 0.2
 
 
+def build_binaries():
+    """Builds the release binaries every run times, so a stale build is never measured."""
+    subprocess.run(["cargo", "build", "--release", "--quiet", "-p", "fusenet-cli",
+                    "-p", "fusenet-testserver", "--example", "serve", "--bin", "fusenet"],
+                   cwd=REPO, check=True)
+
+
 def log(*parts):
     print(time.strftime("%H:%M:%S"), *parts, file=sys.stderr, flush=True)
 
@@ -264,7 +271,6 @@ def command_pipeline(args):
                     row = {"latency_ms": latency, "depth": depth, "round": round_number,
                            "seconds": download, "mb_per_s": articles * PART_SIZE / download / 1e6,
                            "bodies": after["bodies"] - before,
-                           "peak_unanswered": after.get("peak_unanswered"),
                            "cpu": run["cpu"], "load": load_average()[0]}
                     log(json.dumps(row))
                     results.append(row)
@@ -735,6 +741,8 @@ def main():
     compare.add_argument("--results")
 
     args = parser.parse_args()
+    if args.command != "build":
+        build_binaries()
     {"pipeline": command_pipeline, "cpu": command_cpu, "build": command_build,
      "compare": command_compare}[args.command](args)
 
