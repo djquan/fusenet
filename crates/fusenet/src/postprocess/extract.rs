@@ -6,7 +6,7 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use fusenet_rar::{
-    Archive, Entry, EntryKind, EntryPath, Format, OpenOptions, RarError, VolumeSet,
+    Archive, Entry, EntryKind, EntryPath, Format, OpenOptions, RarError, VolumeSet, VolumeSource,
     group_volume_names,
 };
 
@@ -213,12 +213,15 @@ impl Claims {
     }
 }
 
+/// Told the size of every write an entry makes. An error stops the entry.
+pub(super) type Written<'a> = dyn Fn(u64) -> io::Result<()> + 'a;
+
 /// A writer that refuses bytes past the size its entry declared, so an archive cannot make the
 /// engine write more than it promised however it lies about its compressed data.
 struct Budget<'a, W> {
     inner: W,
     remaining: u64,
-    meter: &'a Meter<'a>,
+    written: &'a Written<'a>,
 }
 
 impl<W: Write> Write for Budget<'_, W> {
@@ -231,12 +234,102 @@ impl<W: Write> Write for Budget<'_, W> {
         }
         let written = self.inner.write(buf)?;
         self.remaining -= written as u64;
-        self.meter.add(written as u64)?;
+        (self.written)(written as u64)?;
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+/// Empties the staging directory of what an earlier run left in it, and makes its scratch
+/// directory.
+pub(super) fn prepare(staging: &Path) -> Result<(), JobError> {
+    match fs::remove_dir_all(staging) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(JobError::from_io(staging, error));
+        }
+        _ => {}
+    }
+    let scratch = staging.join(SCRATCH);
+    fs::create_dir_all(&scratch).map_err(|source| JobError::from_io(&scratch, source))
+}
+
+/// One unpacking run, from entry to entry: the paths it has given out and what it has made.
+pub(super) struct Extraction<'a> {
+    staging: &'a Path,
+    scratch: PathBuf,
+    claims: Claims,
+    counter: u32,
+    unpacked: Unpacked,
+    written: &'a Written<'a>,
+}
+
+impl<'a> Extraction<'a> {
+    /// `reserved` are names at the top of the result that unpacked files must not take.
+    pub(super) fn new(staging: &'a Path, reserved: &[String], written: &'a Written<'a>) -> Self {
+        let mut claims = Claims::default();
+        claims.reserve(SCRATCH);
+        for name in reserved {
+            claims.reserve(name);
+        }
+        Self {
+            staging,
+            scratch: staging.join(SCRATCH),
+            claims,
+            counter: 0,
+            unpacked: Unpacked::default(),
+            written,
+        }
+    }
+
+    /// Unpacks entry `index` of `archive`, which must be listed and be a file, under a temporary
+    /// name until its checksum has passed. `set` names the archive in failures.
+    pub(super) fn entry<S: VolumeSource>(
+        &mut self,
+        set: &str,
+        archive: &mut Archive<S>,
+        index: usize,
+    ) -> Result<(), JobError> {
+        let Some(entry) = archive.entries().get(index).cloned() else {
+            return Err(JobError::Internal(format!("{set} has no entry {index}")));
+        };
+        let relative = self
+            .claims
+            .claim(&entry.path)
+            .map_err(|path| failed(set, ExtractFailure::PathConflict { path }))?;
+        let temporary = self.scratch.join(self.counter.to_string());
+        self.counter += 1;
+        let file =
+            File::create_new(&temporary).map_err(|source| JobError::from_io(&temporary, source))?;
+        let mut out = Budget {
+            inner: BufWriter::with_capacity(256 * 1024, file),
+            remaining: entry.unpacked_size,
+            written: self.written,
+        };
+        let extracted = archive
+            .extract(index, &mut out)
+            .and_then(|()| out.flush().map_err(RarError::Io));
+        drop(out);
+        extracted.map_err(|error| rar_error(error, set, &temporary, archive.entries()))?;
+        let path = self.staging.join(&relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|source| JobError::from_io(parent, source))?;
+        }
+        move_file(&temporary, &path).map_err(|source| JobError::from_io(&path, source))?;
+        self.unpacked.files += 1;
+        self.unpacked.bytes += entry.unpacked_size;
+        self.unpacked.results.push(ResultFile {
+            file: None,
+            path,
+            relative,
+        });
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> Unpacked {
+        self.unpacked
     }
 }
 
@@ -293,15 +386,7 @@ impl Unpack<'_> {
     }
 
     fn unpack_all(&self) -> Result<Unpacked, JobError> {
-        match fs::remove_dir_all(self.staging) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(JobError::from_io(self.staging, error));
-            }
-            _ => {}
-        }
-        let scratch = self.staging.join(SCRATCH);
-        fs::create_dir_all(&scratch).map_err(|source| JobError::from_io(&scratch, source))?;
-
+        prepare(self.staging)?;
         let mut archives = Vec::with_capacity(self.sets.len());
         for set in self.sets {
             archives.push(self.open(set)?);
@@ -323,67 +408,26 @@ impl Unpack<'_> {
         }
 
         let meter = Meter::new(self.observe, total);
-        let mut claims = Claims::default();
-        claims.reserve(SCRATCH);
-        for name in self.reserved {
-            claims.reserve(name);
-        }
-        let mut unpacked = Unpacked::default();
-        let mut counter = 0u32;
+        let written = |bytes| meter.add(bytes);
+        let mut extraction = Extraction::new(self.staging, self.reserved, &written);
         for (set, mut archive) in self.sets.iter().zip(archives) {
-            let entries: Vec<Entry> = archive.entries().to_vec();
-            for (index, entry) in entries.iter().enumerate() {
-                if entry.kind != EntryKind::File {
-                    continue;
+            for index in 0..archive.entries().len() {
+                if archive.entries()[index].kind == EntryKind::File {
+                    extraction.entry(&set.name, &mut archive, index)?;
                 }
-                let relative = claims
-                    .claim(&entry.path)
-                    .map_err(|path| failed(&set.name, ExtractFailure::PathConflict { path }))?;
-                let temporary = scratch.join(counter.to_string());
-                counter += 1;
-                let file = File::create_new(&temporary)
-                    .map_err(|source| JobError::from_io(&temporary, source))?;
-                let mut out = Budget {
-                    inner: BufWriter::with_capacity(256 * 1024, file),
-                    remaining: entry.unpacked_size,
-                    meter: &meter,
-                };
-                let extracted = archive
-                    .extract(index, &mut out)
-                    .and_then(|()| out.flush().map_err(RarError::Io));
-                drop(out);
-                extracted.map_err(|error| rar_error(error, &set.name, &temporary, &entries))?;
-                let path = self.staging.join(&relative);
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|source| JobError::from_io(parent, source))?;
-                }
-                move_file(&temporary, &path).map_err(|source| JobError::from_io(&path, source))?;
-                unpacked.files += 1;
-                unpacked.bytes += entry.unpacked_size;
-                unpacked.results.push(ResultFile {
-                    file: None,
-                    path,
-                    relative,
-                });
             }
         }
         meter.finish();
-        Ok(unpacked)
+        Ok(extraction.finish())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::postprocess::Update;
 
     fn path(name: &str) -> EntryPath {
         EntryPath::new(name).unwrap()
-    }
-
-    fn quiet(_: Update) -> bool {
-        true
     }
 
     #[test]
@@ -471,22 +515,27 @@ mod tests {
 
     #[test]
     fn the_budget_lets_an_entry_write_its_declared_size_and_not_a_byte_more() {
-        let meter = Meter::new(&quiet, 4);
+        let counted = std::cell::Cell::new(0u64);
+        let written = |bytes| {
+            counted.set(counted.get() + bytes);
+            Ok(())
+        };
         let mut out = Budget {
             inner: Vec::new(),
             remaining: 4,
-            meter: &meter,
+            written: &written,
         };
         out.write_all(b"ab").unwrap();
         out.write_all(b"cd").unwrap();
         let error = out.write_all(b"e").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
         assert_eq!(out.inner, b"abcd");
+        assert_eq!(counted.get(), 4);
 
         let mut out = Budget {
             inner: Vec::new(),
             remaining: 3,
-            meter: &meter,
+            written: &written,
         };
         let error = out.write(b"abcd").unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
@@ -494,6 +543,17 @@ mod tests {
             out.inner.is_empty(),
             "a write that would overrun writes nothing"
         );
+    }
+
+    #[test]
+    fn a_write_the_run_refuses_stops_the_entry() {
+        let stop = |_| Err(io::Error::other("stop"));
+        let mut out = Budget {
+            inner: Vec::new(),
+            remaining: 9,
+            written: &stop,
+        };
+        assert!(out.write_all(b"ab").is_err());
     }
 
     fn held(names: &[&str]) -> Vec<Held> {

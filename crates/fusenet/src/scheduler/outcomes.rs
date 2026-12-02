@@ -126,6 +126,7 @@ impl Scheduler {
             segment: segment.segment,
             reason,
         });
+        self.direct_lost(segment.file);
         self.segment_resolved(segment.file)
     }
 
@@ -218,6 +219,7 @@ impl Scheduler {
                     self.read_index(file.path.clone());
                 }
                 self.files[report.file.index()].output = Some(file);
+                self.direct_arrived(report.file);
                 Ok(())
             }
             Err(failure) => Err(Stop::Failed(JobError::from_io(

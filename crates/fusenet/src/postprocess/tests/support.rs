@@ -318,6 +318,7 @@ impl Rig {
             keep_intermediates: self.keep_intermediates,
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
+            direct: None,
         }
     }
 
