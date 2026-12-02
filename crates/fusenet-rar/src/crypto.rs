@@ -13,20 +13,26 @@ use sha2::{Digest, Sha256};
 /// header cannot stall a caller for long.
 pub(crate) const MAX_KDF_LOG2: u8 = 24;
 
-const MAX_PASSWORD_CHARS: usize = 128;
+/// RAR keeps 127 UTF-16 code units of a password (128 with the terminator).
+const MAX_PASSWORD_UNITS: usize = 127;
 
 type Salt = [u8; 16];
 type CheckKey = (u8, Salt, [u8; 12]);
 
-/// A password as RAR hashes it: UTF-8, cut to the first 128 characters.
+/// A password as RAR hashes it: UTF-8, cut to the first 127 UTF-16 code units.
 pub(crate) struct Password(Vec<u8>);
 
 impl Password {
     pub(crate) fn new(password: &str) -> Self {
-        let end = password
-            .char_indices()
-            .nth(MAX_PASSWORD_CHARS)
-            .map_or(password.len(), |(i, _)| i);
+        let mut units = 0;
+        let mut end = password.len();
+        for (i, c) in password.char_indices() {
+            units += c.len_utf16();
+            if units > MAX_PASSWORD_UNITS {
+                end = i;
+                break;
+            }
+        }
         Self(password.as_bytes()[..end].to_vec())
     }
 }
@@ -161,14 +167,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn password_is_cut_at_128_characters() {
-        let long: String = "é".repeat(200);
-        let cut = Password::new(&long);
-        assert_eq!(cut.0.len(), 128 * 2);
-        let short = Password::new("abc");
-        assert_eq!(short.0, b"abc");
-        let exact = "x".repeat(128);
-        assert_eq!(Password::new(&exact).0.len(), 128);
+    fn password_is_cut_at_127_utf16_units() {
+        assert_eq!(Password::new("abc").0, b"abc");
+        assert_eq!(Password::new("").0, b"");
+        assert_eq!(Password::new(&"x".repeat(127)).0.len(), 127);
+        assert_eq!(Password::new(&"x".repeat(128)).0.len(), 127);
+        assert_eq!(Password::new(&"é".repeat(200)).0.len(), 127 * 2);
+        // A character outside the BMP is two units and is never split.
+        let astral = format!("{}\u{1F600}", "x".repeat(126));
+        assert_eq!(Password::new(&astral).0.len(), 126);
+        let fits = format!("{}\u{1F600}", "x".repeat(125));
+        assert_eq!(Password::new(&fits).0.len(), 125 + 4);
     }
 
     #[test]

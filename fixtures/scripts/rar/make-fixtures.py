@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates fixtures/rar/<case>/ with the real rar and unrar binaries.
 
-Usage: python3 -I make-fixtures.py <repo-root> [--rows]
+Usage: python3 -I make-fixtures.py <repo-root> [--rows | --only case ...]
 
 Needs RAR 7.23 (`rar7`, `unrar7`) for RAR5 and RAR 6.24 (`rar6`, `-ma4`) for RAR4; override the
 paths with RAR7, UNRAR7 and RAR6. The archive bytes are not reproducible (rar stamps times and
@@ -35,6 +35,7 @@ UNRAR7 = os.environ.get("UNRAR7", f"{HOME}/.local/opt/rar-7.23/unrar")
 RAR6 = os.environ.get("RAR6", f"{HOME}/.local/opt/rar-6.24/rar")
 PASSWORD = "secret"
 UNICODE_PASSWORD = "pässwörd☃"
+LONG_PASSWORD = "0123456789" * 13
 
 
 def stream(label: str, n: int) -> bytes:
@@ -106,6 +107,8 @@ BUILT = [
      f"Encrypted file whose AES blocks straddle volume boundaries; password `{PASSWORD}`"),
     ("rar5-encrypted-unicode-password", "rar7", f"a -m0 -ep -p{UNICODE_PASSWORD} OUT/archive.rar beta.txt",
      "Password with non-ASCII characters (`pässwörd☃`), hashed as UTF-8"),
+    ("rar5-encrypted-long-password", "rar7", f"a -m0 -ep -p{LONG_PASSWORD} OUT/archive.rar beta.txt",
+     "130-character password; RAR keeps only the first 127 UTF-16 units"),
     ("rar5-encrypted-headers", "rar7", f"a -m0 -ep -hp{PASSWORD} OUT/archive.rar alpha.bin beta.txt",
      f"Encrypted headers and data (`-hp`); password `{PASSWORD}`"),
     ("rar5-encrypted-headers-multivolume", "rar7", f"a -m0 -ep -hp{PASSWORD} -v1k OUT/archive.rar alpha.bin beta.txt",
@@ -138,9 +141,10 @@ BUILT = [
      f"RAR4 encrypted headers; opening reports RAR 4 encryption; password `{PASSWORD}`"),
 ]
 
-PASSWORDS = {name: (UNICODE_PASSWORD if "unicode-password" in name else PASSWORD)
+PASSWORDS = {name: (UNICODE_PASSWORD if "unicode-password" in name
+                    else LONG_PASSWORD if "long-password" in name else PASSWORD)
              for name, _, args, _ in BUILT if "-p" + PASSWORD in args or "-hp" + PASSWORD in args
-             or UNICODE_PASSWORD in args}
+             or UNICODE_PASSWORD in args or LONG_PASSWORD in args}
 
 TOOLS = {"rar7": RAR7, "rar6": RAR6}
 TOOL_LABEL = {"rar7": "RAR 7.23", "rar6": "RAR 6.24 (`-ma4`)"}
@@ -389,13 +393,16 @@ def main() -> None:
         rows()
         return
     repo = os.path.abspath(args[0])
+    only = set(args[args.index("--only") + 1:]) if "--only" in args else None
     out_root = os.path.join(repo, "fixtures", "rar")
     with tempfile.TemporaryDirectory() as content:
         write_content(content)
         for name, tool, argv, _ in BUILT:
-            build(name, tool, argv, content, out_root)
+            if only is None or name in only:
+                build(name, tool, argv, content, out_root)
     for spec in derived_specs():
-        build_derived(out_root, spec)
+        if only is None or spec[0] in only:
+            build_derived(out_root, spec)
 
 
 main()

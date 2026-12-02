@@ -114,6 +114,7 @@ const CASES: &[(&str, Case)] = &[
         "rar5-encrypted-headers-multivolume",
         rar5_encrypted_headers_multivolume,
     ),
+    ("rar5-encrypted-long-password", rar5_encrypted_long_password),
     ("rar5-encrypted-multivolume", rar5_encrypted_multivolume),
     (
         "rar5-encrypted-unicode-password",
@@ -582,6 +583,26 @@ fn rar5_encrypted_multivolume() {
         Format::Rar5,
         &[alpha().enc(), beta().enc()],
     );
+}
+
+fn rar5_encrypted_long_password() {
+    // rar keeps the first 127 characters of a longer password and says so.
+    let long = "0123456789".repeat(13);
+    succeeds(
+        "rar5-encrypted-long-password",
+        Some(&long),
+        Format::Rar5,
+        &[beta().enc()],
+    );
+    for same in [&long[..127], &long[..127].repeat(2)] {
+        let mut archive = open("rar5-encrypted-long-password", Some(same)).unwrap();
+        archive.extract(0, &mut Vec::new()).unwrap();
+    }
+    let mut archive = open("rar5-encrypted-long-password", Some(&long[..126])).unwrap();
+    assert!(matches!(
+        archive.extract(0, &mut Vec::new()),
+        Err(RarError::WrongPassword)
+    ));
 }
 
 fn rar5_encrypted_unicode_password() {
