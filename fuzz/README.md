@@ -30,8 +30,9 @@ final edge and feature counts.
 |---|---:|---:|---:|---:|---|
 | `nzb_parse` | 35,389,380 | 2604 | 13260 | 2714 | 0 |
 | `yenc_decode` | 90,335,195 | 755 | 3107 | 987 | 0 |
-| `nntp_response` | 8,938,221 | 2536 | 9568 | 1075 | 1, not reproduced (see below) |
+| `nntp_response` | 8,938,221 | 2536 | 9568 | 1075 | 1, the target's real clock (see below) |
 | `nntp_response`, rerun (`-jobs=2`) | 16,608,609 | 2558 | 9751 | 756 | 0 |
+| `nntp_response`, paused clock, 30 minutes (`-jobs=2`) | 10,271,837 | 2729 | 10172 | 1263 | 0 |
 | `par2_scan` | 3,496,295 | 3129 | 12657 | 1156 | 0 |
 | `gf_kernels` | 615,636,389 | 329 | 627 | 79 | 0 |
 | `rar_open` | 1,840,851 | 4022 | 17632 | 1688 | 1, in the target's CRC repair |
@@ -60,10 +61,14 @@ What the crashes were:
   `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. All ten inputs were this bug.
 - `rar_open`: the target's own RAR 5 CRC repair computed `pos + 4` with overflow after a header
   whose data size reached past `usize`. The crate was not involved.
-- `nntp_response`: one input crashed in a fork-mode child, whose log fork mode deletes, and it ran
-  clean 21,000 times alone under load, and three times after the whole corpus in one process. The target
-  compares two sessions that use the real clock (`read_idle` of 5 s), so a stall of the process
-  under the load of the time is a suspect, not a finding. The rerun with `-jobs=2` keeps its logs.
+- `nntp_response`: one input crashed in a fork-mode child, whose log fork mode deletes. The
+  target ran both sessions on the real clock with a 5 s idle timeout, and the input uses a 1-byte
+  pipe, so the cut session makes thousands of reads; a stall of the process during one of them
+  timed it out in that session only. Stopping the process for 6 s (`SIGSTOP`) during replays
+  failed it every time, with a timeout in the cut session against a clean whole session; stops of
+  2 s never did. The crate was not involved. The target now runs on a paused clock (see
+  `nntp_response` below); the same input survives twelve 6 s stops. The last row is a plain
+  `-jobs=2` run of the fixed target, 2026-12-02, load average from 41 down to 4.
 
 ## rar_open
 
@@ -191,12 +196,20 @@ done
 Plays arbitrary bytes as an NNTP server to the client, over an in-memory pipe, and runs one
 request after another on the connection: the handshake, `BODY` into a sink that only finds the
 terminator, `BODY` into the real yEnc decoder, `STAT`, `GROUP`, `DATE` and `QUIT`. It fails on a
-panic, on a hang (the pipe closes after the input, so any wait is a bug), or if what the requests
-come to depends on how the stream is cut into reads: every input runs once through a pipe of
-1 to 4096 bytes and once through a 1 MiB pipe, and the outcomes must be identical.
+panic, or if what the requests come to depends on how the stream is cut into reads: every input
+runs once through a pipe of 1 to 4096 bytes and once through a 1 MiB pipe, and the outcomes must
+be identical.
 
-The first 3 bytes are control: two pick the pipe size (little-endian `u16`), and the low two bits
-of the third say whether the client logs in and whether it offers a group for the `412` retry.
+The runtime's clock is paused, so time moves only when every task waits, and then straight to the
+next deadline. The client's 5 s idle timeout therefore fires exactly when it waits for bytes that
+will never come, however slowly the process runs. By default the server closes the pipe after the
+input, so any wait is a bug and the target fails if the clock moved at all. When the server holds
+the pipe open instead, the client's next read times out at that point in the protocol, the same
+way in both runs.
+
+The first 3 bytes are control: two pick the pipe size (little-endian `u16`), and the low three
+bits of the third say whether the client logs in, whether it offers a group for the `412` retry,
+and whether the server holds the pipe open after the input.
 
 ```sh
 ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
@@ -204,7 +217,7 @@ ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
 ```
 
 Seed the corpus with whole sessions built from the yEnc fixtures (a greeting, a login, two bodies
-and the single-line replies) and one `412` retry:
+and the single-line replies), one `412` retry, and one body the server stops sending part way:
 
 ```sh
 mkdir -p fuzz/corpus/nntp_response
@@ -216,6 +229,7 @@ for f in fixtures/yenc/single-part-small fixtures/yenc/all-byte-values fixtures/
 done
 printf '\x00\x00\x02200 hi\r\n412 no group\r\n211 1 1 1 alt.test\r\n430 gone\r\n430 gone\r\n430 gone\r\n' \
   > fuzz/corpus/nntp_response/group-retry
+printf '\x10\x00\x04200 hi\r\n222 0 <a@b> body\r\nhalf a li' > fuzz/corpus/nntp_response/held-mid-body
 ```
 
 ## rar4_unpack
