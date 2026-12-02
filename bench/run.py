@@ -192,16 +192,22 @@ def sha256_of(path):
 
 
 def check_output(directory, expected):
-    """Every expected file is in `directory` (at any depth) with the expected hash."""
-    found = {path.name: path for path in Path(directory).rglob("*") if path.is_file()}
-    wrong = []
+    """Every expected file is in `directory` (at any depth) with the expected bytes. Returns
+    what is wrong, and the files that have the right bytes under another name (SABnzbd's
+    deobfuscation renames a lone large file after the job)."""
+    found = {path: sha256_of(path) for path in Path(directory).rglob("*") if path.is_file()}
+    wrong, renamed = [], []
     for name, digest in expected.items():
-        path = found.get(name)
-        if path is None:
-            wrong.append(f"{name}: missing")
-        elif sha256_of(path) != digest:
+        same = [path for path, got in found.items() if got == digest]
+        if any(path.name == name for path in same):
+            continue
+        if same:
+            renamed.append(f"{name} as {same[0].name}")
+        elif any(path.name == name for path in found):
             wrong.append(f"{name}: wrong bytes")
-    return wrong
+        else:
+            wrong.append(f"{name}: missing")
+    return wrong, renamed
 
 
 def read_expected(path):
@@ -635,12 +641,12 @@ def command_compare(args):
                     log(scenario_name, name, "round", round_number, "load", f"{load:.1f}")
                     result = downloader.run(server.nzb)
                     asked = server.counters().get("bodies", 0) - before
-                    wrong = check_output(result["output"], expected)
+                    wrong, renamed = check_output(result["output"], expected)
                     row = {"scenario": scenario_name, "downloader": name, "round": round_number,
                            "wall": result["wall"], "cpu": result["cpu"],
                            "peak_rss_mb": result["peak_rss_mb"], "stages": result["stages"],
                            "stage_source": result["stage_source"], "articles_asked": asked,
-                           "output_errors": wrong, "load_before": load,
+                           "output_errors": wrong, "renamed": renamed, "load_before": load,
                            "load_after": load_average()[0],
                            "rss_samples": result["rss_samples"][::5]}
                     log(json.dumps({k: v for k, v in row.items() if k != "rss_samples"}))
