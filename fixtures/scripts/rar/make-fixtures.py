@@ -663,4 +663,5 @@ def main() -> None:
             build_derived(out_root, spec)
 
 
-main()
+if __name__ == "__main__":
+    main()

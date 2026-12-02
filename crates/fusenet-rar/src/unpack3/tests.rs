@@ -407,3 +407,41 @@ fn a_damaged_solid_chain_never_panics() {
         }
     }
 }
+
+/// An opt-in differential run: `FUSENET_RAR4_CAMPAIGN` names a directory of archives made by
+/// `fixtures/scripts/rar/rar4-campaign.py` (random methods, dictionaries, solid and volume
+/// settings, PPMd parameters and filter modules), each with the hashes `unrar` extracted.
+/// Missing input fails the test rather than passing it.
+#[test]
+#[ignore = "needs archives made with rar; set FUSENET_RAR4_CAMPAIGN"]
+fn campaign_archives_match_unrar() {
+    let root = PathBuf::from(
+        std::env::var("FUSENET_RAR4_CAMPAIGN")
+            .expect("set FUSENET_RAR4_CAMPAIGN to a directory made by rar4-campaign.py"),
+    );
+    let mut cases: Vec<PathBuf> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect();
+    cases.sort();
+    assert!(!cases.is_empty(), "no cases in {}", root.display());
+    let mut failures = Vec::new();
+    for case in &cases {
+        let name = case.to_string_lossy().into_owned();
+        assert!(
+            packed_entries(&name).is_some(),
+            "{name} is not a RAR 4 case"
+        );
+        if std::panic::catch_unwind(|| assert_matches_unrar(&name)).is_err() {
+            let args = fs::read_to_string(format!("{name}.args")).unwrap_or_default();
+            failures.push(format!("{name} [{}]", args.trim()));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} archives differ from unrar: {failures:#?}",
+        failures.len(),
+        cases.len()
+    );
+}

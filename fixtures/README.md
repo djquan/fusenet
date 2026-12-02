@@ -275,3 +275,17 @@ what each fixture really contains, so a rar release that chooses differently sho
 The `legacy` cases copy `expected.sha256` from their source: it records what the data is, though
 `unrar` cannot extract the patched copies (it decodes them as RAR 2.0 and reports a checksum error).
 
+### Randomized differential run
+
+`python3 -I fixtures/scripts/rar/rar4-campaign.py . <dir> <seed> <count>` makes a corpus of random
+RAR 4 archives (inputs from the generators above, random switches, each case with the hashes
+`unrar` extracted), and the ignored test `campaign_archives_match_unrar` decodes all of them:
+
+```sh
+FUSENET_RAR4_CAMPAIGN=<dir> cargo test -p fusenet-rar --release --lib -- --ignored campaign
+```
+
+It is not part of the default suite because it needs `rar` and `unrar`. A run of 1180 archives
+(seeds 1 to 5 and 11 to 16) found the empty block that can end an entry, which the fixed corpus had
+not reached, and now decodes byte-identically.
+
