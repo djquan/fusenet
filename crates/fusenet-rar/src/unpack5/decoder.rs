@@ -10,7 +10,6 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use std::thread;
 
 use super::bits::{BitReader, PAD};
 use super::filters::{self, Filter, Kind};
@@ -90,6 +89,7 @@ pub(crate) struct Unpack5 {
     filters: VecDeque<Filter>,
     /// The batch that blocks decoded on the calling thread go through.
     batch: Batch,
+    helpers: Helpers,
     filter_data: Vec<u8>,
     filter_scratch: Vec<u8>,
     #[cfg(test)]
@@ -155,6 +155,7 @@ impl Unpack5 {
             last_len: 0,
             filters: VecDeque::new(),
             batch: Batch::default(),
+            helpers: Helpers::default(),
             filter_data: Vec::new(),
             filter_scratch: Vec::new(),
             #[cfg(test)]
@@ -177,8 +178,9 @@ impl Unpack5 {
     ///
     /// `packed` yields the entry's packed bytes, which are read up to the block marked last;
     /// anything after it is ignored. Blocks are read a few ahead of the one being written, and
-    /// an entry of more than one block is decoded on [`helpers::HELPERS`] threads besides the
-    /// calling one, which end before this returns.
+    /// those after an entry's first are decoded on [`helpers::HELPERS`] threads besides the
+    /// calling one. The threads start with the first such block and end when the decoder is
+    /// dropped.
     /// With `solid` false the window, tables and repeat state are reset first; with it true
     /// they continue from the previous entry. A failed call leaves the decoder unusable for
     /// further solid entries.
@@ -212,11 +214,7 @@ impl Unpack5 {
             last_filter_end: 0,
         };
         self.schedule(&mut run);
-        let (jobs, shared) = helpers::queue();
-        thread::scope(|scope| {
-            let mut helpers = Helpers::new(scope, &shared, jobs);
-            self.decode_blocks(packed, &mut run, out, &mut helpers)
-        })?;
+        self.decode_blocks(packed, &mut run, out)?;
         if run.produced != run.size {
             return Err(corrupt(CorruptReason::OutputShort));
         }
@@ -244,7 +242,6 @@ impl Unpack5 {
         packed: &mut dyn Read,
         run: &mut Run,
         out: &mut dyn Write,
-        helpers: &mut Helpers<'_, '_>,
     ) -> Result<(), RarError> {
         let mut ahead: VecDeque<(Ahead, usize)> = VecDeque::new();
         let mut bytes_ahead = 0;
@@ -253,7 +250,7 @@ impl Unpack5 {
             while reading
                 && (ahead.is_empty() || (ahead.len() < BLOCKS_AHEAD && bytes_ahead < BYTES_AHEAD))
             {
-                let (block, size) = self.read_ahead(packed, ahead.is_empty(), helpers);
+                let (block, size) = self.read_ahead(packed, ahead.is_empty());
                 reading = matches!(
                     block,
                     Ahead::Here { last: false, .. } | Ahead::Helper { last: false, .. }
@@ -291,7 +288,7 @@ impl Unpack5 {
                             RarError::Io(io::Error::other("a decoder thread failed"))
                         })?;
                         let applied = self.apply(&batch, run, out);
-                        helpers.recycle(batch);
+                        self.helpers.recycle(batch);
                         if applied? {
                             break;
                         }
@@ -312,12 +309,7 @@ impl Unpack5 {
 
     /// Reads the next block and its tables, and hands the block to a helper unless `here`.
     /// Returns it with its packed size.
-    fn read_ahead(
-        &mut self,
-        packed: &mut dyn Read,
-        here: bool,
-        helpers: &mut Helpers<'_, '_>,
-    ) -> (Ahead, usize) {
+    fn read_ahead(&mut self, packed: &mut dyn Read, here: bool) -> (Ahead, usize) {
         let header = match read_header(packed) {
             Ok(Some(header)) => header,
             Ok(None) => return (Ahead::End, 0),
@@ -344,7 +336,7 @@ impl Unpack5 {
         if here {
             return (Ahead::Here { bits, tables, last }, header.size);
         }
-        match helpers.decode(bits, tables) {
+        match self.helpers.decode(bits, tables) {
             Ok(batches) => {
                 #[cfg(test)]
                 {
