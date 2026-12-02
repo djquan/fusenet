@@ -211,6 +211,32 @@ async fn counts_requests_per_message_id_and_connections() {
 }
 
 #[tokio::test]
+async fn remembers_the_order_of_the_first_body_requests() {
+    let server = open().await;
+    let source = files();
+    let mut client = Client::connect(&server).await;
+    client.status().await;
+    let wanted = [
+        source.message_id(1, 1),
+        source.message_id(0, 3),
+        "nope@nowhere".to_owned(),
+        source.message_id(0, 1),
+    ];
+    for id in &wanted {
+        client.send(&format!("BODY <{id}>")).await;
+        if client.status().await.0 == 222 {
+            client.block().await;
+        }
+    }
+    client
+        .send(&format!("STAT <{}>", source.message_id(0, 2)))
+        .await;
+    client.status().await;
+    assert_eq!(server.stats().body_order, wanted);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn authentication_follows_rfc_4643() {
     let server = start(ServerConfig {
         credentials: Some(("alice".into(), "s3cret word".into())),

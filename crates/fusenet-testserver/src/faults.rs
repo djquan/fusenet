@@ -52,6 +52,9 @@ pub struct Faults {
     pub stall_tls_handshake: bool,
 }
 
+/// How many `BODY` requests [`Stats::body_order`] remembers.
+pub const BODY_ORDER_LIMIT: usize = 1024;
+
 /// What the server has seen, from the moment it started.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -66,6 +69,9 @@ pub struct Stats {
     pub group_commands: u64,
     /// `BODY` requests per message-id, whatever the answer was.
     pub bodies: HashMap<String, u64>,
+    /// The message-ids of the first [`BODY_ORDER_LIMIT`] `BODY` requests, in the order the
+    /// server received them across all sessions.
+    pub body_order: Vec<String>,
     /// `STAT` requests per message-id.
     pub stats: HashMap<String, u64>,
 }

@@ -10,7 +10,7 @@ use tokio::io::{
 };
 use tokio::net::TcpStream;
 
-use crate::faults::Faults;
+use crate::faults::{BODY_ORDER_LIMIT, Faults};
 use crate::server::Shared;
 use crate::tamper;
 
@@ -231,6 +231,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             return Ok(Flow::Continue);
         };
         self.shared.record(|stats| {
+            if body && stats.body_order.len() < BODY_ORDER_LIMIT {
+                stats.body_order.push(id.to_owned());
+            }
             let counts = if body {
                 &mut stats.bodies
             } else {
