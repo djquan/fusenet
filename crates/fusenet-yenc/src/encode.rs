@@ -93,29 +93,47 @@ pub(crate) fn write_head(
 pub(crate) fn write_lines(out: &mut Vec<u8>, data: &[u8], line_len: usize) {
     let mut column = 0;
     for (index, &byte) in data.iter().enumerate() {
-        let encoded = byte.wrapping_add(42);
-        let ends_line = column + 1 >= line_len || index + 1 == data.len();
-        let escape = match encoded {
-            0 | LF | CR | ESCAPE => true,
-            b'\t' | b' ' => column == 0 || ends_line,
-            _ => false,
-        };
-        if escape {
-            out.push(ESCAPE);
-            out.push(encoded.wrapping_add(64));
-            column += 2;
-        } else {
-            if encoded == b'.' && column == 0 {
-                out.push(b'.');
-            }
-            out.push(encoded);
-            column += 1;
-        }
-        if column >= line_len {
-            push_crlf(out);
-            column = 0;
-        }
+        column = write_byte(out, byte, column, line_len, index + 1 == data.len());
     }
+    end_lines(out, column);
+}
+
+/// One data byte written at `column` of its line, then the line break if the line is full.
+/// Returns the column the next byte starts at, 0 after a break.
+pub(crate) fn write_byte(
+    out: &mut Vec<u8>,
+    byte: u8,
+    mut column: usize,
+    line_len: usize,
+    last: bool,
+) -> usize {
+    let encoded = byte.wrapping_add(42);
+    let ends_line = column + 1 >= line_len || last;
+    let escape = match encoded {
+        0 | LF | CR | ESCAPE => true,
+        b'\t' | b' ' => column == 0 || ends_line,
+        _ => false,
+    };
+    if escape {
+        out.push(ESCAPE);
+        out.push(encoded.wrapping_add(64));
+        column += 2;
+    } else {
+        if encoded == b'.' && column == 0 {
+            out.push(b'.');
+        }
+        out.push(encoded);
+        column += 1;
+    }
+    if column >= line_len {
+        push_crlf(out);
+        column = 0;
+    }
+    column
+}
+
+/// Breaks the last line if a byte is on it.
+pub(crate) fn end_lines(out: &mut Vec<u8>, column: usize) {
     if column > 0 {
         push_crlf(out);
     }
