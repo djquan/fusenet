@@ -27,3 +27,13 @@ pub fn force_kernel(name: Option<&str>) -> bool {
 pub fn assert_kernels_agree(dst: &[u8], src: &[u8], c: u16) {
     kernel::assert_kernels_agree(dst, src, c);
 }
+
+/// `dst ^= c * src` with the kernel called `name`. Returns false, doing nothing, if this machine
+/// does not have it.
+pub fn mul_acc_with(name: &str, dst: &mut [u8], src: &[u8], c: u16) -> bool {
+    let Some(kernel) = Kernel::available().iter().find(|k| k.name() == name) else {
+        return false;
+    };
+    kernel.mul_acc(dst, src, &kernel::MulTable::new(c));
+    true
+}

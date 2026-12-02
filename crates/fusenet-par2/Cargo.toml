@@ -31,6 +31,10 @@ harness = false
 name = "repair"
 harness = false
 
+[[bench]]
+name = "gf"
+harness = false
+
 [lib]
 bench = false
 
