@@ -8,14 +8,18 @@ mod support;
 use std::io::Cursor;
 
 use fusenet_rar::{
-    Archive, Checksum, CorruptReason, EntryKind, Format, Method, OpenOptions, RarError, Unsupported,
+    Archive, Checksum, CorruptReason, EntryKind, Format, Method, OpenOptions, RarError,
+    Unsupported, VolumeSet,
 };
 use support::*;
 
-type Mem = Cursor<Vec<u8>>;
+type Mem = VolumeSet<Cursor<Vec<u8>>>;
 
 fn open(volumes: Vec<Vec<u8>>) -> Result<Archive<Mem>, RarError> {
-    Archive::open(volumes.into_iter().map(Cursor::new).collect(), None)
+    open_set(
+        volumes.into_iter().map(Cursor::new).collect(),
+        &OpenOptions::default(),
+    )
 }
 
 fn open1(bytes: Vec<u8>) -> Result<Archive<Mem>, RarError> {
@@ -54,7 +58,7 @@ fn hand_built_rar5_archive_round_trips() {
     assert_eq!(entries[1].path.as_str(), "dir/b.txt");
     assert_eq!(
         entries[0].checksum,
-        Checksum::Crc32(crc32fast::hash(b"hello"))
+        Some(Checksum::Crc32(crc32fast::hash(b"hello")))
     );
     assert_eq!(extract_all(&mut archive, 0).unwrap(), b"hello");
     assert_eq!(extract_all(&mut archive, 1).unwrap(), b"");
@@ -90,7 +94,7 @@ fn input_that_is_not_rar() {
 #[test]
 fn no_volumes_is_a_missing_first_volume() {
     assert!(matches!(
-        Archive::<Mem>::open(Vec::new(), None),
+        open_set(Vec::<Cursor<Vec<u8>>>::new(), &OpenOptions::default()).map(|_| ()),
         Err(RarError::MissingVolume { index: 0 })
     ));
 }
@@ -436,7 +440,7 @@ fn rar5_compression_information_decoding() {
     for (compression, method) in cases {
         let mut file = File5::new("a", b"x");
         file.compression = compression;
-        let archive = Archive::open_with(vec![Cursor::new(simple5(&[file]))], &uncapped).unwrap();
+        let archive = open_set(vec![Cursor::new(simple5(&[file]))], &uncapped).unwrap();
         assert_eq!(archive.entries()[0].method, method, "{compression:#x}");
     }
 }
@@ -457,7 +461,7 @@ fn rar5_directory_entry() {
     file.crc = None;
     let mut archive = open1(simple5(&[file])).unwrap();
     assert_eq!(archive.entries()[0].kind, EntryKind::Directory);
-    assert_eq!(archive.entries()[0].checksum, Checksum::None);
+    assert_eq!(archive.entries()[0].checksum, Some(Checksum::None));
     assert!(extract_all(&mut archive, 0).unwrap().is_empty());
 }
 
@@ -478,7 +482,7 @@ fn rar5_no_checksum() {
     let mut file = File5::new("a", b"data");
     file.crc = None;
     let mut archive = open1(simple5(&[file])).unwrap();
-    assert_eq!(archive.entries()[0].checksum, Checksum::None);
+    assert_eq!(archive.entries()[0].checksum, Some(Checksum::None));
     assert_eq!(extract_all(&mut archive, 0).unwrap(), b"data");
 }
 
@@ -501,7 +505,10 @@ fn rar5_blake2sp_record_wins_over_crc32() {
     let mut file = File5::new("a", b"data");
     file.extra = record5(0x02, &record);
     let mut archive = open1(simple5(&[file])).unwrap();
-    assert_eq!(archive.entries()[0].checksum, Checksum::Blake2sp(digest));
+    assert_eq!(
+        archive.entries()[0].checksum,
+        Some(Checksum::Blake2sp(digest))
+    );
     assert_eq!(extract_all(&mut archive, 0).unwrap(), b"data");
 }
 

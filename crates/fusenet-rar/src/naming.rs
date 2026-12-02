@@ -9,8 +9,8 @@ type Rank = (u32, u64);
 /// Two schemes are recognised, both case-insensitively: `base.partNN.rar` (the number may have
 /// any width) and `base.rar` followed by `base.r00`, `base.r01`, and on through `base.s00` and
 /// the letters after it. Names that match neither scheme are left out. The result only suggests
-/// which files belong together: [`Archive::open`](crate::Archive::open) takes the real order and
-/// membership from the archive headers, because posters obfuscate names.
+/// which files belong together: [`VolumeSet::new`](crate::VolumeSet::new) takes the real order
+/// and membership from the archive headers, because posters obfuscate names.
 ///
 /// Sets come back sorted by their base name, so the output does not depend on the input order.
 pub fn group_volume_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Vec<&'a str>> {

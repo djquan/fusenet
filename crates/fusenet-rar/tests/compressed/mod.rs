@@ -21,12 +21,12 @@ fn rar5(case: &str, password: Option<&str>, wants: &[Want]) {
 }
 
 /// Opens with the default options, whose dictionary cap is 1 GiB.
-fn open_default(case: &str) -> Result<Archive<File>, RarError> {
+fn open_default(case: &str) -> Result<Archive<VolumeSet<File>>, RarError> {
     let volumes = volume_paths(case)
         .iter()
         .map(|p| File::open(p).unwrap())
         .collect();
-    Archive::open(volumes, None)
+    open_set(volumes, &OpenOptions::default())
 }
 
 pub(super) const CASES: &[(&str, Case)] = &[
@@ -728,22 +728,25 @@ fn volume_bytes(case: &str) -> Vec<Vec<u8>> {
 fn open_memory(
     volumes: Vec<Vec<u8>>,
     password: Option<&str>,
-) -> Result<Archive<Cursor<Vec<u8>>>, RarError> {
+) -> Result<Archive<VolumeSet<Cursor<Vec<u8>>>>, RarError> {
     let options = OpenOptions {
         password: password.map(str::to_owned),
         dictionary_cap: u64::MAX,
     };
-    Archive::open_with(volumes.into_iter().map(Cursor::new).collect(), &options)
+    open_set(volumes.into_iter().map(Cursor::new).collect(), &options)
 }
 
 /// Extracts `index`, returning its SHA-256 or the error.
-fn hash_entry(archive: &mut Archive<Cursor<Vec<u8>>>, index: usize) -> Result<String, RarError> {
+fn hash_entry(
+    archive: &mut Archive<VolumeSet<Cursor<Vec<u8>>>>,
+    index: usize,
+) -> Result<String, RarError> {
     let mut out = Vec::new();
     archive.extract(index, &mut out)?;
     Ok(sha256_hex(&out))
 }
 
-fn oracle_for(archive: &Archive<Cursor<Vec<u8>>>, case: &str) -> Vec<Option<String>> {
+fn oracle_for(archive: &Archive<VolumeSet<Cursor<Vec<u8>>>>, case: &str) -> Vec<Option<String>> {
     let oracle = expected_hashes(case);
     archive
         .entries()
@@ -877,7 +880,7 @@ fn a_flipped_bit_never_yields_wrong_bytes() {
                             // Hand-written streams carry no checksum, so a changed bit can
                             // legitimately change the output; the bytes are checked only where
                             // the archive could notice.
-                            let checked = archive.entries()[index].checksum != Checksum::None;
+                            let checked = archive.entries()[index].checksum != Some(Checksum::None);
                             if let Some(want) = oracle.get(&path).filter(|_| checked) {
                                 assert_eq!(
                                     &sha256_hex(&out),
@@ -938,7 +941,7 @@ fn the_dictionary_cap_also_bounds_ppmd_memory() {
             dictionary_cap: cap,
             ..OpenOptions::default()
         };
-        let mut archive = Archive::open_with(
+        let mut archive = open_set(
             volume_paths(case)
                 .iter()
                 .map(|p| File::open(p).unwrap())
@@ -964,7 +967,7 @@ fn the_dictionary_cap_applies_to_the_corpus() {
             .iter()
             .map(|p| File::open(p).unwrap())
             .collect();
-        Archive::open_with(volumes, &options)
+        open_set(volumes, &options)
     };
     assert!(at(128 * KIB).is_ok());
     assert!(matches!(
@@ -983,7 +986,7 @@ fn the_dictionary_cap_applies_to_the_corpus() {
             .iter()
             .map(|p| File::open(p).unwrap())
             .collect();
-        Archive::open_with(volumes, &options)
+        open_set(volumes, &options)
     };
     assert!(solid(4 * MIB).is_ok());
     assert!(solid(4 * MIB - 1).is_err());

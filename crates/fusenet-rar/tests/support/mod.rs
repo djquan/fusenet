@@ -4,6 +4,22 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+use std::io::{Read, Seek};
+
+use fusenet_rar::{Archive, OpenOptions, RarError, VolumeSet};
+
+/// Opens a set of volumes, given in any order, and reads the headers of every one of them, as
+/// the all-volumes-up-front open did.
+pub fn open_set<R: Read + Seek>(
+    volumes: Vec<R>,
+    options: &OpenOptions,
+) -> Result<Archive<VolumeSet<R>>, RarError> {
+    let set = VolumeSet::new(volumes, options.password.as_deref())?;
+    let mut archive = Archive::open(set, options)?;
+    archive.list_all()?;
+    Ok(archive)
+}
+
 pub const SIG5: [u8; 8] = *b"Rar!\x1A\x07\x01\x00";
 pub const SIG4: [u8; 7] = *b"Rar!\x1A\x07\x00";
 

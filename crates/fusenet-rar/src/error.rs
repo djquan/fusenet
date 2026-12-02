@@ -11,19 +11,22 @@ pub enum RarError {
     /// The volume ends inside a header or inside a data area.
     #[error("volume {volume} is truncated")]
     Truncated {
-        /// Index into the `volumes` passed to [`Archive::open`](crate::Archive::open).
+        /// The volume's number, where the first volume is 0. For a failure found by
+        /// [`VolumeSet::new`](crate::VolumeSet::new), the index of the reader in its `volumes`.
         volume: usize,
     },
     /// The volume holds structurally invalid data.
     #[error("volume {volume} is corrupt: {reason}")]
     Corrupt {
-        /// Index into the `volumes` passed to [`Archive::open`](crate::Archive::open).
+        /// The volume's number, where the first volume is 0. For a failure found by
+        /// [`VolumeSet::new`](crate::VolumeSet::new), the index of the reader in its `volumes`.
         volume: usize,
         /// What was wrong.
         reason: CorruptReason,
     },
-    /// A volume of the set was not supplied. `index` is the volume number from the headers, so
-    /// the first volume is 0.
+    /// A volume of the set was not supplied: the source has none, or the headers number the
+    /// volumes with a gap. `index` is the volume number from the headers, so the first volume
+    /// is 0.
     #[error("volume {index} is missing")]
     MissingVolume {
         /// Volume number from the archive headers.

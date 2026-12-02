@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use fusenet_rar::{
     Archive, Checksum, CorruptReason, Entry, EntryKind, Format, Method, OpenOptions, RarError,
-    Unsupported, blake2sp::blake2sp,
+    Unsupported, VolumeSet, blake2sp::blake2sp,
 };
 use sha2::{Digest, Sha256};
 
@@ -21,6 +21,9 @@ const UNICODE_PASSWORD: &str = "p\u{e4}ssw\u{f6}rd\u{2603}";
 const UNICODE_NAME: &str = "unicode-\u{fc}\u{f1}\u{ef} \u{65e5}\u{672c}.txt";
 
 mod compressed;
+mod support;
+
+use support::open_set;
 
 type Case = fn();
 
@@ -199,7 +202,7 @@ fn open_in_order(
     case: &str,
     order: &[usize],
     password: Option<&str>,
-) -> Result<Archive<File>, RarError> {
+) -> Result<Archive<VolumeSet<File>>, RarError> {
     let paths = volume_paths(case);
     let volumes = order
         .iter()
@@ -211,14 +214,14 @@ fn open_in_order(
         password: password.map(str::to_owned),
         dictionary_cap: u64::MAX,
     };
-    Archive::open_with(volumes, &options)
+    open_set(volumes, &options)
 }
 
 fn natural(case: &str) -> Vec<usize> {
     (0..volume_paths(case).len()).collect()
 }
 
-fn open(case: &str, password: Option<&str>) -> Result<Archive<File>, RarError> {
+fn open(case: &str, password: Option<&str>) -> Result<Archive<VolumeSet<File>>, RarError> {
     open_in_order(case, &natural(case), password)
 }
 
@@ -352,7 +355,7 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
                 e.method,
                 e.solid,
                 e.encrypted,
-                checksum_kind(e.checksum),
+                checksum_kind(e.checksum.unwrap()),
             )
         })
         .collect();
@@ -377,7 +380,7 @@ fn assert_listing(case: &str, entries: &[Entry], wants: &[Want]) {
 /// stores.
 fn assert_extraction(
     case: &str,
-    archive: &mut Archive<File>,
+    archive: &mut Archive<VolumeSet<File>>,
     wants: &[Want],
     oracle: &BTreeMap<String, String>,
 ) {
@@ -399,10 +402,10 @@ fn assert_extraction(
         );
         let entry = &archive.entries()[index];
         match entry.checksum {
-            Checksum::Crc32(crc) if !entry.encrypted => {
+            Some(Checksum::Crc32(crc)) if !entry.encrypted => {
                 assert_eq!(crc, crc32fast::hash(&out))
             }
-            Checksum::Blake2sp(hash) if !entry.encrypted => {
+            Some(Checksum::Blake2sp(hash)) if !entry.encrypted => {
                 assert_eq!(hash, blake2sp(&out))
             }
             _ => {}
@@ -435,6 +438,26 @@ fn succeeds(case: &str, password: Option<&str>, format: Format, wants: &[Want]) 
         assert_listing(case, archive.entries(), wants);
         assert_extraction(case, &mut archive, wants, &oracle);
     }
+
+    // The same archive read as extraction reaches its volumes, which must come out the same.
+    let mut gradual = open_gradually(case, password);
+    assert_eq!(gradual.volumes_read(), 1, "{case}");
+    assert_extraction(case, &mut gradual, wants, &oracle);
+    assert_listing(case, gradual.entries(), wants);
+}
+
+/// Opens `case` with the headers of volume 0 only read.
+fn open_gradually(case: &str, password: Option<&str>) -> Archive<VolumeSet<File>> {
+    let volumes = volume_paths(case)
+        .iter()
+        .map(|p| File::open(p).unwrap())
+        .collect();
+    let options = OpenOptions {
+        password: password.map(str::to_owned),
+        dictionary_cap: u64::MAX,
+    };
+    let set = VolumeSet::new(volumes, password).unwrap();
+    Archive::open(set, &options).unwrap()
 }
 
 fn open_err(case: &str, password: Option<&str>) -> RarError {

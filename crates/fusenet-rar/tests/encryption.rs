@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use fusenet_rar::{Archive, CorruptReason, RarError, Unsupported};
+use fusenet_rar::{Archive, CorruptReason, OpenOptions, RarError, Unsupported, VolumeSet};
 use support::*;
 
 fn case_files(case: &str) -> Vec<PathBuf> {
@@ -25,15 +25,25 @@ fn case_files(case: &str) -> Vec<PathBuf> {
     paths
 }
 
-fn open(case: &str, password: Option<&str>) -> Result<Archive<File>, RarError> {
+fn options(password: Option<&str>) -> OpenOptions {
+    OpenOptions {
+        password: password.map(str::to_owned),
+        ..OpenOptions::default()
+    }
+}
+
+fn open(case: &str, password: Option<&str>) -> Result<Archive<VolumeSet<File>>, RarError> {
     let volumes = case_files(case)
         .iter()
         .map(|p| File::open(p).unwrap())
         .collect();
-    Archive::open(volumes, password)
+    open_set(volumes, &options(password))
 }
 
-fn extract(archive: &mut Archive<File>, index: usize) -> (Result<(), RarError>, Vec<u8>) {
+fn extract(
+    archive: &mut Archive<VolumeSet<File>>,
+    index: usize,
+) -> (Result<(), RarError>, Vec<u8>) {
     let mut out = Vec::new();
     let result = archive.extract(index, &mut out);
     (result, out)
@@ -140,8 +150,11 @@ fn crypt_record(version: u64, flags: u64, kdf: u8, check: Option<[u8; 12]>) -> V
     record5(0x01, &data)
 }
 
-fn open_mem(bytes: Vec<u8>, password: Option<&str>) -> Result<Archive<Cursor<Vec<u8>>>, RarError> {
-    Archive::open(vec![Cursor::new(bytes)], password)
+fn open_mem(
+    bytes: Vec<u8>,
+    password: Option<&str>,
+) -> Result<Archive<VolumeSet<Cursor<Vec<u8>>>>, RarError> {
+    open_set(vec![Cursor::new(bytes)], &options(password))
 }
 
 fn encrypted_file(record: Vec<u8>, data: &[u8], unpacked: u64) -> Vec<u8> {

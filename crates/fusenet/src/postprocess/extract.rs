@@ -6,7 +6,8 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use fusenet_rar::{
-    Archive, Entry, EntryKind, EntryPath, Format, OpenOptions, RarError, group_volume_names,
+    Archive, Entry, EntryKind, EntryPath, Format, OpenOptions, RarError, VolumeSet,
+    group_volume_names,
 };
 
 use super::classify::Signature;
@@ -24,7 +25,7 @@ const SCRATCH: &str = ".partial";
 
 /// The volumes of one archive, as positions in the job's files, in volume order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct VolumeSet {
+pub(super) struct RarSet {
     /// The first volume's name, which is how failures name the archive.
     pub(super) name: String,
     pub(super) volumes: Vec<usize>,
@@ -42,7 +43,7 @@ pub(super) struct Unpacked {
 #[derive(Debug, Default)]
 pub(super) struct Archives {
     /// The RAR sets, which are unpacked.
-    pub(super) sets: Vec<VolumeSet>,
+    pub(super) sets: Vec<RarSet>,
     /// The 7z and zip archives, which stay as they are, as positions in the job's files.
     pub(super) packed: Vec<(usize, ArchiveFormat)>,
 }
@@ -84,7 +85,7 @@ pub(super) fn find_archives(held: &[Held]) -> Result<Archives, JobError> {
 
 /// Splits RAR volumes into sets by their names. Volumes whose names follow no scheme, which is
 /// what obfuscation without PAR2 leaves, are taken to be one set.
-fn group(held: &[Held], rars: &[usize]) -> Vec<VolumeSet> {
+fn group(held: &[Held], rars: &[usize]) -> Vec<RarSet> {
     let names: Vec<String> = rars.iter().map(|&position| held[position].name()).collect();
     let by_name: HashMap<&str, usize> = names
         .iter()
@@ -100,7 +101,7 @@ fn group(held: &[Held], rars: &[usize]) -> Vec<VolumeSet> {
             .collect();
         placed.extend(volumes.iter().copied());
         if let (Some(first), false) = (group.first(), volumes.is_empty()) {
-            sets.push(VolumeSet {
+            sets.push(RarSet {
                 name: (*first).to_owned(),
                 volumes,
             });
@@ -112,7 +113,7 @@ fn group(held: &[Held], rars: &[usize]) -> Vec<VolumeSet> {
         .filter(|position| !placed.contains(position))
         .collect();
     if let Some(&first) = loose.first() {
-        sets.push(VolumeSet {
+        sets.push(RarSet {
             name: held[first].name(),
             volumes: loose,
         });
@@ -242,7 +243,7 @@ impl<W: Write> Write for Budget<'_, W> {
 /// What to unpack and where it goes.
 pub(super) struct Unpack<'a> {
     pub(super) held: &'a [Held],
-    pub(super) sets: &'a [VolumeSet],
+    pub(super) sets: &'a [RarSet],
     pub(super) password: Option<&'a str>,
     pub(super) dictionary_cap: u64,
     pub(super) staging: &'a Path,
@@ -267,7 +268,7 @@ impl Unpack<'_> {
         outcome
     }
 
-    fn open(&self, set: &VolumeSet) -> Result<Archive<BufReader<File>>, JobError> {
+    fn open(&self, set: &RarSet) -> Result<Archive<VolumeSet<BufReader<File>>>, JobError> {
         let first = &self.held[set.volumes[0]].path;
         let volumes = set
             .volumes
@@ -283,8 +284,12 @@ impl Unpack<'_> {
             password: self.password.map(str::to_owned),
             dictionary_cap: self.dictionary_cap,
         };
-        Archive::open_with(volumes, &options)
-            .map_err(|error| rar_error(error, &set.name, first, &[]))
+        let listed = VolumeSet::new(volumes, self.password).and_then(|volumes| {
+            let mut archive = Archive::open(volumes, &options)?;
+            archive.list_all()?;
+            Ok(archive)
+        });
+        listed.map_err(|error| rar_error(error, &set.name, first, &[]))
     }
 
     fn unpack_all(&self) -> Result<Unpacked, JobError> {
@@ -498,7 +503,7 @@ mod tests {
             .collect()
     }
 
-    fn names(held: &[Held], sets: &[VolumeSet]) -> Vec<Vec<String>> {
+    fn names(held: &[Held], sets: &[RarSet]) -> Vec<Vec<String>> {
         sets.iter()
             .map(|set| set.volumes.iter().map(|&p| held[p].name()).collect())
             .collect()
