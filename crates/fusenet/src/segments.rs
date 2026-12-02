@@ -209,6 +209,14 @@ impl SegmentTable {
         })
     }
 
+    /// Puts a skipped segment back among those the job fetches, as if nothing had been tried.
+    pub(crate) fn unskip(&mut self, segment: SegRef) -> Result<(), BadMove> {
+        self.step(segment, "be fetched after all", |from| match from {
+            SegmentState::Skipped => Some(SegmentState::Pending(Attempts::default())),
+            _ => None,
+        })
+    }
+
     /// A connection of `server` takes the segment.
     pub(crate) fn start(&mut self, segment: SegRef, server: ServerId) -> Result<(), BadMove> {
         self.step(segment, "start fetching", |from| match from {
@@ -395,6 +403,11 @@ impl WorkQueue {
             segment_position: 0,
             retry: Vec::new(),
         }
+    }
+
+    /// Adds a file to fetch after the ones already queued.
+    pub(crate) fn extend(&mut self, file: FileIndex) {
+        self.order.push(file);
     }
 
     fn bucket(&mut self, tried: ServerSet) -> &mut VecDeque<SegRef> {

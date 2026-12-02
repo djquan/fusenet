@@ -39,7 +39,7 @@ fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted()
         ["movie.bin", "readme.txt", "sub/extra.bin"]
     );
     assert_eq!(done.removed.len(), 9);
-    assert!(rig.listing().is_empty());
+    assert!(rig.left_in_files(&done).is_empty());
     assert_eq!(recorder.stages(), [Stage::Verify, Stage::Extract]);
     assert_eq!(done.report.extracted_files, 3);
     assert_eq!(done.report.extracted_bytes, 224_000);
@@ -114,7 +114,7 @@ fn a_password_protected_set_unpacks_with_the_password_in_either_encryption_mode(
         let (rig, outcome) = password_case(case, Some(PASSWORD));
         let done = finished(outcome);
         assert_eq!(hashes(&done.results), expected(case), "{case}");
-        assert!(rig.listing().is_empty(), "{case}");
+        assert!(rig.left_in_files(&done).is_empty(), "{case}");
     }
 }
 
@@ -200,7 +200,7 @@ fn volumes_with_names_that_follow_no_scheme_are_one_set_whatever_order_they_come
     }
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(hashes(&done.results), expected(case));
-    assert!(rig.listing().is_empty());
+    assert!(rig.left_in_files(&done).is_empty());
 }
 
 #[test]

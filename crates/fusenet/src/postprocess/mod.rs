@@ -24,16 +24,10 @@
 //! rayon pool that PAR2 verification and repair should use, and never from a tokio worker. The
 //! module knows nothing of tokio.
 //!
-//! Failure never deletes anything: a job that fails here keeps every file it was given, and the
-//! unpacking directory is the only thing removed.
-
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the scheduler calls this module once it is wired in"
-    )
-)]
+//! Nothing here deletes a file the download made: a job that fails keeps every file it was given,
+//! and the unpacking directory is the only thing removed. The intermediates a finished job leaves
+//! out of its results go when the caller deletes the job's directory, after it has published the
+//! results, so a run that dies in between can be run again from the same files.
 
 mod classify;
 mod extract;
@@ -42,8 +36,6 @@ mod par2;
 mod volumes;
 
 use std::collections::HashSet;
-use std::fs;
-use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -106,6 +98,15 @@ pub(crate) struct DownloadedFile {
     pub(crate) missing_segments: u32,
 }
 
+/// A file of the post that the download got nothing of.
+#[derive(Debug, Clone)]
+pub(crate) struct AbsentFile {
+    /// The name the NZB's subject suggests, if it suggests one.
+    pub(crate) name: Option<String>,
+    /// Segments it lacks.
+    pub(crate) segments: u32,
+}
+
 /// What post-processing works on.
 #[derive(Debug)]
 pub(crate) struct PostInput {
@@ -114,10 +115,12 @@ pub(crate) struct PostInput {
     pub(crate) work: WorkDir,
     /// The files the download finished.
     pub(crate) files: Vec<DownloadedFile>,
+    /// The files the download got no byte of. PAR2 may rebuild them.
+    pub(crate) absent: Vec<AbsentFile>,
     /// PAR2 recovery volumes the download left out, which repair may ask for.
     pub(crate) skipped: Vec<SkippedFile>,
-    /// The archive password, resolved by the precedence of the job's options.
-    pub(crate) password: Option<String>,
+    /// The archive passwords to try, in the order of the job's precedence.
+    pub(crate) passwords: Vec<String>,
     /// How far to go.
     pub(crate) mode: PostProcess,
     /// Keep PAR2 files and unpacked archives' volumes among the results.
@@ -131,6 +134,8 @@ pub(crate) struct PostInput {
 /// A file for the output directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResultFile {
+    /// The file's position in the NZB. `None` for an unpacked file, and for one repair made.
+    pub(crate) file: Option<FileIndex>,
     /// Where the file is now.
     pub(crate) path: PathBuf,
     /// Where it goes under the job's output directory. Never absolute, never leaves it.
@@ -161,7 +166,7 @@ pub(crate) struct PostReport {
 pub(crate) struct Finished {
     /// What goes to the output directory: files as downloaded and repaired, then unpacked files.
     pub(crate) results: Vec<ResultFile>,
-    /// Intermediates deleted, which are not in `results`.
+    /// Intermediates left out of `results`, which are still where they were.
     pub(crate) removed: Vec<PathBuf>,
     pub(crate) report: PostReport,
 }
@@ -212,12 +217,13 @@ enum Par2State {
 pub(crate) struct PostProcessor {
     work: WorkDir,
     mode: PostProcess,
-    password: Option<String>,
+    passwords: Vec<String>,
     keep_intermediates: bool,
     dictionary_cap: u64,
     total_segments: u32,
     held: Vec<Held>,
     pending: Vec<DownloadedFile>,
+    absent: Vec<AbsentFile>,
     skipped: Vec<SkippedFile>,
     par2: Par2State,
     announced: bool,
@@ -231,12 +237,13 @@ impl PostProcessor {
         Self {
             work: input.work,
             mode: input.mode,
-            password: input.password,
+            passwords: input.passwords,
             keep_intermediates: input.keep_intermediates,
             dictionary_cap: input.dictionary_cap,
             total_segments: input.total_segments,
             held: Vec::new(),
             pending: input.files,
+            absent: input.absent,
             skipped: input.skipped,
             par2: Par2State::Unloaded,
             announced: false,
@@ -402,13 +409,14 @@ impl PostProcessor {
     }
 
     /// A file that PAR2 does not describe is vouched for by its articles alone. If any of its
-    /// articles is missing, nothing can say whether it is right, and nothing can repair it.
+    /// articles is missing, nothing can say whether it is right, and nothing can repair it. A
+    /// file the download got nothing of is vouched for only by a file repair made in its place.
     fn check_every_file_is_vouched_for(&self) -> Result<(), JobError> {
         let covered: HashSet<usize> = match &self.par2 {
             Par2State::Loaded(recovery) => recovery.members.values().copied().collect(),
             _ => HashSet::new(),
         };
-        let missing = self
+        let held = self
             .held
             .iter()
             .enumerate()
@@ -416,6 +424,7 @@ impl PostProcessor {
             .fold(0u32, |sum, (_, file)| {
                 sum.saturating_add(file.missing_segments)
             });
+        let missing = held.saturating_add(self.unrebuilt_segments());
         if missing > 0 {
             return Err(JobError::Incomplete {
                 missing_segments: missing,
@@ -424,6 +433,35 @@ impl PostProcessor {
             });
         }
         Ok(())
+    }
+
+    /// Segments of the files the download got nothing of that repair did not rebuild. An absent
+    /// file is matched to a rebuilt one by name; those left over are matched one to one, as an
+    /// obfuscated post's names say nothing.
+    fn unrebuilt_segments(&self) -> u32 {
+        let mut rebuilt: Vec<String> = self
+            .held
+            .iter()
+            .filter(|file| file.file.is_none())
+            .map(Held::name)
+            .collect();
+        let mut leftover = Vec::new();
+        for absent in &self.absent {
+            let by_name = absent
+                .name
+                .as_ref()
+                .and_then(|name| rebuilt.iter().position(|made| made == name));
+            match by_name {
+                Some(at) => {
+                    rebuilt.swap_remove(at);
+                }
+                None => leftover.push(absent.segments),
+            }
+        }
+        leftover
+            .into_iter()
+            .skip(rebuilt.len())
+            .fold(0u32, u32::saturating_add)
     }
 
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked
@@ -446,16 +484,36 @@ impl PostProcessor {
             .map(|(_, file)| file.name())
             .collect();
         let staging = self.work.root.join("extracted");
-        let unpacked = extract::Unpack {
-            held: &self.held,
-            sets: &sets,
-            password: self.password.as_deref(),
-            dictionary_cap: self.dictionary_cap,
-            staging: &staging,
-            reserved: &reserved,
-            observe,
+        let candidates: Vec<Option<&str>> = if self.passwords.is_empty() {
+            vec![None]
+        } else {
+            self.passwords
+                .iter()
+                .map(|word| Some(word.as_str()))
+                .collect()
+        };
+        let mut unpacked = None;
+        for (attempt, password) in candidates.iter().enumerate() {
+            let outcome = extract::Unpack {
+                held: &self.held,
+                sets: &sets,
+                password: *password,
+                dictionary_cap: self.dictionary_cap,
+                staging: &staging,
+                reserved: &reserved,
+                observe,
+            }
+            .run();
+            match outcome {
+                Err(JobError::WrongPassword) if attempt + 1 < candidates.len() => {}
+                other => {
+                    unpacked = Some(other?);
+                    break;
+                }
+            }
         }
-        .run()?;
+        let unpacked =
+            unpacked.ok_or_else(|| JobError::Internal("no password was tried".into()))?;
         self.report.extracted_files = unpacked.files;
         self.report.extracted_bytes = unpacked.bytes;
         self.report.extract += started.elapsed();
@@ -463,8 +521,9 @@ impl PostProcessor {
         Ok(unpacked)
     }
 
-    /// Splits the files into results and intermediates, deletes the intermediates unless they
-    /// are kept, and lists what is left.
+    /// Splits the files into results and intermediates. The intermediates stay where they are,
+    /// unless the job keeps them, and the caller deletes them with the rest of the job's
+    /// directory once the results are published.
     fn finish(&mut self, unpacked: extract::Unpacked) -> Finished {
         let clean = matches!(self.mode, PostProcess::Repair | PostProcess::Unpack);
         let mut results = Vec::new();
@@ -473,17 +532,12 @@ impl PostProcessor {
             let intermediate = clean && (file.par2 || self.unpacked_volumes.contains(&position));
             if !intermediate || self.keep_intermediates {
                 results.push(ResultFile {
+                    file: file.file,
                     path: file.path.clone(),
                     relative: PathBuf::from(file.name()),
                 });
-                continue;
-            }
-            match fs::remove_file(&file.path) {
-                Ok(()) => removed.push(file.path.clone()),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    tracing::warn!(path = %file.path.display(), %error, "could not delete an intermediate file");
-                }
+            } else {
+                removed.push(file.path.clone());
             }
         }
         results.extend(unpacked.results);

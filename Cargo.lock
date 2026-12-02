@@ -453,6 +453,7 @@ dependencies = [
  "fusenet-yenc",
  "md-5",
  "proptest",
+ "rayon",
  "sha2",
  "thiserror",
  "tokio",

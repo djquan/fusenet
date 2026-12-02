@@ -29,10 +29,11 @@ fn a_clean_post_comes_out_byte_identical_and_loses_its_par2_files() {
     assert_eq!(names(&done.results), PAYLOAD);
     assert_eq!(done.removed.len(), PAR2.len());
     assert_eq!(
-        rig.listing(),
+        rig.left_in_files(&done),
         PAYLOAD,
-        "the intermediates are gone from disk"
+        "the intermediates are left out of the results, and wait for the job's directory to go"
     );
+    assert_eq!(rig.listing().len(), PAYLOAD.len() + PAR2.len());
     assert_eq!(recorder.stages(), [Stage::Verify]);
     assert!(recorder.events().is_empty());
     assert_eq!(done.report.damaged_files, 0);

@@ -332,6 +332,7 @@ impl Scheduler {
                 .any(|state| matches!(state, SegmentState::Missing { .. }));
         if layout.overlapping || (layout.uncovered && !accounted) {
             self.counters.inconsistent_files += 1;
+            self.files[file.index()].inconsistent = true;
             self.warn(JobWarning::InconsistentFileLayout {
                 file,
                 overlapping: layout.overlapping,

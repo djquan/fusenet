@@ -5,7 +5,6 @@ use std::time::Duration;
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
-use crate::options::PostProcess;
 use crate::state::JobState;
 
 /// A snapshot of a job, cheap to read at any time through
@@ -110,11 +109,6 @@ pub enum JobEvent {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum JobWarning {
-    /// The job asked for stages that do not exist yet, so only the download ran.
-    PostProcessingUnavailable {
-        /// What the job asked for.
-        requested: PostProcess,
-    },
     /// The NZB parsed, but the parser had to drop or repair items.
     NzbRepaired {
         /// How many items it dropped or repaired.

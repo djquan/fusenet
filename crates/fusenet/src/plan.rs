@@ -44,8 +44,6 @@ pub(crate) struct Plan {
     pub(crate) segments_total: u32,
     /// Scheduled bytes, as the NZB lists them.
     pub(crate) bytes_estimate: u64,
-    /// Whether the post carries PAR2 data of any kind, by the NZB's file names.
-    pub(crate) has_par2: bool,
     pub(crate) skipped: Vec<SkippedFile>,
     /// A digest of every file's segment count and message-ids in order, so a journal can tell
     /// whether the numbering it recorded is the one this plan has.
@@ -96,7 +94,6 @@ impl Plan {
         });
         let bytes_estimate =
             scheduled.fold(0u64, |sum, file| sum.saturating_add(file.estimated_bytes));
-        let has_par2 = nzb.files.iter().any(|file| file.kind != FileKind::Payload);
         let segment_counts = files.iter().map(|file| file.segments).collect();
         let layout = layout_digest(&nzb);
         Ok(Self {
@@ -106,7 +103,6 @@ impl Plan {
             segment_counts,
             segments_total,
             bytes_estimate,
-            has_par2,
             skipped,
             layout,
         })
@@ -171,7 +167,6 @@ mod tests {
         assert_eq!(names(&plan), ["p.par2", "a.rar", "b.rar"]);
         assert_eq!(plan.segments_total, 2 + 2 + 1);
         assert_eq!(plan.bytes_estimate, 60 + 200 + 100);
-        assert!(plan.has_par2);
         let skipped: Vec<_> = plan
             .skipped
             .iter()
@@ -227,9 +222,9 @@ mod tests {
     }
 
     #[test]
-    fn a_post_without_par2_says_so() {
+    fn a_post_without_par2_skips_nothing_and_names_its_group() {
         let plan = Plan::build(nzb(&[("a.bin", &[10])]), PostProcess::Unpack).unwrap();
-        assert!(!plan.has_par2);
+        assert!(plan.skipped.is_empty());
         assert_eq!(plan.files[0].group.as_deref(), Some("g.one"));
     }
 

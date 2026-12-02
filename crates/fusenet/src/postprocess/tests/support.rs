@@ -308,8 +308,9 @@ impl Rig {
         PostInput {
             work: self.work.clone(),
             files: self.files.clone(),
+            absent: Vec::new(),
             skipped: self.skipped.clone(),
-            password: self.password.clone(),
+            passwords: self.password.iter().cloned().collect(),
             mode,
             keep_intermediates: self.keep_intermediates,
             dictionary_cap: self.dictionary_cap,
@@ -326,6 +327,21 @@ impl Rig {
         let recorder = Recorder::default();
         let outcome = self.processor(mode).run(&recorder.observer());
         (outcome, recorder)
+    }
+
+    /// The files under the job's files directory that `done` does not drop as intermediates,
+    /// by name. What the job's caller publishes from there, besides what was unpacked.
+    pub(super) fn left_in_files(&self, done: &Finished) -> Vec<String> {
+        let dropped: Vec<String> = done
+            .removed
+            .iter()
+            .filter_map(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        self.listing()
+            .into_iter()
+            .filter(|name| !dropped.contains(name))
+            .collect()
     }
 
     /// Every file under the job's files directory, by name.

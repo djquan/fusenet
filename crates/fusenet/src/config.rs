@@ -22,6 +22,9 @@ pub struct Config {
     pub rate_limit: Option<ByteRate>,
     /// Timeouts, retries and backoff. The defaults suit a download.
     pub tuning: Tuning,
+    /// The largest RAR dictionary, in bytes, that unpacking allocates. An archive that asks for
+    /// more fails with an unsupported-archive error instead of taking the host's memory.
+    pub dictionary_cap: u64,
 }
 
 impl Config {
@@ -32,6 +35,7 @@ impl Config {
             work_dir: work_dir.into(),
             rate_limit: None,
             tuning: Tuning::default(),
+            dictionary_cap: fusenet_rar::DEFAULT_DICTIONARY_CAP,
         }
     }
 }
@@ -141,6 +145,12 @@ pub enum ConfigError {
         /// The offending server.
         server: ServerId,
         /// What went wrong.
+        reason: String,
+    },
+    /// The threads that verify, repair and unpack could not be started.
+    #[error("cannot start the post-processing threads: {reason}")]
+    Threads {
+        /// What the OS said.
         reason: String,
     },
 }

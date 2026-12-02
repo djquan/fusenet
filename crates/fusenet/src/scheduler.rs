@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fusenet_nntp::ArticleId;
+use fusenet_nzb::FileKind;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -36,7 +37,8 @@ use crate::messages::{
 use crate::names::{NameRegistry, generated_file_name};
 use crate::options::PostProcess;
 use crate::plan::Plan;
-use crate::report::{JobReport, MissingSegment, OutputFile, StageTimings};
+use crate::postprocess::ResultFile;
+use crate::report::{JobReport, MissingSegment, OutputFile, RepairReport, StageTimings};
 use crate::resume::Resume;
 use crate::segments::{
     BadMove, FactsId, Fate, SegRef, SegmentState, SegmentTable, ServerSet, Setback, WorkQueue,
@@ -50,6 +52,7 @@ use crate::writer;
 
 mod ending;
 mod outcomes;
+mod post;
 mod resuming;
 mod trouble;
 
@@ -76,6 +79,10 @@ pub(crate) struct Resources {
     pub(crate) shutdown: watch::Receiver<bool>,
     pub(crate) tuning: Tuning,
     pub(crate) rate_limit: Option<ByteRate>,
+    /// The threads that verify, repair and unpack: never the async runtime's.
+    pub(crate) pool: Arc<rayon::ThreadPool>,
+    /// The largest RAR dictionary unpacking allocates.
+    pub(crate) dictionary_cap: u64,
 }
 
 /// The job's channels, made by `submit` so the handle exists before the scheduler runs.
@@ -93,6 +100,10 @@ pub(crate) struct Job {
     /// `<output_dir>/<name>`.
     pub(crate) target: PathBuf,
     pub(crate) post_process: PostProcess,
+    /// The archive passwords to try, in order.
+    pub(crate) passwords: Vec<String>,
+    /// Keep PAR2 data and unpacked archive volumes in the output.
+    pub(crate) keep_intermediates: bool,
     pub(crate) plan: Plan,
     pub(crate) work: WorkDir,
     /// What an earlier run left in the work directory.
@@ -133,6 +144,9 @@ struct FileState {
     created: bool,
     finalizing: bool,
     tally: Tally,
+    /// Its articles overlapped, or left bytes nobody accounts for: it is damaged in a way no
+    /// segment says.
+    inconsistent: bool,
     /// What the file adds to `bytes_total` right now.
     counted_bytes: u64,
     /// Where every decoded article of the file was written, to check the file is whole.
@@ -241,6 +255,8 @@ pub(crate) struct Scheduler {
     journal_lost: Vec<FileIndex>,
     /// Segments an earlier run left in their files.
     resumed: u32,
+    /// How far the stage the job is in has come, while it is in one.
+    stage_fraction: Option<f32>,
     /// Files that were whole when an earlier run ended, which have yet to be settled.
     whole_at_start: Vec<FileIndex>,
     limiter: Option<TokenBucket>,
@@ -344,6 +360,7 @@ impl Scheduler {
             journal,
             journal_lost: Vec::new(),
             resumed: 0,
+            stage_fraction: None,
             whole_at_start: Vec::new(),
             limiter,
             rate_wait: None,
@@ -362,23 +379,29 @@ impl Scheduler {
         }
     }
 
+    /// Waits for the turn, then starts the connections and downloads until every segment is
+    /// settled.
     async fn drive(&mut self) -> Result<(), Stop> {
+        self.begin().await?;
+        self.pump().await
+    }
+
+    async fn begin(&mut self) -> Result<(), Stop> {
         let start_paused = self.await_turn().await?;
         self.started = Instant::now();
         self.last_progress = self.started;
         self.enter(JobState::Downloading)?;
-        if self.job.post_process != PostProcess::DownloadOnly {
-            self.warn(JobWarning::PostProcessingUnavailable {
-                requested: self.job.post_process,
-            });
-        }
         self.start_writers();
         self.start_connections();
         self.resume_from_earlier_run()?;
         if start_paused {
             self.enter(JobState::Paused)?;
         }
-        self.assign()?;
+        self.assign()
+    }
+
+    /// Serves the connections, the writers and the caller until the download is done.
+    async fn pump(&mut self) -> Result<(), Stop> {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -741,6 +764,7 @@ impl Scheduler {
 
     fn enter(&mut self, to: JobState) -> Result<(), Stop> {
         let from = self.state;
+        self.stage_fraction = None;
         self.state = from
             .transition(to)
             .map_err(|error| Stop::Failed(JobError::Internal(error.to_string())))?;
@@ -769,7 +793,7 @@ impl Scheduler {
             segments_done: counters.segments_done,
             segments_missing: counters.segments_missing,
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
-            stage_fraction: None,
+            stage_fraction: self.stage_fraction,
         };
         self.progress.send_replace(snapshot);
     }

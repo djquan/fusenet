@@ -17,7 +17,7 @@ use crate::ids::{JobId, ServerId};
 use crate::job::JobHandle;
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
 use crate::messages::Inbound;
-use crate::names::job_name;
+use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
 use crate::resume::{Resume, reconcile};
@@ -52,6 +52,9 @@ struct Inner {
     servers: Vec<ServerRuntime>,
     tuning: Tuning,
     rate_limit: Option<ByteRate>,
+    dictionary_cap: u64,
+    /// Verifying, repairing and unpacking run here, so they never take an async worker.
+    pool: Arc<rayon::ThreadPool>,
     turn: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
@@ -116,6 +119,12 @@ impl Engine {
                 max_connections: server.max_connections,
             });
         }
+        let pool = rayon::ThreadPoolBuilder::new()
+            .thread_name(|number| format!("fusenet-post-{number}"))
+            .build()
+            .map_err(|error| ConfigError::Threads {
+                reason: error.to_string(),
+            })?;
         let (shutdown, _) = watch::channel(false);
         Ok(Engine {
             inner: Arc::new(Inner {
@@ -123,6 +132,8 @@ impl Engine {
                 servers,
                 tuning: config.tuning,
                 rate_limit: config.rate_limit,
+                dictionary_cap: config.dictionary_cap,
+                pool: Arc::new(pool),
                 turn: Arc::new(Semaphore::new(1)),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
@@ -168,6 +179,11 @@ impl Engine {
             id,
         );
         let target = options.output_dir.join(&name);
+        let passwords = candidate_passwords(
+            options.password.as_deref(),
+            &nzb.meta.passwords,
+            options.source_name.as_deref(),
+        );
         let guard = self.claim(id)?;
         let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
         let preparing = Preparing {
@@ -191,6 +207,8 @@ impl Engine {
                 name,
                 target,
                 post_process,
+                passwords,
+                keep_intermediates: options.keep_intermediates,
                 plan,
                 work,
                 resume,
@@ -248,6 +266,8 @@ impl Engine {
             shutdown: self.inner.shutdown.subscribe(),
             tuning: self.inner.tuning.clone(),
             rate_limit: self.inner.rate_limit,
+            pool: Arc::clone(&self.inner.pool),
+            dictionary_cap: self.inner.dictionary_cap,
         };
         let scheduler = Scheduler::new(
             job,

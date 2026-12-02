@@ -18,7 +18,9 @@ pub struct JobReport {
     pub name: String,
     /// The directory the files are in.
     pub output_dir: PathBuf,
-    /// The files that were written, in NZB order. A file with no usable segment is not here.
+    /// The files in the output directory: the downloaded and repaired files in NZB order, then
+    /// what was unpacked from archives. A file with no usable segment is not here unless repair
+    /// rebuilt it.
     pub files: Vec<OutputFile>,
     /// Files the job chose not to fetch.
     pub skipped: Vec<SkippedFile>,
@@ -30,6 +32,17 @@ pub struct JobReport {
     pub unlisted_segments: u32,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,
+    /// Files of the PAR2 recovery set that did not verify after the download.
+    pub damaged_files: u32,
+    /// What repair rebuilt, if it had to.
+    pub repair: Option<RepairReport>,
+    /// Files unpacked from archives.
+    pub extracted_files: u32,
+    /// Their size in bytes.
+    pub extracted_bytes: u64,
+    /// The intermediate files, PAR2 data and unpacked archive volumes, that are not in the
+    /// output, by name.
+    pub removed: Vec<String>,
     /// What each server delivered.
     pub servers: Vec<ServerReport>,
     /// How long each stage took.
@@ -51,14 +64,28 @@ impl JobReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OutputFile {
-    /// The file's position in the NZB.
-    pub file: FileIndex,
+    /// The file's position in the NZB. `None` for a file unpacked from an archive, or one that
+    /// repair made because the post never delivered it.
+    pub file: Option<FileIndex>,
     /// Where it is.
     pub path: PathBuf,
     /// Its size in bytes, as the articles declared it.
     pub size: u64,
-    /// What the NZB's subject suggests it is. A guess.
+    /// What the NZB's subject suggests it is. A guess. Unpacked and rebuilt files are
+    /// [`FileKind::Payload`].
     pub kind: FileKind,
+}
+
+/// What PAR2 repair did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepairReport {
+    /// Slices rebuilt, one recovery block each.
+    pub slices_rebuilt: u32,
+    /// Bytes written into repaired files.
+    pub bytes_written: u64,
+    /// Files repair opened for writing.
+    pub files_touched: u32,
 }
 
 /// A file the job did not fetch.
@@ -108,8 +135,15 @@ pub struct ServerReport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct StageTimings {
-    /// From the first connection to the last file in its place.
+    /// From the first connection to the last article written, including recovery volumes the
+    /// job fetched on demand.
     pub download: Duration,
+    /// Matching files to PAR2 data, renaming them and checking them.
+    pub verify: Duration,
+    /// Rebuilding damaged files.
+    pub repair: Duration,
+    /// Unpacking archives.
+    pub extract: Duration,
 }
 
 /// What the buffer pool allocated, to show that the download reuses its memory.

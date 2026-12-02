@@ -1,0 +1,204 @@
+//! Post-processing as the scheduler drives it.
+//!
+//! The processor runs on a thread of its own, inside the engine's rayon pool. What it reports
+//! becomes the job's state, its progress fraction and its events. When it asks for PAR2
+//! recovery volumes, they are fetched by the machinery that fetched everything else, and it
+//! runs again.
+
+use super::*;
+use crate::postprocess::{
+    AbsentFile, DownloadedFile, Finished as Processed, PostInput, PostOutcome, PostProcessor,
+    Update,
+};
+
+impl Scheduler {
+    /// Runs post-processing until it has results, fetching the recovery volumes it asks for.
+    pub(super) async fn post_process(&mut self) -> Result<Processed, Stop> {
+        let mut processor = PostProcessor::new(self.post_input());
+        loop {
+            let (spent, outcome) = self.run_processor(processor).await?;
+            processor = spent;
+            match outcome.map_err(Stop::Failed)? {
+                PostOutcome::Finished(done) => return Ok(done),
+                PostOutcome::NeedRecoveryVolumes { volumes, shortfall } => {
+                    tracing::debug!(
+                        volumes = volumes.len(),
+                        shortfall,
+                        "fetching recovery volumes"
+                    );
+                    let arrived = self.fetch_volumes(&volumes).await?;
+                    processor.volumes_arrived(arrived);
+                }
+            }
+        }
+    }
+
+    /// Runs the processor once on the pool and follows it. The job's caller can still pause and
+    /// cancel meanwhile, but the processor cannot be interrupted: a cancel or a shutdown takes
+    /// effect when it stops.
+    async fn run_processor(
+        &mut self,
+        mut processor: PostProcessor,
+    ) -> Result<(PostProcessor, Result<PostOutcome, JobError>), Stop> {
+        let (updates_tx, mut updates) = mpsc::unbounded_channel();
+        let pool = Arc::clone(&self.resources.pool);
+        let working = tokio::task::spawn_blocking(move || {
+            let observe = move |update: Update| {
+                let _ = updates_tx.send(update);
+            };
+            let outcome = pool.install(|| processor.run(&observe));
+            (processor, outcome)
+        });
+        tokio::pin!(working);
+        let mut tick = tokio::time::interval(TICK);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let ended = loop {
+            tokio::select! {
+                ended = &mut working => break ended,
+                Some(update) = updates.recv() => self.take_update(update)?,
+                message = self.inbox.recv() => self.note_while_closing(message),
+                _ = tick.tick() => self.publish(),
+            }
+        };
+        while let Ok(update) = updates.try_recv() {
+            self.take_update(update)?;
+        }
+        let (processor, outcome) =
+            ended.map_err(|error| internal(&format!("post-processing panicked: {error}")))?;
+        if self.cancel_requested {
+            return Err(Stop::Cancelled);
+        }
+        if *self.resources.shutdown.borrow() {
+            return Err(Stop::Interrupted);
+        }
+        Ok((processor, outcome))
+    }
+
+    /// What the processor says becomes what the job says.
+    fn take_update(&mut self, update: Update) -> Result<(), Stop> {
+        match update {
+            Update::Stage(stage) => self.enter(stage.state()),
+            Update::Fraction(fraction) => {
+                self.stage_fraction = Some(fraction);
+                Ok(())
+            }
+            Update::Event(event) => {
+                if let JobEvent::FileRenamed { file, to, .. } = &event {
+                    self.journal_renamed(*file, to);
+                }
+                self.event(event);
+                Ok(())
+            }
+        }
+    }
+
+    /// A file of the post is under a new name in `files/`, and a run that finds the work
+    /// directory later must look for it there.
+    fn journal_renamed(&self, file: FileIndex, name: &str) {
+        if let Some(output) = &self.files[file.index()].output {
+            self.journal
+                .finalized(file.get(), name.to_owned(), output.size);
+        }
+    }
+
+    /// The files the download left, and the ones it left nothing of.
+    fn post_input(&self) -> PostInput {
+        let plan = &self.job.plan;
+        let mut files = Vec::new();
+        let mut absent = Vec::new();
+        for (position, entry) in plan.files.iter().enumerate().filter(|(_, e)| e.scheduled) {
+            let file = FileIndex::new(position as u32);
+            match &self.files[position].output {
+                Some(output) => files.push(DownloadedFile {
+                    file,
+                    path: output.path.clone(),
+                    missing_segments: self.lost_segments(file),
+                }),
+                None => absent.push(AbsentFile {
+                    name: plan.nzb.files[position].name_guess.clone(),
+                    segments: entry.segments.saturating_add(entry.gaps),
+                }),
+            }
+        }
+        PostInput {
+            work: self.job.work.clone(),
+            files,
+            absent,
+            skipped: plan.skipped.clone(),
+            passwords: self.job.passwords.clone(),
+            mode: self.job.post_process,
+            keep_intermediates: self.job.keep_intermediates,
+            dictionary_cap: self.resources.dictionary_cap,
+            total_segments: plan.segments_total,
+        }
+    }
+
+    /// Segments of a file that are not in it: the ones that failed, the numbers the NZB leaves
+    /// out, and one for a file whose articles contradict each other.
+    pub(super) fn lost_segments(&self, file: FileIndex) -> u32 {
+        let failed = self
+            .table
+            .file(file)
+            .iter()
+            .filter(|state| matches!(state, SegmentState::Missing { .. }))
+            .count();
+        u32::try_from(failed)
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.job.plan.files[file.index()].gaps)
+            .saturating_add(u32::from(self.files[file.index()].inconsistent))
+    }
+
+    /// Fetches skipped recovery volumes and returns the ones that arrived.
+    async fn fetch_volumes(&mut self, volumes: &[FileIndex]) -> Result<Vec<DownloadedFile>, Stop> {
+        for &volume in volumes {
+            self.activate(volume)?;
+        }
+        self.enter(JobState::Downloading)?;
+        self.last_progress = Instant::now();
+        self.assign()?;
+        self.pump().await?;
+        Ok(volumes
+            .iter()
+            .filter_map(|&file| {
+                let output = self.files[file.index()].output.as_ref()?;
+                Some(DownloadedFile {
+                    file,
+                    path: output.path.clone(),
+                    missing_segments: self.lost_segments(file),
+                })
+            })
+            .collect())
+    }
+
+    /// Makes a file the job skipped one it fetches.
+    fn activate(&mut self, file: FileIndex) -> Result<(), Stop> {
+        let plan = &mut self.job.plan;
+        let entry = &mut plan.files[file.index()];
+        if entry.scheduled {
+            return Ok(());
+        }
+        entry.scheduled = true;
+        let (segments, gaps, bytes) = (entry.segments, entry.gaps, entry.estimated_bytes);
+        plan.order.push(file);
+        plan.segments_total = plan
+            .segments_total
+            .saturating_add(segments)
+            .saturating_add(gaps);
+        plan.bytes_estimate = plan.bytes_estimate.saturating_add(bytes);
+        plan.skipped.retain(|skipped| skipped.file != file);
+        for segment in 0..segments {
+            self.table.unskip(SegRef {
+                file,
+                segment: SegmentIndex::new(segment),
+            })?;
+        }
+        self.queue.extend(file);
+        let state = &mut self.files[file.index()];
+        state.remaining = segments;
+        state.counted_bytes = bytes;
+        self.counters.bytes_total = self.counters.bytes_total.saturating_add(bytes);
+        self.counters.unresolved = self.counters.unresolved.saturating_add(segments);
+        self.counters.segments_missing = self.counters.segments_missing.saturating_add(gaps);
+        Ok(())
+    }
+}

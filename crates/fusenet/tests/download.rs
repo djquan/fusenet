@@ -87,7 +87,7 @@ async fn the_report_names_each_file_in_nzb_order_with_its_size_and_kind() {
         .iter()
         .map(|file| {
             (
-                file.file.get(),
+                file.file.unwrap().get(),
                 file.path.file_name().unwrap().to_str().unwrap().to_owned(),
                 file.size,
                 file.kind,
@@ -121,7 +121,12 @@ async fn recovery_volumes_are_skipped_unless_the_job_wants_everything() {
     let volume = rig.ids_of(2);
     let (result, events) = rig.run_observed(PostProcess::Unpack).await;
     let report = result.unwrap();
-    assert_eq!(report.files.len(), 3);
+    assert_eq!(
+        report.files.len(),
+        2,
+        "the payload; the PAR2 file is an intermediate"
+    );
+    assert!(!rig.output("movie.par2").exists());
     assert!(!rig.output("movie.vol000+02.par2").exists());
     for id in &volume {
         assert_eq!(rig.server.stats().body_count(id), 0, "{id}");
@@ -133,14 +138,14 @@ async fn recovery_volumes_are_skipped_unless_the_job_wants_everything() {
         report.skipped[0].name_guess.as_deref(),
         Some("movie.vol000+02.par2")
     );
-    assert!(
-        warnings(&events).contains(&JobWarning::PostProcessingUnavailable {
-            requested: PostProcess::Unpack
-        })
+    assert_eq!(
+        warnings(&events),
+        [JobWarning::NoUsableRecoveryData],
+        "the post's PAR2 file is noise, so nothing could be verified"
     );
-    assert_eq!(report.files[0].file, FileIndex::new(0));
+    assert_eq!(report.files[0].file, Some(FileIndex::new(0)));
     assert_eq!(sha256_file(&rig.output("movie.mkv")), expected(&rig, 0));
-    assert_eq!(sha256_file(&rig.output("movie.par2")), expected(&rig, 1));
+    assert_eq!(report.removed, ["movie.par2"]);
 }
 
 #[tokio::test]
@@ -172,7 +177,7 @@ async fn without_download_only_the_volumes_are_not_even_asked_for() {
 }
 
 #[tokio::test]
-async fn missing_articles_with_par2_in_the_post_still_complete_and_say_what_is_missing() {
+async fn a_download_only_job_with_missing_articles_still_completes_and_says_what_is_missing() {
     let source = post_with_par2();
     let rig = Rig::start(
         source.clone(),
@@ -184,7 +189,7 @@ async fn missing_articles_with_par2_in_the_post_still_complete_and_say_what_is_m
         4,
     )
     .await;
-    let (result, events) = rig.run_observed(PostProcess::Repair).await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
     let report = result.unwrap();
     let missing: Vec<_> = report
         .missing

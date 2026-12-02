@@ -336,7 +336,11 @@ impl Unpack<'_> {
                 move_file(&temporary, &path).map_err(|source| JobError::from_io(&path, source))?;
                 unpacked.files += 1;
                 unpacked.bytes += entry.unpacked_size;
-                unpacked.results.push(ResultFile { path, relative });
+                unpacked.results.push(ResultFile {
+                    file: None,
+                    path,
+                    relative,
+                });
             }
         }
         meter.finish();

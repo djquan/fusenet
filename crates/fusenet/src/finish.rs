@@ -17,32 +17,6 @@ pub(crate) enum PublishError {
     Cancelled,
 }
 
-/// Moves `sources` into `target`, which is created if needed, and removes the job's work
-/// directory. Returns where each file ended up, in the order given. See [`publish_results`].
-pub(crate) fn publish(
-    work: &WorkDir,
-    target: &Path,
-    sources: &[PathBuf],
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<PathBuf>, PublishError> {
-    let results = sources
-        .iter()
-        .map(|source| {
-            let name = source.file_name().ok_or_else(|| {
-                PublishError::Failed(WriteFailure {
-                    path: source.clone(),
-                    source: io::Error::new(io::ErrorKind::InvalidInput, "a file has no name"),
-                })
-            })?;
-            Ok(ResultFile {
-                path: source.clone(),
-                relative: PathBuf::from(name),
-            })
-        })
-        .collect::<Result<Vec<_>, PublishError>>()?;
-    publish_results(work, target, &results, cancelled)
-}
-
 /// Moves each result to its relative path under `target`, which is created if needed, and
 /// removes the job's work directory. Returns where each file ended up, in the order given.
 ///
@@ -150,6 +124,24 @@ mod tests {
         dir
     }
 
+    /// Publishes files under their own names.
+    fn publish(
+        work: &WorkDir,
+        target: &Path,
+        sources: &[PathBuf],
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<PathBuf>, PublishError> {
+        let results: Vec<ResultFile> = sources
+            .iter()
+            .map(|source| ResultFile {
+                file: None,
+                path: source.clone(),
+                relative: PathBuf::from(source.file_name().unwrap()),
+            })
+            .collect();
+        publish_results(work, target, &results, cancelled)
+    }
+
     fn job(base: &Path, files: &[(&str, &[u8])]) -> (WorkDir, Vec<PathBuf>) {
         let work = WorkDir::open(&base.join("work"), JobId::from_nzb_bytes(b"x"), b"x").unwrap();
         let sources = files
@@ -245,6 +237,7 @@ mod tests {
             .iter()
             .zip(&sources)
             .map(|(relative, path)| ResultFile {
+                file: None,
                 path: path.clone(),
                 relative: PathBuf::from(relative),
             })
@@ -268,10 +261,12 @@ mod tests {
             let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
             let results = vec![
                 ResultFile {
+                    file: None,
                     path: sources[0].clone(),
                     relative: PathBuf::from("fine"),
                 },
                 ResultFile {
+                    file: None,
                     path: sources[1].clone(),
                     relative: PathBuf::from(hostile),
                 },
@@ -301,6 +296,7 @@ mod tests {
         let results: Vec<ResultFile> = sources
             .iter()
             .map(|path| ResultFile {
+                file: None,
                 path: path.clone(),
                 relative: PathBuf::from("same"),
             })

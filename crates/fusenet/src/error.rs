@@ -65,11 +65,11 @@ pub enum SubmitError {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum JobError {
-    /// Articles are missing and the post has no PAR2 data to repair them from. The partial
-    /// files stay in the work directory.
+    /// Articles are missing from files that no PAR2 data covers, so nothing can repair them or
+    /// say whether the files are right. The partial files stay in the work directory.
     #[error(
-        "{missing_segments} of {total_segments} segments are missing and the post has no PAR2 \
-         data to repair them; the partial files are in {}",
+        "{missing_segments} of {total_segments} segments are missing and no PAR2 data covers \
+         them, so they cannot be repaired; the partial files are in {}",
         work_dir.display()
     )]
     Incomplete {
