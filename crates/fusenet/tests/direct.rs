@@ -584,6 +584,45 @@ async fn the_second_password_that_is_not_wrong_is_found_after_the_download() {
     assert_output_is(&rig, &expected(&e2e_dir(case)));
 }
 
+/// The set is unpacked in full while a plain file after it still downloads, and that file loses
+/// an article no PAR2 data covers. The job fails and keeps its download for a rerun, but not the
+/// unpacked copy, which only an adopting post-processor may keep.
+#[tokio::test]
+async fn a_finished_unpack_that_a_failed_job_never_used_is_removed() {
+    let case = "dod4-stored-multivolume";
+    let source = fixture(case, &[("zzz.bin", noise(7, 400_000))]);
+    let lost = ids(&source, "zzz.bin").last().unwrap().clone();
+    let faults = Faults {
+        missing: [lost].into(),
+        ..slow()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let work = rig.scratch.work().join(handle.id().to_string());
+    let unpacked = staging(&rig, &handle);
+    let wanted = expected(&e2e_dir(case));
+    until("the whole set to be unpacked during the download", || {
+        wanted.iter().all(|(name, hash)| {
+            let path = unpacked.join(name);
+            path.is_file() && sha256_file(&path) == *hash
+        })
+    })
+    .await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Incomplete { .. })
+    ));
+    assert!(work.join("files").is_dir(), "the download is kept");
+    assert!(
+        !unpacked.exists(),
+        "the unpacked copy is not left beside it"
+    );
+}
+
 #[tokio::test]
 async fn a_cancelled_job_leaves_nothing_the_unpacker_made() {
     let case = "dod4-stored-multivolume";

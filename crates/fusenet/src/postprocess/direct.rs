@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use fusenet_rar::{Archive, EntryKind, Format, OpenOptions, VolumeSource, group_volume_names};
 use tokio::sync::broadcast;
@@ -99,6 +100,9 @@ pub(crate) struct Settings {
     /// Bytes the download still has to write.
     pub(crate) remaining: u64,
 }
+
+/// How often [`DirectUnpack::finish`] asks whether to go on waiting.
+const POLL: Duration = Duration::from_millis(20);
 
 /// A volume that is whole on disk.
 struct Arrival {
@@ -252,6 +256,7 @@ pub(crate) struct DirectUnpack {
     arrivals: Option<Sender<Arrival>>,
     gate: Arc<Gate>,
     thread: Option<JoinHandle<Result<Done, DirectUnpackDiscard>>>,
+    staging: PathBuf,
 }
 
 impl std::fmt::Debug for DirectUnpack {
@@ -283,6 +288,7 @@ impl DirectUnpack {
         }
         let gate = Arc::new(Gate::default());
         gate.remaining.store(settings.remaining, Ordering::Relaxed);
+        let staging = settings.staging.clone();
         let thread = thread::Builder::new()
             .name("fusenet-direct-unpack".to_owned())
             .spawn({
@@ -294,6 +300,7 @@ impl DirectUnpack {
             arrivals: Some(sender),
             gate,
             thread: Some(thread),
+            staging,
         })
     }
 
@@ -338,9 +345,22 @@ impl DirectUnpack {
         self.thread.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
-    /// Waits for the thread to end: with what it made, or with why it made nothing.
-    pub(super) fn finish(mut self) -> Result<Done, DirectUnpackDiscard> {
+    /// Waits for the thread to end: with what it made, or with why it made nothing. While it
+    /// waits it asks `go_on` every [`POLL`], and halts the thread when told to stop, so a
+    /// cancelled job does not wait for the rest of the unpacking.
+    pub(super) fn finish(mut self, go_on: &dyn Fn() -> bool) -> Result<Done, DirectUnpackDiscard> {
         self.close();
+        while self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            if !go_on() {
+                self.gate.halt(DirectUnpackDiscard::Failed);
+                break;
+            }
+            thread::sleep(POLL);
+        }
         let ended = self.thread.take().map(JoinHandle::join);
         match ended {
             Some(Ok(result)) => result,
@@ -349,11 +369,15 @@ impl DirectUnpack {
     }
 }
 
+/// Removes what the thread made unless [`DirectUnpack::finish`] handed it over: a thread that
+/// failed removed it itself, and one that made everything leaves it for whoever adopts it.
 impl Drop for DirectUnpack {
     fn drop(&mut self) {
         self.halt(DirectUnpackDiscard::Failed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && matches!(thread.join(), Ok(Ok(_)))
+        {
+            let _ = fs::remove_dir_all(&self.staging);
         }
     }
 }
@@ -428,7 +452,6 @@ fn run(
 #[cfg(test)]
 mod tests {
     use std::thread::sleep;
-    use std::time::Duration;
 
     use super::*;
 
@@ -517,5 +540,55 @@ mod tests {
             "halting wakes a paused thread, and the first reason stays"
         );
         assert_eq!(gate.proceed(), Err(DirectUnpackDiscard::DamagedVolume));
+    }
+
+    #[test]
+    fn finish_told_to_stop_halts_a_busy_thread_and_removes_what_it_made() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/e2e/dod4-stored-multivolume");
+        let scratch =
+            std::env::temp_dir().join(format!("fusenet-direct-finish-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let staging = scratch.join("extracted");
+        let plan = named(&[
+            "archive.part1.rar",
+            "archive.part2.rar",
+            "archive.part3.rar",
+            "archive.part4.rar",
+        ])
+        .unwrap();
+        let (events, _heard) = broadcast::channel(16);
+        let arrived = (1..=4)
+            .map(|n| (n - 1, fixture.join(format!("archive.part{n}.rar"))))
+            .collect();
+        let direct = DirectUnpack::start(
+            plan,
+            Settings {
+                staging: staging.clone(),
+                password: None,
+                dictionary_cap: u64::MAX,
+                remaining: 0,
+            },
+            arrived,
+            events,
+        )
+        .unwrap();
+        direct.pause();
+        sleep(Duration::from_millis(200));
+        assert!(
+            !direct.ended(),
+            "a paused gate holds the thread at its first write"
+        );
+
+        let (told, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = told.send(direct.finish(&|| false));
+        });
+        let result = ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("finish waited for a thread that a paused gate holds");
+        assert_eq!(result.err(), Some(DirectUnpackDiscard::Failed));
+        assert!(!staging.exists(), "the halted thread removed its directory");
+        let _ = fs::remove_dir_all(&scratch);
     }
 }

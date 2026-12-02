@@ -660,7 +660,7 @@ impl PostProcessor {
         }
         // The thread may have ended before it was halted, with every file made: what the post
         // says counts against it all the same.
-        let ended = direct.finish();
+        let ended = direct.finish(&|| observe(Update::Fraction(0.0)));
         let verdict = match (contradiction, ended) {
             (Some(reason), _) | (None, Err(reason)) => Err(reason),
             (None, Ok(done)) => {
@@ -688,6 +688,7 @@ impl PostProcessor {
         match verdict {
             Ok(unpacked) => Some(unpacked),
             Err(reason) => {
+                let _ = std::fs::remove_dir_all(staging_of(&self.work));
                 observe(Update::Event(JobEvent::DirectUnpackDiscarded { reason }));
                 None
             }
