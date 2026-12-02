@@ -26,5 +26,5 @@ Preconditions:
 
 - `inspect` never contacts a server, so it proves parsing only. It says nothing about whether the articles download.
 - The `bytes` column is the sum of the NZB's `bytes` attributes, which the test server estimates (decoded size plus about 1.6 percent). It is larger than the files on disk by design.
-- A segment whose `bytes` is missing, not a decimal, zero or too large is kept, never dropped: `bytes` counts it at the median size of its file's other segments, or 768000 when none lists one, and `warnings:` has a `kept with an estimated size, invalid bytes` line for it. `fusenet download` fetches it like any other article and reports one `nzb_repaired` warning for all such items. `fixtures/nzb/bad-number-and-bytes` has three.
+- A segment whose `bytes` is missing, not a decimal, zero or above 33554432 (32 MiB, twice the largest decoded article the engine accepts) is kept, never dropped: `bytes` counts it at the median size of its file's other segments, or 768000 when none lists one, and `warnings:` has a `kept with an estimated size, invalid bytes` line for it. `fusenet download` fetches it like any other article and reports one `nzb_repaired` warning for all such items. `fixtures/nzb/bad-number-and-bytes` has three.
 - Run these from the repo root; the fixture paths are relative.

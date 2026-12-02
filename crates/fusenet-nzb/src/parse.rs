@@ -7,7 +7,8 @@ use quick_xml::reader::Reader;
 
 use crate::error::ParseError;
 use crate::model::{
-    InvalidSegment, MessageId, Meta, Nzb, NzbFile, Segment, SegmentNumber, Warning,
+    InvalidSegment, MAX_SEGMENT_BYTES, MessageId, Meta, Nzb, NzbFile, Segment, SegmentNumber,
+    Warning,
 };
 use crate::name::{classify, guess_name, segment_total};
 
@@ -121,7 +122,8 @@ struct FileInProgress {
 /// A segment as the document lists it, before its file is complete.
 struct Listed {
     number: SegmentNumber,
-    /// `None` when the `bytes` attribute is broken; the file's other segments estimate it.
+    /// `None` when the `bytes` attribute is broken or absurd; the file's other segments
+    /// estimate it.
     bytes: Option<u64>,
     message_id: MessageId,
 }
@@ -210,7 +212,7 @@ impl Builder {
                     number: number.and_then(|n| SegmentNumber::new(n.trim().parse().ok()?)),
                     bytes: bytes
                         .and_then(|b| b.trim().parse().ok())
-                        .filter(|&bytes| bytes > 0),
+                        .filter(|bytes| (1..=MAX_SEGMENT_BYTES).contains(bytes)),
                 });
                 self.text.clear();
             }
@@ -497,6 +499,9 @@ mod tests {
             ("zero", Some("0")),
             ("padded zero", Some(" 0 ")),
             ("overflow", Some("18446744073709551616")),
+            ("a petabyte", Some("1000000000000000")),
+            ("one past the largest", Some("33554433")),
+            ("the largest u64", Some("18446744073709551615")),
             ("negative", Some("-5")),
             ("whitespace only", Some(" \t ")),
             ("fraction", Some("1.5")),
@@ -511,8 +516,8 @@ mod tests {
 
     #[test]
     fn valid_sizes_are_trimmed_and_taken_as_listed() {
-        let nzb = nzb_with_sizes(&[Some(" 42 "), Some("18446744073709551615"), Some("1")]);
-        assert_eq!(sizes(&nzb), [42, u64::MAX, 1]);
+        let nzb = nzb_with_sizes(&[Some(" 42 "), Some("33554432"), Some("1")]);
+        assert_eq!(sizes(&nzb), [42, MAX_SEGMENT_BYTES, 1]);
         assert_eq!(nzb.warnings, []);
     }
 
@@ -524,9 +529,9 @@ mod tests {
     }
 
     #[test]
-    fn one_absurd_size_does_not_become_the_estimate() {
-        let nzb = nzb_with_sizes(&[Some("700"), Some("99999999999"), Some("700"), None]);
-        assert_eq!(sizes(&nzb), [700, 99_999_999_999, 700, 700]);
+    fn one_large_size_does_not_become_the_estimate() {
+        let nzb = nzb_with_sizes(&[Some("700"), Some("30000000"), Some("700"), None]);
+        assert_eq!(sizes(&nzb), [700, 30_000_000, 700, 700]);
     }
 
     #[test]

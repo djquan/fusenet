@@ -11,7 +11,8 @@ mod parse;
 
 pub use error::ParseError;
 pub use model::{
-    FileKind, InvalidSegment, MessageId, Meta, Nzb, NzbFile, Segment, SegmentNumber, Warning,
+    FileKind, InvalidSegment, MAX_SEGMENT_BYTES, MessageId, Meta, Nzb, NzbFile, Segment,
+    SegmentNumber, Warning,
 };
 pub use name::{FileName, split_filename_password};
 pub use parse::parse;

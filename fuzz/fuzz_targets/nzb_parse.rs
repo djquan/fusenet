@@ -1,12 +1,16 @@
 #![no_main]
 
-use fusenet_nzb::Warning;
+use fusenet_nzb::{MAX_SEGMENT_BYTES, Warning};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(nzb) = fusenet_nzb::parse(data) {
         let segments = nzb.files.iter().flat_map(|file| &file.segments);
-        assert!(segments.clone().all(|segment| segment.bytes > 0));
+        assert!(
+            segments
+                .clone()
+                .all(|segment| (1..=MAX_SEGMENT_BYTES).contains(&segment.bytes))
+        );
         let estimated = nzb
             .warnings
             .iter()
