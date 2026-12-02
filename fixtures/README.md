@@ -5,7 +5,8 @@ Checked-in test inputs, so tests never need `par2`, `rar` or `unrar` at run time
 ## Layout
 
 `fixtures/<crate-suffix>/<case-name>/`, one directory per case. The crate suffix
-is the crate name without `fusenet-` (`nzb`, `yenc`, `nntp`, `par2`, `rar`).
+is the crate name without `fusenet-` (`nzb`, `yenc`, `nntp`, `par2`, `rar`). The exception is
+`fixtures/e2e/`, which serves the post-processing in the engine crate.
 Case names are kebab-case, for example `fixtures/par2/two-files-damaged/`.
 
 ## Rule
@@ -15,6 +16,15 @@ not be checked in.
 
 | Path | Exercises | Command(s) | Tool and version |
 |---|---|---|---|
+| `fixtures/e2e/dod2-repair/` | Plain payload and its PAR2 set, every file intact: `alpha.bin` (150000 bytes), `beta.bin` (70000) and `gamma.txt` (30000) in 8000-byte slices (19, 9 and 4 slices), and 15 recovery blocks in volumes of 1, 2, 4 and 8 blocks | `par2 c -s8000 -c15 -q post.par2 alpha.bin beta.bin gamma.txt`, run in a scratch directory holding the content | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/e2e/dod3-obfuscated/` | The files of `dod2-repair`, payload and PAR2 alike, under 24-hex-digit names with no extension, so only their content identifies them; `expected.sha256` has the original names | copy of `fixtures/e2e/dod2-repair/`, every file except `expected.sha256` and `password.txt` renamed to the first 24 hex digits of the SHA-256 of its name, with no extension; `mapping.txt` written by `make-fixtures.py` | renamed copy; no tool run |
+| `fixtures/e2e/dod3-obfuscated-rar/` | The volumes and PAR2 files of `dod4-stored-multivolume` under 24-hex-digit names with no extension, so only their content identifies them; `expected.sha256` has the unpacked names | copy of `fixtures/e2e/dod4-stored-multivolume/`, every file except `expected.sha256` and `password.txt` renamed to the first 24 hex digits of the SHA-256 of its name, with no extension; `mapping.txt` written by `make-fixtures.py` | renamed copy; no tool run |
+| `fixtures/e2e/dod4-stored-multivolume/` | Stored RAR5 archive of `movie.bin`, `readme.txt` and `sub/extra.bin` (a file in a subdirectory) in four volumes (`archive.part1.rar` to `archive.part4.rar`), and a PAR2 set over the volumes: 8000-byte slices and 15 recovery blocks in volumes of 1, 2, 4 and 8 blocks | `rar7 a -ma5 -m0 -v60k archive.rar movie.bin readme.txt sub/extra.bin; par2 c -s8000 -c15 -q archive.par2 <volumes>`, run in a scratch directory holding the content; `expected.sha256` from `unrar7 x <first volume> out/` | RAR 7.23 (`rar7`, `unrar7`), par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/e2e/dod5-password-data/` | RAR5 archive of `secret-payload.bin` and `readme.txt` with encrypted data (`-p`) and visible headers, in two volumes, and a PAR2 set over the volumes: 8000-byte slices and 7 recovery blocks in volumes of 1, 2 and 4 blocks; the password is in `password.txt` | `rar7 a -ma5 -m0 -v60k -pfusenet-test-pw archive.rar secret-payload.bin readme.txt; par2 c -s8000 -c7 -q archive.par2 <volumes>`, run in a scratch directory holding the content; `expected.sha256` from `unrar7 x -p<password> <first volume> out/` | RAR 7.23 (`rar7`, `unrar7`), par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/e2e/dod5-password-headers/` | RAR5 archive of `secret-payload.bin` and `readme.txt` with encrypted headers (`-hp`), so the file names are hidden, in two volumes, and a PAR2 set over the volumes: 8000-byte slices and 7 recovery blocks in volumes of 1, 2 and 4 blocks; the password is in `password.txt` | `rar7 a -ma5 -m0 -v60k -hpfusenet-test-pw archive.rar secret-payload.bin readme.txt; par2 c -s8000 -c7 -q archive.par2 <volumes>`, run in a scratch directory holding the content; `expected.sha256` from `unrar7 x -p<password> <first volume> out/` | RAR 7.23 (`rar7`, `unrar7`), par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/e2e/dod9-rar4-solid/` | Compressed (`-m3`) solid (`-s`) RAR4 archive of `story.txt` and `notes.txt` in three volumes (`archive.part01.rar` to `archive.part03.rar`, the naming rar 6.24 uses for RAR4 by default), and a PAR2 set over the volumes: 8000-byte slices and 7 recovery blocks in volumes of 1, 2 and 4 blocks | `rar6 a -ma4 -s -m3 -v48k archive.rar story.txt notes.txt; par2 c -s8000 -c7 -q archive.par2 <volumes>`, run in a scratch directory holding the content; `expected.sha256` from `unrar7 x <first volume> out/` | RAR 7.23 (`unrar7`), RAR 6.24 (`rar6`, `-ma4`), par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/e2e/dod9-rar5-compressed/` | Compressed (`-m3`) RAR5 archive of `story.txt` and `notes.txt` in three volumes (`archive.part01.rar` to `archive.part03.rar`), and a PAR2 set over the volumes: 8000-byte slices and 7 recovery blocks in volumes of 1, 2 and 4 blocks | `rar7 a -ma5 -m3 -v48k archive.rar story.txt notes.txt; par2 c -s8000 -c7 -q archive.par2 <volumes>`, run in a scratch directory holding the content; `expected.sha256` from `unrar7 x <first volume> out/` | RAR 7.23 (`rar7`, `unrar7`), par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/e2e/nested-archive/` | A stored RAR5 archive `outer.rar` that holds a stored RAR5 archive `inner.rar` and `top.txt`; extracting it yields `inner.rar`, which is not unpacked further; no PAR2 | `rar7 a -ma5 -m0 inner.rar deep.txt; rar7 a -ma5 -m0 outer.rar inner.rar top.txt`, run in a scratch directory holding the content; `expected.sha256` from `unrar7 x <first volume> out/` | RAR 7.23 (`rar7`, `unrar7`) |
 | `fixtures/nzb/bad-number-and-bytes/` | Segments with missing, zero, non-numeric, negative and overflowing `number`, and missing, zero and non-numeric `bytes`; a padded `number` that must still parse; both attributes bad at once | hand-written | none |
 | `fixtures/nzb/bracketed-message-ids/` | Message-ids wrapped in `<>`, with surrounding whitespace, and a double-wrapped one that must be rejected; the rejected number is below the `(1/3)` total, so it is a gap | hand-written | none |
 | `fixtures/nzb/cdata-comment-pi/` | CDATA, comments and processing instructions, which the spec says are not expected | hand-written | none |
@@ -405,6 +415,67 @@ The `obfuscated` cases rename every file to the first 24 hex digits of the SHA-2
 with helpers in the script (valid MD5s are recomputed where a packet is added) and have no
 inputs. A fixture directory with no assertion in `crates/fusenet-par2/tests/fixtures.rs` fails
 that suite.
+
+## End-to-end fixtures
+
+`fixtures/e2e/<case>/` holds one directory per end-to-end post-processing scenario (verify and repair with PAR2, extract RAR, rename obfuscated files). A case holds exactly the files a poster would upload: archive volumes and PAR2 files, or plain payload and PAR2 files. This is the one fixture directory that is not named after a crate. A name that starts with `dodN` serves definition-of-done scenario N. A case can also hold these side files:
+
+| File | Content |
+|---|---|
+| `expected.sha256` | `sha256sum` format, sorted by path. It lists the final result files under their original names, also in the obfuscated cases. For a plain case these are the payload files. For a RAR case these are the files `unrar7` extracts, so `nested-archive` lists `inner.rar` and `top.txt`, and `inner.rar` is not unpacked further |
+| `password.txt` | The password `fusenet-test-pw` and one newline, in the two `dod5` cases. Strip the newline before use |
+| `mapping.txt` | One `<hex name> <original name>` line per renamed file, sorted by hex name, in the two `dod3` cases |
+
+`python3 -I fixtures/scripts/e2e/make-fixtures.py <repo root>` regenerates every case, or only some with `--only <case> ...`. The script writes the content below into a scratch directory and runs the commands from the Rule table at the top of this file there. `rar7`, `rar6` and `unrar7` are the tools of the RAR section, `par2` is the tool of the PAR2 section, and `<volumes>` is every volume that the `rar` command before it wrote, in volume order. The script then builds the case directory in the scratch directory and checks it. Only after that does it replace `fixtures/e2e/<case>/`. The check works on a copy with the original names (it undoes the obfuscation with `mapping.txt`) and fails unless both of these hold:
+
+- `par2 v -q` exits with 0, and each PAR2 file named `+N` holds N recovery blocks.
+- `unrar7 x` extracts exactly the files and hashes that `expected.sha256` lists.
+
+When the script makes a RAR case, `expected.sha256` records what `unrar7` extracted, and the script asserts that this equals the content it wrote. `--verify [case ...]` runs the check on the checked-in cases and prints every file with its size, slice count and recovery block count. `--rows` prints the Rule table rows of these cases.
+
+The PAR2 bytes are deterministic for fixed inputs, and the script pins the modification times of the content, so most cases regenerate byte for byte (a full rerun gave byte-identical volumes and PAR2 files for every case except the next three). The two `dod5` sets do not, because rar adds random salts, and `nested-archive` does not, because `outer.rar` stores the time rar made `inner.rar`. A regenerated `dod5` set has new volumes and new PAR2 files, with the same sizes. `dod3-obfuscated-rar` is a renamed copy of the checked-in `dod4-stored-multivolume`, so regenerate it after that case. A full run does.
+
+The content is deterministic. `alpha.bin`, `beta.bin`, `movie.bin`, `sub/extra.bin` and `secret-payload.bin` are SHA-256 counter streams, `gamma.txt`, `readme.txt`, `deep.txt` and `top.txt` are the repeated line of text of the RAR section cut to length, and `story.txt` and `notes.txt` are word salad from `prose()` in `fixtures/scripts/rar/make-fixtures.py`, which the script loads.
+
+| File | Content | Cases |
+|---|---|---|
+| `alpha.bin` | 150000 bytes labelled `alpha` | `dod2-repair`, `dod3-obfuscated` |
+| `beta.bin` | 70000 bytes labelled `beta` | `dod2-repair`, `dod3-obfuscated` |
+| `gamma.txt` | 30000 bytes of text | `dod2-repair`, `dod3-obfuscated` |
+| `movie.bin` | 200000 bytes labelled `movie` | `dod4-stored-multivolume`, `dod3-obfuscated-rar` |
+| `readme.txt` | 4000 bytes of text | `dod4-stored-multivolume`, `dod3-obfuscated-rar`, both `dod5` cases |
+| `sub/extra.bin` | 20000 bytes labelled `extra` | `dod4-stored-multivolume`, `dod3-obfuscated-rar` |
+| `secret-payload.bin` | 100000 bytes labelled `secret` | both `dod5` cases |
+| `story.txt` | 287086 bytes: `prose(40000, "story")`, 40000 words | both `dod9` cases |
+| `notes.txt` | 107588 bytes: `prose(15000, "notes")`, 15000 words | both `dod9` cases |
+| `deep.txt` | 300 bytes of text, inside `inner.rar` | `nested-archive` |
+| `top.txt` | 200 bytes of text | `nested-archive` |
+
+Every PAR2 set uses 8000-byte slices and par2's default volume layout (no `-n`), which gives volumes of 1, 2, 4 and 8 blocks. A volume file `<base>.vol<first>+<count>.par2` holds `<count>` recovery blocks, with the exponents `<first>` up. The index file holds no recovery blocks.
+
+| PAR2 set | Files, with their recovery blocks |
+|---|---|
+| 15 blocks: `dod2-repair` and `dod3-obfuscated` (`<base>` is `post`), `dod4-stored-multivolume` and `dod3-obfuscated-rar` (`<base>` is `archive`) | `<base>.par2` (index), `<base>.vol00+1.par2` (1 block, exponent 0), `<base>.vol01+2.par2` (2 blocks, exponents 1 and 2), `<base>.vol03+4.par2` (4 blocks, exponents 3 to 6), `<base>.vol07+8.par2` (8 blocks, exponents 7 to 14) |
+| 7 blocks: both `dod5` cases and both `dod9` cases | `archive.par2` (index), `archive.vol0+1.par2` (1 block, exponent 0), `archive.vol1+2.par2` (2 blocks, exponents 1 and 2), `archive.vol3+4.par2` (4 blocks, exponents 3 to 6) |
+
+| Case | Protected files, as bytes (slices of 8000) |
+|---|---|
+| `dod2-repair`, `dod3-obfuscated` (32 slices) | `alpha.bin` 150000 (19), `beta.bin` 70000 (9), `gamma.txt` 30000 (4) |
+| `dod4-stored-multivolume`, `dod3-obfuscated-rar` (30 slices) | `archive.part1.rar` 61440 (8), `archive.part2.rar` 61440 (8), `archive.part3.rar` 61440 (8), `archive.part4.rar` 40390 (6) |
+| `dod5-password-headers` (14 slices) | `archive.part1.rar` 61440 (8), `archive.part2.rar` 43678 (6) |
+| `dod5-password-data` (14 slices) | `archive.part1.rar` 61440 (8), `archive.part2.rar` 43168 (6) |
+| `dod9-rar5-compressed` (16 slices) | `archive.part01.rar` 49152 (7), `archive.part02.rar` 49152 (7), `archive.part03.rar` 13544 (2) |
+| `dod9-rar4-solid` (16 slices) | `archive.part01.rar` 49152 (7), `archive.part02.rar` 49152 (7), `archive.part03.rar` 10874 (2) |
+
+`nested-archive` has no PAR2 files. Its `outer.rar` is 676 bytes and holds `inner.rar` (366 bytes) and `top.txt` (200 bytes).
+
+What the tools did, as observed:
+
+- The `k` of `-v60k` is 1024, so `-v60k` makes volumes of 61440 bytes and `-v48k` makes volumes of 49152 bytes.
+- rar 7.23 names RAR5 volumes `archive.partN.rar`, and rar 6.24 uses the same names for RAR4 unless `-vn` asks for `.rar`, `.r00`, and so on. Both writers apparently choose the number of digits from the uncompressed size, before they compress. The `dod9` input (`story.txt` and `notes.txt`, 394674 bytes) gives `part1` and `part2` with `-v60k`, but `part01` to `part03` with `-v48k` and `-v40k`, and `part01` to `part04` with `-v30k`.
+- At `-m3` the `dod9` input compresses 3.5 to 1 as RAR5 (111848 bytes in three volumes) and 3.6 to 1 as solid RAR4 (109178 bytes).
+- In the solid RAR4 archive `unrar7 l` lists `notes.txt` before `story.txt`, though the command line gives `story.txt` first. In the RAR5 archive `story.txt` starts volume 1.
+- `unrar7 l -p-` on `dod5-password-headers/archive.part1.rar` reports `Incorrect password`, `RAR 5, encrypted headers` and 0 files. The same command on `dod5-password-data/archive.part1.rar` lists `secret-payload.bin`, marked as encrypted.
 
 ## yEnc fixtures
 
