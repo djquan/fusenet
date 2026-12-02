@@ -632,6 +632,7 @@ impl Scheduler {
             Inbound::Finalized(report) => self.finalized(report)?,
             Inbound::Control(control) => self.control(control)?,
             Inbound::JournalFailed(reason) => self.warn(JobWarning::JournalFailed { reason }),
+            Inbound::DirectIndex(found) => self.direct_index(*found),
             Inbound::RecoveryIndex(index) => {
                 if let Some(index) = &index {
                     for writer in &self.writer_senders {

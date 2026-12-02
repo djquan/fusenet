@@ -150,7 +150,7 @@ pub(crate) fn read_index(path: &Path) -> Option<IndexFacts> {
 }
 
 /// The name a set's file gets on disk: its last path component, if that is one safe name.
-fn par2_file_name(name: &str) -> Option<String> {
+pub(super) fn par2_file_name(name: &str) -> Option<String> {
     let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
     article_file_name(last.as_bytes())
 }

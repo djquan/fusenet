@@ -328,17 +328,14 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         ));
     }
     if report.extracted_files > 0 {
-        let how = if report.direct_unpack {
-            "while downloading; the last of it took"
+        let files = plural(report.extracted_files as usize, "file");
+        let bytes = human_size(report.extracted_bytes);
+        let seconds = report.timings.extract.as_secs_f64();
+        print_line(&if report.direct_unpack {
+            format!("Unpacked {files} ({bytes}), {seconds:.1} s of it after the download")
         } else {
-            "in"
-        };
-        print_line(&format!(
-            "Unpacked {} ({}) {how} {:.1} s",
-            plural(report.extracted_files as usize, "file"),
-            human_size(report.extracted_bytes),
-            report.timings.extract.as_secs_f64()
-        ));
+            format!("Unpacked {files} ({bytes}) in {seconds:.1} s")
+        });
     }
     for archive in &report.left_packed {
         print_line(&format!(
@@ -511,8 +508,8 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         JobEvent::DirectUnpackStarted { archive } => {
             Some(format!("unpacking {archive} while it downloads"))
         }
-        JobEvent::DirectUnpackDiscarded { reason } => Some(format!(
-            "what was unpacked while downloading is not used ({}); unpacking after the download",
+        JobEvent::DirectUnpackDiscarded { archive, reason } => Some(format!(
+            "what was unpacked of {archive} while downloading is not used ({}); unpacking it after the download",
             discard_text(*reason)
         )),
         JobEvent::StateChanged { from, to } if bar.is_none() => stage_line(*from, *to),
@@ -557,8 +554,9 @@ fn event_line(event: &JobEvent) -> Object {
         JobEvent::DirectUnpackStarted { archive } => Object::new()
             .str("event", "direct_unpack_started")
             .str("archive", archive),
-        JobEvent::DirectUnpackDiscarded { reason } => Object::new()
+        JobEvent::DirectUnpackDiscarded { archive, reason } => Object::new()
             .str("event", "direct_unpack_discarded")
+            .str("archive", archive)
             .str("reason", discard_kind(*reason)),
         JobEvent::RepairPlanned {
             blocks_needed,
@@ -581,6 +579,8 @@ fn discard_kind(reason: DirectUnpackDiscard) -> &'static str {
         DirectUnpackDiscard::Failed => "failed",
         DirectUnpackDiscard::DifferentSet => "different_set",
         DirectUnpackDiscard::NoRoom => "no_room",
+        DirectUnpackDiscard::EarlierSet => "earlier_set",
+        DirectUnpackDiscard::Password => "password",
         _ => "unknown",
     }
 }
@@ -591,6 +591,8 @@ fn discard_text(reason: DirectUnpackDiscard) -> &'static str {
         DirectUnpackDiscard::Failed => "it could not be unpacked as the volumes came",
         DirectUnpackDiscard::DifferentSet => "the post is not the set that was unpacked",
         DirectUnpackDiscard::NoRoom => "the disk is too full for it beside the download",
+        DirectUnpackDiscard::EarlierSet => "a set before it is unpacked after the download",
+        DirectUnpackDiscard::Password => "another set needs another password",
         _ => "unknown reason",
     }
 }

@@ -105,7 +105,7 @@ impl Scheduler {
     }
 
     /// The files the download left, and the ones it left nothing of.
-    fn post_input(&self, direct: Option<DirectUnpack>) -> PostInput {
+    fn post_input(&self, direct: Vec<DirectUnpack>) -> PostInput {
         let plan = &self.job.plan;
         let mut files = Vec::new();
         let mut absent = Vec::new();

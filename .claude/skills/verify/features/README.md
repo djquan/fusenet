@@ -37,7 +37,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - [Repair from PAR2](./repair.md) covers missing articles rebuilt from PAR2, the `repair_planned` event, and fetching only the recovery volume the repair needs (definition of done 2).
 - [Rename by hash](./rename.md) covers obfuscated file names restored from the PAR2 metadata (definition of done 3).
 - [Extract RAR archives](./extract.md) covers native unpacking of RAR5 and RAR4 sets without external tools, `--keep`, `--no-unpack` and `--download-only` (definition of done 4 and 9).
-- [Unpack while downloading](./direct-unpack.md) covers a RAR set unpacked while its last volumes still arrive, the events that say so, `--no-direct-unpack`, and what a damaged volume does to it.
+- [Unpack while downloading](./direct-unpack.md) covers RAR sets, one or several and named in the NZB or only by PAR2 data, unpacked while their last volumes still arrive, the events that say so, `--no-direct-unpack`, and what a damaged volume does to the set it is in and to the others.
 - [Pass 7z and zip through](./passthrough.md) covers a 7z or zip in a post: left packed in the output with a warning, exit 0, also password-protected ones.
 - [Archive passwords](./password.md) covers `--password`, the NZB's `password` meta and `{{password}}` in the NZB file name, exit 5 and what is kept (definition of done 5).
 - [Unrepairable posts fail fast](./unrepairable.md) covers the early stop, the exact message and exit 4 (definition of done 6).

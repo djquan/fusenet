@@ -39,11 +39,11 @@ pub struct JobOptions {
     pub post_process: PostProcess,
     /// Keep the intermediate files (PAR2 data, archive volumes) in the output.
     pub keep_intermediates: bool,
-    /// Unpack a RAR set while it is still downloading, when the NZB's names show exactly one
-    /// set, and use the result only if the download and PAR2 find nothing wrong with the
-    /// volumes. Otherwise the set is unpacked after the download as usual, so this changes how
-    /// long the job takes and never what it makes. Only [`PostProcess::Unpack`] unpacks.
-    /// Default `true`.
+    /// Unpack the RAR sets of the post while they are still downloading, one at a time, when
+    /// the NZB's names or its PAR2 data show which files are their volumes, and use the result
+    /// of each set only if the download and PAR2 find nothing wrong with its volumes. Otherwise
+    /// that set is unpacked after the download as usual, so this changes how long the job takes
+    /// and never what it makes. Only [`PostProcess::Unpack`] unpacks. Default `true`.
     pub direct_unpack: bool,
 }
 
