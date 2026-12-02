@@ -20,6 +20,7 @@ use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 use crate::finish;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
+use crate::layout::{self, Placed};
 use crate::messages::{
     Assignment, ConnId, ConnectionLost, Control, FinalFile, FinalizeReport, Finished, Inbound,
     WriteReport, WriterCommand,
@@ -28,7 +29,7 @@ use crate::names::{NameRegistry, generated_file_name};
 use crate::options::PostProcess;
 use crate::plan::Plan;
 use crate::report::{JobReport, MissingSegment, OutputFile, ServerReport, StageTimings};
-use crate::segments::{BadMove, SegRef, SegmentState, SegmentTable, ServerSet, WorkQueue};
+use crate::segments::{BadMove, FactsId, SegRef, SegmentState, SegmentTable, ServerSet, WorkQueue};
 use crate::state::JobState;
 use crate::tally::{OVERFLOW, Tally};
 use crate::workdir::WorkDir;
@@ -113,6 +114,11 @@ struct FileState {
     tally: Tally,
     /// What the file adds to `bytes_total` right now.
     counted_bytes: u64,
+    /// Where every decoded article of the file was written, to check the file is whole.
+    placed: Vec<Placed>,
+    /// The smallest buffer class worth giving this file's articles: what an article of it
+    /// outgrew its NZB size for.
+    size_floor: usize,
     output: Option<FinalFile>,
 }
 
@@ -128,6 +134,8 @@ struct Counters {
     finalizing: u32,
     open_connections: u32,
     live_tasks: u32,
+    /// Files whose articles wrote the same bytes twice, or left bytes nobody accounts for.
+    inconsistent_files: u32,
 }
 
 #[derive(Default)]
@@ -470,10 +478,10 @@ impl Scheduler {
             let Some(server) = self.pick_server(tried) else {
                 return Err(internal("a queued segment has been tried on every server"));
             };
-            let Some(buffer) = self
-                .pool
-                .take(usize::try_from(listed.1).unwrap_or(usize::MAX))
-            else {
+            let wanted = usize::try_from(listed.1)
+                .unwrap_or(usize::MAX)
+                .max(self.files[segment.file.index()].size_floor);
+            let Some(buffer) = self.pool.take(wanted) else {
                 self.queue.push_front(segment);
                 break;
             };
@@ -538,12 +546,21 @@ impl Scheduler {
             Finished::Decoded {
                 segment,
                 facts,
+                offset,
+                len,
                 wire_bytes,
                 refetched,
             } => {
-                let vote = self.files[segment.file.index()]
-                    .tally
-                    .vote(facts, segment.segment);
+                let file = &mut self.files[segment.file.index()];
+                let vote = file.tally.vote(facts, segment.segment);
+                file.placed.push(Placed {
+                    offset,
+                    len: u32::try_from(len).unwrap_or(u32::MAX),
+                    claim: vote,
+                });
+                if refetched {
+                    file.size_floor = file.size_floor.max(len);
+                }
                 self.table.decoded(segment, vote)?;
                 self.server_stats.articles_fetched += 1;
                 self.server_stats.bytes_fetched += wire_bytes;
@@ -670,6 +687,10 @@ impl Scheduler {
                 rejected_segments: outliers.len() as u32,
             });
         }
+        if self.files[file.index()].remaining == 0 {
+            self.check_layout(file, leader, size);
+        }
+        self.files[file.index()].placed = Vec::new();
         let name = match name {
             Some(name) => name,
             None => {
@@ -697,6 +718,26 @@ impl Scheduler {
         match sent {
             Some(Ok(())) => Ok(()),
             _ => Err(internal("a writer stopped before its files were finalized")),
+        }
+    }
+
+    /// A complete file whose articles overlap, or leave bytes that no missing segment accounts
+    /// for, is damaged in a way nothing else counts.
+    fn check_layout(&mut self, file: FileIndex, winner: FactsId, size: u64) {
+        let layout = layout::check(&mut self.files[file.index()].placed, winner, size);
+        let accounted = self.job.plan.files[file.index()].gaps > 0
+            || self
+                .table
+                .file(file)
+                .iter()
+                .any(|state| matches!(state, SegmentState::Missing { .. }));
+        if layout.overlapping || (layout.uncovered && !accounted) {
+            self.counters.inconsistent_files += 1;
+            self.warn(JobWarning::InconsistentFileLayout {
+                file,
+                overlapping: layout.overlapping,
+                uncovered: layout.uncovered,
+            });
         }
     }
 
@@ -810,7 +851,8 @@ impl Scheduler {
             .order
             .iter()
             .map(|file| self.job.plan.files[file.index()].gaps)
-            .sum::<u32>();
+            .sum::<u32>()
+            + self.counters.inconsistent_files;
         let total_missing = u32::try_from(missing.len())
             .unwrap_or(u32::MAX)
             .saturating_add(unlisted);

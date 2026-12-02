@@ -564,29 +564,117 @@ async fn a_post_whose_articles_all_disagree_keeps_the_claim_of_its_first_segment
 }
 
 #[tokio::test]
-async fn a_nzb_that_lists_articles_smaller_than_they_are_costs_a_refetch_not_a_failure() {
-    let source = files_source(&[("a.bin", 450_000), ("b.bin", 1_000)], 100_000);
-    let rig = Rig::plain(source.clone()).await;
+async fn a_nzb_that_lists_articles_smaller_than_they_are_costs_a_few_refetches_not_a_failure() {
+    let source = files_source(&[("a.bin", 2_400_000), ("b.bin", 1_000)], 100_000);
+    let rig = Rig::start(source.clone(), Faults::default(), false, 4).await;
     let nzb = with_listed_size(&rig.nzb(), 100);
     let (result, events) = rig.run_nzb_observed(nzb, PostProcess::DownloadOnly).await;
     let report = result.unwrap();
     assert!(report.missing.is_empty());
     assert_all_files_identical(&rig);
-    let larger = warnings(&events)
-        .iter()
-        .filter(|w| matches!(w, JobWarning::ArticleLargerThanListed { .. }))
-        .count();
-    // Buffers come in 64 KiB classes at the least, so only the four 100 000-byte articles of
-    // a.bin outgrow the buffer the listed size asked for; the 50 000-byte tail and b.bin fit.
-    assert_eq!(larger, 4);
-    for part in 1..=4 {
-        assert_eq!(
-            rig.server.stats().body_count(&source.message_id(0, part)),
-            2
-        );
+    let refetched: Vec<_> = warnings(&events)
+        .into_iter()
+        .filter_map(|w| match w {
+            JobWarning::ArticleLargerThanListed { file, segment } => {
+                Some((file.get(), segment.get()))
+            }
+            _ => None,
+        })
+        .collect();
+    // Buffers come in 64 KiB classes at the least, so b.bin's one article fits. Once an article
+    // of a.bin has outgrown its listed size, the file's later articles get the bigger buffer
+    // at once: only the four fetches already under way pay for the lie.
+    assert!((1..=4).contains(&refetched.len()), "{refetched:?}");
+    assert!(refetched.iter().all(|&(file, _)| file == 0));
+    for &(_, segment) in &refetched {
+        let id = source.message_id(0, segment + 1);
+        assert_eq!(rig.server.stats().body_count(&id), 2, "{id}");
     }
-    assert_eq!(rig.server.stats().body_count(&source.message_id(0, 5)), 1);
-    assert_eq!(rig.server.stats().body_count(&source.message_id(1, 1)), 1);
+    assert_eq!(
+        rig.server.stats().total_bodies(),
+        24 + 1 + refetched.len() as u64
+    );
+    assert!(
+        report.buffers.allocated <= report.buffers.limit,
+        "{:?}",
+        report.buffers
+    );
+}
+
+#[tokio::test]
+async fn an_nzb_that_lists_one_article_under_two_numbers_leaves_a_file_nobody_can_trust() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let duplicated = String::from_utf8(rig.nzb())
+        .unwrap()
+        .replace(&source.message_id(0, 4), &source.message_id(0, 3))
+        .into_bytes();
+    let (result, events) = rig
+        .run_nzb_observed(duplicated.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "every article arrived");
+    assert_eq!(report.unlisted_segments, 1);
+    assert_eq!(report.missing_segments(), 1);
+    assert!(
+        warnings(&events).contains(&JobWarning::InconsistentFileLayout {
+            file: FileIndex::new(0),
+            overlapping: true,
+            uncovered: true
+        })
+    );
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let (result, _) = rig.run_nzb_observed(duplicated, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 1),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_nzb_that_leaves_out_the_last_segment_without_saying_so_leaves_a_hole_that_is_counted() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let no_total = String::from_utf8(rig.nzb())
+        .unwrap()
+        .replace(" yEnc (1/5)", " yEnc");
+    let cut = without_segments_containing(no_total.as_bytes(), &source.message_id(0, 5));
+    let (result, events) = rig.run_nzb_observed(cut, PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (1, 0));
+    assert!(
+        warnings(&events).contains(&JobWarning::InconsistentFileLayout {
+            file: FileIndex::new(0),
+            overlapping: false,
+            uncovered: true
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_missing_article_is_one_explained_hole_and_not_an_inconsistent_file() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(0, 3)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (0, 1));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::InconsistentFileLayout { .. }))
+    );
 }
 
 #[tokio::test]

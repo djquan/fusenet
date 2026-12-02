@@ -53,6 +53,10 @@ impl Buffer {
 pub(crate) struct BufferPool {
     free: [Vec<Buffer>; CLASSES],
     limit: usize,
+    /// The largest buffer `take` has lent. A bigger one coming back was made by a connection
+    /// for an article that outgrew its buffer; keeping it would only fill the free lists with
+    /// buffers nobody asks for.
+    largest_lent: usize,
     in_use: usize,
     peak_in_use: usize,
     allocated: u32,
@@ -65,6 +69,7 @@ impl BufferPool {
         Self {
             free: std::array::from_fn(|_| Vec::new()),
             limit,
+            largest_lent: 0,
             in_use: 0,
             peak_in_use: 0,
             allocated: 0,
@@ -78,6 +83,7 @@ impl BufferPool {
             return None;
         }
         let size = class_size(len);
+        self.largest_lent = self.largest_lent.max(size);
         let recycled = self.free.get_mut(class_index(size)).and_then(Vec::pop);
         let buffer = recycled.unwrap_or_else(|| {
             self.allocated += 1;
@@ -89,10 +95,13 @@ impl BufferPool {
         Some(buffer)
     }
 
-    /// Takes a buffer back. It may be a different class from the one lent: a connection swaps in
-    /// a larger one for an article that outgrew its NZB size.
+    /// Takes a buffer back. It may be larger than any lent: a connection swaps in a bigger one
+    /// for an article that outgrew its NZB size, and that one is freed instead of kept.
     pub(crate) fn put(&mut self, buffer: Buffer) {
         self.in_use = self.in_use.saturating_sub(1);
+        if buffer.len() > self.largest_lent {
+            return;
+        }
         if let Some(list) = self.free.get_mut(class_index(buffer.len())) {
             list.push(buffer);
         }
@@ -185,15 +194,35 @@ mod tests {
     }
 
     #[test]
-    fn a_larger_buffer_may_replace_the_one_lent() {
+    fn a_larger_buffer_may_replace_the_one_lent_and_is_freed_not_kept() {
         let mut pool = BufferPool::new(1);
         let lent = pool.take(10).unwrap();
         drop(lent);
         pool.put(Buffer::allocate(4 * 1024 * 1024));
         assert_eq!(pool.in_use(), 0);
-        let reused = pool.take(3_000_000).unwrap();
-        assert_eq!(reused.len(), 4 * 1024 * 1024);
-        assert_eq!(pool.stats().allocated, 1);
+        let next = pool.take(10).unwrap();
+        assert_eq!(
+            next.len(),
+            MIN_BUFFER,
+            "the big buffer was not kept to be lent for a small article"
+        );
+        assert_eq!(pool.stats().allocated, 2);
+        pool.put(next);
+        let again = pool.take(10).unwrap();
+        assert_eq!(pool.stats().allocated, 2, "the small one is reused");
+        pool.put(again);
+    }
+
+    #[test]
+    fn a_buffer_of_a_class_that_was_lent_is_kept_even_if_a_smaller_one_was_lent_later() {
+        let mut pool = BufferPool::new(2);
+        let big = pool.take(2_000_000).unwrap();
+        let small = pool.take(10).unwrap();
+        pool.put(big);
+        pool.put(small);
+        let big_again = pool.take(2_000_000).unwrap();
+        assert_eq!(big_again.len(), 2 * 1024 * 1024);
+        assert_eq!(pool.stats().allocated, 2);
     }
 
     #[test]

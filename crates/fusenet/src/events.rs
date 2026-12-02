@@ -116,6 +116,16 @@ pub enum JobWarning {
         /// How many segments the majority outvoted.
         rejected_segments: u32,
     },
+    /// The articles of a complete file wrote some of the same bytes, or left bytes that no
+    /// missing segment explains. The file is damaged and counts as an unlisted missing segment.
+    InconsistentFileLayout {
+        /// The file.
+        file: FileIndex,
+        /// Two articles wrote some of the same bytes.
+        overlapping: bool,
+        /// Bytes of the file were written by no article.
+        uncovered: bool,
+    },
     /// An article decoded to more bytes than the NZB's size for it implied, so it was fetched
     /// again into a larger buffer.
     ArticleLargerThanListed {

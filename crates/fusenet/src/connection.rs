@@ -221,6 +221,8 @@ impl Task {
                             finished: Finished::Decoded {
                                 segment,
                                 facts,
+                                offset: part.begin.saturating_sub(1),
+                                len: part.len,
                                 wire_bytes,
                                 refetched,
                             },

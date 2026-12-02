@@ -12,6 +12,7 @@ mod finish;
 mod fsutil;
 mod ids;
 mod job;
+mod layout;
 mod messages;
 mod names;
 mod options;

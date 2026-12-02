@@ -1,0 +1,154 @@
+//! Whether the articles of a file, written where their `=ypart` lines said, make the file.
+//!
+//! Each article is written at the offset it declares, and nothing but the article says where
+//! that is. An NZB that lists one article under two numbers, a server that answers with
+//! another article, or an NZB that leaves out the last segment all produce a file with a hole
+//! or a stretch two articles wrote, and neither is a missing segment anyone counted.
+
+use crate::segments::FactsId;
+
+/// Where one decoded article went.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Placed {
+    pub(crate) offset: u64,
+    pub(crate) len: u32,
+    /// The claim about the file's name and size that the article voted for.
+    pub(crate) claim: FactsId,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Layout {
+    /// Two articles, of any claim, wrote some of the same bytes. One of them may have
+    /// overwritten the other.
+    pub(crate) overlapping: bool,
+    /// The articles of the winning claim leave bytes of the file unwritten.
+    pub(crate) uncovered: bool,
+}
+
+/// Checks the placements of a file of `size` bytes whose winning claim is `winner`. Sorts
+/// `placed`.
+pub(crate) fn check(placed: &mut [Placed], winner: FactsId, size: u64) -> Layout {
+    placed.sort_unstable_by_key(|p| (p.offset, p.len));
+    let mut layout = Layout::default();
+    let mut reach = 0u64;
+    let mut written = 0u64;
+    for article in placed.iter().filter(|article| article.len > 0) {
+        let end = article.offset.saturating_add(u64::from(article.len));
+        layout.overlapping |= article.offset < reach;
+        reach = reach.max(end);
+        if article.claim == winner {
+            layout.uncovered |= article.offset > written;
+            written = written.max(end);
+        }
+    }
+    layout.uncovered |= written < size;
+    layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIN: FactsId = FactsId(0);
+    const LOSE: FactsId = FactsId(1);
+
+    fn placed(parts: &[(u64, u32, FactsId)]) -> Vec<Placed> {
+        parts
+            .iter()
+            .map(|&(offset, len, claim)| Placed { offset, len, claim })
+            .collect()
+    }
+
+    fn check_parts(parts: &[(u64, u32, FactsId)], size: u64) -> Layout {
+        check(&mut placed(parts), WIN, size)
+    }
+
+    #[test]
+    fn articles_that_tile_the_file_are_sound_in_any_arrival_order() {
+        let tiles = [(200, 100, WIN), (0, 100, WIN), (100, 100, WIN)];
+        assert_eq!(check_parts(&tiles, 300), Layout::default());
+        assert_eq!(check_parts(&[(0, 300, WIN)], 300), Layout::default());
+    }
+
+    #[test]
+    fn a_hole_in_the_middle_or_at_either_end_is_uncovered() {
+        let middle = check_parts(&[(0, 100, WIN), (200, 100, WIN)], 300);
+        assert_eq!(
+            middle,
+            Layout {
+                overlapping: false,
+                uncovered: true
+            }
+        );
+        assert!(check_parts(&[(0, 100, WIN), (100, 100, WIN)], 300).uncovered);
+        assert!(check_parts(&[(50, 250, WIN)], 300).uncovered);
+        assert!(check_parts(&[], 300).uncovered);
+    }
+
+    #[test]
+    fn two_articles_over_the_same_bytes_overlap_and_leave_the_other_range_uncovered() {
+        let twice = check_parts(&[(0, 100, WIN), (100, 100, WIN), (100, 100, WIN)], 300);
+        assert_eq!(
+            twice,
+            Layout {
+                overlapping: true,
+                uncovered: true
+            }
+        );
+        assert!(check_parts(&[(0, 150, WIN), (100, 200, WIN)], 300).overlapping);
+        assert!(
+            check_parts(&[(0, 300, WIN), (100, 10, WIN)], 300).overlapping,
+            "a short one inside a long one"
+        );
+    }
+
+    #[test]
+    fn articles_that_only_touch_do_not_overlap() {
+        assert!(!check_parts(&[(0, 100, WIN), (100, 100, WIN), (200, 100, WIN)], 300).overlapping);
+    }
+
+    #[test]
+    fn a_loser_that_wrote_over_the_winners_bytes_is_an_overlap_but_one_elsewhere_is_not() {
+        let over = check_parts(&[(0, 100, WIN), (100, 100, LOSE), (100, 100, WIN)], 200);
+        assert_eq!(
+            over,
+            Layout {
+                overlapping: true,
+                uncovered: false
+            }
+        );
+        let elsewhere = check_parts(&[(0, 100, WIN), (100, 100, WIN), (500, 100, LOSE)], 200);
+        assert_eq!(elsewhere, Layout::default());
+    }
+
+    #[test]
+    fn the_losers_do_not_cover_what_the_winners_leave_open() {
+        let layout = check_parts(&[(0, 100, WIN), (100, 100, LOSE)], 200);
+        assert_eq!(
+            layout,
+            Layout {
+                overlapping: false,
+                uncovered: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_of_no_bytes_is_sound_and_empty_articles_never_overlap() {
+        assert_eq!(check_parts(&[(0, 0, WIN)], 0), Layout::default());
+        assert_eq!(
+            check_parts(&[(0, 0, WIN), (0, 0, WIN)], 0),
+            Layout::default()
+        );
+        assert_eq!(
+            check_parts(&[(0, 100, WIN), (50, 0, WIN), (100, 100, WIN)], 200),
+            Layout::default()
+        );
+    }
+
+    #[test]
+    fn huge_offsets_do_not_overflow() {
+        let layout = check_parts(&[(u64::MAX - 5, 100, WIN)], u64::MAX);
+        assert!(layout.uncovered);
+    }
+}

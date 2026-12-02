@@ -452,6 +452,7 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::NzbRepaired { .. } => "nzb_repaired",
         JobWarning::UnsafeFileName { .. } => "unsafe_file_name",
         JobWarning::DisputedFileLayout { .. } => "disputed_file_layout",
+        JobWarning::InconsistentFileLayout { .. } => "inconsistent_file_layout",
         JobWarning::ArticleLargerThanListed { .. } => "article_larger_than_listed",
         JobWarning::ConnectionLost { .. } => "connection_lost",
         JobWarning::EventsDropped { .. } => "events_dropped",
@@ -476,6 +477,18 @@ fn warning_text(warning: &JobWarning) -> String {
         } => format!(
             "the articles of file {file} disagree about its name or size; {rejected_segments} segments were outvoted and rejected"
         ),
+        JobWarning::InconsistentFileLayout {
+            file,
+            overlapping,
+            uncovered,
+        } => {
+            let what = match (overlapping, uncovered) {
+                (true, true) => "wrote some of the same bytes and left others unwritten",
+                (true, false) => "wrote some of the same bytes",
+                _ => "left bytes unwritten that no missing segment explains",
+            };
+            format!("the articles of file {file} {what}, so the file is damaged")
+        }
         JobWarning::ArticleLargerThanListed { file, segment } => format!(
             "article {segment} of file {file} is larger than the NZB lists, so it was fetched again"
         ),

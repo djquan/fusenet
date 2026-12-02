@@ -44,6 +44,10 @@ pub(crate) enum Finished {
     Decoded {
         segment: SegRef,
         facts: FileFacts,
+        /// Where in the file the bytes go.
+        offset: u64,
+        /// Decoded bytes.
+        len: usize,
         /// Bytes read from the socket.
         wire_bytes: u64,
         /// Whether the article outgrew the buffer the NZB's size asked for.

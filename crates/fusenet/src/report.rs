@@ -24,8 +24,9 @@ pub struct JobReport {
     pub skipped: Vec<SkippedFile>,
     /// Segments that are not in their files.
     pub missing: Vec<MissingSegment>,
-    /// Segment numbers the NZB leaves out between the ones it lists. They are missing too, and
-    /// no message-id says where their bytes go.
+    /// Segments that are missing though no listed segment says so: numbers the NZB leaves out
+    /// between the ones it lists, and one for each file whose articles overlapped or left bytes
+    /// unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
     /// What each server delivered.
     pub servers: Vec<ServerReport>,
