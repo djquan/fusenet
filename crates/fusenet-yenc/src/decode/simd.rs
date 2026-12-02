@@ -173,66 +173,30 @@ fn plan(c: Classes, carry: Carry) -> Option<(u64, Carry)> {
     Some((!drop, next))
 }
 
-/// For each 8-bit keep mask, the indices of its set bits in order, one per byte, padded with
-/// 0x80 (which a byte shuffle turns into zero).
-static COMPACT: [u64; 256] = {
-    let mut table = [0u64; 256];
-    let mut mask = 0;
-    while mask < 256 {
-        let mut entry = u64::MAX / 255 * 0x80;
-        let mut kept = 0;
-        let mut lane = 0;
-        while lane < 8 {
-            if mask >> lane & 1 == 1 {
-                entry = (entry & !(0xff << (8 * kept))) | ((lane as u64) << (8 * kept));
-                kept += 1;
-            }
-            lane += 1;
-        }
-        table[mask] = entry;
-        mask += 1;
+/// Where one block's kept bytes go: the 64 output bytes after the write position. Each block
+/// is written as eight 8-byte stores, the `n`th starting after the bytes kept from the first
+/// `n` halves, so no store starts past byte 56.
+struct Window<'a> {
+    out: &'a mut [u8; BLOCK],
+    len: usize,
+}
+
+impl<'a> Window<'a> {
+    /// `None` when fewer than 64 bytes are left, so the block goes to the scalar decoder.
+    #[inline(always)]
+    fn at(out: &'a mut [u8], at: usize) -> Option<Self> {
+        let out = out.get_mut(at..)?.first_chunk_mut()?;
+        Some(Self { out, len: 0 })
     }
-    table
-};
 
-/// Shuffle indices that pack the kept bytes of a 16-byte vector into two runs: the low half's
-/// in bytes 0..8 and the high half's in bytes 8..16.
-#[inline(always)]
-fn compact_indices(keep: u16) -> (u64, u64) {
-    let [low, high] = keep.to_le_bytes();
-    (
-        COMPACT[usize::from(low)],
-        COMPACT[usize::from(high)] + 0x0808_0808_0808_0808,
-    )
-}
-
-/// Writes the first `kept` bytes of `bytes` at `out[*at]` and moves `at` past them. Writes all
-/// eight bytes: the caller guarantees room for them.
-#[inline(always)]
-fn put(out: &mut [u8], at: &mut usize, bytes: u64, kept: u32) {
-    if let Some(slot) = out.get_mut(*at..*at + 8) {
-        slot.copy_from_slice(&bytes.to_le_bytes());
-    }
-    *at += kept as usize;
-}
-
-/// Whether a block written from `at` fits in `out`, keeping every byte.
-#[inline(always)]
-fn has_room(out: &[u8], at: usize) -> bool {
-    out.len().saturating_sub(at) >= BLOCK
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compact_table_lists_kept_lanes_in_order() {
-        for (mask, entry) in COMPACT.iter().enumerate() {
-            let entry = entry.to_le_bytes();
-            let kept: Vec<u8> = (0..8u8).filter(|lane| mask >> lane & 1 == 1).collect();
-            assert_eq!(&entry[..kept.len()], kept.as_slice());
-            assert!(entry[kept.len()..].iter().all(|&b| b == 0x80));
+    /// Writes all eight bytes of `bytes`, of which the first `kept` count.
+    #[inline(always)]
+    fn put(&mut self, bytes: u64, kept: usize) {
+        // `len` is at most 56 here; `min` lets the compiler see the store is in bounds.
+        let start = self.len.min(BLOCK - 8);
+        if let Some(slot) = self.out.get_mut(start..start + 8) {
+            slot.copy_from_slice(&bytes.to_le_bytes());
         }
+        self.len += kept;
     }
 }

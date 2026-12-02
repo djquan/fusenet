@@ -1,12 +1,16 @@
 //! NEON kernel. NEON is part of the aarch64 baseline, so it needs no detection.
+//!
+//! The block is loaded deinterleaved: register `r`, lane `i` holds byte `4i + r`. That order
+//! makes a byte mask cheap to turn into bits in input order, and makes "the previous byte" of
+//! registers 1 to 3 simply the register before.
 
 use core::arch::aarch64::{
-    uint8x16_t, vandq_u8, vceqq_u8, vcnt_u8, vcombine_u8, vcreate_u8, vdupq_n_u8, vextq_u8,
-    vget_lane_u64, vgetq_lane_u64, vld1q_u8_x4, vorrq_u8, vpaddq_u8, vqtbl1q_u8,
-    vreinterpret_u64_u8, vreinterpretq_u64_u8, vsubq_u8,
+    uint8x16_t, uint8x16x4_t, vandq_u8, vceqq_u8, vcnt_u8, vcreate_u8, vdupq_n_u8, vextq_u8,
+    vget_lane_u64, vld4q_u8, vorrq_u8, vqtbl4_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8,
+    vshrn_n_u16, vsriq_n_u8, vsubq_u8,
 };
 
-use super::{BLOCK, Carry, Classes, Run, compact_indices, has_room, plan, put};
+use super::{BLOCK, Carry, Classes, Run, Window, plan};
 
 #[target_feature(enable = "neon")]
 pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
@@ -14,11 +18,11 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
     let mut prev_eq = vdupq_n_u8(0);
     let mut used = 0;
     for block in input.as_chunks::<BLOCK>().0 {
-        if !has_room(out, at) {
+        let Some(mut window) = Window::at(out, at) else {
             break;
-        }
-        // SAFETY: `block` is a `[u8; 64]`, the four 16-byte vectors this reads.
-        let v = unsafe { vld1q_u8_x4(block.as_ptr()) };
+        };
+        // SAFETY: `block` is a `[u8; 64]`, the 64 bytes this reads.
+        let v = unsafe { vld4q_u8(block.as_ptr()) };
         let v = [v.0, v.1, v.2, v.3];
         let eq = v.map(|x| vceqq_u8(x, vdupq_n_u8(b'=')));
         let classes = Classes {
@@ -32,21 +36,26 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
         let Some((keep, next)) = plan(classes, carry) else {
             break;
         };
+        let escaped = [vextq_u8::<15>(prev_eq, eq[3]), eq[0], eq[1], eq[2]];
+        prev_eq = eq[3];
+        let decoded: [uint8x16_t; 4] = core::array::from_fn(|r| {
+            vsubq_u8(
+                vsubq_u8(v[r], vdupq_n_u8(42)),
+                vandq_u8(escaped[r], vdupq_n_u8(64)),
+            )
+        });
+        let decoded = uint8x16x4_t(decoded[0], decoded[1], decoded[2], decoded[3]);
         let counts = vget_lane_u64::<0>(vreinterpret_u64_u8(vcnt_u8(vcreate_u8(keep))));
-        for (j, (&bytes, &eq)) in v.iter().zip(&eq).enumerate() {
-            let escaped = vextq_u8::<15>(prev_eq, eq);
-            prev_eq = eq;
-            let decoded = vsubq_u8(
-                vsubq_u8(bytes, vdupq_n_u8(42)),
-                vandq_u8(escaped, vdupq_n_u8(64)),
+        for (group, table) in GATHER.iter().enumerate() {
+            let shift = 8 * group;
+            let index = vcreate_u8(table[usize::from((keep >> shift) as u8)]);
+            let packed = vqtbl4_u8(decoded, index);
+            window.put(
+                vget_lane_u64::<0>(vreinterpret_u64_u8(packed)),
+                usize::from((counts >> shift) as u8),
             );
-            let (low, high) = compact_indices((keep >> (16 * j)) as u16);
-            let index = vcombine_u8(vcreate_u8(low), vcreate_u8(high));
-            let packed = vreinterpretq_u64_u8(vqtbl1q_u8(decoded, index));
-            let count = |half: usize| (counts >> (16 * j + 8 * half)) as u8;
-            put(out, &mut at, vgetq_lane_u64::<0>(packed), count(0).into());
-            put(out, &mut at, vgetq_lane_u64::<1>(packed), count(1).into());
         }
+        at += window.len;
         carry = next;
         used += BLOCK;
     }
@@ -57,15 +66,48 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
     }
 }
 
-/// Bit `i` set when byte `i` of the four vectors is 0xFF.
+/// Bit `p` set when byte `p` of the block is 0xFF in the deinterleaved masks `m`.
+///
+/// Shift-insert packs the four registers' flags for lane `i` into one nibble (bit `r` from
+/// register `r`), and the narrowing shift joins the nibbles of lanes `2k` and `2k + 1` into
+/// byte `k`. Bit `4i + r` is then byte `4i + r`.
 #[target_feature(enable = "neon")]
 #[inline]
 fn bits(m: [uint8x16_t; 4]) -> u64 {
-    let weights = vcombine_u8(
-        vcreate_u8(0x8040_2010_0804_0201),
-        vcreate_u8(0x8040_2010_0804_0201),
-    );
-    let [a, b, c, d] = m.map(|x| vandq_u8(x, weights));
-    let sums = vpaddq_u8(vpaddq_u8(a, b), vpaddq_u8(c, d));
-    vgetq_lane_u64::<0>(vreinterpretq_u64_u8(vpaddq_u8(sums, sums)))
+    let low = vsriq_n_u8::<1>(m[1], m[0]);
+    let high = vsriq_n_u8::<1>(m[3], m[2]);
+    let both = vsriq_n_u8::<2>(high, low);
+    let doubled = vsriq_n_u8::<4>(both, both);
+    vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(
+        doubled,
+    ))))
 }
+
+/// For each group of 8 input bytes and each 8-bit keep mask, the `vqtbl4` indices of the kept
+/// bytes in order, padded with 0xFF (out of range, so zero). Byte `p` lives at index
+/// `16 * (p % 4) + p / 4`.
+static GATHER: [[u64; 256]; 8] = {
+    let mut table = [[0u64; 256]; 8];
+    let mut group = 0;
+    while group < 8 {
+        let mut mask = 0;
+        while mask < 256 {
+            let mut entry = u64::MAX;
+            let mut kept = 0;
+            let mut lane = 0;
+            while lane < 8 {
+                if mask >> lane & 1 == 1 {
+                    let p = 8 * group + lane;
+                    let index = (16 * (p % 4) + p / 4) as u64;
+                    entry = (entry & !(0xff << (8 * kept))) | (index << (8 * kept));
+                    kept += 1;
+                }
+                lane += 1;
+            }
+            table[group][mask] = entry;
+            mask += 1;
+        }
+        group += 1;
+    }
+    table
+};
