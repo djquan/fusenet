@@ -3,13 +3,20 @@
 use std::collections::TryReserveError;
 use std::io::{self, Write};
 
+/// Room beyond the dictionary. Data waiting for a filter must stay in the ring until the
+/// filter's range is complete, and the decoder only notices that between symbols, so up to one
+/// more match arrives first. A match is at most 4100 bytes.
+const SLACK: usize = 8 * 1024;
+
 /// The decoded history of one archive, or of one solid chain of entries.
 ///
-/// The ring has a logical size, the dictionary, but the buffer only grows as far as the data
-/// needs: an entry of 100 KB in an archive with a 1 GiB dictionary allocates 100 KB. Until the
-/// buffer reaches the dictionary size nothing wraps, so growing it never moves history.
+/// Matches reach back at most `dictionary` bytes. The ring is [`SLACK`] bytes longer, and its
+/// buffer only grows as far as the data needs: an entry of 100 KB in an archive with a 1 GiB
+/// dictionary allocates 100 KB. Until the buffer reaches full size nothing wraps, so growing it
+/// never moves history.
 pub(super) struct Window {
     buf: Vec<u8>,
+    dictionary: usize,
     /// Ring index where the next byte goes.
     pos: usize,
     /// Bytes decoded since the last reset, including entries before this one in a solid chain.
@@ -17,9 +24,10 @@ pub(super) struct Window {
 }
 
 impl Window {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(dictionary: usize) -> Self {
         Self {
             buf: Vec::new(),
+            dictionary,
             pos: 0,
             total: 0,
         }
@@ -37,12 +45,13 @@ impl Window {
         self.total
     }
 
-    /// Makes room for `extra` more bytes, up to `limit` bytes of history.
-    pub(super) fn reserve(&mut self, limit: usize, extra: u64) -> Result<(), TryReserveError> {
+    /// Makes room for `extra` more bytes.
+    pub(super) fn reserve(&mut self, extra: u64) -> Result<(), TryReserveError> {
+        let full = self.dictionary.saturating_add(SLACK);
         let wanted =
-            usize::try_from(self.total.saturating_add(extra)).map_or(limit, |n| n.min(limit));
+            usize::try_from(self.total.saturating_add(extra)).map_or(full, |n| n.min(full));
         let len = self.buf.len();
-        // Once the history has wrapped the buffer is already `limit` long.
+        // Once the history has wrapped the buffer is already full size.
         if wanted > len && self.total <= len as u64 {
             self.buf.try_reserve_exact(wanted - len)?;
             self.buf.resize(wanted, 0);
@@ -54,7 +63,7 @@ impl Window {
     /// The farthest back a match may reach.
     #[inline]
     pub(super) fn max_distance(&self) -> usize {
-        usize::try_from(self.total).map_or(self.buf.len(), |t| t.min(self.buf.len()))
+        usize::try_from(self.total).map_or(self.dictionary, |t| t.min(self.dictionary))
     }
 
     #[inline]
@@ -167,8 +176,8 @@ mod tests {
     fn run(limit: usize, seed: u64) {
         let mut rng = seed;
         let total = limit * 5 + 123;
-        let mut w = Window::new();
-        w.reserve(limit, total as u64).unwrap();
+        let mut w = Window::new(limit);
+        w.reserve(total as u64).unwrap();
         let mut m = Model(Vec::new());
         let mut flushed = 0usize;
         while m.0.len() < total {
@@ -208,8 +217,8 @@ mod tests {
 
     #[test]
     fn single_byte_pattern_repeats() {
-        let mut w = Window::new();
-        w.reserve(16, 100).unwrap();
+        let mut w = Window::new(16);
+        w.reserve(100).unwrap();
         w.put(7);
         w.copy_match(1, 9);
         let mut out = Vec::new();
@@ -219,8 +228,8 @@ mod tests {
 
     #[test]
     fn the_farthest_legal_distance_is_the_whole_ring() {
-        let mut w = Window::new();
-        w.reserve(16, 100).unwrap();
+        let mut w = Window::new(16);
+        w.reserve(100_000).unwrap();
         for i in 0..16u8 {
             w.put(i);
         }
@@ -229,16 +238,21 @@ mod tests {
         let mut out = Vec::new();
         w.read_into(16, 4, &mut out);
         assert_eq!(out, [0, 1, 2, 3]);
+        // The dictionary, not the longer ring, bounds the distance.
+        for _ in 0..100 {
+            w.put(9);
+        }
+        assert_eq!(w.max_distance(), 16);
     }
 
     #[test]
     fn grows_without_losing_history_until_it_reaches_the_limit() {
-        let mut w = Window::new();
-        w.reserve(1 << 20, 10).unwrap();
+        let mut w = Window::new(1 << 20);
+        w.reserve(10).unwrap();
         for i in 0..10u8 {
             w.put(i);
         }
-        w.reserve(1 << 20, 1000).unwrap();
+        w.reserve(1000).unwrap();
         w.copy_match(10, 30);
         let mut out = Vec::new();
         w.read_into(0, 40, &mut out);
@@ -249,8 +263,8 @@ mod tests {
 
     #[test]
     fn reset_forgets_history() {
-        let mut w = Window::new();
-        w.reserve(64, 64).unwrap();
+        let mut w = Window::new(64);
+        w.reserve(64).unwrap();
         w.put(1);
         w.reset();
         assert_eq!(w.total(), 0);
@@ -259,13 +273,17 @@ mod tests {
 
     #[test]
     fn write_to_joins_a_wrapped_range() {
-        let mut w = Window::new();
-        w.reserve(8, 100).unwrap();
-        for i in 0..12u8 {
-            w.put(i);
+        let mut w = Window::new(8);
+        w.reserve(100_000).unwrap();
+        let ring = 8 + SLACK;
+        for i in 0..ring as u64 + 4 {
+            w.put(i as u8);
         }
         let mut out = Vec::new();
-        w.write_to(6, 6, &mut out).unwrap();
-        assert_eq!(out, [6, 7, 8, 9, 10, 11]);
+        w.write_to(ring as u64 - 2, 6, &mut out).unwrap();
+        let want: Vec<u8> = (ring as u64 - 2..ring as u64 + 4)
+            .map(|i| i as u8)
+            .collect();
+        assert_eq!(out, want);
     }
 }

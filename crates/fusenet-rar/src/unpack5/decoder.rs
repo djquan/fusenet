@@ -27,9 +27,9 @@ const DC: usize = 64;
 const DC_EXTENDED: usize = 80;
 const MAX_TABLE_LEN: usize = NC + DC_EXTENDED + LDC + RC;
 
-/// Real archives never declare less than 128 KiB. A smaller dictionary would leave no room for
-/// the longest match plus the data held back for a filter.
-const MIN_WINDOW: usize = 64 * 1024;
+/// The smallest window RAR decodes with, whatever dictionary the header declares: `unrar`
+/// reaches back and accepts filter ranges up to 256 KiB even in a 128 KiB archive.
+const MIN_WINDOW: usize = 256 * 1024;
 const MAX_FILTER_LEN: usize = 0x40_0000;
 const MAX_PENDING_FILTERS: usize = 8192;
 /// Decoded bytes are written out in pieces of at most this size, so the window never holds
@@ -113,7 +113,7 @@ impl Unpack5 {
             } else {
                 DC
             },
-            window: Window::new(),
+            window: Window::new(limit),
             tables: Box::new(Tables {
                 code_lengths: Table::new(),
                 literals: Table::new(),
@@ -157,7 +157,7 @@ impl Unpack5 {
             return Ok(());
         }
         self.window
-            .reserve(self.limit, unpacked_size)
+            .reserve(unpacked_size)
             .map_err(|_| RarError::Io(io::ErrorKind::OutOfMemory.into()))?;
         let mut run = Run {
             size: unpacked_size,
@@ -355,10 +355,10 @@ impl Unpack5 {
         };
         let start = run.produced + offset;
         let end = start + len as u64;
-        // A range must lie inside the entry, after the previous filter, and fit the window
-        // together with the data that arrives while it is waiting.
-        let acceptable = (4..=MAX_FILTER_LEN).contains(&len)
-            && len <= self.limit / 2
+        // A range must lie inside the entry, after the previous filter, and be shorter than the
+        // window so it can wait there until it is complete.
+        let acceptable = len <= MAX_FILTER_LEN
+            && len < self.limit
             && start >= run.last_filter_end
             && end <= run.size
             && self.filters.len() < MAX_PENDING_FILTERS;
