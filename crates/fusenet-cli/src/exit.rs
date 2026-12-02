@@ -1,6 +1,6 @@
 //! Exit codes (PLAN 7.7) and the machine-readable names of failures.
 
-use fusenet::{JobError, JobReport, PostProcess, SubmitError};
+use fusenet::{JobError, JobReport, SubmitError};
 
 pub const OK: u8 = 0;
 pub const INTERNAL: u8 = 1;
@@ -36,10 +36,10 @@ pub fn for_job(error: &JobError) -> (u8, &'static str) {
     }
 }
 
-/// A finished job still exits 4 when segments are missing and nothing can repair them: the
-/// files are not what the post was. `DownloadOnly` asked for the files as they are.
-pub fn for_report(report: &JobReport, post_process: PostProcess) -> u8 {
-    if report.missing_segments() > 0 && post_process != PostProcess::DownloadOnly {
+/// A finished job still exits 4 when segments are missing: the files are not what the post
+/// was, and a script must be able to tell. Nothing can repair them yet.
+pub fn for_report(report: &JobReport) -> u8 {
+    if report.missing_segments() > 0 {
         INCOMPLETE
     } else {
         OK

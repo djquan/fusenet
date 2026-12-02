@@ -47,7 +47,8 @@ struct Inner {
     turn: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
-    running: Mutex<HashSet<JobId>>,
+    /// Shared with each job's guard, which must not keep the whole engine alive.
+    running: Arc<Mutex<HashSet<JobId>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -56,13 +57,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Frees a job id when the job's task ends.
 struct RunningGuard {
-    inner: Arc<Inner>,
+    running: Arc<Mutex<HashSet<JobId>>>,
     id: JobId,
 }
 
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        locked(&self.inner.running).remove(&self.id);
+        locked(&self.running).remove(&self.id);
     }
 }
 
@@ -109,7 +110,7 @@ impl Engine {
                 turn: Arc::new(Semaphore::new(1)),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
-                running: Mutex::new(HashSet::new()),
+                running: Arc::new(Mutex::new(HashSet::new())),
             }),
         })
     }
@@ -151,7 +152,7 @@ impl Engine {
             WorkDir::create(&work_dir, id, &nzb_bytes)
         })
         .await??;
-        Ok(self.start(
+        self.start(
             guard,
             Job {
                 id,
@@ -162,7 +163,7 @@ impl Engine {
                 work,
             },
             &nzb,
-        ))
+        )
     }
 
     fn claim(&self, id: JobId) -> Result<RunningGuard, SubmitError> {
@@ -170,12 +171,12 @@ impl Engine {
             return Err(SubmitError::AlreadyRunning { job: id });
         }
         Ok(RunningGuard {
-            inner: Arc::clone(&self.inner),
+            running: Arc::clone(&self.inner.running),
             id,
         })
     }
 
-    fn start(&self, guard: RunningGuard, job: Job, nzb: &Nzb) -> JobHandle {
+    fn start(&self, guard: RunningGuard, job: Job, nzb: &Nzb) -> Result<JobHandle, SubmitError> {
         let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
         let (events, first_events) = broadcast::channel(EVENT_BACKLOG);
         let initial = crate::events::Progress::new(
@@ -189,6 +190,7 @@ impl Engine {
                 warnings: nzb.warnings.len(),
             }));
         }
+        let work = job.work.clone();
         let (outcome_tx, outcome) = oneshot::channel();
         let handle = JobHandle {
             id: job.id,
@@ -215,20 +217,27 @@ impl Engine {
             },
         );
         let mut tasks = locked(&self.inner.tasks);
+        // `shutdown` raises the flag before it takes the tasks, so a job spawned while the lock
+        // is held either sees the flag here or is among the tasks `shutdown` waits for.
+        if *self.inner.shutdown.borrow() {
+            drop(tasks);
+            let _ = work.remove();
+            return Err(SubmitError::EngineShutDown);
+        }
         while tasks.try_join_next().is_some() {}
         tasks.spawn(async move {
             let _guard = guard;
             let result = scheduler.run().await;
             let _ = outcome_tx.send(result);
         });
-        handle
+        Ok(handle)
     }
 
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
     pub async fn shutdown(self) {
-        let _ = self.inner.shutdown.send(true);
+        self.inner.shutdown.send_replace(true);
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
         while tasks.join_next().await.is_some() {}
     }

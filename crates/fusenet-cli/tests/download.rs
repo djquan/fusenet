@@ -225,7 +225,7 @@ async fn missing_articles_without_par2_exit_4_and_keep_the_partial_files() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_articles_with_par2_leave_the_files_and_still_exit_4_until_repair_exists() {
+async fn missing_articles_leave_the_files_and_exit_4_with_par2_or_download_only_alike() {
     let source = post_with_par2();
     let rig = Rig::start(
         source.clone(),
@@ -256,10 +256,18 @@ async fn missing_articles_with_par2_leave_the_files_and_still_exit_4_until_repai
     let download_only = rig.download(&["--json", "--download-only"]).await;
     assert_eq!(
         download_only.code(),
-        0,
-        "download-only reports missing articles, it does not fail"
+        4,
+        "download-only still says the files are not whole"
     );
-    assert_eq!(download_only.last_event().get("missing").arr().len(), 1);
+    let done = download_only.last_event();
+    assert_eq!(done.event(), "completed");
+    assert_eq!(done.get("missing").arr().len(), 1);
+    assert!(
+        !done.get("message").str().contains("PAR2 repair"),
+        "{}",
+        done.get("message").str()
+    );
+    assert!(rig.output("movie.part1.rar").is_file());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -275,7 +283,7 @@ async fn a_corrupt_article_is_reported_as_missing_with_its_reason() {
     )
     .await;
     let run = rig.download(&["--json", "--download-only"]).await;
-    assert_eq!(run.code(), 0);
+    assert_eq!(run.code(), 4);
     let missing = run.last_event().get("missing").arr().to_vec();
     assert_eq!(missing.len(), 1);
     assert_eq!(missing[0].get("reason").str(), "corrupt_crcmismatch");

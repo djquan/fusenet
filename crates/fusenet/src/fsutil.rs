@@ -17,15 +17,28 @@ pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Copies to a temporary name beside `to`, so a copy that is cut short never sits under the
+/// final name, then puts it in place the way `move_file` does and removes the source.
 fn copy_then_remove(from: &Path, to: &Path) -> io::Result<()> {
+    let name = to
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let temp = to.with_file_name(format!(".{name}.{}.fusenet-partial", std::process::id()));
     let mut source = fs::File::open(from)?;
-    let mut target = OpenOptions::new().write(true).create_new(true).open(to)?;
-    if let Err(error) = io::copy(&mut source, &mut target) {
-        drop(target);
-        let _ = fs::remove_file(to);
-        return Err(error);
-    }
+    let mut target = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let copied = io::copy(&mut source, &mut target).and_then(|_| target.sync_all());
     drop(target);
+    let placed = copied.and_then(|()| match fs::hard_link(&temp, to) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) if to.exists() => Err(io::ErrorKind::AlreadyExists.into()),
+        Err(_) => fs::rename(&temp, to),
+    });
+    let _ = fs::remove_file(&temp);
+    placed?;
     fs::remove_file(from)
 }
 
@@ -84,6 +97,12 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"mine");
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["b", "c"], "no temporary file is left behind");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

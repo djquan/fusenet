@@ -285,7 +285,7 @@ impl Scheduler {
     }
 
     async fn drive(&mut self) -> Result<(), Stop> {
-        self.await_turn().await?;
+        let start_paused = self.await_turn().await?;
         self.started = Instant::now();
         self.enter(JobState::Downloading)?;
         if self.job.post_process != PostProcess::DownloadOnly {
@@ -295,9 +295,15 @@ impl Scheduler {
         }
         self.start_writers();
         self.start_connections();
+        if start_paused {
+            self.enter(JobState::Paused)?;
+        }
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            if *self.resources.shutdown.borrow() {
+                return Err(Stop::Interrupted);
+            }
             if self.state == JobState::Downloading && self.is_done() {
                 return Ok(());
             }
@@ -323,22 +329,32 @@ impl Scheduler {
         }
     }
 
-    /// Waits for the engine's turn. A queued job can be cancelled and interrupted.
-    async fn await_turn(&mut self) -> Result<(), Stop> {
+    /// Waits for the engine's turn. A queued job can be cancelled and interrupted, and can be
+    /// asked to pause: the answer says whether it was, so the job starts paused.
+    async fn await_turn(&mut self) -> Result<bool, Stop> {
         let turn = Arc::clone(&self.resources.turn).acquire_owned();
         tokio::pin!(turn);
+        let mut paused = false;
         loop {
+            if *self.resources.shutdown.borrow() {
+                return Err(Stop::Interrupted);
+            }
             tokio::select! {
                 permit = &mut turn => {
                     self.turn = Some(permit.map_err(|_| internal("the engine's queue closed"))?);
-                    return Ok(());
+                    return Ok(paused);
                 }
                 message = self.inbox.recv() => match message {
                     Some(Inbound::Control(Control::Cancel(ack))) => {
                         let _ = ack.send(());
                         return Err(Stop::Cancelled);
                     }
-                    Some(Inbound::Control(Control::Pause(ack) | Control::Resume(ack))) => {
+                    Some(Inbound::Control(Control::Pause(ack))) => {
+                        paused = true;
+                        let _ = ack.send(());
+                    }
+                    Some(Inbound::Control(Control::Resume(ack))) => {
+                        paused = false;
                         let _ = ack.send(());
                     }
                     Some(_) => {}

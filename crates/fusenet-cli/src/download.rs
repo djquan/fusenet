@@ -263,11 +263,16 @@ fn finish(
 ) -> u8 {
     match result {
         Ok(report) => {
-            let code = exit::for_report(&report, post_process);
+            let code = exit::for_report(&report);
             let missing = report.missing_segments();
             let message = (code != exit::OK).then(|| {
+                let repair = if post_process == PostProcess::DownloadOnly {
+                    ""
+                } else {
+                    " and PAR2 repair is not available yet"
+                };
                 format!(
-                    "{missing} segments are missing and PAR2 repair is not available yet, so the files in {} are damaged",
+                    "{missing} segments are missing{repair}, so the files in {} are damaged",
                     report.output_dir.display()
                 )
             });

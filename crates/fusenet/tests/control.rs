@@ -802,3 +802,130 @@ fn the_engine_refuses_what_it_cannot_do_yet_instead_of_ignoring_it() {
     plain.tls = TlsMode::None;
     assert!(Engine::new(config(vec![plain], None)).is_ok());
 }
+
+#[tokio::test]
+async fn a_job_paused_while_queued_starts_paused_and_runs_when_resumed() {
+    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let first = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let first_progress = first.progress();
+    until("the first job's bytes", || {
+        first_progress.borrow().bytes_done > 0
+    })
+    .await;
+    let second = rig
+        .engine
+        .submit(
+            variant(&rig.nzb(), "second"),
+            fusenet::JobOptions {
+                name: Some("second".into()),
+                ..rig.options(PostProcess::DownloadOnly)
+            },
+        )
+        .await
+        .unwrap();
+    let events = second.events();
+    second.pause().await;
+    rig.server.set_faults(Faults::default());
+    patiently(first.wait()).await.unwrap();
+    let progress = second.progress();
+    until("the second job to start", || {
+        progress.borrow().state == JobState::Paused
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        progress.borrow().bytes_done,
+        0,
+        "a paused job fetches nothing"
+    );
+    assert_eq!(
+        rig.server.stats().total_bodies(),
+        30,
+        "only the first job's articles were requested"
+    );
+    second.resume().await;
+    patiently(second.wait()).await.unwrap();
+    assert_eq!(
+        states(&drain(events).await),
+        [
+            (JobState::Queued, JobState::Downloading),
+            (JobState::Downloading, JobState::Paused),
+            (JobState::Paused, JobState::Downloading),
+            (JobState::Downloading, JobState::Completed)
+        ]
+    );
+    assert!(rig.scratch.out().join("second/a.bin").is_file());
+}
+
+#[tokio::test]
+async fn a_submit_that_races_shutdown_either_is_refused_or_is_stopped_by_it() {
+    for _ in 0..10 {
+        let rig = Rig::start(big_source(), slow(), false, 2).await;
+        let submitted = rig
+            .engine
+            .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly));
+        let (submitted, ()) = tokio::join!(submitted, rig.engine.clone().shutdown());
+        match submitted {
+            Err(SubmitError::EngineShutDown) => {}
+            Ok(handle) => {
+                let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
+                    .await
+                    .expect("the job outlived the shutdown that was supposed to stop it");
+                assert!(
+                    matches!(outcome, Err(JobError::Interrupted { .. })),
+                    "{outcome:?}"
+                );
+            }
+            Err(other) => panic!("{other}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn dropping_the_last_engine_stops_its_jobs_and_keeps_their_work_directories() {
+    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let Rig {
+        server,
+        engine,
+        scratch,
+        ..
+    } = rig;
+    let handle = engine
+        .submit(
+            big_source().nzb("news.test").into_bytes(),
+            fusenet::JobOptions {
+                name: Some("job".into()),
+                post_process: PostProcess::DownloadOnly,
+                ..fusenet::JobOptions::new(scratch.out())
+            },
+        )
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    until("some bytes", || progress.borrow().bytes_done > 0).await;
+    let work = scratch.work().join(handle.id().to_string());
+    drop(engine);
+    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
+        .await
+        .expect("the job kept running after its engine was dropped");
+    assert!(matches!(outcome, Err(JobError::Internal(_))), "{outcome:?}");
+    assert!(work.join("job.nzb").is_file());
+    drop(server);
+}
+
+#[tokio::test]
+async fn an_engine_that_never_ran_a_job_still_refuses_submits_after_shutdown() {
+    let rig = Rig::plain(files_source(&[("a.bin", 1_000)], 100_000)).await;
+    rig.engine.clone().shutdown().await;
+    let error = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, SubmitError::EngineShutDown), "{error}");
+    assert!(!rig.scratch.work().exists());
+}
