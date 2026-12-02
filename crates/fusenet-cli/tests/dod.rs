@@ -711,8 +711,8 @@ fn what_the_dead_run_left(rig: &Rig) -> Left {
 /// whenever the dead run left anything of its job: a job to continue, or the record of one that
 /// had finished. Exit 2 (`output_exists`) is right only when the dead run had finished in full
 /// and the kill came before it could exit, which a rerun cannot tell from a second download.
-fn check_rerun(left: &Left, rerun: &Run, case: &str, when: &str) -> bool {
-    let whole = left.output.as_ref() == Some(&expected_outputs(case));
+fn check_rerun(left: &Left, rerun: &Run, expected: &BTreeMap<String, String>, when: &str) -> bool {
+    let whole = left.output.as_ref() == Some(expected);
     match rerun.code() {
         0 => {}
         2 if whole && !left.job => return false,
@@ -765,7 +765,7 @@ async fn kill_after_the_download(case: &str, stage: &'static str, flags: &[&str]
             let left = what_the_dead_run_left(&rig);
             let rerun = run_binary(args, Vec::new()).await;
             let when = format!("{case} attempt {attempt}, killed {delay:?} after {stage}");
-            check_rerun(&left, &rerun, case, &when);
+            check_rerun(&left, &rerun, &expected_outputs(case), &when);
         } else {
             assert_eq!(first, Some(0), "{case} attempt {attempt}");
         }
@@ -920,7 +920,7 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
             let left = what_the_dead_run_left(&rig);
             let rerun = run_binary(args, Vec::new()).await;
             let when = format!("attempt {attempt}, killed {delay:?} after repairing");
-            check_rerun(&left, &rerun, case, &when);
+            check_rerun(&left, &rerun, &expected_outputs(case), &when);
         }
         assert_eq!(
             tree_hashes(&rig.out_dir()),
@@ -1032,13 +1032,13 @@ async fn dod7_a_publish_that_stops_half_way_is_finished_by_the_rerun_without_fet
     }
 }
 
-/// Starts the binary and kills it `delay` after its output directory appears, so the kill falls
-/// while the results move or while the job's directory is deleted. Returns the exit code, `None`
-/// if the signal ended the process. Blocks.
-fn kill_when_the_output_appears(
+/// Starts the binary and kills it once its output directory holds `placed` entries, so the
+/// kill falls while the results move. Returns the exit code, `None` if the signal ended the
+/// process. Blocks.
+fn kill_when_the_output_holds(
     args: &[String],
     output: &std::path::Path,
-    delay: Duration,
+    placed: usize,
 ) -> Option<i32> {
     let mut child = Command::new(fusenet_binary())
         .args(args)
@@ -1048,60 +1048,65 @@ fn kill_when_the_output_appears(
         .spawn()
         .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !output.exists() {
+    while std::fs::read_dir(output).map_or(0, Iterator::count) < placed {
         if let Some(status) = child.try_wait().unwrap() {
             return status.code();
         }
-        assert!(std::time::Instant::now() < deadline, "no output appeared");
-    }
-    let until = std::time::Instant::now() + delay;
-    while std::time::Instant::now() < until {
-        std::hint::spin_loop();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the output never filled"
+        );
     }
     let _ = child.kill();
     child.wait().unwrap().code()
 }
 
+/// Kills the binary after a random number of a post's 200 results are in the output, many
+/// times over. Publishing 200 files lasts long enough that the kill lands before the last one
+/// is placed, on any machine. However many were placed, the rerun finishes with the right bytes
+/// and fetches no article twice.
 #[tokio::test(flavor = "multi_thread")]
 async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cannot_finish() {
-    let case = "dod4-stored-multivolume";
+    const RESULTS: usize = 200;
+    let names: Vec<String> = (0..RESULTS).map(|n| format!("photo{n:03}.jpg")).collect();
+    let files: Vec<(&str, usize)> = names.iter().map(|name| (name.as_str(), 3_000)).collect();
     let mut random = Seeded(20_261_204);
     let (mut landed, mut partial, mut complete_already, mut finished_earlier) = (0, 0, 0, 0);
     for attempt in 0..24 {
-        let rig = Rig::plain(fixture_source(case, PART)).await;
+        let rig = Rig::plain(files_source(&files, 100_000)).await;
+        let expected: BTreeMap<String, String> = names
+            .iter()
+            .enumerate()
+            .map(|(file, name)| (name.clone(), hex(&rig.expected(file))))
+            .collect();
         let config = rig.config(&rig.setup());
         let args = rig.download_args(&config, &[]);
-        let delay = Duration::from_micros(random.between(0, 1_500));
+        let placed = random.between(1, RESULTS as u64 / 2) as usize;
         let first = {
             let args = args.clone();
             let output = rig.out_dir();
-            tokio::task::spawn_blocking(move || kill_when_the_output_appears(&args, &output, delay))
+            tokio::task::spawn_blocking(move || kill_when_the_output_holds(&args, &output, placed))
                 .await
                 .unwrap()
         };
         if first.is_some() {
             assert_eq!(first, Some(0), "attempt {attempt}");
-            assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+            assert_eq!(tree_hashes(&rig.out_dir()), expected);
             continue;
         }
         landed += 1;
         let left = what_the_dead_run_left(&rig);
-        let found = tree_hashes(&rig.out_dir());
-        if found == expected_outputs(case) {
+        if left.output.as_ref() == Some(&expected) {
             complete_already += 1;
         } else {
             partial += 1;
         }
         let rerun = run_binary(args, Vec::new()).await;
-        let when = format!("attempt {attempt}, killed {delay:?} after the output appeared");
-        if check_rerun(&left, &rerun, case, &when) {
+        let when = format!("attempt {attempt}, killed once {placed} results were in the output");
+        if check_rerun(&left, &rerun, &expected, &when) {
             finished_earlier += 1;
         }
-        assert_eq!(
-            tree_hashes(&rig.out_dir()),
-            expected_outputs(case),
-            "attempt {attempt}"
-        );
+        assert_eq!(tree_hashes(&rig.out_dir()), expected, "attempt {attempt}");
         assert_eq!(
             std::fs::read_dir(rig.out_dir())
                 .unwrap()
@@ -1114,12 +1119,26 @@ async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cann
             0,
             "attempt {attempt}: no temporary file is left in the output"
         );
+        let twice: Vec<_> = rig
+            .server
+            .stats()
+            .bodies
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .collect();
+        assert!(
+            twice.is_empty(),
+            "attempt {attempt}: fetched twice: {twice:?}"
+        );
     }
     println!(
         "publish: {landed} kills landed; {partial} left a target that was not whole, {complete_already} a whole one, {finished_earlier} reruns found the job finished"
     );
-    assert!(landed >= 12, "only {landed} of 24 kills landed");
-    assert!(partial >= 1, "no kill fell while the results were moving");
+    assert!(landed >= 20, "only {landed} of 24 kills landed");
+    assert!(
+        partial >= 20,
+        "only {partial} of {landed} kills fell while the results were moving"
+    );
 }
 
 /// A run that put every result in place and died while it deleted its work directory, which
@@ -1154,7 +1173,7 @@ async fn dod7_a_run_that_died_while_deleting_its_work_directory_is_finished_by_t
         output: Some(expected_outputs(case)),
         job: true,
     };
-    assert!(check_rerun(&left, &rerun, case, "rerun"));
+    assert!(check_rerun(&left, &rerun, &expected_outputs(case), "rerun"));
     let first_files = names(first.last_event().get("files"));
     assert_eq!(names(rerun.last_event().get("files")), first_files);
     assert_eq!(transitions(&rerun.events()), ["queued>completed"]);
