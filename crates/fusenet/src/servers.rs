@@ -23,6 +23,8 @@ pub(crate) struct ServerRuntime {
     pub(crate) priority: u8,
     pub(crate) connector: Arc<Connector>,
     pub(crate) max_connections: u16,
+    /// Requests each connection may have in flight.
+    pub(crate) pipeline_depth: usize,
 }
 
 /// Whether the job can use a server at all.
@@ -173,6 +175,12 @@ impl ServerState {
         }
     }
 
+    /// A connection that failed is no longer free, whatever room it had.
+    pub(crate) fn forget(&mut self, conn: ConnId) {
+        self.idle_linked.retain(|&idle| idle != conn);
+        self.idle_unlinked.retain(|&idle| idle != conn);
+    }
+
     /// An idle connection hung up.
     pub(crate) fn note_hung_up(&mut self, conn: ConnId) {
         if let Some(at) = self.idle_linked.iter().position(|&idle| idle == conn) {
@@ -219,6 +227,7 @@ mod tests {
             priority: 0,
             connector: Arc::new(Connector::new(address, None, Timeouts::default()).unwrap()),
             max_connections: 4,
+            pipeline_depth: 1,
         }
     }
 
@@ -346,5 +355,18 @@ mod tests {
         assert_eq!(server.take_idle(), Some(3));
         assert_eq!(server.take_idle(), None);
         assert!(!server.has_idle());
+    }
+
+    #[test]
+    fn a_forgotten_connection_is_not_handed_out() {
+        let mut server = server(3);
+        server.make_idle(0, true);
+        server.make_idle(1, false);
+        server.make_idle(2, true);
+        server.forget(0);
+        server.forget(1);
+        server.forget(7);
+        assert_eq!(server.take_idle(), Some(2));
+        assert_eq!(server.take_idle(), None);
     }
 }

@@ -120,6 +120,7 @@ impl Engine {
                 priority: server.priority,
                 connector: Arc::new(connector),
                 max_connections: server.max_connections,
+                pipeline_depth: usize::from(server.pipeline_depth),
             });
         }
         let pool = rayon::ThreadPoolBuilder::new()

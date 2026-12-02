@@ -62,6 +62,7 @@ impl Scheduler {
             Verdict::Disable => self.disable(server, failure.clone())?,
         }
         if let Some(slot) = self.slots.get_mut(conn) {
+            slot.cooling = true;
             slot.failures += 1;
             let key = mix(self.seed ^ mix(u64::from(server.get()) << 32 | conn as u64))
                 ^ u64::from(slot.failures);

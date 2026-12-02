@@ -7,9 +7,9 @@
 mod support;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use fusenet::{JobError, JobState, PostProcess};
+use fusenet::{JobError, JobEvent, JobState, PostProcess};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -282,5 +282,60 @@ async fn two_whole_files_gone_where_repair_rebuilds_one_leave_one_unaccounted_fo
             }
         ),
         "{error}"
+    );
+}
+
+#[tokio::test]
+async fn the_download_time_is_the_time_spent_downloading_recovery_volumes_included() {
+    let round_trip = Duration::from_millis(300);
+    let source = fixture("dod2-repair", &[]);
+    let lost = ids(&source, "alpha.bin")[2].clone();
+    let rig = Rig::start(
+        source,
+        Faults {
+            missing: [lost].into(),
+            latency: Some(round_trip),
+            ..Faults::default()
+        },
+        false,
+        4,
+    )
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let mut events = handle.events();
+    let watcher = tokio::spawn(async move {
+        let mut changes = Vec::new();
+        while let Some(event) = events.recv().await {
+            if let JobEvent::StateChanged { to, .. } = event {
+                changes.push((Instant::now(), to));
+            }
+        }
+        changes
+    });
+    let report = patiently(handle.wait()).await.unwrap();
+    let changes = watcher.await.unwrap();
+    assert!(report.repair.unwrap().slices_rebuilt > 0);
+    assert_eq!(
+        changes
+            .iter()
+            .filter(|(_, to)| *to == JobState::Downloading)
+            .count(),
+        2,
+        "the recovery volume was fetched after the download: {changes:?}"
+    );
+    let downloading: Duration = changes
+        .windows(2)
+        .filter(|pair| pair[0].1 == JobState::Downloading)
+        .map(|pair| pair[1].0 - pair[0].0)
+        .sum();
+    let reported = report.timings.download;
+    let gap = reported.max(downloading) - reported.min(downloading);
+    assert!(
+        gap < round_trip / 2,
+        "the job spent {downloading:?} downloading and reported {reported:?}"
     );
 }

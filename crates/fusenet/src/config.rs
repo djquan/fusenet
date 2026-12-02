@@ -59,7 +59,10 @@ pub struct ServerConfig {
     /// a lower value lacks the article, or cannot be reached. Servers with the same value share
     /// the work. A fill server opens connections only while there is something it is asked for.
     pub priority: u8,
-    /// Commands in flight per connection. Only 1 is supported yet.
+    /// `BODY` requests in flight per connection, 1 to [`MAX_PIPELINE_DEPTH`]. Above 1 the
+    /// connection asks for the next articles before the answer to the first is in (RFC 3977
+    /// section 3.5), which hides the round trip on a distant server. Each request in flight
+    /// holds a buffer the size of its article.
     pub pipeline_depth: u8,
 }
 
@@ -79,6 +82,9 @@ impl ServerConfig {
         }
     }
 }
+
+/// The deepest pipeline a server may be given.
+pub const MAX_PIPELINE_DEPTH: u8 = 64;
 
 /// A download speed limit in bytes per second. Never zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,9 +124,11 @@ pub enum ConfigError {
         /// The offending server.
         server: ServerId,
     },
-    /// `pipeline_depth` is not 1.
-    #[error("server {server} asks for a pipeline depth of {depth}; only 1 is supported yet")]
-    PipeliningUnsupported {
+    /// `pipeline_depth` is 0 or above [`MAX_PIPELINE_DEPTH`].
+    #[error(
+        "server {server} asks for a pipeline depth of {depth}; it must be 1 to {MAX_PIPELINE_DEPTH}"
+    )]
+    PipelineDepth {
         /// The offending server.
         server: ServerId,
         /// The depth it asked for.
@@ -176,8 +184,8 @@ impl Config {
             if server.max_connections == 0 {
                 return Err(ConfigError::NoConnections { server: id });
             }
-            if server.pipeline_depth != 1 {
-                return Err(ConfigError::PipeliningUnsupported {
+            if !(1..=MAX_PIPELINE_DEPTH).contains(&server.pipeline_depth) {
+                return Err(ConfigError::PipelineDepth {
                     server: id,
                     depth: server.pipeline_depth,
                 });
@@ -228,20 +236,23 @@ mod tests {
                 server: ServerId::new(0)
             })
         );
-        assert_eq!(
-            with(|s| s.pipeline_depth = 4),
-            Err(ConfigError::PipeliningUnsupported {
-                server: ServerId::new(0),
-                depth: 4
-            })
-        );
-        assert_eq!(
-            with(|s| s.pipeline_depth = 0),
-            Err(ConfigError::PipeliningUnsupported {
-                server: ServerId::new(0),
-                depth: 0
-            })
-        );
+        let deep = |depth| {
+            let mut s = server();
+            s.pipeline_depth = depth;
+            config(vec![s]).validate()
+        };
+        for depth in [1, 4, MAX_PIPELINE_DEPTH] {
+            assert_eq!(deep(depth), Ok(()), "{depth}");
+        }
+        for depth in [0, MAX_PIPELINE_DEPTH + 1, u8::MAX] {
+            assert_eq!(
+                deep(depth),
+                Err(ConfigError::PipelineDepth {
+                    server: ServerId::new(0),
+                    depth
+                })
+            );
+        }
         assert_eq!(
             with(|s| s.host = "  ".into()),
             Err(ConfigError::NoHost {

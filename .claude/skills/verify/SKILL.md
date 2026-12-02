@@ -14,7 +14,7 @@ Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `openssl` (TLS doctor check onl
 ## Launch
 
 ```sh
-[FIXTURE=<case>] [PAYLOAD="name:bytes ..."] .claude/skills/verify/scripts/launch.sh [--backup] [--tls] [--slow BYTES_PER_SEC] [--missing ID] [--auth-fail] [--part-size BYTES]
+[FIXTURE=<case>] [PAYLOAD="name:bytes ..."] .claude/skills/verify/scripts/launch.sh [--backup] [--tls] [--slow BYTES_PER_SEC] [--missing ID] [--auth-fail] [--part-size BYTES] [--latency-ms MS]
 ```
 
 `--backup` also starts a second server with the same files and no faults and lists it in the config as `priority = 1`; the fault flags then apply to the first server only. `$RUN/backup-stats` and `$BACKUP_PORT` belong to it.
@@ -29,7 +29,7 @@ The server numbers the payload files by their position in the byte-order sort of
 
 The server is `crates/fusenet-testserver/examples/serve.rs`, a thin `main` over the real `TestServer`. It is an example, not a `[[bin]]`: it never ships or installs, and the library stays unchanged. The tests' in-process rig (`crates/fusenet-cli/tests/support`) cannot run standalone. `launch.sh` forwards its flags to it, and a bad flag prints its usage.
 
-Isolation: every launch gets its own port, work directory and run directory, so several runs can coexist. `launch.sh` moves the `target/verify-evidence/latest` symlink; with more than one run alive pass the run directory explicitly (`scripts/doctor.sh $RUN`) or `export RUN=...`. The server's counters (`$RUN/stats`) are cumulative from its start and refresh every 100 ms; journeys sleep before reading them. The file has `connections_opened`, `peak_connections`, `auth_successes`, `quits`, `bodies` (the total) and one `body <message-id>=<count>` line for each article that was asked for.
+Isolation: every launch gets its own port, work directory and run directory, so several runs can coexist. `launch.sh` moves the `target/verify-evidence/latest` symlink; with more than one run alive pass the run directory explicitly (`scripts/doctor.sh $RUN`) or `export RUN=...`. The server's counters (`$RUN/stats`) are cumulative from its start and refresh every 100 ms; journeys sleep before reading them. The file has `connections_opened`, `peak_connections`, `auth_successes`, `quits`, `bodies` (the total), `peak_unanswered` (the most requests one session held unanswered at once) and one `body <message-id>=<count>` line for each article that was asked for.
 
 ## Doctor
 
@@ -60,6 +60,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/unrepairable.sh [run]` | `FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" launch.sh --slow 2000000` plus `--missing 0.N@fusenet.test` for N from 1 to 15 | [unrepairable](features/unrepairable.md) |
 | `scripts/config-check.sh [run]` | `launch.sh` | [config-check](features/config-check.md) |
 | `scripts/config-check-auth.sh [run]` | `launch.sh --backup --auth-fail` | [config-check](features/config-check.md) |
+| `scripts/pipeline.sh [run]` | `PAYLOAD="big.bin:8000000" launch.sh --latency-ms 100 --part-size 100000` | [pipeline](features/pipeline.md) |
 
 `scripts/all.sh [script.sh ...]` runs every row above one after another (launch, doctor, journey, cleanup) and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
 

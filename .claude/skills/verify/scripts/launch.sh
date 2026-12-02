@@ -8,7 +8,8 @@
 #                                         RAR volumes, obfuscated names), with that case's hashes as the
 #                                         expected output. Articles are 10000 bytes unless --part-size
 #                                         says otherwise. PAYLOAD then adds random files to the case.
-#   serve options: --tls --slow BYTES_PER_SEC --missing ID --auth-fail --part-size BYTES
+#   serve options: --tls --slow BYTES_PER_SEC --latency-ms MS --missing ID --auth-fail
+#                  --part-size BYTES
 #   --backup   also start a second server with the same files and no faults, and list it in
 #              the config as a priority 1 server; the faults above apply to the first server only
 set -euo pipefail
