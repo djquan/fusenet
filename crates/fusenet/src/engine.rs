@@ -10,7 +10,7 @@ use fusenet_nzb::Nzb;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
-use crate::config::{Config, ConfigError};
+use crate::config::{ByteRate, Config, ConfigError};
 use crate::error::SubmitError;
 use crate::events::{JobEvent, JobWarning};
 use crate::ids::{JobId, ServerId};
@@ -48,6 +48,7 @@ struct Inner {
     /// By server id, which is the server's position in the configuration.
     servers: Vec<ServerRuntime>,
     tuning: Tuning,
+    rate_limit: Option<ByteRate>,
     turn: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
@@ -118,6 +119,7 @@ impl Engine {
                 work_dir: config.work_dir,
                 servers,
                 tuning: config.tuning,
+                rate_limit: config.rate_limit,
                 turn: Arc::new(Semaphore::new(1)),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
@@ -217,6 +219,7 @@ impl Engine {
             turn: Arc::clone(&self.inner.turn),
             shutdown: self.inner.shutdown.subscribe(),
             tuning: self.inner.tuning.clone(),
+            rate_limit: self.inner.rate_limit,
         };
         let scheduler = Scheduler::new(
             job,

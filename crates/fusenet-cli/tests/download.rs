@@ -407,16 +407,8 @@ async fn a_password_in_a_config_others_can_read_earns_a_warning_but_still_works(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn things_the_engine_cannot_do_yet_are_refused_with_exit_2() {
+async fn a_rate_that_is_not_a_rate_exits_2_in_the_flag_and_in_the_config() {
     let rig = Rig::plain(files_source(&[("a.bin", 120_000)], 100_000)).await;
-    let rate = rig.download(&["--rate", "10MB/s", "--json"]).await;
-    assert_eq!(rate.code(), 2);
-    assert!(
-        rate.last_event()
-            .get("message")
-            .str()
-            .contains("not supported yet")
-    );
     let bad_rate = rig.download(&["--rate", "fast"]).await;
     assert_eq!(bad_rate.code(), 2);
     assert!(
@@ -424,15 +416,17 @@ async fn things_the_engine_cannot_do_yet_are_refused_with_exit_2() {
         "{}",
         bad_rate.stderr()
     );
-    let in_config = rig.config(&Setup {
-        extra: String::new(),
-        ..rig.setup()
-    });
+    let in_config = rig.config(&rig.setup());
     let text = std::fs::read_to_string(&in_config).unwrap();
-    std::fs::write(&in_config, format!("rate_limit = \"5MB/s\"\n{text}")).unwrap();
+    std::fs::write(&in_config, format!("rate_limit = \"quickly\"\n{text}")).unwrap();
     let limited = rig.download_with(&in_config, &[], &[]).await;
     assert_eq!(limited.code(), 2);
-    assert!(limited.stderr().contains("not supported yet"));
+    assert!(
+        limited.stderr().contains("rate_limit"),
+        "{}",
+        limited.stderr()
+    );
+    assert_eq!(rig.server.stats().connections_opened, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -605,4 +599,50 @@ async fn a_closed_stdout_ends_the_process_with_the_io_exit_code_instead_of_a_pan
     assert_eq!(code, Some(7), "{stderr}");
     assert!(stderr.contains("cannot write to stdout"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rate_flag_holds_the_download_to_the_limit() {
+    let rig = Rig::plain(files_source(&[("a.bin", 4 * 1024 * 1024)], 512 * 1024)).await;
+    let started = std::time::Instant::now();
+    let run = rig
+        .download(&["--json", "--download-only", "--rate", "1MiB/s"])
+        .await;
+    let took = started.elapsed();
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(sha256_file(&rig.output("a.bin")), rig.expected(0));
+    assert!(
+        took >= std::time::Duration::from_millis(3300),
+        "4 MiB at 1 MiB/s took only {took:?}"
+    );
+    assert!(took < std::time::Duration::from_secs(8), "{took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
+    let rig = Rig::plain(files_source(&[("a.bin", 3 * 1024 * 1024)], 512 * 1024)).await;
+    let config = rig.config(&rig.setup());
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("rate_limit = \"1MiB/s\"\n{text}")).unwrap();
+    let started = std::time::Instant::now();
+    let slow = rig
+        .download_with(&config, &["--json", "--download-only"], &[])
+        .await;
+    assert_eq!(slow.code(), 0, "{}", slow.stderr());
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(2200),
+        "{:?}",
+        started.elapsed()
+    );
+    std::fs::remove_dir_all(rig.scratch.out()).unwrap();
+    let started = std::time::Instant::now();
+    let fast = rig
+        .download_with(
+            &config,
+            &["--json", "--download-only", "--rate", "500MiB/s"],
+            &[],
+        )
+        .await;
+    assert_eq!(fast.code(), 0, "{}", fast.stderr());
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }

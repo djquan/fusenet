@@ -17,9 +17,8 @@ pub struct Config {
     pub servers: Vec<ServerConfig>,
     /// Where in-progress jobs live, one directory per job.
     pub work_dir: PathBuf,
-    /// Cap on the download speed. Not supported yet: setting it makes [`Engine::new`] fail.
-    ///
-    /// [`Engine::new`]: crate::Engine::new
+    /// Cap on the download speed, counted in bytes read from the servers, over all of them.
+    /// It is held to the nearest article: a job may run one article ahead of the average.
     pub rate_limit: Option<ByteRate>,
     /// Timeouts, retries and backoff. The defaults suit a download.
     pub tuning: Tuning,
@@ -94,7 +93,7 @@ impl ByteRate {
 }
 
 /// Why [`Engine::new`](crate::Engine::new) refused a [`Config`]. Options that are not
-/// implemented yet are errors here, not settings that silently do nothing.
+/// implemented are errors here, not settings that silently do nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConfigError {
@@ -115,9 +114,6 @@ pub enum ConfigError {
         /// The offending server.
         server: ServerId,
     },
-    /// `rate_limit` is set.
-    #[error("limiting the download rate is not supported yet")]
-    RateLimitUnsupported,
     /// `pipeline_depth` is not 1.
     #[error("server {server} asks for a pipeline depth of {depth}; only 1 is supported yet")]
     PipeliningUnsupported {
@@ -152,9 +148,6 @@ pub enum ConfigError {
 impl Config {
     /// Checks everything that does not need the network.
     pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        if self.rate_limit.is_some() {
-            return Err(ConfigError::RateLimitUnsupported);
-        }
         match self.servers.len() {
             0 => return Err(ConfigError::NoServers),
             count if count > MAX_SERVERS => {
@@ -253,7 +246,11 @@ mod tests {
         );
         let mut limited = config(vec![server()]);
         limited.rate_limit = ByteRate::new(1_000_000);
-        assert_eq!(limited.validate(), Err(ConfigError::RateLimitUnsupported));
+        assert_eq!(
+            limited.validate(),
+            Ok(()),
+            "a rate limit is a setting like any other"
+        );
     }
 
     #[test]

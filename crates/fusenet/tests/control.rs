@@ -791,26 +791,19 @@ async fn an_nzb_that_needed_repair_says_so() {
 }
 
 #[test]
-fn the_engine_refuses_what_it_cannot_do_yet_instead_of_ignoring_it() {
+fn the_engine_refuses_a_config_it_cannot_use_instead_of_ignoring_it() {
     let base = || ServerConfig::new("127.0.0.1", 119);
-    let config = |servers: Vec<ServerConfig>, rate_limit| Config {
-        rate_limit,
-        ..Config::new(servers, "w")
-    };
+    let config = |servers: Vec<ServerConfig>| Config::new(servers, "w");
     let refused = |config| Engine::new(config).unwrap_err();
-    assert_eq!(refused(config(vec![], None)), ConfigError::NoServers);
+    assert_eq!(refused(config(vec![])), ConfigError::NoServers);
     assert_eq!(
-        refused(config(vec![base(); 17], None)),
+        refused(config(vec![base(); 17])),
         ConfigError::TooManyServers { count: 17, max: 16 }
-    );
-    assert_eq!(
-        refused(config(vec![base()], fusenet::ByteRate::new(1_000_000))),
-        ConfigError::RateLimitUnsupported
     );
     let mut deep = base();
     deep.pipeline_depth = 8;
     assert_eq!(
-        refused(config(vec![deep], None)),
+        refused(config(vec![deep])),
         ConfigError::PipeliningUnsupported {
             server: ServerId::new(0),
             depth: 8
@@ -819,12 +812,12 @@ fn the_engine_refuses_what_it_cannot_do_yet_instead_of_ignoring_it() {
     let mut bad_name = ServerConfig::new("not a valid tls name", 563);
     bad_name.tls = TlsMode::Implicit;
     assert!(matches!(
-        refused(config(vec![bad_name], None)),
+        refused(config(vec![bad_name])) ,
         ConfigError::Tls { server, .. } if server == ServerId::new(0)
     ));
     let mut plain = base();
     plain.tls = TlsMode::None;
-    assert!(Engine::new(config(vec![plain], None)).is_ok());
+    assert!(Engine::new(config(vec![plain])).is_ok());
 }
 
 #[tokio::test]

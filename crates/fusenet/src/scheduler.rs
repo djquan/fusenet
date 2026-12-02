@@ -19,12 +19,14 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::buffers::BufferPool;
+use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 use crate::finish;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
 use crate::layout::{self, Placed};
+use crate::limiter::TokenBucket;
 use crate::messages::{
     Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Phase,
     WriteReport, WriterCommand,
@@ -65,6 +67,7 @@ pub(crate) struct Resources {
     pub(crate) turn: Arc<Semaphore>,
     pub(crate) shutdown: watch::Receiver<bool>,
     pub(crate) tuning: Tuning,
+    pub(crate) rate_limit: Option<ByteRate>,
 }
 
 /// The job's channels, made by `submit` so the handle exists before the scheduler runs.
@@ -221,6 +224,9 @@ pub(crate) struct Scheduler {
     started: Instant,
     /// When an article last arrived or was answered for, or the job last started or resumed.
     last_progress: Instant,
+    limiter: Option<TokenBucket>,
+    /// While the speed limit holds the next article back, when it lets it go.
+    rate_wait: Option<Instant>,
     /// Decides the jitter of backoffs. Differs between processes, so engines that fail
     /// together do not retry together.
     seed: u64,
@@ -284,6 +290,9 @@ impl Scheduler {
         let initial = Progress::new(JobState::Queued, counters.bytes_total, plan.segments_total);
         let _ = wiring.progress.send_replace(initial);
         let tuning = resources.tuning.clone();
+        let limiter = resources
+            .rate_limit
+            .map(|rate| TokenBucket::new(rate, Instant::now()));
         let mut scheduler = Self {
             job,
             resources,
@@ -312,6 +321,8 @@ impl Scheduler {
             meter: RateMeter::new(),
             started: Instant::now(),
             last_progress: Instant::now(),
+            limiter,
+            rate_wait: None,
             seed: RandomState::new().hash_one(0u8),
         };
         scheduler.refresh(Instant::now());
@@ -490,6 +501,7 @@ impl Scheduler {
             }
             Inbound::Ready { conn, finished } => {
                 self.counters.fetching = self.counters.fetching.saturating_sub(1);
+                self.charge_actual(&finished);
                 self.answered(conn);
                 self.finished(conn, finished)?;
                 self.make_idle(conn);
@@ -497,6 +509,7 @@ impl Scheduler {
             }
             Inbound::Failed { conn, failed } => {
                 self.counters.fetching = self.counters.fetching.saturating_sub(1);
+                self.settle_rate(failed.segment, failed.wire_bytes);
                 self.failed(conn, failed)?;
                 self.assign()?;
             }
@@ -614,6 +627,7 @@ impl Scheduler {
     fn assign(&mut self) -> Result<(), Stop> {
         let now = Instant::now();
         self.housekeeping(now);
+        self.rate_wait = None;
         if self.state != JobState::Downloading {
             return Ok(());
         }
@@ -622,6 +636,10 @@ impl Scheduler {
             let at = server.get() as usize;
             while self.servers[at].available(now) && self.servers[at].has_idle() {
                 if !self.pool.has_room() {
+                    return Ok(());
+                }
+                if let Some(wait) = self.limiter.as_mut().and_then(|bucket| bucket.wait(now)) {
+                    self.rate_wait = Some(now + wait);
                     return Ok(());
                 }
                 let Some(segment) = self.queue.next_for(server, self.outranking[at]) else {
@@ -648,6 +666,9 @@ impl Scheduler {
             return Err(internal("the buffer pool has no room after saying it has"));
         };
         self.table.start(segment, server)?;
+        if let Some(bucket) = &mut self.limiter {
+            bucket.take(listed.1);
+        }
         let file = &self.job.plan.files[segment.file.index()];
         let assignment = Assignment {
             segment,
@@ -670,6 +691,33 @@ impl Scheduler {
             Some(Err(TrySendError::Closed(_) | TrySendError::Full(_))) | None => Err(internal(
                 "a free connection did not take the article it was given",
             )),
+        }
+    }
+
+    /// The article that `finished` reports cost what it cost; the limit was charged the NZB's
+    /// size for it.
+    fn charge_actual(&mut self, finished: &Finished) {
+        let (Finished::Decoded {
+            segment,
+            wire_bytes,
+            ..
+        }
+        | Finished::Missing {
+            segment,
+            wire_bytes,
+            ..
+        }) = finished;
+        self.settle_rate(*segment, *wire_bytes);
+    }
+
+    fn settle_rate(&mut self, segment: SegRef, wire_bytes: u64) {
+        if self.limiter.is_none() {
+            return;
+        }
+        if let Ok((_, listed)) = self.listed_segment(segment)
+            && let Some(bucket) = &mut self.limiter
+        {
+            bucket.settle(listed, wire_bytes);
         }
     }
 
@@ -887,6 +935,10 @@ impl Scheduler {
         if self.state != JobState::Downloading || self.counters.unresolved == 0 {
             return Ok(());
         }
+        if self.rate_wait.is_some() {
+            self.last_progress = Instant::now();
+            return Ok(());
+        }
         if Instant::now().duration_since(self.last_progress) < self.tuning.stall_limit {
             return Ok(());
         }
@@ -918,7 +970,12 @@ impl Scheduler {
             .filter(|&until| until > now);
         let stall = (self.state == JobState::Downloading && self.counters.unresolved > 0)
             .then(|| self.last_progress + self.tuning.stall_limit);
-        backoffs.into_iter().chain(penalties).chain(stall).min()
+        backoffs
+            .into_iter()
+            .chain(penalties)
+            .chain(stall)
+            .chain(self.rate_wait)
+            .min()
     }
 
     /// A segment that will not be in its file.

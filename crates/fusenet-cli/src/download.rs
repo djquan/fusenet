@@ -44,7 +44,7 @@ pub struct DownloadArgs {
     /// Keep the PAR2 and archive files in the output. Nothing deletes them yet.
     #[arg(long)]
     keep: bool,
-    /// Limit the download speed, like `50MB/s`. Not supported yet.
+    /// Limit the download speed, like `50MB/s`. Overrides `rate_limit` in the config file.
     #[arg(long)]
     rate: Option<String>,
     /// Print one JSON event per line on stdout instead of a progress bar.
