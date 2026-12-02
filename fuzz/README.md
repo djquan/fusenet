@@ -46,3 +46,29 @@ for d in fixtures/rar/*/; do
   done
 done
 ```
+
+## par2_scan
+
+Scans arbitrary bytes as one PAR2 file, merges the scan into a recovery set, and when that works
+checks the invariants the engine relies on: slice counts match file lengths, every recovery block
+lies inside the input, `identify` and `candidates` agree, and `verify_file` runs over the input as
+file content. Each input runs twice: as given, and with the MD5 of every packet that is framed well
+enough to find recomputed, because a mutated packet otherwise dies at its checksum before the body
+parsers see it.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run par2_scan -- -max_total_time=300 -rss_limit_mb=512 -max_len=65536
+```
+
+Seed the corpus from the fixtures (the PAR2 files of every case):
+
+```sh
+mkdir -p fuzz/corpus/par2_scan
+for d in fixtures/par2/*/; do
+  c=$(basename "$d")
+  for f in "$d"*; do
+    [ -f "$f" ] && [ "$(head -c 4 "$f")" = PAR2 ] && cp "$f" "fuzz/corpus/par2_scan/$c--$(basename "$f")"
+  done
+done
+```
