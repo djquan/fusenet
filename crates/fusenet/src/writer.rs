@@ -129,7 +129,7 @@ impl Writer {
         let mut candidate = name.to_owned();
         for attempt in 1..=MOVE_ATTEMPTS {
             let to = self.files_dir.join(&candidate);
-            match move_file(from, &to, &|| false) {
+            match move_file(from, &to) {
                 Ok(()) => return Ok(to),
                 Err(error)
                     if error.kind() == io::ErrorKind::AlreadyExists && attempt < MOVE_ATTEMPTS =>

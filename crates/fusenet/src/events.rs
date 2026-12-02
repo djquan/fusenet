@@ -30,8 +30,8 @@ pub struct Progress {
     pub segments_missing: u32,
     /// Connections that are open right now.
     pub connections_active: u16,
-    /// How far verification, repair or extraction has come. Always `None` until those stages
-    /// exist.
+    /// How far verification, repair or extraction has come, from 0 to 1. `None` outside those
+    /// stages.
     pub stage_fraction: Option<f32>,
 }
 
@@ -94,6 +94,13 @@ pub enum JobEvent {
         segments: u32,
         /// How many decoded bytes they are.
         bytes: u64,
+    },
+    /// Verification found damage that PAR2 recovery blocks can repair, or cannot.
+    RepairPlanned {
+        /// Slices to rebuild, each needing one recovery block.
+        blocks_needed: u32,
+        /// Recovery blocks the post offers, downloaded or not.
+        blocks_available: u32,
     },
     /// Something the user may want to know that did not stop the job.
     Warning(JobWarning),
@@ -173,6 +180,9 @@ pub enum JobWarning {
         /// What the OS said.
         reason: String,
     },
+    /// The post has PAR2 files but none holds a usable recovery set, so nothing could be
+    /// verified. Per-article checksums are all that vouch for the files.
+    NoUsableRecoveryData,
     /// An observer fell behind, so events were dropped. State is still correct in
     /// [`Progress`].
     EventsDropped {

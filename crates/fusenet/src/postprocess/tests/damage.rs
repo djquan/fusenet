@@ -1,0 +1,344 @@
+//! Missing and corrupt articles, and what PAR2 does about them.
+
+use std::fs;
+
+use super::classes::{DOD2, PAYLOAD};
+use super::support::{Rig, bad_slices, expected, failure, finished, hashes, names};
+use crate::error::{JobError, RepairFailure};
+use crate::events::JobEvent;
+use crate::options::PostProcess;
+use crate::postprocess::{PostOutcome, Stage};
+
+/// The posted sizes of dod2-repair's files and the geometry the README states for them.
+const ALPHA: usize = 150_000;
+const BETA: usize = 70_000;
+const GAMMA: usize = 30_000;
+const SLICE: usize = 8_000;
+const PART: usize = 10_000;
+
+fn drop_parts(rig: &mut Rig, name: &str, length: usize, parts: &[usize]) {
+    for &part in parts {
+        rig.drop_bytes(name, (part - 1) * PART..(part * PART).min(length));
+    }
+}
+
+fn slices(length: usize, parts: &[usize]) -> usize {
+    bad_slices(length, SLICE, PART, parts).len()
+}
+
+/// Losing article 3 of alpha.bin and article 2 of beta.bin at 10000 bytes an article.
+fn repairable(rig: &mut Rig) -> u32 {
+    drop_parts(rig, "alpha.bin", ALPHA, &[3]);
+    drop_parts(rig, "beta.bin", BETA, &[2]);
+    (slices(ALPHA, &[3]) + slices(BETA, &[2])) as u32
+}
+
+#[test]
+fn the_readme_geometry_gives_the_slices_it_states() {
+    assert_eq!(bad_slices(ALPHA, SLICE, PART, &[3]), [2, 3]);
+    assert_eq!(bad_slices(BETA, SLICE, PART, &[2]), [1, 2]);
+    assert_eq!(bad_slices(ALPHA, SLICE, PART, &[3, 4]), [2, 3, 4]);
+    assert_eq!(bad_slices(GAMMA, SLICE, PART, &[1]), [0, 1]);
+    assert_eq!(slices(ALPHA, &(1..=15).collect::<Vec<_>>()), 19);
+}
+
+#[test]
+fn dropped_articles_are_repaired_and_the_result_is_byte_identical() {
+    let mut rig = Rig::new("repair");
+    rig.add_case(DOD2);
+    let lost = repairable(&mut rig);
+    assert_eq!(lost, 4);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(recorder.stages(), [Stage::Verify, Stage::Repair]);
+    assert!(recorder.events().contains(&JobEvent::RepairPlanned {
+        blocks_needed: 4,
+        blocks_available: 15,
+    }));
+    assert_eq!(done.report.damaged_files, 2);
+    let repaired = done.report.repaired.unwrap();
+    assert_eq!(repaired.slices_repaired, 4);
+    assert_eq!(repaired.files_touched, 2);
+    let fractions = recorder.fractions();
+    assert!(
+        fractions.iter().all(|(_, f)| f.last() == Some(&1.0)),
+        "{fractions:?}"
+    );
+    assert_eq!(rig.listing(), PAYLOAD);
+}
+
+#[test]
+fn a_flipped_byte_nobody_reported_is_found_by_content() {
+    let mut rig = Rig::new("flip");
+    rig.add_case(DOD2);
+    rig.flip_byte("alpha.bin", 77_777);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(done.report.repaired.unwrap().slices_repaired, 1);
+}
+
+#[test]
+fn a_file_that_never_arrived_is_rebuilt_whole_under_its_par2_name() {
+    let mut rig = Rig::new("missing-file");
+    rig.add_case_except(DOD2, &["beta.bin"]);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert!(recorder.events().contains(&JobEvent::RepairPlanned {
+        blocks_needed: 9,
+        blocks_available: 15,
+    }));
+    assert_eq!(rig.listing(), PAYLOAD);
+}
+
+#[test]
+fn bytes_past_the_end_of_a_file_are_cut_off_without_any_recovery_block() {
+    let mut rig = Rig::new("oversize");
+    rig.add_case(DOD2);
+    let path = rig.path("gamma.txt");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"trailing junk");
+    fs::write(&path, bytes).unwrap();
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(done.report.repaired.unwrap().slices_repaired, 0);
+}
+
+#[test]
+fn repair_mode_repairs_too_and_stops_there() {
+    let mut rig = Rig::new("repair-mode");
+    rig.add_case(DOD2);
+    repairable(&mut rig);
+    let (outcome, recorder) = rig.run(PostProcess::Repair);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(recorder.stages(), [Stage::Verify, Stage::Repair]);
+}
+
+#[test]
+fn verify_mode_reports_the_damage_and_changes_nothing() {
+    let mut rig = Rig::new("verify-damaged");
+    rig.add_case(DOD2);
+    repairable(&mut rig);
+    let before = fs::read(rig.path("alpha.bin")).unwrap();
+    let (outcome, recorder) = rig.run(PostProcess::Verify);
+    assert!(matches!(
+        failure(outcome),
+        JobError::Damaged {
+            files: 2,
+            blocks_needed: 4,
+            blocks_available: 15
+        }
+    ));
+    assert_eq!(recorder.stages(), [Stage::Verify]);
+    assert_eq!(fs::read(rig.path("alpha.bin")).unwrap(), before);
+    assert_eq!(rig.listing().len(), 8);
+}
+
+#[test]
+fn a_recovery_block_with_valid_framing_and_wrong_data_fails_the_repair_it_would_have_ruined() {
+    use md5::{Digest, Md5};
+    let mut rig = Rig::new("bad-recovery");
+    rig.add_case(DOD2);
+    repairable(&mut rig);
+    let path = rig.path("post.vol00+1.par2");
+    let mut bytes = fs::read(&path).unwrap();
+    let marker = b"PAR 2.0\0RecvSlic";
+    let at = bytes
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .unwrap()
+        - 48;
+    let length = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().unwrap()) as usize;
+    bytes[at + length - 5] ^= 0xff;
+    let md5 = Md5::digest(&bytes[at + 32..at + length]);
+    bytes[at + 16..at + 32].copy_from_slice(&md5);
+    fs::write(&path, bytes).unwrap();
+    let before = rig.listing();
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(
+        matches!(
+            error,
+            JobError::RepairFailed {
+                reason: RepairFailure::BadRecoveryData { .. }
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        rig.listing(),
+        before,
+        "nothing is deleted when repair fails"
+    );
+}
+
+/// Downloads the index and the 1-block volume, and leaves the others to be asked for.
+fn lean(rig: &mut Rig) {
+    for name in ["post.par2", "post.vol00+1.par2"]
+        .into_iter()
+        .chain(PAYLOAD)
+    {
+        rig.add(DOD2, name);
+    }
+    rig.skip(DOD2, "post.vol01+2.par2", 2);
+    rig.skip(DOD2, "post.vol03+4.par2", 4);
+    rig.skip(DOD2, "post.vol07+8.par2", 8);
+}
+
+#[test]
+fn skipped_volumes_are_asked_for_the_cheapest_way_and_repair_resumes_when_they_arrive() {
+    let mut rig = Rig::new("need-volumes");
+    lean(&mut rig);
+    repairable(&mut rig);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let outcome = processor.run(&recorder.observer()).unwrap();
+    let PostOutcome::NeedRecoveryVolumes { volumes, shortfall } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(shortfall, 3);
+    assert_eq!(volumes, [rig.skipped_named("post.vol03+4.par2")]);
+    assert_eq!(recorder.stages(), [Stage::Verify], "no repair started");
+    assert_eq!(rig.listing().len(), 5, "nothing was touched");
+
+    processor.volumes_arrived(rig.deliver(&volumes));
+    let done = match processor.run(&recorder.observer()).unwrap() {
+        PostOutcome::Finished(done) => done,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(
+        recorder.stages(),
+        [Stage::Verify, Stage::Verify, Stage::Repair]
+    );
+    let planned: Vec<JobEvent> = recorder
+        .events()
+        .into_iter()
+        .filter(|event| matches!(event, JobEvent::RepairPlanned { .. }))
+        .collect();
+    assert_eq!(
+        planned,
+        [JobEvent::RepairPlanned {
+            blocks_needed: 4,
+            blocks_available: 15
+        }],
+        "the plan is announced once however many rounds it takes"
+    );
+    assert_eq!(
+        rig.listing(),
+        PAYLOAD,
+        "the fetched volume is cleaned up with the rest"
+    );
+}
+
+#[test]
+fn the_volumes_asked_for_are_the_cheapest_set_that_covers_the_shortfall() {
+    let mut rig = Rig::new("cover");
+    lean(&mut rig);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[3, 4]);
+    drop_parts(&mut rig, "beta.bin", BETA, &[2]);
+    drop_parts(&mut rig, "gamma.txt", GAMMA, &[1]);
+    assert_eq!(
+        slices(ALPHA, &[3, 4]) + slices(BETA, &[2]) + slices(GAMMA, &[1]),
+        7
+    );
+    let outcome = rig.run(PostProcess::Unpack).0.unwrap();
+    let PostOutcome::NeedRecoveryVolumes { volumes, shortfall } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(shortfall, 6);
+    assert_eq!(
+        volumes,
+        [
+            rig.skipped_named("post.vol01+2.par2"),
+            rig.skipped_named("post.vol03+4.par2")
+        ]
+    );
+}
+
+#[test]
+fn a_requested_volume_that_arrives_damaged_makes_the_processor_ask_again() {
+    let mut rig = Rig::new("damaged-volume");
+    lean(&mut rig);
+    repairable(&mut rig);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let PostOutcome::NeedRecoveryVolumes { volumes, .. } =
+        processor.run(&recorder.observer()).unwrap()
+    else {
+        panic!("expected a request");
+    };
+    assert_eq!(volumes, [rig.skipped_named("post.vol03+4.par2")]);
+
+    let mut arrived = rig.deliver(&volumes);
+    let bytes = fs::read(&arrived[0].path).unwrap();
+    let mut hurt = bytes.clone();
+    hurt[2_000..].fill(0);
+    fs::write(&arrived[0].path, hurt).unwrap();
+    arrived[0].missing_segments = 3;
+    processor.volumes_arrived(arrived);
+    let PostOutcome::NeedRecoveryVolumes { volumes, shortfall } =
+        processor.run(&recorder.observer()).unwrap()
+    else {
+        panic!("expected a second request");
+    };
+    assert_eq!(shortfall, 3, "the damaged volume added no blocks");
+    assert_eq!(volumes, [rig.skipped_named("post.vol07+8.par2")]);
+
+    processor.volumes_arrived(rig.deliver(&volumes));
+    match processor.run(&recorder.observer()).unwrap() {
+        PostOutcome::Finished(done) => assert_eq!(hashes(&done.results), expected(DOD2)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn more_damage_than_the_whole_post_can_repair_fails_with_exact_counts() {
+    let mut rig = Rig::new("unrepairable");
+    lean(&mut rig);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &(1..=15).collect::<Vec<_>>());
+    let before = rig.listing();
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    match failure(outcome) {
+        JobError::Unrepairable { needed, available } => {
+            assert_eq!((needed, available), (19, 15));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(recorder.events().contains(&JobEvent::RepairPlanned {
+        blocks_needed: 19,
+        blocks_available: 15,
+    }));
+    assert_eq!(rig.listing(), before);
+}
+
+#[test]
+fn when_every_volume_was_downloaded_the_counts_are_the_same() {
+    let mut rig = Rig::new("unrepairable-full");
+    rig.add_case(DOD2);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &(1..=15).collect::<Vec<_>>());
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(matches!(
+        error,
+        JobError::Unrepairable {
+            needed: 19,
+            available: 15
+        }
+    ));
+}
+
+#[test]
+fn damage_one_block_beyond_the_post_is_unrepairable_and_exactly_the_post_is_not() {
+    let mut rig = Rig::new("at-the-limit");
+    rig.add_case(DOD2);
+    let mut lost = 0;
+    for part in [1, 4, 7, 10, 13] {
+        lost += slices(ALPHA, &[part]);
+    }
+    assert_eq!(lost, 10);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[1, 4, 7, 10, 13]);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(names(&done.results), PAYLOAD);
+}

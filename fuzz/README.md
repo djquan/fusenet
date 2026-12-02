@@ -52,7 +52,9 @@ done
 Scans arbitrary bytes as one PAR2 file, merges the scan into a recovery set, and when that works
 checks the invariants the engine relies on: slice counts match file lengths, every recovery block
 lies inside the input, `identify` and `candidates` agree, and `verify_file` runs over the input as
-file content. Each input runs twice: as given, and with the MD5 of every packet that is framed well
+file content. It also plans repairs of the first slices (and of every slice of a set of at most
+eight) as if they were lost, and runs them against zero-filled inputs with the fuzz input as the
+recovery volume; the plan must agree with its report and nothing may panic. Each input runs twice: as given, and with the MD5 of every packet that is framed well
 enough to find recomputed, because a mutated packet otherwise dies at its checksum before the body
 parsers see it.
 

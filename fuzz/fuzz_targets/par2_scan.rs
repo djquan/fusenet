@@ -1,12 +1,103 @@
 #![no_main]
 
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
-use fusenet_par2::{RecoverySet, scan};
+use fusenet_par2::{
+    DamageReport, FileDescription, FileState, RecoverySet, RepairOptions, RepairStorage, scan,
+};
 use libfuzzer_sys::fuzz_target;
 use md5::{Digest, Md5};
 
 const MAGIC: &[u8; 8] = b"PAR2\0PKT";
+
+/// Input files that read as zeros, and the fuzz input as the one recovery volume.
+struct Zeros<'a>(&'a [u8]);
+
+impl RepairStorage for Zeros<'_> {
+    type Reader = Cursor<Vec<u8>>;
+    type Writer = Cursor<Vec<u8>>;
+
+    fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Self::Reader>> {
+        let length = usize::try_from(file.length).unwrap_or(0);
+        Ok(Some(Cursor::new(vec![0; length])))
+    }
+
+    fn open_output(&mut self, file: &FileDescription) -> io::Result<Self::Writer> {
+        let length = usize::try_from(file.length).unwrap_or(0);
+        Ok(Cursor::new(vec![0; length]))
+    }
+
+    fn open_recovery(&mut self, _source: usize) -> io::Result<Self::Reader> {
+        Ok(Cursor::new(self.0.to_vec()))
+    }
+}
+
+/// Plans and runs repairs of the first few slices, or of every slice of a small set, as if they
+/// were lost. The recovery data is whatever the input holds, so the rebuilt slices rarely match
+/// their checksums; the invariants are that nothing panics and a plan agrees with its report.
+fn exercise_repair(set: &RecoverySet, data: &[u8]) {
+    let mut first_slices = 0u32;
+    let few: Vec<_> = set
+        .files
+        .iter()
+        .map(|f| {
+            let take = f.slices.len().min(3 - first_slices as usize);
+            first_slices += take as u32;
+            let bad_slices = (0..take as u32).collect();
+            (
+                f.id,
+                FileState::Damaged {
+                    bad_slices,
+                    oversize: false,
+                },
+            )
+        })
+        .collect();
+    let all: Vec<_> = set
+        .files
+        .iter()
+        .map(|f| (f.id, FileState::Missing))
+        .collect();
+    let reports = [
+        DamageReport {
+            files: few,
+            blocks_needed: first_slices,
+            blocks_available: 0,
+        },
+        DamageReport {
+            files: all,
+            blocks_needed: set.total_slices(),
+            blocks_available: 0,
+        },
+    ];
+    let small =
+        set.slice_size <= 1 << 16 && set.files.iter().map(|f| f.length).sum::<u64>() <= 1 << 20;
+    for report in &reports {
+        if report.blocks_needed > 8 {
+            continue;
+        }
+        let Ok(plan) = set.plan_repair(report) else {
+            continue;
+        };
+        assert_eq!(plan.blocks_needed(), report.blocks_needed);
+        assert_eq!(plan.blocks_used().len() as u32, plan.blocks_needed());
+        assert!(plan.blocks_used().iter().all(|b| b.exponent < 65535));
+        assert!(
+            plan.blocks_used()
+                .windows(2)
+                .all(|w| w[0].exponent < w[1].exponent)
+        );
+        if small {
+            let options = RepairOptions {
+                chunk_size: 1000,
+                memory_limit: 1 << 20,
+            };
+            if let Ok(stats) = set.repair(&plan, &mut Zeros(data), &options) {
+                assert_eq!(stats.slices_repaired, plan.blocks_needed());
+            }
+        }
+    }
+}
 
 /// Scans, merges and verifies `data`, checking the invariants the engine relies on.
 fn exercise(data: &[u8]) {
@@ -20,11 +111,17 @@ fn exercise(data: &[u8]) {
     };
     assert!(set.slice_size >= 4 && set.slice_size.is_multiple_of(4));
     for file in &set.files {
-        assert_eq!(file.slices.len() as u64, file.length.div_ceil(set.slice_size));
+        assert_eq!(
+            file.slices.len() as u64,
+            file.length.div_ceil(set.slice_size)
+        );
         assert_eq!(set.file(file.id).map(|f| f.id), Some(file.id));
         let candidates = set.candidates(file.hash_16k, file.length).count();
         assert!(candidates >= 1);
-        assert_eq!(set.identify(file.hash_16k, file.length).is_some(), candidates == 1);
+        assert_eq!(
+            set.identify(file.hash_16k, file.length).is_some(),
+            candidates == 1
+        );
     }
     for block in &set.recovery_blocks {
         assert_eq!(block.source, 0);
@@ -36,6 +133,7 @@ fn exercise(data: &[u8]) {
             let _ = set.verify_file(file.id, Cursor::new(data));
         }
     }
+    exercise_repair(&set, data);
 }
 
 /// Recomputes the MD5 of every packet that is framed well enough to find, so mutated inputs get

@@ -1,0 +1,8 @@
+File: "beta.txt" - no data found.
+Target: "alpha.bin" - missing.
+Target: "docs/delta.bin" - missing.
+Target: "gamma.dat" - found.
+Repair is required.
+Repair is not possible.
+You need 1 more recovery blocks to be able to repair.
+exit status: 2

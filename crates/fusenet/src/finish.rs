@@ -2,10 +2,11 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use crate::fsutil::move_file;
+use crate::fsutil::move_file_unless;
 use crate::messages::WriteFailure;
+use crate::postprocess::ResultFile;
 use crate::workdir::WorkDir;
 
 /// Why files did not reach the output directory.
@@ -17,25 +18,65 @@ pub(crate) enum PublishError {
 }
 
 /// Moves `sources` into `target`, which is created if needed, and removes the job's work
-/// directory. Returns where each file ended up, in the order given.
-///
-/// An existing `target` is accepted only if it is empty, and no file replaces another: the
-/// engine never overwrites.
-///
-/// `cancelled` is asked before each file and, while a file is copied between filesystems,
-/// between chunks. When it says yes the files already moved are deleted and `target` is removed
-/// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
-/// left for the caller, who is about to delete it.
+/// directory. Returns where each file ended up, in the order given. See [`publish_results`].
 pub(crate) fn publish(
     work: &WorkDir,
     target: &Path,
     sources: &[PathBuf],
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<PathBuf>, PublishError> {
+    let results = sources
+        .iter()
+        .map(|source| {
+            let name = source.file_name().ok_or_else(|| {
+                PublishError::Failed(WriteFailure {
+                    path: source.clone(),
+                    source: io::Error::new(io::ErrorKind::InvalidInput, "a file has no name"),
+                })
+            })?;
+            Ok(ResultFile {
+                path: source.clone(),
+                relative: PathBuf::from(name),
+            })
+        })
+        .collect::<Result<Vec<_>, PublishError>>()?;
+    publish_results(work, target, &results, cancelled)
+}
+
+/// Moves each result to its relative path under `target`, which is created if needed, and
+/// removes the job's work directory. Returns where each file ended up, in the order given.
+///
+/// An existing `target` is accepted only if it is empty, and no file replaces another: the
+/// engine never overwrites. A relative path that is not plain components is refused before
+/// anything moves, so no result can leave `target`.
+///
+/// `cancelled` is asked before each file and, while a file is copied between filesystems,
+/// between chunks. When it says yes the files already moved are deleted and `target` is removed
+/// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
+/// left for the caller, who is about to delete it.
+pub(crate) fn publish_results(
+    work: &WorkDir,
+    target: &Path,
+    results: &[ResultFile],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<PathBuf>, PublishError> {
     let fail = |path: &Path| {
         let path = path.to_owned();
         move |source| PublishError::Failed(WriteFailure { path, source })
     };
+    for result in results {
+        let plain = !result.relative.as_os_str().is_empty()
+            && result
+                .relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)));
+        if !plain {
+            return Err(fail(&result.relative)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a result's path is not inside the output directory",
+            )));
+        }
+    }
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(fail(parent))?;
     }
@@ -50,37 +91,50 @@ pub(crate) fn publish(
         }
         Err(error) => return Err(fail(target)(error)),
     };
-    let mut placed: Vec<PathBuf> = Vec::with_capacity(sources.len());
-    for source in sources {
+    let mut placed: Vec<PathBuf> = Vec::with_capacity(results.len());
+    for result in results {
+        let to = target.join(&result.relative);
         let moved = if cancelled() {
             Err(io::ErrorKind::Interrupted.into())
         } else {
-            let name = source
-                .file_name()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a file has no name"));
-            name.and_then(|name| {
-                let to = target.join(name);
-                move_file(source, &to, cancelled).map(|()| to)
-            })
+            match to.parent() {
+                Some(parent) => fs::create_dir_all(parent),
+                None => Ok(()),
+            }
+            .and_then(|()| move_file_unless(&result.path, &to, cancelled))
         };
         match moved {
-            Ok(to) => placed.push(to),
+            Ok(()) => placed.push(to),
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
-                for path in &placed {
-                    let _ = fs::remove_file(path);
-                }
-                if made {
-                    let _ = fs::remove_dir(target);
-                }
+                take_back(target, &placed, made);
                 return Err(PublishError::Cancelled);
             }
-            Err(error) => return Err(fail(source)(error)),
+            Err(error) => return Err(fail(&to)(error)),
         }
     }
     if let Err(error) = work.remove() {
         tracing::warn!(dir = %work.root.display(), %error, "could not remove the work directory");
     }
     Ok(placed)
+}
+
+/// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
+/// and `target` itself if the publish made it.
+fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
+    for path in placed {
+        let _ = fs::remove_file(path);
+    }
+    if made {
+        let _ = fs::remove_dir_all(target);
+        return;
+    }
+    for path in placed {
+        for directory in path.ancestors().skip(1) {
+            if directory == target || fs::remove_dir(directory).is_err() {
+                break;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +234,86 @@ mod tests {
         assert!(target.is_dir(), "an empty directory that was there stays");
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         assert!(work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn nested_results_make_their_directories_and_move_in_the_order_given() {
+        let base = scratch("nested");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let results: Vec<ResultFile> = ["x/y/a", "b", "x/c"]
+            .iter()
+            .zip(&sources)
+            .map(|(relative, path)| ResultFile {
+                path: path.clone(),
+                relative: PathBuf::from(relative),
+            })
+            .collect();
+        let target = base.join("out/release");
+        let placed = publish_results(&work, &target, &results, &|| false).unwrap();
+        assert_eq!(
+            placed,
+            [target.join("x/y/a"), target.join("b"), target.join("x/c")]
+        );
+        assert_eq!(fs::read(target.join("x/y/a")).unwrap(), b"1");
+        assert_eq!(fs::read(target.join("x/c")).unwrap(), b"3");
+        assert!(!work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_result_that_would_leave_the_output_directory_is_refused_before_anything_moves() {
+        for hostile in ["../escape", "/etc/escape", "a/../../escape", "", "."] {
+            let base = scratch("hostile");
+            let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+            let results = vec![
+                ResultFile {
+                    path: sources[0].clone(),
+                    relative: PathBuf::from("fine"),
+                },
+                ResultFile {
+                    path: sources[1].clone(),
+                    relative: PathBuf::from(hostile),
+                },
+            ];
+            let target = base.join("out");
+            let Err(PublishError::Failed(failure)) =
+                publish_results(&work, &target, &results, &|| false)
+            else {
+                panic!("{hostile:?} was not refused");
+            };
+            assert_eq!(
+                failure.source.kind(),
+                io::ErrorKind::InvalidInput,
+                "{hostile:?}"
+            );
+            assert!(sources[0].exists() && sources[1].exists(), "{hostile:?}");
+            assert!(!target.exists(), "{hostile:?}");
+            assert!(!base.join("escape").exists());
+            fs::remove_dir_all(&base).unwrap();
+        }
+    }
+
+    #[test]
+    fn two_results_for_one_path_do_not_overwrite_each_other() {
+        let base = scratch("twice");
+        let (work, sources) = job(&base, &[("a", b"first"), ("b", b"second")]);
+        let results: Vec<ResultFile> = sources
+            .iter()
+            .map(|path| ResultFile {
+                path: path.clone(),
+                relative: PathBuf::from("same"),
+            })
+            .collect();
+        let target = base.join("out");
+        let Err(PublishError::Failed(failure)) =
+            publish_results(&work, &target, &results, &|| false)
+        else {
+            panic!("the second result was not refused");
+        };
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(target.join("same")).unwrap(), b"first");
+        assert_eq!(fs::read(&sources[1]).unwrap(), b"second");
         fs::remove_dir_all(&base).unwrap();
     }
 }

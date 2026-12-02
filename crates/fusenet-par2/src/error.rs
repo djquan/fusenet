@@ -69,3 +69,71 @@ pub enum Inconsistency {
     #[error("the set has too many slices")]
     TooManySlices,
 }
+
+/// Why planning or running a repair failed.
+///
+/// Callers match on the variant; none of the messages are meant to be parsed.
+#[derive(Debug, thiserror::Error)]
+pub enum RepairError {
+    /// Fewer usable recovery blocks exist than slices are lost. Nothing was read or written.
+    #[error("repair needs {needed} recovery blocks, {available} are usable")]
+    Unrepairable {
+        /// Slices to rebuild: bad slices plus every slice of missing files.
+        needed: u32,
+        /// Recovery blocks the set has with an exponent the format allows (below 65535).
+        available: u32,
+    },
+    /// Enough recovery blocks exist, but every choice among them leaves some lost slices
+    /// undetermined. The spec's matrix is not invertible for every set of exponents.
+    #[error("the usable recovery blocks determine only {rank} of {needed} lost slices")]
+    Singular {
+        /// Slices to rebuild.
+        needed: u32,
+        /// How many of them the blocks determine.
+        rank: u32,
+    },
+    /// The set has more input slices than the format gives constants for.
+    #[error("the set has {slices} slices, repair supports at most 32768")]
+    TooManySlices {
+        /// Slices in the set.
+        slices: u32,
+    },
+    /// More slices are lost than one repair solves. The work grows with the cube of this number
+    /// and the memory with its square.
+    #[error("{lost} lost slices, repair solves at most {max} at once")]
+    TooManyLost {
+        /// Slices to rebuild.
+        lost: u32,
+        /// [`MAX_LOST_SLICES`](crate::MAX_LOST_SLICES).
+        max: u32,
+    },
+    /// The damage report is not a report of this recovery set.
+    #[error("the damage report does not match the recovery set: {reason}")]
+    ReportMismatch {
+        /// What differed.
+        reason: &'static str,
+    },
+    /// The plan was made for another recovery set.
+    #[error("the repair plan belongs to recovery set {plan}, not {set}")]
+    PlanMismatch {
+        /// The set the plan was made for.
+        plan: SetId,
+        /// The set repair was called on.
+        set: SetId,
+    },
+    /// A file that the report calls present, or partly present, could not be opened.
+    #[error("input file {0} is gone")]
+    InputMissing(FileId),
+    /// A rebuilt slice does not match the checksum the set records for it, so the recovery data
+    /// or an input slice it was combined with is wrong. The bytes were still written.
+    #[error("rebuilt slice {slice} of file {file} does not match its checksum")]
+    ChecksumMismatch {
+        /// The file the slice belongs to.
+        file: FileId,
+        /// Index of the slice within the file.
+        slice: u32,
+    },
+    /// Reading or writing failed.
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+}

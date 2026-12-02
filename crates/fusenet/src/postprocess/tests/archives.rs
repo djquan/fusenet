@@ -1,0 +1,514 @@
+//! RAR sets: unpacking, passwords, and everything that must fail without losing a file.
+
+use std::fs;
+use std::path::Path;
+
+use fusenet_rar::Unsupported;
+
+use super::support::{Rig, expected, failure, finished, fixture_dir, hashes, names, sha256_hex};
+use crate::error::{ExtractFailure, JobError, UnsupportedReason};
+use crate::events::JobEvent;
+use crate::options::PostProcess;
+use crate::postprocess::Stage;
+
+const STORED: &str = "e2e/dod4-stored-multivolume";
+const PASSWORD: &str = "fusenet-test-pw";
+
+fn extracted_dir(rig: &Rig) -> std::path::PathBuf {
+    rig.work.root.join("extracted")
+}
+
+/// A failed job leaves every file where it was, and nothing of its own.
+fn assert_untouched(rig: &Rig, before: &[String]) {
+    assert_eq!(rig.listing(), before);
+    assert!(
+        !extracted_dir(rig).exists(),
+        "the staging directory is removed"
+    );
+}
+
+#[test]
+fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted() {
+    let mut rig = Rig::new("stored");
+    rig.add_case(STORED);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(STORED));
+    assert_eq!(
+        names(&done.results),
+        ["movie.bin", "readme.txt", "sub/extra.bin"]
+    );
+    assert_eq!(done.removed.len(), 9);
+    assert!(rig.listing().is_empty());
+    assert_eq!(recorder.stages(), [Stage::Verify, Stage::Extract]);
+    assert_eq!(done.report.extracted_files, 3);
+    assert_eq!(done.report.extracted_bytes, 224_000);
+    for result in &done.results {
+        assert!(result.path.starts_with(extracted_dir(&rig)), "{result:?}");
+        assert!(result.path.is_file());
+    }
+    let extract = &recorder.fractions()[1];
+    assert_eq!(extract.0, Stage::Extract);
+    assert_eq!(extract.1.last(), Some(&1.0));
+    assert!(extract.1.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
+fn repair_mode_does_not_unpack_and_keeps_the_volumes_as_results() {
+    let mut rig = Rig::new("repair-mode-rar");
+    rig.add_case(STORED);
+    let done = finished(rig.run(PostProcess::Repair).0);
+    assert_eq!(
+        names(&done.results),
+        [
+            "archive.part1.rar",
+            "archive.part2.rar",
+            "archive.part3.rar",
+            "archive.part4.rar"
+        ]
+    );
+    assert_eq!(done.removed.len(), 5, "only the PAR2 files");
+    assert!(!extracted_dir(&rig).exists());
+}
+
+#[test]
+fn keeping_intermediates_keeps_the_volumes_and_the_par2_files_beside_the_unpacked_files() {
+    let mut rig = Rig::new("keep-rar");
+    rig.keep_intermediates = true;
+    rig.add_case(STORED);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(done.results.len(), 3 + 4 + 5);
+    assert!(done.removed.is_empty());
+}
+
+#[test]
+fn a_damaged_volume_is_repaired_before_it_is_unpacked() {
+    let mut rig = Rig::new("repair-then-unpack");
+    rig.add_case(STORED);
+    rig.drop_bytes("archive.part2.rar", 20_000..30_000);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(STORED));
+    assert_eq!(
+        recorder.stages(),
+        [Stage::Verify, Stage::Repair, Stage::Extract]
+    );
+}
+
+fn password_case(
+    case: &str,
+    password: Option<&str>,
+) -> (Rig, Result<crate::postprocess::PostOutcome, JobError>) {
+    let mut rig = Rig::new("password");
+    rig.add_case(case);
+    rig.password = password.map(str::to_owned);
+    let outcome = rig.run(PostProcess::Unpack).0;
+    (rig, outcome)
+}
+
+#[test]
+fn a_password_protected_set_unpacks_with_the_password_in_either_encryption_mode() {
+    for case in ["e2e/dod5-password-headers", "e2e/dod5-password-data"] {
+        let recorded = fs::read_to_string(fixture_dir(case).join("password.txt")).unwrap();
+        assert_eq!(recorded.trim_end(), PASSWORD);
+        let (rig, outcome) = password_case(case, Some(PASSWORD));
+        let done = finished(outcome);
+        assert_eq!(hashes(&done.results), expected(case), "{case}");
+        assert!(rig.listing().is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn a_missing_password_is_reported_and_nothing_is_deleted_or_left_behind() {
+    for case in ["e2e/dod5-password-headers", "e2e/dod5-password-data"] {
+        let (rig, outcome) = password_case(case, None);
+        assert!(
+            matches!(failure(outcome), JobError::PasswordRequired),
+            "{case}"
+        );
+        let mut before = rig.listing();
+        before.sort();
+        assert_eq!(before.len(), 6, "two volumes and four PAR2 files, {case}");
+        assert!(!extracted_dir(&rig).exists());
+    }
+}
+
+#[test]
+fn a_wrong_password_is_reported_before_anything_is_deleted_or_published() {
+    for case in ["e2e/dod5-password-headers", "e2e/dod5-password-data"] {
+        let (rig, outcome) = password_case(case, Some("not the password"));
+        assert!(
+            matches!(failure(outcome), JobError::WrongPassword),
+            "{case}"
+        );
+        assert_eq!(rig.listing().len(), 6, "{case}");
+        assert!(!extracted_dir(&rig).exists());
+    }
+}
+
+#[test]
+fn compressed_rar5_and_solid_rar4_sets_unpack_natively() {
+    for case in ["e2e/dod9-rar5-compressed", "e2e/dod9-rar4-solid"] {
+        let mut rig = Rig::new("compressed");
+        rig.add_case(case);
+        let done = finished(rig.run(PostProcess::Unpack).0);
+        assert_eq!(hashes(&done.results), expected(case), "{case}");
+        assert_eq!(done.removed.len(), 3 + 4, "{case}");
+    }
+}
+
+#[test]
+fn an_archive_inside_an_archive_is_a_result_and_is_not_unpacked() {
+    let mut rig = Rig::new("nested");
+    rig.add_case("e2e/nested-archive");
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(names(&done.results), ["inner.rar", "top.txt"]);
+    assert_eq!(hashes(&done.results), expected("e2e/nested-archive"));
+}
+
+#[test]
+fn rar_sets_unpack_without_par2_data_by_their_own_checksums() {
+    for (case, volumes) in [
+        ("rar/rar5-stored-multivolume", 5),
+        ("rar/rar4-stored-multivolume-old-naming", 4),
+        ("rar/rar4-stored-multivolume-part-naming", 4),
+        ("rar/rar4-lz-solid-multivolume", 4),
+        ("rar/rar5-compressed-multivolume", 0),
+    ] {
+        let mut rig = Rig::new("plain-rar");
+        rig.add_case(case);
+        let done = finished(rig.run(PostProcess::Unpack).0);
+        assert_eq!(hashes(&done.results), expected(case), "{case}");
+        if volumes > 0 {
+            assert_eq!(done.removed.len(), volumes, "{case}");
+        }
+    }
+}
+
+#[test]
+fn volumes_with_names_that_follow_no_scheme_are_one_set_whatever_order_they_come_in() {
+    let case = "rar/rar5-stored-multivolume";
+    let mut rig = Rig::new("hex-volumes");
+    for (hex, name) in [
+        ("d1c0", "archive.part4.rar"),
+        ("04ab", "archive.part1.rar"),
+        ("9e77", "archive.part5.rar"),
+        ("33f1", "archive.part2.rar"),
+        ("b00b", "archive.part3.rar"),
+    ] {
+        rig.add_as(case, name, hex);
+    }
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(case));
+    assert!(rig.listing().is_empty());
+}
+
+#[test]
+fn two_sets_in_one_job_both_unpack() {
+    let mut rig = Rig::new("two-sets-rar");
+    rig.add_as("rar/rar5-stored", "archive.rar", "first.rar");
+    for name in ["archive.rar", "archive.r00", "archive.r01", "archive.r02"] {
+        rig.add_as(
+            "rar/rar4-stored-multivolume-old-naming",
+            name,
+            &name.replace("archive", "second"),
+        );
+    }
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    let want_first = expected("rar/rar5-stored");
+    let want_second = expected("rar/rar4-stored-multivolume-old-naming");
+    let got = hashes(&done.results);
+    assert_eq!(got.len(), want_first.len() + want_second.len());
+    for hash in want_first.values().chain(want_second.values()) {
+        assert!(got.values().any(|got| got == hash), "{hash}");
+    }
+}
+
+#[test]
+fn paths_that_collide_get_numbers_and_nothing_is_overwritten() {
+    let mut rig = Rig::new("collide");
+    rig.add_as("rar/rar5-stored", "archive.rar", "one.rar");
+    rig.add_as("rar/rar5-stored", "archive.rar", "two.rar");
+    rig.add_bytes(
+        "alpha.bin",
+        b"a plain file that holds the name an entry wants",
+    );
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(
+        names(&done.results),
+        [
+            "alpha.1.bin",
+            "alpha.2.bin",
+            "alpha.bin",
+            "beta.1.txt",
+            "beta.txt"
+        ]
+    );
+    let got = hashes(&done.results);
+    let want = expected("rar/rar5-stored");
+    assert_eq!(
+        got["alpha.bin"],
+        sha256_hex(b"a plain file that holds the name an entry wants")
+    );
+    assert_eq!(got["alpha.1.bin"], want["alpha.bin"]);
+    assert_eq!(got["alpha.2.bin"], want["alpha.bin"]);
+    assert_eq!(got["beta.txt"], want["beta.txt"]);
+    assert_eq!(got["beta.1.txt"], want["beta.txt"]);
+}
+
+fn expect_failure(case: &str, check: impl FnOnce(&JobError)) {
+    let mut rig = Rig::new("failure");
+    rig.add_case_except(case, &[]);
+    let before = rig.listing();
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    check(&error);
+    assert_untouched(&rig, &before);
+}
+
+#[test]
+fn a_set_missing_a_volume_fails_naming_the_volume_and_keeps_every_file() {
+    expect_failure(
+        "rar/rar5-damaged-missing-middle-volume",
+        |error| match error {
+            JobError::ExtractFailed {
+                archive,
+                reason: ExtractFailure::MissingVolume { volume },
+            } => {
+                assert_eq!(archive, "archive.part1.rar");
+                assert_eq!(*volume, 2);
+            }
+            other => panic!("{other:?}"),
+        },
+    );
+}
+
+#[test]
+fn flipped_bytes_in_a_volume_fail_the_checksum_and_publish_nothing() {
+    expect_failure("rar/rar5-damaged-flipped-data", |error| {
+        assert!(
+            matches!(
+                error,
+                JobError::ExtractFailed {
+                    reason: ExtractFailure::ChecksumMismatch { .. },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    });
+}
+
+#[test]
+fn a_truncated_volume_fails_as_truncated() {
+    expect_failure("rar/rar5-damaged-truncated-volume", |error| {
+        assert!(
+            matches!(
+                error,
+                JobError::ExtractFailed {
+                    reason: ExtractFailure::Truncated,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    });
+}
+
+#[test]
+fn an_entry_that_would_leave_the_output_directory_fails_before_any_file_is_written() {
+    expect_failure("rar/rar5-traversal-parent", |error| {
+        assert!(
+            matches!(
+                error,
+                JobError::ExtractFailed {
+                    reason: ExtractFailure::UnsafeName { .. },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+    });
+}
+
+#[test]
+fn archives_the_unpacker_does_not_handle_are_unsupported_archives() {
+    let cases = [
+        ("rar/rar5-symlink", Unsupported::Symlink),
+        ("rar/rar4-legacy-v15", Unsupported::LegacyMethod),
+        ("rar/rar4-encrypted-data", Unsupported::Rar4Encryption),
+    ];
+    for (case, want) in cases {
+        expect_failure(case, |error| match error {
+            JobError::UnsupportedArchive {
+                reason: UnsupportedReason::Rar(got),
+            } => assert_eq!(*got, want, "{case}"),
+            other => panic!("{case}: {other:?}"),
+        });
+    }
+}
+
+#[test]
+fn a_dictionary_over_the_cap_is_unsupported() {
+    let mut rig = Rig::new("dictionary");
+    rig.add_case("rar/rar5-dict-256m");
+    rig.dictionary_cap = 64 << 20;
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(matches!(
+        error,
+        JobError::UnsupportedArchive {
+            reason: UnsupportedReason::Rar(Unsupported::DictionaryTooLarge)
+        }
+    ));
+}
+
+#[test]
+fn seven_zip_and_zip_archives_are_unsupported_and_other_zip_containers_are_files() {
+    let mut rig = Rig::new("seven-zip");
+    rig.add_bytes("a.7z", b"7z\xbc\xaf\x27\x1c\0\x04 and the rest");
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(matches!(
+        error,
+        JobError::UnsupportedArchive {
+            reason: UnsupportedReason::SevenZip
+        }
+    ));
+
+    let mut rig = Rig::new("zip");
+    rig.add_bytes("subs.zip", b"PK\x03\x04 and the rest");
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(matches!(
+        error,
+        JobError::UnsupportedArchive {
+            reason: UnsupportedReason::Zip
+        }
+    ));
+
+    let mut rig = Rig::new("epub");
+    rig.add_bytes("book.epub", b"PK\x03\x04 and the rest");
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(names(&done.results), ["book.epub"]);
+}
+
+#[test]
+fn a_stale_staging_directory_from_an_earlier_run_is_cleared_first() {
+    let mut rig = Rig::new("stale");
+    rig.add_case("rar/rar5-stored");
+    let stale = extracted_dir(&rig);
+    fs::create_dir_all(stale.join("old")).unwrap();
+    fs::write(stale.join("old/leftover"), b"x").unwrap();
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(names(&done.results), ["alpha.bin", "beta.txt"]);
+    assert!(!Path::new(&stale.join("old")).exists());
+}
+
+#[test]
+fn unpacking_reports_a_failure_before_publishing_so_no_output_exists_to_clean() {
+    let mut rig = Rig::new("no-output");
+    rig.add_case("rar/rar5-damaged-flipped-data");
+    let before = rig.listing();
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    assert!(outcome.is_err());
+    assert_eq!(recorder.stages(), [Stage::Verify, Stage::Extract]);
+    assert!(
+        !recorder
+            .events()
+            .iter()
+            .any(|event| matches!(event, JobEvent::FileRenamed { .. }))
+    );
+    assert_eq!(rig.listing(), before);
+}
+
+#[test]
+fn results_move_into_the_output_directory_with_their_directories_and_the_work_dir_goes() {
+    let mut rig = Rig::new("publish");
+    rig.add_case(STORED);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    let target = rig.scratch_path("out/release");
+    let placed =
+        crate::finish::publish_results(&rig.work, &target, &done.results, &|| false).unwrap();
+    assert_eq!(placed.len(), 3);
+    assert_eq!(
+        fs::read(target.join("sub/extra.bin")).unwrap().len(),
+        20_000
+    );
+    let mut got = std::collections::BTreeMap::new();
+    for (relative, path) in [
+        ("movie.bin", target.join("movie.bin")),
+        ("readme.txt", target.join("readme.txt")),
+        ("sub/extra.bin", target.join("sub/extra.bin")),
+    ] {
+        got.insert(relative.to_owned(), sha256_hex(&fs::read(path).unwrap()));
+    }
+    assert_eq!(got, expected(STORED));
+    assert!(!rig.work.root.exists());
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn a_processor_can_run_on_one_thread_and_resume_on_another() {
+    assert_send::<crate::postprocess::PostProcessor>();
+    assert_send::<Result<crate::postprocess::PostOutcome, JobError>>();
+    let mut rig = Rig::new("threads");
+    for name in [
+        "post.par2",
+        "post.vol00+1.par2",
+        "alpha.bin",
+        "beta.bin",
+        "gamma.txt",
+    ] {
+        rig.add("e2e/dod2-repair", name);
+    }
+    rig.skip("e2e/dod2-repair", "post.vol01+2.par2", 2);
+    rig.skip("e2e/dod2-repair", "post.vol03+4.par2", 4);
+    rig.skip("e2e/dod2-repair", "post.vol07+8.par2", 8);
+    rig.drop_bytes("alpha.bin", 20_000..30_000);
+    rig.drop_bytes("beta.bin", 10_000..20_000);
+    let processor = rig.processor(PostProcess::Unpack);
+    let (mut processor, volumes) = std::thread::spawn(move || {
+        let mut processor = processor;
+        let outcome = processor.run(&|_| {}).unwrap();
+        let crate::postprocess::PostOutcome::NeedRecoveryVolumes { volumes, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        (processor, volumes)
+    })
+    .join()
+    .unwrap();
+    processor.volumes_arrived(rig.deliver(&volumes));
+    let outcome = std::thread::spawn(move || processor.run(&|_| {}))
+        .join()
+        .unwrap();
+    assert_eq!(
+        hashes(&finished(outcome).results),
+        expected("e2e/dod2-repair")
+    );
+}
+
+#[test]
+fn a_failure_in_a_later_set_removes_what_the_earlier_set_unpacked_and_deletes_no_volume() {
+    let mut rig = Rig::new("second-set-fails");
+    rig.add_as("rar/rar5-stored", "archive.rar", "a-first.rar");
+    for name in [
+        "archive.part1.rar",
+        "archive.part2.rar",
+        "archive.part3.rar",
+        "archive.part4.rar",
+        "archive.part5.rar",
+    ] {
+        rig.add_as("rar/rar5-damaged-flipped-data", name, &format!("b-{name}"));
+    }
+    let before = rig.listing();
+    let error = failure(rig.run(PostProcess::Unpack).0);
+    assert!(
+        matches!(
+            error,
+            JobError::ExtractFailed {
+                reason: ExtractFailure::ChecksumMismatch { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert_untouched(&rig, &before);
+}

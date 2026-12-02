@@ -11,10 +11,19 @@ const COPY_CHUNK: usize = 1 << 20;
 /// that is taken. `rename` would replace it silently.
 ///
 /// A hard link then an unlink does it in place and atomically. Where hard links do not work,
-/// across filesystems or on one without them, it copies and then removes the source. The copy
-/// can take as long as the file is big, so it asks `cancelled` between chunks and, if told to
-/// stop, removes what it copied and fails with `Interrupted` with the source untouched.
-pub(crate) fn move_file(from: &Path, to: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+/// across filesystems or on one without them, it copies and then removes the source.
+pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+    move_file_unless(from, to, &|| false)
+}
+
+/// [`move_file`] for a move that can be called off. A copy can take as long as the file is
+/// big, so it asks `cancelled` between chunks and, if told to stop, removes what it copied
+/// and fails with `Interrupted` with the source untouched.
+pub(crate) fn move_file_unless(
+    from: &Path,
+    to: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => fs::remove_file(from),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
@@ -81,7 +90,7 @@ mod tests {
     fn a_free_name_gets_the_file_and_the_source_is_gone() {
         let dir = scratch("free");
         fs::write(dir.join("a"), b"data").unwrap();
-        move_file(&dir.join("a"), &dir.join("b"), &|| false).unwrap();
+        move_file(&dir.join("a"), &dir.join("b")).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert!(!dir.join("a").exists());
         fs::remove_dir_all(&dir).unwrap();
@@ -92,7 +101,7 @@ mod tests {
         let dir = scratch("taken");
         fs::write(dir.join("a"), b"new").unwrap();
         fs::write(dir.join("b"), b"old").unwrap();
-        let error = move_file(&dir.join("a"), &dir.join("b"), &|| false).unwrap_err();
+        let error = move_file(&dir.join("a"), &dir.join("b")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("a")).unwrap(), b"new");
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"old");
@@ -102,7 +111,7 @@ mod tests {
     #[test]
     fn a_missing_source_is_an_error_and_creates_nothing() {
         let dir = scratch("missing");
-        let error = move_file(&dir.join("nope"), &dir.join("b"), &|| false).unwrap_err();
+        let error = move_file(&dir.join("nope"), &dir.join("b")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(!dir.join("b").exists());
         fs::remove_dir_all(&dir).unwrap();
