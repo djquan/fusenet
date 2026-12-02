@@ -16,7 +16,6 @@ pub const MAX_LOST_SLICES: u32 = 8192;
 const EXPONENT_LIMIT: u32 = 65535;
 
 /// One slice to rebuild.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Lost {
     /// Index into [`RecoverySet::files`].
@@ -28,7 +27,6 @@ pub(crate) struct Lost {
 }
 
 /// A file to write: create, extend, cut to length, and fill in its lost slices.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub(crate) struct Output {
     /// Index into [`RecoverySet::files`].

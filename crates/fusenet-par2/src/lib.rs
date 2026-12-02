@@ -1,4 +1,4 @@
-//! PAR2 parse, verify and rename-by-hash. Sync, CPU-bound.
+//! PAR2 parse, verify, rename-by-hash and repair. Sync, CPU-bound.
 //!
 //! [`scan`] reads the packets of one PAR2 file (an index or a recovery volume);
 //! [`RecoverySet::from_scans`] merges the scans of all files of a post into one validated
@@ -6,16 +6,21 @@
 //! MD5 of its first 16 KiB, and [`RecoverySet::verify`] checks files slice by slice and reports
 //! exactly which slices are bad.
 //!
+//! [`RecoverySet::plan_repair`] picks recovery blocks for a damage report and solves for the lost
+//! slices without touching a file. [`RecoverySet::repair`] then rebuilds them in memory-bounded
+//! passes through a [`RepairStorage`] and checks each rebuilt slice against its recorded
+//! checksum. Arithmetic is scalar GF(2^16) with log and exp tables.
+//!
 //! Nothing here trusts its input. Packets are accepted only when their MD5 holds, lengths are
 //! checked against the real input size before anything is allocated, recovery slice data is
-//! never held in memory, and file names are data that the caller must check before using as
-//! paths.
+//! never held in memory beyond one bounded pass of a repair, and file names are data that the
+//! caller must check before using as paths.
 
 mod error;
-#[allow(dead_code)]
 mod gf;
 mod ids;
 mod plan;
+mod repair;
 mod scan;
 mod set;
 mod solve;
@@ -25,6 +30,7 @@ mod verify;
 pub use error::{Inconsistency, Par2Error, RepairError};
 pub use ids::{FileId, SetId};
 pub use plan::{MAX_LOST_SLICES, RepairPlan};
+pub use repair::{RepairOptions, RepairStats, RepairStorage};
 pub use scan::{Scan, looks_like_par2, scan};
 pub use set::{
     FileDescription, MAX_SLICE_SIZE, RecoveryBlock, RecoverySet, SliceChecksum, first_16k_md5,

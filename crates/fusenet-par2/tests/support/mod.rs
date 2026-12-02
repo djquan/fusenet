@@ -1,7 +1,11 @@
 //! Writes PAR2 packets byte by byte, straight from the spec's tables, so tests can build exactly
-//! the sets and damage they need. `Built::recovery` writes filler data.
+//! the sets and damage they need. `Built::recovery` writes filler data; `encoder` computes real
+//! recovery data, and `storage` lays a set out on disk for repair.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
+
+pub mod encoder;
+pub mod storage;
 
 use fusenet_par2::{FileDescription, FileId, SetId, SliceChecksum};
 use md5::{Digest, Md5};
@@ -208,6 +212,13 @@ impl Built {
         }
         out.extend(self.creator("fusenet-par2 tests"));
         out
+    }
+
+    /// A recovery slice with real data, as `encoder::recovery_data` computes it.
+    pub fn recovery_with_data(&self, exponent: u32, data: &[u8]) -> Vec<u8> {
+        let mut body = exponent.to_le_bytes().to_vec();
+        body.extend_from_slice(data);
+        packet(self.set, &TYPE_RECOVERY, &body)
     }
 
     /// An index followed by recovery packets, one per exponent, with filler data.
