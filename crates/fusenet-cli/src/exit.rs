@@ -50,6 +50,7 @@ impl Failure {
             SubmitError::OutputExists { .. } => (USAGE, "output_exists"),
             SubmitError::WorkDirMismatch { .. } => (USAGE, "work_dir_mismatch"),
             SubmitError::WorkDirInUse { .. } => (USAGE, "work_dir_in_use"),
+            SubmitError::DiskFull { .. } => (IO, "disk_full"),
             SubmitError::Io { .. } => (IO, "io"),
             SubmitError::AlreadyRunning { .. } | SubmitError::EngineShutDown => {
                 (INTERNAL, "internal")
@@ -141,6 +142,9 @@ fn submit_hint(error: &SubmitError) -> Option<&'static str> {
         SubmitError::WorkDirInUse { .. } => {
             Some("wait for that run to finish, or stop it, then run this command again")
         }
+        SubmitError::DiskFull { .. } => Some(
+            "free some space, put work_dir in the config file on a bigger disk, or pass another --output",
+        ),
         SubmitError::Io { source, .. } if source.kind() == io::ErrorKind::NotADirectory => Some(
             "a file stands where that path needs a directory; move the file, or choose another path",
         ),

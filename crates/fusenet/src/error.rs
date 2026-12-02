@@ -44,6 +44,23 @@ pub enum SubmitError {
         /// The directory.
         path: PathBuf,
     },
+    /// A disk the job needs has less free space than the job does, so it would fail part way
+    /// with a full disk. Nothing was fetched, and a work directory made for it is gone.
+    ///
+    /// The figures are the NZB's sizes, which are about 2% over the decoded files, and a job
+    /// that unpacks counts its archives twice.
+    #[error(
+        "not enough free space on the disk that holds {}: the job needs {} and {} is free",
+        path.display(), size(*needed), size(*available)
+    )]
+    DiskFull {
+        /// The work or output directory on the disk that is short.
+        path: PathBuf,
+        /// Bytes the job needs on that disk.
+        needed: u64,
+        /// Bytes that disk has free.
+        available: u64,
+    },
     /// This engine is already running a job for the same NZB.
     #[error("job {job} is already running")]
     AlreadyRunning {
@@ -274,6 +291,22 @@ pub enum ExtractFailure {
     },
 }
 
+/// A size as a person reads it, in powers of 1024.
+fn size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
 /// `count` and `noun`, with an `s` unless `count` is 1.
 fn plural(count: u32, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
@@ -432,6 +465,30 @@ mod tests {
         for (error, text) in cases {
             assert_eq!(error.to_string(), text);
         }
+    }
+
+    #[test]
+    fn a_refused_submit_names_the_directory_and_both_sizes() {
+        let error = SubmitError::DiskFull {
+            path: "/work".into(),
+            needed: 3 * 1024 * 1024 * 1024,
+            available: 1536,
+        };
+        assert_eq!(
+            error.to_string(),
+            "not enough free space on the disk that holds /work: the job needs 3.0 GiB and 1.5 KiB is free"
+        );
+    }
+
+    #[test]
+    fn sizes_use_the_largest_unit_that_keeps_a_whole_number_part() {
+        assert_eq!(size(0), "0 B");
+        assert_eq!(size(1023), "1023 B");
+        assert_eq!(size(1024), "1.0 KiB");
+        assert_eq!(size(1_572_864), "1.5 MiB");
+        assert_eq!(size(1 << 40), "1.0 TiB");
+        assert_eq!(size(1 << 50), "1024.0 TiB");
+        assert_eq!(size(u64::MAX), "16777216.0 TiB");
     }
 
     #[test]

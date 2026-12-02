@@ -18,6 +18,7 @@ fusenet-nntp.workspace = true
 fusenet-par2.workspace = true
 fusenet-rar.workspace = true
 crc32fast.workspace = true
+fs4.workspace = true
 md-5.workspace = true
 rayon.workspace = true
 sha2.workspace = true

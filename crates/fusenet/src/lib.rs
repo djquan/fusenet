@@ -29,6 +29,7 @@ mod scheduler;
 mod segments;
 mod servers;
 mod sink;
+mod space;
 mod state;
 mod tally;
 mod tuning;
