@@ -283,7 +283,7 @@ impl Unpack5 {
                 Ahead::Helper { batches, last } => {
                     loop {
                         // A helper drops a block's channel before its last batch only if it
-                        // panicked, which the scope raises again when it ends.
+                        // panicked; the default hook has printed the panic by then.
                         let batch = batches.recv().map_err(|_| {
                             RarError::Io(io::Error::other("a decoder thread failed"))
                         })?;
