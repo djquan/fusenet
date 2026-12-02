@@ -3,7 +3,10 @@
 # directory, and starts one test server on it. Prints RUN=<dir> when the server is up.
 #
 # usage: scripts/launch.sh [--backup] [serve options]
-#   PAYLOAD="a.bin:300000 b.bin:150000"   files to serve, name:bytes of random data
+#   PAYLOAD="a.bin:300000 b.bin:150000"   files to serve, name:bytes of random data. A name that
+#                                         ends in .7z or .zip is a real archive (stored, made with
+#                                         7z or zip from that much random data), and one that starts
+#                                         with locked. is password protected
 #   FIXTURE=dod2-repair                   serve the files of fixtures/e2e/<case>/ instead (PAR2 files,
 #                                         RAR volumes, obfuscated names), with that case's hashes as the
 #                                         expected output. Articles are 10000 bytes unless --part-size
@@ -57,8 +60,24 @@ if [ -n "$fixture" ]; then
     if [ -f "$case_dir/$side" ]; then cp "$case_dir/$side" "$RUN/$side"; fi
   done
 fi
+archive_password=fusenet-test-pw
 for spec in $random_files; do
-  head -c "${spec#*:}" /dev/urandom > "$RUN/payload/${spec%%:*}"
+  name=${spec%%:*}
+  case $name in
+    *.7z | *.zip)
+      content=$RUN/archive-content.bin
+      head -c "${spec#*:}" /dev/urandom > "$content"
+      password=
+      case $name in locked.*) password=$archive_password ;; esac
+      case $name in
+        *.7z) command -v 7z > /dev/null || { echo "$name needs 7z on PATH" >&2; exit 2; }
+              (cd "$RUN" && 7z a -mx0 ${password:+-p"$password"} "$RUN/payload/$name" archive-content.bin > /dev/null) ;;
+        *.zip) command -v zip > /dev/null || { echo "$name needs zip on PATH" >&2; exit 2; }
+              (cd "$RUN" && zip -q -0 ${password:+-P "$password"} "$RUN/payload/$name" archive-content.bin) ;;
+      esac
+      rm -f "$content" ;;
+    *) head -c "${spec#*:}" /dev/urandom > "$RUN/payload/$name" ;;
+  esac
 done
 {
   if [ -n "$fixture" ]; then cat "$case_dir/expected.sha256"; fi

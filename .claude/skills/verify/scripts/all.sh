@@ -73,6 +73,7 @@ run rename.sh FIXTURE=dod3-obfuscated-rar
 run extract.sh FIXTURE=dod4-stored-multivolume
 run extract.sh FIXTURE=dod9-rar5-compressed
 run extract.sh FIXTURE=dod9-rar4-solid
+run passthrough.sh PAYLOAD="post.7z:300000 post.zip:150000 locked.7z:60000 locked.zip:60000 c.bin:12345"
 run password.sh FIXTURE=dod5-password-data
 run password.sh FIXTURE=dod5-password-headers
 run unrepairable.sh FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" -- --slow 2000000 "${lost_alpha[@]}"
