@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use fusenet::{
-    Config, Credentials, Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
-    PostProcess, ServerConfig, TlsMode, TlsRoots,
+    Config, Credentials, Engine, JobError, JobEvent, JobOptions, JobReport, JobState, PostProcess,
+    ServerConfig, TlsMode, TlsRoots,
 };
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
 use sha2::{Digest, Sha256};
@@ -176,13 +176,76 @@ pub async fn patiently<T>(work: impl std::future::Future<Output = T>) -> T {
 }
 
 /// Every event until the job ends.
-pub async fn collect_events(handle: &JobHandle) -> Vec<JobEvent> {
-    let mut events = handle.events();
+pub async fn drain(mut events: fusenet::EventReceiver) -> Vec<JobEvent> {
     let mut seen = Vec::new();
     while let Some(event) = patiently(events.recv()).await {
         seen.push(event);
     }
     seen
+}
+
+pub type Outcome = (Result<JobReport, JobError>, Vec<JobEvent>);
+
+impl Rig {
+    /// Runs the source's NZB to its end and returns the result with every event.
+    pub async fn run_observed(&self, post_process: PostProcess) -> Outcome {
+        self.run_nzb_observed(self.nzb(), post_process).await
+    }
+
+    pub async fn run_nzb_observed(&self, nzb: Vec<u8>, post_process: PostProcess) -> Outcome {
+        let handle = self
+            .engine
+            .submit(nzb, self.options(post_process))
+            .await
+            .unwrap();
+        let events = handle.events();
+        let result = patiently(handle.wait()).await;
+        (result, drain(events).await)
+    }
+
+    /// The ids of every part of one file.
+    pub fn ids_of(&self, file: usize) -> Vec<String> {
+        (1..=self.source.part_count(file).unwrap())
+            .map(|part| self.source.message_id(file, part))
+            .collect()
+    }
+}
+
+/// The text of an NZB with every `bytes="..."` replaced.
+pub fn with_listed_size(nzb: &[u8], bytes: u64) -> Vec<u8> {
+    let text = String::from_utf8(nzb.to_vec()).unwrap();
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("bytes=\"") {
+        let (head, tail) = rest.split_at(at + "bytes=\"".len());
+        out.push_str(head);
+        let end = tail.find('"').unwrap();
+        out.push_str(&bytes.to_string());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out.into_bytes()
+}
+
+/// The NZB without the segment lines that contain `needle`.
+pub fn without_segments_containing(nzb: &[u8], needle: &str) -> Vec<u8> {
+    String::from_utf8(nzb.to_vec())
+        .unwrap()
+        .lines()
+        .filter(|line| !(line.contains("<segment ") && line.contains(needle)))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into_bytes()
+}
+
+pub fn warnings(events: &[JobEvent]) -> Vec<fusenet::JobWarning> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::Warning(warning) => Some(warning.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn states(events: &[JobEvent]) -> Vec<(JobState, JobState)> {
