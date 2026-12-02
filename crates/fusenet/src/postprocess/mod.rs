@@ -26,8 +26,9 @@
 //!
 //! RAR sets may already have been unpacked while the download ran ([`DirectUnpack`]). Each
 //! result is used only when the download and verification leave no doubt that it is what
-//! unpacking that set after the download would make; otherwise it is discarded and that set is
-//! unpacked as if it had never been tried, beside the sets that were used.
+//! unpacking that set after the download would make, and every set before it is used; otherwise
+//! it is discarded and that set is unpacked as if it had never been tried, beside the sets that
+//! were used. The job's result is the one unpacking every set after the download gives.
 //!
 //! Nothing here deletes a file the download made: a job that fails keeps every file it was given,
 //! and the unpacking directory is the only thing removed. The intermediates a finished job leaves
@@ -599,46 +600,53 @@ impl PostProcessor {
                 .map(|word| Some(word.as_str()))
                 .collect()
         };
-        let mut claims = Claims::reserving(&reserved);
-        let early = self.adopt_all(
-            direct,
-            &sets,
-            &mut claims,
-            candidates.first().copied().flatten(),
-            observe,
-        );
+        let reserved = Claims::reserving(&reserved);
+        let mut claims = reserved.clone();
+        let mut early = self.adopt_all(direct, &sets, &mut claims, candidates[0], observe);
+        let left = &sets[early.len()..];
+        // Unpacking after the download tries each password on every set at once, and the sets
+        // used were unpacked with the first. With it the others unpack as they would beside
+        // them. If it is wrong for one of them, it is wrong for the whole post, and every set
+        // is unpacked as if none had been used, from the second password on.
+        let rest = match (early.is_empty(), left.is_empty()) {
+            (true, _) => self.unpack_sets(&sets, &claims, &candidates, observe),
+            (false, true) => Ok(extract::Unpacked::default()),
+            (false, false) => match self.unpack_sets(left, &claims, &candidates[..1], observe) {
+                Err(JobError::WrongPassword) if candidates.len() > 1 => {
+                    for (archive, done) in early.drain(..) {
+                        let _ = std::fs::remove_dir_all(done.staging);
+                        observe(Update::Event(JobEvent::DirectUnpackDiscarded {
+                            archive,
+                            reason: DirectUnpackDiscard::Password,
+                        }));
+                    }
+                    self.unpack_sets(&sets, &reserved, &candidates[1..], observe)
+                }
+                other => other,
+            },
+        };
         let mut unpacked = extract::Unpacked::default();
         let mut stagings = Vec::new();
-        let mut adopted = HashSet::new();
-        for (set, done) in early {
-            adopted.insert(set);
+        for (_, done) in early {
             stagings.push(done.staging);
             unpacked.files += done.unpacked.files;
             unpacked.bytes += done.unpacked.bytes;
             unpacked.results.extend(done.unpacked.results);
         }
-        self.report.direct_unpack = !adopted.is_empty();
-        let left: Vec<extract::RarSet> = sets
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| !adopted.contains(position))
-            .map(|(_, set)| set.clone())
-            .collect();
-        if !left.is_empty() {
-            match self.unpack_sets(&left, &claims, &candidates, observe) {
-                Ok(rest) => {
-                    unpacked.files += rest.files;
-                    unpacked.bytes += rest.bytes;
-                    unpacked.results.extend(rest.results);
+        match rest {
+            Ok(rest) => {
+                unpacked.files += rest.files;
+                unpacked.bytes += rest.bytes;
+                unpacked.results.extend(rest.results);
+            }
+            Err(error) => {
+                for staging in stagings {
+                    let _ = std::fs::remove_dir_all(staging);
                 }
-                Err(error) => {
-                    for staging in stagings {
-                        let _ = std::fs::remove_dir_all(staging);
-                    }
-                    return Err(error);
-                }
+                return Err(error);
             }
         }
+        self.report.direct_unpack = !stagings.is_empty();
         self.report.extracted_files = unpacked.files;
         self.report.extracted_bytes = unpacked.bytes;
         self.report.extract += started.elapsed();
@@ -675,18 +683,19 @@ impl PostProcessor {
     }
 
     /// Judges each set that was unpacked while the download ran, one at a time in the order of
-    /// the post's sets, and returns the ones that are used with the position of the post's set
-    /// each stands for. A set that is not used is unpacked by the caller, as if no one had
-    /// tried: the sets that are used are not touched by it. Waits for the unpackers to end.
+    /// the post's sets, and returns the ones that are used, by the name of their first volume.
+    /// They are the first sets of the post: the caller unpacks the rest after the download, as
+    /// if no one had tried, beside them. Waits for the unpackers to end.
     ///
     /// The unpacking saw the volumes as they arrived, so each condition is one that could make
     /// its files differ from what unpacking now would make: the set has the same volumes as one
     /// that the post's files make, none of them lost an article or was found damaged by PAR2 (a
     /// repaired volume is a different volume), every checksum of the archive passed, it used the
-    /// password that is tried first, and no path it gave a file is one that unpacking now would
-    /// have kept off it, because a downloaded file or another set has it. The last is judged in
-    /// the order of the post's sets, so two sets that share a name settle it the same way
-    /// whichever finished first.
+    /// password that is tried first, every set before it is used, and no path it gave a file is
+    /// one that unpacking now would have kept off it, because a downloaded file or a set before
+    /// it has it. A set unpacked after the download takes its paths before every set after it,
+    /// so a set is used only when every set before it is: the paths each used set's files have
+    /// are then the paths unpacking every set after the download gives them.
     fn adopt_all(
         &self,
         direct: Vec<DirectUnpack>,
@@ -694,7 +703,7 @@ impl PostProcessor {
         claims: &mut Claims,
         password: Option<&str>,
         observe: &Observe<'_>,
-    ) -> Vec<(usize, direct::Done)> {
+    ) -> Vec<(String, direct::Done)> {
         let mut judged: Vec<(Option<usize>, DirectUnpack)> = direct
             .into_iter()
             .map(|unpacking| (self.set_of(&unpacking, sets), unpacking))
@@ -703,8 +712,8 @@ impl PostProcessor {
         let mut used = Vec::new();
         for (set, unpacking) in judged {
             let archive = unpacking.name().to_owned();
-            match self.adopt(unpacking, set, claims, password, observe) {
-                Ok(done) => used.extend(set.map(|set| (set, done))),
+            match self.adopt(unpacking, set, used.len(), claims, password, observe) {
+                Ok(done) => used.push((archive, done)),
                 Err(reason) => {
                     observe(Update::Event(JobEvent::DirectUnpackDiscarded {
                         archive,
@@ -731,10 +740,13 @@ impl PostProcessor {
         })
     }
 
+    /// Uses `direct` for set `set` of the post when nothing contradicts it, and `turn` is the
+    /// first set not yet used.
     fn adopt(
         &self,
         mut direct: DirectUnpack,
         set: Option<usize>,
+        turn: usize,
         claims: &mut Claims,
         password: Option<&str>,
         observe: &Observe<'_>,
@@ -742,9 +754,9 @@ impl PostProcessor {
         let given = delivered(&direct);
         let contradiction = match set {
             None => Some(DirectUnpackDiscard::DifferentSet),
-            Some(_) => self
-                .damaged_among(&given)
-                .then_some(DirectUnpackDiscard::DamagedVolume),
+            Some(_) if self.damaged_among(&given) => Some(DirectUnpackDiscard::DamagedVolume),
+            Some(set) if set != turn => Some(DirectUnpackDiscard::EarlierSet),
+            Some(_) => None,
         };
         let contradiction = contradiction.map(|reason| {
             direct.halt(reason);

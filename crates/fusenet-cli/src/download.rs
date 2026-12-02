@@ -582,6 +582,8 @@ fn discard_kind(reason: DirectUnpackDiscard) -> &'static str {
         DirectUnpackDiscard::Failed => "failed",
         DirectUnpackDiscard::DifferentSet => "different_set",
         DirectUnpackDiscard::NoRoom => "no_room",
+        DirectUnpackDiscard::EarlierSet => "earlier_set",
+        DirectUnpackDiscard::Password => "password",
         _ => "unknown",
     }
 }
@@ -592,6 +594,8 @@ fn discard_text(reason: DirectUnpackDiscard) -> &'static str {
         DirectUnpackDiscard::Failed => "it could not be unpacked as the volumes came",
         DirectUnpackDiscard::DifferentSet => "the post is not the set that was unpacked",
         DirectUnpackDiscard::NoRoom => "the disk is too full for it beside the download",
+        DirectUnpackDiscard::EarlierSet => "a set before it is unpacked after the download",
+        DirectUnpackDiscard::Password => "another set needs another password",
         _ => "unknown reason",
     }
 }

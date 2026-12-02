@@ -111,8 +111,9 @@ pub enum JobEvent {
     },
     /// What was unpacked while the download ran is not used. Post-processing unpacks the set
     /// again, after it has repaired what needs it, exactly as it does when nothing was unpacked
-    /// early, so the job's result is the same either way. Other sets of the post, unpacked in
-    /// the same way, are judged on their own.
+    /// early, so the job's result is the same either way. The sets of the post are judged in the
+    /// order post-processing unpacks them, and every set after one that is unpacked after the
+    /// download is unpacked after it too.
     DirectUnpackDiscarded {
         /// The set's first volume.
         archive: String,
@@ -138,6 +139,12 @@ pub enum DirectUnpackDiscard {
     DifferentSet,
     /// The disk had too little room for the rest of the download beside the unpacked files.
     NoRoom,
+    /// A set that post-processing unpacks before this one is unpacked after the download, and
+    /// the paths it takes decide the paths this one's files get.
+    EarlierSet,
+    /// Another set is not unpacked with the first password, so every set is unpacked after the
+    /// download with each password in turn.
+    Password,
 }
 
 /// A [`JobEvent::Warning`], typed so callers need not read prose.

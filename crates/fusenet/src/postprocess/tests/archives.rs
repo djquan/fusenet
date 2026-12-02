@@ -697,10 +697,10 @@ fn an_unpack_that_ended_before_verification_is_not_used_when_a_downloaded_file_h
 }
 
 #[test]
-fn a_set_that_was_unpacked_early_is_used_beside_a_set_that_was_not() {
+fn a_set_that_was_unpacked_early_is_used_beside_a_later_set_that_was_not() {
     let mut rig = Rig::new("early-one-of-two");
     rig.add_case(STORED);
-    rig.add("rar/rar5-stored", "archive.rar");
+    rig.add_as("rar/rar5-stored", "archive.rar", "b.rar");
     let direct = vec![rig.unpack_early(0, &STORED_VOLUMES)];
     let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
     let done = finished(outcome);
@@ -715,24 +715,19 @@ fn a_set_that_was_unpacked_early_is_used_beside_a_set_that_was_not() {
     assert_eq!(hashes(&done.results), want);
 }
 
-const SUBS: [&str; 5] = [
-    "subs.part1.rar",
-    "subs.part2.rar",
-    "subs.part3.rar",
-    "subs.part4.rar",
-    "subs.part5.rar",
-];
-
-fn add_subs(rig: &mut Rig) {
-    for (from, to) in [
-        ("archive.part1.rar", SUBS[0]),
-        ("archive.part2.rar", SUBS[1]),
-        ("archive.part3.rar", SUBS[2]),
-        ("archive.part4.rar", SUBS[3]),
-        ("archive.part5.rar", SUBS[4]),
-    ] {
-        rig.add_as("rar/rar5-stored-multivolume", from, to);
-    }
+/// The volumes of `rar/rar5-stored-multivolume`, under names that start with `stem`.
+fn add_subs(rig: &mut Rig, stem: &str) -> Vec<String> {
+    (1..=5)
+        .map(|number| {
+            let name = format!("{stem}.part{number}.rar");
+            rig.add_as(
+                "rar/rar5-stored-multivolume",
+                &format!("archive.part{number}.rar"),
+                &name,
+            );
+            name
+        })
+        .collect()
 }
 
 fn two_sets_expected() -> std::collections::BTreeMap<String, String> {
@@ -745,9 +740,10 @@ fn two_sets_expected() -> std::collections::BTreeMap<String, String> {
 fn two_sets_that_were_unpacked_early_are_both_used_whichever_the_post_lists_first() {
     let mut rig = Rig::new("early-two-sets");
     rig.add_case(STORED);
-    add_subs(&mut rig);
+    let subs = add_subs(&mut rig, "subs");
+    let subs: Vec<&str> = subs.iter().map(String::as_str).collect();
     let direct = vec![
-        rig.unpack_early(1, &SUBS),
+        rig.unpack_early(1, &subs),
         rig.unpack_early(0, &STORED_VOLUMES),
     ];
     let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
@@ -759,21 +755,26 @@ fn two_sets_that_were_unpacked_early_are_both_used_whichever_the_post_lists_firs
     assert_eq!(done.report.extracted_files, 3 + 2);
 }
 
-#[test]
-fn a_damaged_set_is_unpacked_again_and_the_clean_set_keeps_what_was_unpacked_early() {
-    // The last volume of the first set has bytes after the archive's end: its archive unpacks
-    // whole, and PAR2 says the volume is not the one it protects. The other set has no PAR2 data
-    // and nothing against it.
-    let mut rig = Rig::new("early-one-damaged");
-    rig.add_case(STORED);
-    add_subs(&mut rig);
+/// Gives the last volume of `STORED` bytes after the archive's end: its archive unpacks whole,
+/// and PAR2 says the volume is not the one it protects.
+fn change_the_last_stored_volume(rig: &Rig) {
     let path = rig.path("archive.part4.rar");
     let mut volume = fs::read(&path).unwrap();
     volume.extend_from_slice(&[0x5a; 123]);
     fs::write(&path, volume).unwrap();
+}
+
+#[test]
+fn a_damaged_set_is_unpacked_again_and_a_clean_set_before_it_keeps_what_was_unpacked_early() {
+    // The clean set has no PAR2 data and nothing against it, and comes first.
+    let mut rig = Rig::new("early-one-damaged");
+    rig.add_case(STORED);
+    let subs = add_subs(&mut rig, "a-subs");
+    let subs: Vec<&str> = subs.iter().map(String::as_str).collect();
+    change_the_last_stored_volume(&rig);
     let direct = vec![
         rig.unpack_early(0, &STORED_VOLUMES),
-        rig.unpack_early(1, &SUBS),
+        rig.unpack_early(1, &subs),
     ];
     let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
     let done = finished(outcome);
@@ -798,6 +799,36 @@ fn a_damaged_set_is_unpacked_again_and_the_clean_set_keeps_what_was_unpacked_ear
         !rig.work.root.join("early-0").exists(),
         "the damaged set's early files are gone"
     );
+}
+
+#[test]
+fn a_damaged_set_sends_every_set_after_it_to_the_unpacking_after_the_download() {
+    let mut rig = Rig::new("early-damaged-first");
+    rig.add_case(STORED);
+    let subs = add_subs(&mut rig, "subs");
+    let subs: Vec<&str> = subs.iter().map(String::as_str).collect();
+    change_the_last_stored_volume(&rig);
+    let direct = vec![
+        rig.unpack_early(1, &subs),
+        rig.unpack_early(0, &STORED_VOLUMES),
+    ];
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
+    let done = finished(outcome);
+    assert!(!done.report.direct_unpack);
+    assert_eq!(
+        discards(&recorder),
+        [
+            crate::events::DirectUnpackDiscard::DamagedVolume,
+            crate::events::DirectUnpackDiscard::EarlierSet
+        ]
+    );
+    assert_eq!(
+        discarded_archives(&recorder),
+        ["archive.part1.rar", "subs.part1.rar"]
+    );
+    assert_eq!(hashes(&done.results), two_sets_expected());
+    assert!(!rig.work.root.join("early-0").exists());
+    assert!(!rig.work.root.join("early-1").exists());
 }
 
 #[test]
@@ -943,9 +974,13 @@ fn a_set_after_one_that_is_unpacked_after_the_download_is_unpacked_after_it_too(
     let second: [(&str, &[u8]); 1] = [("sub", b"a file named as the first set's directory")];
     let rig = stored_and("early-after-a-late-set", &second);
     let direct = vec![rig.unpack_early(1, &["b.rar"])];
-    let (outcome, _) = rig.run_after(PostProcess::Unpack, direct);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
     let done = finished(outcome);
     assert!(!done.report.direct_unpack);
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::EarlierSet]
+    );
     assert_eq!(
         names(&done.results),
         ["movie.bin", "readme.txt", "sub.1", "sub/extra.bin"]
@@ -961,8 +996,12 @@ fn a_name_two_sets_share_is_numbered_as_after_the_download_when_only_the_second_
     let second: [(&str, &[u8]); 1] = [("readme.txt", b"the second set's readme")];
     let rig = stored_and("early-numbering", &second);
     let direct = vec![rig.unpack_early(1, &["b.rar"])];
-    let (outcome, _) = rig.run_after(PostProcess::Unpack, direct);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
     let done = finished(outcome);
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::EarlierSet]
+    );
     let again = stored_and("early-numbering-plain", &second);
     let plain = finished(again.run(PostProcess::Unpack).0);
     assert_eq!(
@@ -1002,9 +1041,13 @@ fn sets_that_need_different_passwords_fail_as_after_the_download_when_the_first_
     let rig = two_passwords("passwords-early", &passwords);
     let direct = vec![rig.unpack_early(0, &["a.rar"])];
     let before = rig.listing();
-    let (outcome, _) = rig.run_after(PostProcess::Unpack, direct);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
     let error = failure(outcome);
     assert!(matches!(error, JobError::WrongPassword), "{error:?}");
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::Password]
+    );
     assert_eq!(rig.listing(), before);
     assert!(!rig.work.root.join("early-0").exists());
     assert!(!extracted_dir(&rig).exists());
@@ -1023,9 +1066,14 @@ fn a_set_unpacked_early_with_the_first_password_is_unpacked_again_when_another_n
     };
     let rig = build("passwords-second");
     let direct = vec![rig.unpack_early(0, &STORED_VOLUMES)];
-    let (outcome, _) = rig.run_after(PostProcess::Unpack, direct);
+    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
     let done = finished(outcome);
     assert!(!done.report.direct_unpack);
+    assert_eq!(
+        discards(&recorder),
+        [crate::events::DirectUnpackDiscard::Password]
+    );
+    assert_eq!(discarded_archives(&recorder), ["archive.part1.rar"]);
     assert!(!rig.work.root.join("early-0").exists());
     let again = build("passwords-second-plain");
     let plain = finished(again.run(PostProcess::Unpack).0);

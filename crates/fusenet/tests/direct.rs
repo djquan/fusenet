@@ -636,8 +636,11 @@ async fn two_sets_of_one_post_are_each_unpacked_before_their_last_volume_arrives
 }
 
 #[tokio::test]
-async fn a_damaged_volume_in_one_of_two_sets_sends_only_that_set_to_the_unpacking_after_the_download()
- {
+async fn a_damaged_volume_in_the_first_of_two_sets_sends_both_to_the_unpacking_after_the_download()
+{
+    // The second set is clean and is unpacked early, but the first set takes its paths after the
+    // download, before the second's: unpacking every set after the download is what gives the
+    // second set's files their paths.
     let source = two_sets();
     let lost = ids(&source, "archive.part3.rar")[2].clone();
     let faults = Faults {
@@ -651,13 +654,16 @@ async fn a_damaged_volume_in_one_of_two_sets_sends_only_that_set_to_the_unpackin
         &course.when_each_set_began[1],
         "an entry of the clean set was begun",
     );
-    assert!(report.direct_unpack, "the clean set's files are used");
+    assert!(!report.direct_unpack, "no set's early files are used");
     assert_eq!(report.damaged_files, 1);
     assert!(report.repair.is_some());
     assert_eq!(report.extracted_files, 3 + 2);
     assert_eq!(
         discarded(&course.events),
-        [DirectUnpackDiscard::DamagedVolume]
+        [
+            DirectUnpackDiscard::DamagedVolume,
+            DirectUnpackDiscard::EarlierSet
+        ]
     );
     let named: Vec<String> = course
         .events
@@ -667,8 +673,7 @@ async fn a_damaged_volume_in_one_of_two_sets_sends_only_that_set_to_the_unpackin
             _ => None,
         })
         .collect();
-    assert_eq!(named, ["archive.part1.rar"]);
-    assert!(started(&course.events).contains(&"subs.part01.rar".to_owned()));
+    assert_eq!(named, ["archive.part1.rar", "subs.part01.rar"]);
     assert_output_is(&rig, &two_sets_expected());
 }
 

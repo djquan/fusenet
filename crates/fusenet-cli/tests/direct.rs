@@ -216,7 +216,7 @@ async fn the_binary_unpacks_two_sets_while_downloading_and_names_the_set_it_disc
         let events = run.events();
         let done = events.last().unwrap();
         assert_eq!(done.get("extracted_files").uint(), 5);
-        assert!(done.get("direct_unpack").bool(), "damaged: {damaged}");
+        assert_eq!(done.get("direct_unpack").bool(), !damaged);
         assert_output_is(&rig, &two_sets_expected());
         let early = started_before_the_download_ended(&events);
         let discarded: Vec<&Json> = events
@@ -225,9 +225,18 @@ async fn the_binary_unpacks_two_sets_while_downloading_and_names_the_set_it_disc
             .collect();
         if damaged {
             assert!(early.contains(&"subs.part01.rar".to_owned()), "{early:?}");
-            assert_eq!(discarded.len(), 1);
-            assert_eq!(discarded[0].get("archive").str(), "archive.part1.rar");
-            assert_eq!(discarded[0].get("reason").str(), "damaged_volume");
+            let named: Vec<(&str, &str)> = discarded
+                .iter()
+                .map(|event| (event.get("archive").str(), event.get("reason").str()))
+                .collect();
+            assert_eq!(
+                named,
+                [
+                    ("archive.part1.rar", "damaged_volume"),
+                    ("subs.part01.rar", "earlier_set")
+                ],
+                "the set after the damaged one is unpacked after the download too"
+            );
             assert_eq!(done.get("damaged_files").uint(), 1);
         } else {
             assert_eq!(early, ["archive.part1.rar", "subs.part01.rar"]);
