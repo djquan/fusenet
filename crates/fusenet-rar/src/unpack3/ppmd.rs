@@ -253,9 +253,14 @@ impl Ppmd {
 
     /// Starts a fresh model of `size` bytes and the given order, reusing the arena when the
     /// size is unchanged.
-    pub(super) fn init(&mut self, size: usize, max_order: u32) -> Result<(), RarError> {
+    pub(super) fn init(
+        &mut self,
+        size: usize,
+        max_order: u32,
+        limit: usize,
+    ) -> Result<(), RarError> {
         if !(MIN_ORDER..=MAX_ORDER).contains(&max_order)
-            || !(MIN_MEMORY..=MAX_MEMORY).contains(&size)
+            || !(MIN_MEMORY..=MAX_MEMORY.min(limit)).contains(&size)
         {
             return Err(corrupt());
         }
@@ -1205,21 +1210,24 @@ mod tests {
     fn a_model_must_be_initialised_before_it_is_continued() {
         let mut model = Ppmd::new();
         assert!(!model.is_ready());
-        model.init(1 << 20, 6).unwrap();
+        model.init(1 << 20, 6, MAX_MEMORY).unwrap();
         assert!(model.is_ready());
     }
 
     #[test]
     fn invalid_orders_and_sizes_are_rejected() {
         let mut model = Ppmd::new();
-        assert!(model.init(1 << 20, 1).is_err());
-        assert!(model.init(1 << 20, 65).is_err());
-        assert!(model.init(MIN_MEMORY - 1, 6).is_err());
-        assert!(model.init(MAX_MEMORY + 1, 6).is_err());
+        assert!(model.init(1 << 20, 1, MAX_MEMORY).is_err());
+        assert!(model.init(1 << 20, 65, MAX_MEMORY).is_err());
+        assert!(model.init(MIN_MEMORY - 1, 6, MAX_MEMORY).is_err());
+        assert!(model.init(MAX_MEMORY + 1, 6, usize::MAX).is_err());
         assert!(!model.is_ready());
-        assert!(model.init(1 << 20, 2).is_ok());
-        assert!(model.init(1 << 20, 64).is_ok());
-        assert!(model.init(MIN_MEMORY, 6).is_ok());
+        assert!(model.init(1 << 20, 2, MAX_MEMORY).is_ok());
+        assert!(model.init(1 << 20, 64, MAX_MEMORY).is_ok());
+        assert!(model.init(MIN_MEMORY, 6, MAX_MEMORY).is_ok());
+        // A caller's limit is below the format's own.
+        assert!(model.init(2 << 20, 6, 1 << 20).is_err());
+        assert!(model.init(1 << 20, 6, 1 << 20).is_ok());
     }
 
     #[test]
@@ -1237,7 +1245,7 @@ mod tests {
         // The root context lists all 256 bytes in order with equal frequency, and a code of zero
         // lies in the first symbol's share.
         let mut model = Ppmd::new();
-        model.init(1 << 20, 6).unwrap();
+        model.init(1 << 20, 6, MAX_MEMORY).unwrap();
         assert_eq!(decode(&mut model, &[0; 64], 1).unwrap(), [0]);
     }
 
@@ -1254,7 +1262,7 @@ mod tests {
                     (state >> 56) as u8
                 })
                 .collect();
-            model.init(2048, 2 + round % 40).unwrap();
+            model.init(2048, 2 + round % 40, MAX_MEMORY).unwrap();
             let _ = decode(&mut model, &bytes, 300);
         }
     }
@@ -1262,7 +1270,7 @@ mod tests {
     #[test]
     fn a_tiny_model_restarts_when_it_runs_out_of_memory() {
         let mut model = Ppmd::new();
-        model.init(2048, 16).unwrap();
+        model.init(2048, 16, MAX_MEMORY).unwrap();
         let bytes: Vec<u8> = (0..4000u32)
             .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
             .collect();

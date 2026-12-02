@@ -270,3 +270,26 @@ fn filter_fixtures_define_the_filter_they_are_named_for() {
         assert_eq!(kinds, BTreeSet::from([kind.to_owned()]), "{case}");
     }
 }
+
+#[test]
+fn a_ppmd_block_that_asks_for_more_than_the_limit_is_corrupt() {
+    let entries = packed_entries("rar4-ppmd-order2").unwrap();
+    let entry = &entries[0];
+    let size = entry.file.unpacked_size;
+    // The block declares 16 MB of model memory.
+    let mut decoder = Unpack3::new(1 << 20).with_ppmd_limit(8 << 20);
+    let result = decoder.unpack(&mut &entry.packed[..], size, false, &mut Vec::new());
+    assert!(matches!(
+        result,
+        Err(RarError::Corrupt {
+            reason: CorruptReason::Rar4Ppmd,
+            ..
+        })
+    ));
+    let mut out = Vec::new();
+    Unpack3::new(1 << 20)
+        .with_ppmd_limit(16 << 20)
+        .unpack(&mut &entry.packed[..], size, false, &mut out)
+        .unwrap();
+    assert_eq!(out.len() as u64, size);
+}

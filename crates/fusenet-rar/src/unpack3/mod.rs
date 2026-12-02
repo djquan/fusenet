@@ -167,6 +167,7 @@ struct PpmdState {
 /// buffer, and a PPMd model of at most the size its block header declares.
 pub(crate) struct Unpack3 {
     window_size: usize,
+    ppmd_limit: usize,
     window: Window,
     lz: Lz,
     ppmd: PpmdState,
@@ -189,6 +190,7 @@ impl Unpack3 {
             .next_power_of_two();
         Self {
             window_size: size,
+            ppmd_limit: ppmd::MAX_MEMORY,
             window: Window::new(),
             lz: Lz::new(),
             ppmd: PpmdState {
@@ -209,6 +211,14 @@ impl Unpack3 {
     #[cfg(test)]
     fn stats(&self) -> Stats {
         self.stats.clone()
+    }
+
+    /// Caps the memory a PPMd block may ask for, below the 256 MiB its header can declare. A
+    /// block that asks for more is corrupt.
+    #[must_use]
+    pub(crate) fn with_ppmd_limit(mut self, bytes: usize) -> Self {
+        self.ppmd_limit = bytes;
+        self
     }
 
     /// The standard filter programs the stream has defined since the last reset.
@@ -412,7 +422,7 @@ impl Unpack3 {
             if order > 16 {
                 order = 16 + (order - 16) * 3;
             }
-            self.ppmd.model.init(memory, order)?;
+            self.ppmd.model.init(memory, order, self.ppmd_limit)?;
         } else if !self.ppmd.model.is_ready() {
             return Err(corrupt(CorruptReason::Rar4Ppmd));
         }

@@ -15,6 +15,9 @@ pub mod blake2sp;
 mod crypto;
 mod cursor;
 mod error;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 mod model;
 mod naming;
 mod path;

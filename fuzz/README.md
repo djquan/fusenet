@@ -72,3 +72,26 @@ for d in fixtures/par2/*/; do
   done
 done
 ```
+
+## rar4_unpack
+
+Drives the RAR 2.9 / 3.x decoder directly on arbitrary bytes, so LZ blocks, PPMd blocks and filters
+are reachable without the container in the way. The first byte picks the dictionary (64 KiB
+shifted left by its low three bits) and whether the rest is two entries, the second solid. Four
+bytes give the first entry's unpacked size (cut to 4 MiB); a second entry takes its size from its
+first three bytes. The target asserts that nothing is written past the declared size, that success
+writes exactly that many bytes, and, for a quarter of the inputs, that feeding the packed stream a
+few bytes at a time changes nothing. PPMd memory is held to 8 MiB (`Unpack3::with_ppmd_limit`) so a
+model's allocation does not dominate; a header that asks for more is corrupt.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run rar4_unpack -- -max_total_time=3600 -rss_limit_mb=512 -max_len=32768
+```
+
+Seed the corpus from the RAR 4 fixtures (one seed per compressed entry, and two-entry seeds for
+solid runs):
+
+```sh
+python3 -I fixtures/scripts/rar/make-fuzz-seeds.py . fuzz/corpus/rar4_unpack
+```
