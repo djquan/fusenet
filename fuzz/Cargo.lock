@@ -169,6 +169,7 @@ dependencies = [
  "fusenet-nzb",
  "fusenet-par2",
  "fusenet-rar",
+ "fusenet-yenc",
  "libfuzzer-sys",
  "md-5",
 ]
@@ -201,6 +202,14 @@ dependencies = [
  "hmac",
  "pbkdf2",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "fusenet-yenc"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
  "thiserror",
 ]
 
