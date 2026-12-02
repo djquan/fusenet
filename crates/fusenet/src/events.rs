@@ -1,5 +1,7 @@
 //! What a running job tells its observers: a progress snapshot and a stream of events.
 
+use std::time::Duration;
+
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
@@ -134,12 +136,28 @@ pub enum JobWarning {
         /// The segment.
         segment: SegmentIndex,
     },
-    /// A connection ended and was not replaced.
+    /// A connection failed, or could not be made. The engine reconnects after a wait that
+    /// grows with every failure in a row. Reported once for each run of failures.
     ConnectionLost {
         /// The server.
         server: ServerId,
         /// Why.
         failure: ServerFailure,
+    },
+    /// A server failed to deliver anything for too long, so it gets no connections for a
+    /// while. What only it can serve waits; what others can serve goes on.
+    ServerPenalised {
+        /// The server.
+        server: ServerId,
+        /// How long it is left alone.
+        duration: Duration,
+    },
+    /// A server refused a connection because it has too many, so the engine uses fewer.
+    ConnectionLimit {
+        /// The server.
+        server: ServerId,
+        /// How many connections the engine now allows itself.
+        connections: u16,
     },
     /// An observer fell behind, so events were dropped. State is still correct in
     /// [`Progress`].
@@ -178,6 +196,9 @@ pub enum MissingReason {
     Corrupt(CorruptReason),
     /// The article contradicted the name or size the other articles of its file agreed on.
     Outlier,
+    /// Every server that was asked failed in ways that may pass (timeouts, resets, replies that
+    /// are not answers) more often than the engine retries.
+    ServerFailed,
 }
 
 /// What is wrong with an article that arrived.

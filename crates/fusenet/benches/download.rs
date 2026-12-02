@@ -46,12 +46,7 @@ fn engine(port: u16, connections: u16, work: &Path) -> Engine {
     let mut server = ServerConfig::new("127.0.0.1", port);
     server.tls = TlsMode::None;
     server.max_connections = connections;
-    Engine::new(Config {
-        servers: vec![server],
-        work_dir: work.join("work"),
-        rate_limit: None,
-    })
-    .unwrap()
+    Engine::new(Config::new(vec![server], work.join("work"))).unwrap()
 }
 
 fn download(c: &mut Criterion) {

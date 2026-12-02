@@ -1,0 +1,268 @@
+//! How the engine behaves toward a server that keeps failing: the backoff between connection
+//! attempts, the penalty box, the connection limit, and giving up. Timings are read from the
+//! server's own record of when sessions began.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::time::Duration;
+
+use fusenet::{JobError, JobWarning, MissingReason, ServerFailure, Tuning};
+use fusenet_testserver::{ArticleSource, Faults};
+use support::*;
+
+fn gaps(times: &[Duration]) -> Vec<Duration> {
+    times.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+fn within(gap: Duration, nominal: Duration) -> bool {
+    let nominal = nominal.as_secs_f64();
+    let gap = gap.as_secs_f64();
+    gap >= nominal * 0.8 - 0.005 && gap <= nominal * 1.2 + 0.15
+}
+
+fn tuning(initial: u64, max: u64) -> Tuning {
+    let mut tuning = quick();
+    tuning.backoff_initial = Duration::from_millis(initial);
+    tuning.backoff_max = Duration::from_millis(max);
+    tuning.penalty_after = 1000;
+    tuning
+}
+
+fn small_post(parts: usize) -> ArticleSource {
+    files_source(&[("a.bin", parts * 10_000)], 10_000)
+}
+
+#[tokio::test]
+async fn reconnecting_waits_longer_after_every_failure_in_a_row_up_to_a_cap() {
+    let farm = Farm::start(
+        small_post(2),
+        vec![Faults {
+            transient_400_every: Some(1),
+            ..Faults::default()
+        }],
+        1,
+        tuning(40, 320),
+    )
+    .await;
+    let (result, _) = farm.run().await;
+    let report = result.unwrap();
+    assert_eq!(report.missing.len(), 2, "every request fails");
+    assert!(
+        report
+            .missing
+            .iter()
+            .all(|missing| missing.reason == MissingReason::ServerFailed)
+    );
+    let stats = farm.servers[0].stats();
+    assert_eq!(stats.connections_opened, 8, "four tries for each article");
+    let waits = gaps(&stats.connection_times);
+    let nominal = [40, 80, 160, 320, 320, 320, 320];
+    assert_eq!(waits.len(), nominal.len());
+    for (at, (wait, nominal)) in waits.iter().zip(nominal).enumerate() {
+        assert!(
+            within(*wait, Duration::from_millis(nominal)),
+            "wait {at} was {wait:?}, expected about {nominal} ms"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_backoff_starts_over_once_an_article_comes_back() {
+    let farm = Farm::start(
+        small_post(18),
+        vec![Faults {
+            transient_400_every: Some(3),
+            ..Faults::default()
+        }],
+        1,
+        tuning(40, 640),
+    )
+    .await;
+    let report = farm.run().await.0.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    let waits = gaps(&farm.servers[0].stats().connection_times);
+    assert!(waits.len() >= 5, "{} reconnects", waits.len());
+    for wait in &waits {
+        assert!(
+            within(*wait, Duration::from_millis(40)),
+            "{wait:?} is not the first backoff"
+        );
+    }
+}
+
+#[tokio::test]
+async fn five_failures_in_a_row_leave_a_server_that_has_answered_alone_for_the_penalty() {
+    let mut penalised = quick();
+    penalised.penalty = Duration::from_millis(500);
+    penalised.stall_limit = Duration::from_secs(30);
+    let farm = Farm::start(
+        small_post(20),
+        vec![Faults {
+            transient_400_every: Some(1),
+            ..Faults::default()
+        }],
+        1,
+        penalised,
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let events = handle.events();
+    let server = &farm.servers[0];
+    until("the penalty", || server.stats().connections_opened >= 5).await;
+    until("the sixth connection", || {
+        server.stats().connections_opened >= 6
+    })
+    .await;
+    let times = server.stats().connection_times;
+    let pause = times[5] - times[4];
+    assert!(
+        pause >= Duration::from_millis(480),
+        "{pause:?} between the fifth and the sixth connection is no penalty; a backoff is at most 192 ms"
+    );
+    server.set_faults(Faults::default());
+    let report = patiently(handle.wait()).await.unwrap();
+    let lost: Vec<_> = report.missing.iter().map(|m| m.segment.get()).collect();
+    assert_eq!(
+        lost,
+        [0],
+        "the first article ran out of retries during the outage"
+    );
+    let penalised = warnings(&drain(events).await)
+        .into_iter()
+        .filter(|warning| matches!(warning, JobWarning::ServerPenalised { .. }))
+        .count();
+    assert!(penalised >= 1);
+}
+
+async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_penalised_primary_hands_the_work_to_the_backup_and_nothing_is_lost() {
+    let mut penalised = quick();
+    penalised.penalty = Duration::from_secs(3);
+    let farm = Farm::start(
+        small_post(60),
+        vec![
+            Faults {
+                transient_400_every: Some(1),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        2,
+        penalised,
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    farm.assert_identical();
+    assert!(
+        warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::ServerPenalised { .. })),
+        "the primary was never penalised"
+    );
+    assert_eq!(report.servers[0].articles_fetched, 0);
+    assert_eq!(report.servers[1].articles_fetched, 60);
+    assert_eq!(report.servers[0].unavailable, None);
+    assert!(
+        report.timings.download < Duration::from_secs(3),
+        "the backup worked while the primary sat out its penalty: {:?}",
+        report.timings.download
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_fails_every_request_for_too_long_fails_the_job_instead_of_looping() {
+    let mut stalled = quick();
+    stalled.stall_limit = Duration::from_millis(1500);
+    stalled.penalty = Duration::from_millis(300);
+    let farm = Farm::start(
+        small_post(200),
+        vec![Faults {
+            transient_400_every: Some(1),
+            ..Faults::default()
+        }],
+        2,
+        stalled,
+    )
+    .await;
+    let started = std::time::Instant::now();
+    let (result, _) = farm.run().await;
+    match result.unwrap_err() {
+        JobError::AllServersFailed { failures } => {
+            assert_eq!(failures.len(), 1);
+            assert!(matches!(failures[0].1, ServerFailure::Unreachable(_)));
+        }
+        other => panic!("{other:?}"),
+    }
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_millis(1400) && took < Duration::from_secs(6),
+        "{took:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_full_server_costs_one_connection_per_refusal_and_never_the_last_one() {
+    let source = files_source(&[("a.bin", 1_200_000)], 50_000);
+    let farm = Farm::start_limited(source, vec![(Faults::default(), Some(2))], 6, quick()).await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    let stats = farm.servers[0].stats();
+    assert_eq!(stats.peak_connections, 2);
+    let mut limits: Vec<u16> = warnings(&events)
+        .into_iter()
+        .filter_map(|warning| match warning {
+            JobWarning::ConnectionLimit { connections, .. } => Some(connections),
+            _ => None,
+        })
+        .collect();
+    limits.sort_unstable();
+    assert_eq!(limits, [2, 3, 4, 5]);
+    assert_eq!(stats.connections_refused, 4);
+    assert_eq!(report.servers[0].unavailable, None);
+}
+
+#[tokio::test]
+async fn a_server_that_allows_no_connection_at_all_is_given_up_not_waited_for() {
+    let farm = Farm::start(
+        small_post(10),
+        vec![Faults {
+            too_many_connections_after: Some(0),
+            ..Faults::default()
+        }],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, _) = farm.run().await;
+    match result.unwrap_err() {
+        JobError::AllServersFailed { failures } => {
+            assert!(
+                matches!(failures[0].1, ServerFailure::ConnectionLimit(_)),
+                "{failures:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}

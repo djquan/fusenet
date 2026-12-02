@@ -356,6 +356,14 @@ fn completed_line(
             .uint("articles_fetched", u64::from(server.articles_fetched))
             .uint("articles_missing", u64::from(server.articles_missing))
             .uint("bytes_fetched", server.bytes_fetched)
+            .uint("retries", u64::from(server.retries))
+            .str(
+                "unavailable",
+                &server
+                    .unavailable
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string),
+            )
             .finish()
     }));
     let mut line = Object::new()
@@ -446,6 +454,7 @@ fn reason_text(reason: MissingReason) -> String {
     match reason {
         MissingReason::ArticleNotFound => "article_not_found".to_owned(),
         MissingReason::Outlier => "outlier".to_owned(),
+        MissingReason::ServerFailed => "server_failed".to_owned(),
         MissingReason::Corrupt(corrupt) => format!("corrupt_{corrupt:?}").to_lowercase(),
         _ => "unknown".to_owned(),
     }
@@ -460,6 +469,8 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::InconsistentFileLayout { .. } => "inconsistent_file_layout",
         JobWarning::ArticleLargerThanListed { .. } => "article_larger_than_listed",
         JobWarning::ConnectionLost { .. } => "connection_lost",
+        JobWarning::ServerPenalised { .. } => "server_penalised",
+        JobWarning::ConnectionLimit { .. } => "connection_limit",
         JobWarning::EventsDropped { .. } => "events_dropped",
         _ => "unknown",
     }
@@ -498,8 +509,16 @@ fn warning_text(warning: &JobWarning) -> String {
             "article {segment} of file {file} is larger than the NZB lists, so it was fetched again"
         ),
         JobWarning::ConnectionLost { server, failure } => {
-            format!("a connection to server {server} ended and is not replaced yet: {failure}")
+            format!("a connection to server {server} failed and will be retried: {failure}")
         }
+        JobWarning::ServerPenalised { server, duration } => format!(
+            "server {server} keeps failing, so it gets no connections for {} s",
+            duration.as_secs()
+        ),
+        JobWarning::ConnectionLimit {
+            server,
+            connections,
+        } => format!("server {server} has no room for more, so {connections} connections are used"),
         JobWarning::EventsDropped { count } => format!("{count} events were dropped"),
         _ => "an unknown warning".to_owned(),
     }

@@ -5,11 +5,13 @@
 //! another article, or an NZB that leaves out the last segment all produce a file with a hole
 //! or a stretch two articles wrote, and neither is a missing segment anyone counted.
 
+use crate::ids::SegmentIndex;
 use crate::segments::FactsId;
 
 /// Where one decoded article went.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Placed {
+    pub(crate) segment: SegmentIndex,
     pub(crate) offset: u64,
     pub(crate) len: u32,
     /// The claim about the file's name and size that the article voted for.
@@ -55,7 +57,13 @@ mod tests {
     fn placed(parts: &[(u64, u32, FactsId)]) -> Vec<Placed> {
         parts
             .iter()
-            .map(|&(offset, len, claim)| Placed { offset, len, claim })
+            .enumerate()
+            .map(|(at, &(offset, len, claim))| Placed {
+                segment: SegmentIndex::new(at as u32),
+                offset,
+                len,
+                claim,
+            })
             .collect()
     }
 

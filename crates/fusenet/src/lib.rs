@@ -20,9 +20,11 @@ mod plan;
 mod report;
 mod scheduler;
 mod segments;
+mod servers;
 mod sink;
 mod state;
 mod tally;
+mod tuning;
 mod workdir;
 mod writer;
 
@@ -39,3 +41,4 @@ pub use report::{
     BufferStats, JobReport, MissingSegment, OutputFile, ServerReport, SkippedFile, StageTimings,
 };
 pub use state::{IllegalTransition, JobState};
+pub use tuning::Tuning;

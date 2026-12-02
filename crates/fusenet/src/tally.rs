@@ -48,6 +48,13 @@ impl Tally {
         FactsId((self.claims.len() - 1) as u8)
     }
 
+    /// Takes back a vote: the segment that cast it is being fetched again.
+    pub(crate) fn retract(&mut self, id: FactsId) {
+        if let Some(claim) = self.claims.get_mut(usize::from(id.0)) {
+            claim.votes = claim.votes.saturating_sub(1);
+        }
+    }
+
     /// The claim with the most votes. A tie goes to the claim whose earliest voter is first in
     /// the file.
     pub(crate) fn leader(&self) -> Option<(FactsId, &Claim)> {
@@ -117,6 +124,18 @@ mod tests {
         tally.vote(facts("early", 1), at(9));
         let (_, claim) = tally.leader().unwrap();
         assert_eq!(claim.facts.name.as_deref(), Some("late"));
+    }
+
+    #[test]
+    fn a_retracted_vote_no_longer_counts() {
+        let mut tally = Tally::default();
+        tally.vote(facts("a.bin", 100), at(0));
+        let liar = tally.vote(facts("a.bin", 999), at(1));
+        tally.vote(facts("a.bin", 999), at(2));
+        assert_eq!(tally.leader().unwrap().1.facts.size, 999);
+        tally.retract(liar);
+        assert_eq!(tally.leader().unwrap().1.facts.size, 100);
+        tally.retract(FactsId(9));
     }
 
     #[test]

@@ -5,9 +5,12 @@
 //! back as [`BadMove`].
 //!
 //! ```text
+//!        +--------- requeue (answered, strike, abandoned) ---------+
+//!        v                                                         |
 //! Pending --start--> Fetching --decoded--> Writing --written--> Done --outlier--> Missing
-//!    ^                  |  |                                                        ^
-//!    +----requeue-------+  +----------------------fail------------------------------+
+//!    |                  |                                          |
+//!    |                  +------ every usable server asked ---------+--------------^
+//!    +--- no usable server is left that has not been asked -----------------------^
 //! ```
 
 use std::collections::VecDeque;
@@ -22,8 +25,12 @@ pub(crate) struct SegRef {
     pub(crate) segment: crate::ids::SegmentIndex,
 }
 
-/// The servers that have already been asked for a segment. Failover picks a server outside it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The most servers a job can use: one bit each.
+pub(crate) const MAX_SERVERS: usize = 16;
+
+/// A set of servers, by their position in the configuration. Failover asks a segment's
+/// untried servers in priority order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct ServerSet(u16);
 
 impl ServerSet {
@@ -46,23 +53,44 @@ impl ServerSet {
             self
         }
     }
+
+    /// Whether every server of `other` is in `self`.
+    pub(crate) fn covers(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
 }
 
 /// Which of a file's competing name-and-size claims a segment voted for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FactsId(pub(crate) u8);
 
+/// What has been tried for a segment that is waiting for, or at, a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Attempts {
+    /// The servers that have been asked and are not to be asked again. While a connection has
+    /// the segment, this includes that connection's server.
+    pub(crate) tried: ServerSet,
+    /// Failures that may pass, on the server now being tried, since it was last asked.
+    pub(crate) strikes: u8,
+    /// Why the last server that was asked did not deliver it.
+    pub(crate) last: Option<MissingReason>,
+}
+
 /// Where one segment is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SegmentState {
     /// Waiting for a connection.
-    Pending { tried: ServerSet },
-    /// A connection is fetching it. `tried` includes that connection's server.
-    Fetching { tried: ServerSet },
-    /// Decoded and queued for, or being written by, a writer thread.
-    Writing { facts: FactsId },
+    Pending(Attempts),
+    /// A connection is fetching it.
+    Fetching(Attempts),
+    /// Decoded and queued for, or being written by, a writer thread. `tried` is who served it.
+    Writing { facts: FactsId, tried: ServerSet },
     /// In its file.
-    Done { facts: FactsId },
+    Done { facts: FactsId, tried: ServerSet },
     /// Will not be in its file.
     Missing {
         reason: MissingReason,
@@ -90,6 +118,29 @@ impl std::fmt::Display for BadMove {
     }
 }
 
+/// Why a connection did not bring back an article.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Setback {
+    /// The server answered, and the answer is no: it lacks the article, or the article is
+    /// damaged. The server has been asked and is not asked again.
+    Answered(MissingReason),
+    /// The connection or the transfer failed in a way that may pass. After
+    /// [`Tuning::transient_retries`](crate::Tuning::transient_retries) such failures the server
+    /// counts as asked.
+    Transient,
+    /// The connection never got as far as asking, so the server has not been asked.
+    Abandoned,
+}
+
+/// What became of a segment that did not arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fate {
+    /// It is pending again, and `tried` says which servers it has used up.
+    Requeued { tried: ServerSet },
+    /// No usable server is left that has not been asked.
+    Lost(MissingReason),
+}
+
 /// Every listed segment of every file, in one flat vector.
 #[derive(Debug)]
 pub(crate) struct SegmentTable {
@@ -110,12 +161,7 @@ impl SegmentTable {
         starts.push(total);
         Self {
             starts,
-            states: vec![
-                SegmentState::Pending {
-                    tried: ServerSet::default()
-                };
-                total
-            ],
+            states: vec![SegmentState::Pending(Attempts::default()); total],
         }
     }
 
@@ -158,7 +204,7 @@ impl SegmentTable {
     /// Marks a segment the job will not fetch.
     pub(crate) fn skip(&mut self, segment: SegRef) -> Result<(), BadMove> {
         self.step(segment, "be skipped", |from| match from {
-            SegmentState::Pending { .. } => Some(SegmentState::Skipped),
+            SegmentState::Pending(_) => Some(SegmentState::Skipped),
             _ => None,
         })
     }
@@ -166,20 +212,10 @@ impl SegmentTable {
     /// A connection of `server` takes the segment.
     pub(crate) fn start(&mut self, segment: SegRef, server: ServerId) -> Result<(), BadMove> {
         self.step(segment, "start fetching", |from| match from {
-            SegmentState::Pending { tried } => Some(SegmentState::Fetching {
-                tried: tried.with(server),
-            }),
-            _ => None,
-        })
-    }
-
-    /// The connection fetching the segment died with it; it goes back to the queue and
-    /// `server` does not count as having been asked.
-    pub(crate) fn requeue(&mut self, segment: SegRef, server: ServerId) -> Result<(), BadMove> {
-        self.step(segment, "be requeued", |from| match from {
-            SegmentState::Fetching { tried } => Some(SegmentState::Pending {
-                tried: tried.without(server),
-            }),
+            SegmentState::Pending(attempts) => Some(SegmentState::Fetching(Attempts {
+                tried: attempts.tried.with(server),
+                ..attempts
+            })),
             _ => None,
         })
     }
@@ -187,7 +223,10 @@ impl SegmentTable {
     /// The article decoded and went to a writer.
     pub(crate) fn decoded(&mut self, segment: SegRef, facts: FactsId) -> Result<(), BadMove> {
         self.step(segment, "be decoded", |from| match from {
-            SegmentState::Fetching { .. } => Some(SegmentState::Writing { facts }),
+            SegmentState::Fetching(attempts) => Some(SegmentState::Writing {
+                facts,
+                tried: attempts.tried,
+            }),
             _ => None,
         })
     }
@@ -196,33 +235,83 @@ impl SegmentTable {
     pub(crate) fn written(&mut self, segment: SegRef) -> Result<FactsId, BadMove> {
         let mut recorded = FactsId(0);
         self.step(segment, "be written", |from| match from {
-            SegmentState::Writing { facts } => {
+            SegmentState::Writing { facts, tried } => {
                 recorded = facts;
-                Some(SegmentState::Done { facts })
+                Some(SegmentState::Done { facts, tried })
             }
             _ => None,
         })?;
         Ok(recorded)
     }
 
-    /// The fetch ended without usable bytes.
-    pub(crate) fn fail(&mut self, segment: SegRef, reason: MissingReason) -> Result<(), BadMove> {
-        self.step(segment, "fail", |from| match from {
-            SegmentState::Fetching { tried } => Some(SegmentState::Missing { reason, tried }),
-            _ => None,
-        })
+    /// The fetch of the segment from `server` did not bring the article. `usable` is every
+    /// server that can still be asked, now or later.
+    pub(crate) fn setback(
+        &mut self,
+        segment: SegRef,
+        server: ServerId,
+        setback: Setback,
+        retries: u8,
+        usable: ServerSet,
+    ) -> Result<Fate, BadMove> {
+        let mut fate = Fate::Lost(MissingReason::ServerFailed);
+        self.step(segment, "be given up", |from| {
+            let SegmentState::Fetching(attempts) = from else {
+                return None;
+            };
+            let mut next = attempts;
+            match setback {
+                Setback::Abandoned => next.tried = attempts.tried.without(server),
+                Setback::Answered(reason) => {
+                    next.strikes = 0;
+                    next.last = Some(reason);
+                }
+                Setback::Transient if attempts.strikes >= retries => {
+                    next.strikes = 0;
+                    next.last = Some(MissingReason::ServerFailed);
+                }
+                Setback::Transient => {
+                    next.tried = attempts.tried.without(server);
+                    next.strikes = attempts.strikes + 1;
+                }
+            }
+            Some(settle(&mut fate, next, usable))
+        })?;
+        Ok(fate)
     }
 
-    /// A segment that was written is rejected after all, because its file's majority outvoted
-    /// the name or size it declared.
-    pub(crate) fn reject_outlier(&mut self, segment: SegRef) -> Result<(), BadMove> {
-        self.step(segment, "be rejected as an outlier", |from| match from {
-            SegmentState::Done { .. } => Some(SegmentState::Missing {
-                reason: MissingReason::Outlier,
-                tried: ServerSet::default(),
-            }),
+    /// A segment that was written is outvoted by the rest of its file. It is asked for again
+    /// from a server that has not delivered it, if there is one.
+    pub(crate) fn outlier(&mut self, segment: SegRef, usable: ServerSet) -> Result<Fate, BadMove> {
+        let mut fate = Fate::Lost(MissingReason::Outlier);
+        self.step(segment, "be rejected as an outlier", |from| {
+            let SegmentState::Done { tried, .. } = from else {
+                return None;
+            };
+            let attempts = Attempts {
+                tried,
+                strikes: 0,
+                last: Some(MissingReason::Outlier),
+            };
+            Some(settle(&mut fate, attempts, usable))
+        })?;
+        Ok(fate)
+    }
+
+    /// Gives up on a pending segment because every usable server has been asked.
+    pub(crate) fn exhaust(&mut self, segment: SegRef) -> Result<MissingReason, BadMove> {
+        let mut reason = MissingReason::ServerFailed;
+        self.step(segment, "be exhausted", |from| match from {
+            SegmentState::Pending(attempts) => {
+                reason = attempts.last.unwrap_or(MissingReason::ServerFailed);
+                Some(SegmentState::Missing {
+                    reason,
+                    tried: attempts.tried,
+                })
+            }
             _ => None,
-        })
+        })?;
+        Ok(reason)
     }
 
     /// The states of one file's segments, in order.
@@ -237,15 +326,50 @@ impl SegmentTable {
     }
 }
 
-/// What to hand out next: the requeued segments first, then the files in order, each file's
-/// segments in order.
+/// Pending again if a usable server has not been asked, else missing; records which in `fate`.
+fn settle(fate: &mut Fate, attempts: Attempts, usable: ServerSet) -> SegmentState {
+    if attempts.tried.covers(usable) {
+        let reason = attempts.last.unwrap_or(MissingReason::ServerFailed);
+        *fate = Fate::Lost(reason);
+        SegmentState::Missing {
+            reason,
+            tried: attempts.tried,
+        }
+    } else {
+        *fate = Fate::Requeued {
+            tried: attempts.tried,
+        };
+        SegmentState::Pending(attempts)
+    }
+}
+
+/// Whether a connection of `server` may take a segment that has been tried on `tried`:
+/// the server itself has not been asked, and every server that outranks it and is available has.
+/// `lower` is those servers.
+fn eligible(tried: ServerSet, server: ServerId, lower: ServerSet) -> bool {
+    !tried.contains(server) && tried.covers(lower)
+}
+
+#[derive(Debug)]
+struct Bucket {
+    tried: ServerSet,
+    items: VecDeque<SegRef>,
+}
+
+/// What to hand out next: the segments that failed somewhere first, then the files in order,
+/// each file's segments in order.
+///
+/// Segments that have been tried are kept in one queue per set of servers they have been tried
+/// on. Everything in a queue is eligible for the same servers, so a connection takes the front
+/// of the first queue it may take from, and no search ever looks at a segment it cannot take.
+/// There are few distinct sets: one per route a segment has taken through the servers.
 #[derive(Debug)]
 pub(crate) struct WorkQueue {
     order: Vec<FileIndex>,
     counts: Vec<u32>,
     file_position: usize,
     segment_position: u32,
-    retry: VecDeque<SegRef>,
+    retry: Vec<Bucket>,
 }
 
 impl WorkQueue {
@@ -256,19 +380,52 @@ impl WorkQueue {
             counts,
             file_position: 0,
             segment_position: 0,
-            retry: VecDeque::new(),
+            retry: Vec::new(),
         }
     }
 
-    /// Puts a segment back ahead of everything not yet handed out.
-    pub(crate) fn push_front(&mut self, segment: SegRef) {
-        self.retry.push_front(segment);
+    fn bucket(&mut self, tried: ServerSet) -> &mut VecDeque<SegRef> {
+        let at = self
+            .retry
+            .iter()
+            .position(|bucket| bucket.tried == tried)
+            .unwrap_or_else(|| {
+                self.retry.push(Bucket {
+                    tried,
+                    items: VecDeque::new(),
+                });
+                self.retry.len() - 1
+            });
+        &mut self.retry[at].items
     }
 
-    /// The next segment to fetch, if any is left.
-    pub(crate) fn next(&mut self) -> Option<SegRef> {
-        if let Some(segment) = self.retry.pop_front() {
-            return Some(segment);
+    /// Puts a segment that has been tried on `tried` ahead of everything else that has.
+    pub(crate) fn push_front(&mut self, segment: SegRef, tried: ServerSet) {
+        self.bucket(tried).push_front(segment);
+    }
+
+    /// Puts a segment that has been tried on `tried` behind everything else that has.
+    pub(crate) fn push_back(&mut self, segment: SegRef, tried: ServerSet) {
+        self.bucket(tried).push_back(segment);
+    }
+
+    /// The next segment a connection of `server` may fetch, if any is left. `lower` is the
+    /// available servers that outrank it.
+    pub(crate) fn next_for(&mut self, server: ServerId, lower: ServerSet) -> Option<SegRef> {
+        let found = self
+            .retry
+            .iter()
+            .position(|bucket| eligible(bucket.tried, server, lower));
+        if let Some(at) = found {
+            let bucket = &mut self.retry[at];
+            let segment = bucket.items.pop_front();
+            if bucket.items.is_empty() {
+                self.retry.swap_remove(at);
+            }
+            return segment;
+        }
+        if !eligible(ServerSet::default(), server, lower) {
+            return None;
         }
         while let Some(&file) = self.order.get(self.file_position) {
             let count = self.counts.get(file.index()).copied().unwrap_or(0);
@@ -283,9 +440,25 @@ impl WorkQueue {
         None
     }
 
-    /// Whether [`next`](Self::next) would return nothing.
+    /// Removes and returns the queued segments that have been tried on every server of
+    /// `usable`: nothing is left to try for them.
+    pub(crate) fn drain_exhausted(&mut self, usable: ServerSet) -> Vec<SegRef> {
+        let mut drained = Vec::new();
+        self.retry.retain_mut(|bucket| {
+            if bucket.tried.covers(usable) {
+                drained.extend(bucket.items.drain(..));
+                false
+            } else {
+                true
+            }
+        });
+        drained
+    }
+
+    /// Whether no segment is waiting anywhere, queued after a failure or not yet handed out.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        if !self.retry.is_empty() {
+        if self.retry.iter().any(|bucket| !bucket.items.is_empty()) {
             return false;
         }
         let mut position = self.file_position;
@@ -314,87 +487,229 @@ mod tests {
         }
     }
 
-    const SERVER: ServerId = ServerId::new(0);
+    const A: ServerId = ServerId::new(0);
+    const B: ServerId = ServerId::new(1);
+
+    fn set(servers: &[ServerId]) -> ServerSet {
+        servers
+            .iter()
+            .fold(ServerSet::default(), |set, &server| set.with(server))
+    }
+
+    fn attempts(table: &SegmentTable, segment: SegRef) -> Attempts {
+        match table.get(segment) {
+            Some(SegmentState::Pending(attempts) | SegmentState::Fetching(attempts)) => attempts,
+            other => panic!("not in flight or waiting: {other:?}"),
+        }
+    }
+
+    const NOT_FOUND: MissingReason = MissingReason::ArticleNotFound;
+
+    #[test]
+    fn a_state_is_small_enough_for_a_table_of_hundreds_of_thousands() {
+        assert!(std::mem::size_of::<SegmentState>() <= 8);
+    }
 
     #[test]
     fn a_segment_follows_the_happy_path_and_remembers_the_server() {
         let mut table = SegmentTable::new(&[2, 1]);
         let s = seg(0, 1);
-        table.start(s, SERVER).unwrap();
-        let Some(SegmentState::Fetching { tried }) = table.get(s) else {
-            panic!("not fetching");
-        };
-        assert!(tried.contains(SERVER));
+        table.start(s, A).unwrap();
+        assert!(attempts(&table, s).tried.contains(A));
         table.decoded(s, FactsId(3)).unwrap();
         assert_eq!(
             table.get(s),
-            Some(SegmentState::Writing { facts: FactsId(3) })
+            Some(SegmentState::Writing {
+                facts: FactsId(3),
+                tried: set(&[A])
+            })
         );
         assert_eq!(table.written(s), Ok(FactsId(3)));
-        assert_eq!(table.get(s), Some(SegmentState::Done { facts: FactsId(3) }));
-        table.reject_outlier(s).unwrap();
+        assert_eq!(
+            table.get(s),
+            Some(SegmentState::Done {
+                facts: FactsId(3),
+                tried: set(&[A])
+            })
+        );
+    }
+
+    #[test]
+    fn an_answer_of_no_sends_the_segment_to_the_next_server_and_the_last_no_is_final() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        table.start(s, A).unwrap();
+        let fate = table
+            .setback(s, A, Setback::Answered(NOT_FOUND), 3, both)
+            .unwrap();
+        assert_eq!(fate, Fate::Requeued { tried: set(&[A]) });
+        assert_eq!(attempts(&table, s).last, Some(NOT_FOUND));
+        table.start(s, B).unwrap();
+        let corrupt = MissingReason::Corrupt(CorruptReason::CrcMismatch);
+        let fate = table
+            .setback(s, B, Setback::Answered(corrupt), 3, both)
+            .unwrap();
+        assert_eq!(fate, Fate::Lost(corrupt));
+        assert_eq!(
+            table.get(s),
+            Some(SegmentState::Missing {
+                reason: corrupt,
+                tried: both
+            })
+        );
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_used_any_more_is_not_waited_for() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        table.start(s, A).unwrap();
+        let fate = table
+            .setback(s, A, Setback::Answered(NOT_FOUND), 3, set(&[A]))
+            .unwrap();
+        assert_eq!(fate, Fate::Lost(NOT_FOUND));
+    }
+
+    #[test]
+    fn failures_that_may_pass_are_retried_on_the_same_server_until_the_fourth() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        for strike in 1..=3 {
+            table.start(s, A).unwrap();
+            let fate = table
+                .setback(s, A, Setback::Transient, 3, set(&[A]))
+                .unwrap();
+            assert_eq!(
+                fate,
+                Fate::Requeued {
+                    tried: ServerSet::default()
+                },
+                "failure {strike}"
+            );
+            assert_eq!(attempts(&table, s).strikes, strike);
+        }
+        table.start(s, A).unwrap();
+        let fate = table
+            .setback(s, A, Setback::Transient, 3, set(&[A]))
+            .unwrap();
+        assert_eq!(fate, Fate::Lost(MissingReason::ServerFailed));
+    }
+
+    #[test]
+    fn the_fourth_failure_counts_the_server_as_asked_and_the_next_server_starts_fresh() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        for _ in 0..4 {
+            table.start(s, A).unwrap();
+            table.setback(s, A, Setback::Transient, 3, both).unwrap();
+        }
+        let waiting = attempts(&table, s);
+        assert_eq!(waiting.tried, set(&[A]));
+        assert_eq!(waiting.strikes, 0);
+        assert_eq!(waiting.last, Some(MissingReason::ServerFailed));
+        table.start(s, B).unwrap();
+        table.setback(s, B, Setback::Transient, 3, both).unwrap();
+        assert_eq!(attempts(&table, s).strikes, 1);
+    }
+
+    #[test]
+    fn a_connection_that_never_asked_leaves_the_segment_as_it_was() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        table.start(s, A).unwrap();
+        table
+            .setback(s, A, Setback::Transient, 3, set(&[A]))
+            .unwrap();
+        let before = attempts(&table, s);
+        table.start(s, A).unwrap();
+        let fate = table
+            .setback(s, A, Setback::Abandoned, 3, set(&[A]))
+            .unwrap();
+        assert_eq!(
+            fate,
+            Fate::Requeued {
+                tried: before.tried
+            }
+        );
+        assert_eq!(attempts(&table, s), before);
+    }
+
+    #[test]
+    fn retries_of_zero_count_the_first_failure_as_asked() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        table.start(s, A).unwrap();
+        let fate = table
+            .setback(s, A, Setback::Transient, 0, set(&[A]))
+            .unwrap();
+        assert_eq!(fate, Fate::Lost(MissingReason::ServerFailed));
+    }
+
+    #[test]
+    fn a_pending_segment_with_nothing_left_to_try_is_exhausted_with_its_last_reason() {
+        let mut table = SegmentTable::new(&[2]);
+        let (s, fresh) = (seg(0, 0), seg(0, 1));
+        table.start(s, A).unwrap();
+        table
+            .setback(s, A, Setback::Answered(NOT_FOUND), 3, set(&[A, B]))
+            .unwrap();
+        assert_eq!(table.exhaust(s), Ok(NOT_FOUND));
         assert!(matches!(
             table.get(s),
             Some(SegmentState::Missing {
-                reason: MissingReason::Outlier,
+                reason: NOT_FOUND,
                 ..
             })
         ));
+        assert_eq!(table.exhaust(fresh), Ok(MissingReason::ServerFailed));
+        assert!(table.exhaust(fresh).is_err());
     }
 
     #[test]
-    fn requeueing_forgets_the_server_that_died_with_the_segment() {
-        let mut table = SegmentTable::new(&[1]);
-        let s = seg(0, 0);
-        table.start(s, SERVER).unwrap();
-        table.requeue(s, SERVER).unwrap();
-        let Some(SegmentState::Pending { tried }) = table.get(s) else {
-            panic!("not pending");
-        };
-        assert!(!tried.contains(SERVER));
-        table.start(s, SERVER).unwrap();
-    }
-
-    #[test]
-    fn a_failed_fetch_keeps_who_was_asked() {
-        let mut table = SegmentTable::new(&[1]);
-        let s = seg(0, 0);
-        table.start(s, SERVER).unwrap();
-        let reason = MissingReason::Corrupt(CorruptReason::CrcMismatch);
-        table.fail(s, reason).unwrap();
-        let Some(SegmentState::Missing { reason: got, tried }) = table.get(s) else {
-            panic!("not missing");
-        };
-        assert_eq!(got, reason);
-        assert!(tried.contains(SERVER));
+    fn an_outvoted_segment_is_asked_of_another_server_or_rejected() {
+        let mut table = SegmentTable::new(&[2]);
+        for (s, usable) in [(seg(0, 0), set(&[A, B])), (seg(0, 1), set(&[A]))] {
+            table.start(s, A).unwrap();
+            table.decoded(s, FactsId(1)).unwrap();
+            table.written(s).unwrap();
+            let fate = table.outlier(s, usable).unwrap();
+            if usable == set(&[A]) {
+                assert_eq!(fate, Fate::Lost(MissingReason::Outlier));
+            } else {
+                assert_eq!(fate, Fate::Requeued { tried: set(&[A]) });
+                assert_eq!(attempts(&table, s).last, Some(MissingReason::Outlier));
+            }
+        }
     }
 
     #[test]
     fn every_move_from_the_wrong_state_is_refused_and_changes_nothing() {
         let s = seg(0, 0);
         let fresh = || SegmentTable::new(&[1]);
+        let usable = set(&[A]);
         let mut table = fresh();
         assert!(table.decoded(s, FactsId(0)).is_err());
         assert!(table.written(s).is_err());
-        assert!(table.fail(s, MissingReason::ArticleNotFound).is_err());
-        assert!(table.requeue(s, SERVER).is_err());
-        assert!(table.reject_outlier(s).is_err());
+        assert!(table.setback(s, A, Setback::Transient, 3, usable).is_err());
+        assert!(table.outlier(s, usable).is_err());
         assert_eq!(table.get(s), fresh().get(s));
 
-        table.start(s, SERVER).unwrap();
-        assert!(table.start(s, SERVER).is_err());
+        table.start(s, A).unwrap();
+        assert!(table.start(s, A).is_err());
         assert!(table.skip(s).is_err());
         assert!(table.written(s).is_err());
-        assert!(table.reject_outlier(s).is_err());
+        assert!(table.outlier(s, usable).is_err());
+        assert!(table.exhaust(s).is_err());
 
         table.decoded(s, FactsId(0)).unwrap();
         assert!(table.decoded(s, FactsId(0)).is_err());
-        assert!(table.fail(s, MissingReason::ArticleNotFound).is_err());
-        assert!(table.requeue(s, SERVER).is_err());
+        assert!(table.setback(s, A, Setback::Transient, 3, usable).is_err());
 
         table.written(s).unwrap();
         assert!(table.written(s).is_err());
-        assert!(table.start(s, SERVER).is_err());
+        assert!(table.start(s, A).is_err());
     }
 
     #[test]
@@ -403,7 +718,7 @@ mod tests {
         let s = seg(0, 0);
         table.skip(s).unwrap();
         assert_eq!(table.get(s), Some(SegmentState::Skipped));
-        assert!(table.start(s, SERVER).is_err());
+        assert!(table.start(s, A).is_err());
     }
 
     #[test]
@@ -412,7 +727,7 @@ mod tests {
         assert_eq!(table.get(seg(0, 2)), None);
         assert_eq!(table.get(seg(1, 0)), None);
         assert_eq!(table.get(seg(3, 0)), None);
-        assert!(table.start(seg(1, 0), SERVER).is_err());
+        assert!(table.start(seg(1, 0), A).is_err());
         assert_eq!(table.file(FileIndex::new(0)).len(), 2);
         assert_eq!(table.file(FileIndex::new(1)).len(), 0);
         assert_eq!(table.file(FileIndex::new(2)).len(), 1);
@@ -420,40 +735,105 @@ mod tests {
     }
 
     #[test]
-    fn server_sets_add_remove_and_ignore_servers_past_their_width() {
-        let a = ServerId::new(0);
-        let b = ServerId::new(5);
-        let set = ServerSet::default().with(a).with(b);
-        assert!(set.contains(a) && set.contains(b));
-        assert!(!set.without(a).contains(a));
-        assert!(set.without(a).contains(b));
+    fn server_sets_add_remove_cover_and_ignore_servers_past_their_width() {
         let far = ServerId::new(16);
-        assert!(!set.with(far).contains(far));
+        let both = set(&[A, ServerId::new(5)]);
+        assert!(both.contains(A) && both.contains(ServerId::new(5)));
+        assert!(!both.without(A).contains(A));
+        assert!(both.without(A).contains(ServerId::new(5)));
+        assert!(!both.with(far).contains(far));
+        assert!(both.covers(set(&[A])) && both.covers(ServerSet::default()));
+        assert!(!set(&[A]).covers(both));
+        assert!(ServerSet::default().is_empty() && !both.is_empty());
+    }
+
+    fn drain(queue: &mut WorkQueue, server: ServerId, lower: ServerSet) -> Vec<(u32, u32)> {
+        let mut order = Vec::new();
+        while let Some(s) = queue.next_for(server, lower) {
+            order.push((s.file.get(), s.segment.get()));
+        }
+        order
     }
 
     #[test]
     fn the_queue_walks_files_in_the_given_order_and_segments_in_order() {
         let mut queue = WorkQueue::new(vec![FileIndex::new(2), FileIndex::new(0)], vec![2, 5, 3]);
-        let mut order = Vec::new();
-        while let Some(s) = queue.next() {
-            order.push((s.file.get(), s.segment.get()));
-        }
+        let order = drain(&mut queue, A, ServerSet::default());
         assert_eq!(order, [(2, 0), (2, 1), (2, 2), (0, 0), (0, 1)]);
         assert!(queue.is_empty());
-        assert_eq!(queue.next(), None);
+        assert_eq!(queue.next_for(A, ServerSet::default()), None);
     }
 
     #[test]
-    fn requeued_segments_come_before_the_rest_and_emptiness_sees_them() {
+    fn a_server_behind_an_available_one_gets_no_fresh_segments_only_what_the_other_has_been_asked()
+    {
+        let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![3]);
+        assert_eq!(
+            queue.next_for(B, set(&[A])),
+            None,
+            "fresh work is the primary's"
+        );
+        queue.push_back(seg(0, 1), set(&[A]));
+        assert_eq!(queue.next_for(B, set(&[A])), Some(seg(0, 1)));
+        assert_eq!(queue.next_for(B, set(&[A])), None);
+        assert_eq!(queue.next_for(A, ServerSet::default()), Some(seg(0, 0)));
+    }
+
+    #[test]
+    fn a_server_that_outranks_none_available_takes_the_fresh_segments_too() {
         let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![2]);
-        let first = queue.next().unwrap();
-        let second = queue.next().unwrap();
-        assert!(queue.is_empty());
-        queue.push_front(second);
-        queue.push_front(first);
+        assert_eq!(queue.next_for(B, ServerSet::default()), Some(seg(0, 0)));
+    }
+
+    #[test]
+    fn a_segment_a_server_has_been_asked_is_not_offered_to_it_again() {
+        let mut queue = WorkQueue::new(vec![], vec![]);
+        queue.push_back(seg(0, 0), set(&[A]));
+        assert_eq!(queue.next_for(A, ServerSet::default()), None);
+        assert_eq!(queue.next_for(B, ServerSet::default()), Some(seg(0, 0)));
+    }
+
+    #[test]
+    fn the_queued_segments_come_before_the_rest_and_the_front_goes_first() {
+        let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![3]);
+        let none = ServerSet::default();
+        let first = queue.next_for(A, none).unwrap();
+        let second = queue.next_for(A, none).unwrap();
+        queue.push_front(second, none);
+        queue.push_front(first, none);
         assert!(!queue.is_empty());
-        assert_eq!(queue.next(), Some(first));
-        assert_eq!(queue.next(), Some(second));
+        assert_eq!(queue.next_for(A, none), Some(first));
+        assert_eq!(queue.next_for(A, none), Some(second));
+        assert_eq!(queue.next_for(A, none), Some(seg(0, 2)));
+        assert!(queue.is_empty());
+        queue.push_back(first, none);
+        queue.push_back(second, none);
+        assert_eq!(queue.next_for(A, none), Some(first));
+    }
+
+    #[test]
+    fn a_queued_segment_is_found_among_many_queues_without_looking_at_others() {
+        let mut queue = WorkQueue::new(vec![], vec![]);
+        let c = ServerId::new(2);
+        queue.push_back(seg(0, 0), set(&[A]));
+        queue.push_back(seg(0, 1), set(&[A, B]));
+        queue.push_back(seg(0, 2), set(&[B]));
+        let lower_c = set(&[A, B]);
+        assert_eq!(queue.next_for(c, lower_c), Some(seg(0, 1)));
+        assert_eq!(queue.next_for(c, lower_c), None);
+        assert_eq!(queue.next_for(B, set(&[A])), Some(seg(0, 0)));
+        assert_eq!(queue.next_for(A, ServerSet::default()), Some(seg(0, 2)));
+    }
+
+    #[test]
+    fn segments_tried_on_every_usable_server_are_drained_and_the_rest_stay() {
+        let mut queue = WorkQueue::new(vec![], vec![]);
+        queue.push_back(seg(0, 0), set(&[A]));
+        queue.push_back(seg(0, 1), set(&[A, B]));
+        queue.push_back(seg(0, 2), set(&[A, B]));
+        assert_eq!(queue.drain_exhausted(set(&[A, B])), [seg(0, 1), seg(0, 2)]);
+        assert!(queue.drain_exhausted(set(&[A, B])).is_empty());
+        assert_eq!(queue.drain_exhausted(set(&[A])), [seg(0, 0)]);
         assert!(queue.is_empty());
     }
 
@@ -464,7 +844,7 @@ mod tests {
             vec![0, 0, 1],
         );
         assert!(!queue.is_empty());
-        assert_eq!(queue.next(), Some(seg(2, 0)));
+        assert_eq!(queue.next_for(A, ServerSet::default()), Some(seg(2, 0)));
         assert!(queue.is_empty());
     }
 }

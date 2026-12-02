@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use fusenet_nzb::FileKind;
 
-use crate::events::MissingReason;
+use crate::events::{MissingReason, ServerFailure};
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
 
 /// The outcome of a job that did not fail.
@@ -85,7 +85,7 @@ pub struct MissingSegment {
 }
 
 /// What one server delivered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ServerReport {
     /// The server.
@@ -96,6 +96,10 @@ pub struct ServerReport {
     pub articles_missing: u32,
     /// Bytes read from the socket for article bodies, before decoding.
     pub bytes_fetched: u64,
+    /// Times an article was asked for again after a failure that may pass.
+    pub retries: u32,
+    /// Why the job stopped using the server, if it did.
+    pub unavailable: Option<ServerFailure>,
 }
 
 /// How long each stage took.

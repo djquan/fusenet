@@ -126,9 +126,8 @@ pub fn load(path: &Path, env: &Env, lookup: &dyn Fn(&str) -> Option<String>) -> 
         .context("in rate_limit")?;
     Ok(Loaded {
         config: Config {
-            servers,
-            work_dir,
             rate_limit,
+            ..Config::new(servers, work_dir)
         },
         warnings,
     })

@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use fusenet::{
     Config, ConfigError, Credentials, Engine, JobError, JobEvent, JobState, JobWarning,
-    PostProcess, ServerConfig, ServerFailure, ServerId, SubmitError, TlsMode,
+    MissingReason, PostProcess, ServerConfig, ServerFailure, ServerId, SubmitError, TlsMode,
+    Tuning,
 };
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
 use support::*;
@@ -452,16 +453,29 @@ async fn two_engines_may_run_the_same_nzb_at_once() {
     }
 }
 
+/// Timings short enough that a test need not wait a minute for a backoff.
+fn quick() -> Tuning {
+    let mut tuning = Tuning::default();
+    tuning.backoff_initial = Duration::from_millis(10);
+    tuning.backoff_max = Duration::from_millis(80);
+    tuning.penalty = Duration::from_millis(150);
+    tuning
+}
+
+fn job_options(scratch: &Scratch) -> fusenet::JobOptions {
+    fusenet::JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..fusenet::JobOptions::new(scratch.out())
+    }
+}
+
 fn config_for(port: u16, credentials: Option<Credentials>, work: std::path::PathBuf) -> Config {
     let mut server = ServerConfig::new("127.0.0.1", port);
     server.tls = TlsMode::None;
     server.credentials = credentials;
     server.max_connections = 3;
-    Config {
-        servers: vec![server],
-        work_dir: work,
-        rate_limit: None,
-    }
+    Config::new(vec![server], work)
 }
 
 #[tokio::test]
@@ -581,23 +595,30 @@ async fn a_server_with_fewer_connections_than_configured_still_serves_the_whole_
         source.expected_sha256(0).unwrap()
     );
     assert_eq!(server.stats().peak_connections, 2);
-    let lost: Vec<_> = warnings(&drain(events).await)
+    let mut limits: Vec<u16> = warnings(&drain(events).await)
         .into_iter()
         .filter_map(|w| match w {
-            JobWarning::ConnectionLost { failure, .. } => Some(failure),
+            JobWarning::ConnectionLimit {
+                server,
+                connections,
+            } => {
+                assert_eq!(server, ServerId::new(0));
+                Some(connections)
+            }
+            JobWarning::ConnectionLost { .. } => panic!("a full server is not a failing one"),
             _ => None,
         })
         .collect();
-    assert_eq!(lost.len(), 4);
-    assert!(
-        lost.iter()
-            .all(|f| matches!(f, ServerFailure::ConnectionLimit(_))),
-        "{lost:?}"
+    limits.sort_unstable();
+    assert_eq!(
+        limits,
+        [2, 3, 4, 5],
+        "six connections, one fewer for each refusal"
     );
 }
 
 #[tokio::test]
-async fn a_connection_that_dies_is_not_replaced_but_the_others_finish_the_job() {
+async fn a_connection_that_dies_is_reported_once_and_the_others_carry_on() {
     let source = files_source(&[("a.bin", 3_000_000)], 50_000);
     let rig = Rig::start(
         source,
@@ -636,35 +657,39 @@ async fn a_connection_that_dies_is_not_replaced_but_the_others_finish_the_job() 
 }
 
 #[tokio::test]
-async fn an_article_that_kills_every_connection_that_asks_for_it_fails_the_job_naming_the_server() {
+async fn an_article_that_kills_every_connection_that_asks_for_it_is_given_up_after_its_retries() {
     let source = files_source(&[("a.bin", 600_000)], 50_000);
     let poison = source.message_id(0, 5);
-    let rig = Rig::start(
-        source,
-        Faults {
+    let scratch = Scratch::new("poison");
+    let server = TestServer::start(ServerSetup {
+        faults: Faults {
             disconnect_mid_body: [poison.clone()].into(),
             ..Faults::default()
         },
-        false,
-        3,
-    )
-    .await;
-    let (result, _) = rig.run_observed(PostProcess::DownloadOnly).await;
-    match result.unwrap_err() {
-        JobError::AllServersFailed { failures } => {
-            assert_eq!(failures[0].0, ServerId::new(0));
-            assert!(
-                matches!(failures[0].1, ServerFailure::Unreachable(_)),
-                "{failures:?}"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+        ..ServerSetup::new(source.clone())
+    })
+    .await
+    .unwrap();
+    let mut config = config_for(server.addr().port(), None, scratch.work());
+    config.tuning = quick();
+    let engine = Engine::new(config).unwrap();
+    let handle = engine
+        .submit(source.nzb("x").into_bytes(), job_options(&scratch))
+        .await
+        .unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert_eq!(report.missing.len(), 1);
     assert_eq!(
-        rig.server.stats().body_count(&poison),
-        3,
-        "each connection tried it once"
+        (report.missing[0].segment.get(), report.missing[0].reason),
+        (4, MissingReason::ServerFailed)
     );
+    assert_eq!(
+        server.stats().body_count(&poison),
+        4,
+        "the first try and three retries"
+    );
+    assert_eq!(report.servers[0].retries, 3);
+    assert_eq!(report.servers[0].unavailable, None);
 }
 
 #[tokio::test]
@@ -769,15 +794,14 @@ async fn an_nzb_that_needed_repair_says_so() {
 fn the_engine_refuses_what_it_cannot_do_yet_instead_of_ignoring_it() {
     let base = || ServerConfig::new("127.0.0.1", 119);
     let config = |servers: Vec<ServerConfig>, rate_limit| Config {
-        servers,
-        work_dir: "w".into(),
         rate_limit,
+        ..Config::new(servers, "w")
     };
     let refused = |config| Engine::new(config).unwrap_err();
     assert_eq!(refused(config(vec![], None)), ConfigError::NoServers);
     assert_eq!(
-        refused(config(vec![base(), base()], None)),
-        ConfigError::MultipleServers { count: 2 }
+        refused(config(vec![base(); 17], None)),
+        ConfigError::TooManyServers { count: 17, max: 16 }
     );
     assert_eq!(
         refused(config(vec![base()], fusenet::ByteRate::new(1_000_000))),

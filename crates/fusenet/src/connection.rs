@@ -1,9 +1,11 @@
 //! A connection task: it owns one socket and fetches the segments the scheduler gives it.
 //!
-//! The task asks for work with `Ready`, decodes each article straight off the socket into the
-//! buffer that came with the assignment, and passes the buffer to a writer thread. It never
-//! retries: a connection that fails is not replaced, and the scheduler decides what that means
-//! for the job.
+//! The task waits for an assignment, opens a connection if it has none, decodes the article
+//! straight off the socket into the buffer that came with the assignment, and passes the
+//! buffer to a writer thread. It never retries and never waits out a backoff: a failure goes
+//! back to the scheduler with the segment and the buffer, the task drops its socket and waits
+//! for the next assignment, and the scheduler decides what the failure means and when this
+//! connection may try again.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,15 +17,11 @@ use tokio::sync::mpsc;
 use crate::buffers::{Buffer, MAX_BUFFER};
 use crate::events::{CorruptReason, MissingReason, ServerFailure};
 use crate::messages::{
-    Assignment, ConnId, ConnectionLost, FileFacts, Finished, Inbound, WriteFailure, WriteJob,
+    Assignment, ConnId, Failed, FileFacts, Finished, Inbound, Phase, WriteFailure, WriteJob,
     WriteReport, WriterCommand,
 };
 use crate::names::article_file_name;
 use crate::sink::{SinkError, YencSink};
-
-/// A connection that has had nothing to do this long hangs up, so a pause does not leave the
-/// provider's idle timeout to do it. The next assignment reconnects.
-const IDLE_HANGUP: Duration = Duration::from_secs(15);
 
 /// How long a polite goodbye may take.
 const QUIT_PATIENCE: Duration = Duration::from_secs(2);
@@ -38,21 +36,19 @@ pub(crate) struct Context {
     pub(crate) connector: Arc<Connector>,
     pub(crate) inbox: mpsc::Sender<Inbound>,
     pub(crate) writers: Arc<[std::sync::mpsc::Sender<WriterCommand>]>,
+    /// A connection that has had nothing to do this long hangs up, so a pause or a quiet fill
+    /// server does not leave the provider's idle timeout to do it. The next assignment
+    /// reconnects.
+    pub(crate) idle_hangup: Duration,
 }
 
-/// Runs until the scheduler drops the mailbox or the connection fails for good.
+/// Runs until the scheduler drops the mailbox.
 pub(crate) async fn run(context: Context, mut mailbox: mpsc::Receiver<Assignment>) {
-    let id = context.id;
-    let inbox = context.inbox.clone();
     let mut task = Task {
         context,
         link: None,
     };
-    if let Err(lost) = task.serve(&mut mailbox).await {
-        let _ = inbox
-            .send(Inbound::ConnectionEnded { conn: id, lost })
-            .await;
-    }
+    task.serve(&mut mailbox).await;
 }
 
 struct Task {
@@ -62,59 +58,41 @@ struct Task {
 
 /// How one assignment ended.
 enum Outcome {
-    Decoded {
-        finished: Finished,
-        job: WriteJob,
-    },
+    Decoded { finished: Finished, job: WriteJob },
     Missing(Finished),
-    Lost {
-        failure: ServerFailure,
-        assignment: Assignment,
-    },
+    Failed(Failed),
 }
 
 impl Task {
-    async fn serve(
-        &mut self,
-        mailbox: &mut mpsc::Receiver<Assignment>,
-    ) -> Result<(), ConnectionLost> {
-        self.ensure_link().await.map_err(|failure| ConnectionLost {
-            failure,
-            in_flight: None,
-        })?;
-        if !self.ready(None).await {
-            return Ok(());
-        }
+    async fn serve(&mut self, mailbox: &mut mpsc::Receiver<Assignment>) {
         while let Some(assignment) = self.next_assignment(mailbox).await {
-            match self.fetch(assignment).await {
+            let sent = match self.fetch(assignment).await {
                 Outcome::Decoded { finished, job } => {
-                    if !self.ready(Some(finished)).await {
-                        return Ok(());
+                    let sent = self.ready(finished).await;
+                    if sent {
+                        self.hand_to_writer(job).await;
                     }
-                    self.hand_to_writer(job).await;
+                    sent
                 }
-                Outcome::Missing(finished) => {
-                    if !self.ready(Some(finished)).await {
-                        return Ok(());
-                    }
+                Outcome::Missing(finished) => self.ready(finished).await,
+                Outcome::Failed(failed) => {
+                    self.tell(Inbound::Failed {
+                        conn: self.context.id,
+                        failed,
+                    })
+                    .await
                 }
-                Outcome::Lost {
-                    failure,
-                    assignment,
-                } => {
-                    return Err(ConnectionLost {
-                        failure,
-                        in_flight: Some((assignment.segment, assignment.buffer)),
-                    });
-                }
+            };
+            if !sent {
+                return;
             }
         }
         self.hang_up().await;
-        Ok(())
     }
 
-    /// Tells the scheduler this task wants work. False when the scheduler is gone.
-    async fn ready(&self, finished: Option<Finished>) -> bool {
+    /// Tells the scheduler this task is free, and how it finished. False when the scheduler is
+    /// gone.
+    async fn ready(&self, finished: Finished) -> bool {
         self.tell(Inbound::Ready {
             conn: self.context.id,
             finished,
@@ -132,7 +110,7 @@ impl Task {
         mailbox: &mut mpsc::Receiver<Assignment>,
     ) -> Option<Assignment> {
         if self.link.is_some() {
-            match tokio::time::timeout(IDLE_HANGUP, mailbox.recv()).await {
+            match tokio::time::timeout(self.context.idle_hangup, mailbox.recv()).await {
                 Ok(assignment) => return assignment,
                 Err(_) => self.hang_up().await,
             }
@@ -184,22 +162,19 @@ impl Task {
         let mut refetched = false;
         loop {
             if let Err(failure) = self.ensure_link().await {
-                return Outcome::Lost {
-                    failure,
-                    assignment,
-                };
+                return failed(Phase::Connecting, failure, assignment, 0);
             }
             let Some(link) = self.link.as_mut() else {
                 let failure = ServerFailure::Protocol("the connection vanished".into());
-                return Outcome::Lost {
-                    failure,
-                    assignment,
-                };
+                return failed(Phase::Connecting, failure, assignment, 0);
             };
             let mut sink = YencSink::new(assignment.buffer.as_mut_slice());
-            let result = link
-                .body(&assignment.article, assignment.group.as_deref(), &mut sink)
-                .await;
+            let deadline = assignment.deadline;
+            let result = tokio::time::timeout(
+                deadline,
+                link.body(&assignment.article, assignment.group.as_deref(), &mut sink),
+            )
+            .await;
             let wire_bytes = sink.consumed();
             let part = sink.into_part();
             let segment = assignment.segment;
@@ -210,6 +185,16 @@ impl Task {
                     buffer,
                     wire_bytes,
                 })
+            };
+            let result = match result {
+                Ok(result) => result,
+                Err(_) => {
+                    self.discard_link().await;
+                    let failure = ServerFailure::Unreachable(format!(
+                        "the article took longer than {deadline:?}"
+                    ));
+                    return failed(Phase::Fetching, failure, assignment, wire_bytes);
+                }
             };
             match result {
                 Ok(()) => {
@@ -242,10 +227,12 @@ impl Task {
                 }
                 Err(BodyError::Nntp(error)) => {
                     self.discard_link().await;
-                    return Outcome::Lost {
-                        failure: failure_from(&error),
+                    return failed(
+                        Phase::Fetching,
+                        failure_from(&error),
                         assignment,
-                    };
+                        wire_bytes,
+                    );
                 }
                 Err(BodyError::Sink(SinkError::Decode(DecodeError::OutputTooSmall {
                     needed,
@@ -311,6 +298,21 @@ impl Task {
             self.tell(Inbound::Written(report)).await;
         }
     }
+}
+
+fn failed(
+    phase: Phase,
+    failure: ServerFailure,
+    assignment: Assignment,
+    wire_bytes: u64,
+) -> Outcome {
+    Outcome::Failed(Failed {
+        failure,
+        phase,
+        segment: assignment.segment,
+        buffer: assignment.buffer,
+        wire_bytes,
+    })
 }
 
 /// Checks that an article can be placed in its file.

@@ -5,6 +5,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fusenet_nntp::ArticleId;
 use tokio::sync::oneshot;
@@ -35,6 +36,8 @@ pub(crate) struct Assignment {
     /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
     pub(crate) multi_segment: bool,
     pub(crate) buffer: Buffer,
+    /// How long the article may take in all, whatever it sends meanwhile.
+    pub(crate) deadline: Duration,
 }
 
 /// How a connection finished the segment it had.
@@ -62,12 +65,25 @@ pub(crate) enum Finished {
     },
 }
 
-/// A connection task that stopped on its own.
+/// How far a connection got before it failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// It was opening a connection: nothing was asked of the server.
+    Connecting,
+    /// It had asked for the article.
+    Fetching,
+}
+
+/// A connection that could not bring an article back. The task lives on and waits for its next
+/// assignment; the scheduler decides when that comes.
 #[derive(Debug)]
-pub(crate) struct ConnectionLost {
+pub(crate) struct Failed {
     pub(crate) failure: ServerFailure,
-    /// The segment it was fetching, with its buffer, to hand to another connection.
-    pub(crate) in_flight: Option<(SegRef, Buffer)>,
+    pub(crate) phase: Phase,
+    pub(crate) segment: SegRef,
+    pub(crate) buffer: Buffer,
+    /// Bytes of the reply that were read before it failed.
+    pub(crate) wire_bytes: u64,
 }
 
 /// A request to a job's scheduler from the caller.
@@ -92,12 +108,12 @@ pub(crate) enum Inbound {
     /// A connection task has nothing to do, and says how it finished its last segment.
     Ready {
         conn: ConnId,
-        finished: Option<Finished>,
+        finished: Finished,
     },
-    /// A connection task ended.
-    ConnectionEnded {
+    /// A connection task could not finish its segment.
+    Failed {
         conn: ConnId,
-        lost: ConnectionLost,
+        failed: Failed,
     },
     Written(WriteReport),
     Finalized(FinalizeReport),

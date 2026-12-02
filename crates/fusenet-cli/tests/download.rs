@@ -424,18 +424,6 @@ async fn things_the_engine_cannot_do_yet_are_refused_with_exit_2() {
         "{}",
         bad_rate.stderr()
     );
-    let second_server = rig.config(&Setup {
-        extra: "\n[[server]]\nhost = \"127.0.0.1\"\npriority = 1\ntls = false\n".into(),
-        ..rig.setup()
-    });
-    let two = rig.download_with(&second_server, &[], &[]).await;
-    assert_eq!(two.code(), 2);
-    assert!(
-        two.stderr().contains("more than one is not supported yet"),
-        "{}",
-        two.stderr()
-    );
-    assert_eq!(rig.server.stats().connections_opened, 0);
     let in_config = rig.config(&Setup {
         extra: String::new(),
         ..rig.setup()

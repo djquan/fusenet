@@ -1,0 +1,350 @@
+//! What the scheduler knows about each server: whether it can be used, how many connections
+//! it may have, which of them are free, and how much trouble it has caused.
+//!
+//! The rules live here as methods that take the time as an argument, so they are tested without
+//! a clock or a socket.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use fusenet_nntp::Connector;
+use tokio::time::{Duration, Instant};
+
+use crate::events::ServerFailure;
+use crate::ids::ServerId;
+use crate::messages::ConnId;
+use crate::report::ServerReport;
+use crate::tuning::Tuning;
+
+/// A server the engine can open connections to.
+#[derive(Clone)]
+pub(crate) struct ServerRuntime {
+    pub(crate) id: ServerId,
+    pub(crate) priority: u8,
+    pub(crate) connector: Arc<Connector>,
+    pub(crate) max_connections: u16,
+}
+
+/// Whether the job can use a server at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Health {
+    Usable,
+    /// The server will not be used again in this job.
+    Disabled(ServerFailure),
+}
+
+/// What a failure of a connection means for its server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// Nothing beyond the connection's own backoff.
+    Retry,
+    /// The server gets no connections for a while.
+    Penalise(Duration),
+    /// The server has never answered, and keeps failing: it is not in an outage but wrong.
+    Disable,
+}
+
+/// What the server has delivered so far.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ServerStats {
+    pub(crate) articles_fetched: u32,
+    pub(crate) articles_missing: u32,
+    pub(crate) bytes_fetched: u64,
+    pub(crate) retries: u32,
+}
+
+pub(crate) struct ServerState {
+    pub(crate) runtime: ServerRuntime,
+    pub(crate) health: Health,
+    /// A connection to it has been made, so a failure now is an outage and not a mistake.
+    proven: bool,
+    /// Connections it may have now. Falls when the server says it has too many.
+    target: u16,
+    /// Connections that are not parked.
+    active: u16,
+    /// Failures since an article last came back, connection or transfer.
+    failures: u32,
+    penalty_until: Option<Instant>,
+    /// Whether a run of failures has been reported yet.
+    pub(crate) reported_failing: bool,
+    pub(crate) last_failure: Option<ServerFailure>,
+    idle_linked: VecDeque<ConnId>,
+    idle_unlinked: VecDeque<ConnId>,
+    pub(crate) stats: ServerStats,
+}
+
+impl ServerState {
+    pub(crate) fn new(runtime: ServerRuntime, connections: u16) -> Self {
+        Self {
+            runtime,
+            health: Health::Usable,
+            proven: false,
+            target: connections,
+            active: connections,
+            failures: 0,
+            penalty_until: None,
+            reported_failing: false,
+            last_failure: None,
+            idle_linked: VecDeque::new(),
+            idle_unlinked: VecDeque::new(),
+            stats: ServerStats::default(),
+        }
+    }
+
+    pub(crate) fn id(&self) -> ServerId {
+        self.runtime.id
+    }
+
+    /// Whether the job may still ask the server, now or later.
+    pub(crate) fn usable(&self) -> bool {
+        self.health == Health::Usable
+    }
+
+    /// Whether the server may be given work right now.
+    pub(crate) fn available(&self, now: Instant) -> bool {
+        self.usable() && self.penalty_until.is_none_or(|until| now >= until)
+    }
+
+    pub(crate) fn penalty_until(&self) -> Option<Instant> {
+        self.penalty_until
+    }
+
+    pub(crate) fn target(&self) -> u16 {
+        self.target
+    }
+
+    pub(crate) fn disable(&mut self, failure: ServerFailure) {
+        self.last_failure = Some(failure.clone());
+        self.health = Health::Disabled(failure);
+        self.penalty_until = None;
+    }
+
+    pub(crate) fn note_connected(&mut self) {
+        self.proven = true;
+    }
+
+    /// An article, or an answer that it is not there, came back: the server works.
+    pub(crate) fn note_answer(&mut self) {
+        self.failures = 0;
+        self.penalty_until = None;
+        self.reported_failing = false;
+    }
+
+    /// A connection to the server failed, or the server failed it, in a way that may pass.
+    pub(crate) fn note_failure(
+        &mut self,
+        failure: &ServerFailure,
+        now: Instant,
+        tuning: &Tuning,
+    ) -> Verdict {
+        self.last_failure = Some(failure.clone());
+        self.failures += 1;
+        if self.failures < tuning.penalty_after {
+            return Verdict::Retry;
+        }
+        if !self.proven {
+            return Verdict::Disable;
+        }
+        self.failures = 0;
+        self.penalty_until = Some(now + tuning.penalty);
+        Verdict::Penalise(tuning.penalty)
+    }
+
+    /// The server said it has no room for another connection. Returns whether the connection
+    /// that was refused is parked for good: the server's limit is lower than the number of
+    /// connections the job holds on it.
+    pub(crate) fn note_connection_limit(&mut self) -> bool {
+        self.target = self.target.saturating_sub(1).max(1);
+        if self.active > self.target {
+            self.active -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// A connection of the server has nothing to do. `linked` says whether it still holds a
+    /// socket, which makes it the first to be given work.
+    pub(crate) fn make_idle(&mut self, conn: ConnId, linked: bool) {
+        if linked {
+            self.idle_linked.push_back(conn);
+        } else {
+            self.idle_unlinked.push_back(conn);
+        }
+    }
+
+    /// An idle connection hung up.
+    pub(crate) fn note_hung_up(&mut self, conn: ConnId) {
+        if let Some(at) = self.idle_linked.iter().position(|&idle| idle == conn) {
+            self.idle_linked.remove(at);
+            self.idle_unlinked.push_back(conn);
+        }
+    }
+
+    pub(crate) fn has_idle(&self) -> bool {
+        !self.idle_linked.is_empty() || !self.idle_unlinked.is_empty()
+    }
+
+    /// The next free connection, one that holds a socket before one that must connect.
+    pub(crate) fn take_idle(&mut self) -> Option<ConnId> {
+        self.idle_linked
+            .pop_front()
+            .or_else(|| self.idle_unlinked.pop_front())
+    }
+
+    pub(crate) fn report(&self) -> ServerReport {
+        ServerReport {
+            server: self.id(),
+            articles_fetched: self.stats.articles_fetched,
+            articles_missing: self.stats.articles_missing,
+            bytes_fetched: self.stats.bytes_fetched,
+            retries: self.stats.retries,
+            unavailable: match &self.health {
+                Health::Usable => None,
+                Health::Disabled(failure) => Some(failure.clone()),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fusenet_nntp::{ServerAddr, Timeouts, TlsMode};
+
+    fn runtime() -> ServerRuntime {
+        let address = ServerAddr::new("127.0.0.1", 1, TlsMode::None);
+        ServerRuntime {
+            id: ServerId::new(0),
+            priority: 0,
+            connector: Arc::new(Connector::new(address, None, Timeouts::default()).unwrap()),
+            max_connections: 4,
+        }
+    }
+
+    fn server(connections: u16) -> ServerState {
+        ServerState::new(runtime(), connections)
+    }
+
+    fn down() -> ServerFailure {
+        ServerFailure::Unreachable("refused".into())
+    }
+
+    #[test]
+    fn five_failures_in_a_row_put_a_server_that_has_answered_in_the_penalty_box() {
+        let tuning = Tuning::default();
+        let start = Instant::now();
+        let mut server = server(4);
+        server.note_connected();
+        for _ in 0..4 {
+            assert_eq!(server.note_failure(&down(), start, &tuning), Verdict::Retry);
+        }
+        assert_eq!(
+            server.note_failure(&down(), start, &tuning),
+            Verdict::Penalise(Duration::from_secs(60))
+        );
+        assert!(!server.available(start));
+        assert!(!server.available(start + Duration::from_secs(59)));
+        assert!(server.available(start + Duration::from_secs(60)));
+        assert!(server.usable(), "a penalised server is not a lost one");
+        assert_eq!(
+            server.penalty_until(),
+            Some(start + Duration::from_secs(60))
+        );
+    }
+
+    #[test]
+    fn the_count_starts_again_after_a_penalty_and_after_an_answer() {
+        let tuning = Tuning::default();
+        let now = Instant::now();
+        let mut server = server(4);
+        server.note_connected();
+        for _ in 0..5 {
+            server.note_failure(&down(), now, &tuning);
+        }
+        for _ in 0..4 {
+            assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Retry);
+        }
+        server.note_answer();
+        for _ in 0..4 {
+            assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Retry);
+        }
+        assert!(matches!(
+            server.note_failure(&down(), now, &tuning),
+            Verdict::Penalise(_)
+        ));
+    }
+
+    #[test]
+    fn an_answer_lifts_the_penalty_because_the_server_plainly_works() {
+        let tuning = Tuning::default();
+        let now = Instant::now();
+        let mut server = server(4);
+        server.note_connected();
+        for _ in 0..5 {
+            server.note_failure(&down(), now, &tuning);
+        }
+        assert!(!server.available(now));
+        server.note_answer();
+        assert!(server.available(now));
+    }
+
+    #[test]
+    fn a_server_that_never_answered_is_disabled_instead_of_penalised() {
+        let tuning = Tuning::default();
+        let now = Instant::now();
+        let mut server = server(4);
+        for _ in 0..4 {
+            assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Retry);
+        }
+        assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Disable);
+        server.disable(down());
+        assert!(!server.usable() && !server.available(now));
+        assert_eq!(server.report().unavailable, Some(down()));
+    }
+
+    #[test]
+    fn a_server_that_says_it_is_full_loses_one_connection_each_time_down_to_one() {
+        let mut server = server(3);
+        assert!(
+            server.note_connection_limit(),
+            "three held, two allowed: park"
+        );
+        assert_eq!(server.target(), 2);
+        assert!(
+            server.note_connection_limit(),
+            "two held, one allowed: park"
+        );
+        assert_eq!(server.target(), 1);
+        assert!(
+            !server.note_connection_limit(),
+            "the last connection is never parked"
+        );
+        assert_eq!(server.target(), 1);
+    }
+
+    #[test]
+    fn a_server_with_one_connection_keeps_it_whatever_it_says() {
+        let mut server = server(1);
+        assert!(!server.note_connection_limit());
+        assert_eq!(server.target(), 1);
+    }
+
+    #[test]
+    fn free_connections_that_hold_a_socket_are_used_first() {
+        let mut server = server(3);
+        server.make_idle(0, false);
+        server.make_idle(1, true);
+        server.make_idle(2, false);
+        assert!(server.has_idle());
+        assert_eq!(server.take_idle(), Some(1));
+        assert_eq!(server.take_idle(), Some(0));
+        server.make_idle(3, true);
+        server.note_hung_up(3);
+        server.note_hung_up(9);
+        assert_eq!(server.take_idle(), Some(2));
+        assert_eq!(server.take_idle(), Some(3));
+        assert_eq!(server.take_idle(), None);
+        assert!(!server.has_idle());
+    }
+}

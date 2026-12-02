@@ -18,7 +18,9 @@ use crate::job::JobHandle;
 use crate::names::job_name;
 use crate::options::JobOptions;
 use crate::plan::Plan;
-use crate::scheduler::{Job, Resources, Scheduler, ServerRuntime, Wiring};
+use crate::scheduler::{Job, Resources, Scheduler, Wiring};
+use crate::servers::ServerRuntime;
+use crate::tuning::Tuning;
 use crate::workdir::WorkDir;
 
 /// Events buffered for a receiver that has not read them yet.
@@ -43,7 +45,9 @@ pub struct Engine {
 
 struct Inner {
     work_dir: std::path::PathBuf,
+    /// By server id, which is the server's position in the configuration.
     servers: Vec<ServerRuntime>,
+    tuning: Tuning,
     turn: Arc<Semaphore>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
@@ -89,15 +93,21 @@ impl Engine {
                 tls: server.tls,
                 tls_roots: server.tls_roots.clone(),
             };
+            let timeouts = Timeouts {
+                connect: config.tuning.connect_timeout,
+                tls: config.tuning.tls_timeout,
+                read_idle: config.tuning.read_idle_timeout,
+            };
             let connector =
-                Connector::new(address, server.credentials.clone(), Timeouts::default()).map_err(
-                    |error| ConfigError::Tls {
+                Connector::new(address, server.credentials.clone(), timeouts).map_err(|error| {
+                    ConfigError::Tls {
                         server: id,
                         reason: error.to_string(),
-                    },
-                )?;
+                    }
+                })?;
             servers.push(ServerRuntime {
                 id,
+                priority: server.priority,
                 connector: Arc::new(connector),
                 max_connections: server.max_connections,
             });
@@ -107,6 +117,7 @@ impl Engine {
             inner: Arc::new(Inner {
                 work_dir: config.work_dir,
                 servers,
+                tuning: config.tuning,
                 turn: Arc::new(Semaphore::new(1)),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
@@ -205,6 +216,7 @@ impl Engine {
             servers: self.inner.servers.clone(),
             turn: Arc::clone(&self.inner.turn),
             shutdown: self.inner.shutdown.subscribe(),
+            tuning: self.inner.tuning.clone(),
         };
         let scheduler = Scheduler::new(
             job,
