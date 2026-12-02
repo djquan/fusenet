@@ -3,8 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use fusenet::{ByteRate, Config, Credentials, ServerConfig, TlsMode, TlsRoots};
+use fusenet::{
+    ByteRate, Config, ConfigError, Credentials, Engine, MAX_PIPELINE_DEPTH, ServerConfig, ServerId,
+    TlsMode, TlsRoots,
+};
 use serde::Deserialize;
+
+use crate::exit::{self, Failure};
 
 /// What the file may say. Unknown keys are errors: a typo must not silently turn a setting off.
 #[derive(Debug, Deserialize)]
@@ -98,8 +103,17 @@ impl Env {
 pub fn load(path: &Path, env: &Env, lookup: &dyn Fn(&str) -> Option<String>) -> Result<Loaded> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("cannot read the config file {}", path.display()))?;
-    let file: File =
-        toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))?;
+    let file: File = toml::from_str(&text).map_err(|error| {
+        let line = error
+            .span()
+            .map(|span| format!(", line {}", line_of(&text, span.start)));
+        anyhow!(
+            "invalid config file {}{}: {}",
+            path.display(),
+            line.unwrap_or_default(),
+            error.message()
+        )
+    })?;
     let mut warnings = Vec::new();
     if file.servers.iter().any(|server| server.password.is_some()) && readable_by_others(path) {
         warnings.push(format!(
@@ -110,13 +124,18 @@ pub fn load(path: &Path, env: &Env, lookup: &dyn Fn(&str) -> Option<String>) -> 
     let base = path.parent().unwrap_or(Path::new("."));
     let mut servers = Vec::new();
     for (position, server) in file.servers.iter().enumerate() {
-        servers.push(
-            server_config(server, env, base, lookup)
-                .with_context(|| format!("in [[server]] number {}", position + 1))?,
-        );
+        servers.push(server_config(server, env, base, lookup).with_context(|| {
+            format!(
+                "invalid config file {}: in [[server]] number {}",
+                path.display(),
+                position + 1
+            )
+        })?);
     }
     let work_dir = match &file.work_dir {
-        Some(dir) => env.expand(dir)?,
+        Some(dir) => env
+            .expand(dir)
+            .with_context(|| format!("invalid config file {}: in work_dir", path.display()))?,
         None => env.default_work_dir()?,
     };
     let rate_limit = file
@@ -124,7 +143,7 @@ pub fn load(path: &Path, env: &Env, lookup: &dyn Fn(&str) -> Option<String>) -> 
         .as_deref()
         .map(parse_rate)
         .transpose()
-        .context("in rate_limit")?;
+        .with_context(|| format!("invalid config file {}: in rate_limit", path.display()))?;
     Ok(Loaded {
         config: Config {
             rate_limit,
@@ -181,9 +200,71 @@ fn server_config(
         let pem = std::fs::read(&path)
             .with_context(|| format!("cannot read ca_file {}", path.display()))?;
         config.tls_roots = TlsRoots::from_pem(&pem)
-            .map_err(|error| anyhow!("ca_file {}: {error}", path.display()))?;
+            .map_err(|error| anyhow!("ca_file {}: {}", path.display(), error.text))?;
     }
     Ok(config)
+}
+
+/// Starts the engine on a loaded config, or says what in the file at `path` is wrong.
+pub fn start(config: Config, path: &Path) -> std::result::Result<Engine, Failure> {
+    Engine::new(config).map_err(|error| start_error(&error, path))
+}
+
+/// What `Engine::new` refused, said in the terms of the config file.
+pub fn start_error(error: &ConfigError, path: &Path) -> Failure {
+    let file = path.display();
+    let server = |id: &ServerId| {
+        format!(
+            "invalid config file {file}: in [[server]] number {}",
+            u64::from(id.get()) + 1
+        )
+    };
+    let message = match error {
+        ConfigError::NoServers => {
+            format!(
+                "{file} has no [[server]] table; add one with the `host` of your usenet provider"
+            )
+        }
+        ConfigError::TooManyServers { count, max } => {
+            format!("{file} lists {count} servers and fusenet uses at most {max}; remove some")
+        }
+        ConfigError::NoHost { server: id } => format!("{}: `host` is empty", server(id)),
+        ConfigError::NoConnections { server: id } => {
+            format!("{}: `connections` is 0; it must be at least 1", server(id))
+        }
+        ConfigError::PipelineDepth { server: id, depth } => format!(
+            "{}: `pipeline_depth` is {depth}; it must be 1 to {MAX_PIPELINE_DEPTH}",
+            server(id)
+        ),
+        ConfigError::InvalidCredentials { server: id } => format!(
+            "{}: the username or password holds a control character, such as a newline",
+            server(id)
+        ),
+        ConfigError::Tls { server: id, reason } => {
+            format!("{}: cannot use TLS: {reason}", server(id))
+        }
+        ConfigError::Threads { reason } => {
+            return Failure::new(
+                exit::INTERNAL,
+                "internal",
+                format!("cannot start the post-processing threads: {reason}"),
+            )
+            .with_hint(
+                "the system is short of threads or memory; close some programs and try again",
+            );
+        }
+        other => format!("invalid config file {file}: {other}"),
+    };
+    Failure::new(exit::USAGE, "config", message)
+}
+
+/// The line, from 1, that byte `offset` of `text` is on.
+fn line_of(text: &str, offset: usize) -> usize {
+    text.as_bytes()[..offset.min(text.len())]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
 }
 
 #[cfg(unix)]
@@ -210,6 +291,9 @@ pub fn parse_rate(text: &str) -> Result<ByteRate> {
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
         .unwrap_or(without_time.len());
     let (number, unit) = without_time.split_at(split);
+    if number.is_empty() {
+        bail!("`{text}` is not a rate like 50MB/s");
+    }
     let multiplier: f64 = match unit.trim() {
         "" | "b" => 1.0,
         "k" | "kb" => 1e3,

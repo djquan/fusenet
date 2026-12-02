@@ -30,8 +30,9 @@ use JobState::{
 };
 
 /// Every legal move. The first block is the diagram in PLAN section 3. The second block is what
-/// the diagram leaves implicit: `PostProcess` can end a job after any stage, and a pause can
-/// outlive the failure of a fetch that was still running when it began.
+/// the diagram leaves implicit: `PostProcess` can end a job after any stage, a pause can
+/// outlive the failure of a fetch that was still running when it began, and a job that an
+/// earlier run finished is complete as soon as it is submitted.
 const TRANSITIONS: &[(JobState, JobState)] = &[
     (Queued, Downloading),
     (Downloading, Paused),
@@ -53,6 +54,7 @@ const TRANSITIONS: &[(JobState, JobState)] = &[
     (Verifying, Completed),
     (Repairing, Completed),
     (Paused, Failed),
+    (Queued, Completed),
 ];
 
 /// A move the table does not list.
@@ -146,7 +148,7 @@ mod tests {
     ];
 
     /// The edges this crate adds to the diagram, with the reason for each.
-    const ADDED: [(&str, &str); 4] = [
+    const ADDED: [(&str, &str); 5] = [
         // PostProcess::DownloadOnly ends the job after the download.
         ("downloading", "completed"),
         // PostProcess::Verify ends it after verification.
@@ -155,6 +157,8 @@ mod tests {
         ("repairing", "completed"),
         // A segment still fetching when the pause began can fail the job.
         ("paused", "failed"),
+        // An earlier run finished the job and died while it cleaned up.
+        ("queued", "completed"),
     ];
 
     fn by_name(name: &str) -> JobState {

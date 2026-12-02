@@ -610,11 +610,21 @@ async fn a_nzb_that_lists_articles_smaller_than_they_are_costs_a_few_refetches_n
         rig.server.stats().total_bodies(),
         24 + 1 + refetched.len() as u64
     );
-    assert!(
-        report.buffers.allocated <= report.buffers.limit,
-        "{:?}",
-        report.buffers
+    // The pool lends two classes here: 64 KiB buffers before the lie is found (one per
+    // refetched article, and one for b.bin) and 128 KiB ones after. Each class is recycled on
+    // its own, so neither allocates more than the pool lends at once. How many of each the job
+    // needs depends on how far the writers lag, so their sum is not bounded by the limit.
+    let buffers = report.buffers;
+    let units = buffers.allocated_bytes / (64 * 1024);
+    let large = units - u64::from(buffers.allocated);
+    let small = u64::from(buffers.allocated) - large;
+    assert_eq!(
+        small * 64 * 1024 + large * 128 * 1024,
+        buffers.allocated_bytes
     );
+    assert!(small <= refetched.len() as u64 + 1, "{buffers:?}");
+    assert!(large <= u64::from(buffers.limit), "{buffers:?}");
+    assert!(buffers.peak_in_use <= buffers.limit, "{buffers:?}");
 }
 
 #[tokio::test]

@@ -79,7 +79,7 @@ nj=$RUN/evidence/config-check-no-server-json
 expect "a config file that is not there: exit 2" exit_is "$m" 2
 expect "a config file that is not there: stderr says it cannot read it" grep -q '^fusenet: cannot read the config file ' "$m/stderr.txt"
 expect "a config with no server: exit 2" exit_is "$n" 2
-expect "a config with no server: stderr says so" grep -qx 'fusenet: no server is configured' "$n/stderr.txt"
+expect "a config with no server: stderr says so" grep -q '^fusenet: .*no-server.toml has no \[\[server\]\] table' "$n/stderr.txt"
 expect "a config with no server, --json: exit 2" exit_is "$nj" 2
 expect "a config with no server, --json: one failed event with error config and exit_code 2" \
   jq -es 'length == 1 and (.[0] | .event == "failed" and .error == "config" and .exit_code == 2)' "$nj/stdout.txt"

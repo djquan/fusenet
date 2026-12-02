@@ -62,7 +62,7 @@ expect "missing-article-text: exit code is 4" exit_is "$t" 4
 expect "missing-article-text: stderr says fusenet: 1 of 6 segments are missing and no PAR2 data covers them" \
   grep -q '^fusenet: 1 of 6 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in ' "$t/stderr.txt"
 expect "missing-article-text: the next stderr line is the hint" \
-  grep -q '^  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again$' "$t/stderr.txt"
+  grep -q '^  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again, and another server in the config may have them$' "$t/stderr.txt"
 expect "missing-article-text: stdout is empty" test ! -s "$t/stdout.txt"
 
 case_ wrong-password 3 server_failure download --json --config "$RUN/wrong-password.toml" -o "$RUN/out" "$NZB"

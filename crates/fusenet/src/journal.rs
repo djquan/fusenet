@@ -8,7 +8,9 @@
 //! The first record names the job and the NZB layout it was written for. After it come
 //! `Facts` (a file's name and size as its articles claimed them, numbered per file), `Done` (a
 //! segment's bytes are at an offset of a partial file), `Finalized` (a partial file was moved
-//! to `files/` under a name) and `Reset` (everything recorded for a file is void). Replay stops
+//! to `files/` under a name), `Reset` (everything recorded for a file is void) and `Scheduled`
+//! (the job fetches a file it had planned to skip, a PAR2 recovery volume that repair needs;
+//! a `Reset` leaves this standing). Replay stops
 //! at the first record that is short or fails its CRC, and the file is cut there before
 //! anything is appended: a record torn by `kill -9` costs only itself.
 //!
@@ -46,6 +48,7 @@ mod tag {
     pub(super) const DONE: u8 = 2;
     pub(super) const FINALIZED: u8 = 3;
     pub(super) const RESET: u8 = 4;
+    pub(super) const SCHEDULED: u8 = 5;
 }
 
 /// What a journal was written for. A journal that names another job, or another reading of
@@ -92,6 +95,8 @@ pub(crate) struct FileReplay {
     /// Indexed by segment; empty until the file has a record.
     pub(crate) done: Vec<Option<Entry>>,
     pub(crate) finalized: Option<Finalized>,
+    /// The job fetches the file though its plan skipped it.
+    pub(crate) scheduled: bool,
 }
 
 impl FileReplay {
@@ -146,6 +151,9 @@ pub(crate) enum Record {
         size: u64,
     },
     Reset {
+        file: u32,
+    },
+    Scheduled {
         file: u32,
     },
 }
@@ -215,6 +223,10 @@ fn encode(buf: &mut Vec<u8>, record: &Record) {
         }
         Record::Reset { file } => {
             out.push(tag::RESET);
+            out.extend_from_slice(&file.to_le_bytes());
+        }
+        Record::Scheduled { file } => {
+            out.push(tag::SCHEDULED);
             out.extend_from_slice(&file.to_le_bytes());
         }
     });
@@ -349,6 +361,14 @@ fn apply(replay: &mut Replay, payload: &[u8], counts: &[u32]) -> Option<()> {
             }
             state.done = Vec::new();
             state.finalized = None;
+        }
+        tag::SCHEDULED => {
+            let file = fields.u32()? as usize;
+            let state = replay.files.get_mut(file)?;
+            if !fields.finished() {
+                return None;
+            }
+            state.scheduled = true;
         }
         _ => return None,
     }
@@ -494,6 +514,11 @@ impl Journal {
     /// Everything recorded for the file is void.
     pub(crate) fn reset(&self, file: u32) {
         self.send(Command::Record(Record::Reset { file }));
+    }
+
+    /// The job fetches the file, which its plan skipped.
+    pub(crate) fn scheduled(&self, file: u32) {
+        self.send(Command::Record(Record::Scheduled { file }));
     }
 
     /// Asks the thread to write what it holds. Does not wait.
@@ -718,6 +743,36 @@ mod tests {
     }
 
     #[test]
+    fn a_scheduled_file_stays_scheduled_through_a_reset_and_others_are_not() {
+        let mut records = sample();
+        records.push(Record::Scheduled { file: 1 });
+        records.push(Record::Reset { file: 1 });
+        let replay = decode(&journal_of(&records), &identity(), &COUNTS).unwrap();
+        assert!(replay.files[1].scheduled);
+        assert!(!replay.files[0].scheduled);
+        assert_eq!(replay.files[1].done_count(), 0);
+        let plain = decode(&journal_of(&sample()), &identity(), &COUNTS).unwrap();
+        assert!(plain.files.iter().all(|file| !file.scheduled));
+    }
+
+    #[test]
+    fn a_torn_scheduled_record_is_cut_off_at_every_byte() {
+        let mut records = sample();
+        let before = journal_of(&records);
+        let want = decode(&before, &identity(), &COUNTS).unwrap();
+        records.push(Record::Scheduled { file: 0 });
+        let whole = journal_of(&records);
+        for cut in before.len()..whole.len() {
+            assert_eq!(
+                decode(&whole[..cut], &identity(), &COUNTS).unwrap(),
+                want,
+                "{cut}"
+            );
+        }
+        assert!(decode(&whole, &identity(), &COUNTS).unwrap().files[0].scheduled);
+    }
+
+    #[test]
     fn a_torn_tail_at_every_byte_of_the_last_record_is_cut_off_and_nothing_else_is_lost() {
         let records = sample();
         let whole = journal_of(&records);
@@ -771,6 +826,7 @@ mod tests {
             done(0, 0, 5, 0, 1),
             done(9, 0, 0, 0, 1),
             Record::Reset { file: 9 },
+            Record::Scheduled { file: 9 },
             Record::Finalized {
                 file: 9,
                 name: "x".into(),

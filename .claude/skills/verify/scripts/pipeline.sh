@@ -48,5 +48,5 @@ chmod 600 "$bad"
 "$FUSENET" config check --config "$bad" > "$d/bad.stdout" 2> "$d/bad.stderr"
 echo $? > "$d/bad.exit"
 expect "pipeline_depth = 0 is a usage error (exit 2)" test "$(cat "$d/bad.exit")" = 2
-expect "and says what the depth must be" grep -q "pipeline depth of 0; it must be 1 to 64" "$d/bad.stderr"
+expect "and says what the depth must be" grep -q 'pipeline_depth` is 0; it must be 1 to 64' "$d/bad.stderr"
 finish

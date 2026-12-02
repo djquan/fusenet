@@ -37,6 +37,8 @@ pub(crate) struct Restored {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resume {
     pub(crate) files: Vec<Restored>,
+    /// Files the plan skips that an earlier run of the job had decided to fetch.
+    pub(crate) scheduled: Vec<FileIndex>,
     /// Files whose records can no longer be believed, to be voided in the journal.
     pub(crate) lost: Vec<FileIndex>,
 }
@@ -107,15 +109,18 @@ fn clear(dir: &Path, keep: &HashSet<String>) -> io::Result<()> {
 }
 
 /// Decides what of `replay` the disk bears out, moves finished files back to `partial/`, and
-/// removes whatever the journal does not account for. `scheduled[file]` says whether the job
-/// fetches the file at all.
+/// removes whatever the journal does not account for. `scheduled[file]` says whether the plan
+/// fetches the file at all; one the journal says an earlier run decided to fetch is fetched too.
 pub(crate) fn reconcile(work: &WorkDir, scheduled: &[bool], replay: &Replay) -> io::Result<Resume> {
     let mut resume = Resume::default();
     let mut keep = HashSet::new();
     for (position, file) in replay.files.iter().enumerate() {
         let index = FileIndex::new(u32::try_from(position).unwrap_or(u32::MAX));
         if !scheduled.get(position).copied().unwrap_or(false) {
-            continue;
+            if !file.scheduled {
+                continue;
+            }
+            resume.scheduled.push(index);
         }
         if file.done_count() == 0 {
             if file.finalized.is_some() {
@@ -185,6 +190,7 @@ mod tests {
             facts: vec![facts()],
             done: vec![entry(0), None, entry(200)],
             finalized,
+            scheduled: false,
         }
     }
 
@@ -366,12 +372,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_the_plan_skips_that_an_earlier_run_fetched_is_restored_and_scheduled() {
+        let (work, base) = work("scheduled");
+        fs::write(partial_of(&work, 1), vec![3u8; 300]).unwrap();
+        let mut volume = recorded(None);
+        volume.scheduled = true;
+        let resume = reconcile(
+            &work,
+            &[true, false],
+            &replay(vec![FileReplay::default(), volume]),
+        )
+        .unwrap();
+        assert_eq!(resume.scheduled, [FileIndex::new(1)]);
+        assert_eq!(resume.files.len(), 1);
+        assert_eq!(resume.files[0].file, FileIndex::new(1));
+        assert_eq!(resume.files[0].kept.len(), 2);
+        assert_eq!(names(&work.partial), ["file-1"]);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn a_move_with_no_segments_recorded_is_voided() {
         let (work, base) = work("empty");
         let only_a_move = FileReplay {
             facts: vec![facts()],
             done: Vec::new(),
             finalized: finalized("a.bin", 300),
+            scheduled: false,
         };
         let resume = reconcile(&work, &[true], &replay(vec![only_a_move])).unwrap();
         assert_eq!(resume.lost, [FileIndex::new(0)]);
