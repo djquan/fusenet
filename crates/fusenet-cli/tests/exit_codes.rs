@@ -142,23 +142,6 @@ async fn a_file_where_the_output_directory_should_be_exits_7_before_a_single_art
     assert_eq!(json.last_event().get("error").str(), "io");
 }
 
-/// An exabyte for every segment: more than any disk has.
-const ABSURD: u64 = 1_000_000_000_000_000_000;
-
-fn listing_absurd_sizes(rig: &Rig) -> String {
-    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
-    let mut out = String::new();
-    let mut rest = nzb.as_str();
-    while let Some(at) = rest.find("bytes=\"") {
-        let (head, tail) = rest.split_at(at + "bytes=\"".len());
-        out.push_str(head);
-        out.push_str(&ABSURD.to_string());
-        rest = &tail[tail.find('"').unwrap()..];
-    }
-    out.push_str(rest);
-    out
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_post_larger_than_the_disk_exits_7_before_a_connection_and_leaves_nothing() {
     let rig = Rig::plain(files_source(
@@ -166,7 +149,11 @@ async fn a_post_larger_than_the_disk_exits_7_before_a_connection_and_leaves_noth
         100_000,
     ))
     .await;
-    std::fs::write(rig.scratch.nzb(), listing_absurd_sizes(&rig)).unwrap();
+    std::fs::write(
+        rig.scratch.nzb(),
+        nzb_larger_than_the_disk_at(&rig.scratch.work()),
+    )
+    .unwrap();
     let config = rig.config(&rig.setup());
 
     let text = rig.download_with(&config, &[], &[]).await;
@@ -178,7 +165,7 @@ async fn a_post_larger_than_the_disk_exits_7_before_a_connection_and_leaves_noth
         lines[0].starts_with(&format!(
             "fusenet: not enough free space on the disk that holds {}: the job needs ",
             work.display()
-        )) && lines[0].contains("TiB and ")
+        )) && lines[0].contains(" and ")
             && lines[0].ends_with(" is free"),
         "{lines:?}"
     );
@@ -215,7 +202,11 @@ async fn a_post_larger_than_the_disk_exits_7_before_a_connection_and_leaves_noth
 #[tokio::test(flavor = "multi_thread")]
 async fn download_only_and_no_unpack_are_refused_for_the_same_reason() {
     let rig = Rig::plain(files_source(&[("a.bin", 200_000)], 100_000)).await;
-    std::fs::write(rig.scratch.nzb(), listing_absurd_sizes(&rig)).unwrap();
+    std::fs::write(
+        rig.scratch.nzb(),
+        nzb_larger_than_the_disk_at(&rig.scratch.work()),
+    )
+    .unwrap();
     let config = rig.config(&rig.setup());
     for flag in ["--download-only", "--no-unpack"] {
         let run = rig.download_with(&config, &[flag, "--json"], &[]).await;

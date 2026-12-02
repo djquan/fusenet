@@ -75,8 +75,19 @@ case_ bad-rate 2 usage download --json --config "$CONFIG" --rate fast -o "$RUN/o
 case_ no-arguments 2 - download
 case_ inspect-missing-nzb 2 - inspect "$RUN/does-not-exist.nzb"
 
-# A post that claims more bytes than any disk has is refused at submit: nothing is fetched.
-sed 's/bytes="[0-9]*"/bytes="1000000000000000000"/g' "$NZB" > "$RUN/huge.nzb"
+# A post that claims more bytes than this disk has free is refused at submit: nothing is
+# fetched. Segments list 32 MiB, the largest size an NZB may give one before fusenet estimates it.
+free_kib=$(df -Pk "$RUN" | awk 'NR == 2 { print $4 }')
+awk -v free_kib="$free_kib" 'BEGIN {
+  size = 33554432
+  segments = int((free_kib * 1024 + 1073741824) / size) + 1
+  print "<?xml version=\"1.0\"?>"
+  print "<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">"
+  print "<file poster=\"p\" date=\"1\" subject=\"&quot;big.bin&quot; yEnc (1/1)\">"
+  print "<groups><group>alt.binaries.test</group></groups><segments>"
+  for (n = 1; n <= segments; n++) printf "<segment bytes=\"%d\" number=\"%d\">%d@larger-than-the-disk</segment>\n", size, n, n
+  print "</segments></file></nzb>"
+}' > "$RUN/huge.nzb"
 sleep 0.3
 connections_before=$(counter connections_opened)
 bodies_before=$(counter bodies)
@@ -86,7 +97,7 @@ f=$d/exit-disk-full/stdout.txt
 expect "disk-full: the only event is failed, so no job event came before the refusal" \
   jq -es 'length == 1 and .[0].event == "failed"' "$f"
 expect "disk-full: the message names the work directory and the sizes" \
-  jq -es --arg w "$RUN/work" '.[-1].message | startswith("not enough free space on the disk that holds " + $w + ": the job needs ") and test("[0-9.]+ TiB and [0-9.]+ [A-Za-z]+ is free$")' "$f"
+  jq -es --arg w "$RUN/work" '.[-1].message | startswith("not enough free space on the disk that holds " + $w + ": the job needs ") and test("[0-9.]+ [A-Za-z]+ and [0-9.]+ [A-Za-z]+ is free$")' "$f"
 expect "disk-full: the hint says to free space, move work_dir or pass another --output" \
   jq -es '.[-1].hint | test("free some space") and test("work_dir") and test("--output")' "$f"
 expect "disk-full: the server saw no connection and no BODY request" \

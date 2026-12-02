@@ -1,7 +1,7 @@
 //! A job the disk cannot hold is refused at submit, before any connection is opened.
 //!
-//! A test cannot fill a disk, so the NZB claims more bytes than any disk has. The arithmetic
-//! of what a job needs is unit-tested in `src/space.rs`.
+//! A test cannot fill a disk, so the NZB claims more bytes than this disk has free, measured
+//! when the test runs. The arithmetic of what a job needs is unit-tested in `src/space.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -11,15 +11,12 @@ use fusenet::{JobId, PostProcess, SubmitError};
 use fusenet_testserver::ArticleSource;
 use support::*;
 
-/// An exabyte for every segment.
-const ABSURD: u64 = 1_000_000_000_000_000_000;
-
 fn source() -> ArticleSource {
     files_source(&[("a.bin", 300_000), ("b.bin", 5_000)], 100_000)
 }
 
-fn listing_absurd_sizes(rig: &Rig) -> Vec<u8> {
-    with_listed_size(&rig.nzb(), ABSURD)
+fn larger_than_the_disk(rig: &Rig) -> Vec<u8> {
+    nzb_larger_than_the_disk_at(&rig.scratch.work())
 }
 
 #[tokio::test]
@@ -33,9 +30,9 @@ async fn an_nzb_larger_than_the_disk_is_refused_before_a_connection_and_leaves_n
     ] {
         let refused = rig
             .engine
-            .submit(listing_absurd_sizes(&rig), rig.options(mode))
+            .submit(larger_than_the_disk(&rig), rig.options(mode))
             .await
-            .expect_err("an exabyte fits nowhere");
+            .expect_err("more than the disk has free");
         let SubmitError::DiskFull {
             path,
             needed,
@@ -45,7 +42,6 @@ async fn an_nzb_larger_than_the_disk_is_refused_before_a_connection_and_leaves_n
             panic!("{mode:?}: {refused:?}");
         };
         assert_eq!(path, &rig.scratch.work(), "{mode:?}");
-        assert!(*needed >= ABSURD, "{mode:?}: {needed}");
         assert!(*available < *needed, "{mode:?}");
         assert!(
             refused
@@ -68,7 +64,7 @@ async fn an_nzb_larger_than_the_disk_is_refused_before_a_connection_and_leaves_n
 async fn a_refused_job_can_be_submitted_again_and_a_job_that_fits_is_not_refused() {
     let rig = Rig::plain(source()).await;
     rig.engine
-        .submit(listing_absurd_sizes(&rig), rig.options(PostProcess::Repair))
+        .submit(larger_than_the_disk(&rig), rig.options(PostProcess::Repair))
         .await
         .expect_err("refused");
     let report = rig.run(PostProcess::Repair).await.unwrap();
@@ -82,7 +78,7 @@ async fn a_refused_job_can_be_submitted_again_and_a_job_that_fits_is_not_refused
 #[tokio::test]
 async fn a_refusal_keeps_the_work_directory_an_earlier_run_of_the_job_left() {
     let rig = Rig::plain(source()).await;
-    let nzb = listing_absurd_sizes(&rig);
+    let nzb = larger_than_the_disk(&rig);
     let left = rig
         .scratch
         .work()
