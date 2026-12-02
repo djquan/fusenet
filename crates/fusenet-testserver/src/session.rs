@@ -154,13 +154,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         self.reply(&faults, 200, "fusenet test server ready")
             .await?;
         while let Some(command) = self.commands.recv().await {
-            let waiting = self.unanswered.load(Ordering::SeqCst);
-            self.shared
-                .record(|stats| stats.peak_unanswered = stats.peak_unanswered.max(waiting));
             let faults = self.shared.faults();
             if let Some(latency) = faults.latency {
                 tokio::time::sleep_until(command.arrived + latency).await;
             }
+            let waiting = self.unanswered.load(Ordering::SeqCst);
+            self.shared
+                .record(|stats| stats.peak_unanswered = stats.peak_unanswered.max(waiting));
             let flow = self.command(&command.line, &faults).await?;
             self.unanswered.fetch_sub(1, Ordering::SeqCst);
             if let Flow::Close = flow {
