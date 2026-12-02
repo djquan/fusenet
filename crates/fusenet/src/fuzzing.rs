@@ -225,7 +225,7 @@ fn records(script: &[u8], counts: &[u32]) -> Vec<Record> {
     let mut facts = vec![0u16; counts.len()];
     let mut records = Vec::new();
     while let Some(op) = script.u8() {
-        let record = match op % 4 {
+        let record = match op % 5 {
             0 => {
                 let Some(file) = script.file(counts.len()) else {
                     break;
@@ -282,11 +282,17 @@ fn records(script: &[u8], counts: &[u32]) -> Vec<Record> {
                 let Some(name) = script.name() else { break };
                 Record::Finalized { file, name, size }
             }
-            _ => {
+            3 => {
                 let Some(file) = script.file(counts.len()) else {
                     break;
                 };
                 Record::Reset { file }
+            }
+            _ => {
+                let Some(file) = script.file(counts.len()) else {
+                    break;
+                };
+                Record::Scheduled { file }
             }
         };
         records.push(record);
@@ -345,6 +351,12 @@ fn model_apply(replay: &mut Replay, record: &Record, counts: &[u32]) -> bool {
             };
             state.done = Vec::new();
             state.finalized = None;
+        }
+        Record::Scheduled { file } => {
+            let Some(state) = replay.files.get_mut(*file as usize) else {
+                return false;
+            };
+            state.scheduled = true;
         }
     }
     true
