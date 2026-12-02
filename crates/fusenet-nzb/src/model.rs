@@ -44,11 +44,17 @@ pub struct NzbFile {
     pub kind: FileKind,
 }
 
+/// The largest [`Segment::bytes`]: twice the largest decoded article fusenet accepts (16 MiB), the
+/// most yEnc's escaping makes of it. A larger `bytes` is no article's size, and believing it
+/// would stretch the article's deadline and speed-limit charge and the job's size by as much.
+pub const MAX_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub number: SegmentNumber,
-    /// Encoded article size, never zero. Sizes buffers and progress, never a file offset. When
-    /// the NZB's `bytes` is broken this is an estimate, see [`Warning::EstimatedBytes`].
+    /// Encoded article size, from 1 to [`MAX_SEGMENT_BYTES`]. Sizes buffers, deadlines and
+    /// progress, never a file offset. When the NZB's `bytes` is broken this is an estimate, see
+    /// [`Warning::EstimatedBytes`].
     pub bytes: u64,
     pub message_id: MessageId,
 }
@@ -119,9 +125,10 @@ pub enum Warning {
     DuplicateSegment { file: usize, number: SegmentNumber },
     /// A segment was dropped. Its number becomes a gap when it lies below another segment.
     InvalidSegment { file: usize, reason: InvalidSegment },
-    /// A kept segment's `bytes` was missing, not a decimal integer, zero, or too large for
-    /// `u64`. The article is still fetched; its [`Segment::bytes`] is the median of the sizes
-    /// the file's other segments list, or a typical article size when none lists one.
+    /// A kept segment's `bytes` was missing, not a decimal integer, zero, or larger than
+    /// [`MAX_SEGMENT_BYTES`]. The article is still fetched; its [`Segment::bytes`] is the median
+    /// of the sizes the file's other segments list, or a typical article size when none lists
+    /// one.
     EstimatedBytes { file: usize, number: SegmentNumber },
     /// The file has no valid segment and was dropped.
     FileWithoutSegments { file: usize },
