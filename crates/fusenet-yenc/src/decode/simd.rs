@@ -1,23 +1,25 @@
 //! Vector kernels for the data lines of an article.
 //!
 //! A kernel takes over from [`Decoder::decode_line`](super::Decoder) in `Mode::Line` and decodes
-//! 64-byte blocks. For each block it builds one bit per byte for `=`, LF, CR and the bytes that
-//! matter only at a line start (`.` and `y`), then works out with integer operations which bytes
-//! are escaped, which start a line, and which to drop:
+//! 64-byte blocks. For each block it builds one bit per byte for `=`, for LF, and for the bytes
+//! to drop (`=`, CR, LF), then works out with integer operations which bytes are escaped, which
+//! start a line, and which to keep:
 //!
 //! ```text
 //! input    a = } b \r \n c d . . e
 //! eq       . 1 . .  .  . . . . . .
 //! escaped  . . 1 .  .  . . . . . .   eq << 1
 //! start    . . . .  .  . 1 . . . .   lf << 1
-//! keep     1 . 1 1  .  . 1 1 1 1 1   not (eq | cr | lf)
+//! keep     1 . 1 1  .  . 1 1 1 1 1   not drop
 //! ```
 //!
 //! A block is decoded in vector registers only when that is provably what the scalar decoder
 //! would do with it. Anything else (a `.`, `y` or CR at a line start, an escape of `=`, CR or
-//! LF) makes the kernel stop before that block and hand back to the scalar decoder, which
-//! handles dot unstuffing, keyword lines, the terminator and errors. The scalar decoder is the
-//! oracle; `tests/kernels.rs` and the `yenc_kernels` fuzz target hold the kernels to it.
+//! LF, more than two line starts in one block) makes the kernel stop before that block and hand
+//! back to the scalar decoder, which handles dot unstuffing, keyword lines, the terminator and
+//! errors. Line starts are about one byte in 130, so their bytes are checked one at a time
+//! rather than classified for the whole block. The scalar decoder is the oracle;
+//! `tests/kernels.rs` and the `yenc_decode` fuzz target hold the kernels to it.
 
 use super::{Kernel, Mode};
 
@@ -124,9 +126,8 @@ impl Engine {
 struct Classes {
     eq: u64,
     lf: u64,
-    cr: u64,
-    /// `.` or `y`: harmless inside a line, special at its start.
-    dot_or_y: u64,
+    /// `=`, CR or LF.
+    drop: u64,
 }
 
 /// What a block leaves for the next one: whether its last byte was an escape, a line end, or
@@ -152,17 +153,23 @@ impl Carry {
     }
 }
 
-/// The bytes to keep, or `None` when the block needs the scalar decoder.
+/// The bytes of `block` to keep, or `None` when the block needs the scalar decoder.
 #[inline(always)]
-fn plan(c: Classes, carry: Carry) -> Option<(u64, Carry)> {
-    let drop = c.eq | c.lf | c.cr;
+fn plan(block: &[u8; BLOCK], c: Classes, carry: Carry) -> Option<(u64, Carry)> {
     let escaped = (c.eq << 1) | carry.escape;
     let start = (c.lf << 1) | carry.start;
     let start_eq = start & c.eq;
     let after_start_eq = (start_eq << 1) | carry.start_eq;
-    let line_start_special = c.dot_or_y | c.cr;
-    let bad = (escaped & drop) | ((start | after_start_eq) & line_start_special);
-    if bad != 0 {
+    let check = start | after_start_eq;
+    let special = |lane: Option<u32>| {
+        lane.and_then(|lane| block.get(lane as usize))
+            .is_some_and(|b| matches!(b, b'.' | b'y' | b'\r'))
+    };
+    let bad = (escaped & c.drop != 0)
+        | (check.count_ones() > 2)
+        | special((check != 0).then(|| check.trailing_zeros()))
+        | special(check.checked_ilog2());
+    if bad {
         return None;
     }
     let next = Carry {
@@ -170,7 +177,7 @@ fn plan(c: Classes, carry: Carry) -> Option<(u64, Carry)> {
         start: c.lf >> 63,
         start_eq: start_eq >> 63,
     };
-    Some((!drop, next))
+    Some((!c.drop, next))
 }
 
 /// Where one block's kept bytes go: the 64 output bytes after the write position. Each block

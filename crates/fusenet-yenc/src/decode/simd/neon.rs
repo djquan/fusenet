@@ -5,9 +5,9 @@
 //! registers 1 to 3 simply the register before.
 
 use core::arch::aarch64::{
-    uint8x16_t, uint8x16x4_t, vandq_u8, vceqq_u8, vcnt_u8, vcreate_u8, vdupq_n_u8, vextq_u8,
-    vget_lane_u64, vld4q_u8, vorrq_u8, vqtbl4_u8, vreinterpret_u64_u8, vreinterpretq_u16_u8,
-    vshrn_n_u16, vsriq_n_u8, vsubq_u8,
+    uint8x16_t, uint8x16x4_t, vandq_u8, vceqq_u8, vcnt_u8, vcombine_u8, vcreate_u8, vdupq_n_u8,
+    vextq_u8, vget_lane_u64, vld4q_u8, vqtbl4_u8, vqtbx1q_u8, vreinterpret_u64_u8,
+    vreinterpretq_u16_u8, vshrn_n_u16, vsriq_n_u8, vsubq_u8,
 };
 
 use super::{BLOCK, Carry, Classes, Run, Window, plan};
@@ -17,6 +17,9 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
     let mut carry = Carry::default();
     let mut prev_eq = vdupq_n_u8(0);
     let mut used = 0;
+    // 0xFF at indices 10 (LF) and 13 (CR). A byte from 16 up misses the table and keeps the
+    // `=` compare.
+    let line_ends = vcombine_u8(vcreate_u8(0), vcreate_u8(0x0000_ff00_00ff_0000));
     for block in input.as_chunks::<BLOCK>().0 {
         let Some(mut window) = Window::at(out, at) else {
             break;
@@ -28,12 +31,9 @@ pub(super) fn decode(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
         let classes = Classes {
             eq: bits(eq),
             lf: bits(v.map(|x| vceqq_u8(x, vdupq_n_u8(b'\n')))),
-            cr: bits(v.map(|x| vceqq_u8(x, vdupq_n_u8(b'\r')))),
-            dot_or_y: bits(
-                v.map(|x| vorrq_u8(vceqq_u8(x, vdupq_n_u8(b'.')), vceqq_u8(x, vdupq_n_u8(b'y')))),
-            ),
+            drop: bits(core::array::from_fn(|r| vqtbx1q_u8(eq[r], line_ends, v[r]))),
         };
-        let Some((keep, next)) = plan(classes, carry) else {
+        let Some((keep, next)) = plan(block, classes, carry) else {
             break;
         };
         let escaped = [vextq_u8::<15>(prev_eq, eq[3]), eq[0], eq[1], eq[2]];

@@ -41,18 +41,16 @@ pub(super) fn decode_avx2(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
             unsafe { _mm256_loadu_si256(block.as_ptr().add(32 * j).cast()) }
         });
         let eq = v.map(|x| _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'=' as i8)));
+        let lf = v.map(|x| _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'\n' as i8)));
         let classes = Classes {
             eq: bits256(eq),
-            lf: bits256(v.map(|x| _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'\n' as i8)))),
-            cr: bits256(v.map(|x| _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'\r' as i8)))),
-            dot_or_y: bits256(v.map(|x| {
-                _mm256_or_si256(
-                    _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'.' as i8)),
-                    _mm256_cmpeq_epi8(x, _mm256_set1_epi8(b'y' as i8)),
-                )
+            lf: bits256(lf),
+            drop: bits256(core::array::from_fn(|j| {
+                let cr = _mm256_cmpeq_epi8(v[j], _mm256_set1_epi8(b'\r' as i8));
+                _mm256_or_si256(_mm256_or_si256(eq[j], lf[j]), cr)
             })),
         };
-        let Some((keep, next)) = plan(classes, carry) else {
+        let Some((keep, next)) = plan(block, classes, carry) else {
             break;
         };
         for (j, (&bytes, &eq)) in v.iter().zip(&eq).enumerate() {
@@ -106,18 +104,16 @@ fn run16(
             unsafe { _mm_loadu_si128(block.as_ptr().add(16 * j).cast()) }
         });
         let eq = v.map(|x| _mm_cmpeq_epi8(x, _mm_set1_epi8(b'=' as i8)));
+        let lf = v.map(|x| _mm_cmpeq_epi8(x, _mm_set1_epi8(b'\n' as i8)));
         let classes = Classes {
             eq: bits128(eq),
-            lf: bits128(v.map(|x| _mm_cmpeq_epi8(x, _mm_set1_epi8(b'\n' as i8)))),
-            cr: bits128(v.map(|x| _mm_cmpeq_epi8(x, _mm_set1_epi8(b'\r' as i8)))),
-            dot_or_y: bits128(v.map(|x| {
-                _mm_or_si128(
-                    _mm_cmpeq_epi8(x, _mm_set1_epi8(b'.' as i8)),
-                    _mm_cmpeq_epi8(x, _mm_set1_epi8(b'y' as i8)),
-                )
+            lf: bits128(lf),
+            drop: bits128(core::array::from_fn(|j| {
+                let cr = _mm_cmpeq_epi8(v[j], _mm_set1_epi8(b'\r' as i8));
+                _mm_or_si128(_mm_or_si128(eq[j], lf[j]), cr)
             })),
         };
-        let Some((keep, next)) = plan(classes, carry) else {
+        let Some((keep, next)) = plan(block, classes, carry) else {
             break;
         };
         for (j, (&bytes, &eq)) in v.iter().zip(&eq).enumerate() {

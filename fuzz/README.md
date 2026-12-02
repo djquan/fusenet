@@ -110,8 +110,10 @@ ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
 
 The first 10 bytes of each input are control bytes: two for the output capacity (little-endian
 `u16`), eight for chunk sizes (each plus one, cycled). The rest is the NNTP stream. The target
-decodes it chunked and in one feed, and fails on a panic, on `consumed` past the input, or if the
-two outcomes differ.
+decodes it with the scalar decoder chunked and in one feed, then chunked with every vector kernel
+the CPU supports (NEON on aarch64; SSE2, SSSE3 and AVX2 on x86_64 as detected). It fails on a
+panic, on `consumed` past the input, or if any outcome differs from the scalar one, including the
+output bytes written before a size mismatch.
 
 Seed the corpus from the small fixtures (the 10 control bytes ask for a 4 KiB buffer and chunks
 of 1 to 129 bytes):
