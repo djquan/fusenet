@@ -1376,6 +1376,50 @@ fn a_ppmd_end_marker_before_the_declared_size_is_an_early_end() {
     assert_eq!(decode_one(&packed, 5).unwrap(), b"short");
 }
 
+/// unrar 6.24 and 7.23 read past the end of an entry's packed bytes as zeros, and learn an end
+/// marker whose last bits lie there like any other: they decode the next solid entry of such a
+/// pair. Here an entry's trailing zero bytes are cut off, so the marker comes from the padding.
+#[test]
+fn a_ppmd_end_marker_read_from_the_padding_past_an_entry_is_learned() {
+    let text: Vec<u8> = b"pack my box with five dozen liquor jugs. "
+        .iter()
+        .copied()
+        .cycle()
+        .take(3000)
+        .collect();
+    let (first, first_expected, second) = (1000..5000)
+        .find_map(|n| {
+            let mut s = Stream::new();
+            s.ppmd_block(Some(6), None);
+            s.ppmd_bytes(&noise(n, n as usize));
+            s.ppmd_end(2);
+            let first = s.next_entry();
+            let first_expected = s.history.clone();
+            s.ppmd_block(None, None);
+            s.ppmd_bytes(&text);
+            s.ppmd_end(2);
+            let (second, _) = s.finish();
+            first
+                .ends_with(&[0, 0])
+                .then_some((first, first_expected, second))
+        })
+        .expect("an entry that ends in zero bytes");
+    let kept = first.len() - first.iter().rev().take_while(|&&b| b == 0).count();
+
+    let mut decoder = Unpack3::new(1 << 20);
+    let (r, out) = decode(
+        &mut decoder,
+        &first[..kept],
+        first_expected.len() as u64,
+        false,
+    );
+    r.unwrap();
+    assert_eq!(out, first_expected);
+    let (r, out) = decode(&mut decoder, &second, text.len() as u64, true);
+    r.unwrap();
+    assert_eq!(out, text);
+}
+
 #[test]
 fn a_ppmd_match_that_reaches_before_the_data_is_corrupt() {
     let mut s = Stream::new();
