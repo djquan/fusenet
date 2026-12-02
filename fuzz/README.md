@@ -72,3 +72,30 @@ for d in fixtures/par2/*/; do
   done
 done
 ```
+
+## rar5_unpack
+
+Drives the RAR 5.0 decompressor with arbitrary packed bytes. The first six bytes of the input
+are parameters (dictionary 128 KiB to 1 MiB, algorithm version 0 or 1, method, declared
+unpacked size up to 16 MiB, and whether the rest is split into two entries of one solid chain);
+the target wraps the packed bytes in a valid archive, with correct header CRCs and no data
+checksum, so every input reaches the decoder. It extracts both entries in order, then extracts
+only the second from a fresh archive, which decodes the first into a sink. The writer refuses
+bytes past 32 MiB so a few bytes of long matches cannot run for minutes.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run rar5_unpack -- -max_total_time=3600 -rss_limit_mb=512 -max_len=262144
+```
+
+Seed it from the fixtures (the first entry of every plain RAR 5.0 volume that is compressed and
+at most 16 MiB):
+
+```sh
+python3 -I fuzz/seed_rar5_unpack.py fixtures/rar fuzz/corpus/rar5_unpack
+```
+
+The hand-written `rar5-bad-*` fixtures make good seeds for the error paths; the script includes
+them. A run executes about 500 inputs a second under ASAN, most of it zero-filling the decoder's
+256 KiB minimum window for each entry.
+

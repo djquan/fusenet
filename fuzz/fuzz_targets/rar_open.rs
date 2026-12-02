@@ -5,6 +5,10 @@ use std::io::{Cursor, Write};
 use fusenet_rar::Archive;
 use libfuzzer_sys::fuzz_target;
 
+/// A compressed entry can claim any size, and a few bytes of long matches can fill it, so
+/// extraction stops being fed after this much.
+const OUTPUT_LIMIT: u64 = 16 << 20;
+
 /// Counts what extraction writes and checks it against the declared size as it goes.
 struct Bounded {
     limit: u64,
@@ -15,6 +19,9 @@ impl Write for Bounded {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.written += buf.len() as u64;
         assert!(self.written <= self.limit, "wrote past unpacked_size");
+        if self.written > OUTPUT_LIMIT {
+            return Err(std::io::Error::other("output limit"));
+        }
         Ok(buf.len())
     }
 
