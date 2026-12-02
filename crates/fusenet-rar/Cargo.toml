@@ -15,5 +15,12 @@ pbkdf2.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "unpack5"
+harness = false
+
 [lints]
 workspace = true
