@@ -77,20 +77,29 @@ impl Writer {
             .map_err(|source| WriteFailure { path, source });
         WriteReport {
             segment: job.segment,
+            offset: job.offset,
             len: job.len,
             buffer: job.buffer,
             result,
         }
     }
 
-    /// The file's handle, creating the file at the size the first article declared. A later
-    /// article may disagree; the final size is set when the file is finalized.
+    /// The file's handle, creating the file, or opening the one an earlier run left, and
+    /// growing it to the size the first article of this run declared. A later article may
+    /// disagree; the final size is set when the file is finalized. A file never shrinks here:
+    /// bytes an earlier run wrote stay.
     fn handle(&mut self, file: FileIndex, size: u64, path: &Path) -> io::Result<&File> {
         match self.open.entry(file) {
             Entry::Occupied(open) => Ok(open.into_mut()),
             Entry::Vacant(slot) => {
-                let handle = OpenOptions::new().write(true).create_new(true).open(path)?;
-                handle.set_len(size)?;
+                let handle = OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(path)?;
+                if handle.metadata()?.len() < size {
+                    handle.set_len(size)?;
+                }
                 Ok(slot.insert(handle))
             }
         }
@@ -98,18 +107,13 @@ impl Writer {
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
         let from = partial_path(&self.partial_dir, file);
-        let result = match self.open.remove(&file) {
-            None => Err((
-                from.clone(),
-                io::Error::new(io::ErrorKind::NotFound, "the file was never written"),
-            )),
-            Some(handle) => match handle.set_len(size) {
-                Err(source) => Err((from.clone(), source)),
-                Ok(()) => {
-                    drop(handle);
-                    self.move_into_place(&from, name)
-                }
-            },
+        let handle = match self.open.remove(&file) {
+            Some(handle) => Ok(handle),
+            None => OpenOptions::new().write(true).open(&from),
+        };
+        let result = match handle.and_then(|handle| handle.set_len(size)) {
+            Err(source) => Err((from.clone(), source)),
+            Ok(()) => self.move_into_place(&from, name),
         }
         .map(|path| FinalFile { path, size });
         FinalizeReport {
@@ -337,6 +341,66 @@ mod tests {
             io::ErrorKind::NotFound
         );
         assert!(!dir.join("files/ghost").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_file_an_earlier_run_left_keeps_its_bytes_and_takes_new_ones_beside_them() {
+        let dir = scratch("resume");
+        std::fs::write(dir.join("partial/file-0"), b"hello\0\0\0\0\0").unwrap();
+        let reports = run_commands(
+            &dir,
+            vec![
+                WriterCommand::Write(job(0, 1, 10, 5, b"world")),
+                WriterCommand::Finalize {
+                    file: FileIndex::new(0),
+                    name: "greeting.txt".into(),
+                    size: 10,
+                },
+            ],
+        )
+        .await;
+        let Inbound::Finalized(done) = &reports[1] else {
+            panic!();
+        };
+        assert_eq!(
+            std::fs::read(&done.result.as_ref().unwrap().path).unwrap(),
+            b"helloworld"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_earlier_runs_file_is_never_cut_short_by_a_smaller_first_article_size() {
+        let dir = scratch("never-shrinks");
+        std::fs::write(dir.join("partial/file-0"), b"0123456789").unwrap();
+        run_commands(&dir, vec![WriterCommand::Write(job(0, 0, 4, 0, b"AB"))]).await;
+        assert_eq!(
+            std::fs::read(dir.join("partial/file-0")).unwrap(),
+            b"AB23456789"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_file_this_run_never_wrote_is_finalized_from_the_disk() {
+        let dir = scratch("from-disk");
+        std::fs::write(dir.join("partial/file-2"), b"complete before").unwrap();
+        let reports = run_commands(
+            &dir,
+            vec![WriterCommand::Finalize {
+                file: FileIndex::new(2),
+                name: "done.bin".into(),
+                size: 8,
+            }],
+        )
+        .await;
+        let Inbound::Finalized(done) = &reports[0] else {
+            panic!();
+        };
+        let file = done.result.as_ref().unwrap();
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"complete");
+        assert!(!dir.join("partial/file-2").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -348,8 +348,13 @@ async fn shutdown_stops_the_job_and_keeps_what_it_downloaded() {
             (JobState::Downloading, JobState::Cancelled)
         ]
     );
-    let kept = std::fs::read(work.join("files/a.bin")).unwrap();
+    let kept = std::fs::read(work.join("partial/file-0")).unwrap();
     assert_eq!(kept.len(), 3_000_000);
+    assert!(
+        !work.join("files/a.bin").exists(),
+        "a file that is not whole is not finished"
+    );
+    assert!(work.join("journal").is_file());
     let whole = rig.source.read(0, 0..3_000_000).unwrap();
     assert_eq!(
         kept[..100_000],
@@ -364,38 +369,6 @@ async fn shutdown_stops_the_job_and_keeps_what_it_downloaded() {
         .await
         .unwrap_err();
     assert!(matches!(error, SubmitError::EngineShutDown));
-}
-
-#[tokio::test]
-async fn after_a_shutdown_the_same_nzb_is_refused_until_its_work_directory_is_deleted() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
-    let handle = rig
-        .engine
-        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
-        .await
-        .unwrap();
-    let work = rig.scratch.work().join(handle.id().to_string());
-    let progress = handle.progress();
-    until("some bytes", || progress.borrow().bytes_done > 0).await;
-    rig.engine.clone().shutdown().await;
-    let _ = patiently(handle.wait()).await;
-    let second = Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 2)).unwrap();
-    let error = second
-        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(&error, SubmitError::WorkDirExists { path } if *path == work),
-        "{error}"
-    );
-    assert!(work.join("files").is_dir(), "the refusal touched nothing");
-    std::fs::remove_dir_all(&work).unwrap();
-    rig.server.set_faults(Faults::default());
-    let handle = second
-        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
-        .await
-        .unwrap();
-    patiently(handle.wait()).await.unwrap();
 }
 
 #[tokio::test]

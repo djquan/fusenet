@@ -67,7 +67,7 @@ mod tests {
     }
 
     fn job(base: &Path, files: &[(&str, &[u8])]) -> (WorkDir, Vec<PathBuf>) {
-        let work = WorkDir::create(&base.join("work"), JobId::from_nzb_bytes(b"x"), b"x").unwrap();
+        let work = WorkDir::open(&base.join("work"), JobId::from_nzb_bytes(b"x"), b"x").unwrap();
         let sources = files
             .iter()
             .map(|(name, data)| {

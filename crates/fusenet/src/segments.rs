@@ -231,6 +231,19 @@ impl SegmentTable {
         })
     }
 
+    /// An earlier run left the segment in its file.
+    pub(crate) fn restore(&mut self, segment: SegRef, facts: FactsId) -> Result<(), BadMove> {
+        self.step(segment, "be restored", |from| match from {
+            SegmentState::Pending(attempts) if attempts.tried.is_empty() => {
+                Some(SegmentState::Done {
+                    facts,
+                    tried: ServerSet::default(),
+                })
+            }
+            _ => None,
+        })
+    }
+
     /// The writer put the bytes in the file.
     pub(crate) fn written(&mut self, segment: SegRef) -> Result<FactsId, BadMove> {
         let mut recorded = FactsId(0);
@@ -410,8 +423,14 @@ impl WorkQueue {
     }
 
     /// The next segment a connection of `server` may fetch, if any is left. `lower` is the
-    /// available servers that outrank it.
-    pub(crate) fn next_for(&mut self, server: ServerId, lower: ServerSet) -> Option<SegRef> {
+    /// available servers that outrank it. A segment that was never handed out is skipped when
+    /// `is_pending` says it needs nothing, as one an earlier run wrote.
+    pub(crate) fn next_for(
+        &mut self,
+        server: ServerId,
+        lower: ServerSet,
+        is_pending: impl Fn(SegRef) -> bool,
+    ) -> Option<SegRef> {
         let found = self
             .retry
             .iter()
@@ -432,7 +451,11 @@ impl WorkQueue {
             if self.segment_position < count {
                 let segment = crate::ids::SegmentIndex::new(self.segment_position);
                 self.segment_position += 1;
-                return Some(SegRef { file, segment });
+                let next = SegRef { file, segment };
+                if is_pending(next) {
+                    return Some(next);
+                }
+                continue;
             }
             self.file_position += 1;
             self.segment_position = 0;
@@ -749,7 +772,7 @@ mod tests {
 
     fn drain(queue: &mut WorkQueue, server: ServerId, lower: ServerSet) -> Vec<(u32, u32)> {
         let mut order = Vec::new();
-        while let Some(s) = queue.next_for(server, lower) {
+        while let Some(s) = queue.next_for(server, lower, |_| true) {
             order.push((s.file.get(), s.segment.get()));
         }
         order
@@ -761,7 +784,7 @@ mod tests {
         let order = drain(&mut queue, A, ServerSet::default());
         assert_eq!(order, [(2, 0), (2, 1), (2, 2), (0, 0), (0, 1)]);
         assert!(queue.is_empty());
-        assert_eq!(queue.next_for(A, ServerSet::default()), None);
+        assert_eq!(queue.next_for(A, ServerSet::default(), |_| true), None);
     }
 
     #[test]
@@ -769,46 +792,55 @@ mod tests {
     {
         let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![3]);
         assert_eq!(
-            queue.next_for(B, set(&[A])),
+            queue.next_for(B, set(&[A]), |_| true),
             None,
             "fresh work is the primary's"
         );
         queue.push_back(seg(0, 1), set(&[A]));
-        assert_eq!(queue.next_for(B, set(&[A])), Some(seg(0, 1)));
-        assert_eq!(queue.next_for(B, set(&[A])), None);
-        assert_eq!(queue.next_for(A, ServerSet::default()), Some(seg(0, 0)));
+        assert_eq!(queue.next_for(B, set(&[A]), |_| true), Some(seg(0, 1)));
+        assert_eq!(queue.next_for(B, set(&[A]), |_| true), None);
+        assert_eq!(
+            queue.next_for(A, ServerSet::default(), |_| true),
+            Some(seg(0, 0))
+        );
     }
 
     #[test]
     fn a_server_that_outranks_none_available_takes_the_fresh_segments_too() {
         let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![2]);
-        assert_eq!(queue.next_for(B, ServerSet::default()), Some(seg(0, 0)));
+        assert_eq!(
+            queue.next_for(B, ServerSet::default(), |_| true),
+            Some(seg(0, 0))
+        );
     }
 
     #[test]
     fn a_segment_a_server_has_been_asked_is_not_offered_to_it_again() {
         let mut queue = WorkQueue::new(vec![], vec![]);
         queue.push_back(seg(0, 0), set(&[A]));
-        assert_eq!(queue.next_for(A, ServerSet::default()), None);
-        assert_eq!(queue.next_for(B, ServerSet::default()), Some(seg(0, 0)));
+        assert_eq!(queue.next_for(A, ServerSet::default(), |_| true), None);
+        assert_eq!(
+            queue.next_for(B, ServerSet::default(), |_| true),
+            Some(seg(0, 0))
+        );
     }
 
     #[test]
     fn the_queued_segments_come_before_the_rest_and_the_front_goes_first() {
         let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![3]);
         let none = ServerSet::default();
-        let first = queue.next_for(A, none).unwrap();
-        let second = queue.next_for(A, none).unwrap();
+        let first = queue.next_for(A, none, |_| true).unwrap();
+        let second = queue.next_for(A, none, |_| true).unwrap();
         queue.push_front(second, none);
         queue.push_front(first, none);
         assert!(!queue.is_empty());
-        assert_eq!(queue.next_for(A, none), Some(first));
-        assert_eq!(queue.next_for(A, none), Some(second));
-        assert_eq!(queue.next_for(A, none), Some(seg(0, 2)));
+        assert_eq!(queue.next_for(A, none, |_| true), Some(first));
+        assert_eq!(queue.next_for(A, none, |_| true), Some(second));
+        assert_eq!(queue.next_for(A, none, |_| true), Some(seg(0, 2)));
         assert!(queue.is_empty());
         queue.push_back(first, none);
         queue.push_back(second, none);
-        assert_eq!(queue.next_for(A, none), Some(first));
+        assert_eq!(queue.next_for(A, none, |_| true), Some(first));
     }
 
     #[test]
@@ -819,10 +851,13 @@ mod tests {
         queue.push_back(seg(0, 1), set(&[A, B]));
         queue.push_back(seg(0, 2), set(&[B]));
         let lower_c = set(&[A, B]);
-        assert_eq!(queue.next_for(c, lower_c), Some(seg(0, 1)));
-        assert_eq!(queue.next_for(c, lower_c), None);
-        assert_eq!(queue.next_for(B, set(&[A])), Some(seg(0, 0)));
-        assert_eq!(queue.next_for(A, ServerSet::default()), Some(seg(0, 2)));
+        assert_eq!(queue.next_for(c, lower_c, |_| true), Some(seg(0, 1)));
+        assert_eq!(queue.next_for(c, lower_c, |_| true), None);
+        assert_eq!(queue.next_for(B, set(&[A]), |_| true), Some(seg(0, 0)));
+        assert_eq!(
+            queue.next_for(A, ServerSet::default(), |_| true),
+            Some(seg(0, 2))
+        );
     }
 
     #[test]
@@ -838,13 +873,33 @@ mod tests {
     }
 
     #[test]
+    fn segments_that_need_nothing_are_stepped_over_in_the_fresh_stream_only() {
+        let mut queue = WorkQueue::new(vec![FileIndex::new(0)], vec![5]);
+        let none = ServerSet::default();
+        queue.push_back(seg(0, 1), none);
+        let wanted = |segment: SegRef| segment.segment.get() % 2 == 1;
+        assert_eq!(
+            queue.next_for(A, none, wanted),
+            Some(seg(0, 1)),
+            "queued: not asked"
+        );
+        assert_eq!(queue.next_for(A, none, wanted), Some(seg(0, 1)));
+        assert_eq!(queue.next_for(A, none, wanted), Some(seg(0, 3)));
+        assert_eq!(queue.next_for(A, none, wanted), None);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
     fn files_without_segments_are_stepped_over() {
         let mut queue = WorkQueue::new(
             vec![FileIndex::new(0), FileIndex::new(1), FileIndex::new(2)],
             vec![0, 0, 1],
         );
         assert!(!queue.is_empty());
-        assert_eq!(queue.next_for(A, ServerSet::default()), Some(seg(2, 0)));
+        assert_eq!(
+            queue.next_for(A, ServerSet::default(), |_| true),
+            Some(seg(2, 0))
+        );
         assert!(queue.is_empty());
     }
 }

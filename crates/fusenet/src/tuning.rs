@@ -47,6 +47,10 @@ pub struct Tuning {
     /// nothing to download, before it fails with
     /// [`JobError::AllServersFailed`](crate::JobError::AllServersFailed). Default 10 min.
     pub stall_limit: Duration,
+    /// How long the resume journal holds records before it writes them. Default 1 s.
+    pub journal_flush_interval: Duration,
+    /// How many records the resume journal holds before it writes them. Default 256.
+    pub journal_flush_records: usize,
 }
 
 impl Default for Tuning {
@@ -65,6 +69,8 @@ impl Default for Tuning {
             idle_hangup: Duration::from_secs(15),
             backup_idle_hangup: Duration::from_secs(10),
             stall_limit: Duration::from_secs(600),
+            journal_flush_interval: Duration::from_secs(1),
+            journal_flush_records: 256,
         }
     }
 }
@@ -117,6 +123,8 @@ mod tests {
             (5, Duration::from_secs(60))
         );
         assert_eq!(tuning.transient_retries, 3);
+        assert_eq!(tuning.journal_flush_interval, Duration::from_secs(1));
+        assert_eq!(tuning.journal_flush_records, 256);
     }
 
     #[test]

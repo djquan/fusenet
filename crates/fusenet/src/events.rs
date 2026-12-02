@@ -87,6 +87,14 @@ pub enum JobEvent {
         /// The name the file has now.
         to: String,
     },
+    /// The job continues an earlier run: its work directory holds segments that are already
+    /// in their files, and they are not fetched again. Sent once, right after the job starts.
+    Resumed {
+        /// How many segments the earlier run left in their files.
+        segments: u32,
+        /// How many decoded bytes they are.
+        bytes: u64,
+    },
     /// Something the user may want to know that did not stop the job.
     Warning(JobWarning),
 }
@@ -158,6 +166,12 @@ pub enum JobWarning {
         server: ServerId,
         /// How many connections the engine now allows itself.
         connections: u16,
+    },
+    /// The resume journal could not be written. The download goes on, but a rerun cannot
+    /// resume from the point the job has reached.
+    JournalFailed {
+        /// What the OS said.
+        reason: String,
     },
     /// An observer fell behind, so events were dropped. State is still correct in
     /// [`Progress`].

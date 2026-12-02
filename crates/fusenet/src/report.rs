@@ -28,6 +28,8 @@ pub struct JobReport {
     /// between the ones it lists, and one for each file whose articles overlapped or left bytes
     /// unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
+    /// Segments an earlier run had left in their files, which this run did not fetch.
+    pub resumed_segments: u32,
     /// What each server delivered.
     pub servers: Vec<ServerReport>,
     /// How long each stage took.

@@ -25,6 +25,7 @@ use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 use crate::finish;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
+use crate::journal::Journal;
 use crate::layout::{self, Placed};
 use crate::limiter::TokenBucket;
 use crate::messages::{
@@ -35,6 +36,7 @@ use crate::names::{NameRegistry, generated_file_name};
 use crate::options::PostProcess;
 use crate::plan::Plan;
 use crate::report::{JobReport, MissingSegment, OutputFile, StageTimings};
+use crate::resume::Resume;
 use crate::segments::{
     BadMove, FactsId, Fate, SegRef, SegmentState, SegmentTable, ServerSet, Setback, WorkQueue,
 };
@@ -87,6 +89,8 @@ pub(crate) struct Job {
     pub(crate) post_process: PostProcess,
     pub(crate) plan: Plan,
     pub(crate) work: WorkDir,
+    /// What an earlier run left in the work directory.
+    pub(crate) resume: Resume,
 }
 
 /// Why the job stopped before it finished.
@@ -224,6 +228,13 @@ pub(crate) struct Scheduler {
     started: Instant,
     /// When an article last arrived or was answered for, or the job last started or resumed.
     last_progress: Instant,
+    journal: Journal,
+    /// Files whose records from an earlier run are void.
+    journal_lost: Vec<FileIndex>,
+    /// Segments an earlier run left in their files.
+    resumed: u32,
+    /// Files that were whole when an earlier run ended, which have yet to be settled.
+    whole_at_start: Vec<FileIndex>,
     limiter: Option<TokenBucket>,
     /// While the speed limit holds the next article back, when it lets it go.
     rate_wait: Option<Instant>,
@@ -233,7 +244,7 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring) -> Self {
+    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring, journal: Journal) -> Self {
         let plan = &job.plan;
         let mut table = SegmentTable::new(&plan.segment_counts);
         let mut files: Vec<FileState> = plan.files.iter().map(|_| FileState::default()).collect();
@@ -321,12 +332,55 @@ impl Scheduler {
             meter: RateMeter::new(),
             started: Instant::now(),
             last_progress: Instant::now(),
+            journal,
+            journal_lost: Vec::new(),
+            resumed: 0,
+            whole_at_start: Vec::new(),
             limiter,
             rate_wait: None,
             seed: RandomState::new().hash_one(0u8),
         };
         scheduler.refresh(Instant::now());
+        scheduler.restore();
         scheduler
+    }
+
+    /// Takes over what an earlier run left in its files: those segments are done, as if they
+    /// had just been written.
+    fn restore(&mut self) {
+        let resume = std::mem::take(&mut self.job.resume);
+        for restored in resume.files {
+            let file = restored.file;
+            for kept in restored.kept {
+                let segment = SegRef {
+                    file,
+                    segment: kept.segment,
+                };
+                let state = &mut self.files[file.index()];
+                let vote = state.tally.vote(kept.facts, kept.segment);
+                if vote == OVERFLOW || self.table.restore(segment, vote).is_err() {
+                    continue;
+                }
+                state.placed.push(Placed {
+                    segment: kept.segment,
+                    offset: kept.offset,
+                    len: kept.len,
+                    claim: vote,
+                });
+                state.created = true;
+                state.remaining = state.remaining.saturating_sub(1);
+                self.counters.segments_done += 1;
+                self.counters.bytes_done += u64::from(kept.len);
+                self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
+                self.resumed += 1;
+            }
+            self.recount_bytes(file);
+            if self.files[file.index()].remaining == 0 {
+                self.whole_at_start.push(file);
+            }
+        }
+        self.journal_lost = resume.lost;
+        self.meter.bytes = self.counters.bytes_done;
     }
 
     /// Runs the job to its end.
@@ -349,6 +403,7 @@ impl Scheduler {
         }
         self.start_writers();
         self.start_connections();
+        self.resume_from_earlier_run()?;
         if start_paused {
             self.enter(JobState::Paused)?;
         }
@@ -385,6 +440,24 @@ impl Scheduler {
             }
             self.check_stall()?;
         }
+    }
+
+    /// Tells the journal and the caller what the earlier run left, and settles the files that
+    /// were whole when it ended.
+    fn resume_from_earlier_run(&mut self) -> Result<(), Stop> {
+        for file in std::mem::take(&mut self.journal_lost) {
+            self.journal.reset(file.get());
+        }
+        if self.resumed > 0 {
+            self.event(JobEvent::Resumed {
+                segments: self.resumed,
+                bytes: self.counters.bytes_done,
+            });
+        }
+        for file in std::mem::take(&mut self.whole_at_start) {
+            self.finalize_file(file, true)?;
+        }
+        Ok(())
     }
 
     /// Waits for the engine's turn. A queued job can be cancelled and interrupted, and can be
@@ -516,6 +589,7 @@ impl Scheduler {
             Inbound::Written(report) => self.written(report)?,
             Inbound::Finalized(report) => self.finalized(report)?,
             Inbound::Control(control) => self.control(control)?,
+            Inbound::JournalFailed(reason) => self.warn(JobWarning::JournalFailed { reason }),
         }
         Ok(())
     }
@@ -546,6 +620,7 @@ impl Scheduler {
             Control::Pause(ack) => {
                 if self.state == JobState::Downloading {
                     self.enter(JobState::Paused)?;
+                    self.journal.flush();
                 }
                 let _ = ack.send(());
             }
@@ -642,7 +717,10 @@ impl Scheduler {
                     self.rate_wait = Some(now + wait);
                     return Ok(());
                 }
-                let Some(segment) = self.queue.next_for(server, self.outranking[at]) else {
+                let table = &self.table;
+                let Some(segment) = self.queue.next_for(server, self.outranking[at], |segment| {
+                    matches!(table.get(segment), Some(SegmentState::Pending(_)))
+                }) else {
                     break;
                 };
                 let Some(conn) = self.servers[at].take_idle() else {
@@ -1016,6 +1094,7 @@ impl Scheduler {
             self.table.outlier(report.segment, ServerSet::default())?;
             self.resolve_missing(report.segment, MissingReason::Outlier)?;
         } else {
+            self.journal_done(report.segment, report.offset, report.len);
             self.counters.segments_done += 1;
             self.counters.bytes_done += report.len as u64;
             self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
@@ -1024,10 +1103,39 @@ impl Scheduler {
         self.assign()
     }
 
+    /// The bytes of a segment are in its file: the journal says so.
+    fn journal_done(&mut self, segment: SegRef, offset: u64, len: usize) {
+        let Some(SegmentState::Writing { facts, .. } | SegmentState::Done { facts, .. }) =
+            self.table.get(segment)
+        else {
+            return;
+        };
+        let Some(claim) = self.files[segment.file.index()].tally.claim(facts) else {
+            return;
+        };
+        let len = u32::try_from(len).unwrap_or(u32::MAX);
+        self.journal.done(
+            segment.file.get(),
+            segment.segment.get(),
+            &claim.facts,
+            offset,
+            len,
+        );
+    }
+
+    /// A file is in `files/`: the journal says where.
+    fn journal_finalized(&self, file: FileIndex, output: &FinalFile) {
+        if let Some(name) = output.path.file_name() {
+            self.journal
+                .finalized(file.get(), name.to_string_lossy().into_owned(), output.size);
+        }
+    }
+
     fn finalized(&mut self, report: FinalizeReport) -> Result<(), Stop> {
         self.counters.finalizing = self.counters.finalizing.saturating_sub(1);
         match report.result {
             Ok(file) => {
+                self.journal_finalized(report.file, &file);
                 self.files[report.file.index()].output = Some(file);
                 Ok(())
             }
@@ -1233,6 +1341,7 @@ impl Scheduler {
     async fn complete(mut self) -> Result<JobReport, JobError> {
         self.close_connections(true).await;
         self.close_writers().await;
+        self.journal.close().await;
         let download = self.started.elapsed();
         let missing = self.missing_segments();
         let unlisted = self
@@ -1297,6 +1406,7 @@ impl Scheduler {
             skipped: plan.skipped.clone(),
             missing,
             unlisted_segments: unlisted,
+            resumed_segments: self.resumed,
             servers: self.servers.iter().map(ServerState::report).collect(),
             timings: StageTimings { download },
             buffers: self.pool.stats(),
@@ -1332,6 +1442,7 @@ impl Scheduler {
             Stop::Cancelled => {
                 self.close_connections(false).await;
                 self.close_writers().await;
+                self.journal.close().await;
                 let work = self.job.work.clone();
                 let removed = tokio::task::spawn_blocking(move || work.remove()).await;
                 if !matches!(removed, Ok(Ok(()))) {
@@ -1341,31 +1452,26 @@ impl Scheduler {
                 Err(JobError::Cancelled)
             }
             Stop::Interrupted => {
-                self.keep_partial_files().await;
+                self.keep_for_resume().await;
                 self.settle(JobState::Cancelled);
                 Err(JobError::Interrupted {
                     work_dir: self.job.work.root.clone(),
                 })
             }
             Stop::Failed(error) => {
-                self.keep_partial_files().await;
+                self.keep_for_resume().await;
                 self.settle(JobState::Failed);
                 Err(error)
             }
         }
     }
 
-    /// Stops everything but leaves the files the writers have so far, under their best names,
-    /// for the user to inspect and for a later run to resume.
-    async fn keep_partial_files(&mut self) {
+    /// Stops everything and leaves the work directory as a later run can continue from: the
+    /// partial files as they are, and a journal that says which of their bytes are good.
+    async fn keep_for_resume(&mut self) {
         self.close_connections(false).await;
-        for position in 0..self.files.len() {
-            let state = &self.files[position];
-            if state.created && !state.finalizing {
-                let _ = self.finalize_file(FileIndex::new(position as u32), false);
-            }
-        }
         self.close_writers().await;
+        self.journal.close().await;
     }
 
     /// Closes every connection. With `politely` the tasks get a moment to send `QUIT`.
@@ -1383,8 +1489,9 @@ impl Scheduler {
         while self.tasks.join_next().await.is_some() {}
     }
 
-    /// Lets the writers finish what is queued, then waits for them. Their reports are read
-    /// and dropped meanwhile, so a full inbox cannot hold a writer back.
+    /// Lets the writers finish what is queued, then waits for them. What they report meanwhile
+    /// still reaches the journal, so a segment that was written in the last moment is not
+    /// fetched again by the next run, and a full inbox cannot hold a writer back.
     async fn close_writers(&mut self) {
         self.writer_senders.clear();
         for join in std::mem::take(&mut self.writer_joins) {
@@ -1392,9 +1499,25 @@ impl Scheduler {
             loop {
                 tokio::select! {
                     _ = &mut join => break,
-                    _ = self.inbox.recv() => {}
+                    message = self.inbox.recv() => self.note_while_closing(message),
                 }
             }
+        }
+        while let Ok(message) = self.inbox.try_recv() {
+            self.note_while_closing(Some(message));
+        }
+    }
+
+    fn note_while_closing(&mut self, message: Option<Inbound>) {
+        match message {
+            Some(Inbound::Written(report)) if report.result.is_ok() => {
+                self.journal_done(report.segment, report.offset, report.len);
+            }
+            Some(Inbound::Finalized(FinalizeReport {
+                file,
+                result: Ok(output),
+            })) => self.journal_finalized(file, &output),
+            _ => {}
         }
     }
 }

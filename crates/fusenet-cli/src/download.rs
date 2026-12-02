@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobWarning, MissingReason,
-    PostProcess, Progress, SubmitError,
+    PostProcess, Progress,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -182,13 +182,7 @@ async fn download(args: DownloadArgs) -> u8 {
         Ok(handle) => handle,
         Err(error) => {
             let (code, kind) = exit::for_submit(&error);
-            let message = match &error {
-                SubmitError::WorkDirExists { .. } => {
-                    format!("{error}; resuming is not supported yet")
-                }
-                _ => error.to_string(),
-            };
-            return sink.fail(code, kind, &message);
+            return sink.fail(code, kind, &error.to_string());
         }
     };
     if sink.json {
@@ -374,6 +368,7 @@ fn completed_line(
         .raw("files", &files)
         .raw("missing", &missing)
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
+        .uint("resumed_segments", u64::from(report.resumed_segments))
         .raw("skipped", &skipped)
         .raw("servers", &servers)
         .uint("buffers_allocated", u64::from(report.buffers.allocated))
@@ -408,6 +403,10 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         JobEvent::ServerUnavailable { server, reason } => {
             Some(format!("server {server} is unavailable: {reason}"))
         }
+        JobEvent::Resumed { segments, bytes } => Some(format!(
+            "resuming: {segments} segments ({}) are already downloaded",
+            human_bytes(*bytes)
+        )),
         _ => None,
     };
     if let Some(text) = text {
@@ -424,6 +423,10 @@ fn event_line(event: &JobEvent) -> Object {
             .str("event", "state")
             .str("from", from.name())
             .str("to", to.name()),
+        JobEvent::Resumed { segments, bytes } => Object::new()
+            .str("event", "resumed")
+            .uint("segments", u64::from(*segments))
+            .uint("bytes", *bytes),
         JobEvent::ServerUnavailable { server, reason } => Object::new()
             .str("event", "server_unavailable")
             .uint("server", u64::from(server.get()))

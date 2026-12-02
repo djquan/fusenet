@@ -117,6 +117,9 @@ pub(crate) enum Inbound {
     },
     Written(WriteReport),
     Finalized(FinalizeReport),
+    /// The journal thread could not write, so the job can no longer be resumed from the point
+    /// it has reached.
+    JournalFailed(String),
     Control(Control),
 }
 
@@ -154,6 +157,8 @@ pub(crate) enum WriterCommand {
 #[derive(Debug)]
 pub(crate) struct WriteReport {
     pub(crate) segment: SegRef,
+    /// Where in the file the bytes went.
+    pub(crate) offset: u64,
     /// Bytes the writer was asked to write.
     pub(crate) len: usize,
     pub(crate) buffer: Buffer,

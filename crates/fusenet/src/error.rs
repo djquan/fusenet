@@ -24,10 +24,19 @@ pub enum SubmitError {
         /// The directory.
         path: PathBuf,
     },
-    /// An earlier run of this NZB left its work directory behind, and resuming is not supported
-    /// yet. Deleting the directory starts the job over.
-    #[error("the work directory {} of an earlier run exists; delete it to start over", path.display())]
-    WorkDirExists {
+    /// The job's work directory belongs to something else: it holds another NZB, or a journal
+    /// that another version of the engine wrote. Nothing in it is touched; deleting the
+    /// directory starts the job over.
+    #[error("the work directory {} is not this job's ({reason}); delete it to start over", path.display())]
+    WorkDirMismatch {
+        /// The directory.
+        path: PathBuf,
+        /// What does not match.
+        reason: String,
+    },
+    /// Another process, or another engine, is running this job in its work directory.
+    #[error("the work directory {} is in use by another run of this job", path.display())]
+    WorkDirInUse {
         /// The directory.
         path: PathBuf,
     },
@@ -94,8 +103,9 @@ pub enum JobError {
     /// The caller cancelled the job. Its work directory is gone.
     #[error("the job was cancelled")]
     Cancelled,
-    /// The engine shut down while the job ran. The work directory stays.
-    #[error("the job was interrupted; its partial files are in {}", work_dir.display())]
+    /// The engine shut down while the job ran. The work directory stays, and submitting the
+    /// same NZB again continues from what it holds.
+    #[error("the job was interrupted; running it again resumes it from {}", work_dir.display())]
     Interrupted {
         /// Where the partial files are.
         work_dir: PathBuf,

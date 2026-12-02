@@ -48,6 +48,11 @@ impl Tally {
         FactsId((self.claims.len() - 1) as u8)
     }
 
+    /// What the claim `id` says, if there is one.
+    pub(crate) fn claim(&self, id: FactsId) -> Option<&Claim> {
+        self.claims.get(usize::from(id.0))
+    }
+
     /// Takes back a vote: the segment that cast it is being fetched again.
     pub(crate) fn retract(&mut self, id: FactsId) {
         if let Some(claim) = self.claims.get_mut(usize::from(id.0)) {

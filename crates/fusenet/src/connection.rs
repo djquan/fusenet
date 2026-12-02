@@ -288,6 +288,7 @@ impl Task {
             let source = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the writer stopped");
             let report = WriteReport {
                 segment: job.segment,
+                offset: job.offset,
                 len: job.len,
                 buffer: job.buffer,
                 result: Err(WriteFailure {

@@ -15,9 +15,12 @@ use crate::error::SubmitError;
 use crate::events::{JobEvent, JobWarning};
 use crate::ids::{JobId, ServerId};
 use crate::job::JobHandle;
+use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
+use crate::messages::Inbound;
 use crate::names::job_name;
 use crate::options::JobOptions;
 use crate::plan::Plan;
+use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
 use crate::tuning::Tuning;
@@ -158,13 +161,21 @@ impl Engine {
         );
         let target = options.output_dir.join(&name);
         let guard = self.claim(id)?;
-        let work_dir = self.inner.work_dir.clone();
-        let checked = target.clone();
-        let work = blocking(move || {
-            refuse_occupied(&checked)?;
-            WorkDir::create(&work_dir, id, &nzb_bytes)
-        })
-        .await??;
+        let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
+        let preparing = Preparing {
+            work_dir: self.inner.work_dir.clone(),
+            target: target.clone(),
+            id,
+            layout: plan.layout,
+            segment_counts: plan.segment_counts.clone(),
+            scheduled: plan.files.iter().map(|file| file.scheduled).collect(),
+            policy: FlushPolicy {
+                interval: self.inner.tuning.journal_flush_interval,
+                records: self.inner.tuning.journal_flush_records,
+            },
+            reports: inbox_tx.clone(),
+        };
+        let (work, journal, resume) = blocking(move || prepare(&preparing, &nzb_bytes)).await??;
         self.start(
             guard,
             Job {
@@ -174,8 +185,11 @@ impl Engine {
                 post_process,
                 plan,
                 work,
+                resume,
             },
+            journal,
             &nzb,
+            (inbox_tx, inbox),
         )
     }
 
@@ -189,8 +203,14 @@ impl Engine {
         })
     }
 
-    fn start(&self, guard: RunningGuard, job: Job, nzb: &Nzb) -> Result<JobHandle, SubmitError> {
-        let (inbox_tx, inbox) = mpsc::channel(INBOX_BACKLOG);
+    fn start(
+        &self,
+        guard: RunningGuard,
+        job: Job,
+        journal: Journal,
+        nzb: &Nzb,
+        (inbox_tx, inbox): (mpsc::Sender<Inbound>, mpsc::Receiver<Inbound>),
+    ) -> Result<JobHandle, SubmitError> {
         let (events, first_events) = broadcast::channel(EVENT_BACKLOG);
         let initial = crate::events::Progress::new(
             crate::state::JobState::Queued,
@@ -230,13 +250,16 @@ impl Engine {
                 progress,
                 events,
             },
+            journal,
         );
         let mut tasks = locked(&self.inner.tasks);
         // `shutdown` raises the flag before it takes the tasks, so a job spawned while the lock
         // is held either sees the flag here or is among the tasks `shutdown` waits for.
         if *self.inner.shutdown.borrow() {
             drop(tasks);
-            let _ = work.remove();
+            if work.fresh {
+                let _ = work.remove();
+            }
             return Err(SubmitError::EngineShutDown);
         }
         while tasks.try_join_next().is_some() {}
@@ -256,6 +279,58 @@ impl Engine {
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// What opening a job's work directory needs, gathered so the blocking part owns it.
+struct Preparing {
+    work_dir: std::path::PathBuf,
+    target: std::path::PathBuf,
+    id: JobId,
+    layout: [u8; 32],
+    segment_counts: Vec<u32>,
+    scheduled: Vec<bool>,
+    policy: FlushPolicy,
+    reports: mpsc::Sender<Inbound>,
+}
+
+/// Refuses an occupied output directory, opens the work directory, takes the journal's lock,
+/// and works out what an earlier run left that is still good.
+fn prepare(
+    preparing: &Preparing,
+    nzb_bytes: &[u8],
+) -> Result<(WorkDir, Journal, Resume), SubmitError> {
+    refuse_occupied(&preparing.target)?;
+    let work = WorkDir::open(&preparing.work_dir, preparing.id, nzb_bytes)?;
+    let identity = Identity {
+        job: preparing.id,
+        layout: preparing.layout,
+    };
+    let (journal, replay) = Journal::open(
+        &work.journal,
+        &identity,
+        &preparing.segment_counts,
+        preparing.policy,
+        preparing.reports.clone(),
+    )
+    .map_err(|error| match error {
+        OpenError::Locked => SubmitError::WorkDirInUse {
+            path: work.root.clone(),
+        },
+        OpenError::Mismatch(mismatch) => SubmitError::WorkDirMismatch {
+            path: work.root.clone(),
+            reason: mismatch.to_string(),
+        },
+        OpenError::Io(source) => SubmitError::Io {
+            path: work.journal.clone(),
+            source,
+        },
+    })?;
+    let resume =
+        reconcile(&work, &preparing.scheduled, &replay).map_err(|source| SubmitError::Io {
+            path: work.root.clone(),
+            source,
+        })?;
+    Ok((work, journal, resume))
 }
 
 /// Runs file and CPU work off the async workers.

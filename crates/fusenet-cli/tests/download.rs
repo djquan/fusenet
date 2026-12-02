@@ -163,7 +163,7 @@ async fn an_output_directory_that_exists_is_refused_with_exit_2_before_anything_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_articles_without_par2_exit_4_and_keep_the_partial_files() {
+async fn missing_articles_without_par2_exit_4_and_a_rerun_resumes_what_was_kept() {
     let source = files_source(&[("a.bin", 450_000), ("b.bin", 100_000)], 100_000);
     let rig = Rig::start(
         source.clone(),
@@ -210,18 +210,20 @@ async fn missing_articles_without_par2_exit_4_and_keep_the_partial_files() {
         450_000
     );
     let again = rig.download(&["--json"]).await;
-    assert_eq!(
-        again.code(),
-        2,
-        "rerunning finds the earlier run's work directory"
-    );
-    assert!(
-        again
-            .last_event()
-            .get("message")
-            .str()
-            .contains("delete it to start over")
-    );
+    assert_eq!(again.code(), 4, "the same articles are still missing");
+    let resumed = again
+        .events()
+        .into_iter()
+        .find(|event| event.event() == "resumed")
+        .expect("the rerun continues the earlier run");
+    assert_eq!(resumed.get("segments").uint(), 4);
+    assert_eq!(resumed.get("bytes").uint(), 400_000);
+    let asked = |part| {
+        rig.server
+            .stats()
+            .body_count(&rig.source.message_id(0, part))
+    };
+    assert_eq!((asked(1), asked(2), asked(5)), (1, 2, 2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -556,8 +558,14 @@ async fn ctrl_c_stops_the_job_cleanly_with_exit_130_and_keeps_the_partial_files(
     assert_eq!(failure.get("exit_code").uint(), 130);
     let kept: Vec<_> = std::fs::read_dir(rig.scratch.work()).unwrap().collect();
     assert_eq!(kept.len(), 1);
-    let partial = kept[0].as_ref().unwrap().path().join("files/a.bin");
-    assert_eq!(std::fs::metadata(&partial).unwrap().len(), 6_000_000);
+    let work = kept[0].as_ref().unwrap().path();
+    assert_eq!(
+        std::fs::metadata(work.join("partial/file-0"))
+            .unwrap()
+            .len(),
+        6_000_000
+    );
+    assert!(work.join("journal").is_file());
     assert!(!rig.scratch.out().join("post").exists());
 }
 
