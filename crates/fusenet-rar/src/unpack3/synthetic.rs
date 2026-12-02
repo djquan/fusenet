@@ -429,6 +429,111 @@ fn a_trailing_ppmd_block_teaches_the_model_both_markers() {
     assert_eq!(decoder.stats().trailing_blocks, 1);
 }
 
+/// An entry whose last block ends with `end of block, table follows` and whose next header
+/// fails: it is missing (the next entry holds it), cut off part way, or whole but
+/// over-subscribed. The failure is past the entry's data and is not an error, but the header
+/// must leave nothing behind: the next solid entry keeps the lengths of the last whole table.
+#[test]
+fn a_trailing_table_header_that_fails_leaves_the_last_whole_table() {
+    let mut over_subscribed = vec![0u8; TABLE_SIZE];
+    over_subscribed[..MAIN_SYMBOLS].fill(8);
+    let mut failures = Vec::new();
+    for name in ["missing", "cut off", "over-subscribed"] {
+        let mut s = Stream::new();
+        s.table();
+        s.literals(b"first entry");
+        s.end_of_block(true, true);
+        s.bits().align();
+        match name {
+            "missing" => {}
+            "cut off" => {
+                let w = s.bits();
+                w.put(0b01, 2); // LZ, keep the old lengths
+                for _ in 0..16 {
+                    w.put(4, 4);
+                }
+                for _ in 0..4 {
+                    w.put(0, 4);
+                }
+                for _ in 0..usize::from(b'a') {
+                    w.put(0, 4);
+                }
+                w.put(15, 4); // 'a' goes from nine bits to eight; the data ends here
+            }
+            _ => table_with(&mut s, &over_subscribed),
+        }
+        let first = s.next_entry();
+        s.table_keeping();
+        s.literals(b"the second entry deltas its table from the first");
+        s.end_of_block(false, true);
+        let (second, expected) = s.finish();
+
+        let mut decoder = Unpack3::new(1 << 20);
+        let (r, out) = decode(&mut decoder, &first, 11, false);
+        r.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(out, b"first entry", "{name}");
+        match decode(&mut decoder, &second, expected.len() as u64, true) {
+            (Ok(()), out) if out == expected => {}
+            (Ok(()), out) => failures.push(format!("{name}: {:?}", String::from_utf8_lossy(&out))),
+            (Err(e), _) => failures.push(format!("{name}: {e:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The PPMd form of the same: the header after `escape, 0` fails once it has read the escape
+/// byte, either at a model order that does not exist or in its range coder, which the data cuts
+/// off. The next solid entry continues the model and the escape byte the last whole block left.
+#[test]
+fn a_trailing_ppmd_header_that_fails_leaves_the_model_and_escape_byte() {
+    let text: Vec<u8> = b"jackdaws love my big sphinx of quartz. "
+        .iter()
+        .copied()
+        .cycle()
+        .take(2000)
+        .collect();
+    // Seven flag bits: a fresh model (0x20) of the order below plus one, and an escape byte
+    // (0x40), then the memory byte and the escape byte 'e', which the text is full of.
+    let headers: [(&str, u64, usize); 2] = [("order 1", 0x60, 4), ("range cut off", 0x65, 2)];
+    let mut failures = Vec::new();
+    for (name, flags, range_bytes) in headers {
+        let mut s = Stream::new();
+        s.ppmd_block(Some(6), None);
+        s.ppmd_bytes(&text);
+        s.ppmd_end(0);
+        let w = s.bits();
+        w.align();
+        w.put(1, 1);
+        w.put(flags, 7);
+        w.put(0, 8);
+        w.put(u64::from(b'e'), 8);
+        for _ in 0..range_bytes {
+            w.put(0x11, 8);
+        }
+        let first = s.next_entry();
+        let first_expected = s.history.clone();
+        s.ppmd_block(None, None);
+        s.ppmd_bytes(&text);
+        s.ppmd_end(2);
+        let (second, expected) = s.finish();
+
+        let mut decoder = Unpack3::new(1 << 20);
+        let (r, out) = decode(&mut decoder, &first, first_expected.len() as u64, false);
+        r.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert!(out == first_expected, "{name}");
+        match decode(&mut decoder, &second, expected.len() as u64, true) {
+            (Ok(()), out) if out == expected => {}
+            (Ok(()), out) => failures.push(format!(
+                "{name}: {} bytes, {} differ",
+                out.len(),
+                out.iter().zip(&expected).filter(|(a, b)| a != b).count()
+            )),
+            (Err(e), _) => failures.push(format!("{name}: {e:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[test]
 fn a_solid_entry_that_starts_with_a_header_reads_it() {
     let mut s = Stream::new();
