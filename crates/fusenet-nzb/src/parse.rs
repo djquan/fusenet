@@ -14,6 +14,11 @@ use crate::name::{classify, guess_name, segment_total};
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
+/// The size a segment gets when neither it nor any other segment of its file lists a valid one:
+/// a typical article of about 700 KiB decoded, plus yEnc's overhead. An article larger than its
+/// estimate costs the engine one refetch per file; a smaller one costs buffer space.
+const TYPICAL_ARTICLE_BYTES: u64 = 750 * 1024;
+
 /// Parses the bytes of an NZB.
 ///
 /// Namespace, DOCTYPE, prolog, unknown elements and unknown attributes are ignored. Text must be
@@ -110,7 +115,15 @@ struct FileInProgress {
     poster: String,
     date: Option<i64>,
     groups: Vec<String>,
-    segments: Vec<Segment>,
+    segments: Vec<Listed>,
+}
+
+/// A segment as the document lists it, before its file is complete.
+struct Listed {
+    number: SegmentNumber,
+    /// `None` when the `bytes` attribute is broken; the file's other segments estimate it.
+    bytes: Option<u64>,
+    message_id: MessageId,
 }
 
 struct SegmentAttrs {
@@ -272,23 +285,23 @@ impl Builder {
         }
     }
 
-    /// A segment that fails validation is dropped with one warning, the first reason that applies.
+    /// A segment without a valid number or message-id is dropped with one warning, the first
+    /// reason that applies. A broken `bytes` alone does not drop it, see [`Builder::finish_file`].
     fn finish_segment(&mut self) {
         let (Some(attrs), Some(file)) = (self.segment.take(), self.file.as_mut()) else {
             return;
         };
-        let reason = match (attrs.number, attrs.bytes, MessageId::parse(&self.text)) {
-            (Some(number), Some(bytes), Some(message_id)) => {
-                file.segments.push(Segment {
+        let reason = match (attrs.number, MessageId::parse(&self.text)) {
+            (Some(number), Some(message_id)) => {
+                file.segments.push(Listed {
                     number,
-                    bytes,
+                    bytes: attrs.bytes,
                     message_id,
                 });
                 return;
             }
-            (None, ..) => InvalidSegment::Number,
-            (_, None, _) => InvalidSegment::Bytes,
-            (.., None) => InvalidSegment::MessageId,
+            (None, _) => InvalidSegment::Number,
+            (_, None) => InvalidSegment::MessageId,
         };
         self.warnings.push(Warning::InvalidSegment {
             file: file.index,
@@ -304,7 +317,7 @@ impl Builder {
         let mut candidates = file.segments;
         candidates.sort_by_key(|segment| segment.number);
 
-        let mut segments: Vec<Segment> = Vec::with_capacity(candidates.len());
+        let mut kept: Vec<Listed> = Vec::with_capacity(candidates.len());
         let mut gaps = Vec::new();
         let mut previous = 0u32;
         for segment in candidates {
@@ -327,10 +340,10 @@ impl Builder {
             self.gap_budget = self.gap_budget.saturating_sub(missing);
             gaps.extend((previous.saturating_add(1)..number).filter_map(SegmentNumber::new));
             previous = number;
-            segments.push(segment);
+            kept.push(segment);
         }
 
-        if segments.is_empty() {
+        if kept.is_empty() {
             self.warnings
                 .push(Warning::FileWithoutSegments { file: file_index });
             return;
@@ -343,6 +356,26 @@ impl Builder {
                 gaps.extend((previous.saturating_add(1)..=total).filter_map(SegmentNumber::new));
             }
         }
+
+        let mut listed: Vec<u64> = kept.iter().filter_map(|segment| segment.bytes).collect();
+        let estimate = upper_median(&mut listed).unwrap_or(TYPICAL_ARTICLE_BYTES);
+        let segments = kept
+            .into_iter()
+            .map(|segment| {
+                let bytes = segment.bytes.unwrap_or_else(|| {
+                    self.warnings.push(Warning::EstimatedBytes {
+                        file: file_index,
+                        number: segment.number,
+                    });
+                    estimate
+                });
+                Segment {
+                    number: segment.number,
+                    bytes,
+                    message_id: segment.message_id,
+                }
+            })
+            .collect();
 
         let name_guess = guess_name(&file.subject);
         self.files.push(NzbFile {
@@ -367,6 +400,13 @@ impl Builder {
             warnings: self.warnings,
         })
     }
+}
+
+/// The middle value, or the larger of the middle two. A post's articles are one size but the
+/// last, so this is that size; unlike the largest, one absurd value cannot inflate it.
+fn upper_median(values: &mut [u64]) -> Option<u64> {
+    let middle = values.len() / 2;
+    (!values.is_empty()).then(|| *values.select_nth_unstable(middle).1)
 }
 
 /// Reads the named attributes in one pass; the first of a repeated attribute wins.
@@ -416,6 +456,147 @@ mod tests {
         }
         doc.push_str("</nzb>");
         doc.into_bytes()
+    }
+
+    /// One file whose segments carry the given `bytes` attributes, numbered from 1; `None`
+    /// leaves the attribute out.
+    fn nzb_with_sizes(sizes: &[Option<&str>]) -> Nzb {
+        let mut doc = String::from(r#"<nzb><file subject="s"><segments>"#);
+        for (index, size) in sizes.iter().enumerate() {
+            let number = index + 1;
+            let bytes = size.map_or_else(String::new, |size| format!(r#"bytes="{size}" "#));
+            doc.push_str(&format!(
+                r#"<segment {bytes}number="{number}">id{number}@x</segment>"#
+            ));
+        }
+        doc.push_str("</segments></file></nzb>");
+        parse(doc.as_bytes()).unwrap()
+    }
+
+    fn sizes(nzb: &Nzb) -> Vec<u64> {
+        nzb.files[0].segments.iter().map(|s| s.bytes).collect()
+    }
+
+    fn estimated(numbers: &[u32]) -> Vec<Warning> {
+        numbers
+            .iter()
+            .map(|&n| Warning::EstimatedBytes {
+                file: 0,
+                number: SegmentNumber::new(n).unwrap(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_broken_size_keeps_its_segment_with_the_files_typical_size() {
+        let broken = [
+            ("missing", None),
+            ("empty", Some("")),
+            ("not a decimal", Some("12x")),
+            ("hexadecimal", Some("0x10")),
+            ("zero", Some("0")),
+            ("padded zero", Some(" 0 ")),
+            ("overflow", Some("18446744073709551616")),
+            ("negative", Some("-5")),
+            ("whitespace only", Some(" \t ")),
+            ("fraction", Some("1.5")),
+        ];
+        for (case, size) in broken {
+            let nzb = nzb_with_sizes(&[Some("700"), size, Some("700"), Some("300")]);
+            assert_eq!(sizes(&nzb), [700, 700, 700, 300], "{case}");
+            assert_eq!(nzb.files[0].gaps, [], "{case}");
+            assert_eq!(nzb.warnings, estimated(&[2]), "{case}");
+        }
+    }
+
+    #[test]
+    fn valid_sizes_are_trimmed_and_taken_as_listed() {
+        let nzb = nzb_with_sizes(&[Some(" 42 "), Some("18446744073709551615"), Some("1")]);
+        assert_eq!(sizes(&nzb), [42, u64::MAX, 1]);
+        assert_eq!(nzb.warnings, []);
+    }
+
+    #[test]
+    fn a_file_without_one_valid_size_gets_a_typical_article_size() {
+        let nzb = nzb_with_sizes(&[None, Some("x"), Some("0")]);
+        assert_eq!(sizes(&nzb), [TYPICAL_ARTICLE_BYTES; 3]);
+        assert_eq!(nzb.warnings, estimated(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn one_absurd_size_does_not_become_the_estimate() {
+        let nzb = nzb_with_sizes(&[Some("700"), Some("99999999999"), Some("700"), None]);
+        assert_eq!(sizes(&nzb), [700, 99_999_999_999, 700, 700]);
+    }
+
+    #[test]
+    fn the_estimate_leans_to_the_larger_of_the_two_middle_sizes() {
+        let nzb = nzb_with_sizes(&[Some("300"), Some("700"), None]);
+        assert_eq!(sizes(&nzb), [300, 700, 700]);
+    }
+
+    #[test]
+    fn another_files_sizes_do_not_inform_the_estimate() {
+        let doc = concat!(
+            r#"<nzb><file subject="a"><segments><segment bytes="500" number="1">a@x</segment>"#,
+            r#"</segments></file><file subject="b"><segments><segment number="1">b@x</segment>"#,
+            "</segments></file></nzb>",
+        );
+        let nzb = parse(doc.as_bytes()).unwrap();
+        assert_eq!(nzb.files[1].segments[0].bytes, TYPICAL_ARTICLE_BYTES);
+        assert_eq!(
+            nzb.warnings,
+            [Warning::EstimatedBytes {
+                file: 1,
+                number: SegmentNumber::new(1).unwrap()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_segment_dropped_for_another_reason_is_not_also_estimated() {
+        let doc = concat!(
+            r#"<nzb><file subject="s"><segments>"#,
+            r#"<segment bytes="700" number="1">first@x</segment>"#,
+            r#"<segment number="1">duplicate@x</segment>"#,
+            r#"<segment number="2">bad id@x</segment>"#,
+            r#"<segment number="x">nonumber@x</segment>"#,
+            "</segments></file></nzb>",
+        );
+        let nzb = parse(doc.as_bytes()).unwrap();
+        assert_eq!(sizes(&nzb), [700]);
+        assert_eq!(
+            nzb.warnings,
+            [
+                Warning::InvalidSegment {
+                    file: 0,
+                    reason: InvalidSegment::MessageId
+                },
+                Warning::InvalidSegment {
+                    file: 0,
+                    reason: InvalidSegment::Number
+                },
+                Warning::DuplicateSegment {
+                    file: 0,
+                    number: SegmentNumber::new(1).unwrap()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_number_keeps_the_first_listing_even_when_its_size_is_broken() {
+        let doc = concat!(
+            r#"<nzb><file subject="s"><segments>"#,
+            r#"<segment number="1">first@x</segment>"#,
+            r#"<segment bytes="700" number="1">second@x</segment>"#,
+            "</segments></file></nzb>",
+        );
+        let nzb = parse(doc.as_bytes()).unwrap();
+        let file = &nzb.files[0];
+        assert_eq!(file.segments.len(), 1);
+        assert_eq!(file.segments[0].message_id.as_str(), "first@x");
+        assert_eq!(file.segments[0].bytes, TYPICAL_ARTICLE_BYTES);
     }
 
     #[test]

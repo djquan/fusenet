@@ -617,6 +617,32 @@ fusenet: cannot unpack post.part1.rar: the archive is corrupt: malformed encrypt
 ## --download-only with missing segments (exit 4)
 fusenet: 3 segments are missing, so the files in /out/post are damaged; --download-only does not repair
 
+# NZB warnings
+
+## inspect: DuplicateSegment { file: 0, number: SegmentNumber(7) }
+  <file> 1: duplicate segment 7, dropped
+
+## inspect: InvalidSegment { file: 0, reason: Number }
+  <file> 1: segment dropped, invalid number
+
+## inspect: InvalidSegment { file: 0, reason: MessageId }
+  <file> 1: segment dropped, invalid message-id
+
+## inspect: InvalidSegment { file: 0, reason: NumberOutOfRange }
+  <file> 1: segment dropped, number too far past the previous segment
+
+## inspect: EstimatedBytes { file: 0, number: SegmentNumber(7) }
+  <file> 1: segment 7 kept with an estimated size, invalid bytes
+
+## inspect: FileWithoutSegments { file: 0 }
+  <file> 1: no valid segments, file dropped
+
+## download: NzbRepaired { warnings: 1 }
+warning: the NZB was sloppy; 1 item was dropped or given an estimated size, `fusenet inspect` shows which
+
+## download: NzbRepaired { warnings: 3 }
+warning: the NZB was sloppy; 3 items were dropped or given an estimated size, `fusenet inspect` shows which
+
 # config check
 
 ## status ok
