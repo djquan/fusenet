@@ -460,3 +460,54 @@ fn campaign_archives_match_unrar() {
         cases.len()
     );
 }
+
+/// Decodes `first` as a fresh entry and then `second` as the next entry of a solid run, the way
+/// the `rar4_unpack` fuzz target does with one decoder.
+fn solid_pair(
+    dictionary: u64,
+    first: (&[u8], u64),
+    second: (&[u8], u64),
+) -> [Result<Vec<u8>, RarError>; 2] {
+    let mut decoder = Unpack3::new(dictionary).with_ppmd_limit(8 << 20);
+    [(first, false), (second, true)].map(|((packed, size), solid)| {
+        let mut out = Vec::new();
+        decoder
+            .unpack(&mut &packed[..], size, solid, &mut out)
+            .map(|()| out)
+    })
+}
+
+/// Two `rar4_unpack` fuzz finds, minimised. The first entry is an order-15 PPMd block of 12
+/// bytes; reading its end-of-entry marker fails part way through an escape, after the model has
+/// moved to a shorter context but before it has learnt a symbol. The second entry is solid and
+/// its PPMd block continues the model without a reset, which once walked that half-updated
+/// model out of its arena.
+#[test]
+fn a_ppmd_model_cut_off_mid_symbol_is_not_continued() {
+    let cases: [(&[u8], &[u8], u64); 2] = [
+        (
+            &[0xAE, 0x00, 0x2D, 0x00, 0x00, 0x00, 0x00, 0x07],
+            &[0xC1, 0x0E, 0x28, 0xFB, 0x73, 0x73],
+            0x01_0000,
+        ),
+        (
+            &[0xAE, 0x00, 0x2D, 0xFF, 0xFF, 0xFF, 0xFF],
+            &[0x95, 0x2B, 0x00, 0x00, 0x00],
+            0x01_FFFF,
+        ),
+    ];
+    for (first, second, second_size) in cases {
+        let [first, second] = solid_pair(128 << 10, (first, 12), (second, second_size));
+        assert_eq!(first.unwrap().len(), 12);
+        assert!(
+            matches!(
+                second,
+                Err(RarError::Corrupt {
+                    reason: CorruptReason::Rar4Ppmd,
+                    ..
+                })
+            ),
+            "{second:?}"
+        );
+    }
+}
