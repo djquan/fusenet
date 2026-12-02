@@ -153,8 +153,8 @@ impl Scheduler {
         for server in stuck {
             let reason = self.servers[server.get() as usize]
                 .last_failure
-                .clone()
-                .unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".into()));
+                .get_or_insert_with(|| ServerFailure::Unreachable("nothing arrived".into()))
+                .clone();
             self.event(JobEvent::ServerUnavailable { server, reason });
         }
         Err(self.all_servers_failed())

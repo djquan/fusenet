@@ -97,9 +97,16 @@ async fn a_connection_that_goes_silent_mid_article_ends_the_job_a_stall_limit_af
     println!(
         "half an article, then silence, 1 s stall limit: given up at {given_up:?}, {result:?}"
     );
-    assert!(
-        matches!(result, Err(JobError::AllServersFailed { .. })),
-        "{result:?}"
+    let Err(JobError::AllServersFailed { failures }) = &result else {
+        panic!("{result:?}");
+    };
+    assert_eq!(
+        failures
+            .iter()
+            .map(|(_, failure)| failure.to_string())
+            .collect::<Vec<_>>(),
+        ["unreachable: nothing arrived"],
+        "the error says what the event said, not that no connection was made"
     );
     let took = given_up.expect("the job failed without giving up on its server");
     let last_byte = Duration::from_secs_f64(ARTICLE as f64 / 2.0 / DRIP as f64);
