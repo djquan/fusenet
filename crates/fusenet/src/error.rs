@@ -8,6 +8,7 @@ pub use fusenet_rar::{CorruptReason as RarCorruption, Unsupported as RarUnsuppor
 
 use crate::events::ServerFailure;
 use crate::ids::{JobId, ServerId};
+use crate::text::human_size;
 
 /// Why [`Engine::submit`](crate::Engine::submit) refused an NZB. Nothing was downloaded.
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +52,7 @@ pub enum SubmitError {
     /// that unpacks counts its archives twice.
     #[error(
         "not enough free space on the disk that holds {}: the job needs {} and {} is free",
-        path.display(), size(*needed), size(*available)
+        path.display(), human_size(*needed), human_size(*available)
     )]
     DiskFull {
         /// The work or output directory on the disk that is short.
@@ -276,22 +277,6 @@ pub enum ExtractFailure {
     },
 }
 
-/// A size as a person reads it, in powers of 1024.
-fn size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        format!("{value:.1} {}", UNITS[unit])
-    }
-}
-
 /// `count` and `noun`, with an `s` unless `count` is 1.
 fn plural(count: u32, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
@@ -463,17 +448,6 @@ mod tests {
             error.to_string(),
             "not enough free space on the disk that holds /work: the job needs 3.0 GiB and 1.5 KiB is free"
         );
-    }
-
-    #[test]
-    fn sizes_use_the_largest_unit_that_keeps_a_whole_number_part() {
-        assert_eq!(size(0), "0 B");
-        assert_eq!(size(1023), "1023 B");
-        assert_eq!(size(1024), "1.0 KiB");
-        assert_eq!(size(1_572_864), "1.5 MiB");
-        assert_eq!(size(1 << 40), "1.0 TiB");
-        assert_eq!(size(1 << 50), "1024.0 TiB");
-        assert_eq!(size(u64::MAX), "16777216.0 TiB");
     }
 
     #[test]

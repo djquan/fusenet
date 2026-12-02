@@ -652,15 +652,14 @@ impl Unpack3 {
             }
             let (distance, length) = match symbol {
                 256 => {
-                    let new_tables = if br.read(1)? == 1 {
-                        true
-                    } else {
-                        br.read(1)? == 1
-                    };
+                    let new_table = br.read(1)? == 1;
                     if br.overrun() {
                         return Err(truncated());
                     }
-                    self.need_table = new_tables;
+                    if !new_table {
+                        return Ok(Flow::End);
+                    }
+                    self.need_table = true;
                     return Ok(Flow::Continue);
                 }
                 257 => {

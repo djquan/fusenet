@@ -32,6 +32,7 @@ mod sink;
 mod space;
 mod state;
 mod tally;
+mod text;
 mod tuning;
 mod workdir;
 mod writer;
@@ -57,4 +58,5 @@ pub use report::{
     ServerCheck, ServerReport, SkippedFile, StageTimings,
 };
 pub use state::{IllegalTransition, JobState};
+pub use text::human_size;
 pub use tuning::Tuning;
