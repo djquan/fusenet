@@ -19,10 +19,13 @@ const SYMBOL_MATCH: u16 = 262;
 /// lengths of repeated distances.
 const BC: usize = 20;
 const NC: usize = 306;
-const DC: usize = 64;
 const LDC: usize = 16;
 const RC: usize = 44;
-const TABLE_LEN: usize = NC + DC + LDC + RC;
+/// Distance slots. A distance needs at most 32 bits, which 64 slots cover; archives with a
+/// dictionary above 4 GiB use 16 more slots for the distances beyond that.
+const DC: usize = 64;
+const DC_EXTENDED: usize = 80;
+const MAX_TABLE_LEN: usize = NC + DC_EXTENDED + LDC + RC;
 
 /// Real archives never declare less than 128 KiB. A smaller dictionary would leave no room for
 /// the longest match plus the data held back for a filter.
@@ -59,6 +62,8 @@ struct Tables {
 /// A RAR 5.0 decompressor for one archive, or one solid chain of entries.
 pub(crate) struct Unpack5 {
     limit: usize,
+    /// Number of distance slots.
+    distance_slots: usize,
     window: Window,
     tables: Box<Tables>,
     have_tables: bool,
@@ -103,6 +108,11 @@ impl Unpack5 {
             .max(MIN_WINDOW);
         Self {
             limit,
+            distance_slots: if dictionary_size > 1 << 32 {
+                DC_EXTENDED
+            } else {
+                DC
+            },
             window: Window::new(),
             tables: Box::new(Tables {
                 code_lengths: Table::new(),
@@ -305,7 +315,7 @@ impl Unpack5 {
         if extra_bits >= 4 {
             // The top bits come from the stream, the low four from a Huffman code.
             if extra_bits > 4 {
-                dist += u64::from(bits.read(extra_bits - 4)) << 4;
+                dist += bits.read_wide(extra_bits - 4) << 4;
             }
             let low = self
                 .tables
@@ -451,9 +461,10 @@ impl Unpack5 {
             return Err(corrupt(CorruptReason::HuffmanTable));
         }
 
-        let mut lengths = [0u8; TABLE_LEN];
+        let table_len = NC + self.distance_slots + LDC + RC;
+        let mut lengths = [0u8; MAX_TABLE_LEN];
         let mut i = 0;
-        while i < TABLE_LEN {
+        while i < table_len {
             let code = self
                 .tables
                 .code_lengths
@@ -470,7 +481,7 @@ impl Unpack5 {
                     } else {
                         11 + bits.read(7)
                     } as usize;
-                    let end = (i + count).min(TABLE_LEN);
+                    let end = (i + count).min(table_len);
                     if code < 18 {
                         // Repeat the previous length.
                         let Some(previous) = i.checked_sub(1).map(|p| lengths[p]) else {
@@ -486,8 +497,8 @@ impl Unpack5 {
             }
         }
 
-        let (literals, rest) = lengths.split_at(NC);
-        let (distances, rest) = rest.split_at(DC);
+        let (literals, rest) = lengths[..table_len].split_at(NC);
+        let (distances, rest) = rest.split_at(self.distance_slots);
         let (low_distances, repeats) = rest.split_at(LDC);
         let built = self.tables.literals.build(literals)
             && self.tables.distances.build(distances)

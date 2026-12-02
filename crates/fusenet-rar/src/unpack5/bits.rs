@@ -76,6 +76,16 @@ impl BitReader {
         self.skip(n);
         value
     }
+
+    /// Consumes and returns the next `n` bits (0 to 57).
+    pub(super) fn read_wide(&mut self, n: u32) -> u64 {
+        if n == 0 {
+            return 0;
+        }
+        let value = self.word() >> (64 - n);
+        self.skip(n);
+        value
+    }
 }
 
 #[cfg(test)]
@@ -118,6 +128,24 @@ mod tests {
         assert!(r.overran());
         r.skip(1000);
         assert_eq!(r.read(32), 0);
+    }
+
+    #[test]
+    fn wide_reads_return_up_to_fifty_seven_bits() {
+        let bytes: Vec<u8> = (0..16u8)
+            .map(|i| i.wrapping_mul(53).wrapping_add(7))
+            .collect();
+        for shift in 0..8u32 {
+            let mut r = reader(&bytes, 128);
+            r.skip(shift);
+            let got = r.read_wide(57);
+            let want = (0..57).fold(0u64, |acc, i| {
+                let bit = (shift + i) as usize;
+                (acc << 1) | u64::from((bytes[bit / 8] >> (7 - bit % 8)) & 1)
+            });
+            assert_eq!(got, want, "shift {shift}");
+        }
+        assert_eq!(reader(&bytes, 128).read_wide(0), 0);
     }
 
     #[test]
