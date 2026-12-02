@@ -157,7 +157,8 @@ pub(super) struct Rig {
     pub(super) skipped: Vec<SkippedFile>,
     /// Where each skipped volume would come from if it were fetched.
     sources: BTreeMap<FileIndex, (String, String)>,
-    pub(super) password: Option<String>,
+    /// The archive passwords to try, in order. The early unpacker is given the first.
+    pub(super) passwords: Vec<String>,
     pub(super) keep_intermediates: bool,
     pub(super) dictionary_cap: u64,
     next: u32,
@@ -178,7 +179,7 @@ impl Rig {
             files: Vec::new(),
             skipped: Vec::new(),
             sources: BTreeMap::new(),
-            password: None,
+            passwords: Vec::new(),
             keep_intermediates: false,
             dictionary_cap: fusenet_rar::DEFAULT_DICTIONARY_CAP,
             next: 0,
@@ -314,7 +315,7 @@ impl Rig {
             files: self.files.clone(),
             absent: Vec::new(),
             skipped: self.skipped.clone(),
-            passwords: self.password.iter().cloned().collect(),
+            passwords: self.passwords.clone(),
             mode,
             keep_intermediates: self.keep_intermediates,
             dictionary_cap: self.dictionary_cap,
@@ -345,12 +346,18 @@ impl Rig {
                 let name = file.path.file_name().unwrap().to_string_lossy();
                 (file.file, name.into_owned())
             })
+            .collect();
+        // Planned from every file, as the download plans: a set of one volume is planned only
+        // beside another set.
+        let plan = DirectPlan::named(names.iter().map(|(file, name)| (*file, name.as_str())));
+        let names: Vec<&(FileIndex, String)> = names
+            .iter()
             .filter(|(_, name)| volumes.contains(&name.as_str()))
             .collect();
-        let plan = DirectPlan::named(names.iter().map(|(file, name)| (*file, name.as_str())));
         let arrived = self
             .files
             .iter()
+            .filter(|file| names.iter().any(|(given, _)| *given == file.file))
             .filter_map(|file| {
                 Some(DirectArrival {
                     number: plan.place(file.file)?.number,
@@ -361,7 +368,7 @@ impl Rig {
             .collect();
         let settings = DirectSettings {
             staging: early_staging_of(&self.work, set),
-            password: self.password.clone(),
+            password: self.passwords.first().cloned(),
             dictionary_cap: self.dictionary_cap,
             remaining: 0,
         };
