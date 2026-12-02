@@ -1,11 +1,12 @@
 //! Streaming yEnc decoder fused with NNTP framing.
 
+use crate::crc;
 use crate::error::{DecodeError, HeaderLine};
 use crate::header::{self, Keyword};
 
 /// Longest keyword line the decoder buffers. The draft allows file names of 256 characters,
 /// at most 1 KiB as UTF-8, so a longer `=ybegin`, `=ypart` or `=yend` line is rejected.
-pub const MAX_KEYWORD_LINE: usize = 2048;
+pub const MAX_KEYWORD_LINE: usize = if cfg!(kani) { 64 } else { 2048 };
 
 const ESCAPE_OFFSET: u8 = 64 + 42;
 const DATA_OFFSET: u8 = 42;
@@ -83,6 +84,7 @@ enum Phase {
     Done,
 }
 
+#[cfg_attr(kani, derive(Clone))]
 struct Header {
     name: Vec<u8>,
     file_size: u64,
@@ -110,6 +112,7 @@ impl Header {
 ///
 /// One decoder decodes one article. After an error or [`Status::Done`] it only repeats that
 /// outcome.
+#[cfg_attr(kani, derive(Clone))]
 pub struct Decoder {
     mode: Mode,
     phase: Phase,
@@ -121,7 +124,7 @@ pub struct Decoder {
     limit: usize,
     produced: u64,
     hashed: usize,
-    crc: crc32fast::Hasher,
+    crc: crc::Hasher,
     verified: Option<Part>,
 }
 
@@ -144,7 +147,7 @@ impl Decoder {
             limit: 0,
             produced: 0,
             hashed: 0,
-            crc: crc32fast::Hasher::new(),
+            crc: crc::Hasher::new(),
             verified: None,
         }
     }
@@ -482,3 +485,6 @@ impl Decoder {
 fn bad(line: HeaderLine) -> DecodeError {
     DecodeError::BadHeader { line }
 }
+
+#[cfg(kani)]
+mod proofs;

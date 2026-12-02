@@ -50,35 +50,47 @@ impl Default for EncodeOptions<'_> {
 pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
     let line_len = options.line_len.max(1);
     let mut out = Vec::with_capacity(data.len() + data.len() / 32 + options.name.len() + 256);
+    write_head(&mut out, data.len(), line_len, options);
+    write_lines(&mut out, data, line_len);
+    write_tail(&mut out, data, options);
+    out
+}
 
+/// `=ybegin` and, for a part, `=ypart`.
+pub(crate) fn write_head(
+    out: &mut Vec<u8>,
+    data_len: usize,
+    line_len: usize,
+    options: &EncodeOptions,
+) {
     out.extend_from_slice(b"=ybegin ");
     if let Some(part) = &options.part {
         out.extend_from_slice(b"part=");
-        push_decimal(&mut out, u64::from(part.number));
+        push_decimal(out, u64::from(part.number));
         out.extend_from_slice(b" total=");
-        push_decimal(&mut out, u64::from(part.total));
+        push_decimal(out, u64::from(part.total));
         out.push(b' ');
     }
     out.extend_from_slice(b"line=");
-    push_decimal(&mut out, line_len as u64);
+    push_decimal(out, line_len as u64);
     out.extend_from_slice(b" size=");
-    push_decimal(&mut out, options.file_size);
+    push_decimal(out, options.file_size);
     out.extend_from_slice(b" name=");
     out.extend_from_slice(options.name);
-    push_crlf(&mut out);
+    push_crlf(out);
 
     if let Some(part) = &options.part {
-        let end = part
-            .begin
-            .saturating_add(data.len() as u64)
-            .saturating_sub(1);
+        let end = part.begin.saturating_add(data_len as u64).saturating_sub(1);
         out.extend_from_slice(b"=ypart begin=");
-        push_decimal(&mut out, part.begin);
+        push_decimal(out, part.begin);
         out.extend_from_slice(b" end=");
-        push_decimal(&mut out, end);
-        push_crlf(&mut out);
+        push_decimal(out, end);
+        push_crlf(out);
     }
+}
 
+/// The yEnc data lines, each ending in CRLF.
+pub(crate) fn write_lines(out: &mut Vec<u8>, data: &[u8], line_len: usize) {
     let mut column = 0;
     for (index, &byte) in data.iter().enumerate() {
         let encoded = byte.wrapping_add(42);
@@ -100,29 +112,31 @@ pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
             column += 1;
         }
         if column >= line_len {
-            push_crlf(&mut out);
+            push_crlf(out);
             column = 0;
         }
     }
     if column > 0 {
-        push_crlf(&mut out);
+        push_crlf(out);
     }
+}
 
+/// `=yend` and the NNTP terminator.
+pub(crate) fn write_tail(out: &mut Vec<u8>, data: &[u8], options: &EncodeOptions) {
     out.extend_from_slice(b"=yend size=");
-    push_decimal(&mut out, data.len() as u64);
-    let crc = crc32fast::hash(data);
+    push_decimal(out, data.len() as u64);
+    let crc = crate::crc::hash(data);
     match &options.part {
         Some(part) => {
             out.extend_from_slice(b" part=");
-            push_decimal(&mut out, u64::from(part.number));
+            push_decimal(out, u64::from(part.number));
             out.extend_from_slice(b" pcrc32=");
         }
         None => out.extend_from_slice(b" crc32="),
     }
-    push_hex(&mut out, crc);
-    push_crlf(&mut out);
+    push_hex(out, crc);
+    push_crlf(out);
     out.extend_from_slice(b".\r\n");
-    out
 }
 
 fn push_crlf(out: &mut Vec<u8>) {

@@ -5,6 +5,7 @@
 //! writes the decoded bytes into a caller-provided buffer. [`encode_article`] produces the
 //! matching BODY payload.
 
+mod crc;
 mod decode;
 mod encode;
 mod error;
