@@ -150,7 +150,7 @@ Each scratch break below was applied to the real code, caught (every failure cam
 
 ## Coverage record
 
-Last confirmed against: `fea3606cce1aa09f6ea368c82dd8ac25c519eb89`
+Last confirmed against: `b33b52556a77ea11423a92309d11bb02a5e0a6f4`
 
 If any of these changed after that commit, rerun and recheck before trusting this skill:
 `crates/fusenet-par2/src/gf.rs` (everything outside `mod tests`), `crates/fusenet-par2/src/gf/proofs.rs`.
@@ -158,5 +158,5 @@ A change to `crates/fusenet-par2/src/gf/kernel.rs` alone needs the differential 
 not Kani.
 
 ```sh
-git diff fea3606cce1aa09f6ea368c82dd8ac25c519eb89 -- crates/fusenet-par2/src/gf.rs crates/fusenet-par2/src/gf/proofs.rs
+git diff b33b52556a77ea11423a92309d11bb02a5e0a6f4 -- crates/fusenet-par2/src/gf.rs crates/fusenet-par2/src/gf/proofs.rs
 ```
