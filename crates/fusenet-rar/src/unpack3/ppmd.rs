@@ -262,7 +262,7 @@ impl Ppmd {
     }
 
     /// Drops the model but keeps its memory for the next one, so that a block without a reset
-    /// flag cannot continue a model from another run.
+    /// flag cannot continue a model from another run or one whose last symbol failed.
     pub(super) fn forget(&mut self) {
         self.size = 0;
     }
@@ -307,8 +307,10 @@ impl Ppmd {
         Ok(())
     }
 
-    // ---- arena access. Offsets come from the model itself, so they are always inside the
-    // arena; the accessors are total anyway so that no input can make them panic.
+    // ---- arena access. Offsets come from the model itself. The model only changes by whole
+    // symbols, and whatever the input, the symbols decoded are ones an encoder could have sent,
+    // so the model is one an encoder builds and its offsets stay inside the arena. The accessors
+    // are total anyway so that no input can make them panic.
 
     #[inline]
     fn byte(&self, at: u32) -> u8 {
@@ -1092,8 +1094,22 @@ impl Ppmd {
         self.update_model();
     }
 
-    /// Decodes one byte.
+    /// Decodes one byte. A symbol that fails part way leaves the model in a state no encoder
+    /// reaches (an escape may have moved it to a shorter context without learning anything), so
+    /// the model is dropped with it and only a block that starts a fresh one can follow.
     pub(super) fn decode_symbol(
+        &mut self,
+        rc: &mut RangeDecoder,
+        br: &mut BitReader<'_>,
+    ) -> Result<u8, RarError> {
+        let symbol = self.decode_whole_symbol(rc, br);
+        if symbol.is_err() {
+            self.forget();
+        }
+        symbol
+    }
+
+    fn decode_whole_symbol(
         &mut self,
         rc: &mut RangeDecoder,
         br: &mut BitReader<'_>,

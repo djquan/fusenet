@@ -6,6 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 description = "The fusenet engine: public facade crate that applications depend on."
 
+[features]
+# Exposes the resume journal decoder to the fuzz targets, which sit outside the crate. Not a
+# supported API.
+fuzzing = []
+
 [dependencies]
 fusenet-nzb.workspace = true
 fusenet-yenc.workspace = true

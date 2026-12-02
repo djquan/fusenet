@@ -10,6 +10,9 @@ mod error;
 mod events;
 mod finish;
 mod fsutil;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 mod ids;
 mod job;
 mod journal;

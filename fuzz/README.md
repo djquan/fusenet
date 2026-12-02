@@ -18,6 +18,53 @@ mkdir -p fuzz/corpus/nzb_parse
 for f in fixtures/nzb/*/*; do cp "$f" "fuzz/corpus/nzb_parse/$(basename "$(dirname "$f")").nzb"; done
 ```
 
+## Last long run
+
+2026-12-02, M4 Max (16 cores), shared with other work (load average from 9 to over 200 during the
+first wave). Each target ran for one hour in libFuzzer fork mode with two workers
+(`-fork=2 -ignore_crashes=1`), from the corpora seeded as below and the `-max_len` each section
+gives, with `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`. `cov` and `ft` are libFuzzer's
+final edge and feature counts.
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `nzb_parse` | 35,389,380 | 2604 | 13260 | 2714 | 0 |
+| `yenc_decode` | 90,335,195 | 755 | 3107 | 987 | 0 |
+| `nntp_response` | 8,938,221 | 2536 | 9568 | 1075 | 1, not reproduced (see below) |
+| `nntp_response`, rerun (`-jobs=2`) | 16,608,609 | 2558 | 9751 | 756 | 0 |
+| `par2_scan` | 3,496,295 | 3129 | 12657 | 1156 | 0 |
+| `gf_kernels` | 615,636,389 | 329 | 627 | 79 | 0 |
+| `rar_open` | 1,840,851 | 4022 | 17632 | 1688 | 1, in the target's CRC repair |
+| `rar_open`, 15 minutes after the fix | 650,889 | 4048 | 18378 | 1505 | 0 |
+| `rar4_unpack` | 1,821,575 | 1858 | 9121 | 871 | 10, one PPMd bug |
+| `rar4_unpack`, after the fix | 1,574,543 | 1919 | 9914 | 836 | 0 |
+| `rar5_unpack` | 3,531,782 | 1057 | 3881 | 384 | 0 |
+| `journal_replay` | 37,311,376 | 942 | 4591 | 869 | 0 |
+
+The x86_64 kernels ran under Rosetta 2 for ten minutes each, built with
+`cargo +nightly fuzz build --target x86_64-apple-darwin` (needs `rustup target add
+x86_64-apple-darwin --toolchain nightly`) and run with `ROSETTA_ADVERTISE_AVX=1`, under which
+the x86_64 build detects SSE2, SSSE3 and AVX2 (without it, AVX2 is not detected). libFuzzer and
+AddressSanitizer work there unchanged.
+
+| Target (x86_64, Rosetta) | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `yenc_decode` | 2,021,306 | 583 | 2305 | 590 | 0 |
+| `gf_kernels` | 31,303,896 | 344 | 924 | 111 | 0 |
+
+What the crashes were:
+
+- `rar4_unpack`: a PPMd symbol that failed part way left a half-updated model marked ready, and a
+  following solid entry without a model reset walked it out of its arena. Fixed in
+  `unpack3/ppmd.rs` (the model is dropped when a symbol fails); regression test
+  `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. All ten inputs were this bug.
+- `rar_open`: the target's own RAR 5 CRC repair computed `pos + 4` with overflow after a header
+  whose data size reached past `usize`. The crate was not involved.
+- `nntp_response`: one input crashed in a fork-mode child, whose log fork mode deletes, and it ran
+  clean 21,000 times alone under load, and three times after the whole corpus in one process. The target
+  compares two sessions that use the real clock (`read_idle` of 5 s), so a stall of the process
+  under the load of the time is a suspect, not a finding. The rerun with `-jobs=2` keeps its logs.
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -193,3 +240,35 @@ solid runs):
 ```sh
 python3 -I fixtures/scripts/rar/make-fuzz-seeds.py . fuzz/corpus/rar4_unpack
 ```
+
+## journal_replay
+
+Replays arbitrary bytes as the engine's resume journal (`crates/fusenet/src/journal.rs`, reached
+through the hidden `fuzzing` feature of `fusenet`). The first byte picks 0 to 4 NZB files and two
+bytes per file give its segment count (below 2048). The rest is replayed three ways: as records
+after a valid header, as given; the same with the CRC of every record that is framed well enough
+to find recomputed; and as a script of records (some deliberately senseless for the NZB) that the
+target encodes and compares with a model of replay, whole, cut at one point and with one bit
+flipped. It fails on a panic, or if replay reads past the first record that is torn, fails its
+CRC or makes no sense, if cutting the journal anywhere gives anything but the replay of the whole
+records before the cut, if a record appended after the valid prefix is not read, or if the replay
+holds more than the input and the segment counts allow.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run journal_replay -- -max_total_time=600 -rss_limit_mb=512 -max_len=4096
+```
+
+One seed is enough: a short record script over two files.
+
+```sh
+mkdir -p fuzz/corpus/journal_replay
+printf '\x02\x05\x00\x03\x00\x10\x00\x03\x01\x00\x00\x2c\x01\x00\x00\x00\x00\x00\x00\x02a.b\x01\x00\x00\x00\x00\x64\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x64\x00\x00\x00\x02\x01\x05\x00\x00\x00\x00\x00\x00\x00\x01bb\x03\x00' \
+  > fuzz/corpus/journal_replay/script
+```
+
+Hand mutants of `journal.rs` it caught within two minutes from that seed: replay skipping a
+senseless record instead of stopping, `Reset` keeping a moved file, a CRC that is not checked,
+a torn tail kept in `valid_len`, and `Facts` accepted out of order. It does not catch a reader
+that accepts payloads longer than `MAX_PAYLOAD`: the writer never makes one, and the raw modes
+have no model to say what such a record should mean.

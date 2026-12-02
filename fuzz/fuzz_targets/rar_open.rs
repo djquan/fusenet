@@ -57,8 +57,8 @@ fn vint(buf: &[u8], mut pos: usize, max: usize) -> Option<(u64, usize)> {
 /// Rewrites the CRC of every header that is framed well enough to find, so mutated inputs get
 /// past the checksum and reach the field parsers. Never panics on bad framing: it stops.
 fn repair_rar5(buf: &mut [u8]) {
-    let mut pos = 8;
-    while let Some((size, body)) = vint(buf, pos + 4, 3) {
+    let mut pos: usize = 8;
+    while let Some((size, body)) = pos.checked_add(4).and_then(|at| vint(buf, at, 3)) {
         let Some(end) = usize::try_from(size).ok().and_then(|s| body.checked_add(s)) else {
             return;
         };
