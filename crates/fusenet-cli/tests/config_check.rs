@@ -154,8 +154,17 @@ async fn every_server_is_listed_in_config_order_and_one_bad_one_fails_the_comman
     let human = check(&rig, &config, &[]).await;
     assert_eq!(human.code(), 3);
     let lines: Vec<&str> = human.stdout().lines().collect();
-    assert_eq!(lines.len(), 3);
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines[1].contains("authentication failed"), "{lines:?}");
+    assert_eq!(
+        lines[2],
+        "  check `username` and the password of this server in the config file"
+    );
+    assert!(lines[3].starts_with("server 2 "), "{lines:?}");
+    assert_eq!(
+        events[1].get("hint").str(),
+        "check `username` and the password of this server in the config file"
+    );
     assert!(human.stderr().contains("1 of 3 servers cannot be used"));
     backup.shutdown().await;
     broken.shutdown().await;
@@ -211,7 +220,7 @@ async fn a_config_that_is_not_usable_exits_2_and_says_why() {
     let run = check(&rig, &no_servers, &[]).await;
     assert_eq!(run.code(), 2);
     assert!(
-        run.stderr().contains("no server is configured"),
+        run.stderr().contains("has no [[server]] table"),
         "{}",
         run.stderr()
     );

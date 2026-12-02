@@ -1,5 +1,8 @@
 //! Exit codes (PLAN 7.7) and the machine-readable names of failures.
 
+use std::io;
+
+use fusenet::nzb::ParseError;
 use fusenet::{JobError, JobReport, PostProcess, SubmitError};
 
 use crate::json::Object;
@@ -34,8 +37,8 @@ impl Failure {
         }
     }
 
-    fn with_hint(mut self, hint: Option<impl Into<String>>) -> Self {
-        self.hint = hint.map(Into::into);
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
         self
     }
 
@@ -53,7 +56,10 @@ impl Failure {
             }
             _ => (INTERNAL, "internal"),
         };
-        Self::new(code, kind, error.to_string())
+        Self {
+            hint: submit_hint(error).map(str::to_owned),
+            ..Self::new(code, kind, error.to_string())
+        }
     }
 
     /// A failed job.
@@ -74,7 +80,10 @@ impl Failure {
             JobError::Internal(_) => (INTERNAL, "internal"),
             _ => (INTERNAL, "internal"),
         };
-        Self::new(code, kind, error.to_string()).with_hint(job_hint(error))
+        Self {
+            hint: job_hint(error).map(str::to_owned),
+            ..Self::new(code, kind, error.to_string())
+        }
     }
 
     /// The lines a person reads on stderr.
@@ -109,6 +118,34 @@ pub fn for_report(report: &JobReport, post_process: PostProcess) -> u8 {
     }
 }
 
+const A_BUG: &str = "this is a bug in fusenet; please report it with the command you ran and what it prints with -vv";
+
+fn submit_hint(error: &SubmitError) -> Option<&'static str> {
+    match error {
+        SubmitError::InvalidNzb(ParseError::Gzip) | SubmitError::WorkDirMismatch { .. } => None,
+        SubmitError::InvalidNzb(ParseError::NoFiles) => Some(
+            "no file in it has a segment fusenet can fetch; get the NZB from the indexer again",
+        ),
+        SubmitError::InvalidNzb(_) => {
+            Some("the file is not an NZB, or it was cut short; get it from the indexer again")
+        }
+        SubmitError::NothingToDownload => Some("pass --download-only to fetch them as they are"),
+        SubmitError::OutputExists { .. } => {
+            Some("fusenet never overwrites; move it away, or pass another --output")
+        }
+        SubmitError::WorkDirInUse { .. } => {
+            Some("wait for that run to finish, or stop it, then run this command again")
+        }
+        SubmitError::Io { source, .. } if source.kind() == io::ErrorKind::NotADirectory => Some(
+            "a file stands where that path needs a directory; move the file, or choose another path",
+        ),
+        SubmitError::Io { .. } => {
+            Some("check that the directories on that path exist and that you can write to them")
+        }
+        _ => Some(A_BUG),
+    }
+}
+
 fn job_hint(error: &JobError) -> Option<&'static str> {
     match error {
         JobError::PasswordRequired => Some(
@@ -117,21 +154,32 @@ fn job_hint(error: &JobError) -> Option<&'static str> {
         JobError::WrongPassword => Some(
             "pass the right one with --password, or put it in the NZB's file name as {{password}}",
         ),
-        JobError::Incomplete { .. } | JobError::Unrepairable { .. } | JobError::Damaged { .. } => {
-            Some(
-                "the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again",
-            )
-        }
+        JobError::Incomplete { .. } | JobError::Unrepairable { .. } => Some(
+            "the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again, and another server in the config may have them",
+        ),
+        JobError::Damaged { .. } => Some(
+            "the files are kept in the work directory; a job that repairs fixes them when the post offers enough recovery blocks",
+        ),
+        JobError::RepairFailed { .. } => Some(
+            "the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole",
+        ),
+        JobError::ExtractFailed { .. } => Some(
+            "the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are",
+        ),
+        JobError::UnsupportedArchive { .. } => Some(
+            "run the same command with --no-unpack to put the archive in the output, then unpack it with another tool",
+        ),
         JobError::AllServersFailed { .. } => {
             Some("run `fusenet config check` to test each server in the config file")
         }
         JobError::DiskFull { .. } => {
             Some("free some space, then run the same command again to resume")
         }
-        JobError::UnsupportedArchive { .. } => {
-            Some("the files are kept in the work directory; unpack them with another tool")
-        }
-        _ => None,
+        JobError::Io { .. } => Some(
+            "fix what the system reports, then run the same command again; it resumes from the work directory",
+        ),
+        JobError::Interrupted { .. } | JobError::Cancelled => None,
+        _ => Some(A_BUG),
     }
 }
 

@@ -42,13 +42,25 @@ fn describe(outcome: &Result<(), ServerFailure>) -> String {
     }
 }
 
-/// What to try when a certificate is the trouble, which no retry fixes.
-fn certificate_hint(outcome: &Result<(), ServerFailure>) -> Option<&'static str> {
+/// What to do about a server that cannot be used.
+fn hint(outcome: &Result<(), ServerFailure>) -> Option<&'static str> {
     match outcome {
+        Ok(()) => None,
+        Err(ServerFailure::AuthFailed(_)) => {
+            Some("check `username` and the password of this server in the config file")
+        }
+        Err(ServerFailure::ConnectionLimit(_)) => Some(
+            "lower `connections` for this server, or stop other programs that use the same account",
+        ),
+        Err(ServerFailure::Unreachable(_)) => Some(
+            "check `host`, `port` and `tls` for this server, and that this machine can reach it",
+        ),
         Err(ServerFailure::Protocol(text)) if text.to_lowercase().contains("certificate") => Some(
             "the platform does not trust its certificate; a server with a private CA needs `ca_file` in its [[server]] table",
         ),
-        _ => None,
+        Err(_) => Some(
+            "check `port` and `tls`: a TLS port (usually 563) needs tls = true, a plain one (usually 119) tls = false",
+        ),
     }
 }
 
@@ -63,7 +75,7 @@ pub fn server_line(
         "server {server} {address}: {} ({millis} ms)",
         describe(outcome)
     );
-    match certificate_hint(outcome) {
+    match hint(outcome) {
         Some(hint) => format!("{line}\n  {hint}"),
         None => line,
     }
@@ -141,6 +153,9 @@ async fn check(args: &CheckArgs) -> u8 {
                 .uint("millis", u64::try_from(millis).unwrap_or(u64::MAX));
             if let Err(failure) = &check.outcome {
                 line = line.str("message", &failure.to_string());
+            }
+            if let Some(hint) = hint(&check.outcome) {
+                line = line.str("hint", hint);
             }
             println!("{}", line.finish());
         } else {

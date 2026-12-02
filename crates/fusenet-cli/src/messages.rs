@@ -6,6 +6,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use clap::Parser;
 use fusenet::nzb::ParseError;
@@ -52,8 +53,14 @@ impl List {
     }
 }
 
+/// A directory of its own for each rendering: the tests that render run in parallel.
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("fusenet-cli-messages-{}", std::process::id()));
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "fusenet-cli-messages-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -657,5 +664,29 @@ fn every_message_a_user_can_see_matches_the_reviewed_list() {
             golden.lines().nth(first),
             rendered.lines().nth(first)
         );
+    }
+}
+#[test]
+fn every_message_is_one_line_and_every_failure_names_its_cause() {
+    for block in render().split("\n## ").skip(1) {
+        let mut lines = block.lines();
+        let case = lines.next().unwrap_or_default();
+        let Some(header) = lines.next() else { continue };
+        if !header.starts_with("exit ") {
+            continue;
+        }
+        let message = lines.next().unwrap_or_default();
+        assert!(message.starts_with("fusenet: "), "{case}: {message}");
+        assert!(message.len() > "fusenet: ".len() + 10, "{case}: {message}");
+        let hints: Vec<_> = lines
+            .take_while(|line| !line.is_empty() && !line.starts_with("# "))
+            .collect();
+        assert!(hints.len() <= 1, "{case}: more than one hint: {hints:?}");
+        for hint in hints {
+            assert!(
+                hint.starts_with("  ") && hint.len() > 12,
+                "{case}: {hint:?}"
+            );
+        }
     }
 }

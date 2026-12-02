@@ -16,11 +16,14 @@ pub enum SubmitError {
     /// The bytes are not an NZB the engine can read.
     #[error("the NZB is invalid: {0}")]
     InvalidNzb(#[from] ParseError),
-    /// Every file in the NZB is one the job would skip.
-    #[error("the NZB lists nothing to download")]
+    /// Every file in the NZB is a PAR2 recovery volume, which a job fetches only to repair.
+    #[error(
+        "the NZB lists only PAR2 recovery volumes, which are fetched only when a repair needs them"
+    )]
     NothingToDownload,
-    /// The job's output directory exists and holds something. fusenet never overwrites.
-    #[error("the output directory {} already exists and is not empty", path.display())]
+    /// The job's output directory exists and holds something, or is not a directory. fusenet
+    /// never overwrites.
+    #[error("{} already exists and is not an empty directory", path.display())]
     OutputExists {
         /// The directory.
         path: PathBuf,
@@ -50,8 +53,8 @@ pub enum SubmitError {
     /// The engine was shut down.
     #[error("the engine has shut down")]
     EngineShutDown,
-    /// Preparing the work directory failed.
-    #[error("cannot prepare {}: {source}", path.display())]
+    /// Preparing the work directory, or looking at the output directory, failed.
+    #[error("cannot use {}: {source}", path.display())]
     Io {
         /// What the engine was working on.
         path: PathBuf,

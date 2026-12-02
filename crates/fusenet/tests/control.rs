@@ -748,6 +748,26 @@ async fn an_output_path_that_is_a_file_is_refused_too() {
 }
 
 #[tokio::test]
+async fn a_file_where_the_output_directory_should_be_is_an_io_error_naming_the_target() {
+    let rig = Rig::plain(files_source(&[("a.bin", 200_000)], 100_000)).await;
+    std::fs::create_dir_all(rig.scratch.out().parent().unwrap()).unwrap();
+    std::fs::write(rig.scratch.out(), b"a file").unwrap();
+    let error = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap_err();
+    let target = rig.scratch.out().join("job");
+    assert!(
+        matches!(&error, SubmitError::Io { path, source }
+            if *path == target && source.kind() == std::io::ErrorKind::NotADirectory),
+        "{error:?}"
+    );
+    assert_eq!(rig.server.stats().total_bodies(), 0);
+    assert_eq!(std::fs::read(rig.scratch.out()).unwrap(), b"a file");
+}
+
+#[tokio::test]
 async fn an_nzb_that_needed_repair_says_so() {
     let rig = Rig::plain(files_source(&[("a.bin", 150_000)], 100_000)).await;
     let mut nzb = String::from_utf8(rig.nzb()).unwrap();

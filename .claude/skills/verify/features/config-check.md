@@ -5,10 +5,10 @@
 ## Sub-features
 
 - `cc-ok` against a good server: exit 0, one stdout line `server 0 127.0.0.1:<port>: ok (N ms)`, empty stderr. The server counted one login and one `QUIT` for the check and no `BODY` request.
-- `cc-json` with `--json`: a `server` event for each server (`server`, `address`, `status`, `millis`, and a `message` when it is not `ok`) and one `checked` event (`servers`, `failed`, `exit_code`).
-- `cc-auth` a server that answers the login with `481`: exit 3, status `auth_failed`, the line says `authentication failed`, stderr says `fusenet: 1 of 1 servers cannot be used`. With a backup the other server is still reported, in config order.
+- `cc-json` with `--json`: a `server` event for each server (`server`, `address`, `status`, `millis`, and a `message` and a `hint` when it is not `ok`) and one `checked` event (`servers`, `failed`, `exit_code`).
+- `cc-auth` a server that answers the login with `481`: exit 3, status `auth_failed`, the line says `authentication failed` and an indented line under it says what to check, stderr says `fusenet: 1 of 1 servers cannot be used`. With a backup the other server is still reported, in config order.
 - `cc-unreachable` a port nobody listens on: exit 3, status `unreachable`.
-- `cc-config` a config file that is not there, or one with no `[[server]]`: exit 2, and with `--json` one `failed` event with `error` `config`.
+- `cc-config` a config file that is not there, or one with no `[[server]]`: exit 2, stderr names the file (`... has no [[server]] table`), and with `--json` one `failed` event with `error` `config`.
 
 Not driven here: `connection_limit` and `protocol` (a TLS certificate the platform does not trust; `crates/fusenet-cli/tests/config_check.rs` does both).
 

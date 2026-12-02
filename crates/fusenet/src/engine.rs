@@ -113,7 +113,7 @@ impl Engine {
                 Connector::new(address, server.credentials.clone(), timeouts).map_err(|error| {
                     ConfigError::Tls {
                         server: id,
-                        reason: error.to_string(),
+                        reason: error.text,
                     }
                 })?;
             servers.push(ServerRuntime {
@@ -523,7 +523,10 @@ fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotADirectory
+                && fs::symlink_metadata(target).is_ok() =>
+        {
             Err(SubmitError::OutputExists {
                 path: target.to_owned(),
             })

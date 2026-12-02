@@ -158,10 +158,16 @@ async fn an_output_directory_that_exists_is_refused_with_exit_2_before_anything_
     assert_eq!(std::fs::read(target.join("mine")).unwrap(), b"keep");
     let human = rig.download(&["--download-only"]).await;
     assert_eq!(human.code(), 2);
-    assert!(
-        human.stderr().starts_with("fusenet: the output directory"),
-        "{}",
-        human.stderr()
+    assert_eq!(
+        human.stderr(),
+        format!(
+            "fusenet: {} already exists and is not an empty directory\n  fusenet never overwrites; move it away, or pass another --output\n",
+            target.display()
+        )
+    );
+    assert_eq!(
+        failure.get("hint").str(),
+        "fusenet never overwrites; move it away, or pass another --output"
     );
     assert_eq!(human.stdout(), "");
 }

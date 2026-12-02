@@ -10,98 +10,83 @@ fusenet: cannot find the config file: neither HOME nor XDG_CONFIG_HOME is set
 
 ## not TOML
 exit 2 config
-fusenet: invalid config file $SCRATCH/config/not-TOML.toml: TOML parse error at line 1, column 11
-  |
-1 | server = [
-  |           ^
-unclosed array, expected `]`
-
+fusenet: invalid config file $SCRATCH/config/not-TOML.toml, line 1: unclosed array, expected `]`
 
 ## an unknown key
 exit 2 config
-fusenet: invalid config file $SCRATCH/config/an-unknown-key.toml: TOML parse error at line 3, column 1
-  |
-3 | conections = 4
-  | ^^^^^^^^^^
-unknown field `conections`, expected one of `host`, `port`, `tls`, `username`, `password`, `password_env`, `connections`, `priority`, `pipeline_depth`, `ca_file`
-
+fusenet: invalid config file $SCRATCH/config/an-unknown-key.toml, line 3: unknown field `conections`, expected one of `host`, `port`, `tls`, `username`, `password`, `password_env`, `connections`, `priority`, `pipeline_depth`, `ca_file`
 
 ## a server without a host
 exit 2 config
-fusenet: invalid config file $SCRATCH/config/a-server-without-a-host.toml: TOML parse error at line 1, column 1
-  |
-1 | [[server]]
-  | ^^^^^^^^^^
-missing field `host`
-
+fusenet: invalid config file $SCRATCH/config/a-server-without-a-host.toml, line 1: missing field `host`
 
 ## both password and password_env
 exit 2 config
-fusenet: in [[server]] number 1: `password` and `password_env` are both set; choose one
+fusenet: invalid config file $SCRATCH/config/both-password-and-password_env.toml: in [[server]] number 1: `password` and `password_env` are both set; choose one
 
 ## password_env names an unset variable
 exit 2 config
-fusenet: in [[server]] number 1: the environment variable FUSENET_UNSET named by `password_env` is not set
+fusenet: invalid config file $SCRATCH/config/password_env-names-an-unset-variable.toml: in [[server]] number 1: the environment variable FUSENET_UNSET named by `password_env` is not set
 
 ## a username without a password
 exit 2 config
-fusenet: in [[server]] number 1: `username` is set but there is no `password` or `password_env`
+fusenet: invalid config file $SCRATCH/config/a-username-without-a-password.toml: in [[server]] number 1: `username` is set but there is no `password` or `password_env`
 
 ## a password without a username
 exit 2 config
-fusenet: in [[server]] number 1: a password is set but there is no `username`
+fusenet: invalid config file $SCRATCH/config/a-password-without-a-username.toml: in [[server]] number 1: a password is set but there is no `username`
 
 ## ca_file without TLS
 exit 2 config
-fusenet: in [[server]] number 1: `ca_file` is set but `tls` is false
+fusenet: invalid config file $SCRATCH/config/ca_file-without-TLS.toml: in [[server]] number 1: `ca_file` is set but `tls` is false
 
 ## ca_file does not exist
 exit 2 config
-fusenet: in [[server]] number 1: cannot read ca_file $SCRATCH/config/absent.pem: No such file or directory (os error 2)
+fusenet: invalid config file $SCRATCH/config/ca_file-does-not-exist.toml: in [[server]] number 1: cannot read ca_file $SCRATCH/config/absent.pem: No such file or directory (os error 2)
 
 ## ca_file is not PEM
 exit 2 config
-fusenet: in [[server]] number 1: ca_file $SCRATCH/config/junk.pem: fatal failure: the PEM text holds no certificate
+fusenet: invalid config file $SCRATCH/config/ca_file-is-not-PEM.toml: in [[server]] number 1: ca_file $SCRATCH/config/junk.pem: the PEM text holds no certificate
 
 ## rate_limit has no number
 exit 2 config
-fusenet: in rate_limit: `fast` has an unknown unit `fast`; use B, KB, MB, GB, KiB, MiB or GiB
+fusenet: invalid config file $SCRATCH/config/rate_limit-has-no-number.toml: in rate_limit: `fast` is not a rate like 50MB/s
 
 ## no server
 exit 2 config
-fusenet: no server is configured
+fusenet: $SCRATCH/config/no-server.toml has no [[server]] table; add one with the `host` of your usenet provider
 
 ## an empty host
 exit 2 config
-fusenet: server 0 has no host name
+fusenet: invalid config file $SCRATCH/config/an-empty-host.toml: in [[server]] number 1: `host` is empty
 
 ## no connections
 exit 2 config
-fusenet: server 0 allows no connections
+fusenet: invalid config file $SCRATCH/config/no-connections.toml: in [[server]] number 1: `connections` is 0; it must be at least 1
 
 ## pipeline depth 0
 exit 2 config
-fusenet: server 0 asks for a pipeline depth of 0; it must be 1 to 64
+fusenet: invalid config file $SCRATCH/config/pipeline-depth-0.toml: in [[server]] number 1: `pipeline_depth` is 0; it must be 1 to 64
 
 ## pipeline depth 65
 exit 2 config
-fusenet: server 0 asks for a pipeline depth of 65; it must be 1 to 64
+fusenet: invalid config file $SCRATCH/config/pipeline-depth-65.toml: in [[server]] number 1: `pipeline_depth` is 65; it must be 1 to 64
 
 ## a control character in the login
 exit 2 config
-fusenet: the login of server 0 contains a control character
+fusenet: invalid config file $SCRATCH/config/a-control-character-in-the-login.toml: in [[server]] number 1: the username or password holds a control character, such as a newline
 
 ## the second server is wrong
 exit 2 config
-fusenet: server 1 allows no connections
+fusenet: invalid config file $SCRATCH/config/the-second-server-is-wrong.toml: in [[server]] number 2: `connections` is 0; it must be at least 1
 
 ## a host that is no TLS name
 exit 2 config
-fusenet: server 0 cannot use TLS: fatal failure: the host is not a valid TLS server name
+fusenet: invalid config file $SCRATCH/config/a-host-that-is-no-TLS-name.toml: in [[server]] number 1: cannot use TLS: the host is not a valid TLS server name
 
 ## work_dir starts with ~ and HOME is not set
 exit 2 config
-fusenet: ~/work needs HOME, which is not set
+fusenet: invalid config file $SCRATCH/config/homeless.toml: in work_dir: ~/work needs HOME, which is not set
 
 ## no work_dir and HOME is not set
 exit 2 config
@@ -109,11 +94,12 @@ fusenet: cannot choose a work directory: set work_dir in the config
 
 ## too many servers
 exit 2 config
-fusenet: 300 servers are configured, but at most 16 are supported
+fusenet: $SCRATCH/config/many.toml lists 300 servers and fusenet uses at most 16; remove some
 
 ## the post-processing threads cannot start
-exit 2 config
+exit 1 internal
 fusenet: cannot start the post-processing threads: Resource temporarily unavailable (os error 35)
+  the system is short of threads or memory; close some programs and try again
 
 ## warning: a password others can read
 warning: $SCRATCH/config/open.toml holds a password and other users can read it; run `chmod 600` on it
@@ -169,7 +155,7 @@ For more information, try '--help'.
 
 ## --rate fast
 exit 2 usage
-fusenet: --rate: `fast` has an unknown unit `fast`; use B, KB, MB, GB, KiB, MiB or GiB
+fusenet: --rate: `fast` is not a rate like 50MB/s
 
 ## --rate 5 furlongs/s
 exit 2 usage
@@ -202,22 +188,27 @@ fusenet: the NZB is invalid: input is gzip-compressed; decompress it first
 ## invalid NZB: Xml { position: 120, message: "unexpected end of input" }
 exit 2 invalid_nzb
 fusenet: the NZB is invalid: invalid XML at byte 120: unexpected end of input
+  the file is not an NZB, or it was cut short; get it from the indexer again
 
 ## invalid NZB: NotNzb
 exit 2 invalid_nzb
 fusenet: the NZB is invalid: root element is not <nzb>
+  the file is not an NZB, or it was cut short; get it from the indexer again
 
 ## invalid NZB: NoFiles
 exit 2 invalid_nzb
 fusenet: the NZB is invalid: no downloadable files in NZB
+  no file in it has a segment fusenet can fetch; get the NZB from the indexer again
 
 ## NothingToDownload
 exit 2 nothing_to_download
-fusenet: the NZB lists nothing to download
+fusenet: the NZB lists only PAR2 recovery volumes, which are fetched only when a repair needs them
+  pass --download-only to fetch them as they are
 
 ## OutputExists
 exit 2 output_exists
-fusenet: the output directory /out/post already exists and is not empty
+fusenet: /out/post already exists and is not an empty directory
+  fusenet never overwrites; move it away, or pass another --output
 
 ## WorkDirMismatch
 exit 2 work_dir_mismatch
@@ -226,29 +217,34 @@ fusenet: the work directory /work/0123abcd is not this job's (it holds another N
 ## WorkDirInUse
 exit 2 work_dir_in_use
 fusenet: the work directory /work/0123abcd is in use by another run of this job
+  wait for that run to finish, or stop it, then run this command again
 
 ## AlreadyRunning
 exit 1 internal
 fusenet: job 97a2b50ea93204052efc9e6691691a80144a679a0f0d554fd50ec023c4700f66 is already running
+  this is a bug in fusenet; please report it with the command you ran and what it prints with -vv
 
 ## EngineShutDown
 exit 1 internal
 fusenet: the engine has shut down
+  this is a bug in fusenet; please report it with the command you ran and what it prints with -vv
 
 ## Io: permission denied
 exit 7 io
-fusenet: cannot prepare /out/post: Permission denied (os error 13)
+fusenet: cannot use /out/post: Permission denied (os error 13)
+  check that the directories on that path exist and that you can write to them
 
 ## Io: a file is in the way
 exit 7 io
-fusenet: cannot prepare /out/post: Not a directory (os error 20)
+fusenet: cannot use /out/post: Not a directory (os error 20)
+  a file stands where that path needs a directory; move the file, or choose another path
 
 # job
 
 ## Incomplete
 exit 4 incomplete
 fusenet: 3 of 120 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in /work/0123abcd
-  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again
+  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again, and another server in the config may have them
 
 ## AllServersFailed, one server
 exit 3 server_failure
@@ -268,16 +264,17 @@ fusenet: the disk is full while writing /work/0123abcd/partial/file-0
 ## Io
 exit 7 io
 fusenet: i/o error on /out/post: Permission denied (os error 13)
+  fix what the system reports, then run the same command again; it resumes from the work directory
 
 ## Damaged
 exit 4 damaged
 fusenet: 2 files are damaged; repair needs 4 recovery blocks and the post offers 15
-  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again
+  the files are kept in the work directory; a job that repairs fixes them when the post offers enough recovery blocks
 
 ## Unrepairable
 exit 4 unrepairable
 fusenet: repair needs 19 recovery blocks and the post offers 15
-  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again
+  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again, and another server in the config may have them
 
 ## PasswordRequired
 exit 5 password_required
@@ -300,6 +297,7 @@ fusenet: the job was interrupted; running it again resumes it from /work/0123abc
 ## Internal
 exit 1 internal
 fusenet: internal error: a segment was written twice
+  this is a bug in fusenet; please report it with the command you ran and what it prints with -vv
 
 ## AllServersFailed: ConnectionLimit("502 too many connections")
 exit 3 server_failure
@@ -319,259 +317,302 @@ fusenet: no server could be used; server 0: protocol failure: invalid peer certi
 ## RepairFailed: Singular { needed: 4, determined: 3 }
 exit 4 repair_failed
 fusenet: repair failed: the recovery blocks determine only 3 of 4 lost slices
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: TooManyLost { lost: 40000, max: 32768 }
 exit 4 repair_failed
 fusenet: repair failed: 40000 lost slices, repair solves at most 32768 at once
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: TooManySlices { slices: 40000 }
 exit 4 repair_failed
 fusenet: repair failed: the recovery set has 40000 slices, repair supports at most 32768
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: BadRecoveryData { file: "post.part1.rar" }
 exit 4 repair_failed
 fusenet: repair failed: a rebuilt slice of post.part1.rar does not match its checksum
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: StillDamaged { files: 1 }
 exit 4 repair_failed
 fusenet: repair failed: 1 files are still damaged after repair
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: MultipleRecoverySets { sets: 2 }
 exit 4 repair_failed
 fusenet: repair failed: the post holds 2 PAR2 recovery sets
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## RepairFailed: InconsistentRecoveryData
 exit 4 repair_failed
 fusenet: repair failed: the PAR2 data contradicts itself
+  the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
 ## UnsupportedArchive: SevenZip
 exit 6 unsupported_archive
 fusenet: unsupported archive: 7z archives
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Zip
 exit 6 unsupported_archive
 fusenet: unsupported archive: zip archives
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(CompressionVersion(2))
 exit 6 unsupported_archive
 fusenet: unsupported archive: compression algorithm version 2
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(DictionaryTooLarge)
 exit 6 unsupported_archive
 fusenet: unsupported archive: dictionary larger than the configured cap
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(Rar4Encryption)
 exit 6 unsupported_archive
 fusenet: unsupported archive: RAR 4 encryption
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(Rar4Filter)
 exit 6 unsupported_archive
 fusenet: unsupported archive: unknown RAR 4 filter program
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(LegacyMethod)
 exit 6 unsupported_archive
 fusenet: unsupported archive: RAR 1.5 or 2.0 compression method
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(Rar4Version(36))
 exit 6 unsupported_archive
 fusenet: unsupported archive: RAR 4 unpack version 36
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(Symlink)
 exit 6 unsupported_archive
 fusenet: unsupported archive: symbolic link
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(Hardlink)
 exit 6 unsupported_archive
 fusenet: unsupported archive: hard link
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(FileCopy)
 exit 6 unsupported_archive
 fusenet: unsupported archive: file copy record
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(UnknownRedirection(9))
 exit 6 unsupported_archive
 fusenet: unsupported archive: unknown redirection type 9
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(EncryptionVersion(1))
 exit 6 unsupported_archive
 fusenet: unsupported archive: encryption version 1
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(KdfCount(30))
 exit 6 unsupported_archive
 fusenet: unsupported archive: key derivation count 2^30
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(HashType(1))
 exit 6 unsupported_archive
 fusenet: unsupported archive: hash type 1
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(UnknownSize)
 exit 6 unsupported_archive
 fusenet: unsupported archive: unknown unpacked size
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## UnsupportedArchive: Rar(Rar4VolumeNumberMissing)
 exit 6 unsupported_archive
 fusenet: unsupported archive: RAR 4 volume without a volume number
-  the files are kept in the work directory; unpack them with another tool
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## ExtractFailed: MissingVolume { volume: 2 }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: volume 2 is missing
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Truncated
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: a volume is truncated
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: ChecksumMismatch { file: "movie.mkv" }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: movie.mkv does not match its checksum
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: UnsafeName { name: "../../etc/passwd" }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: unsafe entry name "../../etc/passwd"
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: PathConflict { path: "a/b" }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: a/b is both a file and a directory
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(HeaderCrc)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: header checksum mismatch
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(VintOverflow)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: variable-length integer overflow
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(HeaderTooLarge)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: header too large
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(HeaderTooShort)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: header too short
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(FieldOutOfRange)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: field out of range
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(NameTooLong)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: file name too long
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(InvalidName)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid file name encoding
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(MissingMainHeader)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: missing main archive header
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(UnexpectedBlock)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: unexpected block
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(DuplicateVolume)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: duplicate volume number
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(MixedFormats)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: volumes mix RAR 4 and RAR 5
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(BadSplit)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: file parts do not line up across volumes
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(SizeMismatch)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: packed and unpacked sizes disagree
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(BlockHeader)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid compressed block header
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(BlockTruncated)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: compressed data ends inside a block
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(MissingTables)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: compressed block without Huffman tables
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(HuffmanTable)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid Huffman table
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(HuffmanCode)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid Huffman code
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(BackReference)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: back-reference outside the dictionary
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(BadFilter)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid filter
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(OutputOverrun)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: decoded data exceeds the declared size
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(OutputShort)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: decoded data ends before the declared size
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4HuffmanTable)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid Huffman table in RAR 4 data
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4PrefixCode)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid code in RAR 4 data
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4Distance)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: match distance outside the window in RAR 4 data
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4Filter)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid filter in RAR 4 data
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4Ppmd)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid PPMd data in RAR 4 data
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4EarlyEnd)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: RAR 4 data ends before the declared size
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(Rar4SolidState)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: solid RAR 4 entry after a failed entry
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(EncryptedBlockSize)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: encrypted data is not block aligned
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## ExtractFailed: Corrupt(BadEncryptionRecord)
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: the archive is corrupt: malformed encryption record
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
 
 ## --download-only with missing segments (exit 4)
 fusenet: 3 segments are missing, so the files in /out/post are damaged; --download-only does not repair
@@ -583,15 +624,19 @@ server 1 news.example:563: ok (12 ms)
 
 ## status auth_failed
 server 1 news.example:563: authentication failed: 481 Authentication failed (12 ms)
+  check `username` and the password of this server in the config file
 
 ## status connection_limit
 server 1 news.example:563: connection limit reached: 502 too many connections (12 ms)
+  lower `connections` for this server, or stop other programs that use the same account
 
 ## status unreachable
 server 1 news.example:563: unreachable: connection refused (12 ms)
+  check `host`, `port` and `tls` for this server, and that this machine can reach it
 
 ## status unreachable
 server 1 news.example:563: unreachable: timed out after 10 s (12 ms)
+  check `host`, `port` and `tls` for this server, and that this machine can reach it
 
 ## status protocol
 server 1 news.example:563: protocol failure: invalid peer certificate: UnknownIssuer (12 ms)
@@ -599,6 +644,7 @@ server 1 news.example:563: protocol failure: invalid peer certificate: UnknownIs
 
 ## status protocol
 server 1 news.example:563: protocol failure: unexpected greeting: 'HTTP/1.1 400' (12 ms)
+  check `port` and `tls`: a TLS port (usually 563) needs tls = true, a plain one (usually 119) tls = false
 
 ## summary
 fusenet: 1 of 2 servers cannot be used

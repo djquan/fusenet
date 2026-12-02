@@ -48,7 +48,7 @@ These have no journey here: either the CLI has no surface for them or the fixtur
 
 - Pause and cancel are library calls with no CLI surface. The engine's retries, backoff, penalty box and connection limits likewise have none. The engine tests prove them, not this skill.
 - Nested archives are not unpacked: an archive inside an archive stays a file in the output (`fixtures/e2e/nested-archive`). There is nothing to verify beyond that, and no journey.
-- Exit codes 1, 6 (unsupported archive) and 7 (IO, disk full) have no journey. Damage that needs more than one recovery volume, corrupt or bad-CRC articles, `connection_limit` and TLS certificate failures in `config check` are covered by `crates/fusenet-cli/tests/` only.
+- Exit codes 1, 6 (unsupported archive) and 7 (IO, disk full) have no journey. `crates/fusenet-cli/tests/exit_codes.rs` drives 6 (a zip and a 7z post) and 7 (a read-only output directory, a file where it should be) through the binary. Nothing a user does reaches 1: it means a bug. The text of every failure, with its exit code and hint, is pinned in `crates/fusenet-cli/tests/messages.txt`. Damage that needs more than one recovery volume, corrupt or bad-CRC articles, `connection_limit` and TLS certificate failures in `config check` are covered by `crates/fusenet-cli/tests/` only.
 - `progress` events carry `stage_fraction` while a stage runs. The stages of these fixtures end within one 250 ms progress tick, so no run here has one to assert on.
 
 `/maintain-verification-skill` adds a feature file when one of these gets a CLI surface.
