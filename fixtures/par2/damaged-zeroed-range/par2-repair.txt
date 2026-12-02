@@ -1,0 +1,9 @@
+File: "alpha.bin" - no data found.
+Target: "alpha.bin" - found.
+Target: "beta.txt" - found.
+Target: "docs/delta.bin" - found.
+Target: "gamma.dat" - found.
+Repair is required.
+Repair is possible.
+Repair complete.
+exit status: 0
