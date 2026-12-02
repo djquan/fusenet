@@ -109,7 +109,7 @@ Each scratch break below was applied to the real code, caught, and reverted:
 
 ## Coverage record
 
-Last confirmed against: `a4450b015e0a24acfd03330cf949a13bf576abd2`
+Last confirmed against: `c6f0680b5668d41685e2b387f11b3b4768e5b703`
 
 If any of these changed after that commit, rerun and recheck before trusting this skill:
 `crates/fusenet-yenc/src/decode.rs`, `crates/fusenet-yenc/src/decode/proofs.rs`,
@@ -118,5 +118,5 @@ If any of these changed after that commit, rerun and recheck before trusting thi
 `crates/fusenet-yenc/src/decode/simd*` needs the differential tests above, not a Kani rerun.
 
 ```sh
-git diff a4450b015e0a24acfd03330cf949a13bf576abd2 -- crates/fusenet-yenc/src
+git diff c6f0680b5668d41685e2b387f11b3b4768e5b703 -- crates/fusenet-yenc/src
 ```
