@@ -1,0 +1,12 @@
+Loaded 10 new packets
+Loaded 3 new packets including 3 recovery blocks
+Loaded 2 new packets including 2 recovery blocks
+Loaded 2 new packets including 2 recovery blocks
+Target: "alpha.bin" - found.
+Target: "beta.txt" - found.
+Target: "docs/delta.bin" - found.
+Target: "gamma.dat" - found.
+The block size used was 4096 bytes.
+There are a total of 11 data blocks.
+All files are correct, repair is not required.
+exit status: 0

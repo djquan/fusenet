@@ -1,0 +1,8 @@
+020a387ae8a2edbf70d13b69.par2 multi.vol0+3.par2
+6592ebb87b64f0ee91706b40 alpha.bin
+785c081d5b592aa54ca1534b.par2 multi.par2
+8b13e2f419b0bd623616f3b0.par2 multi.vol6+2.par2
+c508b92c6f03f2dfb4973380 docs/delta.bin
+e6c0659b8fd428d4c5c098c6.par2 multi.vol3+3.par2
+f58904c2c1c638b2bc49a8db beta.txt
+fe70932e2577879bd69bae6e gamma.dat
