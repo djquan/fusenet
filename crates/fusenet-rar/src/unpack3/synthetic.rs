@@ -437,35 +437,31 @@ fn a_trailing_ppmd_block_teaches_the_model_both_markers() {
 fn a_trailing_table_header_that_fails_leaves_the_last_whole_table() {
     let mut over_subscribed = vec![0u8; TABLE_SIZE];
     over_subscribed[..MAIN_SYMBOLS].fill(8);
-    let headers: [(&str, &dyn Fn(&mut Stream)); 3] = [
-        ("missing", &|_| {}),
-        ("cut off", &|s| {
-            let w = s.bits();
-            w.align();
-            w.put(0b01, 2); // LZ, keep the old lengths
-            for _ in 0..16 {
-                w.put(4, 4);
-            }
-            for _ in 0..4 {
-                w.put(0, 4);
-            }
-            for _ in 0..usize::from(b'a') {
-                w.put(0, 4);
-            }
-            w.put(15, 4); // 'a' goes from nine bits to eight; the data ends here
-        }),
-        ("over-subscribed", &|s| {
-            s.bits().align();
-            table_with(s, &over_subscribed);
-        }),
-    ];
     let mut failures = Vec::new();
-    for (name, header) in headers {
+    for name in ["missing", "cut off", "over-subscribed"] {
         let mut s = Stream::new();
         s.table();
         s.literals(b"first entry");
         s.end_of_block(true, true);
-        header(&mut s);
+        s.bits().align();
+        match name {
+            "missing" => {}
+            "cut off" => {
+                let w = s.bits();
+                w.put(0b01, 2); // LZ, keep the old lengths
+                for _ in 0..16 {
+                    w.put(4, 4);
+                }
+                for _ in 0..4 {
+                    w.put(0, 4);
+                }
+                for _ in 0..usize::from(b'a') {
+                    w.put(0, 4);
+                }
+                w.put(15, 4); // 'a' goes from nine bits to eight; the data ends here
+            }
+            _ => table_with(&mut s, &over_subscribed),
+        }
         let first = s.next_entry();
         s.table_keeping();
         s.literals(b"the second entry deltas its table from the first");
