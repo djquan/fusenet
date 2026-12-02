@@ -1,0 +1,187 @@
+//! A post that holds a 7z or zip archive: the archive reaches the output as it was posted, with
+//! a warning, and the job exits 0. The real binary against the real test server.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use fusenet_testserver::ArticleSource;
+use support::archives::{seven_zip, zip};
+use support::json::Json;
+use support::*;
+
+const PART: usize = 10_000;
+
+struct Packed {
+    file: &'static str,
+    format: &'static str,
+    bytes: Vec<u8>,
+}
+
+fn packed(file: &'static str, encrypted: bool) -> Packed {
+    let content = noise(5, 30_000);
+    if file.ends_with(".7z") {
+        Packed {
+            file,
+            format: "7z",
+            bytes: seven_zip("inside/data.bin", &content, encrypted),
+        }
+    } else {
+        Packed {
+            file,
+            format: "zip",
+            bytes: zip("inside/data.bin", &content, encrypted),
+        }
+    }
+}
+
+fn post_with(archive: &Packed) -> ArticleSource {
+    ArticleSource::Files {
+        files: vec![
+            (archive.file.to_owned(), archive.bytes.clone()),
+            ("post.nfo".to_owned(), noise(8, 900)),
+        ],
+        part_size: PART,
+    }
+}
+
+fn warnings(events: &[Json]) -> Vec<&Json> {
+    events
+        .iter()
+        .filter(|event| event.event() == "warning")
+        .collect()
+}
+
+fn the_warning_text(archive: &Packed) -> String {
+    format!(
+        "{} is a {} archive; fusenet does not unpack that format, so it is in the output as it was posted",
+        archive.file, archive.format
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_7z_or_zip_post_ends_with_the_archive_in_the_output_a_warning_event_and_exit_0() {
+    for (file, encrypted) in [
+        ("post.7z", false),
+        ("post.zip", false),
+        ("locked.7z", true),
+        ("locked.zip", true),
+    ] {
+        let archive = packed(file, encrypted);
+        let rig = Rig::plain(post_with(&archive)).await;
+        let run = rig.download(&["--json"]).await;
+        assert_eq!(run.code(), 0, "{file}: {}", run.stderr());
+        assert_eq!(
+            std::fs::read(rig.output(file)).unwrap(),
+            archive.bytes,
+            "{file}: the archive is in the output byte for byte"
+        );
+        assert_eq!(sha256_file(&rig.output("post.nfo")), rig.expected(1));
+
+        let events = run.events();
+        let warned = warnings(&events);
+        assert_eq!(warned.len(), 1, "{file}: {events:?}");
+        assert_eq!(warned[0].get("kind").str(), "archive_left_packed");
+        assert_eq!(warned[0].get("message").str(), the_warning_text(&archive));
+
+        let done = run.last_event();
+        assert_eq!(done.event(), "completed", "{file}");
+        assert_eq!(done.get("exit_code").uint(), 0);
+        let left = done.get("left_packed").arr();
+        assert_eq!(left.len(), 1, "{file}");
+        assert_eq!(left[0].get("name").str(), file);
+        assert_eq!(left[0].get("format").str(), archive.format);
+        assert_eq!(done.get("extracted_files").uint(), 0);
+        assert_eq!(
+            done.get("files").arr().len(),
+            2,
+            "{file}: the archive counts among the files"
+        );
+        assert!(
+            events.iter().all(|event| event.event() != "failed"),
+            "{file}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_text_output_says_so_in_one_warning_line_and_one_line_of_the_summary() {
+    for file in ["post.7z", "post.zip"] {
+        let archive = packed(file, false);
+        let rig = Rig::plain(post_with(&archive)).await;
+        let run = rig.download(&[]).await;
+        assert_eq!(run.code(), 0, "{file}: {}", run.stderr());
+        let wanted = format!("warning: {}", the_warning_text(&archive));
+        let lines: Vec<&str> = run
+            .stderr()
+            .lines()
+            .filter(|line| line.contains("warning"))
+            .collect();
+        assert_eq!(lines, [wanted.as_str()], "{file}");
+        assert!(
+            run.stdout().lines().any(|line| line
+                == format!(
+                    "Left {file} packed: fusenet does not unpack {} archives",
+                    archive.format
+                )),
+            "{file}: {}",
+            run.stdout()
+        );
+        assert!(run.stdout().starts_with("Downloaded 2 files"), "{file}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_unpack_hands_the_archive_over_without_a_warning() {
+    for file in ["post.7z", "post.zip"] {
+        let archive = packed(file, false);
+        let rig = Rig::plain(post_with(&archive)).await;
+        let run = rig.download(&["--json", "--no-unpack"]).await;
+        assert_eq!(run.code(), 0, "{file}: {}", run.stderr());
+        assert_eq!(std::fs::read(rig.output(file)).unwrap(), archive.bytes);
+        let events = run.events();
+        assert!(warnings(&events).is_empty(), "{file}: {events:?}");
+        assert!(
+            run.last_event().get("left_packed").arr().is_empty(),
+            "{file}"
+        );
+
+        let text = Rig::plain(post_with(&archive)).await;
+        let run = text.download(&["--no-unpack"]).await;
+        assert_eq!(run.code(), 0, "{file}: {}", run.stderr());
+        assert!(!run.stderr().contains("warning"), "{file}");
+        assert!(!run.stdout().contains("packed"), "{file}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_with_a_rar_set_and_a_zip_unpacks_the_rar_and_passes_the_zip_through() {
+    let case = "dod4-stored-multivolume";
+    let archive = packed("extras.zip", false);
+    let mut files = fixture_files(case);
+    files.insert(0, (archive.file.to_owned(), archive.bytes.clone()));
+    let rig = Rig::plain(ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+
+    let mut wanted = expected_outputs(case);
+    wanted.insert("extras.zip".to_owned(), sha256_hex(&archive.bytes));
+    assert_eq!(tree_hashes(&rig.out_dir()), wanted);
+
+    let events = run.events();
+    let warned = warnings(&events);
+    assert_eq!(warned.len(), 1, "{events:?}");
+    assert_eq!(warned[0].get("kind").str(), "archive_left_packed");
+    assert_eq!(warned[0].get("message").str(), the_warning_text(&archive));
+    let done = run.last_event();
+    assert_eq!(done.get("exit_code").uint(), 0);
+    assert_eq!(done.get("extracted_files").uint(), 3);
+    let left = done.get("left_packed").arr();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].get("name").str(), "extras.zip");
+    assert_eq!(left[0].get("format").str(), "zip");
+}

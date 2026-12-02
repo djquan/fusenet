@@ -191,7 +191,7 @@ fn job_hint(error: &JobError) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fusenet::{ExtractFailure, RepairFailure, UnsupportedReason};
+    use fusenet::{ExtractFailure, RarUnsupported, RepairFailure};
 
     #[test]
     fn every_post_processing_failure_has_the_exit_code_of_plan_7_7() {
@@ -232,7 +232,7 @@ mod tests {
             (JobError::WrongPassword, 5, "wrong_password"),
             (
                 JobError::UnsupportedArchive {
-                    reason: UnsupportedReason::SevenZip,
+                    reason: RarUnsupported::Symlink,
                 },
                 6,
                 "unsupported_archive",

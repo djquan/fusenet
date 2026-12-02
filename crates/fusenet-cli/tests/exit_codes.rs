@@ -10,12 +10,16 @@ mod support;
 use fusenet_testserver::ArticleSource;
 use support::*;
 
-fn archive_post(name: &str, magic: &[u8]) -> ArticleSource {
-    let mut bytes = magic.to_vec();
-    bytes.extend(noise(7, 250_000));
+/// A post that holds one RAR 5 archive with a symbolic link in it, which the unpacker refuses.
+fn symlink_rar_post() -> ArticleSource {
+    let archive = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/rar/rar5-symlink/archive.rar"),
+    )
+    .unwrap();
     ArticleSource::Files {
         files: vec![
-            (name.to_owned(), bytes),
+            ("post.rar".to_owned(), archive),
             ("post.nfo".to_owned(), noise(8, 900)),
         ],
         part_size: 100_000,
@@ -23,46 +27,40 @@ fn archive_post(name: &str, magic: &[u8]) -> ArticleSource {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_post_holding_a_zip_or_a_7z_archive_exits_6_and_no_unpack_hands_it_over_whole() {
-    let cases: [(&str, &[u8], &str); 2] = [
-        ("post.zip", b"PK\x03\x04\x14\0\0\0", "zip archives"),
-        ("post.7z", b"7z\xbc\xaf\x27\x1c\0\x04", "7z archives"),
-    ];
-    for (name, magic, what) in cases {
-        let rig = Rig::plain(archive_post(name, magic)).await;
-        let run = rig.download(&["--json"]).await;
-        assert_eq!(run.code(), 6, "{name}: {}", run.stderr());
-        let failed = run.last_event();
-        assert_eq!(failed.event(), "failed", "{name}");
-        assert_eq!(failed.get("error").str(), "unsupported_archive");
-        assert_eq!(
-            failed.get("message").str(),
-            format!("unsupported archive: {what}")
-        );
-        assert_eq!(failed.get("exit_code").uint(), 6);
-        assert!(
-            failed.get("hint").str().contains("--no-unpack"),
-            "{name}: {}",
-            failed.get("hint").str()
-        );
-        assert!(!rig.scratch.out().join("post").exists(), "{name}");
-        let fetched = rig.server.stats().total_bodies();
+async fn a_rar_feature_the_unpacker_lacks_exits_6_and_no_unpack_hands_the_archive_over_whole() {
+    let rig = Rig::plain(symlink_rar_post()).await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 6, "{}", run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.event(), "failed");
+    assert_eq!(failed.get("error").str(), "unsupported_archive");
+    assert_eq!(
+        failed.get("message").str(),
+        "unsupported archive: symbolic link"
+    );
+    assert_eq!(failed.get("exit_code").uint(), 6);
+    assert!(
+        failed.get("hint").str().contains("--no-unpack"),
+        "{}",
+        failed.get("hint").str()
+    );
+    assert!(!rig.scratch.out().join("post").exists());
+    let fetched = rig.server.stats().total_bodies();
 
-        let config = rig.config(&rig.setup());
-        let text = rig.download_with(&config, &["--no-unpack"], &[]).await;
-        assert_eq!(text.code(), 0, "{name}: {}", text.stderr());
-        assert_eq!(sha256_file(&rig.output(name)), rig.expected(0), "{name}");
-        assert_eq!(
-            rig.server.stats().total_bodies(),
-            fetched,
-            "{name}: the rerun took the files from the work directory"
-        );
-    }
+    let config = rig.config(&rig.setup());
+    let text = rig.download_with(&config, &["--no-unpack"], &[]).await;
+    assert_eq!(text.code(), 0, "{}", text.stderr());
+    assert_eq!(sha256_file(&rig.output("post.rar")), rig.expected(0));
+    assert_eq!(
+        rig.server.stats().total_bodies(),
+        fetched,
+        "the rerun took the files from the work directory"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_post_holding_a_zip_ends_stderr_with_one_line_and_a_hint() {
-    let rig = Rig::plain(archive_post("post.zip", b"PK\x03\x04\x14\0\0\0")).await;
+async fn a_rar_feature_the_unpacker_lacks_ends_stderr_with_one_line_and_a_hint() {
+    let rig = Rig::plain(symlink_rar_post()).await;
     let config = rig.config(&rig.setup());
     let run = rig.download_with(&config, &[], &[]).await;
     assert_eq!(run.code(), 6);
@@ -70,7 +68,7 @@ async fn a_post_holding_a_zip_ends_stderr_with_one_line_and_a_hint() {
     assert_eq!(
         lines[lines.len().saturating_sub(2)..],
         [
-            "fusenet: unsupported archive: zip archives",
+            "fusenet: unsupported archive: symbolic link",
             "  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool",
         ]
     );
