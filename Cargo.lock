@@ -430,6 +430,7 @@ dependencies = [
 name = "fusenet-nntp"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "fusenet-testserver",
  "fusenet-yenc",
  "proptest",
