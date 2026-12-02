@@ -19,7 +19,7 @@ use crate::messages::{
     WriteReport, WriterCommand,
 };
 use crate::names::article_file_name;
-use crate::sink::YencSink;
+use crate::sink::{SinkError, YencSink};
 
 /// A connection that has had nothing to do this long hangs up, so a pause does not leave the
 /// provider's idle timeout to do it. The next assignment reconnects.
@@ -227,7 +227,7 @@ impl Task {
                             job: WriteJob {
                                 segment,
                                 file_size: part.file_size,
-                                offset: part.begin - 1,
+                                offset: part.begin.saturating_sub(1),
                                 len: part.len,
                                 buffer: assignment.buffer,
                             },
@@ -245,7 +245,10 @@ impl Task {
                         assignment,
                     };
                 }
-                Err(BodyError::Sink(DecodeError::OutputTooSmall { needed, .. })) => {
+                Err(BodyError::Sink(SinkError::Decode(DecodeError::OutputTooSmall {
+                    needed,
+                    ..
+                }))) => {
                     self.discard_link().await;
                     let fits = usize::try_from(needed)
                         .ok()
@@ -263,10 +266,17 @@ impl Task {
                         }
                     }
                 }
-                Err(BodyError::Sink(error)) => {
+                Err(BodyError::Sink(SinkError::Decode(error))) => {
                     self.discard_link().await;
                     return missing(
                         MissingReason::Corrupt(CorruptReason::from(&error)),
+                        assignment.buffer,
+                    );
+                }
+                Err(BodyError::Sink(SinkError::TooLong)) => {
+                    self.discard_link().await;
+                    return missing(
+                        MissingReason::Corrupt(CorruptReason::TooLarge),
                         assignment.buffer,
                     );
                 }
@@ -306,7 +316,8 @@ fn validate(part: Part, multi_segment: bool) -> Result<(Part, FileFacts), Corrup
     if part.file_size > MAX_FILE_SIZE {
         return Err(CorruptReason::TooLarge);
     }
-    if part.begin == 0 || part.end < part.begin || part.end > part.file_size {
+    let empty_file = part.file_size == 0 && part.len == 0;
+    if !empty_file && (part.begin == 0 || part.end < part.begin || part.end > part.file_size) {
         return Err(CorruptReason::BadRange);
     }
     if multi_segment && part.part.is_none() {
@@ -391,5 +402,18 @@ mod tests {
             CorruptReason::Unplaceable
         );
         assert!(validate(part(b"a", 100, None, 1, 100), false).is_ok());
+    }
+
+    #[test]
+    fn an_empty_file_is_a_part_with_no_bytes_not_a_bad_range() {
+        let empty = part(b"empty.bin", 0, None, 1, 0);
+        assert_eq!(empty.len, 1, "the helper counts one byte for end 0");
+        let mut empty = empty;
+        empty.len = 0;
+        let (kept, facts) = validate(empty, false).unwrap();
+        assert_eq!((kept.len, facts.size), (0, 0));
+        let mut lies = part(b"a", 0, None, 1, 5);
+        lies.len = 5;
+        assert_eq!(validate(lies, false).unwrap_err(), CorruptReason::BadRange);
     }
 }

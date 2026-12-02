@@ -725,3 +725,37 @@ async fn the_job_name_follows_the_documented_precedence_and_titles_cannot_escape
     assert_eq!(handle.name(), "from-file");
     patiently(handle.wait()).await.unwrap();
 }
+
+#[tokio::test]
+async fn an_article_that_goes_on_far_past_its_part_is_cut_off_and_counted_corrupt() {
+    let source = files_source(&[("a.bin", 150_000)], 50_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            pad_body: [(source.message_id(0, 2), 5_000_000)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let missing: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        missing,
+        [(1, MissingReason::Corrupt(CorruptReason::TooLarge))]
+    );
+    assert!(
+        report.servers[0].bytes_fetched < 500_000,
+        "the endless article was read to its end: {} bytes",
+        report.servers[0].bytes_fetched
+    );
+    let file = std::fs::read(rig.output("a.bin")).unwrap();
+    let whole = source.read(0, 0..150_000).unwrap();
+    assert_eq!(file[..50_000], whole[..50_000]);
+    assert_eq!(file[100_000..], whole[100_000..]);
+}

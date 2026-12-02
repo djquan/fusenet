@@ -33,6 +33,23 @@ pub(crate) fn bad_crc(body: &mut [u8]) {
     }
 }
 
+/// Inserts about `extra` bytes of data lines before the `=yend` line.
+pub(crate) fn pad(body: &mut Vec<u8>, extra: usize) {
+    let Some(at) = body
+        .windows(7)
+        .rposition(|window| window == b"\r\n=yend")
+        .map(|found| found + 2)
+    else {
+        return;
+    };
+    let mut junk = Vec::with_capacity(extra + 130);
+    while junk.len() < extra {
+        junk.extend_from_slice(&[b'A'; 128]);
+        junk.extend_from_slice(b"\r\n");
+    }
+    body.splice(at..at, junk);
+}
+
 /// Rewrites the file size and the file name on the `=ybegin` line. `None` keeps the original.
 pub(crate) fn rewrite_begin(body: &mut Vec<u8>, size: Option<u64>, name: Option<&[u8]>) {
     let Some(line_end) = find_line_end(body, 0) else {
@@ -168,6 +185,23 @@ mod tests {
         assert!(matches!(decode(&body), Err(DecodeError::BadHeader { .. })));
         rewrite_begin(&mut body, Some(5000), Some(b"x"));
         assert_eq!(decode(&body), Ok(data));
+    }
+
+    #[test]
+    fn pad_makes_the_body_longer_than_its_part_and_keeps_the_trailer() {
+        let (original, _) = article();
+        let mut body = original.clone();
+        pad(&mut body, 10_000);
+        assert!(body.len() > original.len() + 10_000);
+        assert!(body.ends_with(b"\r\n.\r\n"));
+        assert!(body.windows(5).any(|w| w == b"=yend"));
+        assert!(matches!(
+            decode(&body),
+            Err(DecodeError::SizeMismatch { expected: 5000, .. })
+        ));
+        let mut tiny = b"=ybegin".to_vec();
+        pad(&mut tiny, 10);
+        assert_eq!(tiny, b"=ybegin");
     }
 
     #[test]

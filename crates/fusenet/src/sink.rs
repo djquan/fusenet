@@ -3,6 +3,22 @@
 use fusenet_nntp::{BodySink, Fed};
 use fusenet_yenc::{DecodeError, Decoder, Part, Status};
 
+/// Why the sink stopped an article.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum SinkError {
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+    #[error("the article is longer than any article that fits its buffer can be")]
+    TooLong,
+}
+
+/// The most an article that decodes into `buffer` bytes can take on the wire: yEnc escapes at
+/// worst a byte in two, and line breaks and the headers add a little. A server that sends more
+/// is not sending an article, and without this cap one could keep a connection busy forever.
+fn wire_limit(buffer: usize) -> u64 {
+    (buffer as u64).saturating_mul(3).saturating_add(64 * 1024)
+}
+
 /// Feeds a BODY response to a yEnc decoder that writes into the caller's buffer, so the socket
 /// bytes are touched once.
 pub(crate) struct YencSink<'a> {
@@ -10,6 +26,7 @@ pub(crate) struct YencSink<'a> {
     out: &'a mut [u8],
     part: Option<Part>,
     consumed: u64,
+    limit: u64,
 }
 
 impl<'a> YencSink<'a> {
@@ -17,6 +34,7 @@ impl<'a> YencSink<'a> {
     pub(crate) fn new(out: &'a mut [u8]) -> Self {
         Self {
             decoder: Decoder::new(),
+            limit: wire_limit(out.len()),
             out,
             part: None,
             consumed: 0,
@@ -35,9 +53,12 @@ impl<'a> YencSink<'a> {
 }
 
 impl BodySink for YencSink<'_> {
-    type Error = DecodeError;
+    type Error = SinkError;
 
-    fn feed(&mut self, bytes: &[u8]) -> Result<Fed, DecodeError> {
+    fn feed(&mut self, bytes: &[u8]) -> Result<Fed, SinkError> {
+        if self.consumed.saturating_add(bytes.len() as u64) > self.limit {
+            return Err(SinkError::TooLong);
+        }
         let fed = self.decoder.feed(bytes, self.out)?;
         self.consumed += fed.consumed as u64;
         let done = match fed.status {
@@ -102,11 +123,37 @@ mod tests {
         let error = sink.feed(&body).unwrap_err();
         assert_eq!(
             error,
-            DecodeError::OutputTooSmall {
+            SinkError::Decode(DecodeError::OutputTooSmall {
                 needed: 500,
                 capacity: 100
-            }
+            })
         );
         assert!(sink.into_part().is_none());
+    }
+
+    #[test]
+    fn a_body_that_never_ends_is_stopped_at_the_wire_limit_however_it_is_chunked() {
+        let mut out = vec![0; 1000];
+        let mut sink = YencSink::new(&mut out);
+        let head = b"=ybegin line=128 size=900 name=x\r\n";
+        assert!(!sink.feed(head).unwrap().done);
+        let line = [b'A'; 128];
+        let mut fed = head.len() as u64;
+        let error = loop {
+            match sink.feed(&line) {
+                Ok(_) => fed += line.len() as u64,
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error, SinkError::TooLong);
+        assert!(fed <= wire_limit(1000), "{fed}");
+        assert!(fed + 128 > wire_limit(1000));
+    }
+
+    #[test]
+    fn a_normal_article_is_far_below_the_limit() {
+        let worst: Vec<u8> = vec![0; 100_000];
+        let body = article(&worst);
+        assert!((body.len() as u64) < wire_limit(100_000));
     }
 }

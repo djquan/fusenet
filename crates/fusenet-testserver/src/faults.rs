@@ -20,6 +20,9 @@ pub struct Faults {
     pub wrong_file_size: HashMap<String, u64>,
     /// The article is intact but its `=ybegin` line declares this file name.
     pub wrong_name: HashMap<String, String>,
+    /// This many bytes of junk data lines are put between the article's data and its `=yend`
+    /// line, so the body is far longer than the part it declares.
+    pub pad_body: HashMap<String, usize>,
     /// The body ends early, at a line break, and is then terminated properly: a short article
     /// the NNTP layer takes for complete.
     pub truncate: HashSet<String>,
