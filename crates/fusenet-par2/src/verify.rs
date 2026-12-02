@@ -60,13 +60,19 @@ pub struct FileHashes {
 }
 
 impl FileHashes {
+    /// Whether the hashes were made with the layout `file` has in a set of `slice_size`, so that
+    /// [`RecoverySet::verify_with`] checks the file by them without reading it.
+    #[must_use]
+    pub fn fit(&self, slice_size: u64, file: &FileDescription) -> bool {
+        self.slice_size == slice_size
+            && self.length == file.length
+            && self.slices.len() == file.slices.len()
+    }
+
     /// What reading the file these hashes were made from would find, if they were made with the
     /// layout `file` has in a set of `slice_size`; `None` if they were not.
     fn status(&self, slice_size: u64, file: &FileDescription) -> Option<FileStatus> {
-        if self.slice_size != slice_size
-            || self.length != file.length
-            || self.slices.len() != file.slices.len()
-        {
+        if !self.fit(slice_size, file) {
             return None;
         }
         let bad_slices: Vec<u32> = self
