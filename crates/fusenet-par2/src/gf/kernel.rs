@@ -31,7 +31,6 @@ use std::sync::LazyLock;
 use super::{POLY, mul_acc as scalar_mul_acc};
 
 /// A coefficient prepared for split-nibble lookup.
-#[derive(Clone)]
 pub(crate) struct MulTable {
     c: u16,
     /// `lo[k][n]` and `hi[k][n]` are the low and high byte of `c * (n << 4k)`.
@@ -41,7 +40,7 @@ pub(crate) struct MulTable {
 
 impl MulTable {
     pub(crate) fn new(c: u16) -> Self {
-        // `basis[j] = c * x^j`, by doubling; every entry is a sum of four of them.
+        // `basis[j] = c * x^j`, by doubling; every entry is a sum of up to four.
         let mut basis = [0u16; 16];
         let mut x = u32::from(c);
         for b in &mut basis {
