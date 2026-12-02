@@ -51,6 +51,15 @@ doubles characters, that lemma is what must keep passing.
 
 ## Assumptions and what is left out
 
+- Scalar kernel only. Under `cfg(kani)` `Decoder::new` always picks `Kernel::Scalar`, and
+  `assert_same_state` checks it. The vector kernels in `src/decode/simd/` (NEON, SSE2, SSSE3,
+  AVX2) are out of reach: CBMC does not model the intrinsics, and a 64-byte block is far past
+  the input bound Kani can afford. They are tied to this proved scalar decoder by differential
+  tests instead: `cargo test -p fusenet-yenc --test kernels` (every kernel the CPU runs, feed
+  by feed against scalar) and the `yenc_decode` fuzz target, which compares the same way. On
+  an Apple Silicon Mac, run the x86 kernels under Rosetta with
+  `ROSETTA_ADVERTISE_AVX=1 cargo test -p fusenet-yenc --target x86_64-apple-darwin --test kernels`;
+  without the variable Rosetta hides AVX2 and that kernel goes untested.
 - Inputs of at most one byte. Two bytes ran out of memory, so `tests/exhaustive.rs` enumerates
   every input up to 2 bytes and every 3-byte input over 11 critical and ordinary values, at line
   lengths 1 to 4. That is a test, not a proof.
@@ -100,13 +109,14 @@ Each scratch break below was applied to the real code, caught, and reverted:
 
 ## Coverage record
 
-Last confirmed against: `a4450b015e0a24acfd03330cf949a13bf576abd2`
+Last confirmed against: `c6f0680b5668d41685e2b387f11b3b4768e5b703`
 
 If any of these changed after that commit, rerun and recheck before trusting this skill:
 `crates/fusenet-yenc/src/decode.rs`, `crates/fusenet-yenc/src/decode/proofs.rs`,
 `crates/fusenet-yenc/src/encode.rs` (`write_head`, `write_lines`, `write_tail`),
-`crates/fusenet-yenc/src/header.rs`, `crates/fusenet-yenc/src/crc.rs`.
+`crates/fusenet-yenc/src/header.rs`, `crates/fusenet-yenc/src/crc.rs`. A change confined to
+`crates/fusenet-yenc/src/decode/simd*` needs the differential tests above, not a Kani rerun.
 
 ```sh
-git diff a4450b015e0a24acfd03330cf949a13bf576abd2 -- crates/fusenet-yenc/src
+git diff c6f0680b5668d41685e2b387f11b3b4768e5b703 -- crates/fusenet-yenc/src
 ```

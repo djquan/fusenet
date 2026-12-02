@@ -77,6 +77,8 @@ fn after_data(len: usize) -> Decoder {
 }
 
 fn assert_same_state(actual: &Decoder, expected: &Decoder) {
+    assert!(actual.engine == expected.engine);
+    assert!(actual.kernel() == super::Kernel::Scalar);
     assert!(actual.mode == expected.mode);
     assert!(actual.phase == expected.phase);
     assert!(actual.failed.is_none());

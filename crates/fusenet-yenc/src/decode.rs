@@ -4,6 +4,9 @@ use crate::crc;
 use crate::error::{DecodeError, HeaderLine};
 use crate::header::{self, Keyword};
 
+#[allow(unsafe_code)]
+mod simd;
+
 /// Longest keyword line the decoder buffers. The draft allows file names of 256 characters,
 /// at most 1 KiB as UTF-8, so a longer `=ybegin`, `=ypart` or `=yend` line is rejected.
 pub const MAX_KEYWORD_LINE: usize = if cfg!(kani) { 64 } else { 2048 };
@@ -51,6 +54,36 @@ pub enum Crc {
     Verified(u32),
     /// The article declared no CRC that covers exactly this part.
     NotProvided,
+}
+
+/// The code that decodes the bytes of data lines. Every kernel gives the same result as
+/// [`Kernel::Scalar`], which is the reference the others are tested against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kernel {
+    Scalar,
+    /// aarch64.
+    Neon,
+    /// x86_64 baseline.
+    Sse2,
+    /// x86_64 with SSSE3.
+    Ssse3,
+    /// x86_64 with AVX2.
+    Avx2,
+}
+
+impl Kernel {
+    pub const ALL: [Kernel; 5] = [
+        Kernel::Scalar,
+        Kernel::Neon,
+        Kernel::Sse2,
+        Kernel::Ssse3,
+        Kernel::Avx2,
+    ];
+
+    /// Whether this CPU can run the kernel.
+    pub fn is_supported(self) -> bool {
+        simd::Engine::new(self).is_some()
+    }
 }
 
 /// Where the decoder is within a line.
@@ -114,6 +147,7 @@ impl Header {
 /// outcome.
 #[cfg_attr(kani, derive(Clone))]
 pub struct Decoder {
+    engine: simd::Engine,
     mode: Mode,
     phase: Phase,
     failed: Option<DecodeError>,
@@ -135,8 +169,23 @@ impl Default for Decoder {
 }
 
 impl Decoder {
+    /// A decoder using the fastest kernel this CPU supports.
     pub fn new() -> Self {
+        Self::with_engine(simd::Engine::best())
+    }
+
+    /// A decoder using `kernel`, or `None` if this CPU cannot run it.
+    pub fn with_kernel(kernel: Kernel) -> Option<Self> {
+        simd::Engine::new(kernel).map(Self::with_engine)
+    }
+
+    pub fn kernel(&self) -> Kernel {
+        self.engine.kernel()
+    }
+
+    fn with_engine(engine: simd::Engine) -> Self {
         Self {
+            engine,
             mode: Mode::Start,
             phase: Phase::Seek,
             failed: None,
@@ -157,6 +206,8 @@ impl Decoder {
     ///
     /// `out` must hold the largest part the caller accepts. A part that declares more than
     /// `out.len()` bytes fails with [`DecodeError::OutputTooSmall`] before any data is written.
+    /// Bytes of `out` past the decoded length are unspecified: a vector kernel may write there
+    /// before it learns the article is short.
     pub fn feed(&mut self, input: &[u8], out: &mut [u8]) -> Result<Feed, DecodeError> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
@@ -292,7 +343,16 @@ impl Decoder {
         let room = self.limit.min(out.len());
         let mut at = usize::try_from(self.produced).unwrap_or(usize::MAX);
         let mut used = 0;
-        for &b in input {
+        if let Some(run) = self.engine.decode(input, out, room, at) {
+            at = run.at;
+            used = run.used;
+            if run.mode != Mode::Line {
+                self.mode = run.mode;
+                self.produced = u64::try_from(at).unwrap_or(u64::MAX);
+                return used;
+            }
+        }
+        for &b in input.get(used..).unwrap_or_default() {
             match b {
                 b'\n' => {
                     self.mode = Mode::Start;

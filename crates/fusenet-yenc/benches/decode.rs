@@ -1,11 +1,13 @@
-//! Scalar decode throughput on one ~700 KiB article, the typical usenet segment size.
-//!
-//! This is a baseline for the SIMD work in M10, not a target.
+//! Decode throughput of every kernel this CPU supports on one ~700 KiB article, the typical
+//! usenet segment size. Throughput counts encoded bytes, and includes the CRC32 the decoder
+//! always computes.
+
+#![allow(clippy::unwrap_used)]
 
 use std::hint::black_box;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use fusenet_yenc::{Decoder, EncodeOptions, Status, encode_article};
+use fusenet_yenc::{Decoder, EncodeOptions, Kernel, Status, encode_article};
 
 const PAYLOAD_LEN: usize = 700 * 1024;
 
@@ -36,22 +38,25 @@ fn decode(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("decode_700k_article");
     group.throughput(Throughput::Bytes(article.len() as u64));
-    group.bench_function("scalar_one_chunk", |b| {
-        b.iter(|| {
-            let mut decoder = Decoder::new();
-            let feed = decoder.feed(black_box(&article), &mut out);
-            assert!(matches!(feed, Ok(f) if matches!(f.status, Status::Done(_))));
+    for kernel in Kernel::ALL.into_iter().filter(|k| k.is_supported()) {
+        let name = format!("{kernel:?}").to_lowercase();
+        group.bench_function(format!("{name}_one_chunk"), |b| {
+            b.iter(|| {
+                let mut decoder = Decoder::with_kernel(kernel).unwrap();
+                let feed = decoder.feed(black_box(&article), &mut out);
+                assert!(matches!(feed, Ok(f) if matches!(f.status, Status::Done(_))));
+            });
         });
-    });
-    group.bench_function("scalar_16k_chunks", |b| {
-        b.iter(|| {
-            let mut decoder = Decoder::new();
-            for chunk in black_box(&article).chunks(16 * 1024) {
-                assert!(decoder.feed(chunk, &mut out).is_ok());
-            }
-            assert!(decoder.finish().is_ok());
+        group.bench_function(format!("{name}_16k_chunks"), |b| {
+            b.iter(|| {
+                let mut decoder = Decoder::with_kernel(kernel).unwrap();
+                for chunk in black_box(&article).chunks(16 * 1024) {
+                    assert!(decoder.feed(chunk, &mut out).is_ok());
+                }
+                assert!(decoder.finish().is_ok());
+            });
         });
-    });
+    }
     group.finish();
 }
 
