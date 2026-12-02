@@ -22,5 +22,9 @@ criterion.workspace = true
 fusenet-testserver.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+[[bench]]
+name = "download"
+harness = false
+
 [lints]
 workspace = true
