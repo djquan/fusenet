@@ -11,7 +11,7 @@ What fusenet costs and how fast it is, measured on one machine, with the command
 | Machine | Apple M4 Max, 12 performance and 4 efficiency cores, 64 GiB, internal SSD (APFS) |
 | OS | macOS 27.2.1 (26B131) |
 | Rust | 1.98.0, release profile of the workspace |
-| fusenet | this branch; for the end-to-end comparison, this branch with main at `3db4234` (M10b's GF kernels and the DoD 7 fix) applied, so repair runs on the SIMD kernels |
+| fusenet | the pipelining branch (`28ca140`); for the end-to-end comparison, that branch with commit `3db4234` (the GF SIMD kernels and the DoD 7 fix) applied, so repair runs on the SIMD kernels. Both are merged in the commit that adds this document. |
 | SABnzbd | 5.1.3 (macOS app), its own par2cmdline-turbo 1.4.0 and its own unrar |
 | NZBGet | 26.3 (Homebrew), `UnrarCmd` set to unrar 7.23 |
 | par2cmdline-turbo | 1.5.0 (for the PAR2 repair row, from M10b) |
@@ -26,13 +26,10 @@ The machine was shared: other agents' builds and fuzzers ran at the same time. E
 | Saturate 1 Gbps (about 115 MB/s) with less than one core for network and decode | 0.11 cores at 111 MB/s decoded (115 MB/s on the wire), 1 to 50 connections; 0.99 to 1.08 CPU s per GB, 9 runs | Met, by a factor of nine. See [CPU at line rate](#cpu-at-line-rate). |
 | yEnc SIMD decode within 25% of rapidyenc | Decode only: 0.715 of rapidyenc measured, about 0.80 inferred; decode with CRC: 1.6x rapidyenc (M10a, 2026-12-02, 61 interleaved rounds, one performance core) | Not met as measured (0.715 against 0.75); likely met on decode alone. See [Component numbers](#component-numbers). |
 | PAR2 verify disk-bound on SSD | About 800 MiB/s for one file, 98% of the single-thread MD5 ceiling; about 6 GiB/s for 8 files (M6, 2026-12-01, one criterion run) | Met for many files; one large file is bound by MD5 on one core, not by the disk. |
-| PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | See the placeholder below | M10b's numbers go here. |
+| PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | 10 GiB in 10 files, 5 MiB slices, 102 of 2040 slices zeroed, 128 recovery blocks; verify + repair + verify from the page cache, 16 threads each. Median wall time fusenet against par2cmdline-turbo 1.5.0 in three campaigns: 16.7 s vs 30.7 s (3 runs each, load 8 to 56), 23.1 s vs 55.6 s (5 runs each, load 5 to 56), 41.1 s vs 69.0 s (3 runs each, load 8 to 22). Turbo used less CPU (103 to 178 s against 148 to 194 s). NEON `mul_acc` kernel 20.6 to 21.2 GiB/s on one thread, compute bound (M10b, 2026-12-02) | Met: 0.41x to 0.60x of turbo's wall time. The machine was never below load 4 during a full run, so no unloaded number exists. |
 | Resident memory flat, under 200 MB at 50 connections, whatever the NZB size | 50 GB post, 50 connections: peak 134 MB in each of 3 runs (133.6 to 134.2), level at about 132 MB from the fourth second on; 5 GB post: 54 to 87 MB (3 runs), which ends before the plateau | Met. See [Memory](#memory). |
 | RAR decompression within 1.5x of unrar | 1.08x to 1.37x unrar's wall time on M8b's corpora (2026-12-01, best of 7, noise 10 to 25%). On the 4 GB compressed post below: fusenet's extract stage 8.7 s against `unrar x` 5.4 s median (5.3 to 6.4, 3 runs), 1.6x | Met on M8b's corpora; missed on the large compressed post, where unrar uses two cores and fusenet one. See [the comparison](#end-to-end-comparison). |
 | Startup to first byte under 2 s for a 100k-segment NZB | 200k-segment NZB (14 MB): `job` event 0.048 to 0.049 s after the process starts, first progress line with bytes 0.299 to 0.300 s (3 runs; progress is published every 250 ms, so the first byte came sooner) | Met, with twice the segments. |
-
-<!-- M10b (GF SIMD) results: the lead adds the PAR2 repair row here. -->
-> **Placeholder, PAR2 repair (M10b).** The GF(2^16) SIMD work lands its own numbers: 10 GB set, 5% damage, verify + repair + verify against par2cmdline-turbo 1.5.0, median and spread, threads, and the limiter. Until then this row is unjudged here.
 
 ## Pipelining
 
