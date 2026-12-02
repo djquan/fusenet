@@ -13,4 +13,6 @@ mod filters;
 mod huffman;
 mod window;
 
+#[cfg(test)]
+pub(crate) use decoder::FilterCounts;
 pub(crate) use decoder::Unpack5;

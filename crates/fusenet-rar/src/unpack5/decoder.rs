@@ -52,6 +52,16 @@ pub(crate) struct FilterCounts {
     pub(crate) arm: u64,
 }
 
+#[cfg(test)]
+impl FilterCounts {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.delta += other.delta;
+        self.x86 += other.x86;
+        self.x86_with_jumps += other.x86_with_jumps;
+        self.arm += other.arm;
+    }
+}
+
 struct Tables {
     code_lengths: Table,
     literals: Table,
@@ -129,6 +139,12 @@ impl Unpack5 {
             #[cfg(test)]
             filter_counts: FilterCounts::default(),
         }
+    }
+
+    /// The filters run since the last call.
+    #[cfg(test)]
+    pub(crate) fn take_filter_counts(&mut self) -> FilterCounts {
+        std::mem::take(&mut self.filter_counts)
     }
 
     /// Decodes one entry, writing exactly `unpacked_size` bytes to `out`.

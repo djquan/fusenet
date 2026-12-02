@@ -61,6 +61,9 @@ pub struct Archive<R> {
     /// The entry the live unpacker last decoded to the end, which is the state a solid entry
     /// that follows it continues from. `None` when there is none or a decode failed.
     decoded: Option<usize>,
+    /// Filters run by every unpacker this archive has used, for the corpus coverage test.
+    #[cfg(test)]
+    filter_totals: crate::unpack5::FilterCounts,
 }
 
 /// The decompressor of the archive's format, with the history of the entries decoded so far.
@@ -172,6 +175,8 @@ impl<R: Read + Seek> Archive<R> {
             keys,
             unpacker: None,
             decoded: None,
+            #[cfg(test)]
+            filter_totals: crate::unpack5::FilterCounts::default(),
         })
     }
 
@@ -326,6 +331,11 @@ impl<R: Read + Seek> Archive<R> {
             .get_or_insert_with(|| Unpacker::Rar5(Unpack5::new(dictionary, version)));
         let mut packed = PackedReader::new(&mut self.volumes, &record.parts, decryptor);
         let result = unpacker.unpack(&mut packed, entry.unpacked_size, entry.solid, out);
+        #[cfg(test)]
+        {
+            let Unpacker::Rar5(unpack) = unpacker;
+            self.filter_totals.add(unpack.take_filter_counts());
+        }
         result.map_err(|e| {
             packed.failure.take().unwrap_or(match e {
                 RarError::Corrupt { volume: 0, reason } => RarError::Corrupt {
@@ -832,4 +842,71 @@ fn read_part<R: Read>(reader: &mut R, buf: &mut [u8], volume: usize) -> Result<(
             RarError::Io(e)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::path::Path;
+
+    use super::*;
+    use crate::unpack5::FilterCounts;
+
+    fn filters_run(case: &str, password: Option<&str>) -> FilterCounts {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/rar")
+            .join(case);
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap() != "expected.sha256")
+            .collect();
+        paths.sort();
+        let volumes = paths.iter().map(|p| File::open(p).unwrap()).collect();
+        let options = OpenOptions {
+            password: password.map(str::to_owned),
+            dictionary_cap: u64::MAX,
+        };
+        let mut archive = Archive::open_with(volumes, &options).unwrap();
+        for index in 0..archive.entries().len() {
+            archive.extract(index, &mut io::sink()).unwrap();
+        }
+        archive.filter_totals
+    }
+
+    /// The corpus is only evidence for a filter if the filter actually ran. This fails if a
+    /// regenerated fixture stops triggering the filter its name promises.
+    #[test]
+    fn the_corpus_runs_every_filter() {
+        let x86 = filters_run("rar5-filter-x86", None);
+        assert!(x86.x86_with_jumps > 0, "{x86:?}");
+        let calls = filters_run("rar5-filter-x86-calls", None);
+        assert!(calls.x86 > 0, "{calls:?}");
+        for case in [
+            "rar5-filter-delta-audio",
+            "rar5-filter-delta-bitmap",
+            "rar5-filter-delta-2ch",
+            "rar5-filter-delta-3ch",
+            "rar5-filter-delta-4ch",
+        ] {
+            let delta = filters_run(case, None);
+            assert!(delta.delta > 0, "{case}: {delta:?}");
+        }
+        // rar never writes the ARM filter; the hand-written stream is the only way to run it.
+        let crafted = filters_run("rar5-crafted-filters", None);
+        assert!(
+            crafted.arm > 0 && crafted.delta > 0 && crafted.x86 > 0 && crafted.x86_with_jumps > 0,
+            "{crafted:?}"
+        );
+        // Filters inside a solid chain and inside encrypted, split and ring-wrapping archives.
+        for case in ["rar5-solid-mixed", "rar5-dict-128k", "rar5-solid-dict128k"] {
+            let counts = filters_run(case, None);
+            assert!(
+                counts.delta + counts.x86_with_jumps > 0,
+                "{case}: {counts:?}"
+            );
+        }
+        let encrypted = filters_run("rar5-compressed-encrypted", Some("secret"));
+        assert!(encrypted.x86_with_jumps > 0, "{encrypted:?}");
+    }
 }

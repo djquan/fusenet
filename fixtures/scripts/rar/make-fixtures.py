@@ -15,9 +15,17 @@ Content files are written to a scratch directory and archived from there:
   text.txt    20000 bytes of repeated text (compressible)
   tree/       directories, an empty directory, nested files
   link        symlink to alpha.bin
+  words.txt, words2.txt, x86.bin, audio16.bin, audio24.bin, audio8.bin, bitmap.bin, zeros.bin,
+  pattern.bin, random.bin, tiny-*       inputs for the compressed corpus, from corpus.py
+  far.bin     (only when a case needs it) 130 MiB of zeros between two copies of a marker
+  pages.bin   (only when a case needs it) 64 MiB: 16384 pages of 4 KiB drawn from 256
+  huge.bin    (only when a case needs it) 4.4 GiB of zeros between two markers; the case that uses
+              it needs that much temporary disk space and a few minutes
 
 Each non-error case also gets expected.sha256, written from `unrar x` output: the oracle, not
-this crate. With --rows the script prints the fixtures/README.md table rows and runs nothing.
+this crate. Hand-written streams (`craft5.py`, `corpus.py`) are checked the same way: whatever
+unrar extracts from them is the expectation. With --rows the script prints the
+fixtures/README.md table rows and runs nothing.
 """
 import glob
 import hashlib
@@ -28,6 +36,11 @@ import subprocess
 import sys
 import tempfile
 import zlib
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import corpus  # noqa: E402
+import craft5  # noqa: E402
 
 HOME = os.path.expanduser("~")
 RAR7 = os.environ.get("RAR7", f"{HOME}/.local/opt/rar-7.23/rar")
@@ -71,6 +84,19 @@ def write_content(root: str) -> None:
     put("tree/dir-a/sub/file2.bin", stream("file2", 1500))
     os.makedirs(os.path.join(root, "tree/empty-dir"), exist_ok=True)
     os.symlink("alpha.bin", os.path.join(root, "link"))
+    put("words.txt", corpus.words_text("words", 300_000))
+    put("words2.txt", corpus.words_text("words2", 120_000))
+    put("x86.bin", corpus.x86_code("x86", 200_000))
+    put("audio16.bin", corpus.audio("audio16", 150_000, 2, 16))
+    put("audio24.bin", corpus.audio("audio24", 100_000, 2, 24))
+    put("audio8.bin", corpus.audio("audio8", 80_000, 1, 8))
+    put("bitmap.bin", corpus.bitmap("bitmap", 150_000))
+    put("zeros.bin", bytes(3_000_000))
+    put("pattern.bin", (b"abcdefghij" * 200_000))
+    put("random.bin", corpus.noise("random", 100_000))
+    put("tiny-1.bin", b"Z")
+    put("tiny-100.txt", text(100))
+    put("tiny-2k.txt", text(2000))
     # rar stores directory and link times too, so pin them for stable archive bytes.
     for base, dirs, _ in os.walk(root):
         for name in dirs:
@@ -121,6 +147,69 @@ BUILT = [
      f"Encrypted headers across five volumes, each with its own encryption header; password `{PASSWORD}`"),
     ("rar5-encrypted-headers-blake2sp", "rar7", f"a -m0 -ep -htb -hp{PASSWORD} OUT/archive.rar big.bin",
      f"Encrypted headers with BLAKE2sp hashes; password `{PASSWORD}`"),
+    # ---- compressed RAR 5.0 corpus ----
+    ('rar5-method-1', "rar7", 'a -m1 -ep OUT/archive.rar words.txt',
+     'Method 1 (fastest) on 300 KB of text'),
+    ('rar5-method-2', "rar7", 'a -m2 -ep OUT/archive.rar words.txt',
+     'Method 2 (fast) on 300 KB of text'),
+    ('rar5-method-3', "rar7", 'a -m3 -ep OUT/archive.rar words.txt',
+     'Method 3 (normal) on 300 KB of text'),
+    ('rar5-method-4', "rar7", 'a -m4 -ep OUT/archive.rar words.txt',
+     'Method 4 (good) on 300 KB of text'),
+    ('rar5-method-5', "rar7", 'a -m5 -ep OUT/archive.rar words.txt',
+     'Method 5 (best) on 300 KB of text'),
+    ('rar5-dict-128k', "rar7", 'a -m3 -md128k -ep OUT/archive.rar words.txt x86.bin',
+     '128 KiB dictionary over 600 KB of data, so the window wraps; decoders use at least 256 KiB'),
+    ('rar5-dict-4m', "rar7", 'a -m3 -md4m -ep OUT/archive.rar words.txt bitmap.bin',
+     '4 MiB requested over 500 KB of data: rar records the 512 KiB it needs'),
+    ('rar5-dict-256m-small-data', "rar7", 'a -m3 -md256m -ep OUT/archive.rar words.txt',
+     '256 MiB requested over 300 KB of data: rar records 512 KiB, not 256 MiB'),
+    ('rar5-dict-256m', "rar7", 'a -m3 -md256m -ep OUT/archive.rar far.bin',
+     'A real 256 MiB dictionary: 136 MB of zeros between two copies of a 3000-byte marker, so the second is a match 130 MiB back; the archive is 10 KB'),
+    ('rar5-dict-4608m-version1', "rar7", 'a -m1 -md8g -ep OUT/archive.rar huge.bin',
+     'Algorithm version 1 with a 4.5 GiB dictionary: 4.7 GB of zeros between two markers, a match 4.7 GB back (distance slots 64 and up); needs a raised dictionary cap and a 4.7 GB window, so its extraction test is ignored by default'),
+    ('rar5-bench-64m', "rar7", 'a -m3 -ep OUT/archive.rar pages.bin',
+     '64 MiB of 4 KiB pages drawn from a set of 256, which the decompression benchmark extracts: 256 literal pages and 16384 long matches in a 1.1 MB archive'),
+    ('rar5-solid-mixed', "rar7", 'a -s -m3 -ep OUT/archive.rar words.txt words2.txt x86.bin audio16.bin bitmap.bin random.bin zeros.bin',
+     'Solid archive of text, x86 code, audio, a bitmap, incompressible and constant data; later entries match earlier ones'),
+    ('rar5-solid-dict128k', "rar7", 'a -s -m3 -md128k -ep OUT/archive.rar words.txt words2.txt x86.bin',
+     'Solid archive whose window wraps while it moves from one entry to the next'),
+    ('rar5-solid-m5', "rar7", 'a -s -m5 -ep OUT/archive.rar words.txt words2.txt x86.bin',
+     'Solid archive at method 5'),
+    ('rar5-compressed-multivolume', "rar7", 'a -m3 -ep -v64k OUT/archive.rar words.txt',
+     'Compressed entry split across `.partN.rar` volumes; blocks straddle the volume boundaries'),
+    ('rar5-solid-multivolume', "rar7", 'a -s -m3 -ep -v100k OUT/archive.rar words.txt words2.txt x86.bin',
+     'Solid chain across volumes'),
+    ('rar5-compressed-encrypted', "rar7", f'a -m3 -ep -p{PASSWORD} OUT/archive.rar words.txt x86.bin',
+     f'Compressed and encrypted data, plain headers; password `{PASSWORD}`'),
+    ('rar5-compressed-encrypted-headers', "rar7", f'a -m3 -ep -hp{PASSWORD} OUT/archive.rar words.txt',
+     f'Compressed data with encrypted headers; password `{PASSWORD}`'),
+    ('rar5-solid-encrypted', "rar7", f'a -s -m3 -ep -p{PASSWORD} OUT/archive.rar words.txt words2.txt x86.bin',
+     f'Solid chain of encrypted entries, each with its own salt and IV; password `{PASSWORD}`'),
+    ('rar5-compressed-encrypted-multivolume', "rar7", f'a -m3 -ep -v64k -p{PASSWORD} OUT/archive.rar words.txt',
+     f'Compressed, encrypted and split: one CBC stream across volumes; password `{PASSWORD}`'),
+    ('rar5-filter-x86', "rar7", 'a -m3 -ep OUT/archive.rar x86.bin',
+     'x86 code that rar filters with the E8/E9 filter'),
+    ('rar5-filter-x86-calls', "rar7", 'a -m3 -mcE+ -ep OUT/archive.rar x86.bin',
+     'x86 code forced through `-mcE+`, which rar writes as the E8-only filter'),
+    ('rar5-filter-delta-audio', "rar7", 'a -m3 -ep OUT/archive.rar audio16.bin audio24.bin audio8.bin',
+     '16-bit stereo, 24-bit stereo and 8-bit mono samples that rar filters with delta'),
+    ('rar5-filter-delta-bitmap', "rar7", 'a -m3 -ep OUT/archive.rar bitmap.bin',
+     '24-bit pixel rows that rar filters with delta'),
+    ('rar5-filter-delta-2ch', "rar7", 'a -m3 -mc2D+ -ep OUT/archive.rar audio16.bin',
+     'Delta filter forced to 2 channels'),
+    ('rar5-filter-delta-3ch', "rar7", 'a -m3 -mc3D+ -ep OUT/archive.rar bitmap.bin',
+     'Delta filter forced to 3 channels'),
+    ('rar5-filter-delta-4ch', "rar7", 'a -m3 -mc4D+ -ep OUT/archive.rar audio16.bin',
+     'Delta filter forced to 4 channels'),
+    ('rar5-data-constant', "rar7", 'a -m3 -ep OUT/archive.rar zeros.bin pattern.bin',
+     '3 MB of zeros and 2 MB of a ten-byte pattern: a handful of very long matches each'),
+    ('rar5-data-incompressible', "rar7", 'a -m3 -ep OUT/archive.rar random.bin',
+     'Random bytes at -m3: rar stores them, so the entry is method 0'),
+    ('rar5-data-tiny', "rar7", 'a -m3 -ep OUT/archive.rar tiny-1.bin tiny-100.txt tiny-2k.txt empty.dat',
+     'Entries of 1, 100 and 2000 bytes and an empty one, at -m3'),
+    ('rar5-data-tiny-solid', "rar7", 'a -s -m3 -ep OUT/archive.rar tiny-1.bin tiny-100.txt tiny-2k.txt empty.dat',
+     'The same tiny entries in a solid chain'),
     ("rar4-stored", "rar6", "a -ma4 -m0 -ep OUT/archive.rar alpha.bin beta.txt",
      "Single-volume stored RAR4"),
     ("rar4-stored-multivolume-old-naming", "rar6", "a -ma4 -m0 -ep -vn -v1k OUT/archive.rar alpha.bin beta.txt",
@@ -164,9 +253,18 @@ def first_volume(case_dir: str) -> str:
     raise SystemExit(f"no first volume in {case_dir}: {sorted(names)}")
 
 
+def sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 24):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def record_expected(case_dir: str, password) -> None:
     with tempfile.TemporaryDirectory() as out:
-        cmd = [UNRAR7, "x", "-idq", "-y", f"-p{password}" if password else "-p-",
+        # -md16g lifts unrar's own cap on the dictionary it will extract with.
+        cmd = [UNRAR7, "x", "-idq", "-y", "-md16g", f"-p{password}" if password else "-p-",
                first_volume(case_dir), out + "/"]
         subprocess.run(cmd, check=True)
         lines = []
@@ -175,14 +273,36 @@ def record_expected(case_dir: str, password) -> None:
                 path = os.path.join(base, name)
                 if os.path.islink(path):
                     continue
-                with open(path, "rb") as f:
-                    digest = hashlib.sha256(f.read()).hexdigest()
-                lines.append((os.path.relpath(path, out), f"{digest}  {os.path.relpath(path, out)}\n"))
+                rel = os.path.relpath(path, out)
+                lines.append((rel, f"{sha256_file(path)}  {rel}\n"))
         with open(os.path.join(case_dir, "expected.sha256"), "w") as f:
             f.writelines(line for _, line in sorted(lines))
 
 
+def write_big(content: str, name: str) -> None:
+    """Writes far.bin or huge.bin, which are too large to make for every run."""
+    path = os.path.join(content, name)
+    if os.path.exists(path):
+        return
+    with open(path, "wb") as f:
+        if name == "far.bin":
+            f.write(corpus.far_match("far"))
+        elif name == "pages.bin":
+            f.write(corpus.pages("pages"))
+        else:
+            marker = corpus.noise("huge", 3000)
+            f.write(marker)
+            zeros = bytes(1 << 20)
+            for _ in range(4500):
+                f.write(zeros)
+            f.write(marker)
+            f.write(corpus.noise("huge-tail", 500))
+
+
 def build(name, tool, args, content, out_root):
+    for big in ("far.bin", "huge.bin", "pages.bin"):
+        if big in args.split():
+            write_big(content, big)
     case_dir = os.path.join(out_root, name)
     shutil.rmtree(case_dir, ignore_errors=True)
     os.makedirs(case_dir)
@@ -200,6 +320,20 @@ def build(name, tool, args, content, out_root):
     if os.path.exists(comment):
         os.remove(comment)
     record_expected(case_dir, PASSWORDS.get(name))
+
+
+def build_crafted(name, out_root):
+    case_dir = os.path.join(out_root, name)
+    shutil.rmtree(case_dir, ignore_errors=True)
+    os.makedirs(case_dir)
+    if name in corpus.HOSTILE:
+        with open(os.path.join(case_dir, "archive.rar"), "wb") as f:
+            f.write(corpus.HOSTILE[name][0]())
+        return
+    builder, _ = corpus.CRAFTED[name]
+    with open(os.path.join(case_dir, "archive.rar"), "wb") as f:
+        f.write(craft5.archive(builder()))
+    record_expected(case_dir, None)
 
 
 # ---- derived fixtures: patched names and damaged copies ---------------------------------------
@@ -282,6 +416,32 @@ def cut(length: int) -> Op:
 DROP = Op(None, "left out")
 
 
+def first_data_offset(data: bytes) -> int:
+    """Where the first file entry's data starts in a RAR 5.0 volume."""
+    pos = 8
+    while pos < len(data):
+        size, body = vint(data, pos + 4)
+        kind, p = vint(data, body)
+        flags, p = vint(data, p)
+        data_size = 0
+        if flags & 1:
+            _, p = vint(data, p)
+        if flags & 2:
+            data_size, p = vint(data, p)
+        if kind == 2:
+            return body + size
+        pos = body + size + data_size
+    raise SystemExit("no file header")
+
+
+def flip_in_first_block(offset: int) -> Op:
+    """Flips a bit `offset` bytes into the first file's compressed data, which begins with the
+    first block's header."""
+    def apply(data: bytes) -> bytes:
+        return flip(first_data_offset(data) + offset).apply(data)
+    return Op(apply, f"bit 0 of byte {offset} of the first entry's compressed data flipped")
+
+
 def flip_first_encrypted_iv() -> Op:
     """Flips a bit in the first byte of the IV that precedes the first encrypted header, which
     the CBC decryption turns into a flipped bit in that header's CRC32."""
@@ -326,6 +486,22 @@ def derived_specs():
     multi5 = "rar5-stored-multivolume"
     multi4 = "rar4-stored-multivolume-old-naming"
     specs += [
+        ("rar5-damaged-compressed-flipped-data", "rar5-method-3", {"archive.rar": flip(40_000)},
+         "One bit flipped in the middle of the compressed data, which may decode to other bytes "
+         "or to nonsense, and must never pass the checksum"),
+        ("rar5-damaged-compressed-flipped-tables", "rar5-method-3", {"archive.rar": flip_in_first_block(9)},
+         "One bit flipped in the Huffman table definition at the start of the first block"),
+        ("rar5-damaged-compressed-flipped-block-header", "rar5-method-3",
+         {"archive.rar": flip_in_first_block(0)},
+         "One bit flipped in the first block's flags byte, which its checksum byte no longer matches"),
+        ("rar5-damaged-solid-flipped-data", "rar5-solid-m5", {"archive.rar": flip(30_000)},
+         "One bit flipped in the first entry of a solid chain, which every entry after it depends on"),
+        ("rar5-damaged-compressed-multivolume-flipped", "rar5-compressed-multivolume",
+         {"archive.part2.rar": flip(5_000)},
+         "One bit flipped in the compressed data of volume 2 of 5"),
+        ("rar5-damaged-compressed-encrypted-flipped", "rar5-compressed-encrypted-multivolume",
+         {"archive.part2.rar": flip(20_000)},
+         "One bit flipped in encrypted compressed data: CBC garbles the block and the next one"),
         ("rar5-damaged-truncated-volume", multi5, {"archive.part3.rar": cut(600)},
          "Volume 3 of 5 cut inside the file data"),
         ("rar5-damaged-flipped-data", multi5, {"archive.part2.rar": flip(700)},
@@ -384,6 +560,16 @@ def rows() -> None:
         lines.append((f"fixtures/rar/{name}/",
                       f"| `fixtures/rar/{name}/` | {text} | {command}, run in the content directory; "
                       f"`expected.sha256` from `unrar7 x -p<password> archive.rar out/` | {TOOL_LABEL[tool]} |"))
+    for name, (_, text) in corpus.CRAFTED.items():
+        lines.append((f"fixtures/rar/{name}/",
+                      f"| `fixtures/rar/{name}/` | {text} | written by `corpus.crafted_{name.split('crafted-')[1].replace('-', '_')}()` "
+                      f"through `craft5.archive()`; `expected.sha256` from `unrar7 x -md16g archive.rar out/` "
+                      f"| `craft5.py` + RAR 7.23 `unrar` |"))
+    for name, (builder, text) in corpus.HOSTILE.items():
+        lines.append((f"fixtures/rar/{name}/",
+                      f"| `fixtures/rar/{name}/` | {text}; extraction must fail | written by "
+                      f"`corpus.{builder.__name__}()` through `craft5.archive()`; no `expected.sha256` "
+                      f"| `craft5.py` |"))
     for name, src, ops, text in derived_specs():
         how = "; ".join(f"`{vol}` {op.how}" for vol, op in sorted(ops.items()))
         lines.append((f"fixtures/rar/{name}/",
@@ -406,6 +592,9 @@ def main() -> None:
         for name, tool, argv, _ in BUILT:
             if only is None or name in only:
                 build(name, tool, argv, content, out_root)
+    for name in [*corpus.CRAFTED, *corpus.HOSTILE]:
+        if only is None or name in only:
+            build_crafted(name, out_root)
     for spec in derived_specs():
         if only is None or spec[0] in only:
             build_derived(out_root, spec)
