@@ -235,6 +235,40 @@ fn the_input_that_hung_the_fuzzer_ends_in_an_error() {
     assert!(outcome.0 || outcome.1);
 }
 
+/// Symbol 256 and a 0 bit end the entry, whichever way the bit after says the next entry starts.
+/// unrar 6.24 and 7.23 stop the file there, so an entry that declares more is cut short.
+#[test]
+fn an_lz_end_marker_before_the_declared_size_is_an_early_end() {
+    for table_after_entry in [false, true] {
+        let mut s = Stream::new();
+        s.table();
+        s.literals(b"short");
+        s.end_of_block(false, table_after_entry);
+        if table_after_entry {
+            s.table();
+        }
+        s.literals(b", and more that is never read");
+        s.end_of_block(false, true);
+        let (packed, expected) = s.finish();
+        let err = decode_one(&packed, expected.len() as u64).unwrap_err();
+        assert!(corrupt(CorruptReason::Rar4EarlyEnd)(&err), "{err:?}");
+        assert_eq!(decode_one(&packed, 5).unwrap(), b"short");
+    }
+    // Symbol 256 and a 1 bit only start a new table.
+    let mut s = Stream::new();
+    s.table();
+    s.literals(b"short");
+    s.end_of_block(true, true);
+    s.table();
+    s.literals(b", and more in the next block");
+    s.end_of_block(false, true);
+    let (packed, expected) = s.finish();
+    assert_eq!(
+        decode_one(&packed, expected.len() as u64).unwrap(),
+        expected
+    );
+}
+
 #[test]
 fn repeating_with_no_previous_match_does_nothing() {
     let mut s = Stream::new();
