@@ -1,0 +1,849 @@
+//! Downloads through the real engine, from a real test server, over TCP and TLS.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use fusenet::{
+    CorruptReason, FileIndex, JobError, JobEvent, JobState, JobWarning, MissingReason, PostProcess,
+    SegmentIndex,
+};
+use fusenet_testserver::{ArticleSource, Faults};
+use support::*;
+
+fn expected(rig: &Rig, file: usize) -> [u8; 32] {
+    rig.source.expected_sha256(file).unwrap()
+}
+
+fn assert_all_files_identical(rig: &Rig) {
+    for (file, name) in rig.source_names().into_iter().enumerate() {
+        assert_eq!(
+            sha256_file(&rig.output(&name)),
+            expected(rig, file),
+            "{name}"
+        );
+    }
+}
+
+fn post_with_par2() -> ArticleSource {
+    files_source(
+        &[
+            ("movie.mkv", 450_000),
+            ("movie.par2", 6_000),
+            ("movie.vol000+02.par2", 120_000),
+            ("movie.nfo", 900),
+        ],
+        100_000,
+    )
+}
+
+#[tokio::test]
+async fn a_clean_multi_file_post_is_byte_identical_over_tcp_and_tls() {
+    for tls in [false, true] {
+        let source = files_source(
+            &[
+                ("movie.part1.rar", 1_234_567),
+                ("movie.part2.rar", 700_000),
+                ("movie.nfo", 1_500),
+                ("one-byte.bin", 1),
+                ("exact-multiple.bin", 300_000),
+            ],
+            100_000,
+        );
+        let rig = Rig::start(source, Faults::default(), tls, 4).await;
+        let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+        let report = result.unwrap();
+        assert_eq!(report.files.len(), 5, "tls {tls}");
+        assert!(report.missing.is_empty() && report.unlisted_segments == 0);
+        assert_all_files_identical(&rig);
+        assert_eq!(
+            states(&events),
+            [
+                (JobState::Queued, JobState::Downloading),
+                (JobState::Downloading, JobState::Completed)
+            ]
+        );
+        assert!(warnings(&events).is_empty(), "{:?}", warnings(&events));
+        let articles: u32 = (0..5)
+            .map(|file| rig.source.part_count(file).unwrap())
+            .sum();
+        assert_eq!(report.servers[0].articles_fetched, articles);
+        assert_eq!(report.servers[0].articles_missing, 0);
+        let wire = report.servers[0].bytes_fetched;
+        assert!((2_236_068..2_400_000).contains(&wire), "{wire}");
+        assert_eq!(rig.server.stats().total_bodies(), u64::from(articles));
+        assert!(!rig.scratch.work().join(report.id.to_string()).exists());
+        assert_eq!(report.output_dir, rig.scratch.out().join("job"));
+        rig.server.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn the_report_names_each_file_in_nzb_order_with_its_size_and_kind() {
+    let rig = Rig::plain(post_with_par2()).await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let listed: Vec<_> = report
+        .files
+        .iter()
+        .map(|file| {
+            (
+                file.file.get(),
+                file.path.file_name().unwrap().to_str().unwrap().to_owned(),
+                file.size,
+                file.kind,
+            )
+        })
+        .collect();
+    use fusenet::FileKind::{Par2Index, Par2Volume, Payload};
+    assert_eq!(
+        listed,
+        [
+            (0, "movie.mkv".to_owned(), 450_000, Payload),
+            (1, "movie.par2".to_owned(), 6_000, Par2Index),
+            (
+                2,
+                "movie.vol000+02.par2".to_owned(),
+                120_000,
+                Par2Volume {
+                    first_block: 0,
+                    blocks: 2
+                }
+            ),
+            (3, "movie.nfo".to_owned(), 900, Payload),
+        ]
+    );
+    assert!(report.files.iter().all(|file| file.path.is_file()));
+}
+
+#[tokio::test]
+async fn recovery_volumes_are_skipped_unless_the_job_wants_everything() {
+    let rig = Rig::plain(post_with_par2()).await;
+    let volume = rig.ids_of(2);
+    let (result, events) = rig.run_observed(PostProcess::Unpack).await;
+    let report = result.unwrap();
+    assert_eq!(report.files.len(), 3);
+    assert!(!rig.output("movie.vol000+02.par2").exists());
+    for id in &volume {
+        assert_eq!(rig.server.stats().body_count(id), 0, "{id}");
+    }
+    assert_eq!(report.skipped.len(), 1);
+    assert_eq!(report.skipped[0].file, FileIndex::new(2));
+    assert_eq!(report.skipped[0].recovery_blocks, 2);
+    assert_eq!(
+        report.skipped[0].name_guess.as_deref(),
+        Some("movie.vol000+02.par2")
+    );
+    assert!(
+        warnings(&events).contains(&JobWarning::PostProcessingUnavailable {
+            requested: PostProcess::Unpack
+        })
+    );
+    assert_eq!(report.files[0].file, FileIndex::new(0));
+    assert_eq!(sha256_file(&rig.output("movie.mkv")), expected(&rig, 0));
+    assert_eq!(sha256_file(&rig.output("movie.par2")), expected(&rig, 1));
+}
+
+#[tokio::test]
+async fn download_only_fetches_the_volumes_too_and_says_nothing_about_stages() {
+    let rig = Rig::plain(post_with_par2()).await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert!(report.skipped.is_empty());
+    assert_all_files_identical(&rig);
+    assert!(warnings(&events).is_empty());
+}
+
+#[tokio::test]
+async fn one_connection_fetches_the_par2_index_then_the_payload_in_order_and_volumes_last() {
+    let rig = Rig::start(post_with_par2(), Faults::default(), false, 1).await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let ids = |file| rig.ids_of(file);
+    let want: Vec<String> = [ids(1), ids(0), ids(3), ids(2)].concat();
+    assert_eq!(rig.server.stats().body_order, want);
+    assert_eq!(report.files.len(), 4);
+}
+
+#[tokio::test]
+async fn without_download_only_the_volumes_are_not_even_asked_for() {
+    let rig = Rig::start(post_with_par2(), Faults::default(), false, 1).await;
+    rig.run(PostProcess::Repair).await.unwrap();
+    let want: Vec<String> = [rig.ids_of(1), rig.ids_of(0), rig.ids_of(3)].concat();
+    assert_eq!(rig.server.stats().body_order, want);
+}
+
+#[tokio::test]
+async fn missing_articles_with_par2_in_the_post_still_complete_and_say_what_is_missing() {
+    let source = post_with_par2();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(0, 2), source.message_id(0, 4)].into(),
+            ..Faults::default()
+        },
+        false,
+        4,
+    )
+    .await;
+    let (result, events) = rig.run_observed(PostProcess::Repair).await;
+    let report = result.unwrap();
+    let missing: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.file.get(), m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        missing,
+        [
+            (0, 1, MissingReason::ArticleNotFound),
+            (0, 3, MissingReason::ArticleNotFound)
+        ]
+    );
+    assert_eq!(report.missing_segments(), 2);
+    assert_eq!(report.servers[0].articles_missing, 2);
+    let from_events: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::SegmentMissing {
+                file,
+                segment,
+                reason,
+            } => Some((file.get(), segment.get(), *reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(from_events.len(), 2);
+    assert!(from_events.iter().all(|e| missing.contains(e)));
+    let file = std::fs::read(rig.output("movie.mkv")).unwrap();
+    let whole = source.read(0, 0..450_000).unwrap();
+    assert_eq!(file.len(), whole.len());
+    assert_eq!(file[..100_000], whole[..100_000]);
+    assert_eq!(file[100_000..200_000], vec![0; 100_000][..]);
+    assert_eq!(file[200_000..300_000], whole[200_000..300_000]);
+    assert_eq!(file[300_000..400_000], vec![0; 100_000][..]);
+    assert_eq!(file[400_000..], whole[400_000..]);
+}
+
+#[tokio::test]
+async fn missing_articles_without_par2_fail_with_the_exact_count_and_keep_the_partial_files() {
+    let source = files_source(&[("a.bin", 450_000), ("b.bin", 200_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(0, 3), source.message_id(1, 1)].into(),
+            ..Faults::default()
+        },
+        false,
+        4,
+    )
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let id = handle.id();
+    let error = patiently(handle.wait()).await.unwrap_err();
+    let work_dir = rig.scratch.work().join(id.to_string());
+    match error {
+        JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            work_dir: kept,
+        } => {
+            assert_eq!((missing_segments, total_segments), (2, 7));
+            assert_eq!(kept, work_dir);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!rig.scratch.out().join("job").exists());
+    let kept = work_dir.join("files");
+    assert_eq!(
+        std::fs::metadata(kept.join("a.bin")).unwrap().len(),
+        450_000
+    );
+    assert_eq!(
+        std::fs::metadata(kept.join("b.bin")).unwrap().len(),
+        200_000
+    );
+    let a = std::fs::read(kept.join("a.bin")).unwrap();
+    assert_eq!(a[..200_000], source.read(0, 0..200_000).unwrap()[..]);
+    assert_eq!(a[200_000..300_000], vec![0; 100_000][..]);
+    assert!(work_dir.join("job.nzb").is_file());
+}
+
+#[tokio::test]
+async fn download_only_never_fails_for_missing_articles_it_reports_them() {
+    let source = files_source(&[("a.bin", 250_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(0, 2)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    assert_eq!(report.missing_segments(), 1);
+    assert!(rig.output("a.bin").is_file());
+}
+
+#[tokio::test]
+async fn a_segment_number_the_nzb_leaves_out_counts_as_missing() {
+    let source = files_source(&[("a.bin", 450_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let nzb = without_segments_containing(&rig.nzb(), &source.message_id(0, 3));
+    let (result, _) = rig
+        .run_nzb_observed(nzb.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (1, 0));
+    assert_eq!(report.missing_segments(), 1);
+    assert_eq!(rig.server.stats().body_count(&source.message_id(0, 3)), 0);
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let (result, _) = rig.run_nzb_observed(nzb, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            ..
+        } => {
+            assert_eq!((missing_segments, total_segments), (1, 5));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn corrupt_articles_are_missing_with_their_reason_and_the_job_goes_on() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let ids = (1..=5)
+        .map(|part| source.message_id(0, part))
+        .collect::<Vec<_>>();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            corrupt: [ids[0].clone()].into(),
+            bad_crc: [ids[1].clone()].into(),
+            truncate: [ids[3].clone()].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let reasons: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            (0, MissingReason::Corrupt(CorruptReason::CrcMismatch)),
+            (1, MissingReason::Corrupt(CorruptReason::CrcMismatch)),
+            (3, MissingReason::Corrupt(CorruptReason::SizeMismatch)),
+        ]
+    );
+    let file = std::fs::read(rig.output("a.bin")).unwrap();
+    let whole = source.read(0, 0..500_000).unwrap();
+    assert_eq!(file[200_000..300_000], whole[200_000..300_000]);
+    assert_eq!(file[400_000..], whole[400_000..]);
+    assert!(
+        rig.server.stats().connections_opened > 2,
+        "a corrupt article costs a reconnect"
+    );
+}
+
+#[tokio::test]
+async fn hostile_names_in_the_articles_never_leave_the_output_directory() {
+    let hostile = [
+        "../escape.bin",
+        "/etc/absolute.bin",
+        "sub/dir.bin",
+        "back\\slash.bin",
+        "..",
+    ];
+    let source = ArticleSource::Files {
+        files: hostile
+            .iter()
+            .enumerate()
+            .map(|(seed, name)| ((*name).to_owned(), noise(seed as u64 + 9, 150_000)))
+            .collect(),
+        part_size: 100_000,
+    };
+    let rig = Rig::plain(source.clone()).await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    let names: Vec<_> = report
+        .files
+        .iter()
+        .map(|file| file.path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["file-0", "file-1", "file-2", "file-3", "file-4"]);
+    for (file, name) in names.iter().enumerate() {
+        assert_eq!(sha256_file(&rig.output(name)), expected(&rig, file));
+    }
+    let job_dir = rig.scratch.out().join("job");
+    assert_eq!(std::fs::read_dir(&job_dir).unwrap().count(), 5);
+    assert_eq!(std::fs::read_dir(rig.scratch.out()).unwrap().count(), 1);
+    assert!(!rig.scratch.root.join("escape.bin").exists());
+    let unsafe_names = warnings(&events)
+        .into_iter()
+        .filter(|w| matches!(w, JobWarning::UnsafeFileName { .. }))
+        .count();
+    assert_eq!(unsafe_names, 5);
+}
+
+#[tokio::test]
+async fn a_name_with_a_nul_byte_gets_a_generated_name() {
+    let clean = files_source(&[("x.bin", 150_000)], 100_000);
+    let rig = Rig::start(
+        clean.clone(),
+        Faults {
+            wrong_name: clean
+                .message_id(0, 1)
+                .split('@')
+                .next()
+                .map(|_| {
+                    (1..=2)
+                        .map(|part| (clean.message_id(0, part), "nul\0byte.bin".to_owned()))
+                        .collect()
+                })
+                .unwrap(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    assert_eq!(report.files[0].path.file_name().unwrap(), "file-0");
+    assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
+}
+
+#[tokio::test]
+async fn files_that_share_a_name_get_numbered_names_and_none_overwrites_another() {
+    let source = ArticleSource::Files {
+        files: vec![
+            ("Same.bin".into(), noise(1, 120_000)),
+            ("same.BIN".into(), noise(2, 120_000)),
+            ("Same.bin".into(), noise(3, 120_000)),
+        ],
+        part_size: 100_000,
+    };
+    let rig = Rig::plain(source).await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let names: Vec<_> = report
+        .files
+        .iter()
+        .map(|file| file.path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["Same.bin", "same.1.BIN", "Same.2.bin"]);
+    for (file, file_report) in report.files.iter().enumerate() {
+        assert_eq!(sha256_file(&file_report.path), expected(&rig, file));
+    }
+}
+
+#[tokio::test]
+async fn the_majority_decides_the_size_and_the_outvoted_segment_is_rejected() {
+    for (lie, name) in [(150_000_u64 + 4096, "bigger"), (500_000, "much bigger")] {
+        let source = files_source(&[("a.bin", 450_000)], 100_000);
+        let first = source.message_id(0, 1);
+        let rig = Rig::start(
+            source.clone(),
+            Faults {
+                wrong_file_size: [(first.clone(), lie.max(450_001))].into(),
+                ..Faults::default()
+            },
+            false,
+            1,
+        )
+        .await;
+        let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+        let report = result.unwrap();
+        let size = std::fs::metadata(rig.output("a.bin")).unwrap().len();
+        assert_eq!(
+            size, 450_000,
+            "{name}: the lie was the first article, the file is still sized by the majority"
+        );
+        assert_eq!(report.files[0].size, 450_000);
+        let rejected: Vec<_> = report
+            .missing
+            .iter()
+            .map(|m| (m.segment.get(), m.reason))
+            .collect();
+        assert_eq!(rejected, [(0, MissingReason::Outlier)], "{name}");
+        assert!(warnings(&events).contains(&JobWarning::DisputedFileLayout {
+            file: FileIndex::new(0),
+            rejected_segments: 1
+        }));
+        assert!(events.contains(&JobEvent::SegmentMissing {
+            file: FileIndex::new(0),
+            segment: SegmentIndex::new(0),
+            reason: MissingReason::Outlier
+        }));
+    }
+}
+
+#[tokio::test]
+async fn a_lie_about_the_size_below_the_articles_own_range_is_a_corrupt_header() {
+    let source = files_source(&[("a.bin", 450_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            wrong_file_size: [(source.message_id(0, 3), 10)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let missing: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        missing,
+        [(2, MissingReason::Corrupt(CorruptReason::BadHeader))]
+    );
+}
+
+#[tokio::test]
+async fn the_majority_decides_the_name_too() {
+    let source = files_source(&[("true-name.bin", 450_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            wrong_name: [
+                (source.message_id(0, 2), "liar.bin".to_owned()),
+                (source.message_id(0, 3), "liar.bin".to_owned()),
+            ]
+            .into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    assert_eq!(report.files[0].path.file_name().unwrap(), "true-name.bin");
+    let rejected: Vec<_> = report.missing.iter().map(|m| m.segment.get()).collect();
+    assert_eq!(rejected, [1, 2]);
+    assert!(
+        report
+            .missing
+            .iter()
+            .all(|m| m.reason == MissingReason::Outlier)
+    );
+}
+
+#[tokio::test]
+async fn a_post_whose_articles_all_disagree_keeps_the_claim_of_its_first_segment() {
+    let source = files_source(&[("a.bin", 300_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            wrong_name: (1..=3)
+                .map(|part| (source.message_id(0, part), format!("claim-{part}.bin")))
+                .collect(),
+            ..Faults::default()
+        },
+        false,
+        1,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    assert_eq!(report.files[0].path.file_name().unwrap(), "claim-1.bin");
+    assert_eq!(report.missing.len(), 2);
+}
+
+#[tokio::test]
+async fn a_nzb_that_lists_articles_smaller_than_they_are_costs_a_few_refetches_not_a_failure() {
+    let source = files_source(&[("a.bin", 2_400_000), ("b.bin", 1_000)], 100_000);
+    let rig = Rig::start(source.clone(), Faults::default(), false, 4).await;
+    let nzb = with_listed_size(&rig.nzb(), 100);
+    let (result, events) = rig.run_nzb_observed(nzb, PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    assert_all_files_identical(&rig);
+    let refetched: Vec<_> = warnings(&events)
+        .into_iter()
+        .filter_map(|w| match w {
+            JobWarning::ArticleLargerThanListed { file, segment } => {
+                Some((file.get(), segment.get()))
+            }
+            _ => None,
+        })
+        .collect();
+    // Buffers come in 64 KiB classes at the least, so b.bin's one article fits. Once an article
+    // of a.bin has outgrown its listed size, the file's later articles get the bigger buffer
+    // at once: only the four fetches already under way pay for the lie.
+    assert!((1..=4).contains(&refetched.len()), "{refetched:?}");
+    assert!(refetched.iter().all(|&(file, _)| file == 0));
+    for &(_, segment) in &refetched {
+        let id = source.message_id(0, segment + 1);
+        assert_eq!(rig.server.stats().body_count(&id), 2, "{id}");
+    }
+    assert_eq!(
+        rig.server.stats().total_bodies(),
+        24 + 1 + refetched.len() as u64
+    );
+    assert!(
+        report.buffers.allocated <= report.buffers.limit,
+        "{:?}",
+        report.buffers
+    );
+}
+
+#[tokio::test]
+async fn an_nzb_that_lists_one_article_under_two_numbers_leaves_a_file_nobody_can_trust() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let duplicated = String::from_utf8(rig.nzb())
+        .unwrap()
+        .replace(&source.message_id(0, 4), &source.message_id(0, 3))
+        .into_bytes();
+    let (result, events) = rig
+        .run_nzb_observed(duplicated.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "every article arrived");
+    assert_eq!(report.unlisted_segments, 1);
+    assert_eq!(report.missing_segments(), 1);
+    assert!(
+        warnings(&events).contains(&JobWarning::InconsistentFileLayout {
+            file: FileIndex::new(0),
+            overlapping: true,
+            uncovered: true
+        })
+    );
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let (result, _) = rig.run_nzb_observed(duplicated, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 1),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_nzb_that_leaves_out_the_last_segment_without_saying_so_leaves_a_hole_that_is_counted() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let no_total = String::from_utf8(rig.nzb())
+        .unwrap()
+        .replace(" yEnc (1/5)", " yEnc");
+    let cut = without_segments_containing(no_total.as_bytes(), &source.message_id(0, 5));
+    let (result, events) = rig.run_nzb_observed(cut, PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (1, 0));
+    assert!(
+        warnings(&events).contains(&JobWarning::InconsistentFileLayout {
+            file: FileIndex::new(0),
+            overlapping: false,
+            uncovered: true
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_missing_article_is_one_explained_hole_and_not_an_inconsistent_file() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(0, 3)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (0, 1));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::InconsistentFileLayout { .. }))
+    );
+}
+
+#[tokio::test]
+async fn an_article_beyond_the_largest_accepted_size_is_corrupt_and_the_rest_is_fine() {
+    let source = ArticleSource::Files {
+        files: vec![("huge.bin".into(), noise(5, 17 * 1024 * 1024 + 4_000))],
+        part_size: 17 * 1024 * 1024,
+    };
+    let rig = Rig::plain(source).await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let missing: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        missing,
+        [(0, MissingReason::Corrupt(CorruptReason::TooLarge))]
+    );
+    assert_eq!(
+        rig.server.stats().body_count(&rig.source.message_id(0, 1)),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_wants_a_group_first_gets_one_from_the_nzb() {
+    let source = files_source(&[("a.bin", 250_000)], 100_000);
+    let rig = Rig::start(
+        source,
+        Faults {
+            require_group: Some(fusenet_testserver::GROUP.to_owned()),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    assert!(report.missing.is_empty());
+    assert_all_files_identical(&rig);
+    assert!(rig.server.stats().group_commands >= 1);
+}
+
+#[tokio::test]
+async fn progress_ends_complete_and_never_goes_backwards() {
+    let rig = Rig::plain(files_source(
+        &[("a.bin", 900_000), ("b.bin", 100_000)],
+        50_000,
+    ))
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let mut progress = handle.progress();
+    let first = progress.borrow().clone();
+    assert!(first.bytes_total >= 1_000_000 && first.bytes_done == 0);
+    assert_eq!(first.segments_total, 20);
+    let watcher = tokio::spawn(async move {
+        let mut last = 0;
+        let mut peak_connections = 0;
+        while progress.changed().await.is_ok() {
+            let now = progress.borrow().clone();
+            assert!(now.bytes_done >= last);
+            assert!(now.segments_done + now.segments_missing <= now.segments_total);
+            last = now.bytes_done;
+            peak_connections = peak_connections.max(now.connections_active);
+        }
+        peak_connections
+    });
+    let id = handle.id();
+    let final_progress = handle.progress();
+    patiently(handle.wait()).await.unwrap();
+    let last = final_progress.borrow().clone();
+    assert_eq!(last.state, JobState::Completed);
+    assert_eq!((last.bytes_total, last.bytes_done), (1_000_000, 1_000_000));
+    assert_eq!((last.segments_done, last.segments_missing), (20, 0));
+    assert_eq!(last.stage_fraction, None);
+    let peak = patiently(watcher).await.unwrap();
+    assert!((1..=4).contains(&peak), "{peak}");
+    assert_eq!(id, fusenet::JobId::from_nzb_bytes(&rig.nzb()));
+}
+
+#[tokio::test]
+async fn buffers_are_reused_so_a_long_post_allocates_a_few() {
+    let rig = Rig::plain(files_source(&[("a.bin", 6_000_000)], 20_000)).await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    assert_eq!(report.servers[0].articles_fetched, 300);
+    let buffers = report.buffers;
+    assert_eq!(buffers.limit, 12);
+    assert!(buffers.allocated <= buffers.limit, "{buffers:?}");
+    assert!(buffers.peak_in_use <= buffers.limit);
+    assert_eq!(
+        buffers.allocated_bytes,
+        u64::from(buffers.allocated) * 64 * 1024
+    );
+}
+
+#[tokio::test]
+async fn the_job_name_follows_the_documented_precedence_and_titles_cannot_escape() {
+    let source = files_source(&[("a.bin", 1_000)], 100_000);
+    let rig = Rig::plain(source).await;
+    let titled = String::from_utf8(rig.nzb()).unwrap().replacen(
+        "\n <file",
+        "\n <head><meta type=\"title\">My/Show: ../x</meta></head>\n <file",
+        1,
+    );
+    let options = |name: Option<&str>| fusenet::JobOptions {
+        name: name.map(str::to_owned),
+        source_name: Some("from-file{{pw}}.nzb".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..fusenet::JobOptions::new(rig.scratch.out())
+    };
+    let handle = rig
+        .engine
+        .submit(titled.clone().into_bytes(), options(None))
+        .await
+        .unwrap();
+    assert_eq!(handle.name(), "My_Show: .._x");
+    let report = patiently(handle.wait()).await.unwrap();
+    assert_eq!(report.name, "My_Show: .._x");
+    assert!(rig.scratch.out().join("My_Show: .._x/a.bin").is_file());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let handle = rig
+        .engine
+        .submit(titled.into_bytes(), options(Some("explicit")))
+        .await
+        .unwrap();
+    assert_eq!(handle.name(), "explicit");
+    patiently(handle.wait()).await.unwrap();
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let plain = rig.nzb();
+    let handle = rig.engine.submit(plain, options(None)).await.unwrap();
+    assert_eq!(handle.name(), "from-file");
+    patiently(handle.wait()).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_article_that_goes_on_far_past_its_part_is_cut_off_and_counted_corrupt() {
+    let source = files_source(&[("a.bin", 150_000)], 50_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            pad_body: [(source.message_id(0, 2), 5_000_000)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+    let missing: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        missing,
+        [(1, MissingReason::Corrupt(CorruptReason::TooLarge))]
+    );
+    assert!(
+        report.servers[0].bytes_fetched < 500_000,
+        "the endless article was read to its end: {} bytes",
+        report.servers[0].bytes_fetched
+    );
+    let file = std::fs::read(rig.output("a.bin")).unwrap();
+    let whole = source.read(0, 0..150_000).unwrap();
+    assert_eq!(file[..50_000], whole[..50_000]);
+    assert_eq!(file[100_000..], whole[100_000..]);
+}

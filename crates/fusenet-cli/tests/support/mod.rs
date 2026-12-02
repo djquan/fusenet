@@ -1,0 +1,359 @@
+//! The real `fusenet` binary against an in-process test server.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+pub mod json;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use fusenet_testserver::{ArticleSource, Faults, ServerConfig, TestServer};
+use json::Json;
+use sha2::{Digest, Sha256};
+
+pub const USER: &str = "tester";
+pub const PASSWORD: &str = "correct horse battery staple";
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+pub struct Scratch {
+    pub root: PathBuf,
+}
+
+impl Scratch {
+    pub fn new(name: &str) -> Self {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "cli-{name}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Self { root }
+    }
+
+    pub fn work(&self) -> PathBuf {
+        self.root.join("work")
+    }
+
+    pub fn out(&self) -> PathBuf {
+        self.root.join("out")
+    }
+
+    pub fn nzb(&self) -> PathBuf {
+        self.root.join("post.nzb")
+    }
+
+    pub fn config(&self) -> PathBuf {
+        self.root.join("config.toml")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+pub fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+pub fn files_source(files: &[(&str, usize)], part_size: usize) -> ArticleSource {
+    ArticleSource::Files {
+        files: files
+            .iter()
+            .enumerate()
+            .map(|(seed, (name, len))| ((*name).to_owned(), noise(seed as u64 + 1, *len)))
+            .collect(),
+        part_size,
+    }
+}
+
+pub fn sha256_file(path: &Path) -> [u8; 32] {
+    Sha256::digest(std::fs::read(path).unwrap()).into()
+}
+
+pub fn fusenet_binary() -> &'static str {
+    env!("CARGO_BIN_EXE_fusenet")
+}
+
+pub fn ca_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/nntp/tls/ca.pem")
+}
+
+/// What a test varies in the config file.
+pub struct Setup {
+    pub tls: bool,
+    pub connections: u16,
+    pub password: Password,
+    /// Extra lines at the end of the `[[server]]` table.
+    pub extra: String,
+}
+
+pub enum Password {
+    Right,
+    Wrong,
+    Env(&'static str),
+    None,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            tls: false,
+            connections: 4,
+            password: Password::Right,
+            extra: String::new(),
+        }
+    }
+}
+
+pub fn write_config(scratch: &Scratch, port: u16, setup: &Setup) -> PathBuf {
+    let login = match setup.password {
+        Password::Right => format!("username = \"{USER}\"\npassword = \"{PASSWORD}\"\n"),
+        Password::Wrong => format!("username = \"{USER}\"\npassword = \"wrong\"\n"),
+        Password::Env(name) => format!("username = \"{USER}\"\npassword_env = \"{name}\"\n"),
+        Password::None => String::new(),
+    };
+    let ca = if setup.tls {
+        format!("ca_file = \"{}\"\n", ca_path().display())
+    } else {
+        String::new()
+    };
+    let text = format!(
+        "work_dir = \"{}\"\n\n[[server]]\nhost = \"127.0.0.1\"\nport = {port}\ntls = {}\nconnections = {}\n{login}{ca}{}",
+        scratch.work().display(),
+        setup.tls,
+        setup.connections,
+        setup.extra,
+    );
+    let path = scratch.config();
+    std::fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    path
+}
+
+pub struct Rig {
+    pub server: TestServer,
+    pub source: ArticleSource,
+    pub scratch: Scratch,
+    pub tls: bool,
+}
+
+impl Rig {
+    pub async fn start(source: ArticleSource, faults: Faults, tls: bool) -> Self {
+        let server = TestServer::start(ServerConfig {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            tls,
+            faults,
+            ..ServerConfig::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let scratch = Scratch::new("rig");
+        std::fs::write(scratch.nzb(), source.nzb("news.test")).unwrap();
+        Self {
+            server,
+            source,
+            scratch,
+            tls,
+        }
+    }
+
+    pub async fn plain(source: ArticleSource) -> Self {
+        Self::start(source, Faults::default(), false).await
+    }
+
+    pub fn setup(&self) -> Setup {
+        Setup {
+            tls: self.tls,
+            ..Setup::default()
+        }
+    }
+
+    pub fn config(&self, setup: &Setup) -> PathBuf {
+        write_config(&self.scratch, self.server.addr().port(), setup)
+    }
+
+    /// `fusenet download post.nzb -o out --config <config> <extra>` with `--json`.
+    pub async fn download(&self, extra: &[&str]) -> Run {
+        let config = self.config(&self.setup());
+        self.download_with(&config, extra, &[]).await
+    }
+
+    pub async fn download_with(&self, config: &Path, extra: &[&str], env: &[(&str, &str)]) -> Run {
+        let mut args: Vec<String> = vec![
+            "download".into(),
+            self.scratch.nzb().display().to_string(),
+            "-o".into(),
+            self.scratch.out().display().to_string(),
+            "--config".into(),
+            config.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        run_binary(
+            args,
+            env.iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+        )
+        .await
+    }
+
+    pub fn output(&self, name: &str) -> PathBuf {
+        self.scratch.out().join("post").join(name)
+    }
+
+    pub fn expected(&self, file: usize) -> [u8; 32] {
+        self.source.expected_sha256(file).unwrap()
+    }
+}
+
+pub struct Run {
+    pub output: Output,
+}
+
+impl Run {
+    pub fn code(&self) -> i32 {
+        self.output.status.code().unwrap_or(-1)
+    }
+
+    pub fn stdout(&self) -> &str {
+        std::str::from_utf8(&self.output.stdout).unwrap()
+    }
+
+    pub fn stderr(&self) -> &str {
+        std::str::from_utf8(&self.output.stderr).unwrap()
+    }
+
+    /// stdout read as JSON lines. Panics if a line is not JSON.
+    pub fn events(&self) -> Vec<Json> {
+        self.stdout().lines().map(Json::parse).collect()
+    }
+
+    pub fn last_event(&self) -> Json {
+        self.events().pop().expect("no events")
+    }
+}
+
+pub async fn run_binary(args: Vec<String>, env: Vec<(String, String)>) -> Run {
+    let output = tokio::task::spawn_blocking(move || {
+        Command::new(fusenet_binary())
+            .args(&args)
+            .env_remove("FUSENET_TEST_PASSWORD")
+            .envs(env)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    Run { output }
+}
+
+/// What a test tells a followed child to do after an event.
+pub enum Signal {
+    Continue,
+    Interrupt,
+}
+
+/// A child that was followed to its end.
+pub struct Followed {
+    pub code: Option<i32>,
+    /// Every stdout line, parsed, with the time since the child started.
+    pub events: Vec<(std::time::Duration, Json)>,
+    /// The child's resident set in KiB, sampled about every 60 ms.
+    pub rss_kib: Vec<(std::time::Duration, u64)>,
+}
+
+/// Runs `fusenet <args>` with piped stdout, calls `react` on every JSON line, samples the
+/// child's memory meanwhile, and returns when the child exits. Blocks: call it from
+/// `spawn_blocking`.
+#[cfg(unix)]
+pub fn follow(args: Vec<String>, mut react: impl FnMut(&Json) -> Signal) -> Followed {
+    use std::io::{BufRead, BufReader};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    let started = Instant::now();
+    let mut child = Command::new(fusenet_binary())
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id().to_string();
+    let running = Arc::new(AtomicBool::new(true));
+    let sampler = {
+        let (running, pid) = (Arc::clone(&running), pid.clone());
+        std::thread::spawn(move || {
+            let mut samples = Vec::new();
+            while running.load(Ordering::Relaxed) {
+                let output = Command::new("ps")
+                    .args(["-o", "rss=", "-p", &pid])
+                    .output()
+                    .unwrap();
+                if let Ok(kib) = String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .parse::<u64>()
+                {
+                    samples.push((started.elapsed(), kib));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            samples
+        })
+    };
+    let mut events = Vec::new();
+    let mut interrupted = false;
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let Ok(line) = line else { break };
+        let event = Json::parse(&line);
+        if !interrupted && matches!(react(&event), Signal::Interrupt) {
+            let status = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+            assert!(status.success());
+            interrupted = true;
+        }
+        events.push((started.elapsed(), event));
+    }
+    let status = child.wait().unwrap();
+    running.store(false, Ordering::Relaxed);
+    Followed {
+        code: status.code(),
+        events,
+        rss_kib: sampler.join().unwrap(),
+    }
+}
+
+impl Rig {
+    /// The arguments of `fusenet download` for this rig, with `--json`.
+    pub fn download_args(&self, config: &Path, extra: &[&str]) -> Vec<String> {
+        let mut args: Vec<String> = vec![
+            "download".into(),
+            self.scratch.nzb().display().to_string(),
+            "-o".into(),
+            self.scratch.out().display().to_string(),
+            "--config".into(),
+            config.display().to_string(),
+            "--json".into(),
+        ];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        args
+    }
+}

@@ -211,6 +211,32 @@ async fn counts_requests_per_message_id_and_connections() {
 }
 
 #[tokio::test]
+async fn remembers_the_order_of_the_first_body_requests() {
+    let server = open().await;
+    let source = files();
+    let mut client = Client::connect(&server).await;
+    client.status().await;
+    let wanted = [
+        source.message_id(1, 1),
+        source.message_id(0, 3),
+        "nope@nowhere".to_owned(),
+        source.message_id(0, 1),
+    ];
+    for id in &wanted {
+        client.send(&format!("BODY <{id}>")).await;
+        if client.status().await.0 == 222 {
+            client.block().await;
+        }
+    }
+    client
+        .send(&format!("STAT <{}>", source.message_id(0, 2)))
+        .await;
+    client.status().await;
+    assert_eq!(server.stats().body_order, wanted);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn authentication_follows_rfc_4643() {
     let server = start(ServerConfig {
         credentials: Some(("alice".into(), "s3cret word".into())),
@@ -462,6 +488,40 @@ async fn a_body_fault_damages_only_its_own_article() {
     client.send(&format!("BODY <{other}>")).await;
     assert_eq!(client.status().await.0, 222);
     assert_eq!(client.block().await, source.article(0, 2).unwrap());
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_lying_begin_line_changes_the_declared_size_and_name_of_its_article_only() {
+    let source = files();
+    let (id, other) = (source.message_id(0, 2), source.message_id(0, 3));
+    let server = start(ServerConfig {
+        faults: Faults {
+            wrong_file_size: [(id.clone(), 4096)].into(),
+            wrong_name: [(id.clone(), "../liar.bin".to_owned())].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(source.clone())
+    })
+    .await;
+    let mut client = Client::connect(&server).await;
+    client.status().await;
+    client.send(&format!("BODY <{id}>")).await;
+    assert_eq!(client.status().await.0, 222);
+    let body = client.block().await;
+    let mut out = vec![0; 1000];
+    let feed = Decoder::new().feed(&body, &mut out).unwrap();
+    let Status::Done(part) = feed.status else {
+        panic!("body not complete");
+    };
+    assert_eq!(
+        (part.file_size, part.name.as_slice()),
+        (4096, &b"../liar.bin"[..])
+    );
+    assert_eq!(&out[..part.len], &source.read(0, 1000..2000).unwrap()[..]);
+    client.send(&format!("BODY <{other}>")).await;
+    assert_eq!(client.status().await.0, 222);
+    assert_eq!(client.block().await, source.article(0, 3).unwrap());
     server.shutdown().await;
 }
 

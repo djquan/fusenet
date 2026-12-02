@@ -12,6 +12,19 @@ fusenet-yenc.workspace = true
 fusenet-nntp.workspace = true
 fusenet-par2.workspace = true
 fusenet-rar.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+fusenet-testserver.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bench]]
+name = "download"
+harness = false
 
 [lints]
 workspace = true

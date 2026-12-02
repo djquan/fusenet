@@ -1,0 +1,158 @@
+//! The messages the tasks of one job exchange. There is no shared state: the scheduler task
+//! owns the segment table, each connection task owns its socket, each writer thread owns its
+//! file handles, and these types are all that cross between them.
+
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use fusenet_nntp::ArticleId;
+use tokio::sync::oneshot;
+
+use crate::buffers::Buffer;
+use crate::events::{MissingReason, ServerFailure};
+use crate::ids::FileIndex;
+use crate::segments::SegRef;
+
+/// Which connection task. Dense, so the scheduler indexes a vector with it.
+pub(crate) type ConnId = usize;
+
+/// What the articles of a file claim about it. Segments of one file vote on these, and the
+/// majority decides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileFacts {
+    /// `None` when the name is not one safe path component.
+    pub(crate) name: Option<String>,
+    pub(crate) size: u64,
+}
+
+/// A segment for a connection to fetch, with the buffer to decode it into.
+#[derive(Debug)]
+pub(crate) struct Assignment {
+    pub(crate) segment: SegRef,
+    pub(crate) article: ArticleId,
+    pub(crate) group: Option<Arc<str>>,
+    /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
+    pub(crate) multi_segment: bool,
+    pub(crate) buffer: Buffer,
+}
+
+/// How a connection finished the segment it had.
+#[derive(Debug)]
+pub(crate) enum Finished {
+    /// Decoded; the buffer is on its way to a writer.
+    Decoded {
+        segment: SegRef,
+        facts: FileFacts,
+        /// Where in the file the bytes go.
+        offset: u64,
+        /// Decoded bytes.
+        len: usize,
+        /// Bytes read from the socket.
+        wire_bytes: u64,
+        /// Whether the article outgrew the buffer the NZB's size asked for.
+        refetched: bool,
+    },
+    /// No bytes for the file; the buffer comes back unused.
+    Missing {
+        segment: SegRef,
+        reason: MissingReason,
+        buffer: Buffer,
+        wire_bytes: u64,
+    },
+}
+
+/// A connection task that stopped on its own.
+#[derive(Debug)]
+pub(crate) struct ConnectionLost {
+    pub(crate) failure: ServerFailure,
+    /// The segment it was fetching, with its buffer, to hand to another connection.
+    pub(crate) in_flight: Option<(SegRef, Buffer)>,
+}
+
+/// A request to a job's scheduler from the caller.
+#[derive(Debug)]
+pub(crate) enum Control {
+    Pause(oneshot::Sender<()>),
+    Resume(oneshot::Sender<()>),
+    Cancel(oneshot::Sender<()>),
+}
+
+/// Everything the scheduler hears.
+#[derive(Debug)]
+pub(crate) enum Inbound {
+    /// A connection opened.
+    Connected {
+        conn: ConnId,
+    },
+    /// A connection closed but its task lives on.
+    Disconnected {
+        conn: ConnId,
+    },
+    /// A connection task has nothing to do, and says how it finished its last segment.
+    Ready {
+        conn: ConnId,
+        finished: Option<Finished>,
+    },
+    /// A connection task ended.
+    ConnectionEnded {
+        conn: ConnId,
+        lost: ConnectionLost,
+    },
+    Written(WriteReport),
+    Finalized(FinalizeReport),
+    Control(Control),
+}
+
+/// A write that failed, with the file it was for.
+#[derive(Debug)]
+pub(crate) struct WriteFailure {
+    pub(crate) path: PathBuf,
+    pub(crate) source: io::Error,
+}
+
+/// Bytes for a writer to put in a file.
+#[derive(Debug)]
+pub(crate) struct WriteJob {
+    pub(crate) segment: SegRef,
+    /// The file size the article declared, used to size the file when it is created.
+    pub(crate) file_size: u64,
+    /// Where in the file the bytes go.
+    pub(crate) offset: u64,
+    /// How many bytes of the buffer to write.
+    pub(crate) len: usize,
+    pub(crate) buffer: Buffer,
+}
+
+#[derive(Debug)]
+pub(crate) enum WriterCommand {
+    Write(WriteJob),
+    /// All segments of the file are in: set its final size and give it its final name.
+    Finalize {
+        file: FileIndex,
+        name: String,
+        size: u64,
+    },
+}
+
+#[derive(Debug)]
+pub(crate) struct WriteReport {
+    pub(crate) segment: SegRef,
+    /// Bytes the writer was asked to write.
+    pub(crate) len: usize,
+    pub(crate) buffer: Buffer,
+    pub(crate) result: Result<(), WriteFailure>,
+}
+
+#[derive(Debug)]
+pub(crate) struct FinalizeReport {
+    pub(crate) file: FileIndex,
+    pub(crate) result: Result<FinalFile, WriteFailure>,
+}
+
+/// Where a finished file is.
+#[derive(Debug)]
+pub(crate) struct FinalFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
+}

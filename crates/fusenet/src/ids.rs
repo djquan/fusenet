@@ -1,0 +1,118 @@
+//! Newtypes for the identifiers that all look like integers or byte strings.
+
+use std::fmt;
+
+use sha2::{Digest, Sha256};
+
+/// Identifies a job: the SHA-256 of the NZB bytes, so submitting the same NZB again names the
+/// same work directory.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct JobId([u8; 32]);
+
+impl JobId {
+    /// The id of the job an NZB with these exact bytes makes.
+    pub fn from_nzb_bytes(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+
+    /// The raw digest.
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "JobId({self})")
+    }
+}
+
+macro_rules! index_newtype {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub struct $name(u32);
+
+        impl $name {
+            /// Wraps a position.
+            pub const fn new(index: u32) -> Self {
+                Self(index)
+            }
+
+            /// The position as a number.
+            pub const fn get(self) -> u32 {
+                self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}", self.0)
+            }
+        }
+    };
+}
+
+index_newtype!(
+    /// A server's position in [`Config::servers`](crate::Config::servers).
+    ServerId
+);
+index_newtype!(
+    /// A file's position in the NZB's file list, [`Nzb::files`](crate::nzb::Nzb::files). It
+    /// stays the file's identity when the file is renamed.
+    FileIndex
+);
+index_newtype!(
+    /// A segment's zero-based position in [`NzbFile::segments`](crate::nzb::NzbFile::segments),
+    /// which is sorted by segment number. It is not the segment number the NZB prints.
+    SegmentIndex
+);
+
+impl FileIndex {
+    pub(crate) fn index(self) -> usize {
+        self.get() as usize
+    }
+}
+
+impl SegmentIndex {
+    pub(crate) fn index(self) -> usize {
+        self.get() as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_id_is_the_sha256_of_the_bytes_in_hex() {
+        let id = JobId::from_nzb_bytes(b"abc");
+        assert_eq!(
+            id.to_string(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(format!("{id:?}"), format!("JobId({id})"));
+    }
+
+    #[test]
+    fn the_same_bytes_name_the_same_job_and_other_bytes_do_not() {
+        assert_eq!(JobId::from_nzb_bytes(b"x"), JobId::from_nzb_bytes(b"x"));
+        assert_ne!(JobId::from_nzb_bytes(b"x"), JobId::from_nzb_bytes(b"y"));
+    }
+
+    #[test]
+    fn indices_round_trip_and_print_as_numbers() {
+        assert_eq!(FileIndex::new(7).get(), 7);
+        assert_eq!(SegmentIndex::new(3).index(), 3);
+        assert_eq!(ServerId::new(1).to_string(), "1");
+    }
+}

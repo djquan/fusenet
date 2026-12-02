@@ -1,6 +1,10 @@
 //! The `fusenet` command-line binary: a thin consumer of the `fusenet` engine crate.
 
+mod config;
+mod download;
+mod exit;
 mod inspect;
+mod json;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -9,18 +13,23 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 
 /// Exit code for an unreadable or invalid input file. Clap uses it for usage errors too.
-const EXIT_USAGE: u8 = 2;
-const EXIT_IO: u8 = 7;
+const EXIT_USAGE: u8 = exit::USAGE;
+const EXIT_IO: u8 = exit::IO;
 
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Log what the engine does to stderr: once for info, twice for debug, three times for trace.
+    #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Download the files of an NZB.
+    Download(download::DownloadArgs),
     /// Print a summary of an NZB: files, sizes, PAR2 blocks, groups and warnings.
     Inspect {
         /// The NZB file to read.
@@ -30,7 +39,9 @@ enum Command {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    init_logging(cli.verbose);
     match cli.command {
+        Command::Download(args) => download::run(args),
         Command::Inspect { file } => match inspect::run(&file) {
             Ok(report) => match std::io::stdout().lock().write_all(report.as_bytes()) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -45,4 +56,17 @@ fn main() -> ExitCode {
             }
         },
     }
+}
+
+fn init_logging(verbosity: u8) {
+    let level = match verbosity {
+        0 => tracing::Level::WARN,
+        1 => tracing::Level::INFO,
+        2 => tracing::Level::DEBUG,
+        _ => tracing::Level::TRACE,
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .init();
 }

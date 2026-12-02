@@ -10,7 +10,7 @@ use tokio::io::{
 };
 use tokio::net::TcpStream;
 
-use crate::faults::Faults;
+use crate::faults::{BODY_ORDER_LIMIT, Faults};
 use crate::server::Shared;
 use crate::tamper;
 
@@ -231,6 +231,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             return Ok(Flow::Continue);
         };
         self.shared.record(|stats| {
+            if body && stats.body_order.len() < BODY_ORDER_LIMIT {
+                stats.body_order.push(id.to_owned());
+            }
             let counts = if body {
                 &mut stats.bodies
             } else {
@@ -282,11 +285,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
         faults: &Faults,
     ) -> io::Result<Flow> {
         let mut payload = article;
+        let rewrites_begin =
+            faults.wrong_file_size.contains_key(id) || faults.wrong_name.contains_key(id);
+        let padded = faults.pad_body.get(id).copied();
         if faults.corrupt.contains(id)
             || faults.bad_crc.contains(id)
             || faults.truncate.contains(id)
+            || rewrites_begin
+            || padded.is_some()
         {
             let mut copy = payload.as_ref().clone();
+            if let Some(extra) = padded {
+                tamper::pad(&mut copy, extra);
+            }
+            if rewrites_begin {
+                let name = faults.wrong_name.get(id).map(String::as_bytes);
+                tamper::rewrite_begin(&mut copy, faults.wrong_file_size.get(id).copied(), name);
+            }
             if faults.corrupt.contains(id) {
                 tamper::corrupt(&mut copy);
             }

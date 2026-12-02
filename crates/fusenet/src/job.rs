@@ -1,0 +1,117 @@
+//! The caller's side of a running job.
+
+use std::sync::{Mutex, PoisonError};
+
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+
+use crate::error::JobError;
+use crate::events::{JobEvent, JobWarning, Progress};
+use crate::ids::JobId;
+use crate::messages::{Control, Inbound};
+use crate::report::JobReport;
+
+/// A handle to a job the engine runs. Dropping it does not stop the job.
+pub struct JobHandle {
+    pub(crate) id: JobId,
+    pub(crate) name: String,
+    pub(crate) progress: watch::Receiver<Progress>,
+    pub(crate) first_events: Mutex<Option<broadcast::Receiver<JobEvent>>>,
+    pub(crate) events: broadcast::WeakSender<JobEvent>,
+    pub(crate) control: mpsc::Sender<Inbound>,
+    pub(crate) outcome: oneshot::Receiver<Result<JobReport, JobError>>,
+}
+
+impl std::fmt::Debug for JobHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobHandle")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl JobHandle {
+    /// The job's id, the SHA-256 of its NZB.
+    pub fn id(&self) -> JobId {
+        self.id
+    }
+
+    /// The job's name: the directory its files land in under the output directory.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The latest progress snapshot. The receiver always holds a value, so reading is cheap
+    /// and never waits.
+    pub fn progress(&self) -> watch::Receiver<Progress> {
+        self.progress.clone()
+    }
+
+    /// The job's events. The first call returns a receiver that starts at the job's first
+    /// event, however early it ran; later calls return receivers that start at the event
+    /// being sent when they are made.
+    pub fn events(&self) -> EventReceiver {
+        let first = self
+            .first_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let receiver = first.or_else(|| self.events.upgrade().map(|sender| sender.subscribe()));
+        EventReceiver { receiver }
+    }
+
+    /// Stops handing out articles. The fetches under way finish. Returns when the job has
+    /// paused, or at once if the job is over.
+    pub async fn pause(&self) {
+        self.control(Control::Pause).await;
+    }
+
+    /// Continues a paused job.
+    pub async fn resume(&self) {
+        self.control(Control::Resume).await;
+    }
+
+    /// Stops the job and deletes its work directory. [`wait`](Self::wait) then returns
+    /// [`JobError::Cancelled`]. A job that has fetched everything and is moving its files
+    /// into the output directory finishes the move first and then completes.
+    pub async fn cancel(&self) {
+        self.control(Control::Cancel).await;
+    }
+
+    async fn control(&self, make: fn(oneshot::Sender<()>) -> Control) {
+        let (ack, acknowledged) = oneshot::channel();
+        if self.control.send(Inbound::Control(make(ack))).await.is_ok() {
+            let _ = acknowledged.await;
+        }
+    }
+
+    /// Waits for the job to end.
+    pub async fn wait(self) -> Result<JobReport, JobError> {
+        self.outcome.await.unwrap_or_else(|_| {
+            Err(JobError::Internal(
+                "the job's task ended without a result".into(),
+            ))
+        })
+    }
+}
+
+/// A job's events, in the order they happened.
+#[derive(Debug)]
+pub struct EventReceiver {
+    receiver: Option<broadcast::Receiver<JobEvent>>,
+}
+
+impl EventReceiver {
+    /// The next event, or `None` once the job is over and every event has been read. A
+    /// receiver that falls too far behind gets [`JobWarning::EventsDropped`] in place of what
+    /// it missed.
+    pub async fn recv(&mut self) -> Option<JobEvent> {
+        match self.receiver.as_mut()?.recv().await {
+            Ok(event) => Some(event),
+            Err(broadcast::error::RecvError::Lagged(count)) => {
+                Some(JobEvent::Warning(JobWarning::EventsDropped { count }))
+            }
+            Err(broadcast::error::RecvError::Closed) => None,
+        }
+    }
+}

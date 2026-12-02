@@ -1,0 +1,121 @@
+//! What a finished job reports.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fusenet_nzb::FileKind;
+
+use crate::events::MissingReason;
+use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
+
+/// The outcome of a job that did not fail.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct JobReport {
+    /// The job.
+    pub id: JobId,
+    /// The job's name, the last component of [`output_dir`](Self::output_dir).
+    pub name: String,
+    /// The directory the files are in.
+    pub output_dir: PathBuf,
+    /// The files that were written, in NZB order. A file with no usable segment is not here.
+    pub files: Vec<OutputFile>,
+    /// Files the job chose not to fetch.
+    pub skipped: Vec<SkippedFile>,
+    /// Segments that are not in their files.
+    pub missing: Vec<MissingSegment>,
+    /// Segments that are missing though no listed segment says so: numbers the NZB leaves out
+    /// between the ones it lists, and one for each file whose articles overlapped or left bytes
+    /// unwritten with nothing missing to explain it.
+    pub unlisted_segments: u32,
+    /// What each server delivered.
+    pub servers: Vec<ServerReport>,
+    /// How long each stage took.
+    pub timings: StageTimings,
+    /// What the buffer pool allocated.
+    pub buffers: BufferStats,
+}
+
+impl JobReport {
+    /// Segments that are not in their files, listed or not.
+    pub fn missing_segments(&self) -> u32 {
+        u32::try_from(self.missing.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(self.unlisted_segments)
+    }
+}
+
+/// A file in the output directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutputFile {
+    /// The file's position in the NZB.
+    pub file: FileIndex,
+    /// Where it is.
+    pub path: PathBuf,
+    /// Its size in bytes, as the articles declared it.
+    pub size: u64,
+    /// What the NZB's subject suggests it is. A guess.
+    pub kind: FileKind,
+}
+
+/// A file the job did not fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SkippedFile {
+    /// The file's position in the NZB.
+    pub file: FileIndex,
+    /// The name the NZB's subject suggests.
+    pub name_guess: Option<String>,
+    /// PAR2 recovery blocks the file would have added. Post-processing fetches such a file
+    /// when verification finds damage it can repair.
+    pub recovery_blocks: u32,
+}
+
+/// A segment that is not in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MissingSegment {
+    /// The file it belongs to.
+    pub file: FileIndex,
+    /// Its position in the file.
+    pub segment: SegmentIndex,
+    /// Why it is missing.
+    pub reason: MissingReason,
+}
+
+/// What one server delivered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerReport {
+    /// The server.
+    pub server: ServerId,
+    /// Articles that arrived intact.
+    pub articles_fetched: u32,
+    /// Articles that were missing or damaged.
+    pub articles_missing: u32,
+    /// Bytes read from the socket for article bodies, before decoding.
+    pub bytes_fetched: u64,
+}
+
+/// How long each stage took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct StageTimings {
+    /// From the first connection to the last file in its place.
+    pub download: Duration,
+}
+
+/// What the buffer pool allocated, to show that the download reuses its memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct BufferStats {
+    /// Buffers the pool allocated over the whole job.
+    pub allocated: u32,
+    /// Their total size in bytes.
+    pub allocated_bytes: u64,
+    /// The most buffers in use at once.
+    pub peak_in_use: u32,
+    /// The pool's limit on buffers in use.
+    pub limit: u32,
+}
