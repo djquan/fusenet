@@ -3,8 +3,12 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use fusenet::{ByteRate, Config, Credentials, ServerConfig, TlsMode, TlsRoots};
+use fusenet::{
+    ByteRate, Config, ConfigError, Credentials, Engine, ServerConfig, TlsMode, TlsRoots,
+};
 use serde::Deserialize;
+
+use crate::exit::{self, Failure};
 
 /// What the file may say. Unknown keys are errors: a typo must not silently turn a setting off.
 #[derive(Debug, Deserialize)]
@@ -184,6 +188,16 @@ fn server_config(
             .map_err(|error| anyhow!("ca_file {}: {error}", path.display()))?;
     }
     Ok(config)
+}
+
+/// Starts the engine on a loaded config, or says what in the file at `path` is wrong.
+pub fn start(config: Config, path: &Path) -> std::result::Result<Engine, Failure> {
+    Engine::new(config).map_err(|error| start_error(&error, path))
+}
+
+pub fn start_error(error: &ConfigError, path: &Path) -> Failure {
+    let _ = path;
+    Failure::new(exit::USAGE, "config", error.to_string())
 }
 
 #[cfg(unix)]

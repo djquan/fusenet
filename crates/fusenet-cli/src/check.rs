@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
-use fusenet::{Config, Engine, ServerCheck, ServerFailure};
+use fusenet::{Config, ServerCheck, ServerFailure, ServerId};
 
-use crate::config::{Env, load};
-use crate::exit;
+use crate::config::{Env, load, start};
+use crate::exit::{self, Failure};
 use crate::json::Object;
 
 #[derive(Debug, Args)]
@@ -24,7 +24,7 @@ pub struct CheckArgs {
 }
 
 /// What one server answered, as the `status` of a `server` event.
-fn status(outcome: &Result<(), ServerFailure>) -> &'static str {
+pub fn status(outcome: &Result<(), ServerFailure>) -> &'static str {
     match outcome {
         Ok(()) => "ok",
         Err(ServerFailure::AuthFailed(_)) => "auth_failed",
@@ -50,6 +50,27 @@ fn certificate_hint(outcome: &Result<(), ServerFailure>) -> Option<&'static str>
         ),
         _ => None,
     }
+}
+
+/// What a person reads about one server.
+pub fn server_line(
+    server: ServerId,
+    address: &str,
+    outcome: &Result<(), ServerFailure>,
+    millis: u128,
+) -> String {
+    let line = format!(
+        "server {server} {address}: {} ({millis} ms)",
+        describe(outcome)
+    );
+    match certificate_hint(outcome) {
+        Some(hint) => format!("{line}\n  {hint}"),
+        None => line,
+    }
+}
+
+pub fn unusable(failed: usize, servers: usize) -> String {
+    format!("fusenet: {failed} of {servers} servers cannot be used")
 }
 
 fn address(config: &Config, check: &ServerCheck) -> String {
@@ -81,21 +102,31 @@ async fn check(args: &CheckArgs) -> u8 {
         Some(path) => path.clone(),
         None => match env.default_config_path() {
             Ok(path) => path,
-            Err(error) => return fail(args, &format!("{error:#}")),
+            Err(error) => {
+                return fail(
+                    args,
+                    &Failure::new(exit::USAGE, "config", format!("{error:#}")),
+                );
+            }
         },
     };
     let lookup = |name: &str| std::env::var(name).ok();
     let loaded = match load(&path, &env, &lookup) {
         Ok(loaded) => loaded,
-        Err(error) => return fail(args, &format!("{error:#}")),
+        Err(error) => {
+            return fail(
+                args,
+                &Failure::new(exit::USAGE, "config", format!("{error:#}")),
+            );
+        }
     };
     for warning in &loaded.warnings {
         eprintln!("warning: {warning}");
     }
     let config = loaded.config;
-    let engine = match Engine::new(config.clone()) {
+    let engine = match start(config.clone(), &path) {
         Ok(engine) => engine,
-        Err(error) => return fail(args, &error.to_string()),
+        Err(failure) => return fail(args, &failure),
     };
     let checks = engine.check_servers().await;
     let failed = checks.iter().filter(|check| check.outcome.is_err()).count();
@@ -114,13 +145,9 @@ async fn check(args: &CheckArgs) -> u8 {
             println!("{}", line.finish());
         } else {
             println!(
-                "server {} {host}: {} ({millis} ms)",
-                check.server,
-                describe(&check.outcome)
+                "{}",
+                server_line(check.server, &host, &check.outcome, millis)
             );
-            if let Some(hint) = certificate_hint(&check.outcome) {
-                println!("  {hint}");
-            }
         }
     }
     let code = if failed == 0 { exit::OK } else { exit::SERVER };
@@ -135,27 +162,16 @@ async fn check(args: &CheckArgs) -> u8 {
                 .finish()
         );
     } else if failed > 0 {
-        eprintln!(
-            "fusenet: {failed} of {} servers cannot be used",
-            checks.len()
-        );
+        eprintln!("{}", unusable(failed, checks.len()));
     }
     code
 }
 
-fn fail(args: &CheckArgs, message: &str) -> u8 {
+fn fail(args: &CheckArgs, failure: &Failure) -> u8 {
     if args.json {
-        println!(
-            "{}",
-            Object::new()
-                .str("event", "failed")
-                .str("error", "config")
-                .str("message", message)
-                .uint("exit_code", u64::from(exit::USAGE))
-                .finish()
-        );
+        println!("{}", failure.json());
     } else {
-        eprintln!("fusenet: {message}");
+        eprintln!("{}", failure.text());
     }
-    exit::USAGE
+    failure.code
 }

@@ -1,0 +1,661 @@
+//! Every failure message the CLI prints, rendered as a person sees it, compared with
+//! `tests/messages.txt`. A change to any message shows up as a diff of that file in review.
+//!
+//! Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change.
+
+use std::fmt::Write as _;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+use fusenet::nzb::ParseError;
+use fusenet::{
+    ConfigError, ExtractFailure, JobError, JobId, RarCorruption, RarUnsupported, RepairFailure,
+    ServerFailure, ServerId, SubmitError, UnsupportedReason,
+};
+
+use crate::config::{Env, load, parse_rate, start};
+use crate::exit::{self, Failure};
+
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/messages.txt");
+
+struct List {
+    text: String,
+    scratch: PathBuf,
+}
+
+impl List {
+    fn section(&mut self, title: &str) {
+        let _ = write!(self.text, "\n# {title}\n");
+    }
+
+    fn failure(&mut self, case: &str, failure: &Failure) {
+        let _ = write!(
+            self.text,
+            "\n## {case}\nexit {} {}\n{}\n",
+            failure.code,
+            failure.kind,
+            failure.text()
+        );
+    }
+
+    fn line(&mut self, case: &str, text: &str) {
+        let _ = write!(self.text, "\n## {case}\n{text}\n");
+    }
+
+    fn finish(self) -> String {
+        let scratch = self.scratch.display().to_string();
+        self.text
+            .replace(&scratch, "$SCRATCH")
+            .trim_start()
+            .to_owned()
+    }
+}
+
+fn scratch() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fusenet-cli-messages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn env() -> Env {
+    Env {
+        home: Some("/home/me".into()),
+        xdg_config_home: None,
+        xdg_state_home: None,
+    }
+}
+
+/// Loads `text` as a config file and starts an engine on it, the way both commands do.
+fn configure(dir: &Path, name: &str, text: &str) -> Result<(), Failure> {
+    let path = dir.join(format!("{name}.toml"));
+    std::fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let loaded = load(&path, &env(), &|_| None)
+        .map_err(|error| Failure::new(exit::USAGE, "config", format!("{error:#}")))?;
+    start(loaded.config, &path).map(drop)
+}
+
+fn config_cases(list: &mut List) {
+    list.section("config file");
+    let dir = list.scratch.join("config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = load(&dir.join("absent.toml"), &env(), &|_| None)
+        .err()
+        .unwrap();
+    list.failure(
+        "the file does not exist",
+        &Failure::new(exit::USAGE, "config", format!("{missing:#}")),
+    );
+    let nowhere = Env {
+        home: None,
+        xdg_config_home: None,
+        xdg_state_home: None,
+    };
+    let unplaced = nowhere.default_config_path().err().unwrap();
+    list.failure(
+        "neither HOME nor XDG_CONFIG_HOME is set",
+        &Failure::new(exit::USAGE, "config", format!("{unplaced:#}")),
+    );
+    let server = "[[server]]\nhost = \"news.example\"\n";
+    let cases: &[(&str, String)] = &[
+        ("not TOML", "server = [".to_owned()),
+        ("an unknown key", format!("{server}conections = 4\n")),
+        (
+            "a server without a host",
+            "[[server]]\nport = 563\n".to_owned(),
+        ),
+        (
+            "both password and password_env",
+            format!("{server}username = \"u\"\npassword = \"p\"\npassword_env = \"P\"\n"),
+        ),
+        (
+            "password_env names an unset variable",
+            format!("{server}username = \"u\"\npassword_env = \"FUSENET_UNSET\"\n"),
+        ),
+        (
+            "a username without a password",
+            format!("{server}username = \"u\"\n"),
+        ),
+        (
+            "a password without a username",
+            format!("{server}password = \"p\"\n"),
+        ),
+        (
+            "ca_file without TLS",
+            format!("{server}tls = false\nca_file = \"ca.pem\"\n"),
+        ),
+        (
+            "ca_file does not exist",
+            format!("{server}ca_file = \"absent.pem\"\n"),
+        ),
+        (
+            "ca_file is not PEM",
+            format!("{server}ca_file = \"junk.pem\"\n"),
+        ),
+        (
+            "rate_limit has no number",
+            format!("rate_limit = \"fast\"\n{server}"),
+        ),
+        ("no server", "work_dir = \"/w\"\n".to_owned()),
+        ("an empty host", "[[server]]\nhost = \" \"\n".to_owned()),
+        ("no connections", format!("{server}connections = 0\n")),
+        ("pipeline depth 0", format!("{server}pipeline_depth = 0\n")),
+        (
+            "pipeline depth 65",
+            format!("{server}pipeline_depth = 65\n"),
+        ),
+        (
+            "a control character in the login",
+            format!("{server}username = \"u\"\npassword = \"p\\n\"\n"),
+        ),
+        (
+            "the second server is wrong",
+            format!("{server}{server}connections = 0\n"),
+        ),
+        (
+            "a host that is no TLS name",
+            "[[server]]\nhost = \"news example\"\n".to_owned(),
+        ),
+    ];
+    std::fs::write(dir.join("junk.pem"), "not a certificate").unwrap();
+    for (case, text) in cases {
+        let name = case.replace(' ', "-");
+        let failure = configure(&dir, &name, text)
+            .err()
+            .unwrap_or_else(|| Failure::new(exit::OK, "accepted", "the config was accepted"));
+        list.failure(case, &failure);
+    }
+    let homeless = Env {
+        home: None,
+        xdg_config_home: None,
+        xdg_state_home: None,
+    };
+    let path = dir.join("homeless.toml");
+    std::fs::write(&path, "work_dir = \"~/work\"\n").unwrap();
+    let error = load(&path, &homeless, &|_| None).err().unwrap();
+    list.failure(
+        "work_dir starts with ~ and HOME is not set",
+        &Failure::new(exit::USAGE, "config", format!("{error:#}")),
+    );
+    std::fs::write(&path, "[[server]]\nhost = \"h\"\n").unwrap();
+    let error = load(&path, &homeless, &|_| None).err().unwrap();
+    list.failure(
+        "no work_dir and HOME is not set",
+        &Failure::new(exit::USAGE, "config", format!("{error:#}")),
+    );
+    let many = (0..300).map(|_| server).collect::<String>();
+    list.failure(
+        "too many servers",
+        &configure(&dir, "many", &many).err().unwrap(),
+    );
+    list.failure(
+        "the post-processing threads cannot start",
+        &start_failure(ConfigError::Threads {
+            reason: "Resource temporarily unavailable (os error 35)".into(),
+        }),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let open = dir.join("open.toml");
+        std::fs::write(
+            &open,
+            "[[server]]\nhost = \"h\"\nusername = \"u\"\npassword = \"p\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let loaded = load(&open, &env(), &|_| None).unwrap();
+        list.line(
+            "warning: a password others can read",
+            &format!("warning: {}", loaded.warnings.join("\nwarning: ")),
+        );
+    }
+}
+
+/// The failure `start` reports for an error a config file cannot provoke on purpose.
+fn start_failure(error: ConfigError) -> Failure {
+    crate::config::start_error(&error, Path::new("$SCRATCH/config.toml"))
+}
+
+fn usage_cases(list: &mut List) {
+    list.section("usage");
+    for args in [
+        &["fusenet"][..],
+        &["fusenet", "download"],
+        &[
+            "fusenet",
+            "download",
+            "a.nzb",
+            "--no-unpack",
+            "--download-only",
+        ],
+        &["fusenet", "download", "a.nzb", "--bogus"],
+        &["fusenet", "frobnicate"],
+    ] {
+        let error = crate::Cli::try_parse_from(args).err().unwrap();
+        list.line(
+            &format!("{} (exit {})", args.join(" "), error.exit_code()),
+            error.render().to_string().trim_end(),
+        );
+    }
+    for rate in ["fast", "5 furlongs/s", "0", "1e400"] {
+        let error = parse_rate(rate).err().unwrap();
+        list.failure(
+            &format!("--rate {rate}"),
+            &Failure::new(exit::USAGE, "usage", format!("--rate: {error:#}")),
+        );
+    }
+    let absent = list.scratch.join("absent.nzb");
+    let error = std::fs::read(&absent).err().unwrap();
+    list.failure(
+        "the NZB file does not exist",
+        &crate::download::unreadable(&absent, &error),
+    );
+    let error = crate::inspect::run(&absent).err().unwrap();
+    list.line(
+        "inspect: the NZB file does not exist",
+        &format!("fusenet: {error:#}"),
+    );
+    let gzip = list.scratch.join("post.nzb.gz");
+    std::fs::write(&gzip, [0x1f, 0x8b, 8, 0]).unwrap();
+    let error = crate::inspect::run(&gzip).err().unwrap();
+    list.line("inspect: a gzip NZB", &format!("fusenet: {error:#}"));
+}
+
+fn submit_cases(list: &mut List) {
+    list.section("submit");
+    let path = PathBuf::from("/out/post");
+    let work = PathBuf::from("/work/0123abcd");
+    let parse = [
+        ParseError::Gzip,
+        ParseError::Xml {
+            position: 120,
+            message: "unexpected end of input".into(),
+        },
+        ParseError::NotNzb,
+        ParseError::NoFiles,
+    ];
+    for error in parse {
+        let case = format!("invalid NZB: {error:?}");
+        list.failure(&case, &Failure::submit(&SubmitError::InvalidNzb(error)));
+    }
+    let cases = [
+        ("NothingToDownload", SubmitError::NothingToDownload),
+        (
+            "OutputExists",
+            SubmitError::OutputExists { path: path.clone() },
+        ),
+        (
+            "WorkDirMismatch",
+            SubmitError::WorkDirMismatch {
+                path: work.clone(),
+                reason: "it holds another NZB".into(),
+            },
+        ),
+        ("WorkDirInUse", SubmitError::WorkDirInUse { path: work }),
+        (
+            "AlreadyRunning",
+            SubmitError::AlreadyRunning {
+                job: JobId::from_nzb_bytes(b"<nzb/>"),
+            },
+        ),
+        ("EngineShutDown", SubmitError::EngineShutDown),
+        (
+            "Io: permission denied",
+            SubmitError::Io {
+                path: path.clone(),
+                source: io::Error::from_raw_os_error(13),
+            },
+        ),
+        (
+            "Io: a file is in the way",
+            SubmitError::Io {
+                path,
+                source: io::Error::from_raw_os_error(20),
+            },
+        ),
+    ];
+    for (case, error) in cases {
+        list.failure(case, &Failure::submit(&error));
+    }
+}
+
+fn job_cases(list: &mut List) {
+    list.section("job");
+    let work = PathBuf::from("/work/0123abcd");
+    let servers = [
+        ServerFailure::AuthFailed("481 Authentication failed".into()),
+        ServerFailure::ConnectionLimit("502 too many connections".into()),
+        ServerFailure::Unreachable("connection refused".into()),
+        ServerFailure::Protocol("invalid peer certificate: UnknownIssuer".into()),
+    ];
+    let cases = [
+        (
+            "Incomplete",
+            JobError::Incomplete {
+                missing_segments: 3,
+                total_segments: 120,
+                work_dir: work.clone(),
+            },
+        ),
+        (
+            "AllServersFailed, one server",
+            JobError::AllServersFailed {
+                failures: vec![(ServerId::new(0), servers[0].clone())],
+            },
+        ),
+        (
+            "AllServersFailed, two servers",
+            JobError::AllServersFailed {
+                failures: vec![
+                    (ServerId::new(0), servers[2].clone()),
+                    (ServerId::new(1), servers[1].clone()),
+                ],
+            },
+        ),
+        (
+            "DiskFull",
+            JobError::DiskFull {
+                path: work.join("partial/file-0"),
+            },
+        ),
+        (
+            "Io",
+            JobError::Io {
+                path: PathBuf::from("/out/post"),
+                source: io::Error::from_raw_os_error(13),
+            },
+        ),
+        (
+            "Damaged",
+            JobError::Damaged {
+                files: 2,
+                blocks_needed: 4,
+                blocks_available: 15,
+            },
+        ),
+        (
+            "Unrepairable",
+            JobError::Unrepairable {
+                needed: 19,
+                available: 15,
+            },
+        ),
+        ("PasswordRequired", JobError::PasswordRequired),
+        ("WrongPassword", JobError::WrongPassword),
+        ("Cancelled", JobError::Cancelled),
+        (
+            "Interrupted",
+            JobError::Interrupted {
+                work_dir: work.clone(),
+            },
+        ),
+        (
+            "Internal",
+            JobError::Internal("a segment was written twice".into()),
+        ),
+    ];
+    for (case, error) in cases {
+        list.failure(case, &Failure::job(&error));
+    }
+    for failure in &servers[1..] {
+        let error = JobError::AllServersFailed {
+            failures: vec![(ServerId::new(0), failure.clone())],
+        };
+        list.failure(
+            &format!("AllServersFailed: {failure:?}"),
+            &Failure::job(&error),
+        );
+    }
+    let repairs = [
+        RepairFailure::Singular {
+            needed: 4,
+            determined: 3,
+        },
+        RepairFailure::TooManyLost {
+            lost: 40000,
+            max: 32768,
+        },
+        RepairFailure::TooManySlices { slices: 40000 },
+        RepairFailure::BadRecoveryData {
+            file: "post.part1.rar".into(),
+        },
+        RepairFailure::StillDamaged { files: 1 },
+        RepairFailure::MultipleRecoverySets { sets: 2 },
+        RepairFailure::InconsistentRecoveryData,
+    ];
+    for reason in repairs {
+        let case = format!("RepairFailed: {reason:?}");
+        list.failure(&case, &Failure::job(&JobError::RepairFailed { reason }));
+    }
+    let mut unsupported = vec![UnsupportedReason::SevenZip, UnsupportedReason::Zip];
+    unsupported.extend(
+        every_rar_unsupported()
+            .into_iter()
+            .map(UnsupportedReason::Rar),
+    );
+    for reason in unsupported {
+        let case = format!("UnsupportedArchive: {reason:?}");
+        list.failure(
+            &case,
+            &Failure::job(&JobError::UnsupportedArchive { reason }),
+        );
+    }
+    let mut extracts = vec![
+        ExtractFailure::MissingVolume { volume: 2 },
+        ExtractFailure::Truncated,
+        ExtractFailure::ChecksumMismatch {
+            file: "movie.mkv".into(),
+        },
+        ExtractFailure::UnsafeName {
+            name: "../../etc/passwd".into(),
+        },
+        ExtractFailure::PathConflict { path: "a/b".into() },
+    ];
+    extracts.extend(
+        every_rar_corruption()
+            .into_iter()
+            .map(ExtractFailure::Corrupt),
+    );
+    for reason in extracts {
+        let case = format!("ExtractFailed: {reason:?}");
+        let error = JobError::ExtractFailed {
+            archive: "post.part1.rar".into(),
+            reason,
+        };
+        list.failure(&case, &Failure::job(&error));
+    }
+    list.line(
+        "--download-only with missing segments (exit 4)",
+        &format!(
+            "fusenet: {}",
+            crate::download::unrepaired(3, Path::new("/out/post"))
+        ),
+    );
+}
+
+fn check_cases(list: &mut List) {
+    list.section("config check");
+    let outcomes = [
+        Ok(()),
+        Err(ServerFailure::AuthFailed(
+            "481 Authentication failed".into(),
+        )),
+        Err(ServerFailure::ConnectionLimit(
+            "502 too many connections".into(),
+        )),
+        Err(ServerFailure::Unreachable("connection refused".into())),
+        Err(ServerFailure::Unreachable("timed out after 10 s".into())),
+        Err(ServerFailure::Protocol(
+            "invalid peer certificate: UnknownIssuer".into(),
+        )),
+        Err(ServerFailure::Protocol(
+            "unexpected greeting: 'HTTP/1.1 400'".into(),
+        )),
+    ];
+    for outcome in outcomes {
+        let status = crate::check::status(&outcome);
+        let text = crate::check::server_line(ServerId::new(1), "news.example:563", &outcome, 12);
+        list.line(&format!("status {status}"), &text);
+    }
+    list.line("summary", &crate::check::unusable(1, 2));
+}
+
+/// Every variant, so a new one fails to compile here until it is listed.
+fn every_rar_unsupported() -> Vec<RarUnsupported> {
+    let all = vec![
+        RarUnsupported::CompressionVersion(2),
+        RarUnsupported::DictionaryTooLarge,
+        RarUnsupported::Rar4Encryption,
+        RarUnsupported::Rar4Filter,
+        RarUnsupported::LegacyMethod,
+        RarUnsupported::Rar4Version(36),
+        RarUnsupported::Symlink,
+        RarUnsupported::Hardlink,
+        RarUnsupported::FileCopy,
+        RarUnsupported::UnknownRedirection(9),
+        RarUnsupported::EncryptionVersion(1),
+        RarUnsupported::KdfCount(30),
+        RarUnsupported::HashType(1),
+        RarUnsupported::UnknownSize,
+        RarUnsupported::Rar4VolumeNumberMissing,
+    ];
+    for reason in &all {
+        match reason {
+            RarUnsupported::CompressionVersion(_)
+            | RarUnsupported::DictionaryTooLarge
+            | RarUnsupported::Rar4Encryption
+            | RarUnsupported::Rar4Filter
+            | RarUnsupported::LegacyMethod
+            | RarUnsupported::Rar4Version(_)
+            | RarUnsupported::Symlink
+            | RarUnsupported::Hardlink
+            | RarUnsupported::FileCopy
+            | RarUnsupported::UnknownRedirection(_)
+            | RarUnsupported::EncryptionVersion(_)
+            | RarUnsupported::KdfCount(_)
+            | RarUnsupported::HashType(_)
+            | RarUnsupported::UnknownSize
+            | RarUnsupported::Rar4VolumeNumberMissing => {}
+        }
+    }
+    all
+}
+
+/// Every variant, so a new one fails to compile here until it is listed.
+fn every_rar_corruption() -> Vec<RarCorruption> {
+    use RarCorruption as C;
+    let all = vec![
+        C::HeaderCrc,
+        C::VintOverflow,
+        C::HeaderTooLarge,
+        C::HeaderTooShort,
+        C::FieldOutOfRange,
+        C::NameTooLong,
+        C::InvalidName,
+        C::MissingMainHeader,
+        C::UnexpectedBlock,
+        C::DuplicateVolume,
+        C::MixedFormats,
+        C::BadSplit,
+        C::SizeMismatch,
+        C::BlockHeader,
+        C::BlockTruncated,
+        C::MissingTables,
+        C::HuffmanTable,
+        C::HuffmanCode,
+        C::BackReference,
+        C::BadFilter,
+        C::OutputOverrun,
+        C::OutputShort,
+        C::Rar4HuffmanTable,
+        C::Rar4PrefixCode,
+        C::Rar4Distance,
+        C::Rar4Filter,
+        C::Rar4Ppmd,
+        C::Rar4EarlyEnd,
+        C::Rar4SolidState,
+        C::EncryptedBlockSize,
+        C::BadEncryptionRecord,
+    ];
+    for reason in &all {
+        match reason {
+            C::HeaderCrc
+            | C::VintOverflow
+            | C::HeaderTooLarge
+            | C::HeaderTooShort
+            | C::FieldOutOfRange
+            | C::NameTooLong
+            | C::InvalidName
+            | C::MissingMainHeader
+            | C::UnexpectedBlock
+            | C::DuplicateVolume
+            | C::MixedFormats
+            | C::BadSplit
+            | C::SizeMismatch
+            | C::BlockHeader
+            | C::BlockTruncated
+            | C::MissingTables
+            | C::HuffmanTable
+            | C::HuffmanCode
+            | C::BackReference
+            | C::BadFilter
+            | C::OutputOverrun
+            | C::OutputShort
+            | C::Rar4HuffmanTable
+            | C::Rar4PrefixCode
+            | C::Rar4Distance
+            | C::Rar4Filter
+            | C::Rar4Ppmd
+            | C::Rar4EarlyEnd
+            | C::Rar4SolidState
+            | C::EncryptedBlockSize
+            | C::BadEncryptionRecord => {}
+        }
+    }
+    all
+}
+
+fn render() -> String {
+    let mut list = List {
+        text: String::new(),
+        scratch: scratch(),
+    };
+    config_cases(&mut list);
+    usage_cases(&mut list);
+    submit_cases(&mut list);
+    job_cases(&mut list);
+    check_cases(&mut list);
+    let _ = std::fs::remove_dir_all(&list.scratch);
+    list.finish()
+}
+
+#[test]
+fn every_message_a_user_can_see_matches_the_reviewed_list() {
+    let rendered = render();
+    if std::env::var_os("FUSENET_BLESS").is_some() {
+        std::fs::write(GOLDEN, &rendered).unwrap();
+        return;
+    }
+    let golden = std::fs::read_to_string(GOLDEN)
+        .unwrap_or_else(|_| panic!("{GOLDEN} is missing; run with FUSENET_BLESS=1"));
+    if golden != rendered {
+        let first = golden
+            .lines()
+            .zip(rendered.lines())
+            .position(|(want, got)| want != got)
+            .unwrap_or_else(|| golden.lines().count().min(rendered.lines().count()));
+        panic!(
+            "the messages differ from {GOLDEN} at line {}:\n  want: {:?}\n  got:  {:?}\nrerun with FUSENET_BLESS=1 if the change is deliberate",
+            first + 1,
+            golden.lines().nth(first),
+            rendered.lines().nth(first)
+        );
+    }
+}

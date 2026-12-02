@@ -1,0 +1,604 @@
+# config file
+
+## the file does not exist
+exit 2 config
+fusenet: cannot read the config file $SCRATCH/config/absent.toml: No such file or directory (os error 2)
+
+## neither HOME nor XDG_CONFIG_HOME is set
+exit 2 config
+fusenet: cannot find the config file: neither HOME nor XDG_CONFIG_HOME is set
+
+## not TOML
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/not-TOML.toml: TOML parse error at line 1, column 11
+  |
+1 | server = [
+  |           ^
+unclosed array, expected `]`
+
+
+## an unknown key
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/an-unknown-key.toml: TOML parse error at line 3, column 1
+  |
+3 | conections = 4
+  | ^^^^^^^^^^
+unknown field `conections`, expected one of `host`, `port`, `tls`, `username`, `password`, `password_env`, `connections`, `priority`, `pipeline_depth`, `ca_file`
+
+
+## a server without a host
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/a-server-without-a-host.toml: TOML parse error at line 1, column 1
+  |
+1 | [[server]]
+  | ^^^^^^^^^^
+missing field `host`
+
+
+## both password and password_env
+exit 2 config
+fusenet: in [[server]] number 1: `password` and `password_env` are both set; choose one
+
+## password_env names an unset variable
+exit 2 config
+fusenet: in [[server]] number 1: the environment variable FUSENET_UNSET named by `password_env` is not set
+
+## a username without a password
+exit 2 config
+fusenet: in [[server]] number 1: `username` is set but there is no `password` or `password_env`
+
+## a password without a username
+exit 2 config
+fusenet: in [[server]] number 1: a password is set but there is no `username`
+
+## ca_file without TLS
+exit 2 config
+fusenet: in [[server]] number 1: `ca_file` is set but `tls` is false
+
+## ca_file does not exist
+exit 2 config
+fusenet: in [[server]] number 1: cannot read ca_file $SCRATCH/config/absent.pem: No such file or directory (os error 2)
+
+## ca_file is not PEM
+exit 2 config
+fusenet: in [[server]] number 1: ca_file $SCRATCH/config/junk.pem: fatal failure: the PEM text holds no certificate
+
+## rate_limit has no number
+exit 2 config
+fusenet: in rate_limit: `fast` has an unknown unit `fast`; use B, KB, MB, GB, KiB, MiB or GiB
+
+## no server
+exit 2 config
+fusenet: no server is configured
+
+## an empty host
+exit 2 config
+fusenet: server 0 has no host name
+
+## no connections
+exit 2 config
+fusenet: server 0 allows no connections
+
+## pipeline depth 0
+exit 2 config
+fusenet: server 0 asks for a pipeline depth of 0; it must be 1 to 64
+
+## pipeline depth 65
+exit 2 config
+fusenet: server 0 asks for a pipeline depth of 65; it must be 1 to 64
+
+## a control character in the login
+exit 2 config
+fusenet: the login of server 0 contains a control character
+
+## the second server is wrong
+exit 2 config
+fusenet: server 1 allows no connections
+
+## a host that is no TLS name
+exit 2 config
+fusenet: server 0 cannot use TLS: fatal failure: the host is not a valid TLS server name
+
+## work_dir starts with ~ and HOME is not set
+exit 2 config
+fusenet: ~/work needs HOME, which is not set
+
+## no work_dir and HOME is not set
+exit 2 config
+fusenet: cannot choose a work directory: set work_dir in the config
+
+## too many servers
+exit 2 config
+fusenet: 300 servers are configured, but at most 16 are supported
+
+## the post-processing threads cannot start
+exit 2 config
+fusenet: cannot start the post-processing threads: Resource temporarily unavailable (os error 35)
+
+## warning: a password others can read
+warning: $SCRATCH/config/open.toml holds a password and other users can read it; run `chmod 600` on it
+
+# usage
+
+## fusenet (exit 2)
+Command-line interface for fusenet.
+
+Usage: fusenet [OPTIONS] <COMMAND>
+
+Commands:
+  download  Download the files of an NZB
+  inspect   Print a summary of an NZB: files, sizes, PAR2 blocks, groups and warnings
+  config    Work with the config file
+  help      Print this message or the help of the given subcommand(s)
+
+Options:
+  -v, --verbose...  Log what the engine does to stderr: once for info, twice for debug, three times for trace
+  -h, --help        Print help
+  -V, --version     Print version
+
+## fusenet download (exit 2)
+error: the following required arguments were not provided:
+  <FILE>
+
+Usage: fusenet download <FILE>
+
+For more information, try '--help'.
+
+## fusenet download a.nzb --no-unpack --download-only (exit 2)
+error: the argument '--no-unpack' cannot be used with '--download-only'
+
+Usage: fusenet download --no-unpack <FILE>
+
+For more information, try '--help'.
+
+## fusenet download a.nzb --bogus (exit 2)
+error: unexpected argument '--bogus' found
+
+  tip: to pass '--bogus' as a value, use '-- --bogus'
+
+Usage: fusenet download <FILE>
+
+For more information, try '--help'.
+
+## fusenet frobnicate (exit 2)
+error: unrecognized subcommand 'frobnicate'
+
+Usage: fusenet [OPTIONS] <COMMAND>
+
+For more information, try '--help'.
+
+## --rate fast
+exit 2 usage
+fusenet: --rate: `fast` has an unknown unit `fast`; use B, KB, MB, GB, KiB, MiB or GiB
+
+## --rate 5 furlongs/s
+exit 2 usage
+fusenet: --rate: `5 furlongs/s` has an unknown unit `furlongs`; use B, KB, MB, GB, KiB, MiB or GiB
+
+## --rate 0
+exit 2 usage
+fusenet: --rate: `0` is not a usable rate
+
+## --rate 1e400
+exit 2 usage
+fusenet: --rate: `1e400` has an unknown unit `e400`; use B, KB, MB, GB, KiB, MiB or GiB
+
+## the NZB file does not exist
+exit 2 usage
+fusenet: cannot read $SCRATCH/absent.nzb: No such file or directory (os error 2)
+
+## inspect: the NZB file does not exist
+fusenet: cannot read $SCRATCH/absent.nzb: No such file or directory (os error 2)
+
+## inspect: a gzip NZB
+fusenet: cannot parse $SCRATCH/post.nzb.gz: input is gzip-compressed; decompress it first
+
+# submit
+
+## invalid NZB: Gzip
+exit 2 invalid_nzb
+fusenet: the NZB is invalid: input is gzip-compressed; decompress it first
+
+## invalid NZB: Xml { position: 120, message: "unexpected end of input" }
+exit 2 invalid_nzb
+fusenet: the NZB is invalid: invalid XML at byte 120: unexpected end of input
+
+## invalid NZB: NotNzb
+exit 2 invalid_nzb
+fusenet: the NZB is invalid: root element is not <nzb>
+
+## invalid NZB: NoFiles
+exit 2 invalid_nzb
+fusenet: the NZB is invalid: no downloadable files in NZB
+
+## NothingToDownload
+exit 2 nothing_to_download
+fusenet: the NZB lists nothing to download
+
+## OutputExists
+exit 2 output_exists
+fusenet: the output directory /out/post already exists and is not empty
+
+## WorkDirMismatch
+exit 2 work_dir_mismatch
+fusenet: the work directory /work/0123abcd is not this job's (it holds another NZB); delete it to start over
+
+## WorkDirInUse
+exit 2 work_dir_in_use
+fusenet: the work directory /work/0123abcd is in use by another run of this job
+
+## AlreadyRunning
+exit 1 internal
+fusenet: job 97a2b50ea93204052efc9e6691691a80144a679a0f0d554fd50ec023c4700f66 is already running
+
+## EngineShutDown
+exit 1 internal
+fusenet: the engine has shut down
+
+## Io: permission denied
+exit 7 io
+fusenet: cannot prepare /out/post: Permission denied (os error 13)
+
+## Io: a file is in the way
+exit 7 io
+fusenet: cannot prepare /out/post: Not a directory (os error 20)
+
+# job
+
+## Incomplete
+exit 4 incomplete
+fusenet: 3 of 120 segments are missing and no PAR2 data covers them, so they cannot be repaired; the partial files are in /work/0123abcd
+  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again
+
+## AllServersFailed, one server
+exit 3 server_failure
+fusenet: no server could be used; server 0: authentication failed: 481 Authentication failed
+  run `fusenet config check` to test each server in the config file
+
+## AllServersFailed, two servers
+exit 3 server_failure
+fusenet: no server could be used; server 0: unreachable: connection refused; server 1: connection limit reached: 502 too many connections
+  run `fusenet config check` to test each server in the config file
+
+## DiskFull
+exit 7 disk_full
+fusenet: the disk is full while writing /work/0123abcd/partial/file-0
+  free some space, then run the same command again to resume
+
+## Io
+exit 7 io
+fusenet: i/o error on /out/post: Permission denied (os error 13)
+
+## Damaged
+exit 4 damaged
+fusenet: 2 files are damaged; repair needs 4 recovery blocks and the post offers 15
+  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again
+
+## Unrepairable
+exit 4 unrepairable
+fusenet: repair needs 19 recovery blocks and the post offers 15
+  the files that did arrive are kept in the work directory; a rerun asks the servers for the missing articles again
+
+## PasswordRequired
+exit 5 password_required
+fusenet: a password is required
+  pass --password, put the password in the NZB's `password` meta, or put {{password}} in the NZB's file name
+
+## WrongPassword
+exit 5 wrong_password
+fusenet: the password is wrong
+  pass the right one with --password, or put it in the NZB's file name as {{password}}
+
+## Cancelled
+exit 130 interrupted
+fusenet: the job was cancelled
+
+## Interrupted
+exit 130 interrupted
+fusenet: the job was interrupted; running it again resumes it from /work/0123abcd
+
+## Internal
+exit 1 internal
+fusenet: internal error: a segment was written twice
+
+## AllServersFailed: ConnectionLimit("502 too many connections")
+exit 3 server_failure
+fusenet: no server could be used; server 0: connection limit reached: 502 too many connections
+  run `fusenet config check` to test each server in the config file
+
+## AllServersFailed: Unreachable("connection refused")
+exit 3 server_failure
+fusenet: no server could be used; server 0: unreachable: connection refused
+  run `fusenet config check` to test each server in the config file
+
+## AllServersFailed: Protocol("invalid peer certificate: UnknownIssuer")
+exit 3 server_failure
+fusenet: no server could be used; server 0: protocol failure: invalid peer certificate: UnknownIssuer
+  run `fusenet config check` to test each server in the config file
+
+## RepairFailed: Singular { needed: 4, determined: 3 }
+exit 4 repair_failed
+fusenet: repair failed: the recovery blocks determine only 3 of 4 lost slices
+
+## RepairFailed: TooManyLost { lost: 40000, max: 32768 }
+exit 4 repair_failed
+fusenet: repair failed: 40000 lost slices, repair solves at most 32768 at once
+
+## RepairFailed: TooManySlices { slices: 40000 }
+exit 4 repair_failed
+fusenet: repair failed: the recovery set has 40000 slices, repair supports at most 32768
+
+## RepairFailed: BadRecoveryData { file: "post.part1.rar" }
+exit 4 repair_failed
+fusenet: repair failed: a rebuilt slice of post.part1.rar does not match its checksum
+
+## RepairFailed: StillDamaged { files: 1 }
+exit 4 repair_failed
+fusenet: repair failed: 1 files are still damaged after repair
+
+## RepairFailed: MultipleRecoverySets { sets: 2 }
+exit 4 repair_failed
+fusenet: repair failed: the post holds 2 PAR2 recovery sets
+
+## RepairFailed: InconsistentRecoveryData
+exit 4 repair_failed
+fusenet: repair failed: the PAR2 data contradicts itself
+
+## UnsupportedArchive: SevenZip
+exit 6 unsupported_archive
+fusenet: unsupported archive: 7z archives
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Zip
+exit 6 unsupported_archive
+fusenet: unsupported archive: zip archives
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(CompressionVersion(2))
+exit 6 unsupported_archive
+fusenet: unsupported archive: compression algorithm version 2
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(DictionaryTooLarge)
+exit 6 unsupported_archive
+fusenet: unsupported archive: dictionary larger than the configured cap
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(Rar4Encryption)
+exit 6 unsupported_archive
+fusenet: unsupported archive: RAR 4 encryption
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(Rar4Filter)
+exit 6 unsupported_archive
+fusenet: unsupported archive: unknown RAR 4 filter program
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(LegacyMethod)
+exit 6 unsupported_archive
+fusenet: unsupported archive: RAR 1.5 or 2.0 compression method
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(Rar4Version(36))
+exit 6 unsupported_archive
+fusenet: unsupported archive: RAR 4 unpack version 36
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(Symlink)
+exit 6 unsupported_archive
+fusenet: unsupported archive: symbolic link
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(Hardlink)
+exit 6 unsupported_archive
+fusenet: unsupported archive: hard link
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(FileCopy)
+exit 6 unsupported_archive
+fusenet: unsupported archive: file copy record
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(UnknownRedirection(9))
+exit 6 unsupported_archive
+fusenet: unsupported archive: unknown redirection type 9
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(EncryptionVersion(1))
+exit 6 unsupported_archive
+fusenet: unsupported archive: encryption version 1
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(KdfCount(30))
+exit 6 unsupported_archive
+fusenet: unsupported archive: key derivation count 2^30
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(HashType(1))
+exit 6 unsupported_archive
+fusenet: unsupported archive: hash type 1
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(UnknownSize)
+exit 6 unsupported_archive
+fusenet: unsupported archive: unknown unpacked size
+  the files are kept in the work directory; unpack them with another tool
+
+## UnsupportedArchive: Rar(Rar4VolumeNumberMissing)
+exit 6 unsupported_archive
+fusenet: unsupported archive: RAR 4 volume without a volume number
+  the files are kept in the work directory; unpack them with another tool
+
+## ExtractFailed: MissingVolume { volume: 2 }
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: volume 2 is missing
+
+## ExtractFailed: Truncated
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: a volume is truncated
+
+## ExtractFailed: ChecksumMismatch { file: "movie.mkv" }
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: movie.mkv does not match its checksum
+
+## ExtractFailed: UnsafeName { name: "../../etc/passwd" }
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: unsafe entry name "../../etc/passwd"
+
+## ExtractFailed: PathConflict { path: "a/b" }
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: a/b is both a file and a directory
+
+## ExtractFailed: Corrupt(HeaderCrc)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: header checksum mismatch
+
+## ExtractFailed: Corrupt(VintOverflow)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: variable-length integer overflow
+
+## ExtractFailed: Corrupt(HeaderTooLarge)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: header too large
+
+## ExtractFailed: Corrupt(HeaderTooShort)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: header too short
+
+## ExtractFailed: Corrupt(FieldOutOfRange)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: field out of range
+
+## ExtractFailed: Corrupt(NameTooLong)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: file name too long
+
+## ExtractFailed: Corrupt(InvalidName)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid file name encoding
+
+## ExtractFailed: Corrupt(MissingMainHeader)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: missing main archive header
+
+## ExtractFailed: Corrupt(UnexpectedBlock)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: unexpected block
+
+## ExtractFailed: Corrupt(DuplicateVolume)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: duplicate volume number
+
+## ExtractFailed: Corrupt(MixedFormats)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: volumes mix RAR 4 and RAR 5
+
+## ExtractFailed: Corrupt(BadSplit)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: file parts do not line up across volumes
+
+## ExtractFailed: Corrupt(SizeMismatch)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: packed and unpacked sizes disagree
+
+## ExtractFailed: Corrupt(BlockHeader)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid compressed block header
+
+## ExtractFailed: Corrupt(BlockTruncated)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: compressed data ends inside a block
+
+## ExtractFailed: Corrupt(MissingTables)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: compressed block without Huffman tables
+
+## ExtractFailed: Corrupt(HuffmanTable)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid Huffman table
+
+## ExtractFailed: Corrupt(HuffmanCode)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid Huffman code
+
+## ExtractFailed: Corrupt(BackReference)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: back-reference outside the dictionary
+
+## ExtractFailed: Corrupt(BadFilter)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid filter
+
+## ExtractFailed: Corrupt(OutputOverrun)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: decoded data exceeds the declared size
+
+## ExtractFailed: Corrupt(OutputShort)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: decoded data ends before the declared size
+
+## ExtractFailed: Corrupt(Rar4HuffmanTable)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid Huffman table in RAR 4 data
+
+## ExtractFailed: Corrupt(Rar4PrefixCode)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid code in RAR 4 data
+
+## ExtractFailed: Corrupt(Rar4Distance)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: match distance outside the window in RAR 4 data
+
+## ExtractFailed: Corrupt(Rar4Filter)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid filter in RAR 4 data
+
+## ExtractFailed: Corrupt(Rar4Ppmd)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: invalid PPMd data in RAR 4 data
+
+## ExtractFailed: Corrupt(Rar4EarlyEnd)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: RAR 4 data ends before the declared size
+
+## ExtractFailed: Corrupt(Rar4SolidState)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: solid RAR 4 entry after a failed entry
+
+## ExtractFailed: Corrupt(EncryptedBlockSize)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: encrypted data is not block aligned
+
+## ExtractFailed: Corrupt(BadEncryptionRecord)
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive is corrupt: malformed encryption record
+
+## --download-only with missing segments (exit 4)
+fusenet: 3 segments are missing, so the files in /out/post are damaged; --download-only does not repair
+
+# config check
+
+## status ok
+server 1 news.example:563: ok (12 ms)
+
+## status auth_failed
+server 1 news.example:563: authentication failed: 481 Authentication failed (12 ms)
+
+## status connection_limit
+server 1 news.example:563: connection limit reached: 502 too many connections (12 ms)
+
+## status unreachable
+server 1 news.example:563: unreachable: connection refused (12 ms)
+
+## status unreachable
+server 1 news.example:563: unreachable: timed out after 10 s (12 ms)
+
+## status protocol
+server 1 news.example:563: protocol failure: invalid peer certificate: UnknownIssuer (12 ms)
+  the platform does not trust its certificate; a server with a private CA needs `ca_file` in its [[server]] table
+
+## status protocol
+server 1 news.example:563: protocol failure: unexpected greeting: 'HTTP/1.1 400' (12 ms)
+
+## summary
+fusenet: 1 of 2 servers cannot be used

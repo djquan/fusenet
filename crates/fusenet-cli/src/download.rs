@@ -8,7 +8,7 @@
 //! the last three runs. Anything meant for a person goes to stderr.
 
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -19,8 +19,8 @@ use fusenet::{
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
-use crate::config::{Env, load, parse_rate};
-use crate::exit;
+use crate::config::{Env, load, parse_rate, start};
+use crate::exit::{self, Failure};
 use crate::json::{Object, array};
 
 #[derive(Debug, Args)]
@@ -117,28 +117,13 @@ impl Sink {
     }
 
     /// Reports a failure and returns its exit code.
-    fn fail(&self, code: u8, kind: &str, message: &str) -> u8 {
-        self.fail_with_hint(code, kind, message, None)
-    }
-
-    /// Reports a failure and what to do about it, and returns its exit code.
-    fn fail_with_hint(&self, code: u8, kind: &str, message: &str, hint: Option<&str>) -> u8 {
+    fn fail(&self, failure: &Failure) -> u8 {
         if self.json {
-            let mut line = Object::new()
-                .str("event", "failed")
-                .str("error", kind)
-                .str("message", message);
-            if let Some(hint) = hint {
-                line = line.str("hint", hint);
-            }
-            self.line(line.uint("exit_code", u64::from(code)));
+            print_line(&failure.json());
         } else {
-            eprintln!("fusenet: {message}");
-            if let Some(hint) = hint {
-                eprintln!("  {hint}");
-            }
+            eprintln!("{}", failure.text());
         }
-        code
+        failure.code
     }
 }
 
@@ -149,13 +134,17 @@ async fn download(args: DownloadArgs) -> u8 {
         Some(path) => path.clone(),
         None => match env.default_config_path() {
             Ok(path) => path,
-            Err(error) => return sink.fail(exit::USAGE, "config", &format!("{error:#}")),
+            Err(error) => {
+                return sink.fail(&Failure::new(exit::USAGE, "config", format!("{error:#}")));
+            }
         },
     };
     let lookup = |name: &str| std::env::var(name).ok();
     let loaded = match load(&path, &env, &lookup) {
         Ok(loaded) => loaded,
-        Err(error) => return sink.fail(exit::USAGE, "config", &format!("{error:#}")),
+        Err(error) => {
+            return sink.fail(&Failure::new(exit::USAGE, "config", format!("{error:#}")));
+        }
     };
     for warning in &loaded.warnings {
         sink.warn(warning);
@@ -164,19 +153,22 @@ async fn download(args: DownloadArgs) -> u8 {
     if let Some(rate) = &args.rate {
         match parse_rate(rate) {
             Ok(rate) => config.rate_limit = Some(rate),
-            Err(error) => return sink.fail(exit::USAGE, "usage", &format!("--rate: {error:#}")),
+            Err(error) => {
+                return sink.fail(&Failure::new(
+                    exit::USAGE,
+                    "usage",
+                    format!("--rate: {error:#}"),
+                ));
+            }
         }
     }
     let nzb = match std::fs::read(&args.file) {
         Ok(nzb) => nzb,
-        Err(error) => {
-            let message = format!("cannot read {}: {error}", args.file.display());
-            return sink.fail(exit::USAGE, "usage", &message);
-        }
+        Err(error) => return sink.fail(&unreadable(&args.file, &error)),
     };
-    let engine = match Engine::new(config) {
+    let engine = match start(config, &path) {
         Ok(engine) => engine,
-        Err(error) => return sink.fail(exit::USAGE, "config", &error.to_string()),
+        Err(failure) => return sink.fail(&failure),
     };
     let post_process = args.post_process();
     let options = JobOptions {
@@ -192,10 +184,7 @@ async fn download(args: DownloadArgs) -> u8 {
     };
     let handle = match engine.submit(nzb, options).await {
         Ok(handle) => handle,
-        Err(error) => {
-            let (code, kind) = exit::for_submit(&error);
-            return sink.fail(code, kind, &error.to_string());
-        }
+        Err(error) => return sink.fail(&Failure::submit(&error)),
     };
     if sink.json {
         sink.line(
@@ -270,13 +259,8 @@ fn finish(
     match result {
         Ok(report) => {
             let code = exit::for_report(&report, post_process);
-            let message = (code != exit::OK).then(|| {
-                format!(
-                    "{} segments are missing, so the files in {} are damaged; --download-only does not repair",
-                    report.missing_segments(),
-                    report.output_dir.display()
-                )
-            });
+            let message = (code != exit::OK)
+                .then(|| unrepaired(report.missing_segments(), &report.output_dir));
             if sink.json {
                 sink.line(completed_line(&report, code, message.as_deref(), elapsed));
             } else {
@@ -287,11 +271,25 @@ fn finish(
             }
             code
         }
-        Err(error) => {
-            let (code, kind) = exit::for_job(&error);
-            sink.fail_with_hint(code, kind, &error.to_string(), exit::hint_for_job(&error))
-        }
+        Err(error) => sink.fail(&Failure::job(&error)),
     }
+}
+
+/// The NZB file cannot be read.
+pub fn unreadable(path: &Path, error: &std::io::Error) -> Failure {
+    Failure::new(
+        exit::USAGE,
+        "usage",
+        format!("cannot read {}: {error}", path.display()),
+    )
+}
+
+/// What a `--download-only` job that lacks segments tells the user.
+pub fn unrepaired(missing: u32, output: &Path) -> String {
+    format!(
+        "{missing} segments are missing, so the files in {} are damaged; --download-only does not repair",
+        output.display()
+    )
 }
 
 fn print_summary(report: &JobReport, elapsed: Duration) {

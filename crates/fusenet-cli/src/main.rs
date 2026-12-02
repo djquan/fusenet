@@ -6,6 +6,8 @@ mod download;
 mod exit;
 mod inspect;
 mod json;
+#[cfg(test)]
+mod messages;
 
 use std::io::Write;
 use std::path::PathBuf;
