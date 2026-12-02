@@ -30,8 +30,9 @@ final edge and feature counts.
 |---|---:|---:|---:|---:|---|
 | `nzb_parse` | 35,389,380 | 2604 | 13260 | 2714 | 0 |
 | `yenc_decode` | 90,335,195 | 755 | 3107 | 987 | 0 |
-| `nntp_response` | 8,938,221 | 2536 | 9568 | 1075 | 1, not reproduced (see below) |
+| `nntp_response` | 8,938,221 | 2536 | 9568 | 1075 | 1, the target's real clock (see below) |
 | `nntp_response`, rerun (`-jobs=2`) | 16,608,609 | 2558 | 9751 | 756 | 0 |
+| `nntp_response`, paused clock, 30 minutes (`-jobs=2`) | 10,271,837 | 2729 | 10172 | 1263 | 0 |
 | `par2_scan` | 3,496,295 | 3129 | 12657 | 1156 | 0 |
 | `gf_kernels` | 615,636,389 | 329 | 627 | 79 | 0 |
 | `rar_open` | 1,840,851 | 4022 | 17632 | 1688 | 1, in the target's CRC repair |
@@ -60,10 +61,14 @@ What the crashes were:
   `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. All ten inputs were this bug.
 - `rar_open`: the target's own RAR 5 CRC repair computed `pos + 4` with overflow after a header
   whose data size reached past `usize`. The crate was not involved.
-- `nntp_response`: one input crashed in a fork-mode child, whose log fork mode deletes, and it ran
-  clean 21,000 times alone under load, and three times after the whole corpus in one process. The target
-  compares two sessions that use the real clock (`read_idle` of 5 s), so a stall of the process
-  under the load of the time is a suspect, not a finding. The rerun with `-jobs=2` keeps its logs.
+- `nntp_response`: one input crashed in a fork-mode child, whose log fork mode deletes. The
+  target ran both sessions on the real clock with a 5 s idle timeout, and the input uses a 1-byte
+  pipe, so the cut session makes thousands of reads; a stall of the process during one of them
+  timed it out in that session only. Stopping the process for 6 s (`SIGSTOP`) during replays
+  failed it every time, with a timeout in the cut session against a clean whole session; stops of
+  2 s never did. The crate was not involved. The target now runs on a paused clock (see
+  `nntp_response` below); the same input survives twelve 6 s stops. The last row is a plain
+  `-jobs=2` run of the fixed target, 2026-12-02, load average from 41 down to 4.
 
 ## rar_open
 
