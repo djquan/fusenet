@@ -109,6 +109,27 @@ pub enum CorruptReason {
     /// The packed and unpacked sizes of a stored entry disagree.
     #[error("packed and unpacked sizes disagree")]
     SizeMismatch,
+    /// A RAR 4 block declares Huffman code lengths that cannot form a prefix code.
+    #[error("invalid Huffman table in RAR 4 data")]
+    Rar4HuffmanTable,
+    /// A RAR 4 bit stream holds a bit pattern that no code of the current table uses.
+    #[error("invalid code in RAR 4 data")]
+    Rar4PrefixCode,
+    /// A RAR 4 match reaches back before the start of the window.
+    #[error("match distance outside the window in RAR 4 data")]
+    Rar4Distance,
+    /// A RAR 4 filter definition or block is malformed.
+    #[error("invalid filter in RAR 4 data")]
+    Rar4Filter,
+    /// A RAR 4 PPMd block has invalid parameters, or its model decoded an impossible symbol.
+    #[error("invalid PPMd data in RAR 4 data")]
+    Rar4Ppmd,
+    /// RAR 4 compressed data marks its end before the declared unpacked size is reached.
+    #[error("RAR 4 data ends before the declared size")]
+    Rar4EarlyEnd,
+    /// A solid RAR 4 entry follows one whose decoding failed, so the shared state is gone.
+    #[error("solid RAR 4 entry after a failed entry")]
+    Rar4SolidState,
     /// An encrypted data area is not a whole number of AES blocks.
     #[error("encrypted data is not block aligned")]
     EncryptedBlockSize,
@@ -126,6 +147,17 @@ pub enum Unsupported {
     /// RAR 4.x encryption (headers or data).
     #[error("RAR 4 encryption")]
     Rar4Encryption,
+    /// A RAR 4 filter program that is not one of the six standard filters, which would need
+    /// the general RarVM interpreter.
+    #[error("unknown RAR 4 filter program")]
+    Rar4Filter,
+    /// RAR 1.5 or 2.0 compression (unpack versions 15, 20 and 26), including the 2.0 audio
+    /// mode.
+    #[error("RAR 1.5 or 2.0 compression method")]
+    LegacyMethod,
+    /// A RAR 4 entry whose unpack version is newer than any this crate knows.
+    #[error("RAR 4 unpack version {0}")]
+    Rar4Version(u8),
     /// A symbolic link, junction, or other link to a path.
     #[error("symbolic link")]
     Symlink,

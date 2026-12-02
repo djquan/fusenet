@@ -20,6 +20,9 @@ mod naming;
 mod path;
 mod rar4;
 mod rar5;
+// The dispatch in `archive.rs` lands with the RAR 5 decoder's merge; until then only tests use it.
+#[cfg_attr(not(test), allow(dead_code))]
+mod unpack3;
 mod volume;
 
 pub use archive::Archive;

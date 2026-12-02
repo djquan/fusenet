@@ -1,0 +1,229 @@
+//! Differential tests: every compressed RAR 4 entry under `fixtures/rar` must decode to the
+//! bytes `unrar` extracted, recorded in `expected.sha256`. The packed bytes come from the same
+//! header parser the archive reader uses, so these tests exercise the decoder exactly as the
+//! reader will hand it data.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use super::*;
+use crate::model::{Checksum, EntryKind, Method};
+use crate::rar4;
+use crate::volume::{Encryption, RawFile};
+
+fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rar")
+}
+
+pub(super) struct PackedEntry {
+    pub(super) path: String,
+    pub(super) file: RawFile,
+    pub(super) packed: Vec<u8>,
+}
+
+/// The entries of a RAR 4 case with their packed bytes joined across volumes. `None` when the
+/// case is not an unencrypted RAR 4 archive.
+pub(super) fn packed_entries(case: &str) -> Option<Vec<PackedEntry>> {
+    let dir = fixtures_dir().join(case);
+    let mut volumes = Vec::new();
+    for item in fs::read_dir(&dir).unwrap() {
+        let path = item.unwrap().path();
+        if path.file_name().unwrap() == "expected.sha256" {
+            continue;
+        }
+        let bytes = fs::read(&path).unwrap();
+        if !bytes.starts_with(&rar4::SIGNATURE) {
+            return None;
+        }
+        let mut cursor = Cursor::new(&bytes[..]);
+        let parsed = rar4::parse_volume(&mut cursor, bytes.len() as u64).ok()?;
+        volumes.push((parsed.number.unwrap(), bytes, parsed.files));
+    }
+    volumes.sort_by_key(|v| v.0);
+    let mut entries: Vec<PackedEntry> = Vec::new();
+    for (_, bytes, files) in volumes {
+        for file in files {
+            if file.encryption != Encryption::None {
+                return None;
+            }
+            let data = &bytes[file.data_offset as usize..][..file.packed_size as usize];
+            if file.split_before {
+                let last = entries.last_mut()?;
+                last.packed.extend_from_slice(data);
+                last.file.checksum = file.checksum;
+            } else {
+                entries.push(PackedEntry {
+                    path: file.path.as_str().to_owned(),
+                    packed: data.to_vec(),
+                    file,
+                });
+            }
+        }
+    }
+    Some(entries)
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn expected(case: &str) -> BTreeMap<String, String> {
+    fs::read_to_string(fixtures_dir().join(case).join("expected.sha256"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (hash, path) = line.split_once("  ").unwrap();
+            (path.to_owned(), hash.to_owned())
+        })
+        .collect()
+}
+
+pub(super) struct Decoded {
+    /// Each file entry's path and bytes, in archive order.
+    pub(super) files: Vec<(String, Vec<u8>)>,
+    /// The standard filters the streams defined.
+    pub(super) filters: BTreeSet<String>,
+}
+
+/// Decodes every entry of a case in archive order with one decoder, the way a solid run does.
+pub(super) fn decode_case(case: &str) -> Result<Decoded, RarError> {
+    let entries = packed_entries(case).unwrap();
+    let mut decoder: Option<Unpack3> = None;
+    let mut results = Vec::new();
+    let mut kinds = BTreeSet::new();
+    for entry in entries {
+        if entry.file.kind == EntryKind::Directory {
+            continue;
+        }
+        let mut out = Vec::new();
+        match entry.file.method {
+            Method::Stored => out = entry.packed.clone(),
+            Method::Compressed {
+                version,
+                dictionary,
+            } => {
+                check_version(version)?;
+                let decoder = decoder.get_or_insert_with(|| Unpack3::new(dictionary));
+                decoder.unpack(
+                    &mut &entry.packed[..],
+                    entry.file.unpacked_size,
+                    entry.file.solid,
+                    &mut out,
+                )?;
+                kinds.extend(decoder.filter_kinds().iter().map(|k| format!("{k:?}")));
+            }
+        }
+        results.push((entry.path, out));
+    }
+    Ok(Decoded {
+        files: results,
+        filters: kinds,
+    })
+}
+
+fn assert_matches_unrar(case: &str) {
+    let want = expected(case);
+    let got = decode_case(case)
+        .unwrap_or_else(|e| panic!("{case}: {e}"))
+        .files;
+    let mut names: Vec<&str> = got.iter().map(|(p, _)| p.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        want.keys().map(String::as_str).collect::<Vec<_>>(),
+        "{case}: entry names"
+    );
+    let entries = packed_entries(case).unwrap();
+    for ((path, data), entry) in got
+        .iter()
+        .zip(entries.iter().filter(|e| e.file.kind == EntryKind::File))
+    {
+        assert_eq!(data.len() as u64, entry.file.unpacked_size, "{case} {path}");
+        assert_eq!(&sha256_hex(data), &want[path], "{case} {path}");
+        if let Checksum::Crc32(crc) = entry.file.checksum {
+            assert_eq!(crc32fast::hash(data), crc, "{case} {path}: stored CRC");
+        }
+    }
+}
+
+/// Fixtures the corpus walk must reach, so a parser change cannot make it skip them silently.
+const REQUIRED: &[&str] = &[
+    "rar4-compressed",
+    "rar4-filter-audio",
+    "rar4-filter-delta",
+    "rar4-filter-e8",
+    "rar4-filter-e8e9",
+    "rar4-filter-rgb",
+    "rar4-lz-dict-4m",
+    "rar4-lz-dict-64k",
+    "rar4-lz-edge",
+    "rar4-lz-m1",
+    "rar4-lz-m2",
+    "rar4-lz-m3",
+    "rar4-lz-m4",
+    "rar4-lz-m5",
+    "rar4-lz-multivolume",
+    "rar4-lz-records",
+    "rar4-lz-solid",
+    "rar4-lz-solid-multivolume",
+    "rar4-lz-solid-incompressible",
+];
+
+fn rar4_cases() -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(fixtures_dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("rar4-"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// Every unencrypted RAR 4 fixture that holds a compressed entry decodes to what `unrar` wrote.
+#[test]
+fn every_compressed_rar4_fixture_matches_unrar() {
+    let mut checked = Vec::new();
+    for name in rar4_cases() {
+        let Some(entries) = packed_entries(&name) else {
+            continue;
+        };
+        if entries
+            .iter()
+            .any(|e| matches!(e.file.method, Method::Compressed { .. }))
+        {
+            assert_matches_unrar(&name);
+            checked.push(name);
+        }
+    }
+    for required in REQUIRED {
+        assert!(
+            checked.iter().any(|c| c == required),
+            "{required} was not checked"
+        );
+    }
+}
+
+/// The `-mc` switches and the data make rar choose a filter, so a fixture can silently stop
+/// covering one if rar changes its mind. Pin which standard program each fixture defines.
+#[test]
+fn filter_fixtures_define_the_filter_they_are_named_for() {
+    for (case, kind) in [
+        ("rar4-filter-audio", "Audio"),
+        ("rar4-filter-delta", "Delta"),
+        ("rar4-filter-e8", "E8"),
+        ("rar4-filter-e8e9", "E8E9"),
+        ("rar4-filter-rgb", "Rgb"),
+    ] {
+        let kinds = decode_case(case).unwrap().filters;
+        assert_eq!(kinds, BTreeSet::from([kind.to_owned()]), "{case}");
+    }
+}
