@@ -75,7 +75,9 @@ async fn play(
                 }
             };
         outcomes.push("handshake ok".into());
-        let body = connection.body(&article, group, &mut DiscardBody::new()).await;
+        let body = connection
+            .body(&article, group, &mut DiscardBody::new())
+            .await;
         outcomes.push(format!("discard {body:?}"));
         let mut sink = YencSink::new(64 * 1024);
         let body = connection.body(&article, group, &mut sink).await;
