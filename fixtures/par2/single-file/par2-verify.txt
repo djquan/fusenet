@@ -1,0 +1,7 @@
+Loaded 4 new packets
+Loaded 2 new packets including 2 recovery blocks
+Target: "data.bin" - found.
+The block size used was 16384 bytes.
+There are a total of 3 data blocks.
+All files are correct, repair is not required.
+exit status: 0
