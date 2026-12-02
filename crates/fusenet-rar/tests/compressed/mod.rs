@@ -119,6 +119,7 @@ pub(super) const CASES: &[(&str, Case)] = &[
     ("rar5-solid-dict128k", solid_dict128k),
     ("rar5-solid-encrypted", solid_encrypted),
     ("rar5-solid-m5", solid_m5),
+    ("rar5-solid-reused-tables", solid_reused_tables),
     ("rar5-solid-mixed", solid_mixed),
     ("rar5-solid-multivolume", solid_multivolume),
 ];
@@ -284,6 +285,18 @@ fn solid_dict128k() {
 
 fn solid_m5() {
     rar5("rar5-solid-m5", None, &solid_three());
+}
+
+fn solid_reused_tables() {
+    rar5(
+        "rar5-solid-reused-tables",
+        None,
+        &[
+            packed("pattern.bin", 2_000_000, 8 * MIB),
+            packed("small.bin", 4000, 8 * MIB).solid(),
+            packed("zeros.bin", 3_000_000, 8 * MIB).solid(),
+        ],
+    );
 }
 
 fn solid_three() -> Vec<Want> {

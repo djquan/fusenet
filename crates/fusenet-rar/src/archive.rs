@@ -61,9 +61,9 @@ pub struct Archive<R> {
     /// The entry the live unpacker last decoded to the end, which is the state a solid entry
     /// that follows it continues from. `None` when there is none or a decode failed.
     decoded: Option<usize>,
-    /// Filters run by every unpacker this archive has used, for the corpus coverage test.
+    /// What every unpacker this archive has used has met, for the corpus coverage test.
     #[cfg(test)]
-    filter_totals: crate::unpack5::FilterCounts,
+    coverage: crate::unpack5::Coverage,
 }
 
 /// The decompressor of the archive's format, with the history of the entries decoded so far.
@@ -176,7 +176,7 @@ impl<R: Read + Seek> Archive<R> {
             unpacker: None,
             decoded: None,
             #[cfg(test)]
-            filter_totals: crate::unpack5::FilterCounts::default(),
+            coverage: crate::unpack5::Coverage::default(),
         })
     }
 
@@ -334,7 +334,7 @@ impl<R: Read + Seek> Archive<R> {
         #[cfg(test)]
         {
             let Unpacker::Rar5(unpack) = unpacker;
-            self.filter_totals.add(unpack.take_filter_counts());
+            self.coverage.add(unpack.take_coverage());
         }
         result.map_err(|e| {
             packed.failure.take().unwrap_or(match e {
@@ -858,9 +858,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::unpack5::FilterCounts;
+    use crate::unpack5::Coverage;
 
-    fn filters_run(case: &str, password: Option<&str>) -> FilterCounts {
+    fn coverage_of(case: &str, password: Option<&str>) -> Coverage {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/rar")
             .join(case);
@@ -879,7 +879,7 @@ mod tests {
         for index in 0..archive.entries().len() {
             archive.extract(index, &mut io::sink()).unwrap();
         }
-        archive.filter_totals
+        archive.coverage
     }
 
     fn extract_all_to_sink(case: &str) -> Archive<File> {
@@ -923,13 +923,22 @@ mod tests {
         assert_eq!(wrapped.window_allocated(), 256 * 1024 + 8 * 1024);
     }
 
+    /// A solid entry may open with a block that has no tables, using those the entry before it
+    /// left; `rar` writes such archives and a decoder that stops when the output is complete
+    /// reads the wrong tables.
+    #[test]
+    fn the_corpus_has_blocks_that_reuse_tables() {
+        let counts = coverage_of("rar5-solid-reused-tables", None);
+        assert!(counts.blocks_without_tables > 0, "{counts:?}");
+    }
+
     /// The corpus is only evidence for a filter if the filter actually ran. This fails if a
     /// regenerated fixture stops triggering the filter its name promises.
     #[test]
     fn the_corpus_runs_every_filter() {
-        let x86 = filters_run("rar5-filter-x86", None);
+        let x86 = coverage_of("rar5-filter-x86", None);
         assert!(x86.x86_with_jumps > 0, "{x86:?}");
-        let calls = filters_run("rar5-filter-x86-calls", None);
+        let calls = coverage_of("rar5-filter-x86-calls", None);
         assert!(calls.x86 > 0, "{calls:?}");
         for case in [
             "rar5-filter-delta-audio",
@@ -938,24 +947,24 @@ mod tests {
             "rar5-filter-delta-3ch",
             "rar5-filter-delta-4ch",
         ] {
-            let delta = filters_run(case, None);
+            let delta = coverage_of(case, None);
             assert!(delta.delta > 0, "{case}: {delta:?}");
         }
         // rar never writes the ARM filter; the hand-written stream is the only way to run it.
-        let crafted = filters_run("rar5-crafted-filters", None);
+        let crafted = coverage_of("rar5-crafted-filters", None);
         assert!(
             crafted.arm > 0 && crafted.delta > 0 && crafted.x86 > 0 && crafted.x86_with_jumps > 0,
             "{crafted:?}"
         );
         // Filters inside a solid chain and inside encrypted, split and ring-wrapping archives.
         for case in ["rar5-solid-mixed", "rar5-dict-128k", "rar5-solid-dict128k"] {
-            let counts = filters_run(case, None);
+            let counts = coverage_of(case, None);
             assert!(
                 counts.delta + counts.x86_with_jumps > 0,
                 "{case}: {counts:?}"
             );
         }
-        let encrypted = filters_run("rar5-compressed-encrypted", Some("secret"));
+        let encrypted = coverage_of("rar5-compressed-encrypted", Some("secret"));
         assert!(encrypted.x86_with_jumps > 0, "{encrypted:?}");
     }
 }

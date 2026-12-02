@@ -16,7 +16,7 @@ Content files are written to a scratch directory and archived from there:
   tree/       directories, an empty directory, nested files
   link        symlink to alpha.bin
   words.txt, words2.txt, x86.bin, audio16.bin, audio24.bin, audio8.bin, bitmap.bin, zeros.bin,
-  pattern.bin, random.bin, tiny-*       inputs for the compressed corpus, from corpus.py
+  pattern.bin, random.bin, small.bin, tiny-*       inputs for the compressed corpus, from corpus.py
   far.bin     (only when a case needs it) 130 MiB of zeros between two copies of a marker
   pages.bin   (only when a case needs it) 64 MiB: 16384 pages of 4 KiB drawn from 256
   huge.bin    (only when a case needs it) 4.4 GiB of zeros between two markers; the case that uses
@@ -94,6 +94,7 @@ def write_content(root: str) -> None:
     put("zeros.bin", bytes(3_000_000))
     put("pattern.bin", (b"abcdefghij" * 200_000))
     put("random.bin", corpus.noise("random", 100_000))
+    put("small.bin", corpus.bitmap("small", 4000))
     put("tiny-1.bin", b"Z")
     put("tiny-100.txt", text(100))
     put("tiny-2k.txt", text(2000))
@@ -170,6 +171,8 @@ BUILT = [
      'Algorithm version 1 with a 4.5 GiB dictionary: 4.7 GB of zeros between two markers, a match 4.7 GB back (distance slots 64 and up); needs a raised dictionary cap and a 4.7 GB window, so its extraction test is ignored by default'),
     ('rar5-bench-64m', "rar7", 'a -m3 -ep OUT/archive.rar pages.bin',
      '64 MiB of 4 KiB pages drawn from a set of 256, which the decompression benchmark extracts: 256 literal pages and 16384 long matches in a 1.1 MB archive'),
+    ('rar5-solid-reused-tables', "rar7", 'a -s -m3 -ep OUT/archive.rar pattern.bin small.bin zeros.bin',
+     'Solid chain whose second entry opens with a block that has no tables of its own: rar ends each entry with a block that carries the next entry\'s tables, so the decoder has to read to the block marked last and not stop when the output is complete'),
     ('rar5-solid-mixed', "rar7", 'a -s -m3 -ep OUT/archive.rar words.txt words2.txt x86.bin audio16.bin bitmap.bin random.bin zeros.bin',
      'Solid archive of text, x86 code, audio, a bitmap, incompressible and constant data; later entries match earlier ones'),
     ('rar5-solid-dict128k', "rar7", 'a -s -m3 -md128k -ep OUT/archive.rar words.txt words2.txt x86.bin',

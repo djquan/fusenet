@@ -14,5 +14,5 @@ mod huffman;
 mod window;
 
 #[cfg(test)]
-pub(crate) use decoder::FilterCounts;
+pub(crate) use decoder::Coverage;
 pub(crate) use decoder::Unpack5;

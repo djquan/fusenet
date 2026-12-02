@@ -41,24 +41,26 @@ fn corrupt(reason: CorruptReason) -> RarError {
     RarError::Corrupt { volume: 0, reason }
 }
 
-/// How many filters of each kind a decoder has run. Corpus tests use it to prove that the
-/// fixtures exercise every filter.
+/// How many filters of each kind, and how many blocks without tables, a decoder has met.
+/// Corpus tests use it to prove that the fixtures exercise what their names promise.
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FilterCounts {
+pub(crate) struct Coverage {
     pub(crate) delta: u64,
     pub(crate) x86: u64,
     pub(crate) x86_with_jumps: u64,
     pub(crate) arm: u64,
+    pub(crate) blocks_without_tables: u64,
 }
 
 #[cfg(test)]
-impl FilterCounts {
+impl Coverage {
     pub(crate) fn add(&mut self, other: Self) {
         self.delta += other.delta;
         self.x86 += other.x86;
         self.x86_with_jumps += other.x86_with_jumps;
         self.arm += other.arm;
+        self.blocks_without_tables += other.blocks_without_tables;
     }
 }
 
@@ -85,7 +87,7 @@ pub(crate) struct Unpack5 {
     filter_data: Vec<u8>,
     filter_scratch: Vec<u8>,
     #[cfg(test)]
-    pub(crate) filter_counts: FilterCounts,
+    pub(crate) coverage: Coverage,
 }
 
 /// Progress through the entry being decoded. Positions are offsets from the entry's start.
@@ -137,7 +139,7 @@ impl Unpack5 {
             filter_data: Vec::new(),
             filter_scratch: Vec::new(),
             #[cfg(test)]
-            filter_counts: FilterCounts::default(),
+            coverage: Coverage::default(),
         }
     }
 
@@ -146,15 +148,16 @@ impl Unpack5 {
         self.window.allocated()
     }
 
-    /// The filters run since the last call.
+    /// What the decoder has met since the last call.
     #[cfg(test)]
-    pub(crate) fn take_filter_counts(&mut self) -> FilterCounts {
-        std::mem::take(&mut self.filter_counts)
+    pub(crate) fn take_coverage(&mut self) -> Coverage {
+        std::mem::take(&mut self.coverage)
     }
 
     /// Decodes one entry, writing exactly `unpacked_size` bytes to `out`.
     ///
-    /// `packed` yields the entry's packed bytes; anything after the last block is ignored.
+    /// `packed` yields the entry's packed bytes, which are read up to the block marked last;
+    /// anything after it is ignored.
     /// With `solid` false the window, tables and repeat state are reset first; with it true
     /// they continue from the previous entry. A failed call leaves the decoder unusable for
     /// further solid entries.
@@ -188,13 +191,15 @@ impl Unpack5 {
             last_filter_end: 0,
         };
         self.schedule(&mut run);
-        loop {
-            let header = read_header(packed)?;
+        // The blocks run to the one marked last, even when the data is complete before it:
+        // rar ends a file with a block that only carries the tables the next solid entry's
+        // first block, which has none of its own, will use.
+        while let Some(header) = read_header(packed, run.produced == run.size)? {
             let mut bits = self.read_block(packed, &header)?;
             let result = self.decode_block(&mut bits, &header, &mut run, out);
             self.block = bits.into_data();
             result?;
-            if header.last || run.produced == run.size {
+            if header.last {
                 break;
             }
         }
@@ -248,6 +253,11 @@ impl Unpack5 {
             self.read_tables(bits)?;
         } else if !self.have_tables {
             return Err(corrupt(CorruptReason::MissingTables));
+        } else {
+            #[cfg(test)]
+            {
+                self.coverage.blocks_without_tables += 1;
+            }
         }
         while !bits.at_end() {
             if run.produced >= run.next_event {
@@ -411,10 +421,10 @@ impl Unpack5 {
             run.flushed = filter.start + filter.len as u64;
             #[cfg(test)]
             match filter.kind {
-                Kind::Delta { .. } => self.filter_counts.delta += 1,
-                Kind::X86 => self.filter_counts.x86 += 1,
-                Kind::X86WithJumps => self.filter_counts.x86_with_jumps += 1,
-                Kind::Arm => self.filter_counts.arm += 1,
+                Kind::Delta { .. } => self.coverage.delta += 1,
+                Kind::X86 => self.coverage.x86 += 1,
+                Kind::X86WithJumps => self.coverage.x86_with_jumps += 1,
+                Kind::Arm => self.coverage.arm += 1,
             }
             self.filters.pop_front();
         }
@@ -531,10 +541,21 @@ impl Unpack5 {
     }
 }
 
-/// Reads the two-byte block header and its size field.
-fn read_header(packed: &mut dyn Read) -> Result<BlockHeader, RarError> {
+/// Reads the two-byte block header and its size field. With `may_end`, a stream that ends
+/// before the first byte of a header is simply over, which is how a stream looks that omits
+/// the block marked last.
+fn read_header(packed: &mut dyn Read, may_end: bool) -> Result<Option<BlockHeader>, RarError> {
     let mut head = [0u8; 2];
-    read_exact(packed, &mut head)?;
+    if may_end {
+        let mut first = [0u8; 1];
+        if packed.read(&mut first)? == 0 {
+            return Ok(None);
+        }
+        head[0] = first[0];
+        read_exact(packed, &mut head[1..])?;
+    } else {
+        read_exact(packed, &mut head)?;
+    }
     let [flags, checksum] = head;
     let size_bytes = usize::from((flags >> 3) & 7) + 1;
     if size_bytes > 3 {
@@ -545,12 +566,12 @@ fn read_header(packed: &mut dyn Read) -> Result<BlockHeader, RarError> {
     if 0x5A ^ flags ^ raw[0] ^ raw[1] ^ raw[2] != checksum {
         return Err(corrupt(CorruptReason::BlockHeader));
     }
-    Ok(BlockHeader {
+    Ok(Some(BlockHeader {
         size: u32::from_le_bytes([raw[0], raw[1], raw[2], 0]) as usize,
         bit_size: (flags & 7) + 1,
         tables: flags & 0x80 != 0,
         last: flags & 0x40 != 0,
-    })
+    }))
 }
 
 fn read_exact(packed: &mut dyn Read, buf: &mut [u8]) -> Result<(), RarError> {
