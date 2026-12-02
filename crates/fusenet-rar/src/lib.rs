@@ -2,13 +2,23 @@
 //!
 //! [`Archive::open`] reads the headers of one volume or a whole multi-volume set, orders the
 //! volumes by their header volume numbers, and lists the merged [`Entry`] values.
-//! [`Archive::extract`] streams one entry to a writer, decrypting RAR 5.0 data, and verifies
-//! its CRC32 or BLAKE2sp checksum. Stored (method 0) entries are extracted; compressed entries
-//! report [`Unsupported::Compressed`] until the decompressors land.
+//! [`Archive::open_with`] does the same with [`OpenOptions`], which also set the largest
+//! dictionary an archive may ask this crate to allocate. [`Archive::extract`] streams one entry
+//! to a writer, decrypting RAR 5.0 data and decompressing RAR 5.0 methods 1 to 5 (LZ with
+//! Huffman coding, the delta, x86 and ARM filters, solid archives), and verifies its CRC32 or
+//! BLAKE2sp checksum. Stored (method 0) entries are extracted as they are; compressed RAR 4.x
+//! entries report [`Unsupported::Compressed`] until the RAR 4.x unpacker lands.
+//!
+//! Solid archives: entries are decoded in order, because each continues the dictionary of the
+//! one before. Extracting them in archive order decodes each once; asking for one out of order
+//! decodes, and discards, the entries it depends on first.
 //!
 //! The reader is synchronous: volumes are anything that is `Read + Seek`. Headers are bounded
 //! and checked before their sizes are trusted, so memory use follows the input, not the claims
-//! in it.
+//! in it. The decompressor allocates its window as the data needs it, up to the declared
+//! dictionary and never past [`OpenOptions::dictionary_cap`]; output is bounded by the entry's
+//! declared size, which an archive can set as high as it likes, so a caller that wants a limit
+//! on a decompression bomb passes a writer that stops accepting bytes.
 
 mod archive;
 pub mod blake2sp;
