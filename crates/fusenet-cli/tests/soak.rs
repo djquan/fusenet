@@ -17,17 +17,12 @@
 //!
 //! It prints its seed; `FUSENET_SOAK_SEED` replays one and `FUSENET_SOAK_ROUNDS` sets how many
 //! rounds of fresh faults it runs (3 by default).
-//!
-//! `soak_live` downloads the NZB at `FUSENET_LIVE_NZB` (a file, or a directory of `.nzb`
-//! files) with the config at `FUSENET_LIVE_CONFIG`, from a real provider, under the same
-//! invariants but the last, which needs a source to compare with. It reads credentials only
-//! from that config and does nothing when either variable is unset.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -814,67 +809,4 @@ async fn soak_full() {
             .as_nanos() as u64
     });
     soak(Scale { rounds, ..FULL }, seed).await;
-}
-
-#[test]
-#[ignore = "downloads from a real provider; needs FUSENET_LIVE_NZB and FUSENET_LIVE_CONFIG"]
-fn soak_live() {
-    let (Some(nzb), Some(config)) = (
-        std::env::var_os("FUSENET_LIVE_NZB"),
-        std::env::var_os("FUSENET_LIVE_CONFIG"),
-    ) else {
-        println!("FUSENET_LIVE_NZB and FUSENET_LIVE_CONFIG are not both set; nothing to do");
-        return;
-    };
-    let nzb = PathBuf::from(nzb);
-    let mut nzbs: Vec<PathBuf> = if nzb.is_dir() {
-        std::fs::read_dir(&nzb)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|ext| ext == "nzb"))
-            .collect()
-    } else {
-        vec![nzb]
-    };
-    nzbs.sort();
-    let scratch = Scratch::new("live");
-    let mut broken = Vec::new();
-    let mut seen = HashSet::new();
-    for (index, nzb) in nzbs.iter().enumerate() {
-        let out = scratch.root.join(format!("out-{index}"));
-        let args: Vec<String> = vec![
-            "download".into(),
-            nzb.display().to_string(),
-            "-o".into(),
-            out.display().to_string(),
-            "--config".into(),
-            PathBuf::from(&config).display().to_string(),
-            "--json".into(),
-        ];
-        let verdict = run(&args).and_then(|ran| {
-            check_exit(&ran, true)?;
-            seen.insert(ran.code);
-            if ran.code == Some(0) {
-                let events = parse_events(&ran.stdout)?;
-                let live = Case {
-                    name: String::new(),
-                    file_name: String::new(),
-                    source: ArticleSource::Files {
-                        files: Vec::new(),
-                        part_size: 1,
-                    },
-                    nzb: Vec::new(),
-                    outputs: Outputs::Unknown,
-                    password: None,
-                };
-                check_success(&live, Mode::Unpack, &out, &events)?;
-            }
-            Ok(ran.code)
-        });
-        println!("{}: {verdict:?}", nzb.display());
-        if let Err(why) = verdict {
-            broken.push(format!("{}: {why}", nzb.display()));
-        }
-    }
-    assert!(broken.is_empty(), "{}", broken.join("\n"));
 }

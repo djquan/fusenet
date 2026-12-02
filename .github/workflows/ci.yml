@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
 
   test:
     strategy:
