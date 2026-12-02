@@ -23,6 +23,18 @@ fn decode_one(packed: &[u8], size: u64) -> Result<Vec<u8>, RarError> {
     result.map(|()| out)
 }
 
+/// Like [`decode_one`], but a decoder that never returns fails the test instead of hanging it.
+fn decode_one_promptly(packed: &[u8], size: u64) -> Result<Vec<u8>, RarError> {
+    let (done, finished) = std::sync::mpsc::channel();
+    let packed = packed.to_vec();
+    std::thread::spawn(move || {
+        let _ = done.send(decode_one(&packed, size));
+    });
+    finished
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the decoder must come back")
+}
+
 /// A decoder with the smallest window, so that wrapping and its limits are cheap to reach.
 fn small() -> Unpack3 {
     Unpack3::new(64 << 10)
@@ -181,6 +193,46 @@ fn a_match_that_overruns_the_declared_size_is_cut() {
     let (packed, _) = s.finish();
     assert_eq!(decode_one(&packed, 11).unwrap(), vec![b'a'; 11]);
     assert_eq!(decode_one(&packed, 101).unwrap(), vec![b'a'; 101]);
+}
+
+#[test]
+fn a_stream_that_runs_out_while_every_symbol_does_nothing_is_truncated() {
+    // The only code is a one-bit 0 for symbol 258, which with no previous match is a no-op, and
+    // bits past the end read as zeros. A decoder that does not look at the end of the data
+    // for such a symbol never stops.
+    let mut lengths = vec![0u8; TABLE_SIZE];
+    lengths[258] = 1;
+    let mut s = Stream::new();
+    table_with(&mut s, &lengths);
+    s.bits().put(0, 8);
+    let (packed, _) = s.finish();
+    let err = decode_one_promptly(&packed, 5).unwrap_err();
+    assert!(matches!(err, RarError::Truncated { .. }), "{err:?}");
+}
+
+/// The input the fuzzer reported as a hang, in the target's format: one parameter byte, the
+/// first entry's size, the packed bytes split in half into two entries, the second solid.
+#[test]
+fn the_input_that_hung_the_fuzzer_ends_in_an_error() {
+    let input = programs::bytes(concat!(
+        "09204e000010d5554cfd8c10b7c057805325c0f80194396fe4769e9e7300000000",
+        "00000000000000000000000000000000000000000000000000000000a00900000000",
+        "000000ba59c3bcd1feaf1cfd47290000000000000000000000000000ed963367d1a7",
+        "56bd249b776fc7ec05e3f602f1fb017982",
+    ));
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rest = &input[5..];
+        let (first, second) = rest.split_at(rest.len() / 2);
+        let mut decoder = Unpack3::new(64 << 10 << 1);
+        let a = decode(&mut decoder, first, 0x4E20, false).0;
+        let b = decode(&mut decoder, &second[3..], 0x1_0000, true).0;
+        let _ = done.send((a.is_err(), b.is_err()));
+    });
+    let outcome = finished
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the decoder must come back from this input");
+    assert!(outcome.0 || outcome.1);
 }
 
 #[test]

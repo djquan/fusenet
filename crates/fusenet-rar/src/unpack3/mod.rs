@@ -599,10 +599,13 @@ impl Unpack3 {
         };
         while window.pos < stop {
             let symbol = usize::from(tables.main.decode(br)?);
+            // Every symbol must be checked before it is acted on: bits past the end read as
+            // zero, and a code of zeros that does nothing (symbol 258 before any match) would
+            // otherwise repeat forever.
+            if br.overrun() {
+                return Err(truncated());
+            }
             if symbol < 256 {
-                if br.overrun() {
-                    return Err(truncated());
-                }
                 window.literal(symbol as u8);
                 continue;
             }
