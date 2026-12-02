@@ -183,9 +183,8 @@ struct Job<'a> {
     rows: Vec<u8>,
     /// Row `k`: lost slice `k` as rebuilt from the rows.
     rebuilt: Vec<u8>,
-    /// Up to `BATCH` input slices, each `len` bytes of the pass.
-    batch: Vec<u8>,
-    batch_constants: [u16; BATCH],
+    /// Two batches: the pool adds one into the rows while the next is read into the other.
+    batches: [Batch; 2],
     hashers: Vec<(Md5, Crc32)>,
 }
 
@@ -244,8 +243,7 @@ impl<'a> Job<'a> {
             survivors,
             rows: vec![0; m * chunk],
             rebuilt: vec![0; m * chunk],
-            batch: vec![0; BATCH * chunk],
-            batch_constants: [0; BATCH],
+            batches: [Batch::new(chunk), Batch::new(chunk)],
             hashers: (0..m).map(|_| (Md5::new(), Crc32::new())).collect(),
         })
     }
@@ -290,60 +288,34 @@ impl<'a> Job<'a> {
     /// Adds to every row the contribution of every surviving slice, which leaves the rows with
     /// only the lost slices in them: a block is the sum over all slices of `constant^exponent`
     /// times the slice, and adding a term a second time cancels it.
+    ///
+    /// Reading is sequential and on this thread, so it overlaps the arithmetic: while the pool
+    /// adds batch `i`, this thread reads batch `i + 1` into the other buffer.
     fn take_out_survivors<S: RepairStorage>(
         &mut self,
         storage: &mut S,
         offset: u64,
         len: usize,
     ) -> Result<(), RepairError> {
-        let slice_size = self.set.slice_size;
-        let mut filled = 0;
-        for survivors in &self.survivors {
-            let file = &self.set.files[survivors.file];
-            let mut reader: Option<S::Reader> = None;
-            for &(slice, constant) in &survivors.slices {
-                let start = u64::from(slice) * slice_size + offset;
-                let real =
-                    usize::try_from(file.length.saturating_sub(start)).map_or(len, |r| r.min(len));
-                if real == 0 {
-                    continue;
-                }
-                let reader = match &mut reader {
-                    Some(reader) => reader,
-                    empty => empty.insert(
-                        storage
-                            .open_input(file)?
-                            .ok_or(RepairError::InputMissing(file.id))?,
-                    ),
-                };
-                let into = &mut self.batch[filled * len..(filled + 1) * len];
-                reader.seek(SeekFrom::Start(start))?;
-                reader.read_exact(&mut into[..real])?;
-                into[real..].fill(0);
-                self.batch_constants[filled] = constant;
-                filled += 1;
-                if filled == BATCH {
-                    add_batch(
-                        &mut self.rows,
-                        &self.batch,
-                        &self.batch_constants,
-                        &self.exponents,
-                        len,
-                        filled,
-                    );
-                    filled = 0;
-                }
-            }
-        }
-        if filled > 0 {
-            add_batch(
-                &mut self.rows,
-                &self.batch,
-                &self.batch_constants,
-                &self.exponents,
-                len,
-                filled,
-            );
+        let mut feed = Feed {
+            set: self.set,
+            survivors: &self.survivors,
+            next: (0, 0),
+            reader: None,
+            offset,
+            len,
+        };
+        let [first, second] = &mut self.batches;
+        let (mut current, mut next) = (first, second);
+        feed.fill(storage, current)?;
+        while current.count > 0 {
+            let (rows, exponents) = (&mut self.rows, &self.exponents);
+            let adding = &*current;
+            rayon::in_place_scope(|scope| {
+                scope.spawn(|_| add_batch(rows, adding, exponents, len));
+                feed.fill(storage, next)
+            })?;
+            std::mem::swap(&mut current, &mut next);
         }
         Ok(())
     }
@@ -424,36 +396,103 @@ impl<'a> Job<'a> {
     }
 }
 
+/// Up to `BATCH` surviving slices, `len` bytes of each for the pass, with their constants.
+struct Batch {
+    data: Vec<u8>,
+    constants: [u16; BATCH],
+    count: usize,
+}
+
+impl Batch {
+    fn new(chunk: usize) -> Self {
+        Self {
+            data: vec![0; BATCH * chunk],
+            constants: [0; BATCH],
+            count: 0,
+        }
+    }
+}
+
+/// Reads the surviving slices of one pass in order, a batch at a time.
+struct Feed<'a, R> {
+    set: &'a RecoverySet,
+    survivors: &'a [Survivors],
+    /// The survivor entry and the slice within it to read next.
+    next: (usize, usize),
+    /// The open file of `survivors[next.0]`, once something was read from it.
+    reader: Option<R>,
+    offset: u64,
+    len: usize,
+}
+
+impl<R: Read + Seek> Feed<'_, R> {
+    /// Fills `batch` with the next slices; `batch.count` is 0 once every slice was read.
+    fn fill<S: RepairStorage<Reader = R>>(
+        &mut self,
+        storage: &mut S,
+        batch: &mut Batch,
+    ) -> Result<(), RepairError> {
+        let (len, slice_size) = (self.len, self.set.slice_size);
+        batch.count = 0;
+        while batch.count < BATCH {
+            let Some(survivors) = self.survivors.get(self.next.0) else {
+                break;
+            };
+            let Some(&(slice, constant)) = survivors.slices.get(self.next.1) else {
+                self.next = (self.next.0 + 1, 0);
+                self.reader = None;
+                continue;
+            };
+            self.next.1 += 1;
+            let file = &self.set.files[survivors.file];
+            let start = u64::from(slice) * slice_size + self.offset;
+            let real =
+                usize::try_from(file.length.saturating_sub(start)).map_or(len, |r| r.min(len));
+            if real == 0 {
+                continue;
+            }
+            let reader = match &mut self.reader {
+                Some(reader) => reader,
+                empty => empty.insert(
+                    storage
+                        .open_input(file)?
+                        .ok_or(RepairError::InputMissing(file.id))?,
+                ),
+            };
+            let into = &mut batch.data[batch.count * len..(batch.count + 1) * len];
+            reader.seek(SeekFrom::Start(start))?;
+            reader.read_exact(&mut into[..real])?;
+            into[real..].fill(0);
+            batch.constants[batch.count] = constant;
+            batch.count += 1;
+        }
+        Ok(())
+    }
+}
+
 /// How many bytes of each slice one pass handles, a multiple of 4 so that no word is split.
 fn chunk_len(slice_size: u64, lost: usize, options: &RepairOptions) -> usize {
-    let buffers = 2 * lost + BATCH;
+    let buffers = 2 * lost + 2 * BATCH;
     let fit = options.memory_limit / buffers;
     let slice = usize::try_from(slice_size).unwrap_or(usize::MAX);
     (options.chunk_size.min(fit).min(slice) & !3).max(4)
 }
 
-/// `row[t] += constant[i] ^ exponent[t] * input[i]` for the first `count` inputs of the batch,
-/// every row on its own tasks.
-fn add_batch(
-    rows: &mut [u8],
-    batch: &[u8],
-    constants: &[u16; BATCH],
-    exponents: &[u64],
-    len: usize,
-    count: usize,
-) {
+/// `row[t] += constant[i] ^ exponent[t] * input[i]` for the inputs of the batch, every row on its
+/// own tasks.
+fn add_batch(rows: &mut [u8], batch: &Batch, exponents: &[u64], len: usize) {
     rows[..exponents.len() * len]
         .par_chunks_mut(len)
         .zip(exponents)
         .for_each(|(row, &exponent)| {
-            let weights: Vec<MulTable> = constants[..count]
+            let weights: Vec<MulTable> = batch.constants[..batch.count]
                 .iter()
                 .map(|&c| MulTable::new(gf::pow(c, exponent)))
                 .collect();
             row.par_chunks_mut(BLOCK).enumerate().for_each(|(b, dst)| {
                 let from = b * BLOCK;
                 for (input, weight) in weights.iter().enumerate() {
-                    let src = &batch[input * len + from..input * len + from + dst.len()];
+                    let src = &batch.data[input * len + from..input * len + from + dst.len()];
                     kernel::mul_acc(dst, src, weight);
                 }
             });
