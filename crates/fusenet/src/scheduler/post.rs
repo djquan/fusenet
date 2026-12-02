@@ -42,9 +42,12 @@ impl Scheduler {
     ) -> Result<(PostProcessor, Result<PostOutcome, JobError>), Stop> {
         let (updates_tx, mut updates) = mpsc::unbounded_channel();
         let pool = Arc::clone(&self.resources.pool);
+        let halt = Arc::new(AtomicBool::new(false));
+        let halted = Arc::clone(&halt);
         let working = tokio::task::spawn_blocking(move || {
             let observe = move |update: Update| {
                 let _ = updates_tx.send(update);
+                !halt.load(Ordering::Relaxed)
             };
             let outcome = pool.install(|| processor.run(&observe));
             (processor, outcome)
@@ -56,7 +59,17 @@ impl Scheduler {
             tokio::select! {
                 ended = &mut working => break ended,
                 Some(update) = updates.recv() => self.take_update(update)?,
-                message = self.inbox.recv() => self.note_while_closing(message),
+                message = self.inbox.recv() => {
+                    self.note_while_closing(message);
+                    if self.cancel_requested {
+                        halted.store(true, Ordering::Relaxed);
+                    }
+                }
+                _ = self.resources.shutdown.changed() => {
+                    if *self.resources.shutdown.borrow() {
+                        halted.store(true, Ordering::Relaxed);
+                    }
+                }
                 _ = tick.tick() => self.publish(),
             }
         };

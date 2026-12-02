@@ -99,8 +99,11 @@ pub(super) struct Recorder {
 }
 
 impl Recorder {
-    pub(super) fn observer(&self) -> impl Fn(Update) + Sync + '_ {
-        |update| self.updates.lock().unwrap().push(update)
+    pub(super) fn observer(&self) -> impl Fn(Update) -> bool + Sync + '_ {
+        |update| {
+            self.updates.lock().unwrap().push(update);
+            true
+        }
     }
 
     pub(super) fn updates(&self) -> Vec<Update> {

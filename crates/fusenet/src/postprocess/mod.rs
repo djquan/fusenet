@@ -53,7 +53,11 @@ use crate::state::JobState;
 use crate::workdir::WorkDir;
 
 /// Where the processor sends what happens while it runs. It is called from several threads.
-pub(crate) type Observe<'a> = dyn Fn(Update) + Sync + 'a;
+///
+/// It answers whether to go on. A stage that has bytes to read or write asks again every tenth
+/// of a percent, and when the answer is no it stops with an error at the next read or write,
+/// leaving what it did as a later run can finish it.
+pub(crate) type Observe<'a> = dyn Fn(Update) -> bool + Sync + 'a;
 
 /// A part of post-processing that is a [`JobState`] of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

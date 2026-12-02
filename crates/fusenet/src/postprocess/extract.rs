@@ -210,7 +210,7 @@ impl<W: Write> Write for Budget<'_, W> {
         }
         let written = self.inner.write(buf)?;
         self.remaining -= written as u64;
-        self.meter.add(written as u64);
+        self.meter.add(written as u64)?;
         Ok(written)
     }
 
@@ -357,7 +357,9 @@ mod tests {
         EntryPath::new(name).unwrap()
     }
 
-    fn quiet(_: Update) {}
+    fn quiet(_: Update) -> bool {
+        true
+    }
 
     #[test]
     fn a_taken_path_gets_a_number_before_its_extension_and_each_path_is_given_once() {

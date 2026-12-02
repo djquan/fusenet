@@ -1,36 +1,46 @@
 //! Progress of one stage, reported from whichever thread does the work.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::{Observe, Update};
 
 /// Counts the bytes a stage has handled and tells the observer when the fraction moves by a
 /// tenth of a percent. Threads add bytes at once, but the observer hears the fractions in
-/// order, each larger than the last.
+/// order, each larger than the last. When the observer says to stop, every later `add` fails.
 pub(super) struct Meter<'a> {
     observe: &'a Observe<'a>,
     total: u64,
     done: AtomicU64,
     reported: AtomicU32,
+    stopped: AtomicBool,
     /// Held while a fraction is reported, so a slow thread cannot report one after a later one.
     gate: Mutex<()>,
 }
 
+/// What a stage's read or write fails with once the observer has said to stop.
+///
+/// Not `Interrupted`, which `read_exact` and `io::copy` take for a signal and retry for ever.
+fn stopped() -> io::Error {
+    io::Error::other("post-processing was stopped")
+}
+
 impl<'a> Meter<'a> {
     pub(super) fn new(observe: &'a Observe<'a>, total: u64) -> Self {
-        observe(Update::Fraction(0.0));
+        let go_on = observe(Update::Fraction(0.0));
         Self {
             observe,
             total,
             done: AtomicU64::new(0),
             reported: AtomicU32::new(0),
+            stopped: AtomicBool::new(!go_on),
             gate: Mutex::new(()),
         }
     }
 
-    pub(super) fn add(&self, bytes: u64) {
+    /// Counts `bytes` more, and fails if the observer has said to stop.
+    pub(super) fn add(&self, bytes: u64) -> io::Result<()> {
         let done = self
             .done
             .fetch_add(bytes, Ordering::Relaxed)
@@ -43,6 +53,11 @@ impl<'a> Meter<'a> {
                 .min(1000)
         };
         self.report(permille);
+        if self.stopped.load(Ordering::Relaxed) {
+            Err(stopped())
+        } else {
+            Ok(())
+        }
     }
 
     /// The stage is over, whatever the estimate said.
@@ -57,7 +72,9 @@ impl<'a> Meter<'a> {
         let _turn = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
         if permille > self.reported.load(Ordering::Relaxed) {
             self.reported.store(permille, Ordering::Relaxed);
-            (self.observe)(Update::Fraction(permille as f32 / 1000.0));
+            if !(self.observe)(Update::Fraction(permille as f32 / 1000.0)) {
+                self.stopped.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -77,7 +94,7 @@ impl<'a, T> Counted<'a, T> {
 impl<T: Read> Read for Counted<'_, T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.read(buf)?;
-        self.meter.add(read as u64);
+        self.meter.add(read as u64)?;
         Ok(read)
     }
 }
@@ -109,13 +126,14 @@ mod tests {
             if let Update::Fraction(fraction) = update {
                 heard.lock().unwrap().push(fraction);
             }
+            true
         };
         let meter = Meter::new(&observe, 8 * 5_000);
         std::thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..5_000 {
-                        meter.add(1);
+                        meter.add(1).unwrap();
                     }
                 });
             }
@@ -131,9 +149,12 @@ mod tests {
     #[test]
     fn a_stage_with_nothing_to_measure_reports_nothing_until_it_finishes() {
         let heard = Mutex::new(Vec::new());
-        let observe = |update: Update| heard.lock().unwrap().push(update);
+        let observe = |update: Update| {
+            heard.lock().unwrap().push(update);
+            true
+        };
         let meter = Meter::new(&observe, 0);
-        meter.add(10);
+        meter.add(10).unwrap();
         meter.finish();
         assert_eq!(
             heard.into_inner().unwrap(),
