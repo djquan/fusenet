@@ -53,9 +53,17 @@ pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
 
     out.extend_from_slice(b"=ybegin ");
     if let Some(part) = &options.part {
-        out.extend_from_slice(format!("part={} total={} ", part.number, part.total).as_bytes());
+        out.extend_from_slice(b"part=");
+        push_decimal(&mut out, u64::from(part.number));
+        out.extend_from_slice(b" total=");
+        push_decimal(&mut out, u64::from(part.total));
+        out.push(b' ');
     }
-    out.extend_from_slice(format!("line={line_len} size={} name=", options.file_size).as_bytes());
+    out.extend_from_slice(b"line=");
+    push_decimal(&mut out, line_len as u64);
+    out.extend_from_slice(b" size=");
+    push_decimal(&mut out, options.file_size);
+    out.extend_from_slice(b" name=");
     out.extend_from_slice(options.name);
     push_crlf(&mut out);
 
@@ -64,7 +72,10 @@ pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
             .begin
             .saturating_add(data.len() as u64)
             .saturating_sub(1);
-        out.extend_from_slice(format!("=ypart begin={} end={end}", part.begin).as_bytes());
+        out.extend_from_slice(b"=ypart begin=");
+        push_decimal(&mut out, part.begin);
+        out.extend_from_slice(b" end=");
+        push_decimal(&mut out, end);
         push_crlf(&mut out);
     }
 
@@ -97,14 +108,18 @@ pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
         push_crlf(&mut out);
     }
 
-    out.extend_from_slice(format!("=yend size={}", data.len()).as_bytes());
+    out.extend_from_slice(b"=yend size=");
+    push_decimal(&mut out, data.len() as u64);
     let crc = crc32fast::hash(data);
     match &options.part {
         Some(part) => {
-            out.extend_from_slice(format!(" part={} pcrc32={crc:08x}", part.number).as_bytes());
+            out.extend_from_slice(b" part=");
+            push_decimal(&mut out, u64::from(part.number));
+            out.extend_from_slice(b" pcrc32=");
         }
-        None => out.extend_from_slice(format!(" crc32={crc:08x}").as_bytes()),
+        None => out.extend_from_slice(b" crc32="),
     }
+    push_hex(&mut out, crc);
     push_crlf(&mut out);
     out.extend_from_slice(b".\r\n");
     out
@@ -112,4 +127,24 @@ pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
 
 fn push_crlf(out: &mut Vec<u8>) {
     out.extend_from_slice(&[CR, LF]);
+}
+
+fn push_decimal(out: &mut Vec<u8>, mut n: u64) {
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&digits[at..]);
+}
+
+fn push_hex(out: &mut Vec<u8>, value: u32) {
+    for nibble in (0..8).rev() {
+        out.push(b"0123456789abcdef"[(value >> (nibble * 4)) as usize & 0xF]);
+    }
 }
