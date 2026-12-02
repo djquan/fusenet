@@ -22,22 +22,23 @@
 //! cuts into what was written. Once the file is in place its length and modification time are
 //! kept with the hashes, and verification uses them only while the file still has both.
 //!
-//! The index bounds the work. A file is hashed no further than the longest file the set
-//! describes, and its hashes are kept only if its final size is the length of a file the set
-//! describes: verification has no use for any others. So the hashes held never outgrow the
-//! checksums the index itself holds.
+//! The index bounds the work. Each file the set describes can stand behind one file being
+//! hashed: a file is hashed only if the size its first article declared is the length of a file
+//! of the set that no other file of the job has claimed, no further than that length, and its
+//! hashes are kept only if it ends at that length. A claim is never given back, so the slices
+//! the job hashes, and the hashes it holds, never outgrow the slices of the set, however many
+//! files of the post share a length. A file that cannot claim one is verified by reading it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
-use fusenet_par2::{FileHashes, SliceChecksum, SliceHasher};
-
-use crate::postprocess::IndexFacts;
+use fusenet_par2::{FileHashes, RecoverySet, SliceChecksum, SliceHasher};
 
 /// Bytes read back at a time.
 const CHUNK: u64 = 256 * 1024;
@@ -45,19 +46,53 @@ const CHUNK: u64 = 256 * 1024;
 /// Bytes of whole slices one job on the pool hashes at most, unless one slice is larger.
 const RUN: u64 = 1024 * 1024;
 
-/// What the PAR2 index says the files of the set are.
+/// What the PAR2 index says the files of the set are, shared by the job's writers.
 #[derive(Debug)]
-struct Layout {
+pub(crate) struct Layout {
     slice_size: u64,
-    lengths: BTreeSet<u64>,
-    longest: u64,
+    /// For each length a file of the set has, how many files of that length no file being
+    /// hashed has claimed.
+    unclaimed: HashMap<u64, AtomicU64>,
+}
+
+impl Layout {
+    /// The layout of `set`, or `None` when it has no slices to hash.
+    pub(crate) fn of(set: &RecoverySet) -> Option<Self> {
+        Self::new(set.slice_size, set.files.iter().map(|file| file.length))
+    }
+
+    /// The layout of a set of files of `lengths`, in slices of `slice_size` bytes.
+    pub(crate) fn new(slice_size: u64, lengths: impl IntoIterator<Item = u64>) -> Option<Self> {
+        if slice_size == 0 {
+            return None;
+        }
+        let mut counts: HashMap<u64, u64> = HashMap::new();
+        for length in lengths {
+            *counts.entry(length).or_default() += 1;
+        }
+        Some(Self {
+            slice_size,
+            unclaimed: counts
+                .into_iter()
+                .map(|(length, count)| (length, AtomicU64::new(count)))
+                .collect(),
+        })
+    }
+
+    /// Claims a file of the set that is `length` bytes long, if one is left.
+    fn claim(&self, length: u64) -> bool {
+        self.unclaimed.get(&length).is_some_and(|left| {
+            left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_ok()
+        })
+    }
 }
 
 /// What the writer hashes with: the engine's pool, and the layout once the PAR2 index has said
 /// it.
 pub(crate) struct Hasher {
     pool: Arc<rayon::ThreadPool>,
-    layout: Option<Layout>,
+    layout: Option<Arc<Layout>>,
 }
 
 impl Hasher {
@@ -65,18 +100,24 @@ impl Hasher {
         Self { pool, layout: None }
     }
 
-    /// The PAR2 index has been read. Returns whether that is news: the first index read stays.
-    pub(crate) fn learn(&mut self, index: &IndexFacts) -> bool {
-        if self.layout.is_some() || index.slice_size == 0 {
+    /// The PAR2 index has been read. Returns whether that is news: the first layout stays.
+    pub(crate) fn learn(&mut self, layout: Arc<Layout>) -> bool {
+        if self.layout.is_some() {
             return false;
         }
-        let lengths: BTreeSet<u64> = index.files.iter().map(|(_, length)| *length).collect();
-        self.layout = Some(Layout {
-            slice_size: index.slice_size,
-            longest: lengths.last().copied().unwrap_or(0),
-            lengths,
-        });
+        self.layout = Some(layout);
         true
+    }
+
+    /// Starts hashing a file this run creates, whose first article declared it `declared`
+    /// bytes long, or `None` when the set already says it cannot claim a file of that length.
+    pub(crate) fn start(&self, file: Arc<File>, declared: u64) -> Option<Hashing> {
+        if let Some(layout) = &self.layout
+            && !layout.claim(declared)
+        {
+            return None;
+        }
+        Some(Hashing::new(file, declared))
     }
 }
 
@@ -85,6 +126,9 @@ type Hashed = (u64, io::Result<Vec<SliceChecksum>>);
 /// One file's slices being hashed as its bytes are written.
 pub(crate) struct Hashing {
     file: Arc<File>,
+    /// The size the file's first article declared. Once the layout is known, the file has
+    /// claimed a file of the set this long.
+    length: u64,
     written: Ranges,
     /// Jobs sent to the pool whose result has not been taken.
     pending: u64,
@@ -93,10 +137,11 @@ pub(crate) struct Hashing {
 }
 
 impl Hashing {
-    pub(crate) fn new(file: Arc<File>) -> Self {
+    fn new(file: Arc<File>, length: u64) -> Self {
         let (sender, results) = channel();
         Self {
             file,
+            length,
             written: Ranges::default(),
             pending: 0,
             sender,
@@ -106,7 +151,7 @@ impl Hashing {
 
     /// `len` bytes were written at `start`: hashes the slices they make whole. Returns false
     /// when the hashes can no longer stand for the file: the bytes overlap bytes written before,
-    /// or reach past the end of every file of the set.
+    /// or reach past the length it claimed.
     pub(crate) fn wrote(&mut self, start: u64, len: u64, hasher: &Hasher) -> bool {
         if len == 0 {
             return true;
@@ -118,7 +163,7 @@ impl Hashing {
         let Some(layout) = &hasher.layout else {
             return true;
         };
-        if end > layout.longest {
+        if end > self.length {
             return false;
         }
         let size = layout.slice_size;
@@ -140,13 +185,14 @@ impl Hashing {
         true
     }
 
-    /// The layout has just become known: hashes the slices already whole. Returns false when
-    /// the file already reaches past the end of every file of the set.
+    /// The layout has just become known: claims a file of the set and hashes the slices
+    /// already whole. Returns false when there is no file to claim, or the file already reaches
+    /// past it.
     pub(crate) fn catch_up(&mut self, hasher: &Hasher) -> bool {
         let Some(layout) = &hasher.layout else {
             return true;
         };
-        if self.written.end() > layout.longest {
+        if self.written.end() > self.length || !layout.claim(self.length) {
             return false;
         }
         let size = layout.slice_size;
@@ -164,13 +210,13 @@ impl Hashing {
     }
 
     /// The file is finished at `size` bytes: its hashes, if they are the hashes of exactly those
-    /// bytes and the set describes a file of that length. Waits for the slices still on the
-    /// pool, so no read of the file outlives the call.
+    /// bytes and `size` is the length it claimed. Waits for the slices still on the pool, so no
+    /// read of the file outlives the call.
     pub(crate) fn finish(mut self, size: u64, hasher: &Hasher) -> Option<FileHashes> {
         let wanted = hasher
             .layout
             .as_ref()
-            .filter(|layout| layout.lengths.contains(&size) && self.written.is_exactly(size));
+            .filter(|_| size == self.length && self.written.is_exactly(size));
         if let Some(layout) = wanted
             && !size.is_multiple_of(layout.slice_size)
         {

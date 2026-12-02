@@ -78,10 +78,9 @@ impl FailFast {
         }
     }
 
-    /// The index the caller read, if it could read one. Returns `(needed, available)` if repair
-    /// cannot work.
-    pub(super) fn index_read(&mut self, index: Option<IndexFacts>) -> Option<(u32, u32)> {
-        self.index = index;
+    /// The index the caller read. Returns `(needed, available)` if repair cannot work.
+    pub(super) fn index_read(&mut self, index: IndexFacts) -> Option<(u32, u32)> {
+        self.index = Some(index);
         for loss in std::mem::take(&mut self.waiting) {
             self.count(&loss);
         }
@@ -173,7 +172,7 @@ mod tests {
     fn a_post_is_hopeless_when_the_lost_slices_outnumber_the_blocks() {
         let mut fast = FailFast::new(&nzb(&[1, 2, 4, 8]), PostProcess::Unpack);
         assert_eq!(fast.available, 15);
-        assert_eq!(fast.index_read(Some(index())), None);
+        assert_eq!(fast.index_read(index()), None);
         let hole = |from, to| Loss::Holes {
             name: "b.bin".into(),
             size: 70_000,
@@ -198,13 +197,13 @@ mod tests {
             }),
             None
         );
-        assert_eq!(fast.index_read(Some(index())), Some((19, 1)));
+        assert_eq!(fast.index_read(index()), Some((19, 1)));
     }
 
     #[test]
     fn a_loss_that_the_set_does_not_describe_counts_for_nothing() {
         let mut fast = FailFast::new(&nzb(&[1]), PostProcess::Unpack);
-        fast.index_read(Some(index()));
+        fast.index_read(index());
         assert_eq!(
             fast.lost(Loss::Whole {
                 name: "other.bin".into()
@@ -220,18 +219,13 @@ mod tests {
             None,
             "a file of another length is not the set's file"
         );
-        assert_eq!(
-            fast.index_read(None),
-            None,
-            "an unreadable index changes nothing"
-        );
     }
 
     #[test]
     fn jobs_that_do_not_repair_never_fail_fast() {
         for mode in [PostProcess::DownloadOnly, PostProcess::Verify] {
             let mut fast = FailFast::new(&nzb(&[1]), mode);
-            assert_eq!(fast.index_read(Some(index())), None);
+            assert_eq!(fast.index_read(index()), None);
             assert_eq!(
                 fast.lost(Loss::Whole {
                     name: "a.bin".into()
@@ -244,7 +238,7 @@ mod tests {
         )
         .unwrap();
         let mut no_volumes = FailFast::new(&payload_only, PostProcess::Unpack);
-        assert_eq!(no_volumes.index_read(Some(index())), None);
+        assert_eq!(no_volumes.index_read(index()), None);
         assert_eq!(
             no_volumes.lost(Loss::Whole {
                 name: "a.bin".into()

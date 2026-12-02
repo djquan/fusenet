@@ -377,12 +377,16 @@ async fn until_exists(path: &Path) {
     }
 }
 
-/// Runs dod2-repair slowly enough that the files after alpha.bin are still on their way when
-/// alpha.bin is finished, and flips a byte of alpha.bin then, behind the engine's back. With
-/// `keep_time` the file keeps its modification time.
-async fn alpha_changed_after_its_download(keep_time: bool) -> (Rig, fusenet::JobReport) {
+/// Runs `case`, dod2-repair as posted or obfuscated, slowly enough that the files after
+/// alpha.bin are still on their way when alpha.bin is finished as `posted_as`, and flips a byte
+/// of it then, behind the engine's back. With `keep_time` the file keeps its modification time.
+async fn alpha_changed_after_its_download(
+    case: &str,
+    posted_as: &str,
+    keep_time: bool,
+) -> (Rig, fusenet::JobReport) {
     let rig = Rig::start(
-        fixture("dod2-repair", &[]),
+        fixture(case, &[]),
         Faults {
             slow_bytes_per_sec: Some(200_000),
             ..Faults::default()
@@ -400,7 +404,8 @@ async fn alpha_changed_after_its_download(keep_time: bool) -> (Rig, fusenet::Job
         .scratch
         .work()
         .join(handle.id().to_string())
-        .join("files/alpha.bin");
+        .join("files")
+        .join(posted_as);
     until_exists(&alpha).await;
     let modified = std::fs::metadata(&alpha).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(&alpha).unwrap();
@@ -423,7 +428,18 @@ async fn alpha_changed_after_its_download(keep_time: bool) -> (Rig, fusenet::Job
 
 #[tokio::test]
 async fn a_file_the_download_hashed_is_not_read_again_to_verify_it() {
-    let (rig, report) = alpha_changed_after_its_download(true).await;
+    let (rig, report) = alpha_changed_after_its_download("dod2-repair", "alpha.bin", true).await;
+    a_byte_changed_after_the_download_went_unread(&rig, &report);
+}
+
+#[tokio::test]
+async fn a_file_of_an_obfuscated_post_is_hashed_as_it_is_written_too() {
+    let (rig, report) =
+        alpha_changed_after_its_download("dod3-obfuscated", "6592ebb87b64f0ee91706b40", true).await;
+    a_byte_changed_after_the_download_went_unread(&rig, &report);
+}
+
+fn a_byte_changed_after_the_download_went_unread(rig: &Rig, report: &fusenet::JobReport) {
     assert_eq!(report.damaged_files, 0);
     assert!(report.repair.is_none());
     let mut published = std::fs::read(rig.output("alpha.bin")).unwrap();
@@ -439,7 +455,7 @@ async fn a_file_the_download_hashed_is_not_read_again_to_verify_it() {
 
 #[tokio::test]
 async fn a_file_that_changed_after_its_download_is_read_and_repaired() {
-    let (rig, report) = alpha_changed_after_its_download(false).await;
+    let (rig, report) = alpha_changed_after_its_download("dod2-repair", "alpha.bin", false).await;
     assert_eq!(report.damaged_files, 1);
     assert_eq!(report.repair.unwrap().slices_rebuilt, 1);
     assert_eq!(

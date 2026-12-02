@@ -13,13 +13,12 @@ use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
 use crate::fsutil::move_file;
-use crate::hashing::{Hasher, Hashing, WrittenHashes};
+use crate::hashing::{Hasher, Hashing, Layout, WrittenHashes};
 use crate::ids::FileIndex;
 use crate::messages::{
     FinalFile, FinalizeReport, Inbound, WriteFailure, WriteJob, WriteReport, WriterCommand,
 };
 use crate::names::numbered;
-use crate::postprocess::IndexFacts;
 
 /// How many names a finished file tries before the job fails.
 const MOVE_ATTEMPTS: u32 = 100;
@@ -70,8 +69,8 @@ impl Writer {
                 WriterCommand::Finalize { file, name, size } => {
                     Inbound::Finalized(self.finalize(file, &name, size))
                 }
-                WriterCommand::Index(index) => {
-                    self.index_read(&index);
+                WriterCommand::Index(layout) => {
+                    self.index_read(layout);
                     continue;
                 }
             };
@@ -81,8 +80,8 @@ impl Writer {
         }
     }
 
-    fn index_read(&mut self, index: &IndexFacts) {
-        if self.hasher.learn(index) {
+    fn index_read(&mut self, layout: Arc<Layout>) {
+        if self.hasher.learn(layout) {
             for open in self.open.values_mut() {
                 if let Some(hashing) = &mut open.hashing
                     && !hashing.catch_up(&self.hasher)
@@ -111,7 +110,13 @@ impl Writer {
         let bytes = job.buffer.as_slice().get(..job.len).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "write longer than its buffer")
         })?;
-        let open = open_file(&mut self.open, job.segment.file, job.file_size, path)?;
+        let open = open_file(
+            &mut self.open,
+            &self.hasher,
+            job.segment.file,
+            job.file_size,
+            path,
+        )?;
         write_all_at(&open.file, bytes, job.offset)?;
         if let Some(hashing) = &mut open.hashing
             && !hashing.wrote(job.offset, bytes.len() as u64, &self.hasher)
@@ -178,6 +183,7 @@ impl Writer {
 /// stay, and make it a file whose slices are not hashed as they are written.
 fn open_file<'a>(
     open: &'a mut HashMap<FileIndex, Open>,
+    hasher: &Hasher,
     file: FileIndex,
     size: u64,
     path: &Path,
@@ -196,7 +202,11 @@ fn open_file<'a>(
                 handle.set_len(size)?;
             }
             let file = Arc::new(handle);
-            let hashing = (found == 0).then(|| Hashing::new(Arc::clone(&file)));
+            let hashing = if found == 0 {
+                hasher.start(Arc::clone(&file), size)
+            } else {
+                None
+            };
             Ok(slot.insert(Open { file, hashing }))
         }
     }
@@ -499,15 +509,8 @@ mod tests {
 
     const SLICE: u64 = 4096;
 
-    fn index(lengths: &[u64]) -> IndexFacts {
-        IndexFacts {
-            slice_size: SLICE,
-            files: lengths
-                .iter()
-                .enumerate()
-                .map(|(n, &length)| (format!("f{n}"), length))
-                .collect(),
-        }
+    fn index(lengths: &[u64]) -> Arc<Layout> {
+        Arc::new(Layout::new(SLICE, lengths.iter().copied()).unwrap())
     }
 
     fn data(len: usize) -> Vec<u8> {
@@ -649,6 +652,96 @@ mod tests {
             let file = final_file(&reports);
             assert_eq!(file.hashes.is_some(), case == "every byte once", "{case}");
             std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn however_many_files_share_a_length_the_writers_hold_no_more_slices_than_the_set_has() {
+        // Four-byte slices make each file of the set's length costly to hash. Each file the set
+        // describes stands behind one file hashed, whichever writer has it, and every other file
+        // of that length is left to be verified by reading.
+        const SMALL: u64 = 4;
+        const WRITERS: usize = 2;
+        const FILES: u32 = 40;
+        const PIECE: usize = 1000;
+        let bytes = data(4001);
+        let len = bytes.len() as u64;
+        for described in [1, 3] {
+            for index_first in [true, false] {
+                let dir = scratch(&format!("budget-{described}-{index_first}"));
+                let lengths: Vec<u64> = std::iter::repeat_n(len, described).chain([7]).collect();
+                let set_slices: u64 = lengths.iter().map(|length| length.div_ceil(SMALL)).sum();
+                let layout = Arc::new(Layout::new(SMALL, lengths).unwrap());
+                let (reports, mut received) = tokio::sync::mpsc::channel(8192);
+                let mut writers = Vec::new();
+                let mut joins = Vec::new();
+                for _ in 0..WRITERS {
+                    let (commands, receiver) = mpsc::channel();
+                    joins.push(spawn(
+                        receiver,
+                        reports.clone(),
+                        dir.join("partial"),
+                        dir.join("files"),
+                        pool(),
+                    ));
+                    writers.push(commands);
+                }
+                drop(reports);
+                let writer = |file: u32| &writers[file as usize % WRITERS];
+                let send_index = || {
+                    for commands in &writers {
+                        commands
+                            .send(WriterCommand::Index(Arc::clone(&layout)))
+                            .unwrap();
+                    }
+                };
+                if index_first {
+                    send_index();
+                }
+                for file in 0..FILES {
+                    for (n, piece) in bytes.chunks(PIECE).enumerate().skip(1) {
+                        let job = job(file, n as u32, len, (n * PIECE) as u64, piece);
+                        writer(file).send(WriterCommand::Write(job)).unwrap();
+                    }
+                }
+                if !index_first {
+                    send_index();
+                }
+                for file in 0..FILES {
+                    let first = job(file, 0, len, 0, &bytes[..PIECE]);
+                    writer(file).send(WriterCommand::Write(first)).unwrap();
+                    writer(file)
+                        .send(WriterCommand::Finalize {
+                            file: FileIndex::new(file),
+                            name: format!("f{file}"),
+                            size: len,
+                        })
+                        .unwrap();
+                }
+                drop(writers);
+                for join in joins {
+                    join.await.unwrap();
+                }
+                let mut hashed = 0;
+                let mut held = 0;
+                let mut finalized = 0;
+                while let Some(report) = received.recv().await {
+                    if let Inbound::Finalized(done) = report {
+                        let file = done.result.unwrap();
+                        assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
+                        finalized += 1;
+                        if let Some(written) = &file.hashes {
+                            hashed += 1;
+                            held += written.hashes.slices.len() as u64;
+                        }
+                    }
+                }
+                let case = format!("{described} described, index first: {index_first}");
+                assert_eq!(finalized, FILES, "{case}");
+                assert_eq!(hashed, described, "{case}");
+                assert!(held <= set_slices, "{case}: {held} slices of {set_slices}");
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
         }
     }
 

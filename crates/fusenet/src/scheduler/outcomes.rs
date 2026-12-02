@@ -199,27 +199,13 @@ impl Scheduler {
         }
     }
 
-    /// Reads the PAR2 index the download just settled, off the scheduler's thread.
-    fn read_index(&self, path: PathBuf) {
-        let inbox = self.inbox_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let facts = crate::postprocess::read_index(&path);
-            let _ = inbox.blocking_send(Inbound::RecoveryIndex(facts));
-        });
-    }
-
     pub(super) fn finalized(&mut self, report: FinalizeReport) -> Result<(), Stop> {
         self.counters.finalizing = self.counters.finalizing.saturating_sub(1);
         match report.result {
             Ok(file) => {
                 self.journal_finalized(report.file, &file);
-                if self.job.plan.nzb.files[report.file.index()].kind == FileKind::Par2Index
-                    && self.job.post_process != PostProcess::DownloadOnly
-                    && !std::mem::replace(&mut self.index_asked, true)
-                {
-                    self.read_index(file.path.clone());
-                }
                 self.files[report.file.index()].output = Some(file);
+                self.index_look_at(report.file);
                 self.direct_arrived(report.file);
                 Ok(())
             }

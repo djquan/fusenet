@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::buffers::Buffer;
 use crate::error::JobError;
 use crate::events::JobEvent;
+use crate::hashing::Layout;
 use crate::ids::{FileIndex, JobId, SegmentIndex};
 use crate::messages::{Inbound, WriteJob, WriterCommand};
 use crate::options::PostProcess;
@@ -314,7 +315,8 @@ impl Rig {
     /// A file the download lost articles of is left alone, as the writer makes no hashes of it.
     pub(super) fn written_by_the_download(&mut self, index: &str) {
         const PIECE: usize = 3000;
-        let facts = read_index(&self.path(index)).expect("a readable index");
+        let set = read_index(&self.path(index)).expect("a readable index");
+        let layout = Arc::new(Layout::of(&set).expect("slices to hash"));
         let pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(2)
@@ -322,7 +324,7 @@ impl Rig {
                 .unwrap(),
         );
         let (commands, receiver) = std::sync::mpsc::channel();
-        commands.send(WriterCommand::Index(facts)).unwrap();
+        commands.send(WriterCommand::Index(layout)).unwrap();
         let mut finalizing = 0;
         for file in self.files.iter().filter(|file| file.missing_segments == 0) {
             let bytes = fs::read(&file.path).unwrap();

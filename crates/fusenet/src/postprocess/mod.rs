@@ -52,7 +52,7 @@ use fusenet_par2::RepairStats;
 use self::classify::Signature;
 pub(crate) use self::direct::{
     Arrival as DirectArrival, Bound, DirectPlan, DirectUnpack, Permits as DirectPermits,
-    Place as DirectPlace, Settings as DirectSettings, read_described,
+    Place as DirectPlace, Settings as DirectSettings,
 };
 use self::extract::Claims;
 pub(crate) use self::par2::{IndexFacts, read_index};

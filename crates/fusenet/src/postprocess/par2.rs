@@ -13,6 +13,7 @@ use fusenet_par2::{
 };
 use md5::{Digest, Md5};
 
+use super::classify::Signature;
 use super::meter::{Counted, Meter};
 use super::volumes::cheapest_cover;
 use super::{Held, Observe, Update};
@@ -135,18 +136,28 @@ pub(crate) struct IndexFacts {
     pub(crate) files: Vec<(String, u64)>,
 }
 
-/// Reads the facts out of a PAR2 file, or `None` when it holds no usable recovery set.
-pub(crate) fn read_index(path: &Path) -> Option<IndexFacts> {
-    let scan = scan_file(path).ok()?;
-    let set = RecoverySet::from_scans([scan]).ok()?;
-    Some(IndexFacts {
-        slice_size: set.slice_size,
-        files: set
-            .files
-            .iter()
-            .filter_map(|file| Some((par2_file_name(&file.name)?, file.length)))
-            .collect(),
-    })
+/// The recovery set a PAR2 file describes, if it is one that holds one. A file is not scanned
+/// unless its first bytes say it is PAR2, since this is asked of files that may be gigabytes of
+/// something else.
+pub(crate) fn read_index(path: &Path) -> Option<RecoverySet> {
+    let name = path.file_name()?.to_string_lossy();
+    if Signature::of(path, &name).ok()? != Signature::Par2 {
+        return None;
+    }
+    RecoverySet::from_scans([scan_file(path).ok()?]).ok()
+}
+
+impl IndexFacts {
+    pub(crate) fn of(set: &RecoverySet) -> Self {
+        Self {
+            slice_size: set.slice_size,
+            files: set
+                .files
+                .iter()
+                .filter_map(|file| Some((par2_file_name(&file.name)?, file.length)))
+                .collect(),
+        }
+    }
 }
 
 /// The name a set's file gets on disk: its last path component, if that is one safe name.

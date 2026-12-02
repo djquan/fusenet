@@ -54,6 +54,7 @@ use crate::writer;
 mod direct;
 mod ending;
 mod hope;
+mod index;
 mod outcomes;
 mod post;
 mod resuming;
@@ -277,8 +278,8 @@ pub(crate) struct Scheduler {
     stage_fraction: Option<f32>,
     /// Whether repair can still work, judged from what the download has lost so far.
     fast: hope::FailFast,
-    /// Whether a PAR2 index has been sent to be read.
-    index_asked: bool,
+    /// The post's PAR2 index, which the download looks for as files finish.
+    index: index::Index,
     /// The set that is unpacked while it downloads.
     direct: Direct,
     /// Files that were whole when an earlier run ended, which have yet to be settled.
@@ -354,6 +355,7 @@ impl Scheduler {
             .map(|rate| TokenBucket::new(rate, Instant::now()));
         let fast = hope::FailFast::new(&job.plan.nzb, job.post_process);
         let direct = Direct::of(&job);
+        let index = index::Index::of(&job);
         let mut scheduler = Self {
             job,
             resources,
@@ -390,7 +392,7 @@ impl Scheduler {
             resumed: 0,
             stage_fraction: None,
             fast,
-            index_asked: false,
+            index,
             direct,
             whole_at_start: Vec::new(),
             limiter,
@@ -632,17 +634,7 @@ impl Scheduler {
             Inbound::Finalized(report) => self.finalized(report)?,
             Inbound::Control(control) => self.control(control)?,
             Inbound::JournalFailed(reason) => self.warn(JobWarning::JournalFailed { reason }),
-            Inbound::DirectIndex(found) => self.direct_index(*found),
-            Inbound::RecoveryIndex(index) => {
-                if let Some(index) = &index {
-                    for writer in &self.writer_senders {
-                        let _ = writer.send(WriterCommand::Index(index.clone()));
-                    }
-                }
-                if let Some((needed, available)) = self.fast.index_read(index) {
-                    return Err(unrepairable(needed, available));
-                }
-            }
+            Inbound::RecoveryIndex(set) => self.index_read(*set)?,
         }
         Ok(())
     }
