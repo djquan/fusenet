@@ -7,7 +7,7 @@
 - `pipeline-bytes` at depth 1 and at depth 4 the output is byte-identical.
 - `pipeline-depth` the server held exactly one request per session at depth 1 and four at depth 4 (`peak_unanswered` in `$RUN/stats`).
 - `pipeline-once` each article is asked for once at either depth.
-- `pipeline-time` over a 100 ms round trip, depth 4 takes under two thirds of the time depth 1 takes.
+- `pipeline-time` over a 100 ms round trip, depth 4 takes under half the time depth 1 takes (about 0.37 of it when measured: login and startup cost the same at either depth).
 - `pipeline-bad` `pipeline_depth = 0` makes `config check` exit 2 and say the depth must be 1 to 64.
 
 ## How to get to it (user POV)
@@ -25,5 +25,5 @@ Preconditions:
 ## Gotchas
 
 - Without `--latency-ms` the server answers at once and depth makes no difference to time; the journey's timing assertion then proves nothing.
-- The time bound is two thirds, not a quarter: login, the NZB and the writer cost the same at either depth, and the latency applies to `AUTHINFO` too.
+- The time bound is a half, not a quarter: login, the NZB and the writer cost the same at either depth, and the latency applies to `AUTHINFO` too.
 - Faults in the middle of a pipeline (drops, missing articles, stalls, cancel, resume, backoff) are covered by `crates/fusenet/tests/pipeline.rs` and the fault matrix at depth 4, not here.

@@ -158,6 +158,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         result
     }
 
+    /// Waits until the answer to the oldest unread [`send_body`](Self::send_body) starts to
+    /// arrive, and reads none of it. Dropping the future loses nothing, so the wait can race
+    /// other work, such as sending the next request while the pipeline has room. A failure
+    /// leaves the connection unusable, as [`read_body`](Self::read_body) would.
+    pub async fn wait_for_answer(&mut self) -> Result<(), NntpError> {
+        if self.pending == 0 {
+            return Err(NntpError::config("no BODY answer is waiting to be read"));
+        }
+        if !self.usable {
+            return Err(NntpError::unusable());
+        }
+        if self.start == self.end
+            && let Err(error) = self.fill().await
+        {
+            self.usable = false;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// `STAT <id>`: whether the server has the article. `430` is `Ok(false)`.
     pub async fn stat(&mut self, id: &ArticleId, group: Option<&str>) -> Result<bool, NntpError> {
         self.begin()?;

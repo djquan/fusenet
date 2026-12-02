@@ -1,6 +1,7 @@
 //! Pipelined bodies (RFC 3977 section 3.5) against a real test server, over TCP and TLS: the
 //! answers come back in order and decode to the source bytes, the server really holds several
-//! requests at once, and a failure in the middle of a pipeline does what the serial path does.
+//! requests at once, a failure in the middle of a pipeline does what the serial path does, and
+//! waiting for an answer can be abandoned without losing any of it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -290,4 +291,46 @@ async fn reading_with_nothing_asked_and_other_commands_with_answers_owed_are_ref
     connection.date().await.unwrap();
     assert_eq!(rig.server.stats().total_bodies(), 1);
     rig.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn waiting_for_an_answer_can_be_abandoned_and_reads_none_of_it() {
+    for transport in BOTH {
+        let source = source();
+        let ids = every_id(&source);
+        let rig = start(
+            transport,
+            Faults {
+                latency: Some(Duration::from_millis(150)),
+                ..Faults::default()
+            },
+        )
+        .await;
+        let mut connection = rig.connect().await.unwrap();
+        let error = connection.wait_for_answer().await.unwrap_err();
+        assert_eq!(
+            error.kind,
+            ErrorKind::Fatal,
+            "{transport:?}: nothing was asked"
+        );
+        connection.send_body(&ids[0]).await.unwrap();
+        let abandoned =
+            tokio::time::timeout(Duration::from_millis(20), connection.wait_for_answer()).await;
+        assert!(
+            abandoned.is_err(),
+            "{transport:?}: the answer is not due yet"
+        );
+        connection.send_body(&ids[1]).await.unwrap();
+        connection.wait_for_answer().await.unwrap();
+        connection.wait_for_answer().await.unwrap();
+        let first = read_one(&mut connection).await.unwrap();
+        let second = read_one(&mut connection).await.unwrap();
+        let both = [first, second].concat();
+        assert_eq!(
+            Some(both.clone()),
+            source.read(0, 0..both.len() as u64),
+            "{transport:?}"
+        );
+        rig.server.shutdown().await;
+    }
 }

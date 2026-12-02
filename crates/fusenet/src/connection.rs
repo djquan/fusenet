@@ -119,6 +119,16 @@ enum Outcome {
     Again,
     /// The connection failed; everything the task held is reported.
     Failed,
+    /// The scheduler is gone.
+    Gone,
+}
+
+/// How waiting for the oldest answer ended.
+enum Waited {
+    Arrived,
+    Late,
+    Failed(ServerFailure),
+    Gone,
 }
 
 impl Task {
@@ -146,7 +156,7 @@ impl Task {
             if self.asked.is_empty() {
                 continue;
             }
-            let sent = match self.answer().await {
+            let sent = match self.answer(mailbox).await {
                 Outcome::Decoded { finished, job } => {
                     let sent = self.ready(finished).await;
                     if sent {
@@ -157,6 +167,7 @@ impl Task {
                 Outcome::Missing(finished) => self.ready(finished).await,
                 Outcome::Again => true,
                 Outcome::Failed => !self.context.inbox.is_closed(),
+                Outcome::Gone => false,
             };
             if !sent {
                 return;
@@ -300,26 +311,27 @@ impl Task {
         true
     }
 
-    /// Reads the answer to the oldest request in flight.
-    async fn answer(&mut self) -> Outcome {
-        let Some(link) = self.link.as_mut() else {
-            return self
-                .fail_asked(ServerFailure::Protocol("the connection vanished".into()), 0)
-                .await;
-        };
-        let Some(head) = self.asked.front_mut() else {
+    /// Reads the answer to the oldest request in flight, within its deadline.
+    async fn answer(&mut self, mailbox: &mut mpsc::Receiver<Assignment>) -> Outcome {
+        let Some(deadline) = self.asked.front().map(|head| head.assignment.deadline) else {
             return Outcome::Again;
         };
-        let assignment = &mut head.assignment;
-        let mut sink = YencSink::new(assignment.buffer.as_mut_slice());
-        let deadline = assignment.deadline;
-        let result = tokio::time::timeout(deadline, link.read_body(&mut sink)).await;
+        let due = tokio::time::Instant::now() + deadline;
+        match self.refill_until_answer(mailbox, due).await {
+            Waited::Arrived => {}
+            Waited::Late => return self.fail_asked(late(deadline), 0).await,
+            Waited::Failed(failure) => return self.fail_asked(failure, 0).await,
+            Waited::Gone => return Outcome::Gone,
+        }
+        let (Some(link), Some(head)) = (self.link.as_mut(), self.asked.front_mut()) else {
+            return Outcome::Again;
+        };
+        let mut sink = YencSink::new(head.assignment.buffer.as_mut_slice());
+        let result = tokio::time::timeout_at(due, link.read_body(&mut sink)).await;
         let wire_bytes = sink.consumed();
         let part = sink.into_part();
         let Ok(result) = result else {
-            let failure =
-                ServerFailure::Unreachable(format!("the article took longer than {deadline:?}"));
-            return self.fail_asked(failure, wire_bytes).await;
+            return self.fail_asked(late(deadline), wire_bytes).await;
         };
         match result {
             Ok(()) => {
@@ -377,6 +389,41 @@ impl Task {
             }
             Err(BodyError::Sink(SinkError::TooLong)) => {
                 self.corrupt(CorruptReason::TooLarge, wire_bytes).await
+            }
+        }
+    }
+
+    /// Waits for the oldest answer to start arriving, and meanwhile sends whatever the
+    /// scheduler hands over while the pipeline has room. Without this the task would refill
+    /// only after reading the next answer, and keep one request fewer than its depth in flight.
+    async fn refill_until_answer(
+        &mut self,
+        mailbox: &mut mpsc::Receiver<Assignment>,
+        due: tokio::time::Instant,
+    ) -> Waited {
+        let mut open = true;
+        loop {
+            let room = open && self.asked.len() + self.queued.len() < self.context.depth;
+            let Some(link) = self.link.as_mut() else {
+                return Waited::Failed(ServerFailure::Protocol("the connection vanished".into()));
+            };
+            let next = tokio::select! {
+                biased;
+                next = mailbox.recv(), if room => next,
+                waited = tokio::time::timeout_at(due, link.wait_for_answer()) => {
+                    return match waited {
+                        Ok(Ok(())) => Waited::Arrived,
+                        Ok(Err(error)) => Waited::Failed(failure_from(&error)),
+                        Err(_) => Waited::Late,
+                    };
+                }
+            };
+            let Some(assignment) = next else {
+                open = false;
+                continue;
+            };
+            if !self.accept(assignment).await || !self.ask().await {
+                return Waited::Gone;
             }
         }
     }
@@ -555,6 +602,10 @@ fn validate(part: Part, multi_segment: bool) -> Result<(Part, FileFacts), Corrup
 }
 
 /// What a failed NNTP call says about the server.
+fn late(deadline: Duration) -> ServerFailure {
+    ServerFailure::Unreachable(format!("the article took longer than {deadline:?}"))
+}
+
 pub(crate) fn failure_from(error: &NntpError) -> ServerFailure {
     let full = error.to_string();
     let text = full

@@ -38,8 +38,8 @@ expect "depth 4: exit code is 0" test "$(cat "$RUN/evidence/pipeline-depth-4/exi
 expect "depth 4: the output is byte-identical" sh -c "cd '$RUN/out/post' && shasum -a 256 -c '$RUN/expected.sha256'"
 expect "depth 4: the server held four requests in one session" test "$(stat_of peak_unanswered)" = 4
 expect "depth 4: each article was asked for once more in all, so once in this run" test "$(fetched_of big.bin)" = "$((2 * articles))"
-expect "depth 4 ($piped s) took under two thirds of the time of depth 1 ($serial s)" \
-  jq -en "$piped < $serial / 1.5"
+expect "depth 4 ($piped s) took under half the time of depth 1 ($serial s)" \
+  jq -en "$piped < $serial / 2"
 "$here/reset.sh" "$RUN"
 
 bad=$d/bad.toml

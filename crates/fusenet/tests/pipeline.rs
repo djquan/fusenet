@@ -1,14 +1,15 @@
 //! Pipelining through the whole engine at depths 1, 2, 4 and 8, against a test server with a
 //! simulated round trip so the pipeline really fills: the bytes are the source's, the server
 //! holds as many requests as the depth and never more, and a fault in the middle of a pipeline
-//! costs exactly what it costs without one. The fault matrix (`matrix.rs`) covers every fault
+//! costs exactly what it costs without one. The pipeline is refilled while an answer is on its
+//! way, so a deeper one is faster in proportion. The fault matrix (`matrix.rs`) covers every fault
 //! at depth 4 as well.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusenet::{Engine, JobError, MissingReason, Tuning};
 use fusenet_testserver::{ArticleSource, Faults};
@@ -66,6 +67,34 @@ async fn every_depth_downloads_the_source_and_fills_the_pipeline_to_its_depth() 
             "depth {depth}: the server held exactly the depth"
         );
         assert_eq!(report.servers[0].retries, 0);
+    }
+}
+
+#[tokio::test]
+async fn each_doubling_of_the_depth_nearly_halves_the_time_over_a_slow_link() {
+    let mut times = Vec::new();
+    for depth in [1, 2, 4] {
+        let farm = Farm::start_pipelined(
+            files_source(&[("a.bin", 2_880_000)], 60_000),
+            vec![(over_a_link(Faults::default()), None)],
+            1,
+            depth,
+            quick(),
+        )
+        .await;
+        let started = Instant::now();
+        let (result, _) = farm.run().await;
+        times.push(started.elapsed());
+        assert!(result.unwrap().missing.is_empty(), "depth {depth}");
+        farm.assert_identical();
+    }
+    for pair in times.windows(2) {
+        assert!(
+            pair[1] < pair[0].mul_f64(0.7),
+            "a pipeline twice as deep took {:?} against {:?}: it is not kept full",
+            pair[1],
+            pair[0]
+        );
     }
 }
 
