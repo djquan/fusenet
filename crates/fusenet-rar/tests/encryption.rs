@@ -209,6 +209,27 @@ fn check_value_flag_without_the_bytes() {
 }
 
 #[test]
+fn encrypted_compressed_data_must_be_whole_aes_blocks_too() {
+    // Unlike stored data, compressed data has no size to compare with, so the multiple of 16
+    // is the only check there is.
+    let compressed = |data: &[u8]| {
+        let mut file = File5::new("a", data);
+        file.unpacked = Some(100);
+        file.compression = 3 << 7;
+        file.extra = crypt_record(0, 0, 4, None);
+        simple5(&[file])
+    };
+    assert!(matches!(
+        open_mem(compressed(&[0; 17]), Some("x")),
+        Err(RarError::Corrupt {
+            reason: CorruptReason::EncryptedBlockSize,
+            ..
+        })
+    ));
+    assert!(open_mem(compressed(&[0; 32]), Some("x")).is_ok());
+}
+
+#[test]
 fn encrypted_data_must_be_whole_aes_blocks() {
     let bytes = encrypted_file(crypt_record(0, 0, 4, None), &[0; 17], 17);
     assert!(matches!(

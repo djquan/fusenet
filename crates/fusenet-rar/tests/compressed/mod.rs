@@ -567,11 +567,13 @@ fn damaged_compressed_flipped_block_header() {
 }
 
 fn damaged_compressed_multivolume_flipped() {
+    // The flipped bit is in volume 2 (index 1), but a decoder reads one byte stream and cannot
+    // say so: the error names the volume the entry starts in.
     let e = damaged_single("rar5-damaged-compressed-multivolume-flipped", None);
     assert!(
         matches!(
             e,
-            RarError::Corrupt { .. } | RarError::ChecksumMismatch { entry: 0 }
+            RarError::Corrupt { volume: 0, .. } | RarError::ChecksumMismatch { entry: 0 }
         ),
         "{e:?}"
     );
