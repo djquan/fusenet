@@ -1,5 +1,5 @@
 //! Writes PAR2 packets byte by byte, straight from the spec's tables, so tests can build exactly
-//! the sets and damage they need. Recovery slice data is filler: nothing here repairs.
+//! the sets and damage they need. `Built::recovery` writes filler data.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
@@ -207,6 +207,15 @@ impl Built {
             out.extend(self.ifsc(f));
         }
         out.extend(self.creator("fusenet-par2 tests"));
+        out
+    }
+
+    /// An index followed by recovery packets, one per exponent, with filler data.
+    pub fn volume_of(&self, exponents: &[u32]) -> Vec<u8> {
+        let mut out = self.index();
+        for &e in exponents {
+            out.extend(self.recovery(e, e as u8));
+        }
         out
     }
 
