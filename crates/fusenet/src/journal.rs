@@ -181,7 +181,7 @@ fn put_name(buf: &mut Vec<u8>, name: Option<&str>) {
     }
 }
 
-fn encode_header(buf: &mut Vec<u8>, identity: &Identity) {
+pub(crate) fn encode_header(buf: &mut Vec<u8>, identity: &Identity) {
     frame(buf, |out| {
         out.push(tag::HEADER);
         out.extend_from_slice(&VERSION.to_le_bytes());
@@ -190,7 +190,7 @@ fn encode_header(buf: &mut Vec<u8>, identity: &Identity) {
     });
 }
 
-fn encode(buf: &mut Vec<u8>, record: &Record) {
+pub(crate) fn encode(buf: &mut Vec<u8>, record: &Record) {
     frame(buf, |out| match record {
         Record::Facts { file, id, facts } => {
             out.push(tag::FACTS);
