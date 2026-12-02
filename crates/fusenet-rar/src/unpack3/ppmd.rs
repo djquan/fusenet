@@ -1193,6 +1193,153 @@ fn get_mean(summ: u32) -> u32 {
     (summ + (1 << (PERIOD_BITS - 2))) >> PERIOD_BITS
 }
 
+/// A PPMd encoder over the same model, so tests can build streams that rar does not produce.
+#[cfg(test)]
+pub(super) mod encoder {
+    use super::*;
+
+    /// RAR's carry-less range encoder, the mirror of [`RangeDecoder`].
+    pub(in crate::unpack3) struct RangeEncoder {
+        low: u32,
+        range: u32,
+        out: Vec<u8>,
+    }
+
+    impl RangeEncoder {
+        pub(in crate::unpack3) fn new() -> Self {
+            Self {
+                low: 0,
+                range: u32::MAX,
+                out: Vec::new(),
+            }
+        }
+
+        fn encode(&mut self, start: u32, size: u32, total: u32) {
+            self.range /= total;
+            self.low = self.low.wrapping_add(start.wrapping_mul(self.range));
+            self.range = self.range.wrapping_mul(size);
+            loop {
+                if (self.low ^ self.low.wrapping_add(self.range)) >= TOP {
+                    if self.range >= BOTTOM {
+                        break;
+                    }
+                    self.range = self.low.wrapping_neg() & (BOTTOM - 1);
+                }
+                self.out.push((self.low >> 24) as u8);
+                self.range <<= 8;
+                self.low <<= 8;
+            }
+        }
+
+        /// The bytes of the finished stream: everything shifted out, then the four bytes of
+        /// `low` the decoder reads ahead.
+        pub(in crate::unpack3) fn finish(mut self) -> Vec<u8> {
+            for _ in 0..4 {
+                self.out.push((self.low >> 24) as u8);
+                self.low <<= 8;
+            }
+            self.out
+        }
+    }
+
+    impl Ppmd {
+        pub(in crate::unpack3) fn encode_symbol(&mut self, enc: &mut RangeEncoder, symbol: u8) {
+            let mut mask = [0xFFu8; 256];
+            let mc = self.min_context;
+            let num_stats = self.num_stats(mc);
+            if num_stats != 1 {
+                let first = self.stats(mc);
+                let summ = self.summ_freq(mc);
+                let mut s = first;
+                if self.symbol(s) == symbol {
+                    enc.encode(0, self.freq(s), summ);
+                    self.found_state = s;
+                    self.update1_0();
+                    return;
+                }
+                self.prev_success = 0;
+                let mut sum = self.freq(s);
+                for _ in 1..num_stats {
+                    s += STATE_SIZE;
+                    if self.symbol(s) == symbol {
+                        enc.encode(sum, self.freq(s), summ);
+                        self.found_state = s;
+                        self.update1();
+                        return;
+                    }
+                    sum += self.freq(s);
+                }
+                self.hi_bits_flag =
+                    u32::from(self.hb_to_flag[usize::from(self.symbol(self.found_state))]);
+                enc.encode(sum, summ - sum, summ);
+                for i in 0..num_stats {
+                    mask[usize::from(self.symbol(first + i * STATE_SIZE))] = 0;
+                }
+            } else {
+                let one = Self::one_state(mc);
+                let suffix = self.suffix(mc);
+                self.hi_bits_flag =
+                    u32::from(self.hb_to_flag[usize::from(self.symbol(self.found_state))]);
+                let row = (self.freq(one) as usize - 1) & 0x7F;
+                let col = self.prev_success as usize
+                    + usize::from(self.ns_to_bs_index[self.num_stats(suffix) as usize - 1])
+                    + self.hi_bits_flag as usize
+                    + 2 * usize::from(self.hb_to_flag[usize::from(self.symbol(one))])
+                    + ((self.run_length >> 26) & 0x20) as usize;
+                let prob = u32::from(self.bin_summ[row][col & 63]);
+                if self.symbol(one) == symbol {
+                    enc.encode(0, prob, BIN_SCALE);
+                    self.bin_summ[row][col & 63] = (prob + (1 << INT_BITS) - get_mean(prob)) as u16;
+                    self.found_state = one;
+                    self.update_bin();
+                    return;
+                }
+                enc.encode(prob, BIN_SCALE - prob, BIN_SCALE);
+                let prob = prob - get_mean(prob);
+                self.bin_summ[row][col & 63] = prob as u16;
+                self.init_esc = u32::from(EXP_ESCAPE[(prob >> 10) as usize & 15]);
+                mask[usize::from(self.symbol(one))] = 0;
+                self.prev_success = 0;
+            }
+            loop {
+                let num_masked = self.num_stats(self.min_context);
+                loop {
+                    self.order_fall += 1;
+                    let suffix = self.suffix(self.min_context);
+                    assert_ne!(suffix, 0, "the root context holds every byte");
+                    self.min_context = suffix;
+                    if self.num_stats(suffix) != num_masked {
+                        break;
+                    }
+                }
+                let mc = self.min_context;
+                let first = self.stats(mc);
+                let open: Vec<u32> = (0..self.num_stats(mc))
+                    .map(|i| first + i * STATE_SIZE)
+                    .filter(|&s| mask[usize::from(self.symbol(s))] != 0)
+                    .collect();
+                let hi_cnt: u32 = open.iter().map(|&s| self.freq(s)).sum();
+                let (see, esc_freq) = self.make_esc_freq(num_masked);
+                let freq_sum = esc_freq + hi_cnt;
+                if let Some(at) = open.iter().position(|&s| self.symbol(s) == symbol) {
+                    let before: u32 = open[..at].iter().map(|&s| self.freq(s)).sum();
+                    enc.encode(before, self.freq(open[at]), freq_sum);
+                    self.see_mut(see).update();
+                    self.found_state = open[at];
+                    self.update2();
+                    return;
+                }
+                enc.encode(hi_cnt, esc_freq, freq_sum);
+                let see = self.see_mut(see);
+                see.summ = see.summ.wrapping_add(freq_sum as u16);
+                for &s in &open {
+                    mask[usize::from(self.symbol(s))] = 0;
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

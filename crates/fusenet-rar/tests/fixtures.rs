@@ -52,6 +52,9 @@ const CASES: &[(&str, Case)] = &[
     ("rar4-filter-e8", rar4_filter_e8),
     ("rar4-filter-e8e9", rar4_filter_e8e9),
     ("rar4-filter-rgb", rar4_filter_rgb),
+    ("rar4-legacy-v15", rar4_legacy_v15),
+    ("rar4-legacy-v20", rar4_legacy_v20),
+    ("rar4-legacy-v26", rar4_legacy_v26),
     ("rar4-lz-dict-4m", rar4_lz_dict_4m),
     ("rar4-lz-dict-64k", rar4_lz_dict_64k),
     ("rar4-lz-edge", rar4_lz_edge),
@@ -833,6 +836,27 @@ fn rar4_filter_then_ppmd() {
         Format::Rar4,
         &[file("code.x86", 150_000).rar29(2)],
     );
+}
+
+/// A compressed entry whose header names an old unpack version. Its bytes are those of the
+/// current format, so listing works and extraction must refuse.
+fn rar4_legacy(case: &str, version: u8) {
+    succeeds(
+        case,
+        None,
+        Format::Rar4,
+        &[file("text.txt", 20_000).compressed(version), alpha()],
+    );
+}
+
+fn rar4_legacy_v15() {
+    rar4_legacy("rar4-legacy-v15", 15);
+}
+fn rar4_legacy_v20() {
+    rar4_legacy("rar4-legacy-v20", 20);
+}
+fn rar4_legacy_v26() {
+    rar4_legacy("rar4-legacy-v26", 26);
 }
 
 // ---- RAR 5.0 encryption ---------------------------------------------------------------------

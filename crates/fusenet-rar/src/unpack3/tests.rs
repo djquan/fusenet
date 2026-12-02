@@ -207,6 +207,10 @@ fn every_compressed_rar4_fixture_matches_unrar() {
         let Some(entries) = packed_entries(&name) else {
             continue;
         };
+        // Patched copies have their own tests.
+        if name.starts_with("rar4-legacy-") {
+            continue;
+        }
         if entries
             .iter()
             .any(|e| matches!(e.file.method, Method::Compressed { .. }))
@@ -292,4 +296,107 @@ fn a_ppmd_block_that_asks_for_more_than_the_limit_is_corrupt() {
         .unpack(&mut &entry.packed[..], size, false, &mut out)
         .unwrap();
     assert_eq!(out.len() as u64, size);
+}
+
+/// Entries that claim an old unpack version are refused whatever their bytes hold.
+#[test]
+fn rar_1_5_and_2_0_entries_are_unsupported() {
+    for (case, version) in [
+        ("rar4-legacy-v15", 15),
+        ("rar4-legacy-v20", 20),
+        ("rar4-legacy-v26", 26),
+    ] {
+        let entries = packed_entries(case).unwrap();
+        let Method::Compressed { version: seen, .. } = entries[0].file.method else {
+            panic!("{case}: the first entry is not compressed");
+        };
+        assert_eq!(seen, version);
+        let err = decode_case(case).err().unwrap();
+        assert!(
+            matches!(
+                err,
+                RarError::UnsupportedArchive {
+                    reason: Unsupported::LegacyMethod
+                }
+            ),
+            "{case}: {err:?}"
+        );
+    }
+}
+
+/// Flipping any bit of real compressed data either fails cleanly or changes the output; it
+/// never panics and never writes past the declared size.
+#[test]
+fn flipped_bits_in_real_streams_never_panic() {
+    for case in [
+        "rar4-compressed",
+        "rar4-ppmd-order2",
+        "rar4-filter-audio",
+        "rar4-lz-solid",
+    ] {
+        let entries = packed_entries(case).unwrap();
+        let mut runs = 0;
+        for entry in entries
+            .iter()
+            .filter(|e| matches!(e.file.method, Method::Compressed { .. }))
+            .take(1)
+        {
+            let Method::Compressed { dictionary, .. } = entry.file.method else {
+                continue;
+            };
+            let size = entry.file.unpacked_size;
+            let stride = (entry.packed.len() * 8 / 300).max(1);
+            for bit in (0..entry.packed.len() * 8).step_by(stride) {
+                let mut flipped = entry.packed.clone();
+                flipped[bit / 8] ^= 1 << (bit % 8);
+                let mut out = Vec::new();
+                let result = Unpack3::new(dictionary).unpack(
+                    &mut &flipped[..],
+                    size,
+                    entry.file.solid,
+                    &mut out,
+                );
+                match result {
+                    Ok(()) => assert_eq!(out.len() as u64, size),
+                    Err(RarError::Truncated { .. } | RarError::Corrupt { .. }) => {
+                        assert!(out.len() as u64 <= size);
+                    }
+                    Err(other) => panic!("{case} bit {bit}: {other:?}"),
+                }
+                runs += 1;
+            }
+        }
+        assert!(runs > 100, "{case}: {runs}");
+    }
+}
+
+/// A solid run whose first entry is damaged either fails there or carries garbage forward; the
+/// later entries must still come back as errors or output, never a panic.
+#[test]
+fn a_damaged_solid_chain_never_panics() {
+    for case in ["rar4-lz-solid", "rar4-ppmd-solid"] {
+        let entries = packed_entries(case).unwrap();
+        for bit in (0..entries[0].packed.len() * 8).step_by(997) {
+            let mut decoder: Option<Unpack3> = None;
+            for (i, entry) in entries.iter().enumerate() {
+                let Method::Compressed { dictionary, .. } = entry.file.method else {
+                    continue;
+                };
+                let mut packed = entry.packed.clone();
+                if i == 0 {
+                    packed[bit / 8] ^= 1 << (bit % 8);
+                }
+                let mut out = Vec::new();
+                let _ = decoder
+                    .get_or_insert_with(|| Unpack3::new(dictionary))
+                    .unpack(
+                        &mut &packed[..],
+                        entry.file.unpacked_size,
+                        entry.file.solid,
+                        &mut out,
+                    );
+                assert!(out.len() as u64 <= entry.file.unpacked_size);
+            }
+        }
+    }
 }

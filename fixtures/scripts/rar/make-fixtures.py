@@ -449,6 +449,23 @@ def patch_rar4_name(data: bytes, old: bytes, new: bytes) -> bytes:
     raise SystemExit(f"{old!r} not found")
 
 
+def patch_rar4_unpack_version(data: bytes, version: int) -> bytes:
+    """Sets the unpack version of every compressed file header and fixes the header CRC16."""
+    out = bytearray(data)
+    pos = 7
+    while pos < len(out):
+        _, kind, _, size = struct.unpack_from("<HBHH", out, pos)
+        add = 0
+        if kind == 0x74:
+            add = struct.unpack_from("<I", out, pos + 7)[0]
+            method_at = pos + 7 + 4 + 4 + 1 + 4 + 4 + 1
+            if out[method_at] != 0x30:
+                out[method_at - 1] = version
+                struct.pack_into("<H", out, pos, zlib.crc32(bytes(out[pos + 2:pos + size])) & 0xFFFF)
+        pos += size + add
+    return bytes(out)
+
+
 class Op:
     """A change to one volume: `apply` maps its bytes to new bytes, or is None to drop it."""
 
@@ -513,6 +530,12 @@ def derived_specs():
     specs.append(("rar5-traversal-nul", "rar5-directories",
                   {"archive.rar": rename(patch_rar5_name, "rar5", b"tree/to\0p.tx")},
                   "Entry name with a NUL byte; must be rejected"))
+    for version, what in ((15, "RAR 1.5"), (20, "RAR 2.0"), (26, "RAR 2.0 with large file support")):
+        specs.append((f"rar4-legacy-v{version}", "rar4-compressed",
+                      {"archive.rar": Op(lambda d, v=version: patch_rar4_unpack_version(d, v),
+                                         f"unpack version of compressed entries set to {version}, "
+                                         "header CRC recomputed")},
+                      f"A compressed entry that claims to need {what} to extract; must be refused as a legacy method"))
     multi5 = "rar5-stored-multivolume"
     multi4 = "rar4-stored-multivolume-old-naming"
     specs += [
@@ -553,6 +576,9 @@ def build_derived(out_root, spec):
     dst = os.path.join(out_root, name)
     shutil.rmtree(dst, ignore_errors=True)
     os.makedirs(dst)
+    if name.startswith("rar4-legacy-"):
+        # The content is the source's; only the claimed unpack version differs.
+        shutil.copy(os.path.join(src_dir, "expected.sha256"), dst)
     for volume in sorted(os.listdir(src_dir)):
         if volume == "expected.sha256":
             continue

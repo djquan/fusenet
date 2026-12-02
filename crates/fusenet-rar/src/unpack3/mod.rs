@@ -17,9 +17,13 @@
 //! stream and cannot know which volume a defect came from.
 
 mod bits;
+#[cfg(test)]
+mod builder;
 mod filters;
 mod huffman;
 mod ppmd;
+#[cfg(test)]
+mod programs;
 mod window;
 
 use std::io::{Read, Write};
@@ -702,5 +706,7 @@ impl Unpack3 {
     }
 }
 
+#[cfg(test)]
+mod synthetic;
 #[cfg(test)]
 mod tests;
