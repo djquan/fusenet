@@ -78,7 +78,10 @@ mod tests {
         assert_eq!(ok("dir/"), "dir");
         assert_eq!(ok("...hidden"), "...hidden");
         assert_eq!(ok("a..b/c"), "a..b/c");
-        assert_eq!(ok("name with spaces/and: colon"), "name with spaces/and: colon");
+        assert_eq!(
+            ok("name with spaces/and: colon"),
+            "name with spaces/and: colon"
+        );
         assert_eq!(ok("ünïcode/日本語"), "ünïcode/日本語");
     }
 
@@ -105,7 +108,12 @@ mod tests {
 
     #[test]
     fn rejects_absolute_and_rooted_names() {
-        for name in ["/etc/passwd", "\\windows\\system32", "//server/share/x", "\\\\server\\share"] {
+        for name in [
+            "/etc/passwd",
+            "\\windows\\system32",
+            "//server/share/x",
+            "\\\\server\\share",
+        ] {
             assert_eq!(EntryPath::new(name), None, "{name}");
         }
     }

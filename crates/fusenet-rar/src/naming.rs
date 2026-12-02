@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+/// Position of a volume within its set: the scheme's letter class, then its number.
+type Rank = (u32, u64);
+
 /// Groups file names into candidate volume sets by naming scheme and puts each set in volume
 /// order.
 ///
@@ -11,7 +14,7 @@ use std::collections::BTreeMap;
 ///
 /// Sets come back sorted by their base name, so the output does not depend on the input order.
 pub fn group_volume_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Vec<&'a str>> {
-    let mut sets: BTreeMap<String, Vec<((u32, u64), &'a str)>> = BTreeMap::new();
+    let mut sets: BTreeMap<String, Vec<(Rank, &'a str)>> = BTreeMap::new();
     for name in names {
         if let Some((key, rank)) = classify(name) {
             sets.entry(key).or_default().push((rank, name));
@@ -26,7 +29,7 @@ pub fn group_volume_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<V
 }
 
 /// The set key and the position within the set.
-fn classify(name: &str) -> Option<(String, (u32, u64))> {
+fn classify(name: &str) -> Option<(String, Rank)> {
     let lower = name.to_ascii_lowercase();
     if let Some(stem) = lower.strip_suffix(".rar") {
         if let Some((base, digits)) = stem.rsplit_once(".part")
@@ -85,13 +88,19 @@ mod tests {
     #[test]
     fn old_scheme_three_digit_volumes_sort_after_two_digit() {
         let names = ["x.r100", "x.r99", "x.rar"];
-        assert_eq!(group_volume_names(names), vec![vec!["x.rar", "x.r99", "x.r100"]]);
+        assert_eq!(
+            group_volume_names(names),
+            vec![vec!["x.rar", "x.r99", "x.r100"]]
+        );
     }
 
     #[test]
     fn matching_ignores_case_and_keeps_original_spelling() {
         let names = ["Show.PART2.RAR", "Show.Part1.rar"];
-        assert_eq!(group_volume_names(names), vec![vec!["Show.Part1.rar", "Show.PART2.RAR"]]);
+        assert_eq!(
+            group_volume_names(names),
+            vec![vec!["Show.Part1.rar", "Show.PART2.RAR"]]
+        );
     }
 
     #[test]
@@ -116,7 +125,15 @@ mod tests {
 
     #[test]
     fn unrelated_names_are_ignored() {
-        let names = ["readme.txt", "x.par2", "x.nfo", "x.r0", "x.r", "x.part.rar.txt", "x.7z"];
+        let names = [
+            "readme.txt",
+            "x.par2",
+            "x.nfo",
+            "x.r0",
+            "x.r",
+            "x.part.rar.txt",
+            "x.7z",
+        ];
         assert_eq!(group_volume_names(names), Vec::<Vec<&str>>::new());
     }
 

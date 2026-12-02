@@ -90,7 +90,7 @@ impl Node {
         let block = self.buf;
         self.compress(&block, true);
         let mut out = [0u8; DIGEST];
-        for (chunk, word) in out.chunks_exact_mut(4).zip(self.h) {
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.h) {
             chunk.copy_from_slice(&word.to_le_bytes());
         }
         out
@@ -98,8 +98,8 @@ impl Node {
 
     fn compress(&mut self, block: &[u8; BLOCK], last: bool) {
         let mut m = [0u32; 16];
-        for (word, chunk) in m.iter_mut().zip(block.chunks_exact(4)) {
-            *word = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (word, chunk) in m.iter_mut().zip(block.as_chunks::<4>().0) {
+            *word = u32::from_le_bytes(*chunk);
         }
         let mut v = [0u32; 16];
         v[..8].copy_from_slice(&self.h);
@@ -182,11 +182,10 @@ impl Blake2sp {
             self.feed(&block);
             self.stage_len = 0;
         }
-        let mut blocks = data.chunks_exact(BLOCK);
-        for block in &mut blocks {
+        let (blocks, rest) = data.as_chunks::<BLOCK>();
+        for block in blocks {
             self.feed(block);
         }
-        let rest = blocks.remainder();
         self.stage[..rest.len()].copy_from_slice(rest);
         self.stage_len = rest.len();
     }
@@ -268,7 +267,12 @@ mod tests {
                 for chunk in data.chunks(step) {
                     hasher.update(chunk);
                 }
-                assert_eq!(hex(hasher.finalize()), expected, "len {} step {step}", data.len());
+                assert_eq!(
+                    hex(hasher.finalize()),
+                    expected,
+                    "len {} step {step}",
+                    data.len()
+                );
             }
         }
     }
