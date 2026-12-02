@@ -1,0 +1,436 @@
+//! Verification: exact damage maps for synthetic damage, through the same `Read` interface the
+//! engine will use.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod support;
+
+use std::io::{self, Cursor, Read};
+
+use fusenet_par2::{
+    DamageReport, FileId, FileState, FileStatus, Par2Error, RecoverySet, Scan, scan,
+};
+use support::{Built, bytes};
+
+fn scan_bytes(data: &[u8]) -> Scan {
+    scan(&mut Cursor::new(data)).unwrap()
+}
+
+fn set_of(built: &Built, recovery: u32) -> RecoverySet {
+    RecoverySet::from_scans([scan_bytes(&built.volume(0, recovery))]).unwrap()
+}
+
+fn damaged(bad: &[u32]) -> FileStatus {
+    FileStatus::Damaged {
+        bad_slices: bad.to_vec(),
+        oversize: false,
+    }
+}
+
+fn check(set: &RecoverySet, built: &Built, name: &str, data: &[u8]) -> FileStatus {
+    set.verify_file(built.file(name).file_id(), Cursor::new(data))
+        .unwrap()
+}
+
+/// Slice size 1000: a.bin has slices 0..=3 with a 500-byte tail.
+fn sample() -> Built {
+    Built::new(
+        1000,
+        &[
+            ("a.bin", bytes(1, 3500)),
+            ("b.txt", bytes(2, 700)),
+            ("c.dat", bytes(3, 4000)),
+        ],
+    )
+}
+
+#[test]
+fn intact_files_are_complete() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    for f in &built.files {
+        assert_eq!(check(&set, &built, &f.name, &f.data), FileStatus::Complete);
+    }
+}
+
+#[test]
+fn one_flipped_byte_marks_exactly_its_slice() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let a = &built.file("a.bin").data;
+    for (offset, slice) in [(0, 0), (999, 0), (1000, 1), (2500, 2), (3499, 3), (3000, 3)] {
+        let mut data = a.clone();
+        data[offset] ^= 0x40;
+        assert_eq!(
+            check(&set, &built, "a.bin", &data),
+            damaged(&[slice]),
+            "offset {offset}"
+        );
+    }
+}
+
+#[test]
+fn several_damaged_slices_are_all_reported_in_order() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let mut data = built.file("c.dat").data.clone();
+    data[3999] ^= 1;
+    data[10] ^= 1;
+    data[2000] ^= 1;
+    assert_eq!(check(&set, &built, "c.dat", &data), damaged(&[0, 2, 3]));
+}
+
+#[test]
+fn a_zeroed_range_damages_every_slice_it_touches() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    // What the assembler leaves for lost segments: the range stays zero.
+    let mut data = built.file("c.dat").data.clone();
+    data[900..2100].fill(0);
+    assert_eq!(check(&set, &built, "c.dat", &data), damaged(&[0, 1, 2]));
+
+    // A zeroed range inside one slice touches only it.
+    let mut data = built.file("c.dat").data.clone();
+    data[3100..3200].fill(0);
+    assert_eq!(check(&set, &built, "c.dat", &data), damaged(&[3]));
+}
+
+#[test]
+fn a_short_last_slice_is_checked_as_if_zero_padded() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let a = &built.file("a.bin").data;
+    assert_eq!(a.len() % 1000, 500);
+    let mut data = a.clone();
+    data[3499] ^= 1;
+    assert_eq!(check(&set, &built, "a.bin", &data), damaged(&[3]));
+    // The padding is not part of the file: a file with explicit zero bytes appended past the
+    // real end has the right slice hashes but the wrong length.
+    let mut data = a.clone();
+    data.extend_from_slice(&[0u8; 500]);
+    assert_eq!(
+        check(&set, &built, "a.bin", &data),
+        FileStatus::Damaged {
+            bad_slices: vec![],
+            oversize: true
+        }
+    );
+}
+
+#[test]
+fn truncation_marks_the_cut_slice_and_everything_after() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let c = &built.file("c.dat").data;
+    assert_eq!(check(&set, &built, "c.dat", &c[..2500]), damaged(&[2, 3]));
+    assert_eq!(check(&set, &built, "c.dat", &c[..2000]), damaged(&[2, 3]));
+    assert_eq!(check(&set, &built, "c.dat", &c[..3999]), damaged(&[3]));
+    assert_eq!(
+        check(&set, &built, "c.dat", &c[..1]),
+        damaged(&[0, 1, 2, 3])
+    );
+    assert_eq!(check(&set, &built, "c.dat", &[]), damaged(&[0, 1, 2, 3]));
+    let a = &built.file("a.bin").data;
+    assert_eq!(check(&set, &built, "a.bin", &a[..3499]), damaged(&[3]));
+}
+
+#[test]
+fn a_truncated_file_whose_lost_tail_was_zeros_is_still_damaged() {
+    let mut data = bytes(4, 2500);
+    data[2000..].fill(0);
+    let built = Built::new(1000, &[("z.bin", data.clone())]);
+    let set = set_of(&built, 0);
+    assert_eq!(check(&set, &built, "z.bin", &data), FileStatus::Complete);
+    // Zero-padding the cut slice reproduces its hashes, but the bytes are not there.
+    assert_eq!(check(&set, &built, "z.bin", &data[..2200]), damaged(&[2]));
+}
+
+#[test]
+fn extra_bytes_are_reported_even_when_every_slice_matches() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let mut data = built.file("c.dat").data.clone();
+    data.push(7);
+    assert_eq!(
+        check(&set, &built, "c.dat", &data),
+        FileStatus::Damaged {
+            bad_slices: vec![],
+            oversize: true
+        }
+    );
+    data[5] ^= 1;
+    assert_eq!(
+        check(&set, &built, "c.dat", &data),
+        FileStatus::Damaged {
+            bad_slices: vec![0],
+            oversize: true
+        }
+    );
+}
+
+#[test]
+fn an_empty_described_file_is_complete_only_when_empty() {
+    let built = Built::new(1000, &[("e.dat", Vec::new()), ("x.bin", bytes(5, 10))]);
+    let mut data = built.main();
+    for f in &built.files {
+        data.extend(built.description(f));
+        if !f.data.is_empty() {
+            data.extend(built.ifsc(f));
+        }
+    }
+    let set = RecoverySet::from_scans([scan_bytes(&data)]).unwrap();
+    assert_eq!(check(&set, &built, "e.dat", &[]), FileStatus::Complete);
+    assert_eq!(
+        check(&set, &built, "e.dat", &[1]),
+        FileStatus::Damaged {
+            bad_slices: vec![],
+            oversize: true
+        }
+    );
+}
+
+/// Hands out one byte per call, and an `Interrupted` error before each.
+struct Dribble<R>(R, bool);
+
+impl<R: Read> Read for Dribble<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1 = !self.1;
+        if self.1 {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = buf.len().min(1);
+        self.0.read(&mut buf[..n])
+    }
+}
+
+#[test]
+fn short_reads_and_interruptions_do_not_change_the_result() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let mut data = built.file("a.bin").data.clone();
+    data[1500] ^= 1;
+    let id = built.file("a.bin").file_id();
+    let got = set
+        .verify_file(id, Dribble(Cursor::new(data), false))
+        .unwrap();
+    assert_eq!(got, damaged(&[1]));
+}
+
+#[test]
+fn slices_and_buffers_do_not_have_to_line_up() {
+    // 1 MiB read buffer, 1.5 MiB slices: slices straddle buffer refills, and the 2 MiB file is
+    // an exact multiple of the buffer.
+    let data = bytes(9, 2 * 1024 * 1024);
+    let built = Built::new(1_572_864, &[("big.bin", data.clone())]);
+    let set = set_of(&built, 0);
+    assert_eq!(check(&set, &built, "big.bin", &data), FileStatus::Complete);
+    let mut hurt = data.clone();
+    hurt[1_572_864] ^= 1;
+    assert_eq!(check(&set, &built, "big.bin", &hurt), damaged(&[1]));
+    hurt[1_572_863] ^= 1;
+    assert_eq!(check(&set, &built, "big.bin", &hurt), damaged(&[0, 1]));
+    let mut more = data.clone();
+    more.push(0);
+    assert_eq!(
+        check(&set, &built, "big.bin", &more),
+        FileStatus::Damaged {
+            bad_slices: vec![],
+            oversize: true
+        }
+    );
+    assert_eq!(
+        check(&set, &built, "big.bin", &data[..1_048_576]),
+        damaged(&[0, 1])
+    );
+}
+
+#[test]
+fn the_smallest_slice_size_works() {
+    let data = bytes(10, 103);
+    let built = Built::new(4, &[("t.bin", data.clone())]);
+    let set = set_of(&built, 0);
+    assert_eq!(set.files[0].slices.len(), 26);
+    assert_eq!(check(&set, &built, "t.bin", &data), FileStatus::Complete);
+    let mut hurt = data.clone();
+    hurt[102] ^= 1;
+    hurt[0] ^= 1;
+    assert_eq!(check(&set, &built, "t.bin", &hurt), damaged(&[0, 25]));
+}
+
+#[test]
+fn read_errors_are_reported_not_swallowed() {
+    struct Broken;
+    impl Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("disk gone"))
+        }
+    }
+    let built = sample();
+    let set = set_of(&built, 0);
+    let id = built.file("a.bin").file_id();
+    assert!(matches!(set.verify_file(id, Broken), Err(Par2Error::Io(_))));
+}
+
+#[test]
+fn verify_file_rejects_ids_outside_the_set() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let stranger = FileId::new([1; 16]);
+    assert!(matches!(
+        set.verify_file(stranger, Cursor::new(Vec::new())),
+        Err(Par2Error::UnknownFile(id)) if id == stranger
+    ));
+}
+
+fn readers(
+    built: &Built,
+    entries: &[(&str, Option<Vec<u8>>)],
+) -> Vec<(FileId, Option<Cursor<Vec<u8>>>)> {
+    entries
+        .iter()
+        .map(|(name, data)| (built.file(name).file_id(), data.clone().map(Cursor::new)))
+        .collect()
+}
+
+fn state<'a>(report: &'a DamageReport, built: &Built, name: &str) -> &'a FileState {
+    let id = built.file(name).file_id();
+    &report.files.iter().find(|(f, _)| *f == id).unwrap().1
+}
+
+#[test]
+fn a_whole_set_report_has_exact_counts() {
+    let built = sample();
+    let set = set_of(&built, 6);
+    let mut a = built.file("a.bin").data.clone();
+    a[1200] ^= 1;
+    a[3400] ^= 1;
+    let report = set
+        .verify(readers(
+            &built,
+            &[
+                ("a.bin", Some(a)),
+                ("b.txt", Some(built.file("b.txt").data.clone())),
+                ("c.dat", None),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        *state(&report, &built, "a.bin"),
+        FileState::Damaged {
+            bad_slices: vec![1, 3],
+            oversize: false
+        }
+    );
+    assert_eq!(*state(&report, &built, "b.txt"), FileState::Complete);
+    assert_eq!(*state(&report, &built, "c.dat"), FileState::Missing);
+    assert_eq!(report.blocks_needed, 2 + 4);
+    assert_eq!(report.blocks_available, 6);
+    assert!(report.repairable());
+    let order: Vec<FileId> = report.files.iter().map(|(id, _)| *id).collect();
+    assert_eq!(order, set.files.iter().map(|f| f.id).collect::<Vec<_>>());
+}
+
+#[test]
+fn one_block_short_is_not_repairable() {
+    let built = sample();
+    let set = set_of(&built, 3);
+    let report = set
+        .verify(readers(
+            &built,
+            &[
+                ("a.bin", Some(built.file("a.bin").data.clone())),
+                ("b.txt", Some(built.file("b.txt").data.clone())),
+                ("c.dat", Some(built.file("c.dat").data[..2100].to_vec())),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(report.blocks_needed, 2);
+    assert!(report.repairable());
+
+    let set = set_of(&built, 1);
+    let report = set
+        .verify(readers(
+            &built,
+            &[
+                ("a.bin", Some(built.file("a.bin").data.clone())),
+                ("b.txt", Some(built.file("b.txt").data.clone())),
+                ("c.dat", Some(built.file("c.dat").data[..2100].to_vec())),
+            ],
+        ))
+        .unwrap();
+    assert_eq!((report.blocks_needed, report.blocks_available), (2, 1));
+    assert!(!report.repairable());
+}
+
+#[test]
+fn files_the_caller_leaves_out_are_missing() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let none: Vec<(FileId, Option<Cursor<Vec<u8>>>)> = Vec::new();
+    let report = set.verify(none).unwrap();
+    assert!(report.files.iter().all(|(_, s)| *s == FileState::Missing));
+    assert_eq!(report.blocks_needed, set.total_slices());
+    assert!(!report.repairable());
+}
+
+#[test]
+fn a_complete_set_needs_nothing() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let all: Vec<_> = built
+        .files
+        .iter()
+        .map(|f| (f.file_id(), Some(Cursor::new(f.data.clone()))))
+        .collect();
+    let report = set.verify(all).unwrap();
+    assert!(report.files.iter().all(|(_, s)| *s == FileState::Complete));
+    assert_eq!(report.blocks_needed, 0);
+    assert!(report.repairable());
+}
+
+#[test]
+fn the_caller_list_is_checked() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let stranger = FileId::new([9; 16]);
+    let list = vec![(stranger, Some(Cursor::new(Vec::new())))];
+    assert!(matches!(
+        set.verify(list),
+        Err(Par2Error::UnknownFile(id)) if id == stranger
+    ));
+    let id = built.file("a.bin").file_id();
+    let list = vec![
+        (id, Some(Cursor::new(Vec::new()))),
+        (id, Some(Cursor::new(Vec::new()))),
+    ];
+    assert!(matches!(
+        set.verify(list),
+        Err(Par2Error::DuplicateFile(dup)) if dup == id
+    ));
+}
+
+#[test]
+fn an_unreadable_file_fails_the_whole_verification() {
+    struct Flaky(Cursor<Vec<u8>>, bool);
+    impl Read for Flaky {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.1 {
+                return Err(io::Error::other("disk gone"));
+            }
+            self.0.read(buf)
+        }
+    }
+    let built = sample();
+    let set = set_of(&built, 0);
+    let list: Vec<_> = built
+        .files
+        .iter()
+        .map(|f| {
+            (
+                f.file_id(),
+                Some(Flaky(Cursor::new(f.data.clone()), f.name == "b.txt")),
+            )
+        })
+        .collect();
+    assert!(matches!(set.verify(list), Err(Par2Error::Io(_))));
+}

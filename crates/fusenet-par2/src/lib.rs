@@ -1,9 +1,10 @@
-//! PAR2 parse and rename-by-hash. Sync, CPU-bound.
+//! PAR2 parse, verify and rename-by-hash. Sync, CPU-bound.
 //!
 //! [`scan`] reads the packets of one PAR2 file (an index or a recovery volume);
 //! [`RecoverySet::from_scans`] merges the scans of all files of a post into one validated
 //! recovery set. [`RecoverySet::identify`] finds which described file a renamed file is from the
-//! MD5 of its first 16 KiB.
+//! MD5 of its first 16 KiB, and [`RecoverySet::verify`] checks files slice by slice and reports
+//! exactly which slices are bad.
 //!
 //! Nothing here trusts its input. Packets are accepted only when their MD5 holds, lengths are
 //! checked against the real input size before anything is allocated, recovery slice data is
@@ -15,6 +16,7 @@ mod ids;
 mod scan;
 mod set;
 mod source;
+mod verify;
 
 pub use error::{Inconsistency, Par2Error};
 pub use ids::{FileId, SetId};
@@ -22,3 +24,4 @@ pub use scan::{Scan, looks_like_par2, scan};
 pub use set::{
     FileDescription, MAX_SLICE_SIZE, RecoveryBlock, RecoverySet, SliceChecksum, first_16k_md5,
 };
+pub use verify::{DamageReport, FileState, FileStatus};
