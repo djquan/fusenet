@@ -330,6 +330,12 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
             report.timings.extract.as_secs_f64()
         ));
     }
+    for archive in &report.left_packed {
+        print_line(&format!(
+            "Left {} packed: fusenet does not unpack {} archives",
+            archive.name, archive.format
+        ));
+    }
     if !report.skipped.is_empty() {
         let blocks: u32 = report.skipped.iter().map(|file| file.recovery_blocks).sum();
         print_line(&format!(
@@ -394,6 +400,12 @@ fn completed_line(
             )
             .finish()
     }));
+    let left_packed = array(report.left_packed.iter().map(|archive| {
+        Object::new()
+            .str("name", &archive.name)
+            .str("format", &archive.format.to_string())
+            .finish()
+    }));
     let removed = array(
         report
             .removed
@@ -431,6 +443,7 @@ fn completed_line(
         .raw("repair", &repair)
         .uint("extracted_files", u64::from(report.extracted_files))
         .uint("extracted_bytes", report.extracted_bytes)
+        .raw("left_packed", &left_packed)
         .raw("removed", &removed)
         .raw("timings", &timings)
         .raw("servers", &servers)
@@ -559,6 +572,7 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::ServerPenalised { .. } => "server_penalised",
         JobWarning::ConnectionLimit { .. } => "connection_limit",
         JobWarning::NoUsableRecoveryData => "no_usable_recovery_data",
+        JobWarning::ArchiveLeftPacked { .. } => "archive_left_packed",
         JobWarning::EventsDropped { .. } => "events_dropped",
         _ => "unknown",
     }
@@ -616,6 +630,9 @@ pub fn warning_text(warning: &JobWarning) -> String {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
                 .to_owned()
         }
+        JobWarning::ArchiveLeftPacked { name, format } => format!(
+            "{name} is a {format} archive; fusenet does not unpack that format, so it is in the output as it was posted"
+        ),
         JobWarning::EventsDropped { count } => format!("{count} events were dropped"),
         _ => "an unknown warning".to_owned(),
     }

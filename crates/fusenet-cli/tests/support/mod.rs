@@ -2,6 +2,7 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod archives;
 pub mod json;
 
 use std::collections::BTreeMap;
@@ -460,6 +461,15 @@ pub fn expected_outputs(case: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The hex SHA-256 of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
 /// Every file under `dir`, with its hex SHA-256, by path relative to `dir` with `/`.
 pub fn tree_hashes(dir: &Path) -> BTreeMap<String, String> {
     fn walk(base: &Path, dir: &Path, found: &mut BTreeMap<String, String>) {
@@ -475,11 +485,7 @@ pub fn tree_hashes(dir: &Path) -> BTreeMap<String, String> {
                     .map(|part| part.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                let hash: String = sha256_file(&path)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect();
-                found.insert(relative, hash);
+                found.insert(relative, hex(&sha256_file(&path)));
             }
         }
     }

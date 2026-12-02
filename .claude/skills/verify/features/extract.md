@@ -14,7 +14,7 @@
 
 ## How to get to it (user POV)
 
-- Run `fusenet download post.nzb`. Add `--keep`, `--no-unpack` or `--download-only` to stop earlier or keep more. A password goes in `--password`, see [password](./password.md). Archives inside archives are not unpacked.
+- Run `fusenet download post.nzb`. Add `--keep`, `--no-unpack` or `--download-only` to stop earlier or keep more. A password goes in `--password`, see [password](./password.md). Archives inside archives are not unpacked, and a 7z or zip is left packed, see [passthrough](./passthrough.md).
 
 ## Driving it with scripts/extract.sh
 

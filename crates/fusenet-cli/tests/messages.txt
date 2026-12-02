@@ -349,16 +349,6 @@ exit 4 repair_failed
 fusenet: repair failed: the PAR2 data contradicts itself
   the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole
 
-## UnsupportedArchive: SevenZip
-exit 6 unsupported_archive
-fusenet: unsupported archive: 7z archives
-  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
-
-## UnsupportedArchive: Zip
-exit 6 unsupported_archive
-fusenet: unsupported archive: zip archives
-  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
-
 ## UnsupportedArchive: Rar(CompressionVersion(2))
 exit 6 unsupported_archive
 fusenet: unsupported archive: compression algorithm version 2
@@ -642,6 +632,12 @@ warning: the NZB was sloppy; 1 item was dropped or given an estimated size, `fus
 
 ## download: NzbRepaired { warnings: 3 }
 warning: the NZB was sloppy; 3 items were dropped or given an estimated size, `fusenet inspect` shows which
+
+## download: ArchiveLeftPacked { name: "post.7z", format: SevenZip }
+warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted
+
+## download: ArchiveLeftPacked { name: "post.zip", format: Zip }
+warning: post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted
 
 # config check
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
+use crate::report::ArchiveFormat;
 use crate::state::JobState;
 
 /// A snapshot of a job, cheap to read at any time through
@@ -177,6 +178,14 @@ pub enum JobWarning {
     /// The post has PAR2 files but none holds a usable recovery set, so nothing could be
     /// verified. Per-article checksums are all that vouch for the files.
     NoUsableRecoveryData,
+    /// The post holds an archive in a format the engine does not unpack. It goes into the
+    /// output as it was posted, and the job still succeeds.
+    ArchiveLeftPacked {
+        /// The archive's name in the output directory.
+        name: String,
+        /// Its format.
+        format: ArchiveFormat,
+    },
     /// An observer fell behind, so events were dropped. State is still correct in
     /// [`Progress`].
     EventsDropped {

@@ -65,6 +65,7 @@ impl Scheduler {
                 bytes_written: stats.bytes_written,
                 files_touched: stats.files_touched,
             }),
+            left_packed: report.left_packed.clone(),
             extracted_files: report.extracted_files,
             extracted_bytes: report.extracted_bytes,
             removed: done.removed.iter().map(|(_, name)| name.clone()).collect(),

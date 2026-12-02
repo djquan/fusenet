@@ -12,9 +12,10 @@ use fusenet_rar::{
 use super::classify::Signature;
 use super::meter::Meter;
 use super::{Held, Observe, ResultFile};
-use crate::error::{ExtractFailure, JobError, UnsupportedReason};
+use crate::error::{ExtractFailure, JobError};
 use crate::fsutil::move_file;
 use crate::names::numbered;
+use crate::report::{ArchiveFormat, PackedArchive};
 
 /// Where entries are written under a temporary name until their checksum has passed. It is
 /// inside the staging directory, so a rename out of it never crosses a filesystem, and no
@@ -37,29 +38,48 @@ pub(super) struct Unpacked {
     pub(super) bytes: u64,
 }
 
-/// Finds the RAR sets among the job's files by reading their first bytes, never their names.
+/// The archives among the job's files.
+#[derive(Debug, Default)]
+pub(super) struct Archives {
+    /// The RAR sets, which are unpacked.
+    pub(super) sets: Vec<VolumeSet>,
+    /// The 7z and zip archives, which stay as they are, as positions in the job's files.
+    pub(super) packed: Vec<(usize, ArchiveFormat)>,
+}
+
+impl Archives {
+    pub(super) fn left_packed(&self, held: &[Held]) -> Vec<PackedArchive> {
+        self.packed
+            .iter()
+            .map(|&(position, format)| PackedArchive {
+                name: held[position].name(),
+                format,
+            })
+            .collect()
+    }
+}
+
+/// Finds the archives among the job's files by reading their first bytes, never their names.
 ///
 /// # Errors
 ///
-/// [`JobError::UnsupportedArchive`] if the job holds a 7z or zip archive, and
 /// [`JobError::Io`] if a file cannot be read.
-pub(super) fn find_sets(held: &[Held]) -> Result<Vec<VolumeSet>, JobError> {
+pub(super) fn find_archives(held: &[Held]) -> Result<Archives, JobError> {
     let mut rars = Vec::new();
+    let mut packed = Vec::new();
     for (position, file) in held.iter().enumerate().filter(|(_, file)| !file.par2) {
         let signature = Signature::of(&file.path, &file.name)
             .map_err(|source| JobError::from_io(&file.path, source))?;
         match signature {
             Signature::Rar => rars.push(position),
-            Signature::SevenZip => return Err(unsupported(UnsupportedReason::SevenZip)),
-            Signature::Zip => return Err(unsupported(UnsupportedReason::Zip)),
+            Signature::Packed(format) => packed.push((position, format)),
             Signature::Par2 | Signature::Other => {}
         }
     }
-    Ok(group(held, &rars))
-}
-
-fn unsupported(reason: UnsupportedReason) -> JobError {
-    JobError::UnsupportedArchive { reason }
+    Ok(Archives {
+        sets: group(held, &rars),
+        packed,
+    })
 }
 
 /// Splits RAR volumes into sets by their names. Volumes whose names follow no scheme, which is
@@ -119,7 +139,7 @@ fn rar_error(error: RarError, archive: &str, path: &Path, entries: &[Entry]) -> 
         }
         RarError::PasswordRequired => JobError::PasswordRequired,
         RarError::WrongPassword => JobError::WrongPassword,
-        RarError::UnsupportedArchive { reason } => unsupported(UnsupportedReason::Rar(reason)),
+        RarError::UnsupportedArchive { reason } => JobError::UnsupportedArchive { reason },
         RarError::PathTraversal { name } => failed(archive, ExtractFailure::UnsafeName { name }),
         RarError::ChecksumMismatch { entry } => failed(
             archive,

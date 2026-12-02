@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use clap::Parser;
 use fusenet::nzb::{InvalidSegment, ParseError, SegmentNumber, Warning};
 use fusenet::{
-    ConfigError, ExtractFailure, JobError, JobId, JobWarning, RarCorruption, RarUnsupported,
-    RepairFailure, ServerFailure, ServerId, SubmitError, UnsupportedReason,
+    ArchiveFormat, ConfigError, ExtractFailure, JobError, JobId, JobWarning, RarCorruption,
+    RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError,
 };
 
 use crate::config::{Env, load, parse_rate, start};
@@ -441,14 +441,8 @@ fn job_cases(list: &mut List) {
         let case = format!("RepairFailed: {reason:?}");
         list.failure(&case, &Failure::job(&JobError::RepairFailed { reason }));
     }
-    let mut unsupported = vec![UnsupportedReason::SevenZip, UnsupportedReason::Zip];
-    unsupported.extend(
-        every_rar_unsupported()
-            .into_iter()
-            .map(UnsupportedReason::Rar),
-    );
-    for reason in unsupported {
-        let case = format!("UnsupportedArchive: {reason:?}");
+    for reason in every_rar_unsupported() {
+        let case = format!("UnsupportedArchive: Rar({reason:?})");
         list.failure(
             &case,
             &Failure::job(&JobError::UnsupportedArchive { reason }),
@@ -522,6 +516,19 @@ fn nzb_warning_cases(list: &mut List) {
     }
     for warnings in [1, 3] {
         let warning = JobWarning::NzbRepaired { warnings };
+        list.line(
+            &format!("download: {warning:?}"),
+            &format!("warning: {}", crate::download::warning_text(&warning)),
+        );
+    }
+    for (name, format) in [
+        ("post.7z", ArchiveFormat::SevenZip),
+        ("post.zip", ArchiveFormat::Zip),
+    ] {
+        let warning = JobWarning::ArchiveLeftPacked {
+            name: name.into(),
+            format,
+        };
         list.line(
             &format!("download: {warning:?}"),
             &format!("warning: {}", crate::download::warning_text(&warning)),
