@@ -6,5 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 description = "RAR4 and RAR5 container reader and decompressor for fusenet."
 
+[dependencies]
+aes.workspace = true
+cbc.workspace = true
+crc32fast.workspace = true
+hmac.workspace = true
+pbkdf2.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
 [lints]
 workspace = true
