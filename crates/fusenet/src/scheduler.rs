@@ -301,6 +301,13 @@ impl Scheduler {
                     None => return Err(internal("the job's inbox closed")),
                 },
                 _ = tick.tick() => self.publish(),
+                Some(ended) = self.tasks.join_next(), if !self.tasks.is_empty() => {
+                    if let Err(error) = ended
+                        && error.is_panic()
+                    {
+                        return Err(internal("a connection task panicked"));
+                    }
+                }
                 _ = self.resources.shutdown.changed() => {
                     if *self.resources.shutdown.borrow() {
                         return Err(Stop::Interrupted);

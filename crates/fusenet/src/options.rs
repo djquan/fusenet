@@ -32,7 +32,7 @@ pub struct JobOptions {
     /// The NZB's file name, if it has one. It supplies the job name and a `{{password}}`.
     pub source_name: Option<String>,
     /// The archive password. Without it the NZB's `password` meta is used, then a `{{password}}`
-    /// in the file name.
+    /// in the file name. Only unpacking uses it, and unpacking does not exist yet.
     pub password: Option<String>,
     /// How far to take the job.
     pub post_process: PostProcess,

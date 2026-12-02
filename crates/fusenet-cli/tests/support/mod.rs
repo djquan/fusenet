@@ -276,7 +276,7 @@ pub struct Followed {
     pub code: Option<i32>,
     /// Every stdout line, parsed, with the time since the child started.
     pub events: Vec<(std::time::Duration, Json)>,
-    /// The child's resident set in KiB, sampled about every 100 ms.
+    /// The child's resident set in KiB, sampled about every 60 ms.
     pub rss_kib: Vec<(std::time::Duration, u64)>,
 }
 
@@ -315,7 +315,7 @@ pub fn follow(args: Vec<String>, mut react: impl FnMut(&Json) -> Signal) -> Foll
                 {
                     samples.push((started.elapsed(), kib));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(std::time::Duration::from_millis(50));
             }
             samples
         })

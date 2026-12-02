@@ -33,6 +33,9 @@ const INBOX_BACKLOG: usize = 4096;
 ///
 /// The engine runs one job at a time and queues the rest, so the connections it opens never
 /// exceed a server's limit.
+///
+/// Dropping the last clone aborts the jobs that are still running and leaves their work
+/// directories as they are. [`shutdown`](Self::shutdown) stops them in an orderly way.
 #[derive(Clone)]
 pub struct Engine {
     inner: Arc<Inner>,

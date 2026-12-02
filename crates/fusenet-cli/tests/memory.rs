@@ -5,8 +5,8 @@
 //! ```
 //!
 //! The post is 100 files of 500 MB served by the test server's synthetic source, so nothing
-//! stores 50 GB. The binary downloads `FUSENET_MEMTEST_BYTES` of it (5 GB by default), 50
-//! connections wide, while the test samples its resident set every 100 ms; then Ctrl-C ends
+//! stores 50 GB. The binary downloads `FUSENET_MEMTEST_BYTES` of it (40 GB by default), 50
+//! connections wide, while the test samples its resident set every 60 ms; then Ctrl-C ends
 //! the job, which keeps the partial files, and the test deletes them.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -40,7 +40,7 @@ async fn fifty_connections_download_a_50_gb_post_in_flat_memory() {
     let target: u64 = std::env::var("FUSENET_MEMTEST_BYTES")
         .ok()
         .and_then(|text| text.parse().ok())
-        .unwrap_or(5_000_000_000);
+        .unwrap_or(40_000_000_000);
     let source = ArticleSource::Synthetic {
         seed: 2026,
         files: (0..FILES)
@@ -98,7 +98,7 @@ async fn fifty_connections_download_a_50_gb_post_in_flat_memory() {
         samples.len()
     );
     let max = samples.iter().map(|(_, mib)| *mib).fold(0.0, f64::max);
-    let steady = &samples[samples.len() * 3 / 10..];
+    let steady = &samples[samples.len() / 2..];
     let growth = slope(steady);
     let mean =
         |points: &[(f64, f64)]| points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64;
@@ -110,18 +110,53 @@ async fn fifty_connections_download_a_50_gb_post_in_flat_memory() {
         rig.server.stats().connections_opened,
     );
     println!(
-        "memtest: RSS over {} samples: max {max:.1} MiB, mean {:.1} -> {:.1} MiB (first and second half of the steady state), slope {growth:+.3} MiB/s",
+        "memtest: RSS over {} samples: max {max:.1} MiB, mean {:.1} -> {:.1} MiB (first and second half of the second half of the run), slope {growth:+.3} MiB/s",
         samples.len(),
         mean(early),
         mean(late),
     );
     println!(
-        "memtest: first RSS samples {:?}",
+        "memtest: RSS in MiB, every {}th sample: {:?}",
+        (samples.len() / 20).max(1),
         samples
             .iter()
-            .take(8)
+            .step_by((samples.len() / 20).max(1))
             .map(|p| p.1.round() as u64)
             .collect::<Vec<_>>()
+    );
+    // The number only means something if the bytes really reached the files: the first files
+    // of the post are complete by now, so they must hash as the source says, and the disk must
+    // hold about as many bytes as the job says it wrote.
+    let job = std::fs::read_dir(rig.scratch.work())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let files = job.join("files");
+    for file in 0..2 {
+        let written = files.join(format!("part{file:03}.rar"));
+        assert_eq!(std::fs::metadata(&written).unwrap().len(), FILE_SIZE);
+        assert_eq!(
+            sha256_file(&written),
+            rig.expected(file),
+            "part{file:03}.rar"
+        );
+    }
+    let on_disk: u64 = std::fs::read_dir(&files)
+        .unwrap()
+        .map(|entry| {
+            std::os::unix::fs::MetadataExt::blocks(&entry.unwrap().metadata().unwrap()) * 512
+        })
+        .sum();
+    println!(
+        "memtest: {:.2} GB allocated on disk for {:.2} GB reported",
+        on_disk as f64 / 1e9,
+        bytes as f64 / 1e9
+    );
+    assert!(
+        on_disk as f64 > bytes as f64 * 0.9,
+        "{on_disk} bytes on disk"
     );
     assert!(max < 200.0, "peak RSS {max:.1} MiB is over 200 MiB");
     assert!(growth.abs() < 1.0, "RSS grows {growth:+.3} MiB/s");
