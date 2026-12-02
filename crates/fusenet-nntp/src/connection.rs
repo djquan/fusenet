@@ -22,11 +22,13 @@ const NO_GROUP_SELECTED: u16 = 412;
 
 /// One NNTP session over any byte stream: TCP, TLS or an in-memory pipe.
 ///
-/// Requests are strictly one at a time (pipeline depth 1). Every read and write is bounded by
-/// the idle timeout, so a stalled server fails the call instead of hanging it. Any failure
-/// other than "article missing" leaves the connection unusable and later calls fail at once; the
-/// same holds if a call's future is dropped before it finishes. Drop the connection and open a
-/// new one.
+/// [`body`](Self::body) and the other commands wait for their answer. Bodies can also be
+/// pipelined (RFC 3977 section 3.5): [`send_body`](Self::send_body) asks without waiting, and
+/// [`read_body`](Self::read_body) reads the answers in the order they were asked for. Every read
+/// and write is bounded by the idle timeout, so a stalled server fails the call instead of
+/// hanging it. Any failure other than "article missing" or "no group selected" leaves the
+/// connection unusable and later calls fail at once; the same holds if a call's future is
+/// dropped before it finishes. Drop the connection and open a new one.
 pub struct Connection<S> {
     stream: S,
     buf: Box<[u8]>,
@@ -36,6 +38,11 @@ pub struct Connection<S> {
     end: usize,
     idle: Duration,
     usable: bool,
+    /// False once a command could not be sent. The answers to the ones sent before can still
+    /// be read; nothing more can be asked.
+    writable: bool,
+    /// `BODY` commands sent whose answers have not been read.
+    pending: usize,
 }
 
 impl<S> fmt::Debug for Connection<S> {
@@ -43,6 +50,8 @@ impl<S> fmt::Debug for Connection<S> {
         f.debug_struct("Connection")
             .field("buffered", &(self.end - self.start))
             .field("usable", &self.usable)
+            .field("writable", &self.writable)
+            .field("pending", &self.pending)
             .finish_non_exhaustive()
     }
 }
@@ -63,6 +72,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             end: 0,
             idle: timeouts.read_idle,
             usable: true,
+            writable: true,
+            pending: 0,
         };
         let greeting = connection.read_status().await?;
         if !GREETING_OK.contains(&greeting.code) {
@@ -90,8 +101,55 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         group: Option<&str>,
         sink: &mut K,
     ) -> Result<(), BodyError<K::Error>> {
-        self.begin()?;
-        let result = self.body_inner(id, group, sink).await;
+        self.send_body(id).await?;
+        match (self.read_body(sink).await, group) {
+            (Err(BodyError::Nntp(error)), Some(group)) if error.code == Some(NO_GROUP_SELECTED) => {
+                self.group(group).await?;
+                self.send_body(id).await?;
+                self.read_body(sink).await
+            }
+            (result, _) => result,
+        }
+    }
+
+    /// Sends `BODY <id>` without waiting for the answer, which [`read_body`](Self::read_body)
+    /// reads later. Answers come in the order the requests went out. While any is unread, only
+    /// `send_body` and `read_body` may be called.
+    ///
+    /// If the command cannot be sent, the answers to the ones sent before it can still be read,
+    /// since a server that hung up may have answered them first; after that the connection is
+    /// unusable.
+    pub async fn send_body(&mut self, id: &ArticleId) -> Result<(), NntpError> {
+        if !self.usable || !self.writable {
+            return Err(NntpError::unusable());
+        }
+        self.writable = false;
+        self.send(&format!("BODY <{id}>\r\n")).await?;
+        self.pending += 1;
+        self.writable = true;
+        Ok(())
+    }
+
+    /// Reads the answer to the oldest unread [`send_body`](Self::send_body), streaming the body
+    /// into `sink`.
+    ///
+    /// A `430` is [`ErrorKind::ArticleMissing`], and a `412` is [`ErrorKind::Fatal`] with
+    /// `code == Some(412)`: either is a whole answer, so the connection stays usable and the
+    /// next answer can be read. A sink error is [`BodyError::Sink`] and the connection is
+    /// unusable.
+    pub async fn read_body<K: BodySink>(
+        &mut self,
+        sink: &mut K,
+    ) -> Result<(), BodyError<K::Error>> {
+        if self.pending == 0 {
+            return Err(NntpError::config("no BODY answer is waiting to be read").into());
+        }
+        if !self.usable {
+            return Err(NntpError::unusable().into());
+        }
+        self.usable = false;
+        self.pending -= 1;
+        let result = self.read_body_inner(sink).await;
         self.usable = match &result {
             Ok(()) => true,
             Err(BodyError::Nntp(error)) => keeps_sync(error),
@@ -133,22 +191,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         Ok(())
     }
 
-    /// Refuses a connection a failure or a dropped future has left in an unknown state.
+    /// Refuses a connection a failure or a dropped future has left in an unknown state, and one
+    /// that still owes answers to pipelined requests.
     fn begin(&mut self) -> Result<(), NntpError> {
-        if !self.usable {
+        if !self.usable || !self.writable {
             return Err(NntpError::unusable());
+        }
+        if self.pending > 0 {
+            return Err(NntpError::config(
+                "pipelined BODY answers must be read before another command",
+            ));
         }
         self.usable = false;
         Ok(())
     }
 
-    async fn body_inner<K: BodySink>(
+    async fn read_body_inner<K: BodySink>(
         &mut self,
-        id: &ArticleId,
-        group: Option<&str>,
         sink: &mut K,
     ) -> Result<(), BodyError<K::Error>> {
-        let status = self.request(&format!("BODY <{id}>\r\n"), group).await?;
+        let status = self.read_status().await?;
         if status.code != 222 {
             return Err(status.into_error().into());
         }
@@ -299,10 +361,11 @@ fn too_long() -> NntpError {
     NntpError::protocol("a response line is longer than 2048 bytes")
 }
 
-/// A missing article is a complete response, so the next command is safe. Every other failure
-/// may have left half a response on the wire.
+/// A missing article or a missing group is a complete response, so the next command is safe.
+/// Every other failure may have left half a response on the wire, or comes from a server that
+/// is about to hang up.
 fn keeps_sync(error: &NntpError) -> bool {
-    error.kind == ErrorKind::ArticleMissing
+    error.kind == ErrorKind::ArticleMissing || error.code == Some(NO_GROUP_SELECTED)
 }
 
 fn in_sync<T>(result: &Result<T, NntpError>) -> bool {
