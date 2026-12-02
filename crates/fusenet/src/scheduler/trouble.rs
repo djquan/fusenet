@@ -124,10 +124,16 @@ impl Scheduler {
         Stop::Failed(JobError::AllServersFailed { failures })
     }
 
-    /// Fails the job when no article has come in for too long while there is still work: every
-    /// server it could use is backing off, in the penalty box, or failing every request. Looked
-    /// at on the progress tick, so the limit is kept to a fifth of a second.
+    /// Fails the job when nothing has come in for too long while there is still work: every
+    /// server it could use is backing off, in the penalty box, failing every request, or holding
+    /// a connection open in silence. A byte of an article counts, however long the article
+    /// takes. Looked at on the progress tick, so the limit is kept to a fifth of a second.
     pub(super) fn check_stall(&mut self) -> Result<(), Stop> {
+        let heard = self.heard.load(Ordering::Relaxed);
+        if heard != self.heard_seen {
+            self.heard_seen = heard;
+            self.last_progress = Instant::now();
+        }
         if self.state != JobState::Downloading || self.counters.unresolved == 0 {
             return Ok(());
         }

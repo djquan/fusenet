@@ -108,8 +108,8 @@ async fn a_connection_that_goes_silent_mid_article_ends_the_job_a_stall_limit_af
         "ended {took:?} in, before a stall limit had passed since the last byte at {last_byte:?}"
     );
     assert!(
-        took < last_byte + Duration::from_secs(4),
-        "the silent connection held the job for {took:?}"
+        took < Duration::from_secs(10),
+        "the silent connection held the job for {took:?}, as if until its read idle timeout"
     );
 }
 

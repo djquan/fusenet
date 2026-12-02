@@ -1,5 +1,7 @@
 //! The bridge from the NNTP client to the yEnc decoder.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use fusenet_nntp::{BodySink, Fed};
 use fusenet_yenc::{DecodeError, Decoder, Part, Status};
 
@@ -27,17 +29,20 @@ pub(crate) struct YencSink<'a> {
     part: Option<Part>,
     consumed: u64,
     limit: u64,
+    heard: &'a AtomicU64,
 }
 
 impl<'a> YencSink<'a> {
-    /// `out` bounds the largest part the sink accepts.
-    pub(crate) fn new(out: &'a mut [u8]) -> Self {
+    /// `out` bounds the largest part the sink accepts. Every byte the sink uses is added to
+    /// `heard` as it arrives, before the article ends.
+    pub(crate) fn new(out: &'a mut [u8], heard: &'a AtomicU64) -> Self {
         Self {
             decoder: Decoder::new(),
             limit: wire_limit(out.len()),
             out,
             part: None,
             consumed: 0,
+            heard,
         }
     }
 
@@ -61,6 +66,7 @@ impl BodySink for YencSink<'_> {
         }
         let fed = self.decoder.feed(bytes, self.out)?;
         self.consumed += fed.consumed as u64;
+        self.heard.fetch_add(fed.consumed as u64, Ordering::Relaxed);
         let done = match fed.status {
             Status::NeedMore => false,
             Status::Done(part) => {
@@ -101,12 +107,20 @@ mod tests {
         let data: Vec<u8> = (0..=255u8).cycle().take(3000).collect();
         let body = article(&data);
         let mut out = vec![0; 4096];
-        let mut sink = YencSink::new(&mut out);
+        let heard = AtomicU64::new(5);
+        let mut sink = YencSink::new(&mut out, &heard);
         let mut done = false;
+        let mut sent = 0;
         for chunk in body.chunks(97) {
             let fed = sink.feed(chunk).unwrap();
             done = fed.done;
             assert_eq!(fed.consumed, chunk.len());
+            sent += chunk.len() as u64;
+            assert_eq!(
+                heard.load(Ordering::Relaxed),
+                5 + sent,
+                "counted as it arrives"
+            );
         }
         assert!(done);
         assert_eq!(sink.consumed(), body.len() as u64);
@@ -119,7 +133,8 @@ mod tests {
     fn a_part_larger_than_the_buffer_is_an_error_naming_the_size_needed() {
         let body = article(&[7; 500]);
         let mut out = vec![0; 100];
-        let mut sink = YencSink::new(&mut out);
+        let heard = AtomicU64::new(0);
+        let mut sink = YencSink::new(&mut out, &heard);
         let error = sink.feed(&body).unwrap_err();
         assert_eq!(
             error,
@@ -134,7 +149,8 @@ mod tests {
     #[test]
     fn a_body_that_never_ends_is_stopped_at_the_wire_limit_however_it_is_chunked() {
         let mut out = vec![0; 1000];
-        let mut sink = YencSink::new(&mut out);
+        let heard = AtomicU64::new(0);
+        let mut sink = YencSink::new(&mut out, &heard);
         let head = b"=ybegin line=128 size=900 name=x\r\n";
         assert!(!sink.feed(head).unwrap().done);
         let line = [b'A'; 128];
