@@ -109,9 +109,9 @@ pub enum JobEvent {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum JobWarning {
-    /// The NZB parsed, but the parser had to drop or repair items.
+    /// The NZB parsed, but the parser had to drop items or estimate segment sizes.
     NzbRepaired {
-        /// How many items it dropped or repaired.
+        /// How many items it dropped or gave an estimated size.
         warnings: usize,
     },
     /// An article's file name cannot be one path component, so the file got a generated name.

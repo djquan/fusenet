@@ -143,7 +143,13 @@ fn warnings(nzb: &Nzb) -> Vec<String> {
         return vec!["warnings: none".to_owned()];
     }
     let mut lines = vec![format!("warnings: {}", nzb.warnings.len())];
-    lines.extend(nzb.warnings.iter().map(|warning| match warning {
+    lines.extend(nzb.warnings.iter().map(warning_line));
+    lines
+}
+
+/// One warning, as `inspect` prints it.
+pub fn warning_line(warning: &Warning) -> String {
+    match warning {
         Warning::DuplicateSegment { file, number } => {
             format!(
                 "  <file> {}: duplicate segment {}, dropped",
@@ -158,17 +164,22 @@ fn warnings(nzb: &Nzb) -> Vec<String> {
                 reason_label(*reason)
             )
         }
+        Warning::EstimatedBytes { file, number } => {
+            format!(
+                "  <file> {}: segment {} kept with an estimated size, invalid bytes",
+                file + 1,
+                number.get()
+            )
+        }
         Warning::FileWithoutSegments { file } => {
             format!("  <file> {}: no valid segments, file dropped", file + 1)
         }
-    }));
-    lines
+    }
 }
 
 fn reason_label(reason: InvalidSegment) -> &'static str {
     match reason {
         InvalidSegment::Number => "invalid number",
-        InvalidSegment::Bytes => "invalid bytes",
         InvalidSegment::MessageId => "invalid message-id",
         InvalidSegment::NumberOutOfRange => "number too far past the previous segment",
     }

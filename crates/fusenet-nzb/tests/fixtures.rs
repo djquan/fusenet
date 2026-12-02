@@ -389,20 +389,25 @@ fn invalid_message_ids(outcome: Outcome) {
 }
 
 fn bad_number_and_bytes(outcome: Outcome) {
-    use InvalidSegment::{Bytes, Number};
     let nzb = ok(outcome);
     let file = only_file(&nzb);
     assert_eq!(
         segments(file),
-        [(1, 10, "ok1@x"), (11, 10, "spaces@x"), (12, 10, "ok12@x")]
+        [
+            (1, 10, "ok1@x"),
+            (7, 10, "nobytes@x"),
+            (8, 10, "zerobytes@x"),
+            (9, 10, "junkbytes@x"),
+            (11, 10, "spaces@x"),
+            (12, 10, "ok12@x")
+        ]
     );
-    assert_eq!(gap_numbers(file), (2..=10).collect::<Vec<_>>());
-    let expected: Vec<Warning> = [
-        Number, Number, Number, Number, Number, Bytes, Bytes, Bytes, Number,
-    ]
-    .into_iter()
-    .map(|reason| invalid(0, reason))
-    .collect();
+    assert_eq!(gap_numbers(file), [2, 3, 4, 5, 6, 10]);
+    let mut expected = vec![invalid(0, InvalidSegment::Number); 6];
+    expected.extend([7, 8, 9].map(|n| Warning::EstimatedBytes {
+        file: 0,
+        number: number(n),
+    }));
     assert_eq!(nzb.warnings, expected);
 }
 

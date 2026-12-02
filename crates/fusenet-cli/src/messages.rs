@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use clap::Parser;
-use fusenet::nzb::ParseError;
+use fusenet::nzb::{InvalidSegment, ParseError, SegmentNumber, Warning};
 use fusenet::{
-    ConfigError, ExtractFailure, JobError, JobId, RarCorruption, RarUnsupported, RepairFailure,
-    ServerFailure, ServerId, SubmitError, UnsupportedReason,
+    ConfigError, ExtractFailure, JobError, JobId, JobWarning, RarCorruption, RarUnsupported,
+    RepairFailure, ServerFailure, ServerId, SubmitError, UnsupportedReason,
 };
 
 use crate::config::{Env, load, parse_rate, start};
@@ -487,6 +487,48 @@ fn job_cases(list: &mut List) {
     );
 }
 
+/// Every NZB warning as `inspect` prints it, and the one line `download` prints for them all.
+fn nzb_warning_cases(list: &mut List) {
+    list.section("NZB warnings");
+    let number = SegmentNumber::new(7).unwrap();
+    let mut warnings = vec![Warning::DuplicateSegment { file: 0, number }];
+    warnings.extend(
+        [
+            InvalidSegment::Number,
+            InvalidSegment::MessageId,
+            InvalidSegment::NumberOutOfRange,
+        ]
+        .map(|reason| Warning::InvalidSegment { file: 0, reason }),
+    );
+    warnings.push(Warning::EstimatedBytes { file: 0, number });
+    warnings.push(Warning::FileWithoutSegments { file: 0 });
+    for warning in &warnings {
+        match warning {
+            Warning::InvalidSegment {
+                reason:
+                    InvalidSegment::Number
+                    | InvalidSegment::MessageId
+                    | InvalidSegment::NumberOutOfRange,
+                ..
+            }
+            | Warning::DuplicateSegment { .. }
+            | Warning::EstimatedBytes { .. }
+            | Warning::FileWithoutSegments { .. } => {}
+        }
+        list.line(
+            &format!("inspect: {warning:?}"),
+            &crate::inspect::warning_line(warning),
+        );
+    }
+    for warnings in [1, 3] {
+        let warning = JobWarning::NzbRepaired { warnings };
+        list.line(
+            &format!("download: {warning:?}"),
+            &format!("warning: {}", crate::download::warning_text(&warning)),
+        );
+    }
+}
+
 fn check_cases(list: &mut List) {
     list.section("config check");
     let outcomes = [
@@ -638,6 +680,7 @@ fn render() -> String {
     usage_cases(&mut list);
     submit_cases(&mut list);
     job_cases(&mut list);
+    nzb_warning_cases(&mut list);
     check_cases(&mut list);
     list.failure("a panic", &Failure::panic());
     let _ = std::fs::remove_dir_all(&list.scratch);

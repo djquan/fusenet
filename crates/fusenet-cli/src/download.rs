@@ -564,11 +564,13 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
     }
 }
 
-fn warning_text(warning: &JobWarning) -> String {
+pub fn warning_text(warning: &JobWarning) -> String {
     match warning {
-        JobWarning::NzbRepaired { warnings } => {
-            format!("the NZB was sloppy; {warnings} items were dropped or repaired")
-        }
+        JobWarning::NzbRepaired { warnings } => format!(
+            "the NZB was sloppy; {} {} dropped or given an estimated size, `fusenet inspect` shows which",
+            plural(*warnings, "item"),
+            agree(*warnings, "was", "were")
+        ),
         JobWarning::UnsafeFileName { file } => {
             format!("file {file} has a name that is not safe to use, so it got a generated one")
         }

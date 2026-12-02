@@ -47,7 +47,8 @@ pub struct NzbFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub number: SegmentNumber,
-    /// Encoded article size. Progress only, never a file offset.
+    /// Encoded article size, never zero. Sizes buffers and progress, never a file offset. When
+    /// the NZB's `bytes` is broken this is an estimate, see [`Warning::EstimatedBytes`].
     pub bytes: u64,
     pub message_id: MessageId,
 }
@@ -118,6 +119,10 @@ pub enum Warning {
     DuplicateSegment { file: usize, number: SegmentNumber },
     /// A segment was dropped. Its number becomes a gap when it lies below another segment.
     InvalidSegment { file: usize, reason: InvalidSegment },
+    /// A kept segment's `bytes` was missing, not a decimal integer, zero, or too large for
+    /// `u64`. The article is still fetched; its [`Segment::bytes`] is the median of the sizes
+    /// the file's other segments list, or a typical article size when none lists one.
+    EstimatedBytes { file: usize, number: SegmentNumber },
     /// The file has no valid segment and was dropped.
     FileWithoutSegments { file: usize },
 }
@@ -126,8 +131,6 @@ pub enum Warning {
 pub enum InvalidSegment {
     /// `number` missing, not a decimal integer, zero, or too large for `u32`.
     Number,
-    /// `bytes` missing, not a decimal integer, zero, or too large for `u64`.
-    Bytes,
     /// Not a valid [`MessageId`].
     MessageId,
     /// The number lies so far past the previous segment that listing the numbers in between as

@@ -104,6 +104,35 @@ fn inspect_reports_gaps_and_warnings() {
 }
 
 #[test]
+fn inspect_keeps_a_segment_whose_size_is_broken_and_says_it_estimated_it() {
+    let output = inspect(&fixture("bad-number-and-bytes"));
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    assert!(
+        text.contains("  1  payload         6     60     6  bad.bin\n"),
+        "{text}"
+    );
+    assert!(text.contains("  missing segments: 6\n"), "{text}");
+    assert!(
+        text.ends_with(
+            "\
+warnings: 9
+  <file> 1: segment dropped, invalid number
+  <file> 1: segment dropped, invalid number
+  <file> 1: segment dropped, invalid number
+  <file> 1: segment dropped, invalid number
+  <file> 1: segment dropped, invalid number
+  <file> 1: segment dropped, invalid number
+  <file> 1: segment 7 kept with an estimated size, invalid bytes
+  <file> 1: segment 8 kept with an estimated size, invalid bytes
+  <file> 1: segment 9 kept with an estimated size, invalid bytes
+"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn inspect_counts_every_password_and_never_prints_one() {
     let output = inspect(&fixture("meta-entries"));
     assert_eq!(output.status.code(), Some(0));
