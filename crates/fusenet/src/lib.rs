@@ -28,7 +28,10 @@ mod writer;
 
 pub use config::{ByteRate, Config, ConfigError, Credentials, ServerConfig, TlsMode, TlsRoots};
 pub use engine::Engine;
-pub use error::{JobError, SubmitError};
+pub use error::{
+    ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure, SubmitError,
+    UnsupportedReason,
+};
 pub use events::{CorruptReason, JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;

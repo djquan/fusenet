@@ -400,6 +400,12 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         JobEvent::ServerUnavailable { server, reason } => {
             Some(format!("server {server} is unavailable: {reason}"))
         }
+        JobEvent::RepairPlanned {
+            blocks_needed,
+            blocks_available,
+        } => Some(format!(
+            "repair needs {blocks_needed} recovery blocks; the post offers {blocks_available}"
+        )),
         _ => None,
     };
     if let Some(text) = text {
@@ -434,6 +440,13 @@ fn event_line(event: &JobEvent) -> Object {
             .uint("file", u64::from(file.get()))
             .str("from", from)
             .str("to", to),
+        JobEvent::RepairPlanned {
+            blocks_needed,
+            blocks_available,
+        } => Object::new()
+            .str("event", "repair_planned")
+            .uint("blocks_needed", u64::from(*blocks_needed))
+            .uint("blocks_available", u64::from(*blocks_available)),
         JobEvent::Warning(warning) => Object::new()
             .str("event", "warning")
             .str("kind", warning_kind(warning))
@@ -460,6 +473,7 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::InconsistentFileLayout { .. } => "inconsistent_file_layout",
         JobWarning::ArticleLargerThanListed { .. } => "article_larger_than_listed",
         JobWarning::ConnectionLost { .. } => "connection_lost",
+        JobWarning::NoUsableRecoveryData => "no_usable_recovery_data",
         JobWarning::EventsDropped { .. } => "events_dropped",
         _ => "unknown",
     }
@@ -499,6 +513,10 @@ fn warning_text(warning: &JobWarning) -> String {
         ),
         JobWarning::ConnectionLost { server, failure } => {
             format!("a connection to server {server} ended and is not replaced yet: {failure}")
+        }
+        JobWarning::NoUsableRecoveryData => {
+            "the PAR2 files hold no usable recovery set, so the files could not be verified"
+                .to_owned()
         }
         JobWarning::EventsDropped { count } => format!("{count} events were dropped"),
         _ => "an unknown warning".to_owned(),
