@@ -1,0 +1,80 @@
+use std::collections::{HashMap, HashSet};
+
+/// What goes wrong. Everything defaults to "nothing", and [`TestServer::set_faults`] swaps the
+/// whole set while the server runs; sessions see the change on their next command.
+///
+/// Message-ids are the bare ids from the NZB, without `<>`.
+///
+/// [`TestServer::set_faults`]: crate::TestServer::set_faults
+#[derive(Debug, Clone, Default)]
+pub struct Faults {
+    /// `BODY` and `STAT` answer `430`.
+    pub missing: HashSet<String>,
+    /// One data byte in the middle of the first data line is replaced, so the yEnc CRC32 no
+    /// longer matches.
+    pub corrupt: HashSet<String>,
+    /// The article is intact but its `pcrc32` is wrong.
+    pub bad_crc: HashSet<String>,
+    /// The body ends early, at a line break, and is then terminated properly: a short article
+    /// the NNTP layer takes for complete.
+    pub truncate: HashSet<String>,
+    /// The server sends the status line and half the body, then closes the connection.
+    pub disconnect_mid_body: HashSet<String>,
+    /// The server sends the status line and half the body, then goes silent with the
+    /// connection open.
+    pub stall: HashSet<String>,
+    /// `BODY` and `STAT` for these ids answer with this status line instead of the article.
+    pub respond_with: HashMap<String, (u16, String)>,
+    /// Output is paced to about this many bytes per second.
+    pub slow_bytes_per_sec: Option<u64>,
+    /// Every write to the client is cut into pieces of these sizes, used in turn and repeated.
+    /// A size of 0 acts as 1. Empty writes each reply whole.
+    pub chunk_sizes: Vec<usize>,
+    /// Every `AUTHINFO PASS` is answered `481`, whatever the password.
+    pub auth_fail: bool,
+    /// With more than this many sessions open, an authentication that would succeed is answered
+    /// `481 Too many connections` instead.
+    pub too_many_connections_after: Option<u16>,
+    /// Every Nth `BODY`, counted across all sessions since the server started, is answered
+    /// `400` and the connection is closed.
+    pub transient_400_every: Option<u32>,
+    /// `BODY` and `STAT` by message-id answer `412` until the session has selected this group.
+    /// `GROUP` with any other name answers `411`.
+    pub require_group: Option<String>,
+    /// New sessions get no greeting.
+    pub stall_greeting: bool,
+    /// On a TLS server, new sessions never answer the TLS handshake.
+    pub stall_tls_handshake: bool,
+}
+
+/// What the server has seen, from the moment it started.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub connections_opened: u64,
+    /// Connections turned away at the greeting because `max_connections` was reached.
+    pub connections_refused: u64,
+    /// The most sessions open at once.
+    pub peak_connections: u64,
+    /// `AUTHINFO` attempts that reached a verdict.
+    pub auth_attempts: u64,
+    pub auth_successes: u64,
+    pub group_commands: u64,
+    /// `BODY` requests per message-id, whatever the answer was.
+    pub bodies: HashMap<String, u64>,
+    /// `STAT` requests per message-id.
+    pub stats: HashMap<String, u64>,
+}
+
+impl Stats {
+    pub fn body_count(&self, message_id: &str) -> u64 {
+        self.bodies.get(message_id).copied().unwrap_or(0)
+    }
+
+    pub fn stat_count(&self, message_id: &str) -> u64 {
+        self.stats.get(message_id).copied().unwrap_or(0)
+    }
+
+    pub fn total_bodies(&self) -> u64 {
+        self.bodies.values().sum()
+    }
+}

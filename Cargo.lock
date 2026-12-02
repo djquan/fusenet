@@ -476,6 +476,14 @@ dependencies = [
 [[package]]
 name = "fusenet-testserver"
 version = "0.1.0"
+dependencies = [
+ "fusenet-nzb",
+ "fusenet-yenc",
+ "rustls",
+ "sha2",
+ "tokio",
+ "tokio-rustls",
+]
 
 [[package]]
 name = "fusenet-yenc"
