@@ -145,12 +145,16 @@ pub(crate) fn mul_acc_words(dst: &mut [u16], src: &[u16], c: u16) {
     }
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// Carry-less multiply, reduced by the field polynomial as it goes: the definition of the
-    /// product, with no tables.
+    /// product, with no tables. The polynomial is written out so a wrong `POLY` cannot agree
+    /// with itself.
     fn slow_mul(a: u16, b: u16) -> u16 {
         let (mut a, mut b, mut product) = (u32::from(a), u32::from(b), 0u32);
         while b != 0 {
@@ -159,7 +163,7 @@ mod tests {
             }
             a <<= 1;
             if a & 0x1_0000 != 0 {
-                a ^= POLY;
+                a ^= 0x1_100B;
             }
             b >>= 1;
         }
