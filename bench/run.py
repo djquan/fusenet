@@ -682,7 +682,7 @@ def versions():
             return "unknown"
     git = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
                          capture_output=True, text=True).stdout.strip()
-    return {"fusenet": git, "sabnzbd": first_line([str(SAB), "--version"]),
+    return {"fusenet": git or os.environ.get("FUSENET_LABEL", "unknown"), "sabnzbd": first_line([str(SAB), "--version"]),
             "sabnzbd_par2": first_line([str(SAB_PAR2), "-V"]),
             "nzbget": first_line([str(NZBGET), "-v"]), "unrar": first_line([str(UNRAR)])}
 
