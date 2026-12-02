@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use clap::Args;
 use fusenet::{
-    Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState, JobWarning,
-    MissingReason, PostProcess, Progress,
+    DirectUnpackDiscard, Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
+    JobWarning, MissingReason, PostProcess, Progress,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -46,6 +46,10 @@ pub struct DownloadArgs {
     /// verified, repaired or unpacked.
     #[arg(long)]
     download_only: bool,
+    /// Unpack only after the download. By default a RAR set is unpacked while its last volumes
+    /// are still arriving, and that is used only if nothing about the volumes is in doubt.
+    #[arg(long)]
+    no_direct_unpack: bool,
     /// Keep the PAR2 files and the archive volumes that were unpacked in the output.
     #[arg(long)]
     keep: bool,
@@ -171,6 +175,7 @@ async fn download(args: DownloadArgs) -> u8 {
         password: args.password.clone(),
         post_process,
         keep_intermediates: args.keep,
+        direct_unpack: !args.no_direct_unpack,
         ..JobOptions::new(&args.output)
     };
     let handle = match engine.submit(nzb, options).await {
@@ -323,8 +328,13 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         ));
     }
     if report.extracted_files > 0 {
+        let how = if report.direct_unpack {
+            "while downloading; the last of it took"
+        } else {
+            "in"
+        };
         print_line(&format!(
-            "Unpacked {} ({}) in {:.1} s",
+            "Unpacked {} ({}) {how} {:.1} s",
             plural(report.extracted_files as usize, "file"),
             human_bytes(report.extracted_bytes),
             report.timings.extract.as_secs_f64()
@@ -441,6 +451,7 @@ fn completed_line(
         .raw("skipped", &skipped)
         .uint("damaged_files", u64::from(report.damaged_files))
         .raw("repair", &repair)
+        .bool("direct_unpack", report.direct_unpack)
         .uint("extracted_files", u64::from(report.extracted_files))
         .uint("extracted_bytes", report.extracted_bytes)
         .raw("left_packed", &left_packed)
@@ -497,6 +508,13 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
             plural(*blocks_needed as usize, "recovery block")
         )),
         JobEvent::FileRenamed { from, to, .. } => Some(format!("renamed {from} to {to}")),
+        JobEvent::DirectUnpackStarted { archive } => {
+            Some(format!("unpacking {archive} while it downloads"))
+        }
+        JobEvent::DirectUnpackDiscarded { reason } => Some(format!(
+            "what was unpacked while downloading is not used ({}); unpacking after the download",
+            discard_text(*reason)
+        )),
         JobEvent::StateChanged { from, to } if bar.is_none() => stage_line(*from, *to),
         _ => None,
     };
@@ -536,6 +554,12 @@ fn event_line(event: &JobEvent) -> Object {
             .uint("file", u64::from(file.get()))
             .str("from", from)
             .str("to", to),
+        JobEvent::DirectUnpackStarted { archive } => Object::new()
+            .str("event", "direct_unpack_started")
+            .str("archive", archive),
+        JobEvent::DirectUnpackDiscarded { reason } => Object::new()
+            .str("event", "direct_unpack_discarded")
+            .str("reason", discard_kind(*reason)),
         JobEvent::RepairPlanned {
             blocks_needed,
             blocks_available,
@@ -548,6 +572,26 @@ fn event_line(event: &JobEvent) -> Object {
             .str("kind", warning_kind(warning))
             .str("message", &warning_text(warning)),
         _ => Object::new().str("event", "unknown"),
+    }
+}
+
+fn discard_kind(reason: DirectUnpackDiscard) -> &'static str {
+    match reason {
+        DirectUnpackDiscard::DamagedVolume => "damaged_volume",
+        DirectUnpackDiscard::Failed => "failed",
+        DirectUnpackDiscard::DifferentSet => "different_set",
+        DirectUnpackDiscard::NoRoom => "no_room",
+        _ => "unknown",
+    }
+}
+
+fn discard_text(reason: DirectUnpackDiscard) -> &'static str {
+    match reason {
+        DirectUnpackDiscard::DamagedVolume => "a volume is damaged",
+        DirectUnpackDiscard::Failed => "it could not be unpacked as the volumes came",
+        DirectUnpackDiscard::DifferentSet => "the post is not the set that was unpacked",
+        DirectUnpackDiscard::NoRoom => "the disk is too full for it beside the download",
+        _ => "unknown reason",
     }
 }
 

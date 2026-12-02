@@ -7,14 +7,15 @@
 
 use super::*;
 use crate::postprocess::{
-    AbsentFile, DownloadedFile, Finished as Processed, PostInput, PostOutcome, PostProcessor,
-    Update,
+    AbsentFile, DirectUnpack, DownloadedFile, Finished as Processed, PostInput, PostOutcome,
+    PostProcessor, Update,
 };
 
 impl Scheduler {
     /// Runs post-processing until it has results, fetching the recovery volumes it asks for.
     pub(super) async fn post_process(&mut self) -> Result<Processed, Stop> {
-        let mut processor = PostProcessor::new(self.post_input());
+        let direct = self.direct_handoff();
+        let mut processor = PostProcessor::new(self.post_input(direct));
         loop {
             let (spent, outcome) = self.run_processor(processor).await?;
             processor = spent;
@@ -104,7 +105,7 @@ impl Scheduler {
     }
 
     /// The files the download left, and the ones it left nothing of.
-    fn post_input(&self) -> PostInput {
+    fn post_input(&self, direct: Option<DirectUnpack>) -> PostInput {
         let plan = &self.job.plan;
         let mut files = Vec::new();
         let mut absent = Vec::new();
@@ -132,6 +133,7 @@ impl Scheduler {
             keep_intermediates: self.job.keep_intermediates,
             dictionary_cap: self.resources.dictionary_cap,
             total_segments: plan.segments_total,
+            direct,
         }
     }
 

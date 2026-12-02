@@ -8,7 +8,9 @@ use std::fs::File;
 use std::io::Cursor;
 use std::path::Path;
 
-use fusenet_rar::{Archive, DEFAULT_DICTIONARY_CAP, Method, OpenOptions, RarError, Unsupported};
+use fusenet_rar::{
+    Archive, DEFAULT_DICTIONARY_CAP, Method, OpenOptions, RarError, Unsupported, VolumeSet,
+};
 use support::*;
 
 /// The compression-info field of a method 3 entry whose dictionary is `128 KiB << shift`.
@@ -25,11 +27,14 @@ fn archive_with(compression: u64) -> Vec<u8> {
     simple5(&[file])
 }
 
-fn open(bytes: Vec<u8>, options: &OpenOptions) -> Result<Archive<Cursor<Vec<u8>>>, RarError> {
-    Archive::open_with(vec![Cursor::new(bytes)], options)
+fn open(
+    bytes: Vec<u8>,
+    options: &OpenOptions,
+) -> Result<Archive<VolumeSet<Cursor<Vec<u8>>>>, RarError> {
+    open_set(vec![Cursor::new(bytes)], options)
 }
 
-fn refused(result: Result<Archive<Cursor<Vec<u8>>>, RarError>) -> bool {
+fn refused(result: Result<Archive<VolumeSet<Cursor<Vec<u8>>>>, RarError>) -> bool {
     matches!(
         result,
         Err(RarError::UnsupportedArchive {
@@ -82,7 +87,7 @@ fn a_custom_cap_moves_the_line() {
 
 #[test]
 fn open_applies_the_default_cap() {
-    let result = Archive::open(vec![Cursor::new(archive_with(compression(14)))], None);
+    let result = open(archive_with(compression(14)), &OpenOptions::default());
     assert!(refused(result));
 }
 
@@ -136,12 +141,12 @@ fn the_password_in_the_options_decrypts() {
         password: Some("secret".to_owned()),
         ..OpenOptions::default()
     };
-    let mut archive = Archive::open_with(vec![File::open(&path).unwrap()], &options).unwrap();
+    let mut archive = open_set(vec![File::open(&path).unwrap()], &options).unwrap();
     let mut out = Vec::new();
     archive.extract(0, &mut out).unwrap();
     assert_eq!(out.len(), 3000);
 
-    let missing = Archive::open_with(vec![File::open(&path).unwrap()], &OpenOptions::default())
+    let missing = open_set(vec![File::open(&path).unwrap()], &OpenOptions::default())
         .unwrap()
         .extract(0, &mut Vec::new());
     assert!(matches!(missing, Err(RarError::PasswordRequired)));

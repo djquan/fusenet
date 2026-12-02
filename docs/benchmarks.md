@@ -2,7 +2,7 @@
 
 What fusenet costs and how fast it is, measured on one machine, with the commands to measure it again. Every number below says how many runs it rests on, how far the runs spread, and what limited it. Where fusenet loses, the table says so.
 
-**Read this first.** Every whole-job number here was taken over loopback against `fusenet-testserver` on the same machine. Loopback has no latency, no loss, no rate limit and no provider quirks, and the server competes with the downloader for the same cores. These numbers rank the downloaders' own costs (decode, verify, repair, unpack, memory); they say nothing about how any of them behaves on a real, lossy, rate-limited link. The pipelining section simulates a round trip but not loss.
+**Read this first.** Every whole-job number here was taken over loopback against `fusenet-testserver` on the same machine, except where a section says the server paced its output to a link's rate. Loopback has no latency, no loss, no rate limit and no provider quirks, and the server competes with the downloader for the same cores; pacing adds a rate and nothing else. These numbers rank the downloaders' own costs (decode, verify, repair, unpack, memory); they say nothing about how any of them behaves on a real, lossy, rate-limited link. The pipelining section simulates a round trip but not loss.
 
 ## Machine and versions
 
@@ -11,7 +11,7 @@ What fusenet costs and how fast it is, measured on one machine, with the command
 | Machine | Apple M4 Max, 12 performance and 4 efficiency cores, 64 GiB, internal SSD (APFS) |
 | OS | macOS 27.2.1 (26B131) |
 | Rust | 1.98.0, release profile of the workspace |
-| fusenet | the pipelining branch (`28ca140`); for the end-to-end comparison, that branch with commit `3db4234` (the GF SIMD kernels and the DoD 7 fix) applied, so repair runs on the SIMD kernels. Both are merged in the commit that adds this document. |
+| fusenet | the pipelining branch (`28ca140`); for the end-to-end comparison, that branch with commit `3db4234` (the GF SIMD kernels and the DoD 7 fix) applied, so repair runs on the SIMD kernels. Both are merged in the commit that adds this document. The [unpacking while downloading](#unpacking-while-downloading) numbers (M12, 2026-12-02) are from `26d603f` ("base") against the same tree plus the commits of that milestone (`b20191a`). |
 | SABnzbd | 5.1.3 (macOS app), its own par2cmdline-turbo 1.4.0 and its own unrar |
 | NZBGet | 26.3 (Homebrew), `UnrarCmd` set to unrar 7.23 |
 | par2cmdline-turbo | 1.5.0 (for the PAR2 repair row, from M10b) |
@@ -28,6 +28,7 @@ The machine was shared: other agents' builds and fuzzers ran at the same time. E
 | PAR2 verify disk-bound on SSD | About 800 MiB/s for one file, 98% of the single-thread MD5 ceiling; about 6 GiB/s for 8 files (M6, 2026-12-01, one criterion run) | Met for many files; one large file is bound by MD5 on one core, not by the disk. |
 | PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | 10 GiB in 10 files, 5 MiB slices, 102 of 2040 slices zeroed, 128 recovery blocks; verify + repair + verify from the page cache, 16 threads each. Median wall time fusenet against par2cmdline-turbo 1.5.0 in three campaigns: 16.7 s vs 30.7 s (3 runs each, load 8 to 56), 23.1 s vs 55.6 s (5 runs each, load 5 to 56), 41.1 s vs 69.0 s (3 runs each, load 8 to 22). Turbo used less CPU (103 to 178 s against 148 to 194 s). NEON `mul_acc` kernel 20.6 to 21.2 GiB/s on one thread, compute bound (M10b, 2026-12-02) | Met: 0.41x to 0.60x of turbo's wall time. The machine was never below load 4 during a full run, so no unloaded number exists. |
 | Resident memory flat, under 200 MB at 50 connections, whatever the NZB size | 50 GB post, 50 connections: peak 134 MB in each of 3 runs (133.6 to 134.2), level at about 132 MB from the fourth second on; 5 GB post: 54 to 87 MB (3 runs), which ends before the plateau | Met. See [Memory](#memory). |
+| Unpack while the post downloads (M12) | Compressed post, 1.11 GB on the wire, link paced to 1.01 Gbps: the time after the last article falls from 8.1 s to 1.5 s (median of 5 runs each), and the whole job from 16.9 s to 10.3 s. At 0.30 Gbps it falls from 7.9 s to 0.55 s. Over loopback the job takes 8.25 s before and 7.95 s after: the download ends in 0.17 s there, so there is nothing to hide the unpack in. See [Unpacking while downloading](#unpacking-while-downloading) | Met on a paced link. Loopback still loses to SABnzbd (6.25 s). |
 | RAR decompression within 1.5x of unrar | 1.08x to 1.37x unrar's wall time on M8b's corpora (2026-12-01, best of 7, noise 10 to 25%). On the 4 GB compressed post below: fusenet's extract stage 8.7 s against `unrar x` 5.4 s median (5.3 to 6.4, 3 runs), 1.6x | Met on M8b's corpora; missed on the large compressed post, where unrar uses two cores and fusenet one. See [the comparison](#end-to-end-comparison). |
 | Startup to first byte under 2 s for a 100k-segment NZB | 200k-segment NZB (14 MB): `job` event 0.048 to 0.049 s after the process starts, first progress line with bytes 0.299 to 0.300 s (3 runs; progress is published every 250 ms, so the first byte came sooner) | Met, with twice the segments. |
 
@@ -156,7 +157,39 @@ The project's goal is at least as fast as SABnzbd in total wall time on every sc
 
 NZBGet uses the least memory everywhere and is the slowest everywhere but the compressed post, where it ties fusenet.
 
-What would close the gaps, in order of payoff: unpack while downloading (the compressed post, and 1.7 s of the clean one), hash files while they are written so verify needs no second read (1.4 s of the clean post), and decode RAR5 on more than one core. None of these was attempted in this milestone.
+What would close the gaps, in order of payoff: unpack while downloading (the compressed post, and 1.7 s of the clean one), hash files while they are written so verify needs no second read (1.4 s of the clean post), and decode RAR5 on more than one core. The first was done in M12 and is measured next; the other two were not attempted.
+
+## Unpacking while downloading
+
+fusenet unpacks a RAR set while the rest of the post is still arriving, as SABnzbd does: the first volume is opened when it is whole, each later one when the unpacker reaches it, and the result is used only if the download and PAR2 find nothing wrong with the volumes (otherwise the set is unpacked after the download, as before). What it can and cannot hide is a matter of the link, so these runs pace the test server.
+
+**Method.** `python3 -I bench/run.py compare --data DATA --scratch SCRATCH --scenario compressed --downloader fusenet-base fusenet --base-binary BASE --rounds 5 --warmup --slow N`. `--slow N` makes the test server pace every session to `N` bytes per second, and the job uses 20 connections, so the link carries 20 times that. Pacing in the server costs a little more than its arithmetic (a pause after each status line and each slice), so the rate is read, not computed: the wire bytes the NZB lists for the files the job fetches (1,110,986,355) over the time the job left the `downloading` state, which the harness takes from the `--json` event stream on its own clock. `--slow 11500000` gave 1.014 to 1.017 Gbps and `--slow 2400000` gave 0.299 to 0.300 Gbps. `fusenet-base` is the release build of `26d603f`, the commit before this milestone; `fusenet` is the release build of `b20191a`. The runs of the two rotate which goes first, a discarded run fills the server's cache first, and every output file is checked by SHA-256 (all were right). "After the download" is the job's wall time minus the moment it left `downloading`. The 10 GB, 5% missing and 50 GB posts of [the comparison](#end-to-end-comparison) were run the same way over loopback.
+
+The machine is the one in [Machine and versions](#machine-and-versions), shared with other agents' builds. The load average before the paced runs was 1.2 to 4.9 and the runs of a pair interleave, so both see it; the spread inside a row shows how much it mattered. Medians, with the range, of 5 runs (3 for the 0.30 Gbps rows and the 5% missing post, 7 for the 50 GB one).
+
+| Link | | total s | download ends s | after the download s | CPU s | peak RSS MB |
+|---|---|---|---|---|---|---|
+| 1.01 Gbps | base | 16.9 (16.8 to 16.9) | 8.74 (8.74 to 8.75) | **8.11** (8.07 to 8.14) | 12.2 | 78.5 |
+| 1.01 Gbps | direct | **10.3** (10.3 to 10.5) | 8.76 (8.75 to 8.92) | **1.51** (1.51 to 1.53) | 10.8 | 79.1 |
+| 0.30 Gbps | base | 37.5 (37.4 to 37.5) | 29.62 (29.61 to 29.66) | **7.86** (7.80 to 7.90) | 14.7 | 78.3 |
+| 0.30 Gbps | direct | **30.2** (30.2 to 30.4) | 29.69 (29.66 to 29.82) | **0.55** (0.55 to 0.56) | 13.7 | 78.8 |
+| loopback | base | 8.25 (8.13 to 8.35) | 0.17 (0.17 to 0.18) | 8.07 (7.96 to 8.18) | 10.1 | 93.5 |
+| loopback | direct | 7.95 (7.91 to 7.99) | 0.17 (0.17 to 0.36) | 7.78 (7.57 to 7.82) | 10.2 | 93.7 |
+| loopback | SABnzbd | **6.25** (6.23 to 6.27) | | | 12.1 | 1533 |
+
+The compressed post of the comparison: 4 GB of text, 6 volumes of 200 MiB, 1.11 GB on the wire.
+
+**Verdict: faster where there is a link to hide the unpack in.** The time after the download drops by 5.4 times at 1 Gbps and by 14 times at 0.3 Gbps, and the whole job by 39% and 19%. The download itself is not slowed (8.76 s against 8.74 s, 1.014 against 1.017 Gbps), the output is the same bytes, and peak resident memory is the same (79 MB). Over loopback it is 0.3 s faster out of 8.25 (4%), and still 1.7 s behind SABnzbd.
+
+**Why the time after the download is 1.5 s and not 0.** The limiter is the decoder, which runs on one core at 145 MB of packed data per second (the base's extract stage: 7.68 s for 1,110,986,355 bytes, 4 GB out), and the unpacker starts on a volume only when the volume is whole, because that is when the file is final. At 1.01 Gbps (126.8 MB/s) volume 5 is whole at 5 x 213.05 MB / 126.8 = 8.40 s. The decoder, idle since it finished volume 4 at about 8.2 s, takes 209.7 MB / 145 = 1.45 s for it and then 43.6 MB / 145 = 0.30 s for volume 6, which is whole at 8.76 s: 8.40 + 1.45 + 0.30 = 10.15 s, and the job ended at 10.28 s (publishing the results takes the rest). At 0.30 Gbps (37.5 MB/s) volume 5 is whole at 28.4 s and volume 6 at 29.62 s, so volume 6 waits for the decoder to finish volume 5 at 29.85 s and ends at 30.15 s: the job ended at 30.24 s. Both predictions come from the base's decode speed and the volume sizes, and neither is a fit. So two things bound the number: the decode speed against the link (at 1 Gbps the decoder is only 14% faster than the line, so the work of the last volumes is never done early), and the volume as the unit (a volume's articles arrive over 1.6 s at 1 Gbps and none of its data is read until the last is in). A decoder on two cores or a reader that follows a volume as its articles land would shrink it. Neither was attempted.
+
+**What else was ruled out.** The saving, 6.6 s at 1 Gbps, is below the 7.7 s the extract stage took (no more time was saved than the unpack took). All 5 runs of the 1 Gbps and 3 of the 0.30 Gbps pairs say `direct_unpack` in the `completed` event, and the output hashes pass, so the work happened and was used. The base and a build with `--no-direct-unpack` (a 5-run campaign on the commit before the last fix, `fad4aa5`) took the same time after the download (7.98 s and 7.95 s, wall 16.73 s and 16.71 s), so lazy volumes cost nothing when no one overlaps them.
+
+**The other posts, over loopback.** The unpack of the 10 GB stored post is a copy, and it now runs during the download: 4.67 s (4.65 to 4.77) becomes 3.87 s (3.80 to 4.03), with the download taking 2.37 s against 1.56 s because the copy shares the disk with it, and the time after it 1.50 s (verify's 1.43 s, which reads all 10 GB again) against 3.11 s. The post with 5% of the articles missing is not unpacked early (a volume lost articles, so the unpacker never starts) and takes 48.6 s (48.0 to 49.6) against 48.4 s (48.3 to 53.1), the load average being 8 to 12 during all of it. The 50 GB post has no archive: 14.00 s (13.86 to 14.33) against 14.07 s (13.69 to 14.57), 7 runs each. Peak memory and CPU did not change in any of them (77 against 76 MB and 19.6 against 19.3 CPU s for the 10 GB post).
+
+**CPU at line rate.** `python3 -I bench/run.py cpu --connections 20 --rounds 1 --rate 115MB/s`, three runs of the base and three of this build, alternating: the base used 1.202 CPU s per GB (1.200 to 1.206), 0.134 cores, at 111.45 MB/s decoded; this build 1.203 (1.200 to 1.212), 0.134 cores, 111.45 MB/s. A download-only job never starts the unpacker, and the downloader's work is the same, so the 1 Gbps target (under one core) holds by the margin it held. Both figures are above the 0.99 CPU s per GB of [CPU at line rate](#cpu-at-line-rate), which was measured on another day; the machine's load was 1.4 to 4.2 during these runs, and why the two days differ is not explained here. A job that unpacks used less CPU in all, not more (10.8 s against 12.2 s at 1 Gbps, in the table above). Why was not measured; a guess is that the unpacker reads each volume soon after it was written, while it is still in the page cache, where the base reads it after the verify has run over everything.
+
+**What it needs on a real machine.** The unpacker is a thread beside the 20 connections and the writers: one more core while it decodes. The 16 cores of this machine hide that; with fewer cores than connections plus one, the decoder would compete with the download and nothing here measured it. The free-space check at submit counts the same bytes (the unpacked files and the volumes are on disk together at the end either way) so it is unchanged, but the unpacker's output now arrives while the download still needs room, so it stops and is discarded when the disk has less free than the rest of the download needs and 64 MiB over.
 
 ## Memory
 
@@ -194,6 +227,7 @@ python3 -I bench/run.py pipeline --scratch /tmp/fn --rounds 5 --depth 1 2 4 8 16
 python3 -I bench/run.py cpu --scratch /tmp/fn --connections 1 20 50 --rounds 3
 python3 -I bench/run.py build --data /tmp/fn-data
 python3 -I bench/run.py compare --data /tmp/fn-data --scratch /tmp/fn --rounds 3 --warmup --results compare.json
+python3 -I bench/run.py compare --data /tmp/fn-data --scratch /tmp/fn --scenario compressed --downloader fusenet-base fusenet --base-binary /tmp/fusenet-26d603f --rounds 5 --warmup --slow 11500000 --results paced.json
 ```
 
 `compare` and `pipeline` print a Markdown table and, with `--results`, write every run to JSON, including the RSS samples.

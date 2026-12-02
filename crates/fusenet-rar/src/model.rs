@@ -59,7 +59,8 @@ pub struct Entry {
     pub solid: bool,
     /// Whether the data is encrypted.
     pub encrypted: bool,
-    /// The checksum of the unpacked data. For an entry with key-dependent checksums this is
-    /// the stored (converted) value.
-    pub checksum: Checksum,
+    /// The checksum of the unpacked data, from the header of the entry's last part, so `None`
+    /// until the volume that holds that part has been read. For an entry with key-dependent
+    /// checksums this is the stored (converted) value.
+    pub checksum: Option<Checksum>,
 }

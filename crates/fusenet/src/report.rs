@@ -45,6 +45,9 @@ pub struct JobReport {
     pub extracted_files: u32,
     /// Their size in bytes.
     pub extracted_bytes: u64,
+    /// The unpacked files came from unpacking the set while the download ran, and were not
+    /// unpacked again.
+    pub direct_unpack: bool,
     /// Archives the engine does not unpack, which are in the output as they were posted.
     pub left_packed: Vec<PackedArchive>,
     /// The intermediate files, PAR2 data and unpacked archive volumes, that are not in the

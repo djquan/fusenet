@@ -17,7 +17,7 @@ use std::io::{self, Cursor, Write};
 use std::path::Path;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use fusenet_rar::Archive;
+use fusenet_rar::{Archive, OpenOptions, VolumeSet};
 
 struct Count(u64);
 
@@ -47,7 +47,12 @@ fn volumes(case: &str) -> Vec<Vec<u8>> {
 
 fn extract_all(volumes: &[Vec<u8>]) -> u64 {
     let readers = volumes.iter().map(|v| Cursor::new(&v[..])).collect();
-    let mut archive = Archive::open(readers, None).unwrap();
+    let mut archive = Archive::open(
+        VolumeSet::new(readers, None).unwrap(),
+        &OpenOptions::default(),
+    )
+    .unwrap();
+    archive.list_all().unwrap();
     let mut sink = Count(0);
     for index in 0..archive.entries().len() {
         archive.extract(index, &mut sink).unwrap();

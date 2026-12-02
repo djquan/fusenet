@@ -1,4 +1,4 @@
-//! What the per-format header parsers hand to [`Archive::open`](crate::Archive::open).
+//! What the per-format header parsers hand to the archive.
 
 use std::io::{self, Read, Seek, SeekFrom};
 

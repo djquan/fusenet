@@ -102,8 +102,39 @@ pub enum JobEvent {
         /// Recovery blocks the post offers, downloaded or not.
         blocks_available: u32,
     },
+    /// A RAR set is being unpacked while the download still runs. Sent once, when the first
+    /// volume has been opened; the volumes after it are read as they arrive, and the job's state
+    /// stays [`Downloading`](crate::JobState::Downloading) meanwhile.
+    DirectUnpackStarted {
+        /// The name of the first volume.
+        archive: String,
+    },
+    /// What was unpacked while the download ran is not used. Post-processing unpacks the set
+    /// again, after it has repaired what needs it, exactly as it does when nothing was unpacked
+    /// early, so the job's result is the same either way.
+    DirectUnpackDiscarded {
+        /// Why.
+        reason: DirectUnpackDiscard,
+    },
     /// Something the user may want to know that did not stop the job.
     Warning(JobWarning),
+}
+
+/// Why unpacking a set while it downloaded did not give the job's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DirectUnpackDiscard {
+    /// A volume came with articles missing, or damaged, or PAR2 found it damaged.
+    DamagedVolume,
+    /// Unpacking the volumes as they came failed: a password that is missing or wrong, a feature
+    /// that is not supported, or an archive that is damaged. Post-processing reports it if it
+    /// still holds once the job has its files.
+    Failed,
+    /// What post-processing made of the post is not the set that was unpacked: other volumes,
+    /// more than one archive, or a name that the unpacked files and a downloaded file share.
+    DifferentSet,
+    /// The disk had too little room for the rest of the download beside the unpacked files.
+    NoRoom,
 }
 
 /// A [`JobEvent::Warning`], typed so callers need not read prose.

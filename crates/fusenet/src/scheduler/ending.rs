@@ -66,6 +66,7 @@ impl Scheduler {
                 files_touched: stats.files_touched,
             }),
             left_packed: report.left_packed.clone(),
+            direct_unpack: report.direct_unpack,
             extracted_files: report.extracted_files,
             extracted_bytes: report.extracted_bytes,
             removed: done.removed.iter().map(|(_, name)| name.clone()).collect(),
@@ -146,6 +147,7 @@ impl Scheduler {
     }
 
     pub(super) async fn stop(mut self, stop: Stop) -> Result<JobReport, JobError> {
+        self.direct = Direct::Off;
         match stop {
             Stop::Cancelled => {
                 self.close_connections(false).await;

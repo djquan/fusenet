@@ -16,7 +16,7 @@
 
 use std::io::{Cursor, Write};
 
-use fusenet_rar::{Archive, OpenOptions};
+use fusenet_rar::{Archive, OpenOptions, VolumeSet};
 use libfuzzer_sys::fuzz_target;
 
 const OUTPUT_LIMIT: u64 = 32 << 20;
@@ -93,9 +93,15 @@ fn extract(bytes: &[u8], only_last: bool) {
         dictionary_cap: u64::MAX,
         ..OpenOptions::default()
     };
-    let Ok(mut archive) = Archive::open_with(vec![Cursor::new(bytes.to_vec())], &options) else {
+    let Ok(set) = VolumeSet::new(vec![Cursor::new(bytes.to_vec())], None) else {
         return;
     };
+    let Ok(mut archive) = Archive::open(set, &options) else {
+        return;
+    };
+    if archive.list_all().is_err() {
+        return;
+    }
     let count = archive.entries().len();
     let from = if only_last { count - 1 } else { 0 };
     for index in from..count {

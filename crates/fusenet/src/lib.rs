@@ -43,7 +43,10 @@ pub use engine::Engine;
 pub use error::{
     ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure, SubmitError,
 };
-pub use events::{CorruptReason, JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
+pub use events::{
+    CorruptReason, DirectUnpackDiscard, JobEvent, JobWarning, MissingReason, Progress,
+    ServerFailure,
+};
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};

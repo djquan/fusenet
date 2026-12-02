@@ -2,7 +2,7 @@
 
 use std::io::{Cursor, Write};
 
-use fusenet_rar::Archive;
+use fusenet_rar::{Archive, OpenOptions, VolumeSet};
 use libfuzzer_sys::fuzz_target;
 
 /// A compressed entry can claim any size, and a few bytes of long matches can fill it, so
@@ -31,9 +31,19 @@ impl Write for Bounded {
 }
 
 fn exercise(data: &[u8], password: Option<&str>) {
-    let Ok(mut archive) = Archive::open(vec![Cursor::new(data.to_vec())], password) else {
+    let options = OpenOptions {
+        password: password.map(str::to_owned),
+        ..OpenOptions::default()
+    };
+    let Ok(set) = VolumeSet::new(vec![Cursor::new(data.to_vec())], password) else {
         return;
     };
+    let Ok(mut archive) = Archive::open(set, &options) else {
+        return;
+    };
+    if archive.list_all().is_err() {
+        return;
+    }
     for index in 0..archive.entries().len() {
         let limit = archive.entries()[index].unpacked_size;
         let mut sink = Bounded { limit, written: 0 };

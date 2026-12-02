@@ -20,6 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use self::direct::Direct;
 use crate::buffers::BufferPool;
 use crate::config::ByteRate;
 use crate::connection;
@@ -50,6 +51,7 @@ use crate::tuning::{Tuning, jittered, mix};
 use crate::workdir::WorkDir;
 use crate::writer;
 
+mod direct;
 mod ending;
 mod hope;
 mod outcomes;
@@ -105,6 +107,8 @@ pub(crate) struct Job {
     pub(crate) passwords: Vec<String>,
     /// Keep PAR2 data and unpacked archive volumes in the output.
     pub(crate) keep_intermediates: bool,
+    /// Unpack a RAR set while it downloads, if the NZB's names allow it.
+    pub(crate) direct_unpack: bool,
     pub(crate) plan: Plan,
     pub(crate) work: WorkDir,
     /// What an earlier run left in the work directory.
@@ -268,6 +272,8 @@ pub(crate) struct Scheduler {
     stage_fraction: Option<f32>,
     /// Whether repair can still work, judged from what the download has lost so far.
     fast: hope::FailFast,
+    /// The set that is unpacked while it downloads.
+    direct: Direct,
     /// Files that were whole when an earlier run ended, which have yet to be settled.
     whole_at_start: Vec<FileIndex>,
     limiter: Option<TokenBucket>,
@@ -340,6 +346,7 @@ impl Scheduler {
             .rate_limit
             .map(|rate| TokenBucket::new(rate, Instant::now()));
         let fast = hope::FailFast::new(&job.plan.nzb, job.post_process);
+        let direct = Direct::of(&job);
         let mut scheduler = Self {
             job,
             resources,
@@ -374,6 +381,7 @@ impl Scheduler {
             resumed: 0,
             stage_fraction: None,
             fast,
+            direct,
             whole_at_start: Vec::new(),
             limiter,
             rate_wait: None,
@@ -647,12 +655,14 @@ impl Scheduler {
             Control::Pause(ack) => {
                 if self.state == JobState::Downloading {
                     self.enter(JobState::Paused)?;
+                    self.direct_pause(true);
                     self.journal.flush();
                 }
                 let _ = ack.send(());
             }
             Control::Resume(ack) => {
                 if self.state == JobState::Paused {
+                    self.direct_pause(false);
                     self.enter(JobState::Downloading)?;
                     self.last_progress = Instant::now();
                     self.assign()?;
@@ -861,6 +871,7 @@ impl Scheduler {
 
     fn publish(&mut self) {
         let rate = self.meter.update(self.counters.bytes_done);
+        self.direct_remaining();
         let counters = &self.counters;
         let snapshot = Progress {
             state: self.state,

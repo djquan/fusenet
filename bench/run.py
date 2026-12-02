@@ -61,7 +61,7 @@ class Server:
     """The `serve` example in the background, with its NZB and its counters."""
 
     def __init__(self, scratch, *, dir=None, synthetic=(), latency_ms=None, threads=8,
-                 cache=False, missing_percent=None, expected=False):
+                 cache=False, missing_percent=None, expected=False, slow=None):
         scratch.mkdir(parents=True, exist_ok=True)
         self.nzb = scratch / "post.nzb"
         self.stats = scratch / "server-stats"
@@ -74,6 +74,8 @@ class Server:
             cmd += ["--synthetic", f"{name}:{size}"]
         if latency_ms:
             cmd += ["--latency-ms", str(latency_ms)]
+        if slow:
+            cmd += ["--slow", str(slow)]
         if cache:
             cmd += ["--cache"]
         if missing_percent:
@@ -228,20 +230,29 @@ def fusenet_config(path, work, port, connections, depth=1):
     path.chmod(0o600)
 
 
-def run_fusenet(nzb, config, out, extra=()):
-    """Runs one download; returns wall seconds, CPU seconds, peak RSS and the completed event."""
+def run_fusenet(nzb, config, out, extra=(), binary=None):
+    """Runs one download; returns wall seconds, CPU seconds, peak RSS and the completed event,
+    with when (on this harness's clock, from the start) the download ended and unpacking while
+    downloading began: `download_end` is when the `downloading` state was left."""
     cpu_before = children_cpu()
     started = time.monotonic()
     process = subprocess.Popen(
-        [str(FUSENET), "download", "--json", "--config", str(config), "-o", str(out), *extra,
-         str(nzb)], stdout=subprocess.PIPE, text=True)
+        [str(binary or FUSENET), "download", "--json", "--config", str(config), "-o", str(out),
+         *extra, str(nzb)], stdout=subprocess.PIPE, text=True)
     sampler = Sampler(process.pid)
     sampler.start()
     completed = None
+    download_end = direct_began = None
     for line in process.stdout:
         event = json.loads(line)
+        seen = time.monotonic() - started
         if event.get("event") == "completed":
             completed = event
+        elif (event.get("event") == "state" and event.get("from") == "downloading"
+              and download_end is None):
+            download_end = seen
+        elif event.get("event") == "direct_unpack_started":
+            direct_began = seen
     process.wait()
     wall = time.monotonic() - started
     sampler.stop()
@@ -249,7 +260,8 @@ def run_fusenet(nzb, config, out, extra=()):
     if process.returncode != 0 or completed is None:
         raise SystemExit(f"fusenet exited {process.returncode}")
     return {"wall": wall, "cpu": cpu, "peak_rss_mb": sampler.peak_kb / 1024,
-            "completed": completed, "rss_samples": sampler.samples}
+            "completed": completed, "rss_samples": sampler.samples,
+            "download_end": download_end, "direct_began": direct_began}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -311,7 +323,7 @@ def command_cpu(args):
                 config = run_dir / "config.toml"
                 fusenet_config(config, run_dir / "work", server.port, connections)
                 extra = ["--download-only"] + (["--rate", args.rate] if args.rate else [])
-                run = run_fusenet(server.nzb, config, run_dir / "out", extra)
+                run = run_fusenet(server.nzb, config, run_dir / "out", extra, args.binary)
                 wall = run["completed"]["timings"]["download"]
                 row = {"connections": connections, "round": round_number, "rate": args.rate,
                        "seconds": wall, "mb_per_s": size / wall / 1e6, "cpu": run["cpu"],
@@ -415,17 +427,38 @@ def command_build(args):
 
 class Fusenet:
     name = "fusenet"
+    binary = None
+    extra = ()
 
     def __init__(self, run_dir, port, connections):
         self.run_dir, self.config = run_dir, run_dir / "fusenet.toml"
         fusenet_config(self.config, run_dir / "work", port, connections)
 
     def run(self, nzb):
-        run = run_fusenet(nzb, self.config, self.run_dir / "out")
-        timings = run["completed"]["timings"]
+        run = run_fusenet(nzb, self.config, self.run_dir / "out", self.extra, self.binary)
+        timings = dict(run["completed"]["timings"])
+        timings["direct_unpack"] = run["completed"].get("direct_unpack", False)
+        timings["download_end"] = run["download_end"]
+        timings["direct_began"] = run["direct_began"]
+        timings["after_download"] = (None if run["download_end"] is None
+                                     else run["wall"] - run["download_end"])
         return {"wall": run["wall"], "cpu": run["cpu"], "peak_rss_mb": run["peak_rss_mb"],
-                "stages": timings, "stage_source": "the --json completed event",
+                "stages": timings, "stage_source": "the --json completed event, and this "
+                "harness's clock for download_end (when the downloading state was left)",
                 "output": self.run_dir / "out", "rss_samples": run["rss_samples"]}
+
+
+class FusenetBase(Fusenet):
+    """The same downloader built from the commit before direct unpack (`--base-binary`)."""
+
+    name = "fusenet-base"
+
+
+class FusenetNoDirect(Fusenet):
+    """The current build with `--no-direct-unpack`."""
+
+    name = "fusenet-no-direct"
+    extra = ("--no-direct-unpack",)
 
 
 def http_json(url, data=None, auth=None, timeout=30):
@@ -601,7 +634,8 @@ class Nzbget:
                 "rss_samples": sampler.samples}
 
 
-DOWNLOADERS = {"fusenet": Fusenet, "sabnzbd": Sabnzbd, "nzbget": Nzbget}
+DOWNLOADERS = {"fusenet": Fusenet, "fusenet-base": FusenetBase,
+               "fusenet-no-direct": FusenetNoDirect, "sabnzbd": Sabnzbd, "nzbget": Nzbget}
 
 SCENARIOS = {
     "clean": {"post": "post-stored", "expected": "stored.sha256"},
@@ -613,17 +647,21 @@ SCENARIOS = {
 
 def command_compare(args):
     data, scratch = Path(args.data), Path(args.scratch)
+    FusenetBase.binary = Path(args.base_binary) if args.base_binary else None
+    if "fusenet-base" in args.downloader and not args.base_binary:
+        raise SystemExit("fusenet-base needs --base-binary")
     results = []
     for scenario_name in args.scenario:
         scenario = SCENARIOS[scenario_name]
         server_dir = scratch / f"server-{scenario_name}"
         if "synthetic" in scenario:
             server = Server(server_dir, synthetic=scenario["synthetic"], threads=args.server_threads,
-                            expected=True)
+                            expected=True, slow=args.slow)
             expected = read_expected(server.expected)
         else:
             server = Server(server_dir, dir=data / scenario["post"], threads=args.server_threads,
-                            cache=True, missing_percent=scenario.get("missing_percent"))
+                            cache=True, missing_percent=scenario.get("missing_percent"),
+                            slow=args.slow)
             expected = read_expected(data / scenario["expected"])
         log(scenario_name, "server on port", server.port)
         try:
@@ -643,6 +681,8 @@ def command_compare(args):
                     asked = server.counters().get("bodies", 0) - before
                     wrong, renamed = check_output(result["output"], expected)
                     row = {"scenario": scenario_name, "downloader": name, "round": round_number,
+                           "slow_bytes_per_s_per_connection": args.slow,
+                           "connections": args.connections,
                            "wall": result["wall"], "cpu": result["cpu"],
                            "peak_rss_mb": result["peak_rss_mb"], "stages": result["stages"],
                            "stage_source": result["stage_source"], "articles_asked": asked,
@@ -663,17 +703,27 @@ def command_compare(args):
 
 
 def markdown(results):
-    lines = ["| scenario | downloader | total s (median, range) | CPU s (median) | "
-             "peak RSS MB (median, range) | runs | output |", "|---|---|---|---|---|---|---|"]
+    lines = ["| scenario | downloader | total s (median, range) | download ends s (median, "
+             "range) | after the download s (median, range) | CPU s (median) | "
+             "peak RSS MB (median, range) | runs | output |", "|---|---|---|---|---|---|---|---|---|"]
     keys = sorted({(r["scenario"], r["downloader"]) for r in results})
     for scenario, name in keys:
         rows = [r for r in results if r["scenario"] == scenario and r["downloader"] == name]
         walls = [r["wall"] for r in rows]
         rss = [r["peak_rss_mb"] for r in rows]
         ok = "ok" if not any(r["output_errors"] for r in rows) else "WRONG"
+        ends = [r["stages"].get("download_end") for r in rows
+                if isinstance(r["stages"], dict) and r["stages"].get("download_end") is not None]
+        after = [r["stages"]["after_download"] for r in rows
+                 if isinstance(r["stages"], dict) and r["stages"].get("after_download") is not None]
+        end_text = (f"{statistics.median(ends):.1f} ({min(ends):.1f} to {max(ends):.1f})"
+                    if ends else "-")
+        after_text = (f"{statistics.median(after):.1f} ({min(after):.1f} to {max(after):.1f})"
+                      if after else "-")
         lines.append(
             f"| {scenario} | {name} | {statistics.median(walls):.1f} ({min(walls):.1f} to "
-            f"{max(walls):.1f}) | {statistics.median([r['cpu'] for r in rows]):.0f} | "
+            f"{max(walls):.1f}) | {end_text} | {after_text} | "
+            f"{statistics.median([r['cpu'] for r in rows]):.0f} | "
             f"{statistics.median(rss):.0f} ({min(rss):.0f} to {max(rss):.0f}) | {len(rows)} | "
             f"{ok} |")
     return "\n".join(lines)
@@ -727,6 +777,7 @@ def main():
     cpu.add_argument("--connections", type=int, nargs="+", default=[20])
     cpu.add_argument("--rounds", type=int, default=3)
     cpu.add_argument("--server-threads", type=int, default=4)
+    cpu.add_argument("--binary", help="the fusenet to run instead of this checkout's build")
     cpu.add_argument("--results")
 
     build = commands.add_parser("build", help="make the RAR and PAR2 posts of scenarios 1 to 3")
@@ -744,6 +795,9 @@ def main():
     compare.add_argument("--warmup", action="store_true",
                          help="one discarded run first, which also fills the server's cache")
     compare.add_argument("--server-threads", type=int, default=8)
+    compare.add_argument("--slow", type=int, help="pace each server session to this many bytes "
+                         "per second, so the link carries this times --connections in all")
+    compare.add_argument("--base-binary", help="the fusenet that `fusenet-base` runs")
     compare.add_argument("--results")
 
     args = parser.parse_args()
