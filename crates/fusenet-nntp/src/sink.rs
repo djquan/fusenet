@@ -30,7 +30,9 @@ enum Position {
     Inside,
 }
 
-/// A [`BodySink`] that throws the body away and only finds its end.
+/// A [`BodySink`] that throws the body away and only finds its end. It puts no bound on the
+/// body's length: a server that never ends one keeps the request running for as long as bytes
+/// arrive within the idle timeout.
 #[derive(Debug, Clone, Copy)]
 pub struct DiscardBody {
     position: Position,
