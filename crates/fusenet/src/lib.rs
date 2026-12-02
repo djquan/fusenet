@@ -3,12 +3,17 @@
 #![deny(missing_docs)]
 #![allow(dead_code)]
 
+mod buffers;
 mod config;
 mod error;
 mod events;
 mod ids;
+mod names;
 mod options;
+mod plan;
 mod report;
+mod segments;
+mod sink;
 mod state;
 
 pub use config::{ByteRate, Config, ConfigError, Credentials, ServerConfig, TlsMode, TlsRoots};

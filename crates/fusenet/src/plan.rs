@@ -1,0 +1,236 @@
+//! What a job will fetch and in which order, decided once from the NZB.
+
+use std::sync::Arc;
+
+use fusenet_nzb::{FileKind, Nzb};
+
+use crate::error::SubmitError;
+use crate::ids::FileIndex;
+use crate::options::PostProcess;
+use crate::report::SkippedFile;
+
+/// What the job knows about one NZB file before any article arrives.
+#[derive(Debug, Clone)]
+pub(crate) struct FilePlan {
+    /// Whether the job fetches the file at all.
+    pub(crate) scheduled: bool,
+    /// Listed segments.
+    pub(crate) segments: u32,
+    /// Segment numbers the NZB leaves out.
+    pub(crate) gaps: u32,
+    /// The NZB's total for the file's segments, in encoded bytes.
+    pub(crate) estimated_bytes: u64,
+    /// The group a server that wants one for `BODY` gets: the first the NZB names.
+    pub(crate) group: Option<Arc<str>>,
+}
+
+impl FilePlan {
+    /// Whether the file's segments can be told apart without a `=ypart` line.
+    pub(crate) fn is_multi_segment(&self) -> bool {
+        self.segments.saturating_add(self.gaps) > 1
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Plan {
+    pub(crate) nzb: Arc<Nzb>,
+    pub(crate) files: Vec<FilePlan>,
+    /// The scheduled files in fetch order.
+    pub(crate) order: Vec<FileIndex>,
+    /// Listed segments of every file, scheduled or not, indexed by file.
+    pub(crate) segment_counts: Vec<u32>,
+    /// What the job needs: scheduled segments plus the gaps in scheduled files.
+    pub(crate) segments_total: u32,
+    /// Scheduled bytes, as the NZB lists them.
+    pub(crate) bytes_estimate: u64,
+    /// Whether the post carries PAR2 data of any kind, by the NZB's file names.
+    pub(crate) has_par2: bool,
+    pub(crate) skipped: Vec<SkippedFile>,
+}
+
+impl Plan {
+    /// Fetch order: the PAR2 index first (it names the files early), then the payload in NZB
+    /// order, then, only when the job wants everything, the recovery volumes. Recovery volumes
+    /// the job does not fetch are recorded as skipped.
+    pub(crate) fn build(nzb: Arc<Nzb>, post_process: PostProcess) -> Result<Self, SubmitError> {
+        let fetch_volumes = post_process == PostProcess::DownloadOnly;
+        let mut files = Vec::with_capacity(nzb.files.len());
+        let (mut indexes, mut payload, mut volumes, mut skipped) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (position, file) in nzb.files.iter().enumerate() {
+            let index = FileIndex::new(u32::try_from(position).unwrap_or(u32::MAX));
+            let scheduled = fetch_volumes || !matches!(file.kind, FileKind::Par2Volume { .. });
+            files.push(FilePlan {
+                scheduled,
+                segments: u32::try_from(file.segments.len()).unwrap_or(u32::MAX),
+                gaps: u32::try_from(file.gaps.len()).unwrap_or(u32::MAX),
+                estimated_bytes: file.segments.iter().map(|s| s.bytes).sum(),
+                group: file.groups.first().map(|group| Arc::from(group.as_str())),
+            });
+            match file.kind {
+                FileKind::Par2Index => indexes.push(index),
+                FileKind::Par2Volume { .. } if scheduled => volumes.push(index),
+                FileKind::Par2Volume { blocks, .. } => skipped.push(SkippedFile {
+                    file: index,
+                    name_guess: file.name_guess.clone(),
+                    recovery_blocks: blocks,
+                }),
+                FileKind::Payload => payload.push(index),
+            }
+        }
+        indexes.sort_by_key(|index| (files[index.index()].estimated_bytes, *index));
+        let order: Vec<FileIndex> = indexes.into_iter().chain(payload).chain(volumes).collect();
+        if order.is_empty() {
+            return Err(SubmitError::NothingToDownload);
+        }
+        let scheduled = order.iter().map(|index| &files[index.index()]);
+        let segments_total = scheduled.clone().fold(0u32, |sum, file| {
+            sum.saturating_add(file.segments).saturating_add(file.gaps)
+        });
+        let bytes_estimate = scheduled.map(|file| file.estimated_bytes).sum();
+        let has_par2 = nzb.files.iter().any(|file| file.kind != FileKind::Payload);
+        let segment_counts = files.iter().map(|file| file.segments).collect();
+        Ok(Self {
+            nzb,
+            files,
+            order,
+            segment_counts,
+            segments_total,
+            bytes_estimate,
+            has_par2,
+            skipped,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nzb(files: &[(&str, &[u64])]) -> Arc<Nzb> {
+        let mut xml = String::from("<nzb>");
+        for (name, sizes) in files {
+            xml.push_str(&format!(
+                "<file poster=\"p\" date=\"1\" subject=\"&quot;{name}&quot; yEnc (1/{})\"><groups><group>g.one</group><group>g.two</group></groups><segments>",
+                sizes.len()
+            ));
+            for (number, bytes) in sizes.iter().enumerate() {
+                xml.push_str(&format!(
+                    "<segment bytes=\"{bytes}\" number=\"{}\">{name}-{number}@x</segment>",
+                    number + 1
+                ));
+            }
+            xml.push_str("</segments></file>");
+        }
+        xml.push_str("</nzb>");
+        Arc::new(fusenet_nzb::parse(xml.as_bytes()).unwrap())
+    }
+
+    fn post() -> Arc<Nzb> {
+        nzb(&[
+            ("a.rar", &[100, 100]),
+            ("p.vol000+01.par2", &[50]),
+            ("p.par2", &[30, 30]),
+            ("b.rar", &[100]),
+            ("p.vol001+02.par2", &[70, 70]),
+        ])
+    }
+
+    fn names(plan: &Plan) -> Vec<&str> {
+        plan.order
+            .iter()
+            .map(|index| plan.nzb.files[index.index()].name_guess.as_deref().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn the_par2_index_comes_first_then_payload_in_nzb_order_and_volumes_are_skipped() {
+        let plan = Plan::build(post(), PostProcess::Unpack).unwrap();
+        assert_eq!(names(&plan), ["p.par2", "a.rar", "b.rar"]);
+        assert_eq!(plan.segments_total, 2 + 2 + 1);
+        assert_eq!(plan.bytes_estimate, 60 + 200 + 100);
+        assert!(plan.has_par2);
+        let skipped: Vec<_> = plan
+            .skipped
+            .iter()
+            .map(|s| (s.file.get(), s.recovery_blocks, s.name_guess.as_deref()))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                (1, 1, Some("p.vol000+01.par2")),
+                (4, 2, Some("p.vol001+02.par2"))
+            ]
+        );
+        assert!(!plan.files[1].scheduled && plan.files[0].scheduled);
+    }
+
+    #[test]
+    fn download_only_fetches_the_volumes_last() {
+        let plan = Plan::build(post(), PostProcess::DownloadOnly).unwrap();
+        assert_eq!(
+            names(&plan),
+            [
+                "p.par2",
+                "a.rar",
+                "b.rar",
+                "p.vol000+01.par2",
+                "p.vol001+02.par2"
+            ]
+        );
+        assert!(plan.skipped.is_empty());
+        assert_eq!(plan.segments_total, 2 + 2 + 1 + 1 + 2);
+    }
+
+    #[test]
+    fn every_stage_beyond_the_download_skips_the_volumes() {
+        for mode in [
+            PostProcess::Verify,
+            PostProcess::Repair,
+            PostProcess::Unpack,
+        ] {
+            let plan = Plan::build(post(), mode).unwrap();
+            assert_eq!(plan.order.len(), 3, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_smallest_par2_index_goes_first() {
+        let plan = Plan::build(
+            nzb(&[("big.par2", &[500]), ("small.par2", &[10]), ("x.bin", &[1])]),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!(names(&plan), ["small.par2", "big.par2", "x.bin"]);
+    }
+
+    #[test]
+    fn a_post_without_par2_says_so() {
+        let plan = Plan::build(nzb(&[("a.bin", &[10])]), PostProcess::Unpack).unwrap();
+        assert!(!plan.has_par2);
+        assert_eq!(plan.files[0].group.as_deref(), Some("g.one"));
+    }
+
+    #[test]
+    fn a_post_of_only_skipped_volumes_has_nothing_to_download() {
+        let only_volumes = nzb(&[("p.vol000+01.par2", &[5])]);
+        assert!(matches!(
+            Plan::build(only_volumes.clone(), PostProcess::Unpack),
+            Err(SubmitError::NothingToDownload)
+        ));
+        assert!(Plan::build(only_volumes, PostProcess::DownloadOnly).is_ok());
+    }
+
+    #[test]
+    fn gaps_count_toward_the_total_of_scheduled_files_only() {
+        let xml = "<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;a.bin&quot; yEnc (1/4)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">a1@x</segment><segment bytes=\"9\" number=\"4\">a4@x</segment></segments></file></nzb>";
+        let plan = Plan::build(
+            Arc::new(fusenet_nzb::parse(xml.as_bytes()).unwrap()),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!(plan.files[0].gaps, 2);
+        assert_eq!(plan.segments_total, 4);
+        assert!(plan.files[0].is_multi_segment());
+    }
+}

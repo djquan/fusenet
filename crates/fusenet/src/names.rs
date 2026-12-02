@@ -1,0 +1,230 @@
+//! Names that come from outside become path components here, and nowhere else.
+//!
+//! A file name from an article header is hostile input: a server can send `../../.ssh/keys`.
+//! A job name comes from the caller or the NZB, which are trusted less than the user's own
+//! options but are not attackers; they get separators replaced instead of being refused.
+
+use std::collections::HashSet;
+
+use fusenet_nzb::split_filename_password;
+
+use crate::ids::JobId;
+
+/// The longest name the common filesystems accept, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+
+/// Reads the bytes after `name=` as text: UTF-8 if it is, else Latin-1, as the other parsers in
+/// this project do.
+fn lossless_text(raw: &[u8]) -> String {
+    match std::str::from_utf8(raw) {
+        Ok(text) => text.to_owned(),
+        Err(_) => raw.iter().map(|&b| char::from(b)).collect(),
+    }
+}
+
+/// A file name from an article header, if it is exactly one safe path component.
+///
+/// Refuses (rather than repairs) anything with a path separator, a NUL or another control
+/// character, the names `.` and `..`, empty names, and names no filesystem takes. The caller
+/// substitutes a generated name, because a repaired name would let two hostile names collide
+/// onto one innocent-looking file.
+pub(crate) fn article_file_name(raw: &[u8]) -> Option<String> {
+    let name = lossless_text(raw);
+    let name = name.trim();
+    let single_component = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= MAX_NAME_BYTES
+        && !name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\'));
+    single_component.then(|| name.to_owned())
+}
+
+/// The name a file gets when its articles offered none that is safe.
+pub(crate) fn generated_file_name(index: usize) -> String {
+    format!("file-{index}")
+}
+
+/// Makes `text` usable as one directory name, replacing what cannot appear in one. `None` if
+/// nothing usable is left.
+fn directory_name(text: &str) -> Option<String> {
+    let replaced: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut name = replaced.trim().to_owned();
+    while name.len() > MAX_NAME_BYTES - 16 {
+        name.pop();
+    }
+    let name = name.trim_end().to_owned();
+    let usable = !name.is_empty() && name != "." && name != ".." && name.chars().any(|c| c != '_');
+    usable.then_some(name)
+}
+
+/// The job's name: the caller's, else the NZB's title, else the NZB file's stem without its
+/// `{{password}}`, else one made from the job id.
+pub(crate) fn job_name(
+    given: Option<&str>,
+    title: Option<&str>,
+    source_name: Option<&str>,
+    id: JobId,
+) -> String {
+    let stem = source_name.map(|name| split_filename_password(name).stem);
+    [given, title, stem.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(directory_name)
+        .unwrap_or_else(|| format!("job-{}", &id.to_string()[..12]))
+}
+
+/// Hands out file names without repeats, comparing the way a case-insensitive filesystem does.
+#[derive(Debug, Default)]
+pub(crate) struct NameRegistry {
+    taken: HashSet<String>,
+}
+
+impl NameRegistry {
+    /// `desired` if nobody has it, else `desired` with a number before its extension.
+    pub(crate) fn claim(&mut self, desired: &str) -> String {
+        let mut candidate = desired.to_owned();
+        let mut number = 1;
+        while !self.taken.insert(candidate.to_lowercase()) {
+            candidate = numbered(desired, number);
+            number += 1;
+        }
+        candidate
+    }
+}
+
+fn numbered(name: &str, number: u32) -> String {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => format!("{}.{number}{}", &name[..dot], &name[dot..]),
+        _ => format!("{name}.{number}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id() -> JobId {
+        JobId::from_nzb_bytes(b"job")
+    }
+
+    #[test]
+    fn ordinary_article_names_pass_unchanged() {
+        for name in [
+            "movie.mkv",
+            "a b (1).rar",
+            "ünïcode.bin",
+            ".hidden",
+            "no_extension",
+        ] {
+            assert_eq!(article_file_name(name.as_bytes()).as_deref(), Some(name));
+        }
+        assert_eq!(
+            article_file_name(b"  padded.bin ").as_deref(),
+            Some("padded.bin")
+        );
+    }
+
+    #[test]
+    fn hostile_article_names_are_refused_not_repaired() {
+        let hostile: [&[u8]; 12] = [
+            b"../evil",
+            b"..",
+            b".",
+            b"a/b",
+            b"/etc/passwd",
+            b"dir\\file",
+            b"..\\..\\x",
+            b"nul\0byte",
+            b"tab\tname",
+            b"line\nbreak",
+            b"",
+            b"   ",
+        ];
+        for raw in hostile {
+            assert_eq!(
+                article_file_name(raw),
+                None,
+                "{:?}",
+                String::from_utf8_lossy(raw)
+            );
+        }
+        assert_eq!(article_file_name("é".repeat(200).as_bytes()), None);
+        assert!(article_file_name("a".repeat(255).as_bytes()).is_some());
+        assert_eq!(article_file_name("a".repeat(256).as_bytes()), None);
+    }
+
+    #[test]
+    fn article_names_that_are_not_utf8_are_read_as_latin_1() {
+        assert_eq!(
+            article_file_name(b"caf\xe9.bin").as_deref(),
+            Some("café.bin")
+        );
+        assert_eq!(article_file_name(b"\xff/\xfe"), None);
+    }
+
+    #[test]
+    fn job_names_follow_the_precedence_and_never_hold_a_separator() {
+        let name = |given, title, source| job_name(given, title, source, id());
+        assert_eq!(name(Some("mine"), Some("t"), Some("s.nzb")), "mine");
+        assert_eq!(name(None, Some("title"), Some("s.nzb")), "title");
+        assert_eq!(name(None, None, Some("stem{{secret}}.nzb")), "stem");
+        assert_eq!(name(None, Some("AC/DC: Live"), None), "AC_DC: Live");
+        assert_eq!(name(Some("../../x"), None, None), ".._.._x");
+    }
+
+    #[test]
+    fn an_unusable_name_falls_through_to_the_next_source_and_then_to_the_job_id() {
+        let name = |given, title, source| job_name(given, title, source, id());
+        assert_eq!(name(Some("  "), Some("title"), None), "title");
+        assert_eq!(name(Some(".."), None, Some("stem.nzb")), "stem");
+        assert_eq!(name(Some("///"), None, Some("stem.nzb")), "stem");
+        let generated = name(None, None, None);
+        assert_eq!(generated, format!("job-{}", &id().to_string()[..12]));
+        assert_eq!(name(None, Some("."), Some("{{pw}}.nzb")), generated);
+    }
+
+    #[test]
+    fn a_very_long_job_name_is_cut_to_fit_a_filesystem() {
+        let long = "x".repeat(400);
+        let name = job_name(Some(&long), None, None, id());
+        assert!(name.len() <= 255 - 16);
+        assert!(name.chars().all(|c| c == 'x'));
+    }
+
+    #[test]
+    fn the_registry_numbers_repeats_before_the_extension() {
+        let mut names = NameRegistry::default();
+        assert_eq!(names.claim("a.bin"), "a.bin");
+        assert_eq!(names.claim("a.bin"), "a.1.bin");
+        assert_eq!(names.claim("a.bin"), "a.2.bin");
+        assert_eq!(names.claim("noext"), "noext");
+        assert_eq!(names.claim("noext"), "noext.1");
+        assert_eq!(names.claim(".hidden"), ".hidden");
+        assert_eq!(names.claim(".hidden"), ".hidden.1");
+    }
+
+    #[test]
+    fn the_registry_compares_case_insensitively_and_never_reuses_a_numbered_name() {
+        let mut names = NameRegistry::default();
+        assert_eq!(names.claim("A.bin"), "A.bin");
+        assert_eq!(names.claim("a.BIN"), "a.1.BIN");
+        assert_eq!(names.claim("a.1.bin"), "a.1.1.bin");
+        assert_eq!(names.claim("a.1.BIN"), "a.1.2.BIN");
+    }
+
+    #[test]
+    fn generated_names_carry_the_file_index() {
+        assert_eq!(generated_file_name(7), "file-7");
+    }
+}
