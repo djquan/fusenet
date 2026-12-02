@@ -160,56 +160,112 @@ fn rar_error(error: RarError, archive: &str, path: &Path, entries: &[Entry]) -> 
 /// Hands out the paths unpacked files take, so no file replaces another. A path that is taken
 /// gets a number before its extension, and a path that would need a file to be a directory is
 /// refused.
-#[derive(Debug, Default)]
-struct Claims {
+#[derive(Debug, Default, Clone)]
+pub(super) struct Claims {
     files: HashSet<String>,
     dirs: HashSet<String>,
 }
 
+/// The directories a path runs through, as the keys [`Claims`] keeps them under.
+struct Parents {
+    keys: Vec<String>,
+    prefix: String,
+}
+
 impl Claims {
+    /// Claims with the names the results will have, which unpacked files must keep off, and the
+    /// scratch directory's.
+    pub(super) fn reserving(reserved: &[String]) -> Self {
+        let mut claims = Self::default();
+        claims.reserve(SCRATCH);
+        for name in reserved {
+            claims.reserve(name);
+        }
+        claims
+    }
+
     /// A name that results will have, to keep unpacked files off it.
     fn reserve(&mut self, name: &str) {
         self.files.insert(name.to_lowercase());
     }
 
-    /// The path under the staging directory for `entry`. The comparison ignores case, as a
-    /// case-insensitive filesystem does.
-    fn claim(&mut self, entry: &EntryPath) -> Result<PathBuf, String> {
-        let parts: Vec<&str> = entry.as_components().collect();
-        let Some((last, parents)) = parts.split_last() else {
-            return Err(entry.to_string());
-        };
+    /// The directories above `parts`' last name, or `None` when one of them is a file.
+    fn parents(&self, parents: &[&str]) -> Option<Parents> {
         let mut prefix = String::new();
-        let mut directories = Vec::with_capacity(parents.len());
+        let mut keys = Vec::with_capacity(parents.len());
         for part in parents {
             if !prefix.is_empty() {
                 prefix.push('/');
             }
             prefix.push_str(&part.to_lowercase());
             if self.files.contains(&prefix) {
-                return Err(entry.to_string());
+                return None;
             }
-            directories.push(prefix.clone());
+            keys.push(prefix.clone());
         }
-        let key = |name: &str| {
-            if prefix.is_empty() {
-                name.to_lowercase()
-            } else {
-                format!("{prefix}/{}", name.to_lowercase())
-            }
+        Some(Parents { keys, prefix })
+    }
+
+    fn key(parents: &Parents, name: &str) -> String {
+        if parents.prefix.is_empty() {
+            name.to_lowercase()
+        } else {
+            format!("{}/{}", parents.prefix, name.to_lowercase())
+        }
+    }
+
+    fn taken(&self, key: &str) -> bool {
+        self.files.contains(key) || self.dirs.contains(key)
+    }
+
+    fn take(&mut self, parents: Parents, key: String) {
+        self.dirs.extend(parents.keys);
+        self.files.insert(key);
+    }
+
+    /// The path under the staging directory for `entry`. The comparison ignores case, as a
+    /// case-insensitive filesystem does.
+    fn claim(&mut self, entry: &EntryPath) -> Result<PathBuf, String> {
+        let parts: Vec<&str> = entry.as_components().collect();
+        let Some((last, above)) = parts.split_last() else {
+            return Err(entry.to_string());
         };
+        let parents = self.parents(above).ok_or_else(|| entry.to_string())?;
         let mut name = (*last).to_owned();
         let mut number = 0;
-        while self.files.contains(&key(&name)) || self.dirs.contains(&key(&name)) {
+        while self.taken(&Self::key(&parents, &name)) {
             number += 1;
             name = numbered(last, number);
         }
-        self.dirs.extend(directories);
-        self.files.insert(key(&name));
-        Ok(parents
+        let key = Self::key(&parents, &name);
+        self.take(parents, key);
+        Ok(above
             .iter()
             .fold(PathBuf::new(), |path, part| path.join(part))
             .join(name))
+    }
+
+    /// Gives `relative`, a path that an unpacking made under another directory, to the file that
+    /// made it, if it is still free. Claiming it would have numbered it otherwise, and a path
+    /// that is taken must not move: nothing is claimed then.
+    pub(super) fn claim_exact(&mut self, relative: &Path) -> bool {
+        let parts: Vec<String> = relative
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect();
+        let Some((last, above)) = parts.split_last() else {
+            return false;
+        };
+        let above: Vec<&str> = above.iter().map(String::as_str).collect();
+        let Some(parents) = self.parents(&above) else {
+            return false;
+        };
+        let key = Self::key(&parents, last);
+        if self.taken(&key) {
+            return false;
+        }
+        self.take(parents, key);
+        true
     }
 }
 
@@ -267,13 +323,8 @@ pub(super) struct Extraction<'a> {
 }
 
 impl<'a> Extraction<'a> {
-    /// `reserved` are names at the top of the result that unpacked files must not take.
-    pub(super) fn new(staging: &'a Path, reserved: &[String], written: &'a Written<'a>) -> Self {
-        let mut claims = Claims::default();
-        claims.reserve(SCRATCH);
-        for name in reserved {
-            claims.reserve(name);
-        }
+    /// `claims` are the paths that other files of the result already have.
+    pub(super) fn new(staging: &'a Path, claims: Claims, written: &'a Written<'a>) -> Self {
         Self {
             staging,
             scratch: staging.join(SCRATCH),
@@ -340,8 +391,8 @@ pub(super) struct Unpack<'a> {
     pub(super) password: Option<&'a str>,
     pub(super) dictionary_cap: u64,
     pub(super) staging: &'a Path,
-    /// Names at the top of the result that unpacked files must not take.
-    pub(super) reserved: &'a [String],
+    /// The paths that other files of the result have, which unpacked files must not take.
+    pub(super) claims: &'a Claims,
     pub(super) observe: &'a Observe<'a>,
 }
 
@@ -409,7 +460,7 @@ impl Unpack<'_> {
 
         let meter = Meter::new(self.observe, total);
         let written = |bytes| meter.add(bytes);
-        let mut extraction = Extraction::new(self.staging, self.reserved, &written);
+        let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);
         for (set, mut archive) in self.sets.iter().zip(archives) {
             for index in 0..archive.entries().len() {
                 if archive.entries()[index].kind == EntryKind::File {

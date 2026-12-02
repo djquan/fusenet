@@ -136,6 +136,8 @@ pub(crate) enum Inbound {
     JournalFailed(String),
     /// What the PAR2 index of the post says, if it could be read.
     RecoveryIndex(Option<IndexFacts>),
+    /// What a PAR2 file of an obfuscated post says the post's files are.
+    DirectIndex(Box<fusenet_par2::RecoverySet>),
     Control(Control),
 }
 

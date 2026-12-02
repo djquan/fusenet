@@ -511,8 +511,8 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         JobEvent::DirectUnpackStarted { archive } => {
             Some(format!("unpacking {archive} while it downloads"))
         }
-        JobEvent::DirectUnpackDiscarded { reason } => Some(format!(
-            "what was unpacked while downloading is not used ({}); unpacking after the download",
+        JobEvent::DirectUnpackDiscarded { archive, reason } => Some(format!(
+            "what was unpacked of {archive} while downloading is not used ({}); unpacking it after the download",
             discard_text(*reason)
         )),
         JobEvent::StateChanged { from, to } if bar.is_none() => stage_line(*from, *to),
@@ -557,8 +557,9 @@ fn event_line(event: &JobEvent) -> Object {
         JobEvent::DirectUnpackStarted { archive } => Object::new()
             .str("event", "direct_unpack_started")
             .str("archive", archive),
-        JobEvent::DirectUnpackDiscarded { reason } => Object::new()
+        JobEvent::DirectUnpackDiscarded { archive, reason } => Object::new()
             .str("event", "direct_unpack_discarded")
+            .str("archive", archive)
             .str("reason", discard_kind(*reason)),
         JobEvent::RepairPlanned {
             blocks_needed,

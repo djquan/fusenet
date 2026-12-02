@@ -14,8 +14,8 @@ use crate::events::JobEvent;
 use crate::ids::{FileIndex, JobId};
 use crate::options::PostProcess;
 use crate::postprocess::{
-    DirectPlan, DirectSettings, DirectUnpack, DownloadedFile, Finished, PostInput, PostOutcome,
-    PostProcessor, ResultFile, Stage, Update, staging_of,
+    DirectArrival, DirectPermits, DirectPlan, DirectSettings, DirectUnpack, DownloadedFile,
+    Finished, PostInput, PostOutcome, PostProcessor, ResultFile, Stage, Update, early_staging_of,
 };
 use crate::report::SkippedFile;
 use crate::workdir::WorkDir;
@@ -319,7 +319,7 @@ impl Rig {
             keep_intermediates: self.keep_intermediates,
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
-            direct: None,
+            direct: Vec::new(),
         }
     }
 
@@ -335,8 +335,9 @@ impl Rig {
     }
 
     /// Unpacks the set whose volumes are `volumes`, as the download would have while it ran, with
-    /// every volume whole at once, and waits until that has ended.
-    pub(super) fn unpack_early(&self, volumes: &[&str]) -> DirectUnpack {
+    /// every volume whole at once, into the directory of set `set`, and waits until that has
+    /// ended.
+    pub(super) fn unpack_early(&self, set: usize, volumes: &[&str]) -> DirectUnpack {
         let names: Vec<(FileIndex, String)> = self
             .files
             .iter()
@@ -346,20 +347,40 @@ impl Rig {
             })
             .filter(|(_, name)| volumes.contains(&name.as_str()))
             .collect();
-        let plan = DirectPlan::of(names.iter().map(|(file, name)| (*file, name.as_str()))).unwrap();
+        let plan = DirectPlan::named(names.iter().map(|(file, name)| (*file, name.as_str())));
         let arrived = self
             .files
             .iter()
-            .filter_map(|file| Some((plan.number_of(file.file)?, file.path.clone())))
+            .filter_map(|file| {
+                Some(DirectArrival {
+                    number: plan.place(file.file)?.number,
+                    file: file.file,
+                    path: file.path.clone(),
+                })
+            })
             .collect();
         let settings = DirectSettings {
-            staging: staging_of(&self.work),
+            staging: early_staging_of(&self.work, set),
             password: self.password.clone(),
             dictionary_cap: self.dictionary_cap,
             remaining: 0,
         };
         let (events, _) = tokio::sync::broadcast::channel(16);
-        let direct = DirectUnpack::start(plan, settings, arrived, events).unwrap();
+        let name = names
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .min_by_key(|name| name.to_lowercase())
+            .unwrap()
+            .to_owned();
+        let direct = DirectUnpack::start(
+            name,
+            volumes.len(),
+            settings,
+            arrived,
+            events,
+            DirectPermits::new(),
+        )
+        .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while !direct.ended() {
             assert!(
@@ -371,15 +392,15 @@ impl Rig {
         direct
     }
 
-    /// Runs a fresh processor once, which is handed the unpack that was started early.
+    /// Runs a fresh processor once, which is handed the unpacks that were started early.
     pub(super) fn run_after(
         &self,
         mode: PostProcess,
-        direct: DirectUnpack,
+        direct: Vec<DirectUnpack>,
     ) -> (Result<PostOutcome, JobError>, Recorder) {
         let recorder = Recorder::default();
         let mut input = self.input(mode);
-        input.direct = Some(direct);
+        input.direct = direct;
         let outcome = PostProcessor::new(input).run(&recorder.observer());
         (outcome, recorder)
     }

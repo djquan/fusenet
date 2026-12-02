@@ -9,14 +9,25 @@
 //!  pause, resume, halt ─────────────── Gate ───────────▶ checked before every write
 //! ```
 //!
-//! The thread owns an [`Archive`] whose [`VolumeSource`] waits for the volumes the scheduler
-//! reports. It extracts into the same staging directory, by the same rules, as the unpacking
-//! that follows the download ([`Extraction`]). What it makes is only a candidate: post-processing
-//! uses it when nothing contradicts it ([`super::PostProcessor`]), and otherwise throws it away
-//! and unpacks as if this had never run. So everything here may give up at any point, quietly.
+//! Each set has a thread of its own, which owns an [`Archive`] whose [`VolumeSource`] waits for
+//! the volumes the scheduler reports, and a staging directory of its own. It extracts by the
+//! same rules as the unpacking that follows the download ([`Extraction`]). What it makes is only
+//! a candidate: post-processing judges each set on its own ([`super::PostProcessor`]) and
+//! uses the ones nothing contradicts. The others are thrown away and unpacked as if this had
+//! never run. So everything here may give up at any point, quietly.
+//!
+//! Sets are unpacked one at a time ([`Permits`]): a download is an arrival of volumes in the
+//! order of the NZB, which is the order the sets finish in, and the decoder of one set already
+//! takes a core beside the download, so a second at once would take the next core and gain
+//! only when two sets' volumes arrive interleaved.
+//!
+//! Which files are the volumes of which set comes from the NZB's names when they show a RAR
+//! set, and otherwise from the post's PAR2 data ([`DirectPlan::described`]): it names every
+//! protected file and says how to tell each by its length and first 16 KiB. A file the download
+//! finishes is a volume of a planned set only if that identifies it, by one set file and no other.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
@@ -26,10 +37,13 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use fusenet_par2::{FileId, RecoverySet};
 use fusenet_rar::{Archive, EntryKind, Format, OpenOptions, VolumeSource, group_volume_names};
 use tokio::sync::broadcast;
 
-use super::extract::{Extraction, Unpacked, Written, prepare};
+use super::classify::Signature;
+use super::extract::{Claims, Extraction, Unpacked, Written, prepare};
+use super::par2::{par2_file_name, scan_file};
 use crate::events::{DirectUnpackDiscard, JobEvent};
 use crate::ids::FileIndex;
 
@@ -39,60 +53,223 @@ const CHECK_EVERY: u64 = 64 << 20;
 /// What the disk must keep free, beyond the rest of the download, while the unpacker writes.
 const RESERVE: u64 = 64 << 20;
 
-/// The set a job may unpack while it downloads, as the NZB's names show it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectPlan {
-    /// The files of the set in volume order, which is the order of their names. Each volume's
-    /// header says its number, and the archive checks it.
-    volumes: Vec<FileIndex>,
-    /// The first volume's name.
+/// How many sets of one post are unpacked early. A post with more has them all unpacked after
+/// the download, as it would without this.
+const MAX_SETS: usize = 8;
+
+/// How many sets are unpacked at once.
+const UNPACKERS: usize = 1;
+
+/// A volume of a planned set.
+#[derive(Debug, Clone)]
+struct Slot {
+    /// What the volume is called, which puts it in its set and in its place.
     name: String,
+    /// The downloaded file that is the volume, once it is known.
+    file: Option<FileIndex>,
+    /// How long the file is, when the plan knows it from PAR2 data.
+    length: Option<u64>,
+}
+
+/// Where a file is in the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// The set, by its position in the plan.
+    pub(crate) set: usize,
+    /// The volume's number in its set, which is the position of its name.
+    pub(crate) number: u32,
+}
+
+/// What identifying a downloaded file by PAR2 data came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// The file is this volume.
+    Placed(Place),
+    /// It is no volume of a planned set.
+    Unrelated,
+    /// The PAR2 data cannot tell this file from another: these sets cannot be told apart either.
+    Uncertain(Vec<usize>),
+}
+
+/// The sets a job may unpack while it downloads.
+#[derive(Debug, Default)]
+pub(crate) struct DirectPlan {
+    /// Each set's volumes in volume order, which is the order of their names. Each volume's
+    /// header says its number, and the archive checks it.
+    sets: Vec<Vec<Slot>>,
+    placed: HashMap<FileIndex, Place>,
+    by_name: HashMap<String, Place>,
+    /// The lengths of the volumes whose files are not known yet.
+    lengths: HashSet<u64>,
 }
 
 impl DirectPlan {
-    /// The one RAR set of two or more volumes that `files`, the names the NZB gives the files
-    /// it downloads, make up. `None` when they make none, or more than one, or give the same
-    /// name twice: the unpack that follows the download then has more to settle than a set that
-    /// is being read as it arrives can.
-    pub(crate) fn of<'a>(files: impl IntoIterator<Item = (FileIndex, &'a str)>) -> Option<Self> {
+    /// The RAR sets that `files`, the names the NZB gives the files it downloads, make up. No
+    /// set when a name is given twice: the unpack that follows the download then has more to
+    /// settle than a set that is being read as it arrives can.
+    pub(crate) fn named<'a>(files: impl IntoIterator<Item = (FileIndex, &'a str)>) -> Self {
         let mut by_name = HashMap::new();
         for (file, name) in files {
             if by_name.insert(name, file).is_some() {
-                return None;
+                return Self::default();
             }
         }
-        let sets = group_volume_names(by_name.keys().copied());
-        let [names] = sets.as_slice() else {
-            return None;
-        };
-        if names.len() < 2 {
-            return None;
+        let groups = group_volume_names(by_name.keys().copied())
+            .into_iter()
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| Slot {
+                        name: name.to_owned(),
+                        file: by_name.get(name).copied(),
+                        length: None,
+                    })
+                    .collect()
+            })
+            .collect();
+        Self::of_groups(groups)
+    }
+
+    /// The RAR sets that the files of a recovery set are named, whichever of them the download
+    /// has got yet. Where the NZB's own names say nothing, these are the names post-processing
+    /// gives the files after it has matched them to the recovery set by what they hold.
+    pub(crate) fn described(recovery: &RecoverySet) -> Self {
+        let mut lengths = HashMap::new();
+        for file in &recovery.files {
+            let Some(name) = par2_file_name(&file.name) else {
+                continue;
+            };
+            if lengths.insert(name, file.length).is_some() {
+                return Self::default();
+            }
         }
-        Some(Self {
-            volumes: names
-                .iter()
-                .filter_map(|name| by_name.get(name))
-                .copied()
-                .collect(),
-            name: (*names.first()?).to_owned(),
-        })
+        let groups = group_volume_names(lengths.keys().map(String::as_str))
+            .into_iter()
+            .map(|names| {
+                names
+                    .into_iter()
+                    .map(|name| Slot {
+                        name: name.to_owned(),
+                        file: None,
+                        length: lengths.get(name).copied(),
+                    })
+                    .collect()
+            })
+            .collect();
+        Self::of_groups(groups)
     }
 
-    /// The position of `file` in the set, which is its volume number.
-    pub(crate) fn number_of(&self, file: FileIndex) -> Option<u32> {
-        let position = self.volumes.iter().position(|&volume| volume == file)?;
-        u32::try_from(position).ok()
+    /// A set of one volume has nothing of its own to overlap with, and is worth the thread
+    /// only when another set comes with it.
+    fn of_groups(mut groups: Vec<Vec<Slot>>) -> Self {
+        let sets = groups.len();
+        groups.retain(|group| group.len() >= 2 || sets >= 2);
+        groups.truncate(MAX_SETS);
+        let mut plan = Self {
+            sets: groups,
+            ..Self::default()
+        };
+        for (set, slots) in plan.sets.iter().enumerate() {
+            for (number, slot) in (0u32..).zip(slots) {
+                let place = Place { set, number };
+                plan.by_name.insert(slot.name.clone(), place);
+                match (slot.file, slot.length) {
+                    (Some(file), _) => {
+                        plan.placed.insert(file, place);
+                    }
+                    (None, Some(length)) => {
+                        plan.lengths.insert(length);
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+        plan
     }
 
-    /// The files of the set in volume order.
-    pub(crate) fn volumes(&self) -> &[FileIndex] {
-        &self.volumes
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sets.is_empty()
     }
+
+    pub(crate) fn sets(&self) -> usize {
+        self.sets.len()
+    }
+
+    /// The first volume's name of set `set`.
+    pub(crate) fn name(&self, set: usize) -> &str {
+        self.sets
+            .get(set)
+            .and_then(|slots| slots.first())
+            .map_or("", |slot| slot.name.as_str())
+    }
+
+    /// How many volumes the names make set `set`.
+    pub(crate) fn volumes(&self, set: usize) -> usize {
+        self.sets.get(set).map_or(0, Vec::len)
+    }
+
+    /// Where `file` is, if it is known to be a volume.
+    pub(crate) fn place(&self, file: FileIndex) -> Option<Place> {
+        self.placed.get(&file).copied()
+    }
+
+    /// Whether a file of `length` bytes may be a volume that no file stands for yet. Whoever
+    /// asks has to read the file to say more, so this keeps it off the files that cannot be.
+    pub(crate) fn wants_length(&self, length: u64) -> bool {
+        self.lengths.contains(&length)
+    }
+
+    /// Settles whether `file`, of `length` bytes whose first 16 KiB hash to `head`, is a volume
+    /// of a planned set, by what `recovery` says it is: a file that is one described file and no
+    /// other, and is the only one that is that volume.
+    pub(crate) fn bind(
+        &mut self,
+        recovery: &RecoverySet,
+        file: FileIndex,
+        length: u64,
+        head: [u8; 16],
+    ) -> Bound {
+        if let Some(place) = self.place(file) {
+            return Bound::Placed(place);
+        }
+        let candidates: Vec<FileId> = recovery.candidates(head, length).collect();
+        let hits: Vec<Place> = candidates
+            .iter()
+            .filter_map(|id| par2_file_name(&recovery.file(*id)?.name))
+            .filter_map(|name| self.by_name.get(&name).copied())
+            .collect();
+        let [place] = hits.as_slice() else {
+            return if hits.is_empty() {
+                Bound::Unrelated
+            } else {
+                Bound::Uncertain(hits.iter().map(|place| place.set).collect())
+            };
+        };
+        let slot = &mut self.sets[place.set][place.number as usize];
+        if candidates.len() > 1 || slot.file.is_some() {
+            return Bound::Uncertain(vec![place.set]);
+        }
+        slot.file = Some(file);
+        self.placed.insert(file, *place);
+        Bound::Placed(*place)
+    }
+}
+
+/// The recovery set a PAR2 file describes, if it is one that holds one. A file is not scanned
+/// unless its first bytes say it is PAR2, since this is asked of files that may be gigabytes of
+/// something else.
+pub(crate) fn read_described(path: &Path) -> Option<RecoverySet> {
+    let name = path.file_name()?.to_string_lossy();
+    if Signature::of(path, &name).ok()? != Signature::Par2 {
+        return None;
+    }
+    RecoverySet::from_scans([scan_file(path).ok()?]).ok()
 }
 
 /// What the unpacker needs to know that the plan does not say.
 pub(crate) struct Settings {
-    /// Where it unpacks to, which is where the unpacking after the download looks for it.
+    /// Where it unpacks to: a directory of this set's own, since the files of two sets may have
+    /// one name.
     pub(crate) staging: PathBuf,
     /// The first password post-processing will try.
     pub(crate) password: Option<String>,
@@ -105,15 +282,18 @@ pub(crate) struct Settings {
 const POLL: Duration = Duration::from_millis(20);
 
 /// A volume that is whole on disk.
-struct Arrival {
-    number: u32,
-    path: PathBuf,
+pub(crate) struct Arrival {
+    pub(crate) number: u32,
+    pub(crate) file: FileIndex,
+    pub(crate) path: PathBuf,
 }
 
 /// What the unpacker made, once it has been through the whole set.
 #[derive(Debug)]
 pub(super) struct Done {
     pub(super) unpacked: Unpacked,
+    /// Where it made it.
+    pub(super) staging: PathBuf,
     /// How many volumes the archive read, which is all of them when it ended where the NZB's
     /// names say it does.
     pub(super) volumes: u32,
@@ -171,6 +351,50 @@ impl Gate {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+}
+
+/// The right to unpack. A set's thread waits for one before it opens its archive and gives it
+/// back when it ends.
+pub(crate) struct Permits {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct Permit(Arc<Permits>);
+
+impl Permits {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            free: Mutex::new(UNPACKERS),
+            freed: Condvar::new(),
+        })
+    }
+
+    /// Waits for a permit, or fails with the reason the thread is to stop.
+    fn acquire(self: &Arc<Self>, gate: &Gate) -> Result<Permit, DirectUnpackDiscard> {
+        let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(reason) = gate.halted() {
+                return Err(reason);
+            }
+            if *free > 0 {
+                *free -= 1;
+                return Ok(Permit(Arc::clone(self)));
+            }
+            free = self
+                .freed
+                .wait_timeout(free, POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0.freed.notify_one();
     }
 }
 
@@ -252,7 +476,10 @@ impl VolumeSource for Arrivals {
 
 /// A set being unpacked on a thread of its own.
 pub(crate) struct DirectUnpack {
-    plan: DirectPlan,
+    /// The first volume's name.
+    name: String,
+    /// The files that have been reported whole, by volume number.
+    members: Vec<Option<FileIndex>>,
     arrivals: Option<Sender<Arrival>>,
     gate: Arc<Gate>,
     thread: Option<JoinHandle<Result<Done, DirectUnpackDiscard>>>,
@@ -262,29 +489,33 @@ pub(crate) struct DirectUnpack {
 impl std::fmt::Debug for DirectUnpack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DirectUnpack")
-            .field("archive", &self.plan.name)
-            .field("volumes", &self.plan.volumes.len())
+            .field("archive", &self.name)
+            .field("volumes", &self.members.len())
             .finish_non_exhaustive()
     }
 }
 
 impl DirectUnpack {
-    /// Starts unpacking `plan`'s set. `arrived` are the volumes that are whole already, by
-    /// number. The thread says [`JobEvent::DirectUnpackStarted`] to `events` once it has opened
-    /// the first volume.
+    /// Starts unpacking the set that `name` is the first volume of, whose names make it
+    /// `volumes` volumes. `arrived` are the volumes that are whole already. The thread says
+    /// [`JobEvent::DirectUnpackStarted`] to `events` once it has opened the first volume.
     ///
     /// # Errors
     ///
     /// The thread could not be started.
     pub(crate) fn start(
-        plan: DirectPlan,
+        name: String,
+        volumes: usize,
         settings: Settings,
-        arrived: Vec<(u32, PathBuf)>,
+        arrived: Vec<Arrival>,
         events: broadcast::Sender<JobEvent>,
+        permits: Arc<Permits>,
     ) -> io::Result<Self> {
         let (sender, coming) = mpsc::channel();
-        for (number, path) in arrived {
-            let _ = sender.send(Arrival { number, path });
+        let mut members = vec![None; volumes];
+        for arrival in arrived {
+            record(&mut members, &arrival);
+            let _ = sender.send(arrival);
         }
         let gate = Arc::new(Gate::default());
         gate.remaining.store(settings.remaining, Ordering::Relaxed);
@@ -292,11 +523,15 @@ impl DirectUnpack {
         let thread = thread::Builder::new()
             .name("fusenet-direct-unpack".to_owned())
             .spawn({
-                let (plan, gate) = (plan.clone(), Arc::clone(&gate));
-                move || unpack(&plan, &settings, coming, &gate, &events)
+                let (name, gate) = (name.clone(), Arc::clone(&gate));
+                move || {
+                    let set = Set { name, volumes };
+                    unpack(&set, &settings, coming, &gate, &events, &permits)
+                }
             })?;
         Ok(Self {
-            plan,
+            name,
+            members,
             arrivals: Some(sender),
             gate,
             thread: Some(thread),
@@ -304,15 +539,30 @@ impl DirectUnpack {
         })
     }
 
-    pub(crate) fn plan(&self) -> &DirectPlan {
-        &self.plan
+    /// The first volume's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
-    /// Volume `number` is whole at `path`.
-    pub(crate) fn arrived(&self, number: u32, path: PathBuf) {
-        if let Some(arrivals) = &self.arrivals {
-            let _ = arrivals.send(Arrival { number, path });
+    /// The files that were reported whole, by volume number.
+    pub(super) fn members(&self) -> &[Option<FileIndex>] {
+        &self.members
+    }
+
+    /// A volume is whole. A volume that is `damaged` is one the download lost articles of,
+    /// and ends the unpacking.
+    pub(crate) fn arrived(&mut self, arrival: Arrival, damaged: bool) {
+        record(&mut self.members, &arrival);
+        if damaged {
+            self.halt(DirectUnpackDiscard::DamagedVolume);
+        } else if let Some(arrivals) = &self.arrivals {
+            let _ = arrivals.send(arrival);
         }
+    }
+
+    /// Why the thread was told to stop, if it was.
+    pub(super) fn halted(&self) -> Option<DirectUnpackDiscard> {
+        self.gate.halted()
     }
 
     /// Says how many bytes the download still has to write.
@@ -369,6 +619,12 @@ impl DirectUnpack {
     }
 }
 
+fn record(members: &mut [Option<FileIndex>], arrival: &Arrival) {
+    if let Some(member) = members.get_mut(arrival.number as usize) {
+        *member = Some(arrival.file);
+    }
+}
+
 /// Removes what the thread made unless [`DirectUnpack::finish`] handed it over: a thread that
 /// failed removed it itself, and one that made everything leaves it for whoever adopts it.
 impl Drop for DirectUnpack {
@@ -382,15 +638,24 @@ impl Drop for DirectUnpack {
     }
 }
 
+/// The set a thread unpacks.
+struct Set {
+    /// The first volume's name.
+    name: String,
+    /// How many volumes the names make it.
+    volumes: usize,
+}
+
 /// The thread's body: unpacks, and removes what it made unless it made all of it.
 fn unpack(
-    plan: &DirectPlan,
+    set: &Set,
     settings: &Settings,
     coming: Receiver<Arrival>,
     gate: &Gate,
     events: &broadcast::Sender<JobEvent>,
+    permits: &Arc<Permits>,
 ) -> Result<Done, DirectUnpackDiscard> {
-    let result = run(plan, settings, coming, gate, events);
+    let result = run(set, settings, coming, gate, events, permits);
     if result.is_err() {
         let _ = fs::remove_dir_all(&settings.staging);
     }
@@ -398,18 +663,20 @@ fn unpack(
 }
 
 fn run(
-    plan: &DirectPlan,
+    set: &Set,
     settings: &Settings,
     coming: Receiver<Arrival>,
     gate: &Gate,
     events: &broadcast::Sender<JobEvent>,
+    permits: &Arc<Permits>,
 ) -> Result<Done, DirectUnpackDiscard> {
     // Whatever went wrong, the thread was told to stop if it was, and has failed if it was not.
     let why = |_: &dyn std::fmt::Debug| gate.halted().unwrap_or(DirectUnpackDiscard::Failed);
+    let _permit = permits.acquire(gate)?;
     let source = Arrivals {
         coming,
         paths: HashMap::new(),
-        volumes: u32::try_from(plan.volumes.len()).unwrap_or(u32::MAX),
+        volumes: u32::try_from(set.volumes).unwrap_or(u32::MAX),
         open: None,
     };
     let options = OpenOptions {
@@ -418,7 +685,7 @@ fn run(
     };
     let mut archive = Archive::open(source, &options).map_err(|e| why(&e))?;
     let _ = events.send(JobEvent::DirectUnpackStarted {
-        archive: plan.name.clone(),
+        archive: set.name.clone(),
     });
     prepare(&settings.staging).map_err(|e| why(&e))?;
 
@@ -428,7 +695,7 @@ fn run(
         since_check: Cell::new(CHECK_EVERY),
     };
     let written: &Written<'_> = &|bytes| room.wrote(bytes);
-    let mut extraction = Extraction::new(&settings.staging, &[], written);
+    let mut extraction = Extraction::new(&settings.staging, Claims::reserving(&[]), written);
     let mut index = 0;
     while let Some(entry) = archive.entry(index).map_err(|e| why(&e))? {
         let (kind, encrypted) = (entry.kind, entry.encrypted);
@@ -437,13 +704,14 @@ fn run(
                 return Err(why(&"a password is needed"));
             }
             extraction
-                .entry(&plan.name, &mut archive, index)
+                .entry(&set.name, &mut archive, index)
                 .map_err(|e| why(&e))?;
         }
         index += 1;
     }
     Ok(Done {
         unpacked: extraction.finish(),
+        staging: settings.staging.clone(),
         volumes: archive.volumes_read(),
         password: settings.password.clone(),
     })
@@ -451,12 +719,15 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::thread::sleep;
+
+    use fusenet_par2::first_16k_md5;
 
     use super::*;
 
-    fn named(names: &[&str]) -> Option<DirectPlan> {
-        DirectPlan::of(
+    fn named(names: &[&str]) -> DirectPlan {
+        DirectPlan::named(
             names
                 .iter()
                 .enumerate()
@@ -464,43 +735,162 @@ mod tests {
         )
     }
 
-    fn numbers(plan: &DirectPlan) -> Vec<u32> {
-        plan.volumes().iter().map(|file| file.get()).collect()
+    fn file(number: u32) -> FileIndex {
+        FileIndex::new(number)
     }
 
     #[test]
     fn one_set_of_volumes_is_planned_in_the_order_of_its_names() {
-        let plan = named(&["movie.nfo", "m.part3.rar", "m.part1.rar", "m.part2.rar"]).unwrap();
-        assert_eq!(numbers(&plan), [2, 3, 1]);
-        assert_eq!(plan.name, "m.part1.rar");
-        assert_eq!(plan.number_of(FileIndex::new(2)), Some(0));
-        assert_eq!(plan.number_of(FileIndex::new(1)), Some(2));
-        assert_eq!(plan.number_of(FileIndex::new(0)), None);
+        let plan = named(&["movie.nfo", "m.part3.rar", "m.part1.rar", "m.part2.rar"]);
+        assert_eq!(plan.sets(), 1);
+        assert_eq!(plan.name(0), "m.part1.rar");
+        assert_eq!(plan.volumes(0), 3);
+        let place = |number| Place { set: 0, number };
+        assert_eq!(plan.place(file(2)), Some(place(0)));
+        assert_eq!(plan.place(file(3)), Some(place(1)));
+        assert_eq!(plan.place(file(1)), Some(place(2)));
+        assert_eq!(plan.place(file(0)), None);
 
-        let old = named(&["x.r01", "x.rar", "x.r00"]).unwrap();
-        assert_eq!(numbers(&old), [1, 2, 0]);
+        let old = named(&["x.r01", "x.rar", "x.r00"]);
+        assert_eq!(old.place(file(1)), Some(place(0)));
+        assert_eq!(old.place(file(2)), Some(place(1)));
+        assert_eq!(old.place(file(0)), Some(place(2)));
     }
 
     #[test]
-    fn no_set_one_volume_two_sets_or_a_repeated_name_are_not_planned() {
-        assert_eq!(named(&["a.bin", "b.nfo"]), None, "no archive");
-        assert_eq!(named(&["a.rar", "a.par2"]), None, "one volume");
+    fn several_sets_are_planned_and_a_lone_volume_only_beside_another_set() {
+        assert!(named(&["a.bin", "b.nfo"]).is_empty(), "no archive");
+        assert!(named(&["a.rar", "a.par2"]).is_empty(), "one volume");
+
+        let plan = named(&["a.part1.rar", "a.part2.rar", "sample.rar"]);
         assert_eq!(
-            named(&["a.part1.rar", "a.part2.rar", "sample.rar"]),
-            None,
-            "two sets"
+            (plan.sets(), plan.name(0), plan.name(1)),
+            (2, "a.part1.rar", "sample.rar")
+        );
+        assert_eq!((plan.volumes(0), plan.volumes(1)), (2, 1));
+
+        let plan = named(&["b.part1.rar", "a.part1.rar", "b.part2.rar", "a.part2.rar"]);
+        assert_eq!(
+            (plan.sets(), plan.name(0), plan.name(1)),
+            (2, "a.part1.rar", "b.part1.rar")
+        );
+        assert_eq!(plan.place(file(0)), Some(Place { set: 1, number: 0 }));
+        assert_eq!(plan.place(file(3)), Some(Place { set: 0, number: 1 }));
+    }
+
+    #[test]
+    fn a_repeated_name_and_names_that_follow_no_scheme_are_not_planned() {
+        assert!(named(&["a.part1.rar", "a.part2.rar", "a.part2.rar"]).is_empty());
+        assert!(
+            named(&["3f9a0c", "0c117a", "77770a"]).is_empty(),
+            "obfuscated"
+        );
+    }
+
+    #[test]
+    fn no_more_than_the_most_sets_are_planned() {
+        let names: Vec<String> = (0..MAX_SETS + 4)
+            .flat_map(|set| {
+                [
+                    format!("s{set:02}.part1.rar"),
+                    format!("s{set:02}.part2.rar"),
+                ]
+            })
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let plan = named(&names);
+        assert_eq!(plan.sets(), MAX_SETS);
+        assert_eq!(plan.name(MAX_SETS - 1), "s07.part1.rar");
+    }
+
+    fn fixture(case: &str, name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/e2e")
+            .join(case)
+            .join(name)
+    }
+
+    /// What the download of `path` would report to the plan: its length and its first 16 KiB.
+    fn identity(path: &Path) -> (u64, [u8; 16]) {
+        let length = fs::metadata(path).unwrap().len();
+        (length, first_16k_md5(File::open(path).unwrap()).unwrap())
+    }
+
+    const STORED: &str = "dod4-stored-multivolume";
+
+    #[test]
+    fn a_plan_made_from_par2_data_places_each_file_by_what_it_holds_whatever_it_is_called() {
+        let recovery = read_described(&fixture(STORED, "archive.par2")).unwrap();
+        let mut plan = DirectPlan::described(&recovery);
+        assert_eq!(
+            (plan.sets(), plan.name(0), plan.volumes(0)),
+            (1, "archive.part1.rar", 4)
         );
         assert_eq!(
-            named(&["a.part1.rar", "b.part1.rar", "a.part2.rar", "b.part2.rar"]),
+            plan.place(file(0)),
             None,
-            "two sets of two"
+            "no file is known before it is matched"
+        );
+
+        // The NZB's names were random, and the files arrive in any order.
+        let arrivals = [
+            (3, "archive.part4.rar", 3),
+            (7, "archive.part1.rar", 0),
+            (5, "archive.part3.rar", 2),
+        ];
+        for (index, name, number) in arrivals {
+            let (length, head) = identity(&fixture(STORED, name));
+            assert!(plan.wants_length(length));
+            assert_eq!(
+                plan.bind(&recovery, file(index), length, head),
+                Bound::Placed(Place { set: 0, number }),
+                "{name}"
+            );
+            assert_eq!(plan.place(file(index)), Some(Place { set: 0, number }));
+        }
+    }
+
+    #[test]
+    fn par2_data_that_cannot_tell_files_apart_or_a_volume_twice_takes_the_set_out() {
+        let recovery = read_described(&fixture(STORED, "archive.par2")).unwrap();
+        let (length, head) = identity(&fixture(STORED, "archive.part2.rar"));
+
+        let mut plan = DirectPlan::described(&recovery);
+        assert_eq!(
+            plan.bind(&recovery, file(1), length, head),
+            Bound::Placed(Place { set: 0, number: 1 })
         );
         assert_eq!(
-            named(&["a.part1.rar", "a.part2.rar", "a.part2.rar"]),
-            None,
-            "a name twice"
+            plan.bind(&recovery, file(9), length, head),
+            Bound::Uncertain(vec![0]),
+            "a second file that is the same volume"
         );
-        assert_eq!(named(&["3f9a0c", "0c117a", "77770a"]), None, "obfuscated");
+
+        let mut plan = DirectPlan::described(&recovery);
+        let (length, head) = identity(&fixture(STORED, "archive.vol00+1.par2"));
+        assert!(!plan.wants_length(length), "a recovery file is no volume");
+        assert_eq!(
+            plan.bind(&recovery, file(2), length, head),
+            Bound::Unrelated
+        );
+    }
+
+    #[test]
+    fn a_post_whose_par2_data_names_no_archive_has_nothing_to_unpack_early() {
+        let recovery = read_described(&fixture("dod2-repair", "post.par2")).unwrap();
+        assert!(DirectPlan::described(&recovery).is_empty());
+    }
+
+    #[test]
+    fn only_a_par2_file_that_describes_the_post_is_read_as_such() {
+        assert!(read_described(&fixture(STORED, "archive.part1.rar")).is_none());
+        assert!(read_described(&fixture(STORED, "no-such-file")).is_none());
+        let volume = read_described(&fixture(STORED, "archive.vol00+1.par2"));
+        assert_eq!(
+            volume.map(|set| set.files.len()),
+            Some(4),
+            "a recovery volume repeats the descriptions"
+        );
     }
 
     #[test]
@@ -543,26 +933,58 @@ mod tests {
     }
 
     #[test]
+    fn a_second_set_waits_for_the_first_to_end_and_a_halt_ends_the_wait() {
+        let permits = Permits::new();
+        let (first, second, third) = (Gate::default(), Arc::new(Gate::default()), Gate::default());
+        let held = permits.acquire(&first).unwrap();
+        let waiting = {
+            let (permits, gate) = (Arc::clone(&permits), Arc::clone(&second));
+            thread::spawn(move || permits.acquire(&gate).map(drop))
+        };
+        sleep(Duration::from_millis(80));
+        assert!(!waiting.is_finished(), "one permit is out");
+        drop(held);
+        assert_eq!(
+            waiting.join().unwrap(),
+            Ok(()),
+            "the next set runs when the first ends"
+        );
+
+        let held = permits.acquire(&first).unwrap();
+        let waiting = {
+            let (permits, gate) = (Arc::clone(&permits), Arc::clone(&second));
+            thread::spawn(move || permits.acquire(&gate).map(drop))
+        };
+        sleep(Duration::from_millis(50));
+        second.halt(DirectUnpackDiscard::DamagedVolume);
+        assert_eq!(
+            waiting.join().unwrap(),
+            Err(DirectUnpackDiscard::DamagedVolume)
+        );
+        drop(held);
+        assert!(
+            permits.acquire(&third).is_ok(),
+            "the permit of a set that was halted is not lost"
+        );
+    }
+
+    #[test]
     fn finish_told_to_stop_halts_a_busy_thread_and_removes_what_it_made() {
-        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/e2e/dod4-stored-multivolume");
         let scratch =
             std::env::temp_dir().join(format!("fusenet-direct-finish-{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
-        let staging = scratch.join("extracted");
-        let plan = named(&[
-            "archive.part1.rar",
-            "archive.part2.rar",
-            "archive.part3.rar",
-            "archive.part4.rar",
-        ])
-        .unwrap();
+        let staging = scratch.join("early-0");
         let (events, _heard) = broadcast::channel(16);
         let arrived = (1..=4)
-            .map(|n| (n - 1, fixture.join(format!("archive.part{n}.rar"))))
+            .map(|n| Arrival {
+                number: n - 1,
+                file: file(n),
+                path: fixture(STORED, &format!("archive.part{n}.rar")),
+            })
             .collect();
         let direct = DirectUnpack::start(
-            plan,
+            "archive.part1.rar".to_owned(),
+            4,
             Settings {
                 staging: staging.clone(),
                 password: None,
@@ -571,6 +993,7 @@ mod tests {
             },
             arrived,
             events,
+            Permits::new(),
         )
         .unwrap();
         direct.pause();

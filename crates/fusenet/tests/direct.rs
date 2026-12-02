@@ -148,11 +148,16 @@ fn files_under_except_scratch(dir: &Path) -> usize {
         .sum()
 }
 
-fn staging(rig: &Rig, handle: &JobHandle) -> PathBuf {
+/// Where the unpacker of set `set` of the job makes its files.
+fn early(rig: &Rig, handle: &JobHandle, set: usize) -> PathBuf {
     rig.scratch
         .work()
         .join(handle.id().to_string())
-        .join("extracted")
+        .join(format!("early-{set}"))
+}
+
+fn staging(rig: &Rig, handle: &JobHandle) -> PathBuf {
+    early(rig, handle, 0)
 }
 
 /// Every file of the output holds what the fixture's `expected.sha256` says, and nothing else is
@@ -193,7 +198,7 @@ fn discarded(events: &[JobEvent]) -> Vec<DirectUnpackDiscard> {
     events
         .iter()
         .filter_map(|event| match event {
-            JobEvent::DirectUnpackDiscarded { reason } => Some(*reason),
+            JobEvent::DirectUnpackDiscarded { reason, .. } => Some(*reason),
             _ => None,
         })
         .collect()
@@ -223,15 +228,25 @@ struct Course {
     /// The same for the first moment an entry was a finished file, which only some sets have
     /// before their last volume.
     when_an_entry_was_done: Option<Progress>,
+    /// For each set of the post in turn, the job's progress at the first moment its unpacker had
+    /// begun on an entry.
+    when_each_set_began: Vec<Option<Progress>>,
 }
 
 /// Runs the job on a slow server and looks, until the job is over, for the first file to appear
 /// in its staging directory.
 async fn watch(rig: &Rig, options: JobOptions) -> Course {
+    watch_sets(rig, options, 1).await
+}
+
+/// Like [`watch`], for a post of `sets` sets: each has a directory of its own.
+async fn watch_sets(rig: &Rig, options: JobOptions, sets: usize) -> Course {
     let handle = rig.engine.submit(rig.nzb(), options).await.unwrap();
     let events = handle.events();
     let progress = handle.progress();
     let staging = staging(rig, &handle);
+    let directories: Vec<PathBuf> = (0..sets).map(|set| early(rig, &handle, set)).collect();
+    let mut when_each_set_began: Vec<Option<Progress>> = vec![None; sets];
     let (mut when_unpacked, mut when_an_entry_was_done) = (None, None);
     let result = {
         let finished = handle.wait();
@@ -245,6 +260,11 @@ async fn watch(rig: &Rig, options: JobOptions) -> Course {
                     if when_unpacked.is_none() && files_under(&staging) > 0 {
                         when_unpacked = Some(now());
                     }
+                    for (began, directory) in when_each_set_began.iter_mut().zip(&directories) {
+                        if began.is_none() && files_under(directory) > 0 {
+                            *began = Some(now());
+                        }
+                    }
                     if when_an_entry_was_done.is_none() && files_under_except_scratch(&staging) > 0 {
                         when_an_entry_was_done = Some(now());
                     }
@@ -257,6 +277,7 @@ async fn watch(rig: &Rig, options: JobOptions) -> Course {
         events: drain(events).await,
         when_unpacked,
         when_an_entry_was_done,
+        when_each_set_began,
     }
 }
 
@@ -458,31 +479,213 @@ async fn a_volume_whose_data_is_wrong_is_found_by_the_archive_and_the_set_is_rep
     assert_output_is(&rig, &expected(&e2e_dir(case)));
 }
 
+/// The files of an obfuscated fixture as a poster who hides names would post them, each under the
+/// random name `mapping.txt` gives it, with the PAR2 index first and the volumes in order: the
+/// order an unpacker can use. Also what each real name was changed to.
+fn obfuscated(case: &str, index_first: bool) -> (ArticleSource, BTreeMap<String, String>) {
+    let dir = e2e_dir(case);
+    let mapping: BTreeMap<String, String> = std::fs::read_to_string(dir.join("mapping.txt"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let (hidden, real) = line.split_once(' ').unwrap();
+            (real.to_owned(), hidden.to_owned())
+        })
+        .collect();
+    let rank = |real: &str| {
+        let par2 = real.ends_with(".par2");
+        let index = real == "archive.par2";
+        match (par2, index, index_first) {
+            (_, true, true) => 0,
+            (false, ..) => 1,
+            (true, false, true) => 2,
+            (_, true, false) => 3,
+            (true, false, false) => 2,
+        }
+    };
+    let mut reals: Vec<&String> = mapping.keys().collect();
+    reals.sort_by_key(|real| (rank(real), real.to_string()));
+    let files = reals
+        .into_iter()
+        .map(|real| {
+            let hidden = &mapping[real];
+            (hidden.clone(), std::fs::read(dir.join(hidden)).unwrap())
+        })
+        .collect();
+    (source_of(files), mapping)
+}
+
 #[tokio::test]
-async fn an_obfuscated_post_is_unpacked_after_the_download() {
+async fn an_obfuscated_post_is_unpacked_while_its_last_volume_downloads() {
     let case = "dod3-obfuscated-rar";
-    let rig = Rig::plain(fixture(case, &[])).await;
-    let (result, events) = rig.run_observed(PostProcess::Unpack).await;
-    let report = result.unwrap();
-    assert!(!report.direct_unpack);
-    assert!(started(&events).is_empty() && discarded(&events).is_empty());
+    let (source, _) = obfuscated(case, true);
+    let rig = Rig::start(source, slow(), false, 4).await;
+    let course = watch(&rig, rig.options(PostProcess::Unpack)).await;
+    let report = assert_unpacked_early(&course, "archive.part1.rar", false);
     assert_eq!(report.extracted_files, 3);
+    assert_eq!(report.damaged_files, 0);
+    assert!(report.repair.is_none());
     assert_output_is(&rig, &expected(&e2e_dir(case)));
 }
 
 #[tokio::test]
-async fn a_post_with_two_archives_is_unpacked_after_the_download() {
-    let single = std::fs::read(rar_dir("rar5-stored").join("archive.rar")).unwrap();
-    let mut files = read_dir_files(&e2e_dir("dod4-stored-multivolume"));
-    files.insert(4, ("sample.rar".to_owned(), single));
-    let rig = Rig::plain(source_of(files)).await;
+async fn an_obfuscated_post_whose_par2_data_comes_last_is_unpacked_with_the_same_files() {
+    // The volumes are all down before anything says what they are. Matching them afterwards
+    // is not a different way to a different result.
+    let case = "dod3-obfuscated-rar";
+    let (source, _) = obfuscated(case, false);
+    let rig = Rig::start(source, slow(), false, 4).await;
     let (result, events) = rig.run_observed(PostProcess::Unpack).await;
     let report = result.unwrap();
-    assert!(!report.direct_unpack);
-    assert!(started(&events).is_empty() && discarded(&events).is_empty());
-    let two_archives = expected(&e2e_dir("dod4-stored-multivolume")).len()
-        + expected(&rar_dir("rar5-stored")).len();
-    assert_eq!(report.extracted_files as usize, two_archives);
+    assert_eq!(report.extracted_files, 3);
+    assert_eq!(report.damaged_files, 0);
+    assert_eq!(
+        started(&events).len() as u32,
+        u32::from(report.direct_unpack)
+    );
+    assert!(discarded(&events).is_empty());
+    assert_output_is(&rig, &expected(&e2e_dir(case)));
+}
+
+#[tokio::test]
+async fn an_obfuscated_post_with_a_damaged_volume_is_repaired_and_unpacked_after_the_download() {
+    let case = "dod3-obfuscated-rar";
+    let (source, hidden) = obfuscated(case, true);
+    let lost = ids(&source, &hidden["archive.part3.rar"])[2].clone();
+    let faults = Faults {
+        missing: [lost].into(),
+        ..slow()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let (result, events) = rig.run_observed(PostProcess::Unpack).await;
+    let report = result.unwrap();
+    assert!(!report.direct_unpack, "a damaged volume is repaired first");
+    assert_eq!(report.damaged_files, 1);
+    assert!(report.repair.is_some());
+    assert_eq!(report.extracted_files, 3);
+    assert_eq!(
+        discarded(&events).len(),
+        started(&events).len(),
+        "whatever was begun was not used"
+    );
+    assert_output_is(&rig, &expected(&e2e_dir(case)));
+}
+
+/// A stored multi-volume set with its PAR2 data, and a second set, of compressed volumes with no
+/// PAR2 data, named so that the two are different sets.
+const SUBS: [&str; 3] = ["subs.part01.rar", "subs.part02.rar", "subs.part03.rar"];
+
+fn two_sets() -> ArticleSource {
+    let mut files = read_dir_files(&e2e_dir("dod4-stored-multivolume"));
+    let subs = read_dir_files(&e2e_dir("dod9-rar5-compressed"));
+    let (first, par2): (Vec<_>, Vec<_>) = files
+        .drain(..)
+        .partition(|(name, _)| !name.ends_with(".par2"));
+    files.extend(first);
+    for (from, to) in [
+        "archive.part01.rar",
+        "archive.part02.rar",
+        "archive.part03.rar",
+    ]
+    .into_iter()
+    .zip(SUBS)
+    {
+        let (_, bytes) = subs.iter().find(|(name, _)| name == from).unwrap();
+        files.push((to.to_owned(), bytes.clone()));
+    }
+    files.extend(par2);
+    source_of(files)
+}
+
+fn two_sets_expected() -> BTreeMap<String, [u8; 32]> {
+    let mut want = expected(&e2e_dir("dod4-stored-multivolume"));
+    want.extend(expected(&e2e_dir("dod9-rar5-compressed")));
+    want
+}
+
+#[tokio::test]
+async fn two_sets_of_one_post_are_each_unpacked_before_their_last_volume_arrives() {
+    let rig = Rig::start(two_sets(), slow(), false, 4).await;
+    let course = watch_sets(&rig, rig.options(PostProcess::Unpack), 2).await;
+    let report = course.result.as_ref().unwrap().clone();
+    assert_eq!(
+        started(&course.events),
+        ["archive.part1.rar", "subs.part01.rar"]
+    );
+    for (set, began) in course.when_each_set_began.iter().enumerate() {
+        assert_before_the_end(began, &format!("an entry of set {set} was begun"));
+    }
+    assert!(discarded(&course.events).is_empty());
+    assert!(report.direct_unpack);
+    assert_eq!(report.extracted_files, 3 + 2);
+    assert_eq!(report.damaged_files, 0);
+    assert_output_is(&rig, &two_sets_expected());
+}
+
+#[tokio::test]
+async fn a_damaged_volume_in_one_of_two_sets_sends_only_that_set_to_the_unpacking_after_the_download()
+ {
+    let source = two_sets();
+    let lost = ids(&source, "archive.part3.rar")[2].clone();
+    let faults = Faults {
+        missing: [lost].into(),
+        ..slow()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let course = watch_sets(&rig, rig.options(PostProcess::Unpack), 2).await;
+    let report = course.result.as_ref().unwrap().clone();
+    assert_before_the_end(
+        &course.when_each_set_began[1],
+        "an entry of the clean set was begun",
+    );
+    assert!(report.direct_unpack, "the clean set's files are used");
+    assert_eq!(report.damaged_files, 1);
+    assert!(report.repair.is_some());
+    assert_eq!(report.extracted_files, 3 + 2);
+    assert_eq!(
+        discarded(&course.events),
+        [DirectUnpackDiscard::DamagedVolume]
+    );
+    let named: Vec<String> = course
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::DirectUnpackDiscarded { archive, .. } => Some(archive.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(named, ["archive.part1.rar"]);
+    assert!(started(&course.events).contains(&"subs.part01.rar".to_owned()));
+    assert_output_is(&rig, &two_sets_expected());
+}
+
+#[tokio::test]
+async fn a_set_that_cannot_be_repaired_fails_the_job_and_leaves_no_early_files_of_the_other() {
+    let source = two_sets();
+    let lost = ids(&source, "subs.part02.rar")[0].clone();
+    let faults = Faults {
+        missing: [lost].into(),
+        ..slow()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let work = rig.scratch.work().join(handle.id().to_string());
+    let first = early(&rig, &handle, 0);
+    let second = early(&rig, &handle, 1);
+    until("the first set to be unpacked", || files_under(&first) > 0).await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Incomplete { .. })
+    ));
+    assert!(work.join("files").is_dir(), "the download is kept");
+    assert!(
+        !first.exists() && !second.exists(),
+        "the unpacked copies are not left beside it"
+    );
 }
 
 #[tokio::test]
@@ -559,7 +762,7 @@ async fn a_wrong_or_missing_password_is_reported_after_the_download_as_it_always
         let work = rig.scratch.work().join(id.to_string());
         assert!(work.is_dir(), "a failed job keeps its files");
         assert!(
-            !work.join("extracted").exists(),
+            !work.join("early-0").exists() && !work.join("extracted").exists(),
             "nothing the unpacker made is left"
         );
     }
@@ -696,7 +899,7 @@ async fn an_interrupted_job_leaves_no_unpacked_files_for_the_next_run_to_trust()
         .await
         .unwrap();
     let work = rig.scratch.work().join(handle.id().to_string());
-    let unpacked = work.join("extracted");
+    let unpacked = work.join("early-0");
     until("an entry to be begun", || files_under(&unpacked) > 0).await;
     rig.engine.clone().shutdown().await;
     assert!(matches!(
@@ -704,7 +907,7 @@ async fn an_interrupted_job_leaves_no_unpacked_files_for_the_next_run_to_trust()
         Err(JobError::Interrupted { .. })
     ));
     assert!(work.is_dir());
-    assert!(!work.join("extracted").exists());
+    assert!(!work.join("early-0").exists() && !work.join("extracted").exists());
 }
 
 #[tokio::test]
@@ -720,7 +923,7 @@ async fn a_job_that_was_interrupted_is_finished_by_the_next_run() {
         .scratch
         .work()
         .join(first.id().to_string())
-        .join("extracted");
+        .join("early-0");
     until("an entry to be begun", || files_under(&unpacked) > 0).await;
     rig.engine.clone().shutdown().await;
     let _ = patiently(first.wait()).await;
