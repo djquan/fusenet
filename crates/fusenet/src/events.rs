@@ -1,0 +1,263 @@
+//! What a running job tells its observers: a progress snapshot and a stream of events.
+
+use fusenet_yenc::DecodeError;
+
+use crate::ids::{FileIndex, SegmentIndex, ServerId};
+use crate::options::PostProcess;
+use crate::state::JobState;
+
+/// A snapshot of a job, cheap to read at any time through
+/// [`JobHandle::progress`](crate::JobHandle::progress).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct Progress {
+    /// Where the job is.
+    pub state: JobState,
+    /// The size of the files in decoded bytes. An estimate built from the NZB until the first
+    /// article of each file reports the real size.
+    pub bytes_total: u64,
+    /// Decoded bytes written to disk.
+    pub bytes_done: u64,
+    /// Decoded bytes per second, smoothed over a few seconds.
+    pub bytes_per_sec: u64,
+    /// Segments the job fetches, plus the numbers the NZB lists as missing from the start.
+    pub segments_total: u32,
+    /// Segments written to disk.
+    pub segments_done: u32,
+    /// Segments that could not be fetched or were rejected.
+    pub segments_missing: u32,
+    /// Connections that are open right now.
+    pub connections_active: u16,
+    /// How far verification, repair or extraction has come. Always `None` until those stages
+    /// exist.
+    pub stage_fraction: Option<f32>,
+}
+
+impl Progress {
+    pub(crate) fn new(state: JobState, bytes_total: u64, segments_total: u32) -> Self {
+        Self {
+            state,
+            bytes_total,
+            bytes_done: 0,
+            bytes_per_sec: 0,
+            segments_total,
+            segments_done: 0,
+            segments_missing: 0,
+            connections_active: 0,
+            stage_fraction: None,
+        }
+    }
+}
+
+/// Something that happened to a job. The events of one job arrive in the order they happened.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum JobEvent {
+    /// The job moved from one state to another.
+    StateChanged {
+        /// The state it left.
+        from: JobState,
+        /// The state it entered.
+        to: JobState,
+    },
+    /// A server cannot be used any more.
+    ServerUnavailable {
+        /// The server.
+        server: ServerId,
+        /// Why.
+        reason: ServerFailure,
+    },
+    /// A segment will not be in its file.
+    SegmentMissing {
+        /// The file the segment belongs to.
+        file: FileIndex,
+        /// The segment's position in the file.
+        segment: SegmentIndex,
+        /// Why it is missing.
+        reason: MissingReason,
+    },
+    /// A finished file got the name the article headers gave it, which differs from the NZB's.
+    FileRenamed {
+        /// The file.
+        file: FileIndex,
+        /// The name the NZB subject suggested.
+        from: String,
+        /// The name the file has now.
+        to: String,
+    },
+    /// Something the user may want to know that did not stop the job.
+    Warning(JobWarning),
+}
+
+/// A [`JobEvent::Warning`], typed so callers need not read prose.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum JobWarning {
+    /// The job asked for stages that do not exist yet, so only the download ran.
+    PostProcessingUnavailable {
+        /// What the job asked for.
+        requested: PostProcess,
+    },
+    /// The NZB parsed, but the parser had to drop or repair items.
+    NzbRepaired {
+        /// How many items it dropped or repaired.
+        warnings: usize,
+    },
+    /// An article's file name cannot be one path component, so the file got a generated name.
+    UnsafeFileName {
+        /// The file.
+        file: FileIndex,
+    },
+    /// The articles of one file disagreed about its name or size, and the minority was
+    /// rejected.
+    DisputedFileLayout {
+        /// The file.
+        file: FileIndex,
+        /// How many segments the majority outvoted.
+        rejected_segments: u32,
+    },
+    /// An article decoded to more bytes than the NZB's size for it implied, so it was fetched
+    /// again into a larger buffer.
+    ArticleLargerThanListed {
+        /// The file.
+        file: FileIndex,
+        /// The segment.
+        segment: SegmentIndex,
+    },
+    /// A connection ended and was not replaced.
+    ConnectionLost {
+        /// The server.
+        server: ServerId,
+        /// Why.
+        failure: ServerFailure,
+    },
+    /// An observer fell behind, so events were dropped. State is still correct in
+    /// [`Progress`].
+    EventsDropped {
+        /// How many events it missed.
+        count: u64,
+    },
+}
+
+/// Why a server cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ServerFailure {
+    /// The server refused the login.
+    #[error("authentication failed: {0}")]
+    AuthFailed(String),
+    /// The server has no room for another connection.
+    #[error("connection limit reached: {0}")]
+    ConnectionLimit(String),
+    /// Connecting, the TLS handshake, or an established connection failed in a way that might
+    /// pass: timeout, reset, a 400 reply.
+    #[error("unreachable: {0}")]
+    Unreachable(String),
+    /// The server or the configuration is wrong in a way a retry cannot fix.
+    #[error("protocol failure: {0}")]
+    Protocol(String),
+}
+
+/// Why a segment is not in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MissingReason {
+    /// The server answered that it does not have the article.
+    ArticleNotFound,
+    /// The article arrived but is damaged or cannot be placed.
+    Corrupt(CorruptReason),
+    /// The article contradicted the name or size the other articles of its file agreed on.
+    Outlier,
+}
+
+/// What is wrong with an article that arrived.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CorruptReason {
+    /// The body is not yEnc.
+    NoYencHeader,
+    /// A `=ybegin`, `=ypart` or `=yend` line is malformed.
+    BadHeader,
+    /// The decoded size differs from the declared one.
+    SizeMismatch,
+    /// The CRC32 does not match.
+    CrcMismatch,
+    /// The body ended before the article did.
+    Truncated,
+    /// The data lines are malformed.
+    BadData,
+    /// The part is larger than the largest article the engine accepts.
+    TooLarge,
+    /// The part's byte range does not fit the file it claims to belong to.
+    BadRange,
+    /// A file made of several segments has an article without a `=ypart` line, so nothing says
+    /// where its bytes go.
+    Unplaceable,
+}
+
+impl From<&DecodeError> for CorruptReason {
+    fn from(error: &DecodeError) -> Self {
+        match error {
+            DecodeError::NoHeader => Self::NoYencHeader,
+            DecodeError::BadHeader { .. } => Self::BadHeader,
+            DecodeError::OutputTooSmall { .. } => Self::TooLarge,
+            DecodeError::SizeMismatch { .. } => Self::SizeMismatch,
+            DecodeError::CrcMismatch { .. } => Self::CrcMismatch,
+            DecodeError::Truncated => Self::Truncated,
+            DecodeError::TrailingAfterTerminator | DecodeError::DanglingEscape => Self::BadData,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_decode_error_maps_to_a_reason() {
+        let cases = [
+            (DecodeError::NoHeader, CorruptReason::NoYencHeader),
+            (
+                DecodeError::BadHeader {
+                    line: fusenet_yenc::HeaderLine::Part,
+                },
+                CorruptReason::BadHeader,
+            ),
+            (
+                DecodeError::OutputTooSmall {
+                    needed: 9,
+                    capacity: 1,
+                },
+                CorruptReason::TooLarge,
+            ),
+            (
+                DecodeError::SizeMismatch {
+                    expected: 1,
+                    actual: 2,
+                },
+                CorruptReason::SizeMismatch,
+            ),
+            (
+                DecodeError::CrcMismatch {
+                    expected: 1,
+                    actual: 2,
+                },
+                CorruptReason::CrcMismatch,
+            ),
+            (DecodeError::Truncated, CorruptReason::Truncated),
+            (DecodeError::TrailingAfterTerminator, CorruptReason::BadData),
+            (DecodeError::DanglingEscape, CorruptReason::BadData),
+        ];
+        for (error, want) in cases {
+            assert_eq!(CorruptReason::from(&error), want, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_new_progress_has_done_nothing() {
+        let progress = Progress::new(JobState::Queued, 10, 2);
+        assert_eq!((progress.bytes_total, progress.segments_total), (10, 2));
+        assert_eq!(progress.bytes_done + u64::from(progress.segments_done), 0);
+        assert_eq!(progress.stage_fraction, None);
+    }
+}

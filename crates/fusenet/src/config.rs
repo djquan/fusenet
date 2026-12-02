@@ -1,0 +1,250 @@
+//! Engine configuration and its validation.
+
+use std::num::NonZeroU64;
+use std::path::PathBuf;
+
+pub use fusenet_nntp::{Credentials, TlsMode, TlsRoots};
+
+use crate::ids::ServerId;
+
+/// What an [`Engine`](crate::Engine) needs before it can download anything.
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// The usenet servers to fetch from. This version fetches from exactly one.
+    pub servers: Vec<ServerConfig>,
+    /// Where in-progress jobs live, one directory per job.
+    pub work_dir: PathBuf,
+    /// Cap on the download speed. Not supported yet: setting it makes [`Engine::new`] fail.
+    ///
+    /// [`Engine::new`]: crate::Engine::new
+    pub rate_limit: Option<ByteRate>,
+}
+
+/// One usenet server.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// A DNS name or an IP address. With TLS it is also the name the certificate must match.
+    pub host: String,
+    /// The TCP port, 563 for implicit TLS and 119 for plain text.
+    pub port: u16,
+    /// Implicit TLS or none. STARTTLS is not supported.
+    pub tls: TlsMode,
+    /// Which certificates make the server trusted. The platform's roots by default.
+    pub tls_roots: TlsRoots,
+    /// The login, if the server wants one.
+    pub credentials: Option<Credentials>,
+    /// How many connections the engine may open to this server. Must not be zero.
+    pub max_connections: u16,
+    /// 0 is a primary server; higher values are fill servers tried only when a lower one lacks
+    /// the article. With a single server it makes no difference.
+    pub priority: u8,
+    /// Commands in flight per connection. Only 1 is supported yet.
+    pub pipeline_depth: u8,
+}
+
+impl ServerConfig {
+    /// A server on `host` and `port` with implicit TLS against the platform's roots, no login,
+    /// ten connections, priority 0 and no pipelining.
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+            tls: TlsMode::Implicit,
+            tls_roots: TlsRoots::Platform,
+            credentials: None,
+            max_connections: 10,
+            priority: 0,
+            pipeline_depth: 1,
+        }
+    }
+}
+
+/// A download speed limit in bytes per second. Never zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ByteRate(NonZeroU64);
+
+impl ByteRate {
+    /// `None` for zero, which would mean "never download".
+    pub fn new(bytes_per_second: u64) -> Option<Self> {
+        NonZeroU64::new(bytes_per_second).map(Self)
+    }
+
+    /// The limit in bytes per second.
+    pub fn bytes_per_second(self) -> u64 {
+        self.0.get()
+    }
+}
+
+/// Why [`Engine::new`](crate::Engine::new) refused a [`Config`]. Options that are not
+/// implemented yet are errors here, not settings that silently do nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// `servers` is empty.
+    #[error("no server is configured")]
+    NoServers,
+    /// More than one server is configured.
+    #[error("{count} servers are configured, but fetching from more than one is not supported yet")]
+    MultipleServers {
+        /// How many servers the config lists.
+        count: usize,
+    },
+    /// A server may open no connections at all.
+    #[error("server {server} allows no connections")]
+    NoConnections {
+        /// The offending server.
+        server: ServerId,
+    },
+    /// `rate_limit` is set.
+    #[error("limiting the download rate is not supported yet")]
+    RateLimitUnsupported,
+    /// `pipeline_depth` is not 1.
+    #[error("server {server} asks for a pipeline depth of {depth}; only 1 is supported yet")]
+    PipeliningUnsupported {
+        /// The offending server.
+        server: ServerId,
+        /// The depth it asked for.
+        depth: u8,
+    },
+    /// The host is empty.
+    #[error("server {server} has no host name")]
+    NoHost {
+        /// The offending server.
+        server: ServerId,
+    },
+    /// The login contains a control character, which would end an NNTP command early.
+    #[error("the login of server {server} contains a control character")]
+    InvalidCredentials {
+        /// The offending server.
+        server: ServerId,
+    },
+    /// TLS cannot be set up for the server: the host is not a valid TLS name, or the trust roots
+    /// are unusable.
+    #[error("server {server} cannot use TLS: {reason}")]
+    Tls {
+        /// The offending server.
+        server: ServerId,
+        /// What went wrong.
+        reason: String,
+    },
+}
+
+impl Config {
+    /// Checks everything that does not need the network.
+    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        if self.rate_limit.is_some() {
+            return Err(ConfigError::RateLimitUnsupported);
+        }
+        match self.servers.len() {
+            0 => return Err(ConfigError::NoServers),
+            1 => {}
+            count => return Err(ConfigError::MultipleServers { count }),
+        }
+        for (position, server) in self.servers.iter().enumerate() {
+            let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
+            if server.host.trim().is_empty() {
+                return Err(ConfigError::NoHost { server: id });
+            }
+            if server.max_connections == 0 {
+                return Err(ConfigError::NoConnections { server: id });
+            }
+            if server.pipeline_depth != 1 {
+                return Err(ConfigError::PipeliningUnsupported {
+                    server: id,
+                    depth: server.pipeline_depth,
+                });
+            }
+            let control = |text: &str| text.chars().any(char::is_control);
+            if let Some(login) = &server.credentials
+                && (control(&login.username) || control(&login.password))
+            {
+                return Err(ConfigError::InvalidCredentials { server: id });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(servers: Vec<ServerConfig>) -> Config {
+        Config {
+            servers,
+            work_dir: PathBuf::from("work"),
+            rate_limit: None,
+        }
+    }
+
+    fn server() -> ServerConfig {
+        ServerConfig::new("news.example", 563)
+    }
+
+    #[test]
+    fn a_single_plain_server_is_valid() {
+        assert_eq!(config(vec![server()]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn each_unsupported_or_nonsensical_setting_has_its_own_error() {
+        let with = |change: fn(&mut ServerConfig)| {
+            let mut s = server();
+            change(&mut s);
+            config(vec![s]).validate()
+        };
+        assert_eq!(config(vec![]).validate(), Err(ConfigError::NoServers));
+        assert_eq!(
+            config(vec![server(), server()]).validate(),
+            Err(ConfigError::MultipleServers { count: 2 })
+        );
+        assert_eq!(
+            with(|s| s.max_connections = 0),
+            Err(ConfigError::NoConnections {
+                server: ServerId::new(0)
+            })
+        );
+        assert_eq!(
+            with(|s| s.pipeline_depth = 4),
+            Err(ConfigError::PipeliningUnsupported {
+                server: ServerId::new(0),
+                depth: 4
+            })
+        );
+        assert_eq!(
+            with(|s| s.pipeline_depth = 0),
+            Err(ConfigError::PipeliningUnsupported {
+                server: ServerId::new(0),
+                depth: 0
+            })
+        );
+        assert_eq!(
+            with(|s| s.host = "  ".into()),
+            Err(ConfigError::NoHost {
+                server: ServerId::new(0)
+            })
+        );
+        assert_eq!(
+            with(|s| s.credentials = Some(Credentials::new("a\r\nQUIT", "x"))),
+            Err(ConfigError::InvalidCredentials {
+                server: ServerId::new(0)
+            })
+        );
+        let mut limited = config(vec![server()]);
+        limited.rate_limit = ByteRate::new(1_000_000);
+        assert_eq!(limited.validate(), Err(ConfigError::RateLimitUnsupported));
+    }
+
+    #[test]
+    fn a_fill_priority_on_the_only_server_changes_nothing_and_is_accepted() {
+        let mut only = server();
+        only.priority = 3;
+        assert_eq!(config(vec![only]).validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_rate_of_zero_is_not_a_rate() {
+        assert_eq!(ByteRate::new(0), None);
+        assert_eq!(ByteRate::new(5).map(ByteRate::bytes_per_second), Some(5));
+    }
+}
