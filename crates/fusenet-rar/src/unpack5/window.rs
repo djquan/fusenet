@@ -8,8 +8,11 @@ use std::io::{self, Write};
 /// more match arrives first. A match is at most 4100 bytes.
 const SLACK: usize = 8 * 1024;
 
-/// Matches of up to this many bytes are copied as one block of this size.
-const SMALL_COPY: usize = 16;
+/// Matches and literal runs of up to this many bytes are copied as one block of this size.
+pub(super) const SMALL_COPY: usize = 16;
+/// Matches of up to this many bytes, at least [`SMALL_COPY`] back, are copied in blocks of
+/// that size.
+const MEDIUM_COPY: usize = 64;
 
 /// The decoded history of one archive, or of one solid chain of entries.
 ///
@@ -75,16 +78,29 @@ impl Window {
         usize::try_from(self.total).map_or(self.dictionary, |t| t.min(self.dictionary))
     }
 
+    /// Appends the first `len` bytes of `data`, which may be up to [`SMALL_COPY`] bytes
+    /// longer: a short run is copied as one block of that size when `data` holds it. The caller
+    /// checks that `len` fits the room reserved.
     #[inline]
-    pub(super) fn put(&mut self, byte: u8) {
-        if let Some(slot) = self.buf.get_mut(self.pos) {
-            *slot = byte;
+    pub(super) fn put(&mut self, data: &[u8], len: usize) {
+        let n = self.buf.len();
+        let dst = self.pos;
+        if len <= SMALL_COPY
+            && dst + SMALL_COPY <= n
+            && let Some(block) = data.first_chunk::<SMALL_COPY>()
+        {
+            // As in `copy_match`, what lands past the run is not yet history.
+            self.buf[dst..dst + SMALL_COPY].copy_from_slice(block);
+            self.advance(len);
+            return;
         }
-        self.pos += 1;
-        if self.pos == self.buf.len() {
-            self.pos = 0;
+        let mut data = &data[..len];
+        while !data.is_empty() && n > 0 {
+            let (now, later) = data.split_at(data.len().min(n - self.pos));
+            self.buf[self.pos..self.pos + now.len()].copy_from_slice(now);
+            self.advance(now.len());
+            data = later;
         }
-        self.total += 1;
     }
 
     /// Appends `len` bytes copied from `dist` bytes back. `dist` may be smaller than `len`,
@@ -95,13 +111,19 @@ impl Window {
         let dst = self.pos;
         if dist <= dst && dst + len <= n {
             let src = dst - dist;
-            if len <= SMALL_COPY && dist >= SMALL_COPY && dst + SMALL_COPY <= n {
-                // Most matches are a few bytes. Copying a fixed block, which can run past the
-                // match, is cheaper than a call to `memmove`; what it writes beyond the match
-                // is not yet history, or is older than any distance the dictionary allows.
-                let mut block = [0u8; SMALL_COPY];
-                block.copy_from_slice(&self.buf[src..src + SMALL_COPY]);
-                self.buf[dst..dst + SMALL_COPY].copy_from_slice(&block);
+            if len <= MEDIUM_COPY && dist >= SMALL_COPY && dst + len + SMALL_COPY <= n {
+                // Most matches are short. Copying fixed blocks, which can run past the match,
+                // is cheaper than a call to `memmove`; what they write beyond the match is not
+                // yet history, or is older than any distance the dictionary allows. Each block
+                // is read whole before it is written, so a distance of a block or more never
+                // reads what this copy writes.
+                let mut done = 0;
+                while done < len {
+                    let mut block = [0u8; SMALL_COPY];
+                    block.copy_from_slice(&self.buf[src + done..src + done + SMALL_COPY]);
+                    self.buf[dst + done..dst + done + SMALL_COPY].copy_from_slice(&block);
+                    done += SMALL_COPY;
+                }
             } else if dist >= len {
                 self.buf.copy_within(src..src + len, dst);
             } else {
@@ -114,25 +136,34 @@ impl Window {
                 }
             }
         } else {
+            // The source or the destination wraps. Copy in pieces that do not, and that end
+            // before the destination starts, so none reads what it writes.
             let mut from = if dst >= dist {
                 dst - dist
             } else {
                 dst + n - dist
             };
             let mut to = dst;
-            for _ in 0..len {
-                self.buf[to] = self.buf[from];
-                from += 1;
-                if from == n {
-                    from = 0;
-                }
-                to += 1;
-                if to == n {
-                    to = 0;
-                }
+            let mut left = len;
+            while left > 0 {
+                let chunk = left.min(n - from).min(n - to).min(dist);
+                self.buf.copy_within(from..from + chunk, to);
+                from = if from + chunk == n { 0 } else { from + chunk };
+                to = if to + chunk == n { 0 } else { to + chunk };
+                left -= chunk;
             }
         }
-        self.pos = (dst + len) % n.max(1);
+        self.advance(len);
+    }
+
+    /// Moves past `len` bytes just written. A write is far shorter than the ring, so it wraps
+    /// at most once.
+    #[inline]
+    fn advance(&mut self, len: usize) {
+        self.pos += len;
+        if self.pos >= self.buf.len() {
+            self.pos -= self.buf.len();
+        }
         self.total += len as u64;
     }
 
@@ -201,7 +232,7 @@ mod tests {
             let roll = xorshift(&mut rng) % 10;
             if roll < 4 || w.max_distance() == 0 {
                 let b = xorshift(&mut rng) as u8;
-                w.put(b);
+                w.put(&[b], 1);
                 m.put(b);
             } else {
                 let dist_cap = w.max_distance();
@@ -235,7 +266,7 @@ mod tests {
     fn single_byte_pattern_repeats() {
         let mut w = Window::new(16);
         w.reserve(100).unwrap();
-        w.put(7);
+        w.put(&[7], 1);
         w.copy_match(1, 9);
         let mut out = Vec::new();
         w.read_into(0, 10, &mut out);
@@ -247,7 +278,7 @@ mod tests {
         let mut w = Window::new(16);
         w.reserve(100_000).unwrap();
         for i in 0..16u8 {
-            w.put(i);
+            w.put(&[i], 1);
         }
         assert_eq!(w.max_distance(), 16);
         w.copy_match(16, 4);
@@ -256,7 +287,7 @@ mod tests {
         assert_eq!(out, [0, 1, 2, 3]);
         // The dictionary, not the longer ring, bounds the distance.
         for _ in 0..100 {
-            w.put(9);
+            w.put(&[9], 1);
         }
         assert_eq!(w.max_distance(), 16);
     }
@@ -266,7 +297,7 @@ mod tests {
         let mut w = Window::new(1 << 20);
         w.reserve(10).unwrap();
         for i in 0..10u8 {
-            w.put(i);
+            w.put(&[i], 1);
         }
         w.reserve(1000).unwrap();
         w.copy_match(10, 30);
@@ -281,7 +312,7 @@ mod tests {
     fn reset_forgets_history() {
         let mut w = Window::new(64);
         w.reserve(64).unwrap();
-        w.put(1);
+        w.put(&[1], 1);
         w.reset();
         assert_eq!(w.total(), 0);
         assert_eq!(w.max_distance(), 0);
@@ -293,7 +324,7 @@ mod tests {
         w.reserve(100_000).unwrap();
         let ring = 8 + SLACK;
         for i in 0..ring as u64 + 4 {
-            w.put(i as u8);
+            w.put(&[i as u8], 1);
         }
         let mut out = Vec::new();
         w.write_to(ring as u64 - 2, 6, &mut out).unwrap();

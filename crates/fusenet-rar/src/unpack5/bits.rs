@@ -18,10 +18,6 @@ impl BitReader {
         Self { data, pos: 0, end }
     }
 
-    pub(super) fn into_data(self) -> Vec<u8> {
-        self.data
-    }
-
     /// True once every bit of the block has been consumed.
     #[inline]
     pub(super) fn at_end(&self) -> bool {

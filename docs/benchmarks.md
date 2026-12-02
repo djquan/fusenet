@@ -11,7 +11,7 @@ What fusenet costs and how fast it is, measured on one machine, with the command
 | Machine | Apple M4 Max, 12 performance and 4 efficiency cores, 64 GiB, internal SSD (APFS) |
 | OS | macOS 27.2.1 (26B131) |
 | Rust | 1.98.0, release profile of the workspace |
-| fusenet | the pipelining branch (`28ca140`); for the end-to-end comparison, that branch with commit `3db4234` (the GF SIMD kernels and the DoD 7 fix) applied, so repair runs on the SIMD kernels. Both are merged in the commit that adds this document. The [unpacking while downloading](#unpacking-while-downloading) numbers (M12, 2026-12-02) are from `26d603f` ("base") against the same tree plus the commits of that milestone (`b20191a`). |
+| fusenet | the pipelining branch (`28ca140`); for the end-to-end comparison, that branch with commit `3db4234` (the GF SIMD kernels and the DoD 7 fix) applied, so repair runs on the SIMD kernels. Both are merged in the commit that adds this document. The [unpacking while downloading](#unpacking-while-downloading) numbers (M12, 2026-12-02) are from `26d603f` ("base") against the same tree plus the commits of that milestone (`b20191a`). The [RAR 5.0 on more than one core](#rar-50-on-more-than-one-core) numbers (M14a, 2026-12-02) are from `c3bee21` ("base") against `63b8008`. |
 | SABnzbd | 5.1.3 (macOS app), its own par2cmdline-turbo 1.4.0 and its own unrar |
 | NZBGet | 26.3 (Homebrew), `UnrarCmd` set to unrar 7.23 |
 | par2cmdline-turbo | 1.5.0 (for the PAR2 repair row, from M10b) |
@@ -28,8 +28,8 @@ The machine was shared: other agents' builds and fuzzers ran at the same time. E
 | PAR2 verify disk-bound on SSD | About 800 MiB/s for one file, 98% of the single-thread MD5 ceiling; about 6 GiB/s for 8 files (M6, 2026-12-01, one criterion run) | Met for many files; one large file is bound by MD5 on one core, not by the disk. |
 | PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | 10 GiB in 10 files, 5 MiB slices, 102 of 2040 slices zeroed, 128 recovery blocks; verify + repair + verify from the page cache, 16 threads each. Median wall time fusenet against par2cmdline-turbo 1.5.0 in three campaigns: 16.7 s vs 30.7 s (3 runs each, load 8 to 56), 23.1 s vs 55.6 s (5 runs each, load 5 to 56), 41.1 s vs 69.0 s (3 runs each, load 8 to 22). Turbo used less CPU (103 to 178 s against 148 to 194 s). NEON `mul_acc` kernel 20.6 to 21.2 GiB/s on one thread, compute bound (M10b, 2026-12-02) | Met: 0.41x to 0.60x of turbo's wall time. The machine was never below load 4 during a full run, so no unloaded number exists. |
 | Resident memory flat, under 200 MB at 50 connections, whatever the NZB size | 50 GB post, 50 connections: peak 134 MB in each of 3 runs (133.6 to 134.2), level at about 132 MB from the fourth second on; 5 GB post: 54 to 87 MB (3 runs), which ends before the plateau | Met. See [Memory](#memory). |
-| Unpack while the post downloads (M12) | Compressed post, 1.11 GB on the wire, link paced to 1.01 Gbps: the time after the last article falls from 8.1 s to 1.5 s (median of 5 runs each), and the whole job from 16.9 s to 10.3 s. At 0.30 Gbps it falls from 7.9 s to 0.55 s. Over loopback the job takes 8.25 s before and 7.95 s after: the download ends in 0.17 s there, so there is nothing to hide the unpack in. See [Unpacking while downloading](#unpacking-while-downloading) | Met on a paced link. Loopback still loses to SABnzbd (6.25 s). |
-| RAR decompression within 1.5x of unrar | 1.08x to 1.37x unrar's wall time on M8b's corpora (2026-12-01, best of 7, noise 10 to 25%). On the 4 GB compressed post below: fusenet's extract stage 8.7 s against `unrar x` 5.4 s median (5.3 to 6.4, 3 runs), 1.6x | Met on M8b's corpora; missed on the large compressed post, where unrar uses two cores and fusenet one. See [the comparison](#end-to-end-comparison). |
+| Unpack while the post downloads (M12) | Compressed post, 1.11 GB on the wire, link paced to 1.01 Gbps: the time after the last article falls from 8.1 s to 1.5 s (median of 5 runs each), and the whole job from 16.9 s to 10.3 s. At 0.30 Gbps it falls from 7.9 s to 0.55 s. Over loopback the job takes 8.25 s before and 7.95 s after: the download ends in 0.17 s there, so there is nothing to hide the unpack in. See [Unpacking while downloading](#unpacking-while-downloading) | Met on a paced link. Over loopback it lost to SABnzbd (6.25 s) until M14a decoded RAR5 on three threads: 4.2 s against SABnzbd's 6.7 s. |
+| RAR decompression within 1.5x of unrar | 1.08x to 1.37x unrar's wall time on M8b's corpora (2026-12-01, best of 7, noise 10 to 25%). On the 4 GB compressed post: fusenet's extract stage 3.90 s median (3.71 to 4.27) against `unrar x` 5.35 s (5.25 to 5.40), 3 interleaved runs each, 0.73x; before M14a it was 8.3 to 8.5 s, 1.6x | Met. The decoder now uses up to three threads, about as much CPU as unrar (10.2 to 10.7 user s against 10.5 to 10.8). See [RAR 5.0 on more than one core](#rar-50-on-more-than-one-core). |
 | Startup to first byte under 2 s for a 100k-segment NZB | 200k-segment NZB (14 MB): `job` event 0.048 to 0.049 s after the process starts, first progress line with bytes 0.299 to 0.300 s (3 runs; progress is published every 250 ms, so the first byte came sooner) | Met, with twice the segments. |
 
 ## Pipelining
@@ -132,7 +132,7 @@ Load 7.2 to 14.0, the highest of the four. fusenet is 1% slower than SABnzbd by 
 | SABnzbd | **6.9** (6.7 to 7.0) | 13 (13 to 13) | 1533 (1533 to 1534) | download 0, post-processing 4 |
 | NZBGet | 9.1 (9.1 to 9.2) | 29 (29 to 29) | **53** (53 to 53) | download 1, unpack 5 |
 
-Load 5.8 to 8.2. **fusenet loses by 32%.** Two reasons, both measured: fusenet unpacks after the download where SABnzbd unpacks while it downloads (direct unpack), and fusenet's RAR5 decoder runs on one core where unrar uses two (`unrar x` on these volumes: 5.3 to 6.4 s wall, 10.6 to 11.0 s user, 3 runs). Per CPU second fusenet's decoder is the cheaper of the two; per wall second it is 1.6x slower on this input (1.4x against unrar's slowest run).
+Load 5.8 to 8.2. **fusenet loses by 32%.** Two reasons, both measured: fusenet unpacks after the download where SABnzbd unpacks while it downloads (direct unpack), and fusenet's RAR5 decoder runs on one core where unrar uses two (`unrar x` on these volumes: 5.3 to 6.4 s wall, 10.6 to 11.0 s user, 3 runs). Per CPU second fusenet's decoder is the cheaper of the two; per wall second it is 1.6x slower on this input (1.4x against unrar's slowest run). M14a decodes on three threads and turns this around: 4.2 s against SABnzbd's 6.7 s, see [RAR 5.0 on more than one core](#rar-50-on-more-than-one-core).
 
 #### 4. large (50 GB, ten 5 GB files, no archive)
 
@@ -152,12 +152,12 @@ The project's goal is at least as fast as SABnzbd in total wall time on every sc
 |---|---|---|
 | clean | Met: 4.7 s against 5.2 s | Met: 76 MB against 2588 MB |
 | missing | Tie within the spread (49.2 s against 48.6 s): not shown to be met | Met: 338 MB against 1170 MB |
-| compressed | **Missed**: 9.1 s against 6.9 s | Met: 93 MB against 1533 MB |
+| compressed | Met since M14a: 4.2 s (3.8 to 10.3) against 6.7 s (6.5 to 7.3), 5 runs each; 9.1 s against 6.9 s in the run above | Met: 96 MB against 1533 MB |
 | large | Tie within the spread (14.4 s against 13.8 s), both bound by the test server | Met: 65 MB against 572 MB |
 
-NZBGet uses the least memory everywhere and is the slowest everywhere but the compressed post, where it ties fusenet.
+NZBGet uses the least memory everywhere and is the slowest everywhere but the compressed post, where it tied fusenet before M14a.
 
-What would close the gaps, in order of payoff: unpack while downloading (the compressed post, and 1.7 s of the clean one), hash files while they are written so verify needs no second read (1.4 s of the clean post), and decode RAR5 on more than one core. The first was done in M12 and is measured next; the other two were not attempted.
+What would close the gaps, in order of payoff: unpack while downloading (the compressed post, and 1.7 s of the clean one), hash files while they are written so verify needs no second read (1.4 s of the clean post), and decode RAR5 on more than one core. The first was done in M12 and the last in M14a, both measured below; the second was not attempted here.
 
 ## Unpacking while downloading
 
@@ -181,7 +181,7 @@ The compressed post of the comparison: 4 GB of text, 6 volumes of 200 MiB, 1.11 
 
 **Verdict: faster where there is a link to hide the unpack in.** The time after the download drops by 5.4 times at 1 Gbps and by 14 times at 0.3 Gbps, and the whole job by 39% and 19%. The download itself is not slowed (8.76 s against 8.74 s, 1.014 against 1.017 Gbps), the output is the same bytes, and peak resident memory is the same (79 MB). Over loopback it is 0.3 s faster out of 8.25 (4%), and still 1.7 s behind SABnzbd.
 
-**Why the time after the download is 1.5 s and not 0.** The limiter is the decoder, which runs on one core at 145 MB of packed data per second (the base's extract stage: 7.68 s for 1,110,986,355 bytes, 4 GB out), and the unpacker starts on a volume only when the volume is whole, because that is when the file is final. At 1.01 Gbps (126.8 MB/s) volume 5 is whole at 5 x 213.05 MB / 126.8 = 8.40 s. The decoder, idle since it finished volume 4 at about 8.2 s, takes 209.7 MB / 145 = 1.45 s for it and then 43.6 MB / 145 = 0.30 s for volume 6, which is whole at 8.76 s: 8.40 + 1.45 + 0.30 = 10.15 s, and the job ended at 10.28 s (publishing the results takes the rest). At 0.30 Gbps (37.5 MB/s) volume 5 is whole at 28.4 s and volume 6 at 29.62 s, so volume 6 waits for the decoder to finish volume 5 at 29.85 s and ends at 30.15 s: the job ended at 30.24 s. Both predictions come from the base's decode speed and the volume sizes, and neither is a fit. So two things bound the number: the decode speed against the link (at 1 Gbps the decoder is only 14% faster than the line, so the work of the last volumes is never done early), and the volume as the unit (a volume's articles arrive over 1.6 s at 1 Gbps and none of its data is read until the last is in). A decoder on two cores or a reader that follows a volume as its articles land would shrink it. Neither was attempted.
+**Why the time after the download is 1.5 s and not 0.** The limiter is the decoder, which runs on one core at 145 MB of packed data per second (the base's extract stage: 7.68 s for 1,110,986,355 bytes, 4 GB out), and the unpacker starts on a volume only when the volume is whole, because that is when the file is final. At 1.01 Gbps (126.8 MB/s) volume 5 is whole at 5 x 213.05 MB / 126.8 = 8.40 s. The decoder, idle since it finished volume 4 at about 8.2 s, takes 209.7 MB / 145 = 1.45 s for it and then 43.6 MB / 145 = 0.30 s for volume 6, which is whole at 8.76 s: 8.40 + 1.45 + 0.30 = 10.15 s, and the job ended at 10.28 s (publishing the results takes the rest). At 0.30 Gbps (37.5 MB/s) volume 5 is whole at 28.4 s and volume 6 at 29.62 s, so volume 6 waits for the decoder to finish volume 5 at 29.85 s and ends at 30.15 s: the job ended at 30.24 s. Both predictions come from the base's decode speed and the volume sizes, and neither is a fit. So two things bound the number: the decode speed against the link (at 1 Gbps the decoder is only 14% faster than the line, so the work of the last volumes is never done early), and the volume as the unit (a volume's articles arrive over 1.6 s at 1 Gbps and none of its data is read until the last is in). A decoder on two cores or a reader that follows a volume as its articles land would shrink it. M14a did the first (below); its effect on a paced link was not measured.
 
 **What else was ruled out.** The saving, 6.6 s at 1 Gbps, is below the 7.7 s the extract stage took (no more time was saved than the unpack took). All 5 runs of the 1 Gbps and 3 of the 0.30 Gbps pairs say `direct_unpack` in the `completed` event, and the output hashes pass, so the work happened and was used. The base and a build with `--no-direct-unpack` (a 5-run campaign on the commit before the last fix, `fad4aa5`) took the same time after the download (7.98 s and 7.95 s, wall 16.73 s and 16.71 s), so lazy volumes cost nothing when no one overlaps them.
 
@@ -201,6 +201,66 @@ The compressed post of the comparison: 4 GB of text, 6 volumes of 200 MiB, 1.11 
 | | early unpack | 4.4 (4.4 to 4.4) | 5.3 (5.2 to 5.6) | 9.7 (9.6 to 10.0) |
 
 The download took as long with the unpacker beside it as without (4.4 s, 1.07 Gbps of wire bytes) when the machine was oversubscribed, and the early unpack still saved 3.1 s. This is oversubscription, not a core limit: the scheduler shared the cores fairly among about 50 runnable threads, so fusenet's threads each had a fraction of a core, which is what a machine with few cores gives. It is not a run on a 2 or 4 core machine, and a Linux box with `taskset` could still show a different tail. The harness's other agents' load was present in every run. The free-space check at submit counts the same bytes (the unpacked files and the volumes are on disk together at the end either way) so it is unchanged, but the unpacker's output now arrives while the download still needs room, so it stops and is discarded when the disk has less free than the rest of the download needs and 64 MiB over.
+
+## RAR 5.0 on more than one core
+
+M14a, 2026-12-02. The RAR5 decoder ran on one core and `unrar` on about two, which made fusenet's extract stage 1.6x unrar's on the compressed post and lost the loopback comparison to SABnzbd. Base `c3bee21`, new `63b8008`.
+
+**Where the time went.** `samply` at 2000 Hz on the base, extracting the compressed post to a sink (`crates/fusenet-rar/examples/extract.rs` with `-`), one run, load about 17: decoding symbols (Huffman codes, bit reads, lengths and distances) about 60%, copying matches 36% (`copy_match` 28.7%, `memmove` 7.2%), CRC32 0.6%, building tables 0.4%, no filters. Writing the file adds about 0.3 s (7.75 s to a sink, 8.07 to 8.10 s to a file). The post is 25,892 blocks of about 42 KB packed, each with its own tables, and decodes to about 270 million matches (15 bytes on average) and 60 million literals.
+
+**The shape.** Three were weighed:
+
+- Pipeline the one decoder against checksum and write: at most the 0.3 s of writing and the 0.6% of CRC32.
+- Hash BLAKE2sp lanes in parallel: this post uses CRC32, so nothing.
+- Decode the symbols of later blocks on helper threads while the calling thread applies earlier blocks to the window in order, then runs filters, the checksum and the write. Chosen. Symbol decoding needs only the block's bits and tables, never the window, so it splits by block; matches, the repeat cache and filter positions stay on the calling thread in stream order, so the bytes cannot differ. Solid entries, filters, lazy volumes and the dictionary cap go through the calling thread exactly as before.
+
+```mermaid
+flowchart LR
+  R[calling thread: read block N+3 and its tables] -- job --> H1[helper 1: bits to literals and matches]
+  R -- job --> H2[helper 2]
+  H1 -- batches, in block order --> A[calling thread: apply block N to the window]
+  H2 -- batches --> A
+  A --> F[filters, checksum, write]
+```
+
+The calling thread reads up to 4 blocks (and at most 4 MiB) ahead. Each block's symbols arrive in batches of at most 8192 commands or 32 KiB of literals, so memory is bounded however long a block is. The helpers are two threads started with an entry's first helper block and kept for the decoder's life; starting them per entry made small entries 44% slower in criterion. The first block of an entry is decoded on the calling thread, so a one-block entry never waits on a helper.
+
+**How many helpers.** The extract stage with 1, 2 and 3 helpers, interleaved runs, load 7 to 10: 7.25 to 8.02 s with one (the helper is the limiter), 3.76 to 3.86 s with two, 3.75 s with three. With two, the limiter is the calling thread (match copies and the write), so a third waits on it. `HELPERS = 2`: at most three threads.
+
+**The CPU it costs.** Split apart, both halves are paid in full: in the single loop the match copies ran in the shadow of the decode's serial dependency on the bit position. The extract stage's user time rises from 7.9 to 8.1 s to 10.2 to 10.7 s, about unrar's 10.5 to 10.8 s, spread over about 2.7 cores. A download beside the unpack keeps what it had: at 1 Gbps the download takes 0.13 cores (see [Unpacking while downloading](#unpacking-while-downloading)) and the decoder never takes more than three threads. Machines with fewer than four cores were not measured.
+
+**Extract stage.** `extract` example to a file on the same SSD, base, new and `unrar x` interleaved, 4 rounds with the first discarded, load 5.7 to 8.8. Every output matched the post's SHA-256.
+
+| | wall s (3 runs) | user s |
+|---|---|---|
+| base | 8.30 to 8.47 | 7.9 to 8.1 |
+| new | **3.90** (3.71 to 4.27) | 10.2 to 10.7 |
+| `unrar x` 7.23 | 5.35 (5.25 to 5.40) | 10.5 to 10.8 |
+
+**Criterion.** `cargo bench -p fusenet-rar`, one run each; the base was benched first by checking out `c3bee21`'s `crates/fusenet-rar/src` (load 8.7 rising to 21.9), the new code after (load 12 to 15). Medians:
+
+| bench | base | new |
+|---|---|---|
+| pages-64MiB | 7.76 ms | 4.50 ms (-42%) |
+| text | 711 µs | 472 µs (-34%) |
+| text-m1 | 790 µs | 451 µs (-42%) |
+| x86-e8e9 | 1.154 ms | 0.523 ms (-54%) |
+| audio-delta | 2.22 ms | 0.745 ms (-60%, the base's spread was wide) |
+| solid-mixed | 4.74 ms | 2.28 ms (-52%) |
+
+Part of the gain on `pages-64MiB` is inferred to be a separate fix: matches that wrap around the window were copied a byte at a time and are now copied in pieces.
+
+**Whole job.** `python3 -I bench/run.py compare --scenario compressed --downloader fusenet fusenet-base sabnzbd --base-binary BASE --rounds 5 --warmup` over loopback, 20 connections, every output checked by SHA-256 (all right). Load 8.2 to 16.4. Median and range of 5 runs.
+
+| | total s | after the download s | CPU s | peak RSS MB |
+|---|---|---|---|---|
+| fusenet | **4.2** (3.8 to 10.3) | 3.9 (3.6 to 9.9) | 13 | 96 (96 to 97) |
+| fusenet base | 8.6 (8.6 to 8.8) | 8.4 (8.4 to 8.6) | 11 | 94 (93 to 94) |
+| SABnzbd | 6.7 (6.5 to 7.3) | | 13 | 1533 (1394 to 1635) |
+
+**Verdict: met.** fusenet now takes 51% less time than its base on this post and 37% less than SABnzbd, for 2 CPU seconds and 2 MB more. The 10.3 s run (round 3, load 9.7, 18 CPU s) is an outlier no other round repeats; nothing in its output was wrong, and the cause was not found. The limiter is the calling thread, which copies matches and writes the file while two helpers keep up with it.
+
+**Not measured.** The paced-link runs of [Unpacking while downloading](#unpacking-while-downloading) were not repeated. The read-ahead can open the next volume up to 4 blocks early, so in direct unpack the error of a damaged block can wait until the next volume arrives (inferred from the code, not observed).
 
 ## Memory
 
@@ -223,7 +283,7 @@ These come from earlier milestones, measured on the same machine on the dates gi
 | rapidyenc on the same input | 13.4 GB/s decode only, 6.0 GB/s with its CRC | Same harness, linked through FFI as a black box |
 | PAR2 verify | About 800 MiB/s for one file, about 6 GiB/s for 8 files | M6, 2026-12-01, one criterion run |
 | PAR2 repair, scalar GF | 85% of time in `gf::mul_acc` at 2.25 GiB/s per core | M7, 2026-12-01; superseded by M10b's kernels |
-| RAR5 decompression | 1.08x to 1.37x unrar's wall time on two corpora, 1.1x on the checked-in 64 MiB archive | M8b, 2026-12-01, best of 7 against `unrar t`, noise 10 to 25% |
+| RAR5 decompression | 1.08x to 1.37x unrar's wall time on two corpora, 1.1x on the checked-in 64 MiB archive; M14a cut the criterion times by 34% to 60% | M8b, 2026-12-01, best of 7 against `unrar t`, noise 10 to 25%; M14a, 2026-12-02, see [RAR 5.0 on more than one core](#rar-50-on-more-than-one-core) |
 | RAR4 decompression | LZ about 330 MB/s, PPMd about 14 MB/s; not compared with unrar | M8c, 2026-12-01, loaded machine |
 | BLAKE2sp | About 824 MB/s, scalar | M8a, 2026-12-01, one run |
 | 50 GB synthetic download, 50 connections | 40.4 GB in 10.3 s, RSS flat at 95 MiB (worst run 127 MiB); with failover, 139 MiB | M4 and M5, 2026-12-01 and 02, in-process test server |
