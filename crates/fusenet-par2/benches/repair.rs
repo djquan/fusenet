@@ -10,9 +10,10 @@
 //! checked at the end. `verify_plan_repair_verify` adds a verification before and after, which is
 //! the work `par2 repair` does in one command.
 //!
-//! This is the scalar baseline: log/exp table arithmetic, one slice-sized multiply-accumulate
-//! per (recovery block, surviving slice) pair. Run it again with `RAYON_NUM_THREADS=1` for the
-//! single-core figure. `par2_repair_time.py` times `par2 repair` on the same shape.
+//! The arithmetic runs on the fastest GF(2^16) kernel this machine has (`benches/gf.rs` times
+//! each one alone). Run it again with `RAYON_NUM_THREADS=1` for the single-core figure.
+//! `par2_repair_time.py` times `par2 repair` on the same shape, and `par2_turbo_compare.py`
+//! compares a whole verify and repair with par2cmdline-turbo on a 10 GiB set.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 

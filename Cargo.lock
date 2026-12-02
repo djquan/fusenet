@@ -507,6 +507,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "criterion",
+ "fusenet-par2",
  "md-5",
  "proptest",
  "rayon",

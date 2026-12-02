@@ -258,8 +258,22 @@ fn every_repair_fixture_has_an_entry() {
     assert_eq!(on_disk, registered);
 }
 
+/// Every GF(2^16) kernel this machine has, the scalar oracle first, each forced in turn. This is
+/// the only test in this binary that forces one, and every kernel gives the same bytes, so the
+/// tests running beside it are unaffected.
 #[test]
 fn repaired_files_match_what_par2_wrote_byte_for_byte() {
+    let kernels = fusenet_par2::fuzzing::kernels();
+    assert_eq!(kernels[0], "scalar");
+    for kernel in kernels {
+        assert!(fusenet_par2::fuzzing::force_kernel(Some(kernel)));
+        assert_eq!(fusenet_par2::fuzzing::selected_kernel(), kernel);
+        repair_every_case_and_compare_with_par2(kernel);
+    }
+    assert!(fusenet_par2::fuzzing::force_kernel(None));
+}
+
+fn repair_every_case_and_compare_with_par2(kernel: &str) {
     for (case, outcome) in CASES {
         let Repaired { lost, used } = outcome else {
             continue;
@@ -283,7 +297,11 @@ fn repaired_files_match_what_par2_wrote_byte_for_byte() {
             );
             for (path, hash) in &want {
                 let ours = fs::read(work.path().join(path)).unwrap();
-                assert_eq!(&sha256_hex(&ours), hash, "{case}: {path} ({options:?})");
+                assert_eq!(
+                    &sha256_hex(&ours),
+                    hash,
+                    "{case}: {path} ({options:?}, {kernel})"
+                );
             }
         }
 

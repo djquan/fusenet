@@ -1,6 +1,6 @@
 ---
 name: par2-gf
-description: Formal check that the GF(2^16) arithmetic behind PAR2 repair is the field the spec defines. Use when a change touches crates/fusenet-par2/src/gf.rs (the tables, mul, inv, div, pow, mul_acc) or adds a faster kernel that must agree with it, or after anyone edits the Kani harnesses in gf/proofs.rs.
+description: Formal check that the GF(2^16) arithmetic behind PAR2 repair is the field the spec defines, and the differential tests that tie the SIMD kernels to it. Use when a change touches crates/fusenet-par2/src/gf.rs (the tables, mul, inv, div, pow, mul_acc) or gf/kernel.rs (the NEON, SSSE3 and AVX2 kernels), or after anyone edits the Kani harnesses in gf/proofs.rs.
 ---
 
 # PAR2 GF(2^16) arithmetic (Kani)
@@ -130,19 +130,33 @@ Each scratch break below was applied to the real code, caught (every failure cam
    changed. Run the native checks above.
 3. If you add an operation, add a harness that compares it with `definition` over every byte,
    and extend `every_product_and_quotient_matches_the_definition`.
-4. A SIMD kernel (M10) is not covered by these harnesses: it is a new function that must be
-   tested against `mul_acc` for every coefficient and random data, and may get its own proof
-   (the scalar `mul_acc` is its oracle).
+4. The SIMD kernels in `gf/kernel.rs` (NEON, SSSE3, AVX2) are not covered by these harnesses.
+   They are tied to the proved scalar `mul_acc` by differential tests, never by a second
+   reference: `assert_kernels_agree` runs every kernel the machine has against `mul_acc` on the
+   same bytes, for all 65536 coefficients over random lengths and offsets, on every 16-bit word,
+   and on long and mismatched slices; the par2 fixtures are repaired with each kernel forced in
+   turn; and the `gf_kernels` fuzz target feeds them arbitrary inputs. A changed or new kernel
+   must pass all three on every architecture it targets. On an Apple Silicon Mac the x86 kernels
+   run under Rosetta 2 (`ROSETTA_ADVERTISE_AVX=1` is needed for AVX2 to be detected):
+
+   ```sh
+   cargo test -p fusenet-par2 --lib kernel
+   cargo test -p fusenet-par2 --test repair_fixtures
+   ROSETTA_ADVERTISE_AVX=1 cargo test -p fusenet-par2 --target x86_64-apple-darwin --lib kernel
+   ROSETTA_ADVERTISE_AVX=1 cargo test -p fusenet-par2 --target x86_64-apple-darwin --test repair_fixtures
+   ```
 5. Once all harnesses and the native tests pass at the new commit, update the sync commit below
    to that commit.
 
 ## Coverage record
 
-Last confirmed against: `fea3606cce1aa09f6ea368c82dd8ac25c519eb89`
+Last confirmed against: `b33b52556a77ea11423a92309d11bb02a5e0a6f4`
 
 If any of these changed after that commit, rerun and recheck before trusting this skill:
 `crates/fusenet-par2/src/gf.rs` (everything outside `mod tests`), `crates/fusenet-par2/src/gf/proofs.rs`.
+A change to `crates/fusenet-par2/src/gf/kernel.rs` alone needs the differential runs in step 4,
+not Kani.
 
 ```sh
-git diff fea3606cce1aa09f6ea368c82dd8ac25c519eb89 -- crates/fusenet-par2/src/gf.rs crates/fusenet-par2/src/gf
+git diff b33b52556a77ea11423a92309d11bb02a5e0a6f4 -- crates/fusenet-par2/src/gf.rs crates/fusenet-par2/src/gf/proofs.rs
 ```

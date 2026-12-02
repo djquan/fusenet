@@ -75,6 +75,20 @@ for d in fixtures/par2/*/; do
 done
 ```
 
+## gf_kernels
+
+Runs the GF(2^16) multiply-accumulate `dst ^= c * src` through every kernel the machine has
+(scalar, NEON on aarch64, SSSE3 and AVX2 on x86_64 when detected) and fails if any leaves other
+bytes than the scalar oracle. The first two bytes of the input are the coefficient, the third
+picks where the rest is cut into destination and source, so lengths, odd and mismatched ones
+included, and alignments vary. Each input also runs with the two halves swapped. Under Rosetta 2,
+set `ROSETTA_ADVERTISE_AVX=1` or the AVX2 kernel is not detected. No corpus is needed.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run gf_kernels -- -max_total_time=600 -rss_limit_mb=512 -max_len=4096
+```
+
 ## rar5_unpack
 
 Drives the RAR 5.0 decompressor with arbitrary packed bytes. The first six bytes of the input
