@@ -1,0 +1,22 @@
+Loaded 10 new packets
+Loaded 3 new packets including 3 recovery blocks
+Loaded 2 new packets including 2 recovery blocks
+Loaded 3 new packets including 3 recovery blocks
+File: "6592ebb87b64f0ee91706b40" - is a match for "alpha.bin".
+File: "c508b92c6f03f2dfb4973380" - found 4 of 5 data blocks from "docs/delta.bin".
+File: "f58904c2c1c638b2bc49a8db" - is a match for "beta.txt".
+File: "fe70932e2577879bd69bae6e" - is a match for "gamma.dat".
+Target: "alpha.bin" - missing.
+Target: "beta.txt" - missing.
+Target: "docs/delta.bin" - missing.
+Target: "gamma.dat" - missing.
+The block size used was 4096 bytes.
+There are a total of 11 data blocks.
+Repair is required.
+3 file(s) have the wrong name.
+1 file(s) are missing.
+You have 10 out of 11 data blocks available.
+You have 8 recovery blocks available.
+Repair is possible.
+You have an excess of 7 recovery blocks.
+exit status: 1
