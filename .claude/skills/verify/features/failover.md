@@ -4,12 +4,12 @@ With two `[[server]]` tables, the one with the lower `priority` is asked first. 
 
 ## Sub-features
 
-- `fo-covered` the output is byte-identical although the primary lacks articles, and no `segment_missing` event is sent.
+- `fo-covered` the output is byte-identical although the primary lacks articles, no `segment_missing` event is sent, the job runs `queued>downloading>verifying>completed`, and nothing was damaged or repaired.
 - `fo-exact` the primary is asked for every article once; the backup is asked for exactly the articles the primary lacks, and for no other.
 - `fo-report` the `completed` event's `servers[0].articles_missing` and `servers[1].articles_fetched` equal the number of articles the primary lacks.
 - `fo-auth` a primary that refuses the login is reported by a `server_unavailable` event naming server 0 and the `481`, is asked for no article, and the backup serves the whole post.
 
-Not driven here: retries on one server, backoff, the penalty box, connection limits and the backup hanging up when idle (the engine's `matrix`, `resilience` and `failover` tests do), and a post whose articles are missing on every server (exit 4, see [json-and-exit-codes](./json-and-exit-codes.md)).
+Not driven here: retries on one server, backoff, the penalty box, connection limits and the backup hanging up when idle (the engine's `matrix`, `resilience` and `failover` tests do), and a post whose articles are missing on every server (exit 4 `incomplete`, or a repair if the PAR2 data covers them; see [json-and-exit-codes](./json-and-exit-codes.md) and [repair](./repair.md)).
 
 ## How to get to it (user POV)
 
@@ -24,8 +24,8 @@ Preconditions:
 - For `fo-auth`: `scripts/launch.sh --backup --auth-fail`.
 - `scripts/doctor.sh` is all `ok`; with a backup it also checks the backup's process, port and greeting.
 
-- **`failover.sh`.** Asserts the first three items from the exit code, the output hashes, the events, the `completed` event and the two servers' per-article counters. Evidence: `$RUN/evidence/failover/`.
-- **`failover-auth.sh`.** Asserts the fourth. Evidence: `$RUN/evidence/failover-auth/`.
+- **`failover.sh`.** Asserts the first three items from the exit code, the output hashes, the events, the `completed` event and the two servers' per-article counters. It runs in the default mode, as a user does. Evidence: `$RUN/evidence/failover/`.
+- **`failover-auth.sh`.** Asserts the fourth, also in the default mode. Evidence: `$RUN/evidence/failover-auth/`.
 
 ## Gotchas
 

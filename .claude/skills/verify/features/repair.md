@@ -1,0 +1,33 @@
+# Repair from PAR2
+
+`fusenet download` checks every file against the post's PAR2 data. When articles are missing or damaged it plans the repair, fetches only as many recovery blocks as the damage needs, rebuilds the lost slices, and publishes the repaired files under their original names. The PAR2 files are not in the output. This is the plan's definition of done item 2. `--no-unpack` repairs too. `--download-only` does not: it fetches everything and exits 4 when articles are missing.
+
+## Sub-features
+
+- `rep-exit` a post with two missing articles exits 0 and ends with one `completed` event whose `damaged_files` is 2 and whose `repair.slices_rebuilt` is 4.
+- `rep-plan` one `repair_planned` event says 4 blocks needed and 15 on offer, and the job passes through the `repairing` state: `queued>downloading>verifying>downloading>verifying>repairing>completed`.
+- `rep-bytes` the output holds `alpha.bin`, `beta.bin` and `gamma.txt`, byte-identical to the fixture's `expected.sha256`, and no PAR2 file.
+- `rep-on-demand` the server's own counters show that only `post.vol03+4.par2` (4 blocks, exactly the 4 that are short) was fetched, once per article. The other three volumes have no `body` line at all. The index `post.par2` was fetched once, and the two missing articles were asked for once each, not retried.
+- `rep-report` `completed` lists `post.par2` and `post.vol03+4.par2` as `removed` and the three volumes it never fetched as `skipped`, with their block counts.
+- `rep-text` without `--json`, stdout says `Downloaded 3 files`, `2 files of the post did not verify; repair rebuilt 4 slices` and `Left 3 PAR2 recovery volumes (11 blocks) on the server`; stderr says `repair needs 4 recovery blocks; the post offers 15`, `fetching the recovery volumes the repair needs` and `repairing`.
+
+## How to get to it (user POV)
+
+- Run `fusenet download post.nzb --config config.toml -o out`. Repair is part of the default mode.
+- Add `--keep` to keep the PAR2 files that were downloaded.
+
+## Driving it with scripts/repair.sh
+
+Preconditions:
+
+- `FIXTURE=dod2-repair .claude/skills/verify/scripts/launch.sh --missing 0.3@fusenet.test --missing 1.2@fusenet.test` succeeded. `FIXTURE` serves `fixtures/e2e/dod2-repair/` (three payload files and a PAR2 set of 15 blocks in 8000-byte slices) cut into 10000-byte articles. The server answers `430` for article 3 of `alpha.bin` and article 2 of `beta.bin`, which damages four slices. `scripts/doctor.sh` is all `ok`.
+
+- **Whole journey.** `.claude/skills/verify/scripts/repair.sh`. It downloads with `--json`, asserts every item above from the events, the disk and `$RUN/stats`, then downloads again in text mode. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/repair/` (with `server-stats.txt`) and `$RUN/evidence/repair-text/`.
+- **By hand.** `scripts/capture.sh repair -- $FUSENET download --json --config $CONFIG -o $RUN/out $NZB`, then `jq -c 'select(.event == "repair_planned" or .event == "state")' $RUN/evidence/repair/stdout.txt` and `grep -c '^body ' $RUN/stats` (30: 25 payload articles, the index, 4 volume articles).
+
+## Gotchas
+
+- Message-ids are `<file index>.<part>@fusenet.test`: the index is the file's position in the byte-order sort of the payload directory (`alpha.bin` 0, `beta.bin` 1, `gamma.txt` 2, then the PAR2 files), the part is 1-based. `segment_missing` events number file and segment 0-based, so `0.3` is `"file":0,"segment":2`. The scripts compute ids with `ids_of`, never by hand.
+- The damage table (which articles lose which slices) is in `fixtures/README.md` and holds only for 10000-byte articles; `launch.sh` defaults to that when `FIXTURE` is set.
+- Without the two `--missing` flags there is no damage: the journey fails on its `segment_missing` and `repair_planned` checks, which is the harness telling you the precondition is unmet. Do not edit them.
+- Not driven here: damage that needs two volumes (the in-process test `dod2_damage_beyond_the_first_volume_takes_more_than_one` does it), corrupt or bad-CRC articles (the test server's `corrupt` and `bad_crc` faults have no flag in `serve`), a repair interrupted by `kill -9` (the `kill_*` tests do it).

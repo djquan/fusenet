@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Runs every journey once, one after another: launch with the flags its row of the SKILL.md
+# table names, doctor, drive, cleanup. Prints each journey's output and ends with a table of
+# assertion counts. Exits 1 if any journey fails or a launch or doctor step does not work.
+#
+# usage: scripts/all.sh [script.sh ...]   with names, only the journeys of those scripts
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+. "$here/common.sh"
+
+only=("$@")
+summary=$(mktemp)
+current=
+trap '[ -z "$current" ] || "$here/cleanup.sh" "$current" > /dev/null 2>&1; rm -f "$summary"' EXIT
+overall=0
+
+# run SCRIPT [VAR=value ...] [-- launch.sh arguments ...]
+run() {
+  local script=$1 envs=() out status pass fail
+  shift
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    envs+=("$1")
+    shift
+  done
+  if [ "${1:-}" = -- ]; then shift; fi
+  if [ ${#only[@]} -gt 0 ]; then
+    case " ${only[*]} " in *" $script "*) ;; *) return 0 ;; esac
+  fi
+  echo
+  echo "=== $script ${envs[*]:-} -- $*"
+  out=$(mktemp)
+  if ! env ${envs[@]+"${envs[@]}"} "$here/launch.sh" "$@" > "$out" 2>&1; then
+    cat "$out"
+    rm -f "$out"
+    echo "RESULT: FAIL (launch)"
+    echo "$script ${envs[*]:-}|launch failed|-|-" >> "$summary"
+    overall=1
+    return 0
+  fi
+  current=$(sed -n 's/^RUN=//p' "$out")
+  rm -f "$out"
+  echo "RUN=$current"
+  if "$here/doctor.sh" "$current"; then
+    "$here/$script" "$current" | tee "$current/evidence/all-$script.txt"
+    status=${PIPESTATUS[0]}
+  else
+    echo "RESULT: FAIL (doctor)"
+    status=1
+  fi
+  pass=$(grep -c '^PASS' "$current/evidence/all-$script.txt" 2> /dev/null)
+  fail=$(grep -c '^FAIL' "$current/evidence/all-$script.txt" 2> /dev/null)
+  echo "$script ${envs[*]:-}|$([ "$status" = 0 ] && echo PASS || echo FAIL)|${pass:-0}|${fail:-0}" >> "$summary"
+  if [ "$status" != 0 ]; then overall=1; fi
+  "$here/cleanup.sh" "$current" || overall=1
+  current=
+}
+
+lost_alpha=()
+for article in $(seq 15); do lost_alpha+=(--missing "0.$article@fusenet.test"); done
+
+run clean-download.sh
+run exit-codes.sh -- --missing 0.2@fusenet.test
+run interrupt.sh PAYLOAD="big.bin:6000000" -- --slow 800000 --part-size 100000
+run tls.sh -- --tls
+run resume.sh PAYLOAD="big.bin:6000000" -- --slow 800000 --part-size 100000
+run failover.sh PAYLOAD="a.bin:300000 b.bin:150000" -- --backup --missing 0.2@fusenet.test --missing 1.1@fusenet.test
+run failover-auth.sh -- --backup --auth-fail
+run rate-limit.sh PAYLOAD="big.bin:4194304" -- --part-size 524288
+run repair.sh FIXTURE=dod2-repair -- --missing 0.3@fusenet.test --missing 1.2@fusenet.test
+run rename.sh FIXTURE=dod3-obfuscated
+run rename.sh FIXTURE=dod3-obfuscated-rar
+run extract.sh FIXTURE=dod4-stored-multivolume
+run extract.sh FIXTURE=dod9-rar5-compressed
+run extract.sh FIXTURE=dod9-rar4-solid
+run password.sh FIXTURE=dod5-password-data
+run password.sh FIXTURE=dod5-password-headers
+run unrepairable.sh FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" -- --slow 2000000 "${lost_alpha[@]}"
+run config-check.sh
+run config-check-auth.sh -- --backup --auth-fail
+
+echo
+echo "journey|result|assertions passed|assertions failed"
+cat "$summary"
+echo "all journeys: $([ "$overall" = 0 ] && echo pass || echo FAIL)"
+exit "$overall"

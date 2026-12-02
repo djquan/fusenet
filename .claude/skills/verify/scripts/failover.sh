@@ -14,17 +14,19 @@ begin failover
 "$here/reset.sh" "$RUN"
 
 d=$RUN/evidence/failover
-"$here/capture.sh" failover -- "$FUSENET" download --json --download-only --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
+"$here/capture.sh" failover -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
 sleep 0.5
 cp "$RUN/stats" "$d/primary-stats.txt"
 cp "$RUN/backup-stats" "$d/backup-stats.txt"
 segments=$(grep -c '<segment ' "$NZB")
 asked() { sed -n "s/^body $2=//p" "$1"; }
 
-expect "exit code is 0" test "$(cat "$d/exit-code.txt")" = 0
+expect "exit code is 0" exit_is "$d" 0
 expect "the output is byte-identical to what the server was given" \
   sh -c "cd '$RUN/out/post' && shasum -a 256 -c '$RUN/expected.sha256'"
-expect "no segment is reported missing" jq -es 'all(.[]; .event != "segment_missing")' "$d/stdout.txt"
+expect "no segment is reported missing, so nothing needed repair" \
+  jq -es 'all(.[]; .event != "segment_missing") and (.[-1] | .missing == [] and .damaged_files == 0 and .repair == null)' "$d/stdout.txt"
+expect_path "$d/stdout.txt" "queued>downloading>verifying>completed"
 expect "the primary was asked for all $segments articles, once each" \
   sh -c "[ \"\$(grep -c '^body ' '$d/primary-stats.txt')\" = $segments ] && ! grep '^body ' '$d/primary-stats.txt' | grep -qv '=1\$'"
 expect "the backup was asked for exactly the two articles the primary lacks" \
