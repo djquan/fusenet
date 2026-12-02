@@ -53,6 +53,13 @@ impl Json {
         }
     }
 
+    pub fn bool(&self) -> bool {
+        match self {
+            Json::Bool(value) => *value,
+            other => panic!("{other:?} is not a boolean"),
+        }
+    }
+
     pub fn uint(&self) -> u64 {
         self.num() as u64
     }

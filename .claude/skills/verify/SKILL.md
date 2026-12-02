@@ -56,6 +56,8 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/repair.sh [run]` | `FIXTURE=dod2-repair launch.sh --missing 0.3@fusenet.test --missing 1.2@fusenet.test` | [repair](features/repair.md) |
 | `scripts/rename.sh [run]` | `FIXTURE=dod3-obfuscated launch.sh`, then again with `FIXTURE=dod3-obfuscated-rar` | [rename](features/rename.md) |
 | `scripts/extract.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh`, then `FIXTURE=dod9-rar5-compressed`, then `FIXTURE=dod9-rar4-solid` | [extract](features/extract.md) |
+| `scripts/direct-unpack.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh --slow 40000` | [direct-unpack](features/direct-unpack.md) |
+| `scripts/direct-unpack-damaged.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh --slow 40000 --missing 3.3@fusenet.test` | [direct-unpack](features/direct-unpack.md) |
 | `scripts/passthrough.sh [run]` | `PAYLOAD="post.7z:300000 post.zip:150000 locked.7z:60000 locked.zip:60000 c.bin:12345" launch.sh` (needs `7z` and `zip`) | [passthrough](features/passthrough.md) |
 | `scripts/password.sh [run]` | `FIXTURE=dod5-password-data launch.sh`, then again with `FIXTURE=dod5-password-headers` | [password](features/password.md) |
 | `scripts/unrepairable.sh [run]` | `FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" launch.sh --slow 2000000` plus `--missing 0.N@fusenet.test` for N from 1 to 15 | [unrepairable](features/unrepairable.md) |
