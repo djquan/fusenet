@@ -357,3 +357,48 @@ impl Rig {
         args
     }
 }
+
+/// The TOML of one more `[[server]]` table, for a backup. It follows the first server's table,
+/// so it goes in [`Setup::extra`].
+pub fn server_table(port: u16, priority: u8, connections: u16) -> String {
+    format!(
+        "\n[[server]]\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\nusername = \"{USER}\"\npassword = \"{PASSWORD}\"\nconnections = {connections}\npriority = {priority}\n"
+    )
+}
+
+/// A test server for the post, with the same login as the rig's.
+pub async fn another_server(source: &ArticleSource, faults: Faults) -> TestServer {
+    TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults,
+        ..ServerConfig::new(source.clone())
+    })
+    .await
+    .unwrap()
+}
+
+/// splitmix64, so a failing run can be repeated from the seed it printed.
+pub struct Seeded(pub u64);
+
+impl Seeded {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// A number in `low..high`.
+    pub fn between(&mut self, low: u64, high: u64) -> u64 {
+        low + self.next() % (high - low)
+    }
+}
+
+/// The only job directory under the work directory, or `None` if there is none.
+pub fn the_work_dir(scratch: &Scratch) -> Option<PathBuf> {
+    let mut entries = std::fs::read_dir(scratch.work()).ok()?;
+    let first = entries.next()?.ok()?.path();
+    assert!(entries.next().is_none(), "more than one job directory");
+    Some(first)
+}
