@@ -41,9 +41,8 @@ use fusenet_par2::{FileId, RecoverySet};
 use fusenet_rar::{Archive, EntryKind, Format, OpenOptions, VolumeSource, group_volume_names};
 use tokio::sync::broadcast;
 
-use super::classify::Signature;
 use super::extract::{Claims, Extraction, Unpacked, Written, prepare};
-use super::par2::{par2_file_name, scan_file};
+use super::par2::par2_file_name;
 use crate::events::{DirectUnpackDiscard, JobEvent};
 use crate::ids::FileIndex;
 
@@ -253,17 +252,6 @@ impl DirectPlan {
         self.placed.insert(file, *place);
         Bound::Placed(*place)
     }
-}
-
-/// The recovery set a PAR2 file describes, if it is one that holds one. A file is not scanned
-/// unless its first bytes say it is PAR2, since this is asked of files that may be gigabytes of
-/// something else.
-pub(crate) fn read_described(path: &Path) -> Option<RecoverySet> {
-    let name = path.file_name()?.to_string_lossy();
-    if Signature::of(path, &name).ok()? != Signature::Par2 {
-        return None;
-    }
-    RecoverySet::from_scans([scan_file(path).ok()?]).ok()
 }
 
 /// What the unpacker needs to know that the plan does not say.
@@ -725,6 +713,7 @@ mod tests {
     use fusenet_par2::first_16k_md5;
 
     use super::*;
+    use crate::postprocess::par2::read_index;
 
     fn named(names: &[&str]) -> DirectPlan {
         DirectPlan::named(
@@ -820,7 +809,7 @@ mod tests {
 
     #[test]
     fn a_plan_made_from_par2_data_places_each_file_by_what_it_holds_whatever_it_is_called() {
-        let recovery = read_described(&fixture(STORED, "archive.par2")).unwrap();
+        let recovery = read_index(&fixture(STORED, "archive.par2")).unwrap();
         let mut plan = DirectPlan::described(&recovery);
         assert_eq!(
             (plan.sets(), plan.name(0), plan.volumes(0)),
@@ -852,7 +841,7 @@ mod tests {
 
     #[test]
     fn par2_data_that_cannot_tell_files_apart_or_a_volume_twice_takes_the_set_out() {
-        let recovery = read_described(&fixture(STORED, "archive.par2")).unwrap();
+        let recovery = read_index(&fixture(STORED, "archive.par2")).unwrap();
         let (length, head) = identity(&fixture(STORED, "archive.part2.rar"));
 
         let mut plan = DirectPlan::described(&recovery);
@@ -877,15 +866,15 @@ mod tests {
 
     #[test]
     fn a_post_whose_par2_data_names_no_archive_has_nothing_to_unpack_early() {
-        let recovery = read_described(&fixture("dod2-repair", "post.par2")).unwrap();
+        let recovery = read_index(&fixture("dod2-repair", "post.par2")).unwrap();
         assert!(DirectPlan::described(&recovery).is_empty());
     }
 
     #[test]
     fn only_a_par2_file_that_describes_the_post_is_read_as_such() {
-        assert!(read_described(&fixture(STORED, "archive.part1.rar")).is_none());
-        assert!(read_described(&fixture(STORED, "no-such-file")).is_none());
-        let volume = read_described(&fixture(STORED, "archive.vol00+1.par2"));
+        assert!(read_index(&fixture(STORED, "archive.part1.rar")).is_none());
+        assert!(read_index(&fixture(STORED, "no-such-file")).is_none());
+        let volume = read_index(&fixture(STORED, "archive.vol00+1.par2"));
         assert_eq!(
             volume.map(|set| set.files.len()),
             Some(4),

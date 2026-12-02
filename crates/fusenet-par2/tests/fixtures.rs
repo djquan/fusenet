@@ -12,8 +12,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use fusenet_par2::{
-    DamageReport, FileId, FileState, Inconsistency, Par2Error, RecoverySet, Scan, first_16k_md5,
-    looks_like_par2, scan,
+    DamageReport, FileId, FileState, Inconsistency, Par2Error, RecoverySet, Scan, Source,
+    first_16k_md5, looks_like_par2, scan,
 };
 use md5::{Digest, Md5};
 
@@ -255,8 +255,8 @@ fn assert_report(
 /// Opens the case's inputs under their real names, as the set names them, and verifies them.
 fn verify_plain(case: &str, set: &RecoverySet) -> DamageReport {
     set.verify_with(|f| match File::open(case_dir(case).join(&f.name)) {
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(file) => Ok(Source::Read(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Source::Missing),
         Err(e) => Err(e),
     })
     .unwrap()

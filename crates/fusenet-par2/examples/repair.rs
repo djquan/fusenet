@@ -16,7 +16,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use fusenet_par2::{
-    DamageReport, FileDescription, RecoverySet, RepairOptions, RepairStorage, looks_like_par2, scan,
+    DamageReport, FileDescription, RecoverySet, RepairOptions, RepairStorage, Source,
+    looks_like_par2, scan,
 };
 
 struct Dir {
@@ -56,7 +57,9 @@ fn open_existing(path: &Path) -> io::Result<Option<File>> {
 }
 
 fn verify(set: &RecoverySet, root: &Path) -> Result<DamageReport, Box<dyn Error>> {
-    Ok(set.verify_with(|f| open_existing(&root.join(&f.name)))?)
+    Ok(set.verify_with(|f| {
+        Ok(open_existing(&root.join(&f.name))?.map_or(Source::Missing, Source::Read))
+    })?)
 }
 
 fn main() -> Result<(), Box<dyn Error>> {

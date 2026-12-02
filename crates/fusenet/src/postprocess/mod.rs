@@ -44,6 +44,7 @@ mod volumes;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet_par2::RepairStats;
@@ -51,13 +52,14 @@ use fusenet_par2::RepairStats;
 use self::classify::Signature;
 pub(crate) use self::direct::{
     Arrival as DirectArrival, Bound, DirectPlan, DirectUnpack, Permits as DirectPermits,
-    Place as DirectPlace, Settings as DirectSettings, read_described,
+    Place as DirectPlace, Settings as DirectSettings,
 };
 use self::extract::Claims;
 pub(crate) use self::par2::{IndexFacts, read_index};
 use self::par2::{Plan, Recovery, Scanned};
 use crate::error::JobError;
 use crate::events::{DirectUnpackDiscard, JobEvent, JobWarning};
+use crate::hashing::WrittenHashes;
 use crate::ids::FileIndex;
 use crate::options::PostProcess;
 use crate::report::{PackedArchive, SkippedFile};
@@ -113,6 +115,8 @@ pub(crate) struct DownloadedFile {
     pub(crate) path: PathBuf,
     /// Segments of this file that are not in it, listed or not.
     pub(crate) missing_segments: u32,
+    /// Its PAR2 slice hashes, if the download made them as it wrote the file.
+    pub(crate) hashes: Option<Arc<WrittenHashes>>,
 }
 
 /// A file of the post that the download got nothing of.
@@ -233,6 +237,8 @@ struct Held {
     name: String,
     missing_segments: u32,
     par2: bool,
+    /// The PAR2 slice hashes the download made of it.
+    hashes: Option<Arc<WrittenHashes>>,
 }
 
 impl Held {
@@ -246,6 +252,7 @@ impl Held {
             name,
             missing_segments,
             par2,
+            hashes: None,
         }
     }
 
@@ -370,12 +377,9 @@ impl PostProcessor {
                     .map_err(|source| JobError::from_io(&file.path, source))?
                     == Signature::Par2
             };
-            self.held.push(Held::new(
-                Some(file.file),
-                file.path,
-                file.missing_segments,
-                par2,
-            ));
+            let mut held = Held::new(Some(file.file), file.path, file.missing_segments, par2);
+            held.hashes = file.hashes;
+            self.held.push(held);
             if let (true, Par2State::Loaded(recovery)) = (par2, &mut self.par2) {
                 let held = self.held.len() - 1;
                 recovery.scans.push(Scanned {

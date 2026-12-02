@@ -15,7 +15,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use fusenet_par2::{
-    FileState, RecoverySet, RepairError, RepairOptions, RepairStats, looks_like_par2, scan,
+    FileState, RecoverySet, RepairError, RepairOptions, RepairStats, Source, looks_like_par2, scan,
 };
 use sha2::{Digest, Sha256};
 use support::encoder;
@@ -185,8 +185,8 @@ fn set_of(volumes: &[PathBuf]) -> RecoverySet {
 
 fn report(set: &RecoverySet, root: &Path) -> fusenet_par2::DamageReport {
     set.verify_with(|f| match File::open(root.join(&f.name)) {
-        Ok(file) => Ok(Some(file)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Ok(file) => Ok(Source::Read(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Source::Missing),
         Err(e) => Err(e),
     })
     .unwrap()

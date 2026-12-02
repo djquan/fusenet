@@ -8,7 +8,8 @@ mod support;
 use std::io::{self, Cursor, Read};
 
 use fusenet_par2::{
-    DamageReport, FileId, FileState, FileStatus, Par2Error, RecoverySet, Scan, scan,
+    DamageReport, FileHashes, FileId, FileState, FileStatus, Par2Error, RecoverySet, Scan,
+    SliceHasher, Source, scan,
 };
 use support::{Built, bytes};
 
@@ -452,7 +453,9 @@ fn verify_with_opens_each_file_once_and_agrees_with_verify() {
     let with = set
         .verify_with(|f| {
             opened.lock().unwrap().push(f.name.clone());
-            Ok(contents[f.name.as_str()].clone().map(Cursor::new))
+            Ok(contents[f.name.as_str()]
+                .clone()
+                .map_or(Source::Missing, |data| Source::Read(Cursor::new(data))))
         })
         .unwrap();
     let mut opened = opened.into_inner().unwrap();
@@ -479,10 +482,151 @@ fn verify_with_fails_when_a_file_cannot_be_opened() {
     let set = set_of(&built, 0);
     let got = set.verify_with(|f| {
         if f.name == "b.txt" {
-            Err::<Option<Cursor<Vec<u8>>>, _>(io::Error::from(io::ErrorKind::PermissionDenied))
+            Err::<Source<'_, Cursor<Vec<u8>>>, _>(io::Error::from(io::ErrorKind::PermissionDenied))
         } else {
-            Ok(None)
+            Ok(Source::Missing)
         }
     });
     assert!(matches!(got, Err(Par2Error::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied));
+}
+
+/// Hashes of `data` cut into slices, each fed to its hasher `step` bytes at a time.
+fn hashes_of(data: &[u8], slice_size: u64, step: usize) -> FileHashes {
+    let slices = data
+        .chunks(usize::try_from(slice_size).unwrap())
+        .map(|slice| {
+            let mut hasher = SliceHasher::default();
+            for part in slice.chunks(step) {
+                hasher.update(part);
+            }
+            hasher.finish(slice_size)
+        })
+        .collect();
+    FileHashes {
+        slice_size,
+        length: data.len() as u64,
+        slices,
+    }
+}
+
+/// A file whose content must not be needed: reading it fails the test.
+struct Unread;
+
+impl Read for Unread {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        panic!("a file with hashes that fit was read");
+    }
+}
+
+#[test]
+fn hashes_made_as_a_file_was_written_give_exactly_what_reading_it_gives() {
+    let built = sample();
+    let set = set_of(&built, 4);
+    let a = built.file("a.bin").data.clone();
+    let hurt = |at: &[usize]| {
+        let mut data = a.clone();
+        for &at in at {
+            data[at] ^= 0x40;
+        }
+        data
+    };
+    let cases = [
+        a.clone(),
+        hurt(&[0]),
+        hurt(&[999]),
+        hurt(&[1000, 2999]),
+        hurt(&[3499]),
+        hurt(&[0, 1500, 3200]),
+        vec![0; 3500],
+    ];
+    for (case, data) in cases.iter().enumerate() {
+        for step in [1, 7, 1000, 4096] {
+            let hashes = hashes_of(data, set.slice_size, step);
+            let shortcut = set
+                .verify_with(|f| {
+                    Ok(match f.name.as_str() {
+                        "a.bin" => Source::Hashed(&hashes, Box::new(Unread) as Box<dyn Read>),
+                        name => Source::Read(Box::new(Cursor::new(built.file(name).data.clone()))),
+                    })
+                })
+                .unwrap();
+            let read = set
+                .verify_with(|f| {
+                    Ok(Source::Read(Cursor::new(match f.name.as_str() {
+                        "a.bin" => data.clone(),
+                        name => built.file(name).data.clone(),
+                    })))
+                })
+                .unwrap();
+            assert_eq!(shortcut, read, "case {case}, step {step}");
+        }
+    }
+    assert_eq!(
+        check(&set, &built, "a.bin", &cases[3]),
+        damaged(&[1, 2]),
+        "the cases damage what they mean to"
+    );
+}
+
+#[test]
+fn hashes_of_a_slice_shorter_than_the_slice_size_are_of_the_zero_padded_slice() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let b = &built.file("b.txt").data;
+    assert_eq!(b.len(), 700);
+    assert_eq!(
+        hashes_of(b, 1000, 64).slices,
+        set.file(built.file("b.txt").file_id()).unwrap().slices
+    );
+    let empty = SliceHasher::default().finish(4);
+    let mut zeros = SliceHasher::default();
+    zeros.update(&[0; 4]);
+    assert_eq!(empty, zeros.finish(4));
+}
+
+#[test]
+fn hashes_made_with_another_length_or_slice_size_are_passed_over_and_the_file_is_read() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let intact = built.file("a.bin").data.clone();
+    let mut hurt = intact.clone();
+    hurt[1500] ^= 1;
+    let longer = {
+        let mut data = intact.clone();
+        data.push(0);
+        data
+    };
+    let misfits = [
+        hashes_of(&intact[..3499], 1000, 1000),
+        hashes_of(&longer, 1000, 1000),
+        hashes_of(&intact, 500, 500),
+        FileHashes {
+            slices: hashes_of(&intact, 1000, 1000).slices[..3].to_vec(),
+            ..hashes_of(&intact, 1000, 1000)
+        },
+    ];
+    for (case, hashes) in misfits.iter().enumerate() {
+        let report = set
+            .verify_with(|f| {
+                let data = if f.name == "a.bin" {
+                    hurt.clone()
+                } else {
+                    built.file(&f.name).data.clone()
+                };
+                Ok(if f.name == "a.bin" {
+                    Source::Hashed(hashes, Cursor::new(data))
+                } else {
+                    Source::Read(Cursor::new(data))
+                })
+            })
+            .unwrap();
+        assert_eq!(
+            state(&report, &built, "a.bin"),
+            &FileState::Damaged {
+                bad_slices: vec![1],
+                oversize: false
+            },
+            "case {case}"
+        );
+    }
 }

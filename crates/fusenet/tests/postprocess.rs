@@ -339,3 +339,200 @@ async fn the_download_time_is_the_time_spent_downloading_recovery_volumes_includ
         "the job spent {downloading:?} downloading and reported {reported:?}"
     );
 }
+
+/// dod2-repair as posted, except that the articles of `name` carry bytes that differ from what
+/// the PAR2 set describes at `flips`. Their yEnc checksums hold, so only PAR2 can tell.
+fn dod2_with_wrong_bytes(name: &str, flips: &[usize]) -> ArticleSource {
+    let ArticleSource::Files {
+        mut files,
+        part_size,
+    } = fixture("dod2-repair", &[])
+    else {
+        unreachable!("a fixture is files");
+    };
+    let (_, data) = files.iter_mut().find(|(file, _)| file == name).unwrap();
+    for &at in flips {
+        data[at] ^= 0x5a;
+    }
+    ArticleSource::Files { files, part_size }
+}
+
+fn dod2_sha256(name: &str) -> [u8; 32] {
+    sha256_file(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/e2e/dod2-repair")
+            .join(name),
+    )
+}
+
+async fn until_exists(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+
+/// Runs `case`, dod2-repair as posted or obfuscated, slowly enough that the files after
+/// alpha.bin are still on their way when alpha.bin is finished as `posted_as`, and flips a byte
+/// of it then, behind the engine's back. With `keep_time` the file keeps its modification time.
+async fn alpha_changed_after_its_download(
+    case: &str,
+    posted_as: &str,
+    keep_time: bool,
+) -> (Rig, fusenet::JobReport) {
+    let rig = Rig::start(
+        fixture(case, &[]),
+        Faults {
+            slow_bytes_per_sec: Some(200_000),
+            ..Faults::default()
+        },
+        false,
+        1,
+    )
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Repair))
+        .await
+        .unwrap();
+    let alpha = rig
+        .scratch
+        .work()
+        .join(handle.id().to_string())
+        .join("files")
+        .join(posted_as);
+    until_exists(&alpha).await;
+    let modified = std::fs::metadata(&alpha).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&alpha).unwrap();
+    bytes[77_777] ^= 0x5a;
+    std::fs::write(&alpha, bytes).unwrap();
+    let time = if keep_time {
+        modified
+    } else {
+        modified + Duration::from_secs(1)
+    };
+    std::fs::File::options()
+        .write(true)
+        .open(&alpha)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    (rig, report)
+}
+
+#[tokio::test]
+async fn a_file_the_download_hashed_is_not_read_again_to_verify_it() {
+    let (rig, report) = alpha_changed_after_its_download("dod2-repair", "alpha.bin", true).await;
+    a_byte_changed_after_the_download_went_unread(&rig, &report);
+}
+
+#[tokio::test]
+async fn a_file_of_an_obfuscated_post_is_hashed_as_it_is_written_too() {
+    let (rig, report) =
+        alpha_changed_after_its_download("dod3-obfuscated", "6592ebb87b64f0ee91706b40", true).await;
+    a_byte_changed_after_the_download_went_unread(&rig, &report);
+}
+
+fn a_byte_changed_after_the_download_went_unread(rig: &Rig, report: &fusenet::JobReport) {
+    assert_eq!(report.damaged_files, 0);
+    assert!(report.repair.is_none());
+    let mut published = std::fs::read(rig.output("alpha.bin")).unwrap();
+    assert_ne!(
+        sha256(&published),
+        dod2_sha256("alpha.bin"),
+        "verification took the hashes made while the file was written and never read the byte \
+         that changed after"
+    );
+    published[77_777] ^= 0x5a;
+    assert_eq!(sha256(&published), dod2_sha256("alpha.bin"));
+}
+
+#[tokio::test]
+async fn a_file_that_changed_after_its_download_is_read_and_repaired() {
+    let (rig, report) = alpha_changed_after_its_download("dod2-repair", "alpha.bin", false).await;
+    assert_eq!(report.damaged_files, 1);
+    assert_eq!(report.repair.unwrap().slices_rebuilt, 1);
+    assert_eq!(
+        sha256_file(&rig.output("alpha.bin")),
+        dod2_sha256("alpha.bin")
+    );
+}
+
+#[tokio::test]
+async fn bytes_that_differ_from_the_par2_set_are_found_by_the_hashes_made_while_writing() {
+    let source = dod2_with_wrong_bytes("alpha.bin", &[0, 77_777, 149_999]);
+    let rig = Rig::plain(source.clone()).await;
+    let report = rig.run(PostProcess::Repair).await.unwrap();
+    assert_eq!(report.damaged_files, 1);
+    assert_eq!(report.repair.unwrap().slices_rebuilt, 3);
+    assert_eq!(
+        sha256_file(&rig.output("alpha.bin")),
+        dod2_sha256("alpha.bin")
+    );
+
+    let rig = Rig::plain(source).await;
+    let error = rig.run(PostProcess::Verify).await.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            JobError::Damaged {
+                files: 1,
+                blocks_needed: 3,
+                ..
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_download_cut_short_and_run_again_verifies_as_one_run_would() {
+    let source = dod2_with_wrong_bytes("alpha.bin", &[0, 149_999]);
+    let rig = Rig::start(
+        source,
+        Faults {
+            slow_bytes_per_sec: Some(100_000),
+            ..Faults::default()
+        },
+        false,
+        1,
+    )
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Repair))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while progress.borrow().bytes_done < 60_000 {
+        assert!(Instant::now() < deadline, "the download never got going");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    rig.engine.clone().shutdown().await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+
+    rig.server.set_faults(Faults::default());
+    let engine =
+        fusenet::Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 2)).unwrap();
+    let handle = engine
+        .submit(rig.nzb(), rig.options(PostProcess::Repair))
+        .await
+        .unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.resumed_segments > 0);
+    assert_eq!(report.damaged_files, 1);
+    assert_eq!(report.repair.unwrap().slices_rebuilt, 2);
+    for name in ["alpha.bin", "beta.bin", "gamma.txt"] {
+        assert_eq!(sha256_file(&rig.output(name)), dod2_sha256(name), "{name}");
+    }
+}

@@ -1,6 +1,7 @@
-//! The messages the tasks of one job exchange. There is no shared state: the scheduler task
-//! owns the segment table, each connection task owns its socket, each writer thread owns its
-//! file handles, and these types are all that cross between them.
+//! The messages the tasks of one job exchange. The scheduler task owns the segment table, each
+//! connection task owns its socket, each writer thread owns its file handles, and these types
+//! are all that cross between them. The one thing the writers share is the PAR2 layout, whose
+//! files they claim to hash (see [`crate::hashing`]).
 
 use std::io;
 use std::path::PathBuf;
@@ -12,8 +13,8 @@ use tokio::sync::oneshot;
 
 use crate::buffers::Buffer;
 use crate::events::{MissingReason, ServerFailure};
+use crate::hashing::{Layout, WrittenHashes};
 use crate::ids::FileIndex;
-use crate::postprocess::IndexFacts;
 use crate::segments::SegRef;
 
 /// Which connection task. Dense, so the scheduler indexes a vector with it.
@@ -134,10 +135,8 @@ pub(crate) enum Inbound {
     /// The journal thread could not write, so the job can no longer be resumed from the point
     /// it has reached.
     JournalFailed(String),
-    /// What the PAR2 index of the post says, if it could be read.
-    RecoveryIndex(Option<IndexFacts>),
-    /// What a PAR2 file of an obfuscated post says the post's files are.
-    DirectIndex(Box<fusenet_par2::RecoverySet>),
+    /// The recovery set a PAR2 file of the post describes.
+    RecoveryIndex(Box<fusenet_par2::RecoverySet>),
     Control(Control),
 }
 
@@ -170,6 +169,8 @@ pub(crate) enum WriterCommand {
         name: String,
         size: u64,
     },
+    /// What the PAR2 index says: hash the slices of the files as they are written.
+    Index(Arc<Layout>),
 }
 
 #[derive(Debug)]
@@ -194,4 +195,6 @@ pub(crate) struct FinalizeReport {
 pub(crate) struct FinalFile {
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
+    /// Its PAR2 slice hashes, if they were made as it was written.
+    pub(crate) hashes: Option<Arc<WrittenHashes>>,
 }

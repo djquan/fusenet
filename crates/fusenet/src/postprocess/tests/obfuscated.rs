@@ -8,7 +8,7 @@ use crate::events::JobEvent;
 use crate::options::PostProcess;
 use crate::postprocess::Stage;
 
-const OBFUSCATED: &str = "e2e/dod3-obfuscated";
+pub(super) const OBFUSCATED: &str = "e2e/dod3-obfuscated";
 const OBFUSCATED_RAR: &str = "e2e/dod3-obfuscated-rar";
 
 /// The original name of each hex name, from the fixture's `mapping.txt`.
@@ -23,7 +23,7 @@ fn mapping(case: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn hex_of(case: &str, name: &str) -> String {
+pub(super) fn hex_of(case: &str, name: &str) -> String {
     mapping(case)
         .into_iter()
         .find(|(_, original)| original == name)

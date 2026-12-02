@@ -12,8 +12,8 @@
 //! The scheduler only tells each unpacker which of its volumes are whole. A volume that lost an
 //! article is never handed to one: that set will be repaired and unpacked after the download.
 //! The sets come from the NZB's names when they show RAR sets. When they show none, the post
-//! may be obfuscated, and its PAR2 data says which files are volumes of which sets: the first
-//! PAR2 file the download finishes is read, and the files finished so far, and each one after,
+//! may be obfuscated, and its PAR2 index says which files are volumes of which sets: once the
+//! download has read it (see [`super::index`]), the files finished so far, and each one after,
 //! are matched to what it describes.
 
 use std::path::Path;
@@ -24,12 +24,8 @@ use super::*;
 use crate::events::DirectUnpackDiscard;
 use crate::postprocess::{
     Bound, DirectArrival, DirectPermits, DirectPlace as Place, DirectPlan, DirectSettings,
-    DirectUnpack, early_staging_of, read_described,
+    DirectUnpack, early_staging_of,
 };
-
-/// How many files of a post are looked at to find out whether they are PAR2 files, when their
-/// names do not say.
-const MAX_LOOKED_AT: u32 = 4096;
 
 enum Run {
     Off,
@@ -42,8 +38,8 @@ enum Run {
 enum Names {
     /// The NZB's names are the plan's, or there is nothing to unpack.
     Nzb,
-    /// The NZB's names show no set. A PAR2 file may say what the files are.
-    Searching { looked_at: u32 },
+    /// The NZB's names show no set. The PAR2 index may say what the files are.
+    Searching,
     /// A PAR2 file said what the files are.
     Described(Box<RecoverySet>),
 }
@@ -93,7 +89,7 @@ impl Direct {
             });
         let named = DirectPlan::named(names);
         if named.is_empty() {
-            direct.names = Names::Searching { looked_at: 0 };
+            direct.names = Names::Searching;
         } else {
             direct.waiting(named, Names::Nzb);
         }
@@ -102,49 +98,10 @@ impl Direct {
 }
 
 impl Scheduler {
-    /// A file is whole in `files/`. If it is a volume of a set, that set's unpacker gets it,
-    /// unless the download lost a segment of it, which ends the unpacking of the set.
-    pub(super) fn direct_arrived(&mut self, file: FileIndex) {
-        self.direct_look_at(file);
-        self.direct_deliver(file);
-    }
-
-    /// Reads a file that might be PAR2 data, if the plan is waiting for some.
-    fn direct_look_at(&mut self, file: FileIndex) {
-        let Names::Searching { looked_at } = &mut self.direct.names else {
-            return;
-        };
-        let entry = &self.job.plan.nzb.files[file.index()];
-        let by_name = match entry.kind {
-            FileKind::Par2Index | FileKind::Par2Volume { .. } => true,
-            FileKind::Payload => entry
-                .name_guess
-                .as_deref()
-                .is_none_or(|name| !name.contains('.')),
-        };
-        let Some(path) = self.files[file.index()]
-            .output
-            .as_ref()
-            .map(|output| output.path.clone())
-        else {
-            return;
-        };
-        if !by_name || *looked_at >= MAX_LOOKED_AT {
-            return;
-        }
-        *looked_at += 1;
-        let inbox = self.inbox_tx.clone();
-        tokio::task::spawn_blocking(move || {
-            if let Some(found) = read_described(&path) {
-                let _ = inbox.blocking_send(Inbound::DirectIndex(Box::new(found)));
-            }
-        });
-    }
-
-    /// A PAR2 file said what the post's files are. The plan is made from it, and the files the
-    /// download has finished are matched to it.
+    /// The PAR2 index said what the post's files are. If the NZB's names did not, the plan is
+    /// made from it, and the files the download has finished are matched to it.
     pub(super) fn direct_index(&mut self, found: RecoverySet) {
-        if !matches!(self.direct.names, Names::Searching { .. }) {
+        if !matches!(self.direct.names, Names::Searching) {
             return;
         }
         let plan = DirectPlan::described(&found);
@@ -155,13 +112,14 @@ impl Scheduler {
         self.direct.waiting(plan, Names::Described(Box::new(found)));
         for position in 0..self.files.len() {
             if self.files[position].output.is_some() {
-                self.direct_deliver(FileIndex::new(position as u32));
+                self.direct_arrived(FileIndex::new(position as u32));
             }
         }
     }
 
-    /// Gives a finished file to the unpacker of the set it is a volume of, if it is one.
-    fn direct_deliver(&mut self, file: FileIndex) {
+    /// A file is whole in `files/`. If it is a volume of a set, that set's unpacker gets it,
+    /// unless the download lost a segment of it, which ends the unpacking of the set.
+    pub(super) fn direct_arrived(&mut self, file: FileIndex) {
         let damaged = self.lost_segments(file) > 0;
         let Some(path) = self.files[file.index()]
             .output

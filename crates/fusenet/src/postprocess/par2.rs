@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 
 use fusenet_par2::{
     DamageReport, FileDescription, FileId, FileState, FileStatus, Par2Error, RecoverySet,
-    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, first_16k_md5, scan,
+    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, Source,
+    first_16k_md5, scan,
 };
 use md5::{Digest, Md5};
 
+use super::classify::Signature;
 use super::meter::{Counted, Meter};
 use super::volumes::cheapest_cover;
 use super::{Held, Observe, Update};
@@ -134,18 +136,28 @@ pub(crate) struct IndexFacts {
     pub(crate) files: Vec<(String, u64)>,
 }
 
-/// Reads the facts out of a PAR2 file, or `None` when it holds no usable recovery set.
-pub(crate) fn read_index(path: &Path) -> Option<IndexFacts> {
-    let scan = scan_file(path).ok()?;
-    let set = RecoverySet::from_scans([scan]).ok()?;
-    Some(IndexFacts {
-        slice_size: set.slice_size,
-        files: set
-            .files
-            .iter()
-            .filter_map(|file| Some((par2_file_name(&file.name)?, file.length)))
-            .collect(),
-    })
+/// The recovery set a PAR2 file describes, if it is one that holds one. A file is not scanned
+/// unless its first bytes say it is PAR2, since this is asked of files that may be gigabytes of
+/// something else.
+pub(crate) fn read_index(path: &Path) -> Option<RecoverySet> {
+    let name = path.file_name()?.to_string_lossy();
+    if Signature::of(path, &name).ok()? != Signature::Par2 {
+        return None;
+    }
+    RecoverySet::from_scans([scan_file(path).ok()?]).ok()
+}
+
+impl IndexFacts {
+    pub(crate) fn of(set: &RecoverySet) -> Self {
+        Self {
+            slice_size: set.slice_size,
+            files: set
+                .files
+                .iter()
+                .filter_map(|file| Some((par2_file_name(&file.name)?, file.length)))
+                .collect(),
+        }
+    }
 }
 
 /// The name a set's file gets on disk: its last path component, if that is one safe name.
@@ -306,18 +318,38 @@ pub(super) fn rename(held: &mut [Held], wanted: &[(usize, String)], observe: &Ob
     }
 }
 
-fn open_member<'m>(
-    paths: &HashMap<FileId, &Path>,
+/// How to check the file that stands for `file` in a set of `slice_size`: by the slice hashes
+/// the download made, while the file is still the one they were made of and they fit the set,
+/// else by reading it. Either way the meter counts the file once.
+fn open_member<'m, 'h>(
+    members: &HashMap<FileId, &'h Held>,
     file: &FileDescription,
+    slice_size: u64,
     meter: &'m Meter<'m>,
-) -> io::Result<Option<Counted<'m, File>>> {
-    let Some(path) = paths.get(&file.id) else {
-        return Ok(None);
+) -> io::Result<Source<'h, Counted<'m, File>>> {
+    let Some(&held) = members.get(&file.id) else {
+        return Ok(Source::Missing);
     };
-    match File::open(path) {
-        Ok(handle) => Ok(Some(Counted::new(handle, meter))),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(at(path, error)),
+    let handle = match File::open(&held.path) {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Source::Missing),
+        Err(error) => return Err(at(&held.path, error)),
+    };
+    let hashes = match held.hashes.as_deref() {
+        Some(written) => {
+            let metadata = handle.metadata().map_err(|error| at(&held.path, error))?;
+            (written.still_describe(&metadata) && written.hashes.fit(slice_size, file))
+                .then_some(&written.hashes)
+        }
+        None => None,
+    };
+    let reader = Counted::new(handle, meter);
+    match hashes {
+        Some(hashes) => {
+            meter.add(file.length)?;
+            Ok(Source::Hashed(hashes, reader))
+        }
+        None => Ok(Source::Read(reader)),
     }
 }
 
@@ -329,9 +361,9 @@ pub(super) fn verify(
     files_dir: &Path,
     observe: &Observe<'_>,
 ) -> Result<DamageReport, JobError> {
-    let paths: HashMap<FileId, &Path> = members
+    let members: HashMap<FileId, &Held> = members
         .iter()
-        .map(|(id, position)| (*id, held[*position].path.as_path()))
+        .map(|(id, position)| (*id, &held[*position]))
         .collect();
     let total = set
         .files
@@ -339,7 +371,7 @@ pub(super) fn verify(
         .fold(0u64, |sum, file| sum.saturating_add(file.length));
     let meter = Meter::new(observe, total);
     let report = set
-        .verify_with(|file| open_member(&paths, file, &meter))
+        .verify_with(|file| open_member(&members, file, set.slice_size, &meter))
         .map_err(|error| par2_error(files_dir, "verifying", error))?;
     meter.finish();
     Ok(report)
@@ -626,7 +658,51 @@ pub(super) fn repair(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use fusenet_par2::FileHashes;
+
     use super::*;
+    use crate::hashing::WrittenHashes;
+
+    #[test]
+    fn verify_counts_a_file_once_whether_its_hashes_fit_the_set_or_it_is_read() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/e2e/dod2-repair");
+        let set = read_index(&dir.join("post.par2")).unwrap();
+        let file = set.files.iter().min_by_key(|file| file.length).unwrap();
+        let path = dir.join(&file.name);
+        let total = set.files.iter().map(|file| file.length).sum::<u64>();
+        assert!(2 * file.length < total, "a file counted twice would show");
+        let once = (file.length * 1000 / total) as f32 / 1000.0;
+        for slice_size in [set.slice_size, set.slice_size * 2] {
+            let mut held = Held::new(None, path.clone(), 0, false);
+            let hashes = FileHashes {
+                slice_size,
+                length: file.length,
+                slices: file.slices.clone(),
+            };
+            held.hashes = WrittenHashes::of(hashes, &path).map(Arc::new);
+            let fractions = Mutex::new(Vec::new());
+            let observe = |update| {
+                if let Update::Fraction(fraction) = update {
+                    fractions.lock().unwrap().push(fraction);
+                }
+                true
+            };
+            let members = HashMap::from([(file.id, 0)]);
+            let report = verify(&set, &members, &[held], &dir, &observe).unwrap();
+            assert!(
+                report.files.contains(&(file.id, FileState::Complete)),
+                "{slice_size}"
+            );
+            let fractions = fractions.into_inner().unwrap();
+            assert_eq!(
+                fractions[fractions.len() - 2..],
+                [once, 1.0],
+                "slices of {slice_size}: the file counted once, then the stage ends"
+            );
+        }
+    }
 
     #[test]
     fn a_name_from_the_set_becomes_one_safe_file_name_or_nothing() {

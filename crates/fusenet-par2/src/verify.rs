@@ -6,12 +6,106 @@ use rayon::prelude::*;
 
 use crate::error::Par2Error;
 use crate::ids::FileId;
-use crate::set::{FileDescription, RecoverySet};
+use crate::set::{FileDescription, RecoverySet, SliceChecksum};
 
 /// Bytes read at a time. Slices are hashed as they stream past, so memory does not depend on
 /// the slice size.
 const CHUNK: usize = 1 << 20;
 static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
+
+/// Hashes one slice as its bytes go by, the way a set's checksums are made: the slice's bytes,
+/// then zeros up to the slice size.
+#[derive(Debug, Clone, Default)]
+pub struct SliceHasher {
+    crc: Crc32,
+    md5: Md5,
+    len: u64,
+}
+
+impl SliceHasher {
+    /// Adds the next bytes of the slice.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.crc.update(bytes);
+        self.md5.update(bytes);
+        self.len += bytes.len() as u64;
+    }
+
+    /// The checksum of the bytes added, padded with zeros to `slice_size`.
+    #[must_use]
+    pub fn finish(mut self, slice_size: u64) -> SliceChecksum {
+        let mut pad = slice_size.saturating_sub(self.len);
+        while pad > 0 {
+            let n = usize::try_from(pad).map_or(ZEROS.len(), |p| p.min(ZEROS.len()));
+            self.crc.update(&ZEROS[..n]);
+            self.md5.update(&ZEROS[..n]);
+            pad -= n as u64;
+        }
+        SliceChecksum {
+            md5: self.md5.finalize().into(),
+            crc32: self.crc.finalize(),
+        }
+    }
+}
+
+/// The checksum of every slice of a file, made while the file was written, so that verifying it
+/// needs no second read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileHashes {
+    /// The slice size the file was cut into.
+    pub slice_size: u64,
+    /// The file's length.
+    pub length: u64,
+    /// One per slice in order, each made by a [`SliceHasher`].
+    pub slices: Vec<SliceChecksum>,
+}
+
+impl FileHashes {
+    /// Whether the hashes were made with the layout `file` has in a set of `slice_size`, so that
+    /// [`RecoverySet::verify_with`] checks the file by them without reading it.
+    #[must_use]
+    pub fn fit(&self, slice_size: u64, file: &FileDescription) -> bool {
+        self.slice_size == slice_size
+            && self.length == file.length
+            && self.slices.len() == file.slices.len()
+    }
+
+    /// What reading the file these hashes were made from would find, if they were made with the
+    /// layout `file` has in a set of `slice_size`; `None` if they were not.
+    fn status(&self, slice_size: u64, file: &FileDescription) -> Option<FileStatus> {
+        if !self.fit(slice_size, file) {
+            return None;
+        }
+        let bad_slices: Vec<u32> = self
+            .slices
+            .iter()
+            .zip(&file.slices)
+            .enumerate()
+            .filter(|(_, (made, expected))| made != expected)
+            .map(|(index, _)| slice_index(index))
+            .collect();
+        Some(if bad_slices.is_empty() {
+            FileStatus::Complete
+        } else {
+            FileStatus::Damaged {
+                bad_slices,
+                oversize: false,
+            }
+        })
+    }
+}
+
+/// What [`RecoverySet::verify_with`] checks a file of the set by.
+#[derive(Debug)]
+pub enum Source<'h, R> {
+    /// The file does not exist: every slice of it is lost.
+    Missing,
+    /// The file's content.
+    Read(R),
+    /// Hashes made of the file's content, and the content, which is read only if the hashes were
+    /// made with another length or slice size than the set's. The caller vouches that the file
+    /// has not changed since the hashes were made.
+    Hashed(&'h FileHashes, R),
+}
 
 /// The result of checking one file that exists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -134,27 +228,31 @@ impl RecoverySet {
     }
 
     /// Like [`verify`](Self::verify), but each file is opened by `open` on the thread that checks
-    /// it, so a set of thousands of files never holds thousands of descriptors at once.
+    /// it, so a set of thousands of files never holds thousands of descriptors at once, and a
+    /// file whose slices were hashed as it was written is not read at all.
     ///
-    /// `open` returns `Ok(None)` for a file that does not exist; any `Err` fails the whole
-    /// verification.
+    /// Any `Err` from `open` fails the whole verification.
     ///
     /// # Errors
     ///
     /// [`Par2Error::Io`] if `open` or reading any file fails (the first failing file in Main
     /// order).
-    pub fn verify_with<R, F>(&self, open: F) -> Result<DamageReport, Par2Error>
+    pub fn verify_with<'h, R, F>(&self, open: F) -> Result<DamageReport, Par2Error>
     where
         R: Read,
-        F: Fn(&FileDescription) -> io::Result<Option<R>> + Sync,
+        F: Fn(&FileDescription) -> io::Result<Source<'h, R>> + Sync,
     {
         let slice_size = self.slice_size;
         let states = self
             .files
             .par_iter()
             .map(|file| match open(file)? {
-                None => Ok(FileState::Missing),
-                Some(reader) => check_file(slice_size, file, reader).map(FileState::from),
+                Source::Missing => Ok(FileState::Missing),
+                Source::Read(reader) => check_file(slice_size, file, reader).map(FileState::from),
+                Source::Hashed(hashes, reader) => match hashes.status(slice_size, file) {
+                    Some(status) => Ok(status.into()),
+                    None => check_file(slice_size, file, reader).map(FileState::from),
+                },
             })
             .collect();
         self.assemble(states)
@@ -195,8 +293,7 @@ fn check_file<R: Read>(
     for (index, expected) in file.slices.iter().enumerate() {
         let real = remaining.min(slice_size);
         remaining -= real;
-        let mut crc = Crc32::new();
-        let mut md5 = Md5::new();
+        let mut hasher = SliceHasher::default();
         let mut need = real;
         while need > 0 {
             if pos == filled {
@@ -211,9 +308,7 @@ fn check_file<R: Read>(
                 }
             }
             let take = usize::try_from(need).map_or(filled - pos, |n| n.min(filled - pos));
-            let part = &buf[pos..pos + take];
-            crc.update(part);
-            md5.update(part);
+            hasher.update(&buf[pos..pos + take]);
             pos += take;
             need -= take as u64;
         }
@@ -222,14 +317,7 @@ fn check_file<R: Read>(
             bad.extend((index..file.slices.len()).map(slice_index));
             break;
         }
-        let mut pad = slice_size - real;
-        while pad > 0 {
-            let n = usize::try_from(pad).map_or(ZEROS.len(), |p| p.min(ZEROS.len()));
-            crc.update(&ZEROS[..n]);
-            md5.update(&ZEROS[..n]);
-            pad -= n as u64;
-        }
-        if crc.finalize() != expected.crc32 || md5.finalize().as_slice() != expected.md5 {
+        if hasher.finish(slice_size) != *expected {
             bad.push(slice_index(index));
         }
     }
