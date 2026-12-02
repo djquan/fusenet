@@ -570,3 +570,43 @@ async fn ctrl_c_stops_the_job_cleanly_with_exit_130_and_keeps_the_partial_files(
     assert_eq!(std::fs::metadata(&partial).unwrap().len(), 6_000_000);
     assert!(!rig.scratch.out().join("post").exists());
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_stdout_ends_the_process_with_the_io_exit_code_instead_of_a_panic() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let rig = Rig::start(
+        files_source(&[("a.bin", 6_000_000)], 100_000),
+        Faults {
+            slow_bytes_per_sec: Some(500_000),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let config = rig.config(&rig.setup());
+    let args = rig.download_args(&config, &["--download-only"]);
+    let (code, stderr) = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(fusenet_binary())
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut first = String::new();
+        stdout.read_line(&mut first).unwrap();
+        drop(stdout);
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(code, Some(7), "{stderr}");
+    assert!(stderr.contains("cannot write to stdout"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

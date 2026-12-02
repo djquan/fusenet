@@ -84,9 +84,20 @@ struct Sink {
     json: bool,
 }
 
+/// Writes a line to stdout. A closed pipe ends the process with the IO exit code: a download
+/// nobody can watch is not worth finishing, and `println!` would panic instead.
+fn print_line(text: &str) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    if let Err(error) = writeln!(stdout, "{text}").and_then(|()| stdout.flush()) {
+        eprintln!("fusenet: cannot write to stdout: {error}");
+        std::process::exit(i32::from(exit::IO));
+    }
+}
+
 impl Sink {
     fn line(&self, object: Object) {
-        println!("{}", object.finish());
+        print_line(&object.finish());
     }
 
     fn warn(&self, text: &str) {
@@ -198,8 +209,7 @@ async fn follow(handle: JobHandle, engine: &Engine, sink: &Sink, post_process: P
     let bar = (!sink.json && std::io::stderr().is_terminal()).then(new_bar);
     let wait = handle.wait();
     tokio::pin!(wait);
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    let mut ctrl_c = Box::pin(tokio::signal::ctrl_c());
     let mut interrupted = false;
     let mut events_open = true;
     let mut shutdown = None;
@@ -213,8 +223,13 @@ async fn follow(handle: JobHandle, engine: &Engine, sink: &Sink, post_process: P
                 None => events_open = false,
             },
             result = &mut wait => break result,
-            _ = &mut ctrl_c, if !interrupted => {
+            _ = &mut ctrl_c => {
+                if interrupted {
+                    eprintln!("fusenet: interrupted again; leaving at once");
+                    std::process::exit(i32::from(exit::INTERRUPTED));
+                }
                 interrupted = true;
+                ctrl_c = Box::pin(tokio::signal::ctrl_c());
                 let engine = engine.clone();
                 shutdown = Some(tokio::spawn(engine.shutdown()));
             }
@@ -276,7 +291,7 @@ fn finish(
 fn print_summary(report: &JobReport, elapsed: Duration) {
     let bytes: u64 = report.files.iter().map(|file| file.size).sum();
     let seconds = elapsed.as_secs_f64().max(0.001);
-    println!(
+    print_line(&format!(
         "Downloaded {} {} ({}) in {seconds:.1} s ({}/s) to {}",
         report.files.len(),
         if report.files.len() == 1 {
@@ -287,13 +302,13 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         human_bytes(bytes),
         human_bytes((bytes as f64 / seconds) as u64),
         report.output_dir.display()
-    );
+    ));
     if !report.skipped.is_empty() {
         let blocks: u32 = report.skipped.iter().map(|file| file.recovery_blocks).sum();
-        println!(
+        print_line(&format!(
             "Skipped {} PAR2 recovery volumes ({blocks} blocks); nothing needed them yet",
             report.skipped.len()
-        );
+        ));
     }
 }
 
