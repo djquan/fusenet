@@ -54,6 +54,24 @@ not be checked in.
 | `fixtures/nzb/unquoted-subject/` | Subjects with no quoted name: file name before ` yEnc (`, an upper-case `.PAR2` volume, and no name at all | hand-written | none |
 | `fixtures/nzb/utf8-bom/` | UTF-8 byte order mark before the prolog | hand-written | none |
 | `fixtures/nzb/utf8-subject/` | UTF-8 subject with non-ASCII characters | hand-written | none |
+| `fixtures/par2/corrupt-packet-middle/` | Three patched copies of the index, next to the intact recovery volumes: a File Description body bit flipped (beta.txt), the length field of the IFSC packet of gamma.dat enlarged, and junk bytes between packets | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; patched copies made by make-fixtures.py: index-flipped-body.par2, index-bad-length.par2, index-junk-between.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-missing-file/` | gamma.dat (two slices) is absent | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; delete gamma.dat; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-one-slice/` | One flipped bit at byte 5000 of alpha.bin (slice 1); par2 reports 1 block missing | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip bit 0 of alpha.bin[5000]; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-oversize/` | gamma.dat with 100 bytes appended: every slice still matches, the length does not | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; append 100 bytes to gamma.dat; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-several-slices/` | Flipped bits in alpha.bin slices 0 and 2, gamma.dat slice 1 and the short last slice of docs/delta.bin; par2 reports 4 blocks missing | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip bit 0 of alpha.bin[100], alpha.bin[9000], gamma.dat[4096], docs/delta.bin[16999]; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-too-many/` | alpha.bin and docs/delta.bin absent and beta.txt damaged: 9 blocks needed, 8 recovery blocks exist, so par2 says repair is not possible | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; delete alpha.bin and docs/delta.bin; flip bit 0 of beta.txt[10]; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-truncated/` | docs/delta.bin cut to 9000 bytes: slices 0 and 1 survive, slice 2 is cut, 3 and 4 are gone | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; truncate docs/delta.bin to 9000 bytes; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/damaged-zeroed-range/` | alpha.bin[3000..9000] set to zero, as the assembler leaves lost segments: slices 0, 1 and 2 are bad | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; zero alpha.bin[3000..9000]; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/duplicate-packets/` | The same packets in many files: a byte-identical copy of the index, one file holding the index, volume 0, the index again and volume 1 back to back, and the original volumes (which repeat the index packets themselves) | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; copy-of-index.par2 is a copy of multi.par2; concatenated.par2 is multi.par2 + vol00 + multi.par2 + vol04` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/multi-file/` | Four files: one shorter than a slice, one 8192 bytes (a whole number of slices), two that end mid-slice, one in a subdirectory; index plus three recovery volumes (8 blocks, 21 slices); every file verifies | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/obfuscated/` | Every input renamed to a random 24-hex name with no extension and every PAR2 file to a random 24-hex name ending in .par2 (mapping.txt lists them); par2 matches them by content | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; rename every file to the first 24 hex digits of SHA-256 of its name (PAR2 files keep `.par2`); par2 v -B <scratch> <index> <every other file>` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/obfuscated-damaged-head/` | As obfuscated, but one bit flipped in docs/delta.bin[100] (inside its first 16 KiB) and one in gamma.dat[4096] (a file under 16 KiB is hashed whole): rename-by-hash cannot match either, par2 matches them by block | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip bit 0 of docs/delta.bin[100] and gamma.dat[4096]; rename as in obfuscated; par2 v as in obfuscated` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/obfuscated-damaged-tail/` | As obfuscated, but one bit flipped in docs/delta.bin[16500], past its first 16 KiB: rename-by-hash still matches it, and verification then finds its bad slice 4 | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip bit 0 of docs/delta.bin[16500]; rename as in obfuscated; par2 v as in obfuscated` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/obfuscated-identical-files/` | Two byte-identical 6000-byte files (copy-a.bin, copy-b.bin) and a third file, all under random names: the 16 KiB hash cannot tell the copies apart | `par2 c -s4096 -c4 -n2 -B <scratch> -q twins.par2 copy-a.bin copy-b.bin other.bin; rename as in obfuscated (mapping.txt)` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/recovery-volume-damaged/` | Intact inputs; one recovery slice of multi.vol04+4.par2 has a bit flipped in its data, so that packet fails its MD5 and 7 of the 8 recovery blocks are usable | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; flip a bit in the data of the second recovery packet of the second volume; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/recovery-volume-truncated/` | Intact inputs; multi.vol3+3.par2 is cut in the middle of its last recovery packet, as an interrupted download leaves it | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; cut multi.vol3+3.par2 in the middle of its last recovery packet; par2 v -B <scratch> multi.par2` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/single-file/` | One 33000-byte file with 16384-byte slices (three, the last one short), an index and one recovery volume of two blocks; every file verifies | `par2 c -s16384 -c2 -n1 -B <scratch> -q data.bin.par2 data.bin` | par2cmdline 2.0.0 (Homebrew) |
+| `fixtures/par2/unknown-packet-type/` | The index with three valid packets of types the crate does not interpret inserted: an application-specific type, the optional ASCII comment type, and a Unicode filename type | `par2 c -s4096 -c8 -n3 -B <scratch> -q multi.par2 alpha.bin beta.txt gamma.dat docs/delta.bin; patched index made by make-fixtures.py (valid MD5, the set's recovery set id)` | par2cmdline 2.0.0 (Homebrew) |
 | `fixtures/rar/blake2sp-vectors/` | BLAKE2sp digests: the 256 unkeyed `blake2sp` known-answer vectors (inputs `00`, `00 01`, ..., 255 bytes) and 6 longer ones from an independent implementation | `curl -O https://raw.githubusercontent.com/BLAKE2/BLAKE2/ed1974ea83433eba7b2d95c5dcd9ac33cb847913/testvectors/blake2-kat.json`, then `python3 -I fixtures/scripts/rar/make-blake2sp-vectors.py blake2-kat.json fixtures/rar/blake2sp-vectors/vectors.txt` | BLAKE2 reference repo (CC0-1.0, OpenSSL or Apache-2.0) at commit `ed1974ea83433eba7b2d95c5dcd9ac33cb847913`; Python 3 `hashlib.blake2s` for the long vectors |
 | `fixtures/rar/rar4-compressed/` | Compressed RAR4 entries: listed, but extraction reports `Compressed` until M8c | `rar6 a -ma4 -m3 -ep <case>/archive.rar text.txt alpha.bin`, run in the content directory; `expected.sha256` from `unrar7 x -p<password> archive.rar out/` | RAR 6.24 (`-ma4`) |
 | `fixtures/rar/rar4-damaged-flipped-data/` | One bit flipped in the data of `.r00`; headers stay valid, so only the final checksum fails | copy of `fixtures/rar/rar4-stored-multivolume-old-naming/`, `archive.r00` bit 0 of byte 700 flipped, made by `make-fixtures.py` | patched copy; no `rar` run |
@@ -172,9 +190,6 @@ so the output is checked in. The content is deterministic:
 Archives with a password use `secret`, except `rar5-encrypted-unicode-password`, which uses
 `pässwörd☃`. Both are test values.
 
-The repository's global ignore rules in some setups list `*.rar`, which silently drops every
-`archive.rar` from a commit; `fixtures/.gitignore` re-includes them.
-
 `expected.sha256` lists `SHA-256  path` for every regular file `unrar7` extracts. The tests compare
 the bytes this crate extracts with it, so the oracle is `unrar`, not this crate. Cases with no
 `expected.sha256` are the ones that never extract.
@@ -184,3 +199,41 @@ store `..` names. The new name has the same length as `tree/top.txt` (RAR4 store
 `tree\top.txt`), so only the name bytes and the header CRC change. The `damaged` cases copy a
 healthy multi-volume archive and cut, flip or drop one volume. Both kinds are made by
 `make-fixtures.py` from the checked-in sources, with no `rar` run.
+
+## PAR2 fixtures
+
+`par2` is par2cmdline 2.0.0, installed with Homebrew on 2026-12-01 (`par2 --version` prints
+`par2cmdline version 2.0.0`). It is used only as a black box: to create the sets and to say what
+it thinks of the damaged ones.
+
+`python3 -I fixtures/scripts/par2/make-fixtures.py <repo root>` regenerates everything, or only
+some cases with `--only <case> ...`. It writes the inputs below into a scratch directory, runs
+the `par2` commands from the table there (`<scratch>` is that directory, and `-B` needs its real
+path), and copies the results into `fixtures/par2/<case>/`. The PAR2 bytes are deterministic, so
+a rerun reproduces the checked-in files exactly. The inputs are SHA-256 counter streams, except
+`beta.txt`:
+
+| File | Content |
+|---|---|
+| `alpha.bin` | 12000 bytes labelled `alpha`: three 4096-byte slices, the last one short |
+| `beta.txt` | 1500 bytes of a repeated line of text: shorter than one slice |
+| `gamma.dat` | 8192 bytes labelled `gamma`: exactly two slices |
+| `docs/delta.bin` | 17000 bytes labelled `delta`: five slices, and longer than 16 KiB |
+
+`multi-file` is the base set: 11 slices, and 8 recovery blocks spread over `multi.vol0+3.par2`,
+`multi.vol3+3.par2` and `multi.vol6+2.par2`. Damaged cases are patched copies of those inputs
+next to the original PAR2 files.
+
+Each case that has inputs next to its PAR2 files also has `par2-verify.txt`, the output of
+`par2 v` run over it (progress text removed, `Target:` lines sorted so reruns match, and its exit
+status last: 0 clean, 1 repair needed and possible, 2 not possible). The tests compare the
+crate's damage map and recovery block counts with it, so the oracle is `par2`, not this crate.
+`par2` finds damaged files by block content, so it also matches obfuscated names that
+rename-by-hash cannot.
+
+The `obfuscated` cases rename every file to the first 24 hex digits of the SHA-256 of its name
+(PAR2 files keep `.par2`, which `par2` insists on) and list the pairs in `mapping.txt`. The
+`corrupt-packet-middle`, `duplicate-packets` and `unknown-packet-type` cases patch PAR2 files
+with helpers in the script (valid MD5s are recomputed where a packet is added) and have no
+inputs. A fixture directory with no assertion in `crates/fusenet-par2/tests/fixtures.rs` fails
+that suite.
