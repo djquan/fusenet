@@ -17,6 +17,10 @@ fusenet-nntp = { path = "crates/fusenet-nntp", version = "0.1.0" }
 fusenet-par2 = { path = "crates/fusenet-par2", version = "0.1.0" }
 fusenet-rar = { path = "crates/fusenet-rar", version = "0.1.0" }
 fusenet-testserver = { path = "crates/fusenet-testserver", version = "0.1.0" }
+anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+quick-xml = { version = "0.42.0", default-features = false }
+thiserror = { version = "2.0.21", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

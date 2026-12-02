@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!DOCTYPE nzb [
+  <!ENTITY xxe "boom">
+]>
+<nzb>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;safe.bin&quot; yEnc (1/1)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">safe@x</segment></segments>
+ </file>
+</nzb>

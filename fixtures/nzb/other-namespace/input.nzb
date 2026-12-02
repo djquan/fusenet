@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<nzb xmlns="urn:example:not-newzbin">
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;ns.bin&quot; yEnc (1/1)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">ns@news.example.com</segment></segments>
+ </file>
+</nzb>

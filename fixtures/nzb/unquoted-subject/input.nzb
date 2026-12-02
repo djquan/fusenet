@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="[01/02] Some.Release.part01.rar yEnc (1/1)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">q1@x</segment></segments>
+ </file>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="Some.Release.vol003+04.PAR2 yEnc (1/1)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">q2@x</segment></segments>
+ </file>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="no counter or quotes">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">q3@x</segment></segments>
+ </file>
+</nzb>

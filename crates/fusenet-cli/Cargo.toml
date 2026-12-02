@@ -11,6 +11,8 @@ name = "fusenet"
 path = "src/main.rs"
 
 [dependencies]
+anyhow.workspace = true
+clap.workspace = true
 fusenet.workspace = true
 
 [lints]

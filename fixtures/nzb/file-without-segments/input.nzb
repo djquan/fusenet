@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="p" date="1" subject="&quot;empty.bin&quot; yEnc (1/1)"><groups><group>a.b.c</group></groups><segments/></file>
+ <file poster="p" date="1" subject="&quot;nosegs.bin&quot; yEnc (1/1)"><groups><group>a.b.c</group></groups></file>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;real.bin&quot; yEnc (1/1)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">real@x</segment></segments>
+ </file>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;dup.bin&quot; yEnc (1/2)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">d1@x</segment><segment bytes="5" number="1">d1b@x</segment><segment bytes="5" number="2">d2@x</segment></segments>
+ </file>
+</nzb>

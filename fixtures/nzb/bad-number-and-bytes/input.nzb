@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="p" date="1" subject="&quot;bad.bin&quot; yEnc (1/12)">
+  <groups><group>a.b.c</group></groups>
+  <segments>
+   <segment bytes="10" number="1">ok1@x</segment>
+   <segment bytes="10">nonumber@x</segment>
+   <segment bytes="10" number="0">zero@x</segment>
+   <segment bytes="10" number="abc">alpha@x</segment>
+   <segment bytes="10" number="-1">negative@x</segment>
+   <segment bytes="10" number="4294967296">overflow@x</segment>
+   <segment number="7">nobytes@x</segment>
+   <segment bytes="0" number="8">zerobytes@x</segment>
+   <segment bytes="12x" number="9">junkbytes@x</segment>
+   <segment bytes="x" number="abc">both@x</segment>
+   <segment bytes="10" number=" 11 ">spaces@x</segment>
+   <segment bytes="10" number="12">ok12@x</segment>
+  </segments>
+ </file>
+</nzb>

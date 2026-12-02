@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<?xml-stylesheet href="x.xsl"?>
+<!-- generated -->
+<nzb>
+ <head><meta type="title"><![CDATA[A & B <c>]]></meta></head>
+ <file poster="p" date="1" subject="&quot;cd.bin&quot; yEnc (1/1)"><!-- c1 --><groups><group>a.b.c</group></groups>
+  <segments><segment bytes="5" number="1"><![CDATA[cd@x]]></segment></segments><?pi data?>
+ </file>
+</nzb>

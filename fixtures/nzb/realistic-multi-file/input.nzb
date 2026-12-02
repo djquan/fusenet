@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <head>
+  <meta type="title">Some Release 2024</meta>
+  <meta type="category">Movies &gt; HD</meta>
+  <meta type="password">realistic-meta-pw</meta>
+ </head>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[01/08] - &quot;Some.Release.2024.1080p.par2&quot; yEnc (1/1)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="53210" number="1">par2.1of1.j59pjomk@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[02/08] - &quot;Some.Release.2024.1080p.vol000+01.par2&quot; yEnc (1/2)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">v0.1of2.e57foiu9@news.example.net</segment><segment bytes="134422" number="2">v0.2of2.4c0D1lNQ@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[03/08] - &quot;Some.Release.2024.1080p.vol001+02.par2&quot; yEnc (1/3)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">v1.1of3.gtYk3IMJ@news.example.net</segment><segment bytes="716800" number="2">v1.2of3.9PvMJ11U@news.example.net</segment><segment bytes="280103" number="3">v1.3of3.qz6DNLLg@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[04/08] - &quot;Some.Release.2024.1080p.vol003+04.par2&quot; yEnc (1/5)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">v3.1of5.GxJCbUUr@news.example.net</segment><segment bytes="716800" number="2">v3.2of5.t93l4Bcz@news.example.net</segment><segment bytes="716800" number="3">v3.3of5.NvltFhjG@news.example.net</segment><segment bytes="716800" number="4">v3.4of5.9yO7uRQz@news.example.net</segment><segment bytes="512004" number="5">v3.5of5.3lnGl4Qr@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[05/08] - &quot;Some.Release.2024.1080p.part01.rar&quot; yEnc (1/6)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">r1.1of6.Pz3A2o40@news.example.net</segment><segment bytes="716800" number="2">r1.2of6.ILiI6s6D@news.example.net</segment><segment bytes="716800" number="3">r1.3of6.couhN1fH@news.example.net</segment><segment bytes="716800" number="4">r1.4of6.W93RYY7T@news.example.net</segment><segment bytes="716800" number="5">r1.5of6.KuHmvguT@news.example.net</segment><segment bytes="698000" number="6">r1.6of6.EKhCpqHK@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[06/08] - &quot;Some.Release.2024.1080p.part02.rar&quot; yEnc (1/6)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">r2.1of6.Cn8TSCpq@news.example.net</segment><segment bytes="716800" number="2">r2.2of6.glNnhF6b@news.example.net</segment><segment bytes="716800" number="3">r2.3of6.QmBVeRL8@news.example.net</segment><segment bytes="716800" number="4">r2.4of6.f38uTvQE@news.example.net</segment><segment bytes="716800" number="5">r2.5of6.2KFvV5iM@news.example.net</segment><segment bytes="698000" number="6">r2.6of6.5lpZgfse@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[07/08] - &quot;Some.Release.2024.1080p.part03.rar&quot; yEnc (1/6)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">r3.1of6.IFtcCXS8@news.example.net</segment><segment bytes="716800" number="2">r3.2of6.I7ICIHEc@news.example.net</segment><segment bytes="716800" number="3">r3.3of6.BmBppXzR@news.example.net</segment><segment bytes="716800" number="4">r3.4of6.x1p5GZu0@news.example.net</segment><segment bytes="716800" number="5">r3.5of6.iwsfox0Y@news.example.net</segment><segment bytes="698000" number="6">r3.6of6.4YcqbHsV@news.example.net</segment></segments>
+ </file>
+ <file poster="Poster &lt;poster@example.com&gt;" date="1700000000" subject="[08/08] - &quot;Some.Release.2024.1080p.part04.rar&quot; yEnc (1/2)">
+  <groups><group>alt.binaries.example</group><group>alt.binaries.example.hd</group></groups>
+  <segments><segment bytes="716800" number="1">r4.1of2.twyjq1Qq@news.example.net</segment><segment bytes="340211" number="2">r4.2of2.Fd0f2mUA@news.example.net</segment></segments>
+ </file>
+</nzb>

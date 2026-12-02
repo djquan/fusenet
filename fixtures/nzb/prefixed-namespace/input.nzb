@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<z:nzb xmlns:z="urn:example:prefixed">
+ <z:head><z:meta type="title">Prefixed</z:meta></z:head>
+ <z:file poster="p" date="1" subject="&quot;pre.bin&quot; yEnc (1/1)">
+  <z:groups><z:group>a.b.c</z:group></z:groups>
+  <z:segments><z:segment bytes="5" number="1">pre@news.example.com</z:segment></z:segments>
+ </z:file>
+</z:nzb>

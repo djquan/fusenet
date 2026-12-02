@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="p" date="1" subject="&quot;none.bin&quot; yEnc (1/1)">
+  <groups><group>a.b.c</group></groups>
+  <segments><segment bytes="10" number="1">bad id with spaces</segment></segments>
+ </file>
+</nzb>

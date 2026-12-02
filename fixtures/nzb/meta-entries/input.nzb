@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <head>
+  <meta type="title">  First Title  </meta>
+  <meta type="title">Second Title</meta>
+  <meta type="category">TV</meta>
+  <meta type="category">Other</meta>
+  <meta type="password">pw-one</meta>
+  <meta type="password">  pw two  </meta>
+  <meta type="password"></meta>
+  <meta type="password">pw-one</meta>
+  <meta type="tag">HD</meta>
+  <meta type="tag">x265</meta>
+  <meta type="X-Indexer">example &amp; co</meta>
+  <meta type="Title">Wrong Case</meta>
+  <meta type="custom">value</meta>
+  <meta>no type</meta>
+  <meta type="X-Empty">   </meta>
+ </head>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;meta.bin&quot; yEnc (1/1)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="5" number="1">meta@x</segment></segments>
+ </file>
+</nzb>

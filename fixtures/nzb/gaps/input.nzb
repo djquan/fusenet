@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;hole.bin&quot; yEnc (1/6)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="10" number="1">h1@x</segment><segment bytes="10" number="2">h2@x</segment><segment bytes="10" number="5">h5@x</segment><segment bytes="10" number="6">h6@x</segment></segments>
+ </file>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;short.bin&quot; yEnc (1/6)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="10" number="1">s1@x</segment><segment bytes="10" number="2">s2@x</segment><segment bytes="10" number="3">s3@x</segment></segments>
+ </file>
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;nototal.bin&quot; yEnc">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="10" number="2">n2@x</segment><segment bytes="10" number="4">n4@x</segment></segments>
+ </file>
+</nzb>

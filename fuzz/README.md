@@ -1,11 +1,19 @@
 # Fuzz targets
 
-`fuzz/` is a cargo-fuzz project with its own workspace, excluded from the root
-workspace. It has no `Cargo.toml` yet because Cargo rejects a manifest with no
-targets.
+Needs nightly Rust and `cargo-fuzz`. Run from the repository root:
 
-The first milestone that adds a target (M1) creates `fuzz/Cargo.toml` with
-`[package.metadata] cargo-fuzz = true` and `[workspace] members = ["."]`.
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run nzb_parse -- -max_total_time=600 -rss_limit_mb=512
+```
 
-Running fuzz targets needs nightly Rust and `cargo-fuzz`; the owner must approve
-installing them. One target per parser.
+AddressSanitizer's default 256 MB quarantine of freed memory alone pushes the process past
+`-rss_limit_mb=512`, so shrink it. Leak detection is off because libFuzzer's own timer thread
+is reported as a leak on macOS.
+
+The corpus is gitignored. Seed it from the fixtures first:
+
+```sh
+mkdir -p fuzz/corpus/nzb_parse
+for f in fixtures/nzb/*/*; do cp "$f" "fuzz/corpus/nzb_parse/$(basename "$(dirname "$f")").nzb"; done
+```

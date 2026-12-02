@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <head><meta type="title">A &lt;b&gt; &amp; &apos;c&apos; &quot;d&quot;</meta></head>
+ <file poster="p" date="1" subject="&quot;Tom &amp; Jerry &#233; &#x2603;.rar&quot; yEnc (1/1)">
+  <groups><group>a.b.c</group></groups>
+  <segments><segment bytes="10" number="1">a&amp;b@x</segment></segments>
+ </file>
+</nzb>

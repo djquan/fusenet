@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "http://www.newzbin.com/DTD/nzb/nzb-1.1.dtd">
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+ <file poster="poster@example.com (Poster)" date="1700000000" subject="&quot;ooo.bin&quot; yEnc (1/5)">
+  <groups><group>alt.binaries.test</group></groups>
+  <segments><segment bytes="30" number="3">c@x</segment><segment bytes="10" number="1">a@x</segment><segment bytes="50" number="5">e@x</segment><segment bytes="20" number="2">b@x</segment><segment bytes="40" number="4">d@x</segment></segments>
+ </file>
+</nzb>

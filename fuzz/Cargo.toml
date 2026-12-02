@@ -1,0 +1,22 @@
+[package]
+name = "fusenet-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+fusenet-nzb = { path = "../crates/fusenet-nzb" }
+libfuzzer-sys = "0.4.13"
+
+[[bin]]
+name = "nzb_parse"
+path = "fuzz_targets/nzb_parse.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

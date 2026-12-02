@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb" xmlns:x="urn:x" version="9" x:flag="1">
+ <extension><segment bytes="1" number="1">inside-extension@x</segment></extension>
+ <head><generator name="demo"><meta type="title">nested</meta></generator><meta type="title">Real</meta></head>
+ <file poster="p" date="1" subject="&quot;unk.bin&quot; yEnc (1/2)" x:lang="en" xml:lang="en" id="7">
+  <comment>ignored <b>text</b></comment>
+  <segment bytes="1" number="9">stray@x</segment>
+  <groups extra="1"><note>n</note><group id="3">a.b.c</group></groups>
+  <segments order="asc"><segment bytes="10" number="1" crc="ab">u1@x<extra/></segment><unknown bytes="1" number="2">u2@x</unknown><segment bytes="10" number="2" x="y">u3@x</segment></segments>
+ </file>
+ <trailer/>
+</nzb>

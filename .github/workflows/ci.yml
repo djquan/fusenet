@@ -35,3 +35,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: cargo bench --workspace --no-run
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo +nightly install cargo-fuzz --locked
+      - run: cargo +nightly fuzz build
