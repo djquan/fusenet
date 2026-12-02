@@ -21,7 +21,7 @@ checked, not sampled.
 cargo kani -p fusenet-par2
 ```
 
-About 33 minutes on an M4 Max, one harness after another (the table has each time; 1981 s summed). Expect
+About 30 minutes on an M4 Max (1793 s measured for the whole command; the table has each harness's time from a run of its own). Expect
 `Complete - 11 successfully verified harnesses, 0 failures`. The proof is sound when it
 passes, but it is slow: run one harness with `--harness <name>`, and run the whole suite only
 when `gf.rs` changed. Never run two Kani jobs at once.

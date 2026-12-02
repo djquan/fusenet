@@ -1,5 +1,5 @@
 //! Kani proof harnesses for the GF(2^16) tables and operations. Run with
-//! `cargo kani -p fusenet-par2` (about 33 minutes on an M4 Max; see the `par2-gf` skill).
+//! `cargo kani -p fusenet-par2` (about 30 minutes on an M4 Max; see the `par2-gf` skill).
 //!
 //! The claim: `mul`, `inv`, `div`, `pow` and `mul_acc` compute the operations of the field
 //! GF(2)[x] / (0x1100B), that is, they agree with `definition`, a carry-less multiply that
