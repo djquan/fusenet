@@ -21,8 +21,9 @@ const BC: usize = 20;
 const NC: usize = 306;
 const LDC: usize = 16;
 const RC: usize = 44;
-/// Distance slots. A distance needs at most 32 bits, which 64 slots cover; archives with a
-/// dictionary above 4 GiB use 16 more slots for the distances beyond that.
+/// Distance slots. A distance needs at most 32 bits, which 64 slots cover; entries of algorithm
+/// version 1 (RAR 7.0 and newer, which writes it for dictionaries above 4 GiB) have 16 more
+/// for the distances beyond that.
 const DC: usize = 64;
 const DC_EXTENDED: usize = 80;
 const MAX_TABLE_LEN: usize = NC + DC_EXTENDED + LDC + RC;
@@ -100,19 +101,16 @@ struct BlockHeader {
 }
 
 impl Unpack5 {
-    /// A decoder for entries whose dictionary is `dictionary_size` bytes. Nothing is
-    /// allocated until an entry is unpacked, and then only as much as the entry needs.
-    pub(crate) fn new(dictionary_size: u64) -> Self {
+    /// A decoder for entries whose dictionary is `dictionary_size` bytes and whose algorithm
+    /// version is `version` (0 or 1). Nothing is allocated until an entry is unpacked, and
+    /// then only as much as the entry needs.
+    pub(crate) fn new(dictionary_size: u64, version: u8) -> Self {
         let limit = usize::try_from(dictionary_size)
             .unwrap_or(usize::MAX)
             .max(MIN_WINDOW);
         Self {
             limit,
-            distance_slots: if dictionary_size > 1 << 32 {
-                DC_EXTENDED
-            } else {
-                DC
-            },
+            distance_slots: if version >= 1 { DC_EXTENDED } else { DC },
             window: Window::new(limit),
             tables: Box::new(Tables {
                 code_lengths: Table::new(),

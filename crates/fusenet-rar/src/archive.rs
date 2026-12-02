@@ -12,6 +12,9 @@ use crate::{rar4, rar5};
 /// Bytes read from a volume at a time while extracting.
 const CHUNK: usize = 64 * 1024;
 
+/// The newest RAR 5.0 compression algorithm version this crate decodes. Version 1 is RAR 7.0's.
+const MAX_RAR5_VERSION: u8 = 1;
+
 /// The dictionary size above which [`OpenOptions::default`] refuses to open an archive: 1 GiB.
 pub const DEFAULT_DICTIONARY_CAP: u64 = 1 << 30;
 
@@ -306,13 +309,21 @@ impl<R: Read + Seek> Archive<R> {
         let entry = &self.entries[index];
         let record = &self.records[index];
         let first_volume = record.parts.first().map_or(0, |p| p.volume);
-        let dictionary = match entry.method {
-            Method::Compressed { dictionary, .. } => dictionary,
-            Method::Stored => 0,
+        let (version, dictionary) = match entry.method {
+            Method::Compressed {
+                version,
+                dictionary,
+            } => (version, dictionary),
+            Method::Stored => (0, 0),
         };
+        if version > MAX_RAR5_VERSION {
+            return Err(RarError::UnsupportedArchive {
+                reason: Unsupported::CompressionVersion(version),
+            });
+        }
         let unpacker = self
             .unpacker
-            .get_or_insert_with(|| Unpacker::Rar5(Unpack5::new(dictionary)));
+            .get_or_insert_with(|| Unpacker::Rar5(Unpack5::new(dictionary, version)));
         let mut packed = PackedReader::new(&mut self.volumes, &record.parts, decryptor);
         let result = unpacker.unpack(&mut packed, entry.unpacked_size, entry.solid, out);
         result.map_err(|e| {
@@ -353,25 +364,30 @@ impl<R: Read + Seek> Archive<R> {
         head
     }
 
-    /// The largest dictionary any entry of the chain starting at `head` declares. One window
-    /// serves the whole chain.
-    fn chain_dictionary(&self, head: usize) -> u64 {
-        let mut largest = 0;
+    /// The largest dictionary and the newest algorithm version of the entries in the chain
+    /// that starts at `head`. One window and one set of tables serves the whole chain.
+    fn chain_parameters(&self, head: usize) -> (u64, u8) {
+        let (mut dictionary, mut version) = (0, 0);
         let mut member = Some(head);
         while let Some(index) = member {
-            if let Method::Compressed { dictionary, .. } = self.entries[index].method {
-                largest = largest.max(dictionary);
+            if let Method::Compressed {
+                version: v,
+                dictionary: d,
+            } = self.entries[index].method
+            {
+                dictionary = dictionary.max(d);
+                version = version.max(v.min(MAX_RAR5_VERSION));
             }
             member = self
                 .next_member(index)
                 .filter(|&next| self.entries[next].solid);
         }
-        largest
+        (dictionary, version)
     }
 
     fn start_chain(&mut self, head: usize) {
-        let dictionary = self.chain_dictionary(head);
-        self.unpacker = Some(Unpacker::Rar5(Unpack5::new(dictionary)));
+        let (dictionary, version) = self.chain_parameters(head);
+        self.unpacker = Some(Unpacker::Rar5(Unpack5::new(dictionary, version)));
         self.decoded = None;
     }
 

@@ -150,6 +150,9 @@ pub enum Unsupported {
     /// The entry is compressed with a method this build cannot decompress yet (RAR 4.x).
     #[error("compressed data")]
     Compressed,
+    /// A compressed entry uses a compression algorithm version newer than this crate knows.
+    #[error("compression algorithm version {0}")]
+    CompressionVersion(u8),
     /// A compressed entry declares a dictionary larger than
     /// [`OpenOptions::dictionary_cap`](crate::OpenOptions::dictionary_cap).
     #[error("dictionary larger than the configured cap")]
