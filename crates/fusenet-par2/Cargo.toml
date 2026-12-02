@@ -13,7 +13,15 @@ rayon.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
+
+[[bench]]
+name = "verify"
+harness = false
+
+[lib]
+bench = false
 
 [lints]
 workspace = true
