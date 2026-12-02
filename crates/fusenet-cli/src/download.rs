@@ -328,17 +328,14 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         ));
     }
     if report.extracted_files > 0 {
-        let how = if report.direct_unpack {
-            "while downloading; the last of it took"
+        let files = plural(report.extracted_files as usize, "file");
+        let bytes = human_size(report.extracted_bytes);
+        let seconds = report.timings.extract.as_secs_f64();
+        print_line(&if report.direct_unpack {
+            format!("Unpacked {files} ({bytes}), {seconds:.1} s of it after the download")
         } else {
-            "in"
-        };
-        print_line(&format!(
-            "Unpacked {} ({}) {how} {:.1} s",
-            plural(report.extracted_files as usize, "file"),
-            human_size(report.extracted_bytes),
-            report.timings.extract.as_secs_f64()
-        ));
+            format!("Unpacked {files} ({bytes}) in {seconds:.1} s")
+        });
     }
     for archive in &report.left_packed {
         print_line(&format!(
