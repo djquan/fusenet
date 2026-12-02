@@ -940,3 +940,148 @@ async fn a_job_that_was_interrupted_is_finished_by_the_next_run() {
     assert_eq!(report.extracted_files, 3);
     assert_output_is(&rig, &expected(&e2e_dir(case)));
 }
+
+/// The guard that stops the unpacker when the disk has too little room, on a disk that really has
+/// too little: a RAM disk made with `hdiutil` and `newfs_hfs`, which a user can do on macOS
+/// without privileges. Linux can make a small tmpfs only as root (or inside a user and mount
+/// namespace), so this test is macOS's alone.
+#[cfg(target_os = "macos")]
+mod small_disk {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    use super::*;
+
+    /// A mounted filesystem of a few MiB that goes away with the value.
+    struct RamDisk {
+        device: String,
+        mount: PathBuf,
+        mounted: bool,
+    }
+
+    fn run(program: &str, args: &[&str]) -> String {
+        let out = Command::new(program).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{program} {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    impl RamDisk {
+        fn new(mib: u64) -> Self {
+            let sectors = format!("ram://{}", mib * 2048);
+            let attached = run("hdiutil", &["attach", "-nomount", &sectors]);
+            let device = attached.split_whitespace().next().unwrap().to_owned();
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let mount = std::env::temp_dir().join(format!(
+                "fusenet-ramdisk-{}-{}",
+                std::process::id(),
+                COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let mut disk = Self {
+                device,
+                mount,
+                mounted: false,
+            };
+            run("newfs_hfs", &["-v", "fusenet-test", &disk.device]);
+            let _ = std::fs::remove_dir_all(&disk.mount);
+            std::fs::create_dir_all(&disk.mount).unwrap();
+            let target = disk.mount.to_string_lossy().into_owned();
+            run("mount", &["-t", "hfs", &disk.device, &target]);
+            disk.mounted = true;
+            disk
+        }
+    }
+
+    impl Drop for RamDisk {
+        fn drop(&mut self) {
+            if self.mounted {
+                let _ = Command::new("umount")
+                    .args(["-f", &self.mount.to_string_lossy()])
+                    .output();
+            }
+            let _ = Command::new("hdiutil")
+                .args(["detach", "-force", &self.device])
+                .output();
+            let _ = std::fs::remove_dir(&self.mount);
+        }
+    }
+
+    async fn run_on(
+        disk: &RamDisk,
+        direct_unpack: bool,
+    ) -> (Result<JobReport, JobError>, Vec<JobEvent>, PathBuf) {
+        let source = fixture("dod4-stored-multivolume", &[]);
+        let server = fusenet_testserver::TestServer::start(fusenet_testserver::ServerConfig {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            faults: slow(),
+            ..fusenet_testserver::ServerConfig::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let work = disk.mount.join("work");
+        let engine = fusenet::Engine::new(engine_config(&server, false, work.clone(), 4)).unwrap();
+        let scratch = Scratch::new("small-disk");
+        let rig = Rig {
+            server,
+            source,
+            engine,
+            scratch,
+        };
+        let options = JobOptions {
+            direct_unpack,
+            ..rig.options(PostProcess::Unpack)
+        };
+        let handle = rig.engine.submit(rig.nzb(), options).await.unwrap();
+        let events = handle.events();
+        let id = handle.id();
+        let result = patiently(handle.wait()).await;
+        let events = drain(events).await;
+        assert_output_is_after(&rig, &result);
+        (result, events, work.join(id.to_string()))
+    }
+
+    fn assert_output_is_after(rig: &Rig, result: &Result<JobReport, JobError>) {
+        if result.is_ok() {
+            assert_output_is(rig, &expected(&e2e_dir("dod4-stored-multivolume")));
+        }
+    }
+
+    #[tokio::test]
+    async fn on_a_disk_with_too_little_room_the_unpacker_stops_and_the_job_ends_as_it_would_without_it()
+     {
+        // Forty MiB is less than the 64 MiB the guard keeps free beside the rest of the download,
+        // yet more than this post needs, so the submit-time check lets the job in and the
+        // unpacker's first look at the disk stops it.
+        let disk = RamDisk::new(40);
+        let free = fs4::available_space(&disk.mount).unwrap();
+        assert!(free < 64 << 20 && free > 8 << 20, "{free} bytes are free");
+
+        let (result, events, work) = run_on(&disk, true).await;
+        let report = result.unwrap();
+        assert_eq!(started(&events), ["archive.part1.rar"]);
+        assert_eq!(discarded(&events), [DirectUnpackDiscard::NoRoom]);
+        assert!(!report.direct_unpack);
+        assert_eq!(report.extracted_files, 3);
+        assert!(!work.exists(), "a finished job removes its directory");
+
+        let (plain, plain_events, _) = run_on(&disk, false).await;
+        let plain = plain.unwrap();
+        assert!(started(&plain_events).is_empty());
+        assert_eq!(
+            (
+                plain.extracted_files,
+                plain.extracted_bytes,
+                plain.files.len()
+            ),
+            (
+                report.extracted_files,
+                report.extracted_bytes,
+                report.files.len()
+            ),
+            "the job without the early unpack made the same files"
+        );
+    }
+}
