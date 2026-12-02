@@ -4,7 +4,7 @@
 //! `CASES` is the registry: `every_fixture_directory_has_an_assertion` fails when a directory
 //! has no entry, so a new fixture cannot go unchecked.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
