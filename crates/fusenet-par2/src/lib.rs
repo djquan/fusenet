@@ -39,4 +39,4 @@ pub use scan::{Scan, looks_like_par2, scan};
 pub use set::{
     FileDescription, MAX_SLICE_SIZE, RecoveryBlock, RecoverySet, SliceChecksum, first_16k_md5,
 };
-pub use verify::{DamageReport, FileState, FileStatus};
+pub use verify::{DamageReport, FileHashes, FileState, FileStatus, SliceHasher, Source};

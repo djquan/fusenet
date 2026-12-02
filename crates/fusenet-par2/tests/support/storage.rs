@@ -156,8 +156,8 @@ impl World {
     pub fn report(&self) -> fusenet_par2::DamageReport {
         self.set
             .verify_with(|f| match File::open(self.path(&f.name)) {
-                Ok(file) => Ok(Some(file)),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Ok(file) => Ok(fusenet_par2::Source::Read(file)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(fusenet_par2::Source::Missing),
                 Err(e) => Err(e),
             })
             .unwrap()
