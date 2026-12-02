@@ -307,9 +307,10 @@ impl Ppmd {
         Ok(())
     }
 
-    // ---- arena access. Offsets come from the model itself, and the model only changes by whole
-    // symbols, which any input decodes to one an encoder could have sent; so they stay inside
-    // the arena. The accessors are total anyway so that no input can make them panic.
+    // ---- arena access. Offsets come from the model itself. The model only changes by whole
+    // symbols, and whatever the input, the symbols decoded are ones an encoder could have sent,
+    // so the model is one an encoder builds and its offsets stay inside the arena. The accessors
+    // are total anyway so that no input can make them panic.
 
     #[inline]
     fn byte(&self, at: u32) -> u8 {
