@@ -480,9 +480,13 @@ async fn a_volume_whose_data_is_wrong_is_found_by_the_archive_and_the_set_is_rep
 }
 
 /// The files of an obfuscated fixture as a poster who hides names would post them, each under the
-/// random name `mapping.txt` gives it, with the PAR2 index first and the volumes in order: the
-/// order an unpacker can use. Also what each real name was changed to.
-fn obfuscated(case: &str, index_first: bool) -> (ArticleSource, BTreeMap<String, String>) {
+/// random name `mapping.txt` gives it: the volumes in order, with the PAR2 index after the first
+/// `volumes_before_index` of them, then the PAR2 recovery volumes. Also what each real name was
+/// changed to.
+fn obfuscated(
+    case: &str,
+    volumes_before_index: usize,
+) -> (ArticleSource, BTreeMap<String, String>) {
     let dir = e2e_dir(case);
     let mapping: BTreeMap<String, String> = std::fs::read_to_string(dir.join("mapping.txt"))
         .unwrap()
@@ -492,20 +496,16 @@ fn obfuscated(case: &str, index_first: bool) -> (ArticleSource, BTreeMap<String,
             (real.to_owned(), hidden.to_owned())
         })
         .collect();
-    let rank = |real: &str| {
-        let par2 = real.ends_with(".par2");
-        let index = real == "archive.par2";
-        match (par2, index, index_first) {
-            (_, true, true) => 0,
-            (false, ..) => 1,
-            (true, false, true) => 2,
-            (_, true, false) => 3,
-            (true, false, false) => 2,
-        }
-    };
-    let mut reals: Vec<&String> = mapping.keys().collect();
-    reals.sort_by_key(|real| (rank(real), real.to_string()));
-    let files = reals
+    let (mut order, recovery): (Vec<&String>, Vec<&String>) = mapping
+        .keys()
+        .filter(|real| *real != "archive.par2")
+        .partition(|real| real.ends_with(".rar"));
+    order.insert(
+        volumes_before_index,
+        mapping.get_key_value("archive.par2").unwrap().0,
+    );
+    order.extend(recovery);
+    let files = order
         .into_iter()
         .map(|real| {
             let hidden = &mapping[real];
@@ -518,7 +518,7 @@ fn obfuscated(case: &str, index_first: bool) -> (ArticleSource, BTreeMap<String,
 #[tokio::test]
 async fn an_obfuscated_post_is_unpacked_while_its_last_volume_downloads() {
     let case = "dod3-obfuscated-rar";
-    let (source, _) = obfuscated(case, true);
+    let (source, _) = obfuscated(case, 0);
     let rig = Rig::start(source, slow(), false, 4).await;
     let course = watch(&rig, rig.options(PostProcess::Unpack)).await;
     let report = assert_unpacked_early(&course, "archive.part1.rar", false);
@@ -529,11 +529,24 @@ async fn an_obfuscated_post_is_unpacked_while_its_last_volume_downloads() {
 }
 
 #[tokio::test]
+async fn volumes_that_came_before_the_par2_data_are_matched_when_it_arrives_and_the_set_is_unpacked_early()
+ {
+    // Two volumes are down before anything says what they are, and two more come after.
+    let case = "dod3-obfuscated-rar";
+    let (source, _) = obfuscated(case, 2);
+    let rig = Rig::start(source, slow(), false, 4).await;
+    let course = watch(&rig, rig.options(PostProcess::Unpack)).await;
+    let report = assert_unpacked_early(&course, "archive.part1.rar", false);
+    assert_eq!(report.extracted_files, 3);
+    assert_output_is(&rig, &expected(&e2e_dir(case)));
+}
+
+#[tokio::test]
 async fn an_obfuscated_post_whose_par2_data_comes_last_is_unpacked_with_the_same_files() {
     // The volumes are all down before anything says what they are. Matching them afterwards
-    // is not a different way to a different result.
+    // is not a different way to a different result, whether or not it comes in time to use.
     let case = "dod3-obfuscated-rar";
-    let (source, _) = obfuscated(case, false);
+    let (source, _) = obfuscated(case, 4);
     let rig = Rig::start(source, slow(), false, 4).await;
     let (result, events) = rig.run_observed(PostProcess::Unpack).await;
     let report = result.unwrap();
@@ -550,7 +563,7 @@ async fn an_obfuscated_post_whose_par2_data_comes_last_is_unpacked_with_the_same
 #[tokio::test]
 async fn an_obfuscated_post_with_a_damaged_volume_is_repaired_and_unpacked_after_the_download() {
     let case = "dod3-obfuscated-rar";
-    let (source, hidden) = obfuscated(case, true);
+    let (source, hidden) = obfuscated(case, 0);
     let lost = ids(&source, &hidden["archive.part3.rar"])[2].clone();
     let faults = Faults {
         missing: [lost].into(),

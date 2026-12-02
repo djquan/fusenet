@@ -216,7 +216,7 @@ async fn the_binary_unpacks_two_sets_while_downloading_and_names_the_set_it_disc
         let events = run.events();
         let done = events.last().unwrap();
         assert_eq!(done.get("extracted_files").uint(), 5);
-        assert_eq!(done.get("direct_unpack").bool(), true, "damaged: {damaged}");
+        assert!(done.get("direct_unpack").bool(), "damaged: {damaged}");
         assert_output_is(&rig, &two_sets_expected());
         let early = started_before_the_download_ended(&events);
         let discarded: Vec<&Json> = events
@@ -252,6 +252,6 @@ async fn the_binary_unpacks_an_obfuscated_post_while_downloading_and_says_what_t
         ["archive.part1.rar"]
     );
     assert!(at(&events, "direct_unpack_discarded").is_none());
-    assert_eq!(events.last().unwrap().get("direct_unpack").bool(), true);
+    assert!(events.last().unwrap().get("direct_unpack").bool());
     assert_output_is(&rig, &expected_outputs(case));
 }

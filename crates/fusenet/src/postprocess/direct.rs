@@ -16,10 +16,10 @@
 //! uses the ones nothing contradicts. The others are thrown away and unpacked as if this had
 //! never run. So everything here may give up at any point, quietly.
 //!
-//! Sets are unpacked one at a time ([`Permits`]): a download is an arrival of volumes in the
-//! order of the NZB, which is the order the sets finish in, and the decoder of one set already
-//! takes a core beside the download, so a second at once would take the next core and gain
-//! only when two sets' volumes arrive interleaved.
+//! Sets are unpacked one at a time ([`Permits`]). Volumes arrive in the order of the NZB, so the
+//! sets are whole in that order too and one unpacker follows them. The decoder of one set
+//! already takes a core beside the download; a second at once would take another, and could only
+//! gain when the NZB interleaves the volumes of two sets.
 //!
 //! Which files are the volumes of which set comes from the NZB's names when they show a RAR
 //! set, and otherwise from the post's PAR2 data ([`DirectPlan::described`]): it names every

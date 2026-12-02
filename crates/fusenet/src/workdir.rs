@@ -7,6 +7,8 @@
 //!   partial/    files that are still receiving articles
 //!   files/      files whose articles have all arrived, under their final names
 //!   extracted/  where post-processing unpacks archives; it makes this when it needs it
+//!   early-N/    where the Nth RAR set is unpacked while the download runs; a set that is used
+//!               stays here until the job's results are published
 //!   publishing  the output directory the job has begun to fill, once it has
 //!   published   the output directory and what the job put in it, once it is all there
 //! ```

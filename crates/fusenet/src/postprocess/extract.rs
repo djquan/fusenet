@@ -565,6 +565,40 @@ mod tests {
     }
 
     #[test]
+    fn a_path_another_unpacking_made_is_claimed_as_it_is_or_not_at_all() {
+        let exact = |claims: &mut Claims, name: &str| claims.claim_exact(Path::new(name));
+        let mut claims = Claims::reserving(&["Readme.TXT".to_owned()]);
+        assert!(exact(&mut claims, "movie.mkv"));
+        assert!(
+            !exact(&mut claims, "MOVIE.mkv"),
+            "a taken path, whatever its case"
+        );
+        assert!(
+            exact(&mut claims, "movie.1.mkv"),
+            "a numbered path is free until it is taken"
+        );
+        assert!(!exact(&mut claims, "readme.txt"), "a reserved name");
+        assert!(
+            !exact(&mut claims, "readme.txt/part"),
+            "a file is no directory"
+        );
+        assert!(exact(&mut claims, "dir/sub/x.txt"));
+        assert!(exact(&mut claims, "DIR/y.txt"), "a directory is shared");
+        assert!(!exact(&mut claims, "dir"), "a directory is no file");
+        assert!(
+            !exact(&mut claims, ".partial"),
+            "the scratch directory is never given"
+        );
+        assert!(!exact(&mut claims, ""));
+
+        // What a later claim numbers is the same as if the paths had been claimed one by one.
+        assert_eq!(
+            claims.claim(&path("movie.mkv")).unwrap(),
+            PathBuf::from("movie.2.mkv")
+        );
+    }
+
+    #[test]
     fn the_budget_lets_an_entry_write_its_declared_size_and_not_a_byte_more() {
         let counted = std::cell::Cell::new(0u64);
         let written = |bytes| {
