@@ -1,0 +1,115 @@
+//! yEnc encoder for tests and the test server.
+
+const CR: u8 = b'\r';
+const LF: u8 = b'\n';
+const ESCAPE: u8 = b'=';
+
+/// Default line length, the draft's typical value.
+pub const DEFAULT_LINE_LEN: usize = 128;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartInfo {
+    /// `part=` in `=ybegin` and `=yend`.
+    pub number: u32,
+    /// `total=`.
+    pub total: u32,
+    /// First byte of this part in the file, 1-based.
+    pub begin: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EncodeOptions<'a> {
+    /// Written verbatim after `name=`. Must not contain CR or LF, and the decoder strips
+    /// leading and trailing spaces from it.
+    pub name: &'a [u8],
+    /// `=ybegin size`, the size of the whole file.
+    pub file_size: u64,
+    /// Characters per line before the line break; 0 acts as 1. An escaped character at the end
+    /// of a line makes that line one longer, as the draft requires.
+    pub line_len: usize,
+    /// `None` for a single-part post.
+    pub part: Option<PartInfo>,
+}
+
+impl Default for EncodeOptions<'_> {
+    fn default() -> Self {
+        Self {
+            name: b"",
+            file_size: 0,
+            line_len: DEFAULT_LINE_LEN,
+            part: None,
+        }
+    }
+}
+
+/// Encodes `data` as a complete NNTP BODY payload: keyword lines and yEnc lines with CRLF, dot
+/// stuffed, ending with `\r\n.\r\n`.
+///
+/// Critical characters (NUL, LF, CR and `=`) are escaped, and so are TAB and SPACE in the first
+/// or last column of a line. A `.` in the first column is not escaped but doubled, the NNTP way.
+pub fn encode_article(data: &[u8], options: &EncodeOptions) -> Vec<u8> {
+    let line_len = options.line_len.max(1);
+    let mut out = Vec::with_capacity(data.len() + data.len() / 32 + options.name.len() + 256);
+
+    out.extend_from_slice(b"=ybegin ");
+    if let Some(part) = &options.part {
+        out.extend_from_slice(format!("part={} total={} ", part.number, part.total).as_bytes());
+    }
+    out.extend_from_slice(format!("line={line_len} size={} name=", options.file_size).as_bytes());
+    out.extend_from_slice(options.name);
+    push_crlf(&mut out);
+
+    if let Some(part) = &options.part {
+        let end = part
+            .begin
+            .saturating_add(data.len() as u64)
+            .saturating_sub(1);
+        out.extend_from_slice(format!("=ypart begin={} end={end}", part.begin).as_bytes());
+        push_crlf(&mut out);
+    }
+
+    let mut column = 0;
+    for (index, &byte) in data.iter().enumerate() {
+        let encoded = byte.wrapping_add(42);
+        let ends_line = column + 1 >= line_len || index + 1 == data.len();
+        let escape = match encoded {
+            0 | LF | CR | ESCAPE => true,
+            b'\t' | b' ' => column == 0 || ends_line,
+            _ => false,
+        };
+        if escape {
+            out.push(ESCAPE);
+            out.push(encoded.wrapping_add(64));
+            column += 2;
+        } else {
+            if encoded == b'.' && column == 0 {
+                out.push(b'.');
+            }
+            out.push(encoded);
+            column += 1;
+        }
+        if column >= line_len {
+            push_crlf(&mut out);
+            column = 0;
+        }
+    }
+    if column > 0 {
+        push_crlf(&mut out);
+    }
+
+    out.extend_from_slice(format!("=yend size={}", data.len()).as_bytes());
+    let crc = crc32fast::hash(data);
+    match &options.part {
+        Some(part) => {
+            out.extend_from_slice(format!(" part={} pcrc32={crc:08x}", part.number).as_bytes());
+        }
+        None => out.extend_from_slice(format!(" crc32={crc:08x}").as_bytes()),
+    }
+    push_crlf(&mut out);
+    out.extend_from_slice(b".\r\n");
+    out
+}
+
+fn push_crlf(out: &mut Vec<u8>) {
+    out.extend_from_slice(&[CR, LF]);
+}

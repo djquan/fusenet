@@ -20,6 +20,9 @@ fusenet-testserver = { path = "crates/fusenet-testserver", version = "0.1.0" }
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 quick-xml = { version = "0.42.0", default-features = false }
+crc32fast = { version = "1.5.6", default-features = false, features = ["std"] }
+criterion = { version = "0.8.2", default-features = false }
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false }
 
 [workspace.lints.rust]
