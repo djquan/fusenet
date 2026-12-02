@@ -26,6 +26,7 @@ use crate::report::{JobReport, OutputFile, ServerCheck, StageTimings};
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
+use crate::space::{Demand, ensure_room};
 use crate::state::JobState;
 use crate::tuning::Tuning;
 use crate::workdir::{Published, WorkDir};
@@ -152,7 +153,9 @@ impl Engine {
     /// The job's id is the SHA-256 of `nzb_bytes`, and the bytes are copied into the job's work
     /// directory. Everything that can be refused is refused here, before any article is
     /// fetched: an invalid NZB, an output directory that already holds something, a work
-    /// directory that belongs to another NZB or that another run is using.
+    /// directory that belongs to another NZB or that another run is using, and a job the free
+    /// space of the work and output disks cannot hold ([`SubmitError::DiskFull`]). What a
+    /// resumed job already has on disk is not counted again.
     ///
     /// A work directory that an earlier run of the same NZB left behind is continued: the
     /// segments its journal records, and whose bytes are still in its files, are not fetched
@@ -219,6 +222,15 @@ impl Engine {
             };
         for &file in &resume.scheduled {
             plan.activate(file);
+        }
+        let demand = Demand::of(&plan, &resume, post_process);
+        let (work_dir, output_dir) = (self.inner.work_dir.clone(), options.output_dir.clone());
+        if let Err(refused) = blocking(move || ensure_room(demand, &work_dir, &output_dir)).await? {
+            drop(journal);
+            if work.fresh {
+                let _ = work.remove();
+            }
+            return Err(refused);
         }
         self.start(
             guard,

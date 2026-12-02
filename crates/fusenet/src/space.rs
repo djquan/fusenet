@@ -1,0 +1,544 @@
+//! Refusing a job the disks cannot hold, before it fetches anything.
+//!
+//! Every figure is the NZB's `bytes`, which count the yEnc-encoded article. That is a few
+//! percent more than the file it decodes to, and the surplus is the room the journal and a few
+//! PAR2 recovery blocks fetched later need. The check refuses only what cannot fit; it never
+//! reserves for everything that might be needed.
+
+use std::path::Path;
+
+use crate::error::SubmitError;
+use crate::options::PostProcess;
+use crate::plan::Plan;
+use crate::resume::Resume;
+
+/// What a job needs from the disks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Demand {
+    /// On the work directory's filesystem: what is still to download, and for a job that
+    /// unpacks, the archives' size again, because the volumes stay until the unpacked files are
+    /// in the output.
+    pub(crate) work: u64,
+    /// On the output directory's filesystem, if that is not the work directory's: a copy of
+    /// every result. On one filesystem results are hard links and take nothing.
+    pub(crate) output: u64,
+}
+
+/// What the disks have free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// The work and output directories are on one filesystem.
+    Shared(Option<u64>),
+    /// They are on two.
+    Separate {
+        work: Option<u64>,
+        output: Option<u64>,
+    },
+}
+
+/// A filesystem that cannot take the job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    Work,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shortfall {
+    pub(crate) place: Place,
+    pub(crate) needed: u64,
+    pub(crate) available: u64,
+}
+
+impl Demand {
+    /// What `plan` needs, less the segments `resume` already has on disk.
+    pub(crate) fn of(plan: &Plan, resume: &Resume, post_process: PostProcess) -> Self {
+        let held = resume
+            .files
+            .iter()
+            .flat_map(|restored| {
+                let segments = plan
+                    .nzb
+                    .files
+                    .get(restored.file.index())
+                    .map_or(&[][..], |file| &file.segments[..]);
+                restored
+                    .kept
+                    .iter()
+                    .filter_map(|kept| segments.get(kept.segment.index()))
+            })
+            .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes));
+        let unpacking = if post_process == PostProcess::Unpack {
+            plan.order
+                .iter()
+                .filter_map(|&index| {
+                    let file = plan.nzb.files.get(index.index())?;
+                    let name = file.name_guess.as_deref()?;
+                    is_rar_volume(name).then(|| plan.files[index.index()].estimated_bytes)
+                })
+                .fold(0u64, u64::saturating_add)
+        } else {
+            0
+        };
+        Self {
+            work: plan
+                .bytes_estimate
+                .saturating_sub(held)
+                .saturating_add(unpacking),
+            output: plan.bytes_estimate,
+        }
+    }
+}
+
+/// Whether a name is that of a RAR volume: `.rar`, or the `.r00` and `.s00` of older sets. The
+/// name is all the NZB offers, so a post whose names are hidden is not counted as one.
+fn is_rar_volume(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((_, extension)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    extension == "rar"
+        || matches!(extension.as_bytes(), [b'r' | b's', first, second]
+            if first.is_ascii_digit() && second.is_ascii_digit())
+}
+
+/// The first filesystem that lacks room. A filesystem whose free space is unknown is not
+/// refused: the job then runs, and a full disk is still [`JobError::DiskFull`](crate::JobError).
+pub(crate) fn shortfall(demand: Demand, room: Room) -> Option<Shortfall> {
+    let lacking = |place, needed, available: Option<u64>| {
+        available
+            .filter(|&available| available < needed)
+            .map(|available| Shortfall {
+                place,
+                needed,
+                available,
+            })
+    };
+    match room {
+        Room::Shared(available) => lacking(Place::Work, demand.work, available),
+        Room::Separate { work, output } => lacking(Place::Work, demand.work, work)
+            .or_else(|| lacking(Place::Output, demand.output, output)),
+    }
+}
+
+/// Reads the free space of the filesystems that hold `work_dir` and `output_dir`.
+pub(crate) fn measure(work_dir: &Path, output_dir: &Path) -> Room {
+    let work = Probe::of(work_dir);
+    let output = Probe::of(output_dir);
+    match (work, output) {
+        (Some(work), Some(output)) if work.device == output.device => Room::Shared(work.available),
+        (work, output) => Room::Separate {
+            work: work.and_then(|probe| probe.available),
+            output: output.and_then(|probe| probe.available),
+        },
+    }
+}
+
+/// A filesystem, as read through the nearest directory that exists.
+struct Probe {
+    device: Device,
+    /// `None` when the system reports nothing usable, such as a total of zero.
+    available: Option<u64>,
+}
+
+impl Probe {
+    fn of(path: &Path) -> Option<Self> {
+        let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
+        let device = Device::of(existing)?;
+        let available = fs4::statvfs(existing)
+            .ok()
+            .filter(|stats| stats.total_space() > 0)
+            .map(|stats| stats.available_space());
+        Some(Self { device, available })
+    }
+}
+
+#[cfg(unix)]
+#[derive(PartialEq, Eq)]
+struct Device(u64);
+
+#[cfg(unix)]
+impl Device {
+    fn of(path: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).ok().map(|meta| Self(meta.dev()))
+    }
+}
+
+/// Without device ids, two paths are on one filesystem when they start at the same drive.
+#[cfg(not(unix))]
+#[derive(PartialEq, Eq)]
+struct Device(Option<std::ffi::OsString>);
+
+#[cfg(not(unix))]
+impl Device {
+    fn of(path: &Path) -> Option<Self> {
+        let absolute = std::path::absolute(path).ok()?;
+        let first = absolute.components().next()?;
+        Some(Self(Some(first.as_os_str().to_owned())))
+    }
+}
+
+/// Refuses the job when a filesystem it needs has less free than `demand`.
+pub(crate) fn ensure_room(
+    demand: Demand,
+    work_dir: &Path,
+    output_dir: &Path,
+) -> Result<(), SubmitError> {
+    match shortfall(demand, measure(work_dir, output_dir)) {
+        None => Ok(()),
+        Some(Shortfall {
+            place,
+            needed,
+            available,
+        }) => Err(SubmitError::DiskFull {
+            path: match place {
+                Place::Work => work_dir.to_owned(),
+                Place::Output => output_dir.to_owned(),
+            },
+            needed,
+            available,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::ids::{FileIndex, SegmentIndex};
+    use crate::messages::FileFacts;
+    use crate::resume::{Kept, Restored};
+
+    const GB: u64 = 1_000_000_000;
+
+    fn nzb(files: &[(&str, &[u64])]) -> Arc<fusenet_nzb::Nzb> {
+        let mut xml = String::from("<nzb>");
+        for (name, sizes) in files {
+            xml.push_str(&format!(
+                "<file poster=\"p\" date=\"1\" subject=\"&quot;{name}&quot; yEnc (1/{})\"><groups><group>g</group></groups><segments>",
+                sizes.len()
+            ));
+            for (number, bytes) in sizes.iter().enumerate() {
+                xml.push_str(&format!(
+                    "<segment bytes=\"{bytes}\" number=\"{}\">{name}-{number}@x</segment>",
+                    number + 1
+                ));
+            }
+            xml.push_str("</segments></file>");
+        }
+        xml.push_str("</nzb>");
+        Arc::new(fusenet_nzb::parse(xml.as_bytes()).unwrap())
+    }
+
+    fn post() -> Arc<fusenet_nzb::Nzb> {
+        nzb(&[
+            ("a.part1.rar", &[100, 100]),
+            ("a.part2.RAR", &[100]),
+            ("movie.r00", &[10]),
+            ("notes.nfo", &[5]),
+            ("p.par2", &[20]),
+            ("p.vol000+01.par2", &[50]),
+        ])
+    }
+
+    fn kept(file: u32, segments: &[u32]) -> Restored {
+        Restored {
+            file: FileIndex::new(file),
+            kept: segments
+                .iter()
+                .map(|&segment| Kept {
+                    segment: SegmentIndex::new(segment),
+                    facts: FileFacts {
+                        name: None,
+                        size: 0,
+                    },
+                    offset: 0,
+                    len: 1,
+                })
+                .collect(),
+        }
+    }
+
+    fn demand(mode: PostProcess, resume: &Resume) -> Demand {
+        Demand::of(&Plan::build(post(), mode).unwrap(), resume, mode)
+    }
+
+    #[test]
+    fn a_job_that_unpacks_needs_the_archives_again_beside_the_download() {
+        let fresh = Resume::default();
+        let all = 200 + 100 + 10 + 5 + 20;
+        let archives = 200 + 100 + 10;
+        assert_eq!(
+            demand(PostProcess::Unpack, &fresh),
+            Demand {
+                work: all + archives,
+                output: all
+            }
+        );
+    }
+
+    #[test]
+    fn a_job_that_stops_short_of_unpacking_needs_only_the_download() {
+        let fresh = Resume::default();
+        let all = 200 + 100 + 10 + 5 + 20;
+        for mode in [PostProcess::Verify, PostProcess::Repair] {
+            assert_eq!(
+                demand(mode, &fresh),
+                Demand {
+                    work: all,
+                    output: all
+                },
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn download_only_counts_the_recovery_volumes_and_never_the_unpacking() {
+        assert_eq!(
+            demand(PostProcess::DownloadOnly, &Resume::default()),
+            Demand {
+                work: 385,
+                output: 385
+            }
+        );
+    }
+
+    #[test]
+    fn what_a_resumed_job_holds_is_not_needed_again_but_is_still_copied_to_another_disk() {
+        let resume = Resume {
+            files: vec![kept(0, &[0, 1]), kept(3, &[0])],
+            ..Resume::default()
+        };
+        let held = 200 + 5;
+        assert_eq!(
+            demand(PostProcess::Repair, &resume),
+            Demand {
+                work: 335 - held,
+                output: 335
+            }
+        );
+        assert_eq!(
+            demand(PostProcess::Unpack, &resume),
+            Demand {
+                work: 335 - held + 310,
+                output: 335
+            }
+        );
+    }
+
+    #[test]
+    fn a_resume_naming_segments_the_nzb_lacks_counts_nothing_for_them() {
+        let resume = Resume {
+            files: vec![kept(0, &[7]), kept(99, &[0])],
+            ..Resume::default()
+        };
+        assert_eq!(demand(PostProcess::Repair, &resume).work, 335);
+    }
+
+    #[test]
+    fn a_finished_resume_needs_only_the_unpacking() {
+        let resume = Resume {
+            files: vec![
+                kept(0, &[0, 1]),
+                kept(1, &[0]),
+                kept(2, &[0]),
+                kept(3, &[0]),
+                kept(4, &[0]),
+            ],
+            ..Resume::default()
+        };
+        assert_eq!(demand(PostProcess::Repair, &resume).work, 0);
+        assert_eq!(demand(PostProcess::Unpack, &resume).work, 310);
+    }
+
+    #[test]
+    fn rar_volumes_are_told_by_their_extension() {
+        for name in [
+            "a.rar",
+            "A.RAR",
+            "a.part01.rar",
+            "a.r00",
+            "a.R99",
+            "a.s00",
+            "x.y.r12",
+        ] {
+            assert!(is_rar_volume(name), "{name}");
+        }
+        for name in [
+            "rar",
+            "a.rar.par2",
+            "a.r0",
+            "a.r000",
+            "a.rx0",
+            "a.t00",
+            "a.zip",
+            "a.nfo",
+            "a",
+            "",
+            ".r00x",
+            "a.mkv",
+        ] {
+            assert!(!is_rar_volume(name), "{name}");
+        }
+    }
+
+    fn need(work: u64, output: u64) -> Demand {
+        Demand { work, output }
+    }
+
+    #[test]
+    fn one_filesystem_is_asked_for_the_work_demand_alone() {
+        let demand = need(10 * GB, 8 * GB);
+        assert_eq!(shortfall(demand, Room::Shared(Some(10 * GB))), None);
+        assert_eq!(shortfall(demand, Room::Shared(Some(20 * GB))), None);
+        assert_eq!(
+            shortfall(demand, Room::Shared(Some(10 * GB - 1))),
+            Some(Shortfall {
+                place: Place::Work,
+                needed: 10 * GB,
+                available: 10 * GB - 1
+            })
+        );
+        assert_eq!(
+            shortfall(demand, Room::Shared(Some(0))).map(|short| short.available),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn two_filesystems_are_each_asked_for_their_own_share() {
+        let demand = need(10 * GB, 8 * GB);
+        let room = |work, output| Room::Separate {
+            work: Some(work),
+            output: Some(output),
+        };
+        assert_eq!(shortfall(demand, room(10 * GB, 8 * GB)), None);
+        assert_eq!(
+            shortfall(demand, room(9 * GB, 100 * GB)),
+            Some(Shortfall {
+                place: Place::Work,
+                needed: 10 * GB,
+                available: 9 * GB
+            })
+        );
+        assert_eq!(
+            shortfall(demand, room(100 * GB, 7 * GB)),
+            Some(Shortfall {
+                place: Place::Output,
+                needed: 8 * GB,
+                available: 7 * GB
+            })
+        );
+    }
+
+    #[test]
+    fn when_both_filesystems_lack_room_the_work_directory_is_named() {
+        let short = shortfall(
+            need(10, 8),
+            Room::Separate {
+                work: Some(1),
+                output: Some(1),
+            },
+        );
+        assert_eq!(short.map(|short| short.place), Some(Place::Work));
+    }
+
+    #[test]
+    fn a_filesystem_that_reports_nothing_is_never_refused() {
+        let demand = need(u64::MAX, u64::MAX);
+        assert_eq!(shortfall(demand, Room::Shared(None)), None);
+        assert_eq!(
+            shortfall(
+                demand,
+                Room::Separate {
+                    work: None,
+                    output: None
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            shortfall(
+                demand,
+                Room::Separate {
+                    work: None,
+                    output: Some(0)
+                }
+            )
+            .map(|short| short.place),
+            Some(Place::Output)
+        );
+        assert_eq!(
+            shortfall(
+                demand,
+                Room::Separate {
+                    work: Some(0),
+                    output: None
+                }
+            )
+            .map(|short| short.place),
+            Some(Place::Work)
+        );
+    }
+
+    #[test]
+    fn a_job_that_needs_nothing_always_fits() {
+        assert_eq!(shortfall(need(0, 0), Room::Shared(Some(0))), None);
+    }
+
+    #[test]
+    fn a_path_that_does_not_exist_is_measured_through_its_nearest_parent() {
+        let base = std::env::temp_dir();
+        let missing = base.join(format!("fusenet-space-{}/a/b/c", std::process::id()));
+        let room = measure(&missing, &base);
+        assert!(matches!(room, Room::Shared(Some(_))), "{room:?}");
+    }
+
+    #[test]
+    fn a_real_filesystem_refuses_an_absurd_demand_and_accepts_none() {
+        let dir = std::env::temp_dir();
+        let huge = Demand::of(
+            &Plan::build(
+                nzb(&[("a.bin", &[u64::MAX / 4, u64::MAX / 4])]),
+                PostProcess::Repair,
+            )
+            .unwrap(),
+            &Resume::default(),
+            PostProcess::Repair,
+        );
+        assert!(shortfall(huge, measure(&dir, &dir)).is_some());
+        assert!(shortfall(need(0, 0), measure(&dir, &dir)).is_none());
+    }
+
+    #[test]
+    fn a_refusal_names_the_directory_of_the_disk_that_is_short() {
+        let dir = std::env::temp_dir();
+        let Err(SubmitError::DiskFull {
+            path,
+            needed,
+            available,
+        }) = ensure_room(need(u64::MAX, u64::MAX), &dir.join("w"), &dir.join("o"))
+        else {
+            panic!("an absurd demand fits");
+        };
+        assert_eq!(path, dir.join("w"));
+        assert_eq!(needed, u64::MAX);
+        assert!(available < u64::MAX);
+        assert!(ensure_room(need(0, 0), &dir, &dir).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directories_on_different_devices_are_told_apart() {
+        let temp = std::env::temp_dir();
+        let root = Path::new("/dev");
+        let (a, b) = (Device::of(&temp), Device::of(root));
+        if a != b {
+            assert!(matches!(measure(&temp, root), Room::Separate { .. }));
+        }
+        assert!(matches!(measure(&temp, &temp), Room::Shared(_)));
+    }
+}

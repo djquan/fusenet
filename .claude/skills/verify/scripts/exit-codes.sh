@@ -75,6 +75,32 @@ case_ bad-rate 2 usage download --json --config "$CONFIG" --rate fast -o "$RUN/o
 case_ no-arguments 2 - download
 case_ inspect-missing-nzb 2 - inspect "$RUN/does-not-exist.nzb"
 
+# A post that claims more bytes than any disk has is refused at submit: nothing is fetched.
+sed 's/bytes="[0-9]*"/bytes="1000000000000000000"/g' "$NZB" > "$RUN/huge.nzb"
+sleep 0.3
+connections_before=$(counter connections_opened)
+bodies_before=$(counter bodies)
+case_ disk-full 7 disk_full download --json --config "$CONFIG" -o "$RUN/out" "$RUN/huge.nzb"
+sleep 0.3
+f=$d/exit-disk-full/stdout.txt
+expect "disk-full: the only event is failed, so no job event came before the refusal" \
+  jq -es 'length == 1 and .[0].event == "failed"' "$f"
+expect "disk-full: the message names the work directory and the sizes" \
+  jq -es --arg w "$RUN/work" '.[-1].message | startswith("not enough free space on the disk that holds " + $w + ": the job needs ") and test("[0-9.]+ TiB and [0-9.]+ [A-Za-z]+ is free$")' "$f"
+expect "disk-full: the hint says to free space, move work_dir or pass another --output" \
+  jq -es '.[-1].hint | test("free some space") and test("work_dir") and test("--output")' "$f"
+expect "disk-full: the server saw no connection and no BODY request" \
+  test "$(( $(counter connections_opened) - connections_before ))" = 0 -a "$(( $(counter bodies) - bodies_before ))" = 0
+expect "disk-full: nothing in out/ and no job directory in work/" \
+  sh -c "[ ! -e '$RUN/out/post' ] && [ -z \"\$(ls '$RUN/work' 2>/dev/null)\" ]"
+"$here/reset.sh" "$RUN"
+"$here/capture.sh" exit-disk-full-text -- "$FUSENET" download --config "$CONFIG" -o "$RUN/out" "$RUN/huge.nzb" > /dev/null
+t=$d/exit-disk-full-text
+expect "disk-full-text: exit code is 7" exit_is "$t" 7
+expect "disk-full-text: stderr says fusenet: not enough free space, then the hint on the next line" \
+  sh -c "[ \"\$(wc -l < '$t/stderr.txt' | tr -d ' ')\" = 2 ] && head -1 '$t/stderr.txt' | grep -q '^fusenet: not enough free space on the disk that holds ' && tail -1 '$t/stderr.txt' | grep -q '^  free some space, '"
+expect "disk-full-text: stdout is empty" test ! -s "$t/stdout.txt"
+
 "$here/reset.sh" "$RUN"
 "$here/capture.sh" exit-first-failure -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
 "$here/capture.sh" exit-rerun -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null

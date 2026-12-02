@@ -305,7 +305,26 @@ fn submit_cases(list: &mut List) {
                 reason: "it holds another NZB".into(),
             },
         ),
-        ("WorkDirInUse", SubmitError::WorkDirInUse { path: work }),
+        (
+            "WorkDirInUse",
+            SubmitError::WorkDirInUse { path: work.clone() },
+        ),
+        (
+            "DiskFull, work disk",
+            SubmitError::DiskFull {
+                path: work,
+                needed: 48_318_382_080,
+                available: 12_884_901_888,
+            },
+        ),
+        (
+            "DiskFull, output disk",
+            SubmitError::DiskFull {
+                path: path.clone(),
+                needed: 1536,
+                available: 0,
+            },
+        ),
         (
             "AlreadyRunning",
             SubmitError::AlreadyRunning {

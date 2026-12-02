@@ -219,6 +219,16 @@ exit 2 work_dir_in_use
 fusenet: the work directory /work/0123abcd is in use by another run of this job
   wait for that run to finish, or stop it, then run this command again
 
+## DiskFull, work disk
+exit 7 disk_full
+fusenet: not enough free space on the disk that holds /work/0123abcd: the job needs 45.0 GiB and 12.0 GiB is free
+  free some space, put work_dir in the config file on a bigger disk, or pass another --output
+
+## DiskFull, output disk
+exit 7 disk_full
+fusenet: not enough free space on the disk that holds /out/post: the job needs 1.5 KiB and 0 B is free
+  free some space, put work_dir in the config file on a bigger disk, or pass another --output
+
 ## AlreadyRunning
 exit 1 internal
 fusenet: job 97a2b50ea93204052efc9e6691691a80144a679a0f0d554fd50ec023c4700f66 is already running
