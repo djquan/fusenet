@@ -42,7 +42,8 @@ pub(crate) enum Verdict {
     Retry,
     /// The server gets no connections for a while.
     Penalise(Duration),
-    /// The server has never answered, and keeps failing: it is not in an outage but wrong.
+    /// The server has never let a connection in, and one connection keeps failing: it is not
+    /// in an outage but wrong.
     Disable,
 }
 
@@ -64,7 +65,7 @@ pub(crate) struct ServerState {
     target: u16,
     /// Connections that are not parked.
     active: u16,
-    /// Failures since an article last came back, connection or transfer.
+    /// Failures since an article last came back, connection or transfer, once it is proven.
     failures: u32,
     penalty_until: Option<Instant>,
     /// Whether a run of failures has been reported yet.
@@ -142,19 +143,31 @@ impl ServerState {
     }
 
     /// A connection to the server failed, or the server failed it, in a way that may pass.
+    /// `in_a_row` counts the failures of that connection since it last brought an answer,
+    /// this one included.
+    ///
+    /// A server that has never let a connection in is judged by one connection at a time: it
+    /// is wrong once a connection has failed `penalty_after` times in a row, each try after
+    /// its backoff. The connections a job opens at once can all be turned away by a server
+    /// that is busy for a moment, and that says nothing about the next try.
     pub(crate) fn note_failure(
         &mut self,
         failure: &ServerFailure,
+        in_a_row: u32,
         now: Instant,
         tuning: &Tuning,
     ) -> Verdict {
         self.last_failure = Some(failure.clone());
+        if !self.proven {
+            return if in_a_row >= tuning.penalty_after {
+                Verdict::Disable
+            } else {
+                Verdict::Retry
+            };
+        }
         self.failures += 1;
         if self.failures < tuning.penalty_after {
             return Verdict::Retry;
-        }
-        if !self.proven {
-            return Verdict::Disable;
         }
         self.failures = 0;
         self.penalty_until = Some(now + tuning.penalty);
@@ -255,10 +268,13 @@ mod tests {
         let mut server = server(4);
         server.note_connected();
         for _ in 0..4 {
-            assert_eq!(server.note_failure(&down(), start, &tuning), Verdict::Retry);
+            assert_eq!(
+                server.note_failure(&down(), 1, start, &tuning),
+                Verdict::Retry
+            );
         }
         assert_eq!(
-            server.note_failure(&down(), start, &tuning),
+            server.note_failure(&down(), 1, start, &tuning),
             Verdict::Penalise(Duration::from_secs(60))
         );
         assert!(!server.available(start));
@@ -278,7 +294,7 @@ mod tests {
         let mut server = server(4);
         server.note_connected();
         for _ in 0..5 {
-            server.note_failure(&down(), start, &tuning);
+            server.note_failure(&down(), 1, start, &tuning);
         }
         let until = start + Duration::from_secs(60);
         server.end_penalty(start + Duration::from_secs(59));
@@ -295,17 +311,23 @@ mod tests {
         let mut server = server(4);
         server.note_connected();
         for _ in 0..5 {
-            server.note_failure(&down(), now, &tuning);
+            server.note_failure(&down(), 1, now, &tuning);
         }
         for _ in 0..4 {
-            assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Retry);
+            assert_eq!(
+                server.note_failure(&down(), 1, now, &tuning),
+                Verdict::Retry
+            );
         }
         server.note_answer();
         for _ in 0..4 {
-            assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Retry);
+            assert_eq!(
+                server.note_failure(&down(), 1, now, &tuning),
+                Verdict::Retry
+            );
         }
         assert!(matches!(
-            server.note_failure(&down(), now, &tuning),
+            server.note_failure(&down(), 1, now, &tuning),
             Verdict::Penalise(_)
         ));
     }
@@ -317,7 +339,7 @@ mod tests {
         let mut server = server(4);
         server.note_connected();
         for _ in 0..5 {
-            server.note_failure(&down(), now, &tuning);
+            server.note_failure(&down(), 1, now, &tuning);
         }
         assert!(!server.available(now));
         server.note_answer();
@@ -325,14 +347,29 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_never_answered_is_disabled_instead_of_penalised() {
+    fn a_server_that_never_let_a_connection_in_is_disabled_when_one_connection_fails_five_times_in_a_row()
+     {
         let tuning = Tuning::default();
         let now = Instant::now();
         let mut server = server(4);
-        for _ in 0..4 {
-            assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Retry);
+        for _ in 0..40 {
+            assert_eq!(
+                server.note_failure(&down(), 1, now, &tuning),
+                Verdict::Retry,
+                "first failures of many connections at once"
+            );
         }
-        assert_eq!(server.note_failure(&down(), now, &tuning), Verdict::Disable);
+        for in_a_row in 2..=4 {
+            assert_eq!(
+                server.note_failure(&down(), in_a_row, now, &tuning),
+                Verdict::Retry
+            );
+        }
+        assert!(server.available(now), "no penalty before it is proven");
+        assert_eq!(
+            server.note_failure(&down(), 5, now, &tuning),
+            Verdict::Disable
+        );
         server.disable(down());
         assert!(!server.usable() && !server.available(now));
         assert_eq!(server.report().unavailable, Some(down()));

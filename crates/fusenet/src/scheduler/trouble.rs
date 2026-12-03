@@ -45,7 +45,17 @@ impl Scheduler {
         now: Instant,
     ) -> Result<(), Stop> {
         let at = server.get() as usize;
-        let verdict = self.servers[at].note_failure(failure, now, &self.tuning);
+        let Some(slot) = self.slots.get_mut(conn) else {
+            return Err(internal("a connection that is not in the table failed"));
+        };
+        slot.cooling = true;
+        slot.failures += 1;
+        let in_a_row = slot.failures;
+        let key =
+            mix(self.seed ^ mix(u64::from(server.get()) << 32 | conn as u64)) ^ u64::from(in_a_row);
+        let wait = jittered(self.tuning.backoff(in_a_row), key);
+        self.delayed.push(Reverse((now + wait, conn)));
+        let verdict = self.servers[at].note_failure(failure, in_a_row, now, &self.tuning);
         if !self.servers[at].reported_failing {
             self.servers[at].reported_failing = true;
             self.warn(JobWarning::ConnectionLost {
@@ -60,14 +70,6 @@ impl Scheduler {
                 self.refresh(now);
             }
             Verdict::Disable => self.disable(server, failure.clone())?,
-        }
-        if let Some(slot) = self.slots.get_mut(conn) {
-            slot.cooling = true;
-            slot.failures += 1;
-            let key = mix(self.seed ^ mix(u64::from(server.get()) << 32 | conn as u64))
-                ^ u64::from(slot.failures);
-            let wait = jittered(self.tuning.backoff(slot.failures), key);
-            self.delayed.push(Reverse((now + wait, conn)));
         }
         Ok(())
     }

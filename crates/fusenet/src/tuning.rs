@@ -31,7 +31,8 @@ pub struct Tuning {
     /// The longest backoff. Default 60 s.
     pub backoff_max: Duration,
     /// How many connection failures in a row, without one article arriving in between, put a
-    /// server in the penalty box. Default 5.
+    /// server in the penalty box. A server that has never let a connection in is given up for
+    /// the job instead, once one of its connections fails this many times in a row. Default 5.
     pub penalty_after: u32,
     /// How long a server in the penalty box gets no connections. Default 60 s.
     pub penalty: Duration,

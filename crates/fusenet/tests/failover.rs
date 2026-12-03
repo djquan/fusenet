@@ -326,7 +326,8 @@ async fn when_every_server_refuses_the_login_the_job_fails_naming_each_server() 
 }
 
 #[tokio::test]
-async fn a_primary_that_never_answers_is_given_up_after_five_failures_and_the_backup_takes_over() {
+async fn a_primary_that_never_answers_is_given_up_once_a_connection_fails_five_times_and_the_backup_takes_over()
+ {
     let farm = Farm::start(
         post(),
         vec![
@@ -351,7 +352,10 @@ async fn a_primary_that_never_answers_is_given_up_after_five_failures_and_the_ba
         "{gone:?}"
     );
     let tried = farm.servers[0].stats().connections_opened;
-    assert!((5..=8).contains(&tried), "{tried} attempts on the primary");
+    assert!(
+        (5..=15).contains(&tried),
+        "{tried} attempts on the primary: five at most on each of three connections"
+    );
     assert_eq!(farm.servers[0].stats().total_bodies(), 0);
     let lost = warnings(&events)
         .iter()
