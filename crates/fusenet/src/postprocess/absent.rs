@@ -150,46 +150,51 @@ pub(super) fn unrebuilt<'a, 'b>(
 /// absent files, so the caller puts first the files whose names say nothing: a file whose name
 /// says payload that no made file carries is the least likely stand-in.
 ///
+/// An absent file that could hold a made file could hold every smaller one, so the made files,
+/// smallest first, are slots, and each absent file in turn takes the last free slot it could
+/// hold:
+///
 /// ```text
-///   absent, in order      made
-///   0b1c2d     any size ── beta.bin   70 KB   0b1c2d took gamma.txt first, and moved to
-///   gamma.nfo  31 KB ───── gamma.txt  30 KB   beta.bin when gamma.nfo, which fits only
-///   0a1b2c     2 KB        (fits neither)     gamma.txt, claimed it
+///   made, smallest first     absent, in order    could hold    takes
+///   1  gamma.txt  30 KB      0b1c2d     any size  1 and 2       2
+///   2  beta.bin   70 KB      0a1b2c     2 KB      neither       nothing
+///                            gamma.nfo  31 KB     1             1
 /// ```
 ///
-/// An absent file claims a free made file it could hold, or one whose holder can move to
-/// another in its turn. Once claimed, a made file is never left free again.
+/// Taking the last free slot leaves the earlier ones to files that could hold only those. A file
+/// finds no slot only when every slot up to its last is taken by files that could hold no later
+/// one, so it goes without exactly when it and the files chosen before it cannot all be paired.
 fn stand_ins(absent: &[&AbsentFile], lengths: &[u64]) -> Vec<bool> {
-    fn claim(
-        file: usize,
-        absent: &[&AbsentFile],
-        lengths: &[u64],
-        holder: &mut [Option<usize>],
-        tried: &mut [bool],
-    ) -> bool {
-        for (made, &length) in lengths.iter().enumerate() {
-            if tried[made] || !absent[file].could_hold(length) {
-                continue;
+    let mut lengths = lengths.to_vec();
+    lengths.sort_unstable();
+    // Slots are numbered from 1; `free[slot]` leads, link by link, to the last free slot at or
+    // before it, or to 0 when there is none.
+    let mut free: Vec<usize> = (0..=lengths.len()).collect();
+    absent
+        .iter()
+        .map(|file| {
+            let last = lengths.partition_point(|&length| file.could_hold(length));
+            let slot = last_free(&mut free, last);
+            if slot == 0 {
+                return false;
             }
-            tried[made] = true;
-            if holder[made].is_none_or(|other| claim(other, absent, lengths, holder, tried)) {
-                holder[made] = Some(file);
-                return true;
-            }
-        }
-        false
-    }
+            free[slot] = slot - 1;
+            true
+        })
+        .collect()
+}
 
-    let mut holder = vec![None; lengths.len()];
-    let mut rebuilt = vec![false; absent.len()];
-    for (file, rebuilt) in rebuilt.iter_mut().enumerate() {
-        if holder.iter().all(Option::is_some) {
-            break;
-        }
-        let mut tried = vec![false; lengths.len()];
-        *rebuilt = claim(file, absent, lengths, &mut holder, &mut tried);
+/// The last free slot at or before `slot`, shortening the links it follows.
+fn last_free(free: &mut [usize], slot: usize) -> usize {
+    let mut found = slot;
+    while free[found] != found {
+        found = free[found];
     }
-    rebuilt
+    let mut at = slot;
+    while free[at] != found {
+        at = std::mem::replace(&mut free[at], found);
+    }
+    found
 }
 
 #[cfg(test)]
