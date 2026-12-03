@@ -73,7 +73,7 @@ done
 "$here/capture.sh" uncounted-text -- "$FUSENET" download --config "$CONFIG" -o "$RUN/out" "$uncounted"
 t=$RUN/evidence/uncounted-text
 expect "text mode exits 0" exit_is "$t" 0
-expect "text mode says what was left on the server without a block count it does not know" \
-  grep -qx 'Left 2 PAR2 recovery volumes on the server; nothing needed them' "$t/stdout.txt"
+expect "text mode counts the volumes whose names give no block count beside the blocks the others give" \
+  grep -qx 'Left 2 PAR2 recovery volumes (0 blocks, plus 2 volumes whose names do not say) on the server; nothing needed them' "$t/stdout.txt"
 "$here/reset.sh" "$RUN"
 finish

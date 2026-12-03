@@ -5,7 +5,9 @@
 //! `file_renamed`, `repair_planned`, `progress`, and finally exactly one of `completed` or
 //! `failed`. A `state` event names the stage the job enters (`downloading`, `verifying`,
 //! `repairing`, `extracting`), and a `progress` event carries `stage_fraction` while one of
-//! the last three runs. Anything meant for a person goes to stderr.
+//! the last three runs. In `completed`, each `skipped` volume's `recovery_blocks` is `null`
+//! when its name does not say how many blocks it holds. Anything meant for a person goes to
+//! stderr.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -347,14 +349,25 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         ));
     }
     if !report.skipped.is_empty() {
-        let blocks: Option<u32> = report.skipped.iter().map(|file| file.recovery_blocks).sum();
+        let (mut blocks, mut uncounted) = (0u64, 0usize);
+        for file in &report.skipped {
+            match file.recovery_blocks {
+                Some(count) => blocks = blocks.saturating_add(u64::from(count)),
+                None => uncounted += 1,
+            }
+        }
+        let blocks = plural(usize::try_from(blocks).unwrap_or(usize::MAX), "block");
         print_line(&format!(
-            "Left {}{} on the server; nothing needed {}",
+            "Left {} ({}) on the server; nothing needed {}",
             plural(report.skipped.len(), "PAR2 recovery volume"),
-            blocks.map_or_else(String::new, |blocks| format!(
-                " ({})",
-                plural(blocks as usize, "block")
-            )),
+            match uncounted {
+                0 => blocks,
+                _ => format!(
+                    "{blocks}, plus {} whose {} not say",
+                    plural(uncounted, "volume"),
+                    agree(uncounted, "name does", "names do")
+                ),
+            },
             if report.skipped.len() == 1 {
                 "it"
             } else {
