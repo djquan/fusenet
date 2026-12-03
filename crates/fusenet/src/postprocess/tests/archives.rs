@@ -908,7 +908,7 @@ fn a_failure_in_a_set_that_is_unpacked_after_the_download_removes_the_sets_that_
 }
 
 /// A RAR 5 number, seven bits to a byte, low first.
-fn vint(mut value: u64) -> Vec<u8> {
+pub(super) fn vint(mut value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
         let byte = (value & 0x7f) as u8;
@@ -923,7 +923,7 @@ fn vint(mut value: u64) -> Vec<u8> {
 
 /// A RAR 5 header: its CRC32 and size around the type, the flags, the size of the data that
 /// follows it if any, and the fields.
-fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u8> {
     let mut body = vint(kind);
     body.extend(vint(if data.is_some() { 0x02 } else { 0 }));
     if let Some(data) = data {
@@ -938,20 +938,25 @@ fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
+/// The RAR 5 header of a stored file and its data, with its CRC32.
+pub(super) fn stored_entry(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut fields = vint(0x04);
+    fields.extend(vint(data.len() as u64));
+    fields.extend(vint(0o644));
+    fields.extend(crc32fast::hash(data).to_le_bytes());
+    fields.extend(vint(0));
+    fields.extend(vint(1));
+    fields.extend(vint(name.len() as u64));
+    fields.extend_from_slice(name.as_bytes());
+    rar5_block(2, &fields, Some(data))
+}
+
 /// A one-volume RAR 5 archive that stores `files`, each with its CRC32.
 fn stored_rar5(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = b"Rar!\x1a\x07\x01\x00".to_vec();
     out.extend(rar5_block(1, &vint(0), None));
     for (name, data) in files {
-        let mut fields = vint(0x04);
-        fields.extend(vint(data.len() as u64));
-        fields.extend(vint(0o644));
-        fields.extend(crc32fast::hash(data).to_le_bytes());
-        fields.extend(vint(0));
-        fields.extend(vint(1));
-        fields.extend(vint(name.len() as u64));
-        fields.extend_from_slice(name.as_bytes());
-        out.extend(rar5_block(2, &fields, Some(data)));
+        out.extend(stored_entry(name, data));
     }
     out.extend(rar5_block(5, &vint(0), None));
     out

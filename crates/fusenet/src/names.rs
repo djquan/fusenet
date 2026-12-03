@@ -277,6 +277,20 @@ mod tests {
     }
 
     #[test]
+    fn twenty_thousand_claims_of_one_name_are_numbered_in_order_in_moments() {
+        let mut names = NameRegistry::default();
+        let started = std::time::Instant::now();
+        let claimed: Vec<String> = (0..20_000).map(|_| names.claim("a.bin")).collect();
+        let took = started.elapsed();
+        assert_eq!(claimed[0], "a.bin");
+        for (number, name) in claimed.iter().enumerate().skip(1) {
+            assert_eq!(*name, format!("a.{number}.bin"));
+        }
+        // Trying every number from 1 for each claim took tens of seconds in a debug build.
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
     fn numbering_never_pushes_a_name_past_the_filesystem_limit() {
         let long = format!("{}.bin", "a".repeat(251));
         assert_eq!(long.len(), 255);
