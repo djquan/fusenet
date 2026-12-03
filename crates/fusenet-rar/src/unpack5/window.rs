@@ -39,9 +39,9 @@ impl Window {
         }
     }
 
-    /// Forgets all history. The allocation is kept.
+    /// Forgets all history and frees the ring.
     pub(super) fn reset(&mut self) {
-        self.buf.clear();
+        self.buf = Vec::new();
         self.pos = 0;
         self.total = 0;
     }
@@ -57,7 +57,9 @@ impl Window {
         self.buf.len()
     }
 
-    /// Makes room for `extra` more bytes.
+    /// Makes room for `extra` more bytes. The room comes zeroed from the allocator, which hands
+    /// out a large buffer as pages nothing has touched, so room the data never reaches holds
+    /// no memory: an entry that declares far more than it carries costs what it decodes.
     pub(super) fn reserve(&mut self, extra: u64) -> Result<(), TryReserveError> {
         let full = self.dictionary.saturating_add(SLACK);
         let wanted =
@@ -65,8 +67,11 @@ impl Window {
         let len = self.buf.len();
         // Once the history has wrapped the buffer is already full size.
         if wanted > len && self.total <= len as u64 {
-            self.buf.try_reserve_exact(wanted - len)?;
-            self.buf.resize(wanted, 0);
+            // `vec!` aborts when the allocation fails; asking fallibly first makes that an error.
+            Vec::<u8>::new().try_reserve_exact(wanted)?;
+            let mut grown = vec![0u8; wanted];
+            grown[..len].copy_from_slice(&self.buf);
+            self.buf = grown;
             self.pos = self.total as usize;
         }
         Ok(())
