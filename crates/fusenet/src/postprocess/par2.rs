@@ -194,11 +194,9 @@ fn among_lookalikes(
     file: &Held,
 ) -> Result<FileId, JobError> {
     let described = |id: &FileId| set.file(*id);
-    let name = file.name();
-    if let Some(id) = lookalikes
-        .iter()
-        .find(|id| described(id).is_some_and(|d| d.name == name))
-    {
+    if let Some(id) = lookalikes.iter().find(|id| {
+        described(id).is_some_and(|d| par2_file_name(&d.name).as_ref() == Some(&file.name))
+    }) {
         return Ok(*id);
     }
     let hash = full_md5(&file.path).map_err(|source| JobError::from_io(&file.path, source))?;
@@ -235,16 +233,22 @@ pub(super) fn pair(set: &RecoverySet, held: &[Held]) -> Result<HashMap<FileId, u
         }
     }
 
+    let mut by_name: HashMap<String, Vec<FileId>> = HashMap::new();
+    if !unmatched.is_empty() {
+        for file in &set.files {
+            if let Some(name) = par2_file_name(&file.name) {
+                by_name.entry(name).or_default().push(file.id);
+            }
+        }
+    }
     let mut still_unmatched = Vec::new();
     for position in unmatched {
-        let name = held[position].name();
-        let named = set
-            .files
-            .iter()
-            .find(|file| file.name == name && !members.contains_key(&file.id));
+        let named = by_name
+            .get(&held[position].name)
+            .and_then(|ids| ids.iter().find(|id| !members.contains_key(id)));
         match named {
-            Some(file) => {
-                members.insert(file.id, position);
+            Some(id) => {
+                members.insert(*id, position);
             }
             None => still_unmatched.push(position),
         }
