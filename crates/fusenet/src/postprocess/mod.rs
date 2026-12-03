@@ -126,6 +126,9 @@ pub(crate) struct AbsentFile {
     pub(crate) name: Option<String>,
     /// Segments it lacks.
     pub(crate) segments: u32,
+    /// The NZB names it a PAR2 file. Repair never makes one, and losing one costs only the
+    /// recovery blocks it held, which repair counts.
+    pub(crate) par2: bool,
 }
 
 /// What post-processing works on.
@@ -513,6 +516,7 @@ impl PostProcessor {
     /// A file that PAR2 does not describe is vouched for by its articles alone. If any of its
     /// articles is missing, nothing can say whether it is right, and nothing can repair it. A
     /// file the download got nothing of is vouched for only by a file repair made in its place.
+    /// PAR2 files are never payload, so none needs vouching for.
     fn check_every_file_is_vouched_for(&self) -> Result<(), JobError> {
         let covered: HashSet<usize> = match &self.par2 {
             Par2State::Loaded(recovery) => recovery.members.values().copied().collect(),
@@ -537,9 +541,9 @@ impl PostProcessor {
         Ok(())
     }
 
-    /// Segments of the files the download got nothing of that repair did not rebuild. An absent
-    /// file is matched to a rebuilt one by name; those left over are matched one to one, as an
-    /// obfuscated post's names say nothing.
+    /// Segments of the payload files the download got nothing of that repair did not rebuild.
+    /// An absent file is matched to a rebuilt one by name; those left over are matched one to
+    /// one, as an obfuscated post's names say nothing.
     fn unrebuilt_segments(&self) -> u32 {
         let mut rebuilt: Vec<String> = self
             .held
@@ -548,7 +552,7 @@ impl PostProcessor {
             .map(Held::name)
             .collect();
         let mut leftover = Vec::new();
-        for absent in &self.absent {
+        for absent in self.absent.iter().filter(|absent| !absent.par2) {
             let by_name = absent
                 .name
                 .as_ref()

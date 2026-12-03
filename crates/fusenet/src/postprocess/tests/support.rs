@@ -17,9 +17,9 @@ use crate::ids::{FileIndex, JobId, SegmentIndex};
 use crate::messages::{Inbound, WriteJob, WriterCommand};
 use crate::options::PostProcess;
 use crate::postprocess::{
-    DirectArrival, DirectPermits, DirectPlan, DirectSettings, DirectUnpack, DownloadedFile,
-    Finished, PostInput, PostOutcome, PostProcessor, ResultFile, Stage, Update, early_staging_of,
-    read_index,
+    AbsentFile, DirectArrival, DirectPermits, DirectPlan, DirectSettings, DirectUnpack,
+    DownloadedFile, Finished, PostInput, PostOutcome, PostProcessor, ResultFile, Stage, Update,
+    early_staging_of, read_index,
 };
 use crate::report::SkippedFile;
 use crate::segments::SegRef;
@@ -160,6 +160,7 @@ pub(super) struct Rig {
     _scratch: Scratch,
     pub(super) work: WorkDir,
     pub(super) files: Vec<DownloadedFile>,
+    absent: Vec<AbsentFile>,
     pub(super) skipped: Vec<SkippedFile>,
     /// Where each skipped volume would come from if it were fetched.
     sources: BTreeMap<FileIndex, (String, String)>,
@@ -183,6 +184,7 @@ impl Rig {
             _scratch: scratch,
             work,
             files: Vec::new(),
+            absent: Vec::new(),
             skipped: Vec::new(),
             sources: BTreeMap::new(),
             passwords: Vec::new(),
@@ -293,6 +295,16 @@ impl Rig {
             .find(|(_, (_, source))| source == name)
             .map(|(file, _)| file)
             .unwrap()
+    }
+
+    /// A file of `segments` articles the download got nothing of. `par2` says whether the NZB
+    /// names it a PAR2 file.
+    pub(super) fn lose(&mut self, name: &str, segments: u32, par2: bool) {
+        self.absent.push(AbsentFile {
+            name: Some(name.to_owned()),
+            segments,
+            par2,
+        });
     }
 
     /// Zeroes a byte range of a file, as the assembler leaves a missing article, and counts one
@@ -425,7 +437,7 @@ impl Rig {
         PostInput {
             work: self.work.clone(),
             files: self.files.clone(),
-            absent: Vec::new(),
+            absent: self.absent.clone(),
             skipped: self.skipped.clone(),
             passwords: self.passwords.clone(),
             mode,
