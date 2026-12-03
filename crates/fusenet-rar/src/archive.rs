@@ -587,10 +587,11 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::source::VolumeSet;
+    use crate::source::{LabelReader, VolumeSet};
     use crate::unpack5::Coverage;
 
-    fn open_case(case: &str, options: &OpenOptions) -> Archive<VolumeSet<File>> {
+    /// The volumes of `case`, in volume order, which the fixtures' names give.
+    fn case_volumes(case: &str) -> Vec<File> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/rar")
             .join(case);
@@ -600,8 +601,22 @@ mod tests {
             .filter(|p| p.file_name().unwrap() != "expected.sha256")
             .collect();
         paths.sort();
-        let volumes = paths.iter().map(|p| File::open(p).unwrap()).collect();
-        let set = VolumeSet::new(volumes, options.password.as_deref()).unwrap();
+        paths.iter().map(|p| File::open(p).unwrap()).collect()
+    }
+
+    /// Volumes already in order, as a caller that ordered them by their labels holds them.
+    struct InOrder(Vec<File>);
+
+    impl VolumeSource for InOrder {
+        type Reader = File;
+
+        fn volume(&mut self, number: u32) -> io::Result<Option<&mut File>> {
+            Ok(self.0.get_mut(number as usize))
+        }
+    }
+
+    fn open_case(case: &str, options: &OpenOptions) -> Archive<VolumeSet<File>> {
+        let set = VolumeSet::new(case_volumes(case), options.password.as_deref()).unwrap();
         let mut archive = Archive::open(set, options).unwrap();
         archive.list_all().unwrap();
         archive
@@ -663,6 +678,38 @@ mod tests {
             "rar5-compressed-encrypted-headers",
         ] {
             assert_eq!(derivation_work(case, "secret"), chain, "{case}");
+        }
+    }
+
+    /// A caller that orders the volumes itself reads their labels through a LabelReader, then
+    /// opens the set through it to list it, and again to extract it, as the engine does: all of
+    /// them go on with the one set of keys the labels derived.
+    #[test]
+    fn labels_and_the_archives_opened_through_them_derive_a_salt_once() {
+        let chain = (1 << 15) + 32;
+        let options = OpenOptions {
+            password: Some("secret".to_owned()),
+            dictionary_cap: u64::MAX,
+        };
+        for case in [
+            "rar5-encrypted-headers-multivolume",
+            "rar5-encrypted-multivolume",
+            "rar5-compressed-encrypted-headers",
+        ] {
+            let before = crate::crypto::iterations_run();
+            let mut labels = LabelReader::new(Some("secret"));
+            for volume in &mut case_volumes(case) {
+                labels.read(volume).unwrap();
+            }
+            let mut listed = labels.open(InOrder(case_volumes(case)), &options).unwrap();
+            listed.list_all().unwrap();
+            drop(listed);
+            let mut archive = labels.open(InOrder(case_volumes(case)), &options).unwrap();
+            archive.list_all().unwrap();
+            for index in 0..archive.entries().len() {
+                archive.extract(index, &mut io::sink()).unwrap();
+            }
+            assert_eq!(crate::crypto::iterations_run() - before, chain, "{case}");
         }
     }
 
