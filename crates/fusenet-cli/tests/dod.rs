@@ -584,8 +584,32 @@ async fn the_summary_gives_the_blocks_names_count_and_how_many_volumes_names_do_
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert!(
         run.stdout().lines().any(|line| line
-            == "Left 4 PAR2 recovery volumes (3 blocks, plus 2 volumes whose names do not say) on the server; nothing needed them"),
+            == "Left 4 PAR2 recovery volumes (3 blocks, plus 2 volumes whose names do not say how many blocks) on the server; nothing needed them"),
         "{}",
+        run.stdout()
+    );
+
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .map(|(name, bytes)| {
+            let renamed = UNCOUNTED
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let rig = Rig::plain(fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().lines().any(|line| line
+            == "Left 4 PAR2 recovery volumes (4 volumes whose names do not say how many blocks) on the server; nothing needed them"),
+        "no name counts a block, so no count is given: {}",
         run.stdout()
     );
 }
@@ -653,33 +677,46 @@ async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volumes_build_the_set() {
+/// The warning and summary line when dod3-obfuscated's index alone is lost.
+const LOST_INDEX: &str = "1 file (1 segment) never arrived and its name gave no clue; every file the PAR2 set describes is complete, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index";
+
+/// dod3-obfuscated's index, 96f72c4a380183fa56cb8b87, under its hex name.
+const OBFUSCATED_INDEX: &str = "96f72c4a380183fa56cb8b87";
+
+/// Downloads dod3-obfuscated with `extra` posted after its files and every article of the files
+/// named in `lost` answered `430`, expecting exit 0 and the case's files.
+async fn obfuscated_with_lost(extra: &[(&str, usize)], lost: &[&str], args: &[&str]) -> Run {
     let case = "dod3-obfuscated";
-    let source = fixture_source(case, PART);
-    let index = "96f72c4a380183fa56cb8b87";
+    let mut files = fixture_files(case);
+    files.extend(
+        extra
+            .iter()
+            .map(|&(name, length)| (name.to_owned(), vec![0x5a; length])),
+    );
+    let source = fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    };
     let rig = Rig::start(
         source.clone(),
         Faults {
-            missing: ids_of_named(&source, index).into_iter().collect(),
+            missing: lost
+                .iter()
+                .flat_map(|name| ids_of_named(&source, name))
+                .collect(),
             ..Faults::default()
         },
         false,
     )
     .await;
-    let run = rig.download(&["--json"]).await;
-    assert_eq!(run.code(), 0, "{}", run.stdout());
+    let run = rig.download(args).await;
+    assert_eq!(run.code(), 0, "{}\n{}", run.stdout(), run.stderr());
     assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
-    let done = run.last_event();
-    assert_eq!(done.get("damaged_files").uint(), 0);
-    assert_eq!(
-        done.get("missing").arr().len(),
-        1,
-        "the index's article is still reported missing"
-    );
-    assert_eq!(done.get("uncovered_missing_segments").uint(), 1);
-    let warnings: Vec<(String, String)> = run
-        .events()
+    run
+}
+
+fn warnings_of(run: &Run) -> Vec<(String, String)> {
+    run.events()
         .iter()
         .filter(|event| event.event() == "warning")
         .map(|event| {
@@ -688,31 +725,63 @@ async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volume
                 event.get("message").str().to_owned(),
             )
         })
-        .collect();
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volumes_build_the_set() {
+    let run = obfuscated_with_lost(&[], &[OBFUSCATED_INDEX], &["--json"]).await;
+    let done = run.last_event();
+    assert_eq!(done.get("damaged_files").uint(), 0);
     assert_eq!(
-        warnings,
+        done.get("missing").arr().len(),
+        1,
+        "the index's article is still reported missing"
+    );
+    assert_eq!(done.get("uncovered_missing_segments").uint(), 1);
+    assert_eq!(
+        warnings_of(&run),
         [(
             "uncovered_segments_missing".to_owned(),
-            "1 segment of files no PAR2 data covers never arrived; nothing says whether they were PAR2 data or payload".to_owned()
+            LOST_INDEX.to_owned()
         )]
     );
 
-    let rig = Rig::start(
-        source.clone(),
-        Faults {
-            missing: ids_of_named(&source, index).into_iter().collect(),
-            ..Faults::default()
-        },
-        false,
+    let run = obfuscated_with_lost(&[], &[OBFUSCATED_INDEX], &[]).await;
+    assert!(
+        run.stdout().lines().any(|line| line == LOST_INDEX),
+        "{}",
+        run.stdout()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_lost_files_whose_names_give_no_clue_are_called_likely_par2_or_uncovered_payload() {
+    let run = obfuscated_with_lost(
+        &[("0f1e2d3c4b5a69788796a5b4", 2 * PART)],
+        &[OBFUSCATED_INDEX, "0f1e2d3c4b5a69788796a5b4"],
+        &["--json"],
     )
     .await;
-    let run = rig.download(&[]).await;
-    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(run.last_event().get("uncovered_missing_segments").uint(), 3);
+    assert_eq!(
+        warnings_of(&run),
+        [(
+            "uncovered_segments_missing".to_owned(),
+            "2 files (3 segments) never arrived and their names gave no clue; every file the PAR2 set describes is complete, so they were likely PAR2 files, or payload the set does not cover".to_owned()
+        )]
+    );
+
+    let run = obfuscated_with_lost(
+        &[("0f1e2d3c4b5a69788796a5b4", 2 * PART)],
+        &["0f1e2d3c4b5a69788796a5b4"],
+        &[],
+    )
+    .await;
     assert!(
-        run.stdout()
-            .lines()
-            .any(|line| line == "1 segment of files no PAR2 data covers never arrived"),
-        "{}",
+        run.stdout().lines().any(|line| line
+            == "1 file (2 segments) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover"),
+        "an index arrived, so the lost file is not called the index: {}",
         run.stdout()
     );
 }

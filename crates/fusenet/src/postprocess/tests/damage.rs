@@ -3,7 +3,8 @@
 use std::fs;
 
 use super::classes::{DOD2, PAYLOAD};
-use super::support::{Rig, bad_slices, expected, failure, finished, hashes, names};
+use super::obfuscated::{OBFUSCATED, hex_of};
+use super::support::{Recorder, Rig, bad_slices, expected, failure, finished, hashes, names};
 use crate::error::{JobError, RepairFailure};
 use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
@@ -418,6 +419,122 @@ fn a_member_named_as_payload_that_the_download_got_nothing_of_is_rebuilt_and_the
     rig.add_case_except(DOD2, &["beta.bin"]);
     rig.lose("beta.bin", 9);
     let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+}
+
+fn warnings(recorder: &Recorder) -> Vec<JobWarning> {
+    recorder
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            JobEvent::Warning(warning) => Some(warning),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_lost_member_the_nzb_names_in_another_case_is_rebuilt_and_paired_by_that_name() {
+    let mut rig = Rig::new("member-lost-other-case");
+    rig.add_case_except(DOD2, &["beta.bin"]);
+    rig.lose("Beta.bin", 9);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+
+    let mut rig = Rig::new("member-lost-other-case-beside-extra");
+    rig.add_case_except(DOD2, &["beta.bin"]);
+    rig.lose("extra.nfo", 2);
+    rig.lose("BETA.BIN", 9);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(
+            missing_segments, 2,
+            "beta.bin was rebuilt in BETA.BIN's place, so only extra.nfo is missing"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_lost_member_whose_name_says_nothing_and_that_repair_rebuilds_is_no_cause_for_a_warning() {
+    let mut rig = Rig::new("obfuscated-member-rebuilt");
+    let beta = hex_of(OBFUSCATED, "beta.bin");
+    rig.add_case_except(OBFUSCATED, &[beta.as_str()]);
+    rig.lose(&beta, 9);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    assert_eq!(hashes(&finished(outcome).results), expected(OBFUSCATED));
+    assert_eq!(warnings(&recorder), []);
+
+    let mut rig = Rig::new("named-post-unnamed-member-rebuilt");
+    rig.add_case_except(DOD2, &["beta.bin"]);
+    rig.lose("0b1c2d", 9);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    assert_eq!(hashes(&finished(outcome).results), expected(DOD2));
+    assert_eq!(warnings(&recorder), []);
+}
+
+#[test]
+fn a_lost_file_named_like_a_member_that_arrived_whole_is_missing() {
+    let mut rig = Rig::new("lost-namesake-of-intact-member");
+    rig.add_case(DOD2);
+    rig.lose("beta.bin", 3);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 3),
+        other => panic!("{other:?}"),
+    }
+
+    let mut rig = Rig::new("two-lost-namesakes-one-rebuilt");
+    rig.add_case_except(DOD2, &["beta.bin"]);
+    rig.lose("beta.bin", 9);
+    rig.lose("beta.bin", 5);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(
+            missing_segments, 5,
+            "repair made one beta.bin, for the first"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn in_a_post_that_names_its_par2_files_a_lost_file_whose_name_says_nothing_is_missing() {
+    let mut rig = Rig::new("named-post-readme-lost");
+    rig.add_case(DOD2);
+    rig.lose("README", 2);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 2),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn of_two_volumes_whose_names_give_no_count_and_whose_sizes_are_guesses_the_smaller_comes_first() {
+    let mut rig = Rig::new("guessed-pair");
+    for name in PAYLOAD {
+        rig.add(DOD2, name);
+    }
+    rig.add(DOD2, "post.par2");
+    rig.skip_uncounted(DOD2, "post.vol07+8.par2");
+    rig.skip_uncounted(DOD2, "post.vol01+2.par2");
+    for skipped in &mut rig.skipped {
+        skipped.size_guessed = true;
+    }
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[3]);
+    let recorder = Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let (volumes, shortfall) = request(processor.run(&recorder.observer()));
+    assert_eq!(volumes, [rig.skipped_named("post.vol01+2.par2")]);
+    assert_eq!(shortfall, 2);
+
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
+    let done = finished(processor.run(&recorder.observer()));
     assert_eq!(hashes(&done.results), expected(DOD2));
 }
 
