@@ -1,5 +1,6 @@
 //! `fusenet config check` against real servers: good logins, bad ones, a port nobody listens
-//! on, a server with no room, and TLS with and without the test CA.
+//! on, a server with no room, and TLS with and without the test CA. Also a config file that
+//! both commands refuse.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -294,5 +295,45 @@ async fn a_closed_stdout_is_an_io_failure_not_a_panic() {
             "json {json}: {stderr}"
         );
         assert!(!stderr.contains("panicked"), "json {json}: {stderr}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_that_is_not_a_string_is_refused_by_both_commands_without_being_printed() {
+    let scratch = Scratch::new("unquoted-password");
+    for value in ["90817263", "true", "90817.263"] {
+        let config = scratch.config();
+        std::fs::write(
+            &config,
+            format!("[[server]]\nhost = \"127.0.0.1\"\nusername = \"u\"\npassword = {value}\n"),
+        )
+        .unwrap();
+        let config = config.display().to_string();
+        let nzb = scratch.nzb().display().to_string();
+        let check = ["config", "check", "--config", &config];
+        let download = ["download", &nzb, "--config", &config];
+        for args in [&check[..], &download[..]] {
+            for json in [false, true] {
+                let mut args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+                if json {
+                    args.push("--json".to_owned());
+                }
+                let run = run_binary(args.clone(), Vec::new()).await;
+                let shown = format!("{}{}", run.stdout(), run.stderr());
+                assert_eq!(run.code(), 2, "{args:?}: {shown}");
+                assert!(!shown.contains(value), "{args:?} prints {value}: {shown}");
+                let message = if json {
+                    let failed = run.last_event();
+                    assert_eq!(failed.get("error").str(), "config", "{args:?}");
+                    failed.get("message").str().to_owned()
+                } else {
+                    run.stderr().to_owned()
+                };
+                assert!(
+                    message.contains("line 4: `password` must be a quoted string"),
+                    "{args:?}: {message}"
+                );
+            }
+        }
     }
 }
