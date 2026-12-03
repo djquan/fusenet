@@ -148,7 +148,7 @@ mod tests {
     ];
 
     /// The edges this crate adds to the diagram, with the reason for each.
-    const ADDED: [(&str, &str); 5] = [
+    const ADDED: [(&str, &str); 8] = [
         // PostProcess::DownloadOnly ends the job after the download.
         ("downloading", "completed"),
         // PostProcess::Verify ends it after verification.
@@ -159,6 +159,11 @@ mod tests {
         ("paused", "failed"),
         // An earlier run finished the job and died while it cleaned up.
         ("queued", "completed"),
+        // A cancel or a shutdown can come while post-processing runs or its results move into
+        // the output directory.
+        ("verifying", "cancelled"),
+        ("repairing", "cancelled"),
+        ("extracting", "cancelled"),
     ];
 
     fn by_name(name: &str) -> JobState {
