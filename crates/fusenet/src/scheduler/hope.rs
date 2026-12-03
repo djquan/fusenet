@@ -272,6 +272,49 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_whose_name_gives_no_count_and_whose_nzb_size_is_a_guess_could_hold_enough() {
+        let index = IndexFacts {
+            slice_size: 1_000_000,
+            files: vec![("a.bin".into(), 30_000_000)],
+        };
+        let segment = |number: u32, bytes: Option<u64>| {
+            let bytes = bytes.map_or_else(String::new, |bytes| format!(" bytes=\"{bytes}\""));
+            format!("<segment{bytes} number=\"{number}\">u{number}@x</segment>")
+        };
+        let post = |segments: &[String]| {
+            let xml = format!(
+                "<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol000+01.par2&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">c@x</segment></segments></file><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol-01.par2&quot; yEnc (1/2)\"><groups><group>g</group></groups><segments>{}</segments></file></nzb>",
+                segments.concat()
+            );
+            fusenet_nzb::parse(xml.as_bytes()).unwrap()
+        };
+        let whole_a = || Loss::Whole {
+            name: "a.bin".into(),
+        };
+
+        let mut fast = FailFast::new(&post(&[segment(1, Some(500_000))]), PostProcess::Unpack);
+        assert_eq!(fast.index_read(index.clone()), None);
+        assert_eq!(
+            fast.lost(whole_a()),
+            Some((30, 1)),
+            "a listed size bounds the volume"
+        );
+
+        for guessed in [
+            vec![segment(1, None)],
+            vec![segment(1, Some(500_000)), segment(2, None)],
+        ] {
+            let mut fast = FailFast::new(&post(&guessed), PostProcess::Unpack);
+            assert_eq!(fast.index_read(index.clone()), None);
+            assert_eq!(
+                fast.lost(whole_a()),
+                None,
+                "articles of any size may hide behind a guessed size"
+            );
+        }
+    }
+
+    #[test]
     fn jobs_that_do_not_repair_never_fail_fast() {
         for mode in [PostProcess::DownloadOnly, PostProcess::Verify] {
             let mut fast = FailFast::new(&nzb(&[1]), mode);
