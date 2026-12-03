@@ -2,7 +2,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 use crate::blake2sp::Blake2sp;
-use crate::crypto::{Decryptor, convert_blake2sp, convert_crc32};
+use crate::crypto::{Decryptor, KeyCache, convert_blake2sp, convert_crc32};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
 use crate::packed::{CHUNK, PackedReader, read_failure};
@@ -126,8 +126,17 @@ impl<S: VolumeSource> Archive<S> {
     /// headers read later fail the same ways, from the call that reads them.
     /// [`RarError::Truncated`], [`RarError::Corrupt`] and [`RarError::Io`] carry the number of
     /// the volume where they were found.
-    pub fn open(source: S, options: &OpenOptions) -> Result<Self, RarError> {
-        let set = Set::open(source, options)?;
+    pub fn open(mut source: S, options: &OpenOptions) -> Result<Self, RarError> {
+        let keys = source.keys();
+        Self::open_with_keys(source, options, keys)
+    }
+
+    pub(crate) fn open_with_keys(
+        source: S,
+        options: &OpenOptions,
+        keys: KeyCache,
+    ) -> Result<Self, RarError> {
+        let set = Set::open(source, options, keys)?;
         Ok(Self {
             set,
             unpacker: None,
@@ -244,7 +253,7 @@ impl<S: VolumeSource> Archive<S> {
             });
         }
         self.set.finish_entry(index)?;
-        let hash_key = self.hash_key(index);
+        let hash_key = self.hash_key(index)?;
         if hasher.matches(self.set.checksum(index), hash_key.as_ref()) {
             Ok(())
         } else {
@@ -272,19 +281,18 @@ impl<S: VolumeSource> Archive<S> {
                     .password
                     .as_ref()
                     .ok_or(RarError::PasswordRequired)?;
+                let keys = &mut self.set.keys;
                 if let Some(check) = &crypto.check
-                    && self
-                        .set
-                        .keys
+                    && keys
                         .check_value(password, &crypto.salt, crypto.kdf_log2, check)
+                        .map_err(unsupported)?
                         == Some(false)
                 {
                     return Err(RarError::WrongPassword);
                 }
-                let key = self
-                    .set
-                    .keys
-                    .aes_key(password, &crypto.salt, crypto.kdf_log2);
+                let key = keys
+                    .aes_key(password, &crypto.salt, crypto.kdf_log2)
+                    .map_err(unsupported)?;
                 Ok(Some(Decryptor::new(&key, &crypto.iv)))
             }
         }
@@ -292,16 +300,18 @@ impl<S: VolumeSource> Archive<S> {
 
     /// The key the stored checksums of entry `index` are converted under, once its last part
     /// is read.
-    fn hash_key(&mut self, index: usize) -> Option<[u8; 32]> {
+    fn hash_key(&mut self, index: usize) -> Result<Option<[u8; 32]>, RarError> {
         let crypto = self.set.records[index]
             .crypto
-            .filter(|crypto| crypto.tweaked)?;
-        let password = self.set.password.as_ref()?;
-        Some(
-            self.set
-                .keys
-                .hash_key(password, &crypto.salt, crypto.kdf_log2),
-        )
+            .filter(|crypto| crypto.tweaked);
+        let (Some(crypto), Some(password)) = (crypto, self.set.password.as_ref()) else {
+            return Ok(None);
+        };
+        self.set
+            .keys
+            .hash_key(password, &crypto.salt, crypto.kdf_log2)
+            .map(Some)
+            .map_err(unsupported)
     }
 
     fn stream_stored(
@@ -494,6 +504,10 @@ impl<S: VolumeSource> Archive<S> {
     }
 }
 
+fn unsupported(reason: Unsupported) -> RarError {
+    RarError::UnsupportedArchive { reason }
+}
+
 /// Running checksum of the extracted bytes.
 enum Hasher {
     None,
@@ -582,10 +596,11 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::source::VolumeSet;
+    use crate::source::{LabelReader, VolumeSet};
     use crate::unpack5::Coverage;
 
-    fn open_case(case: &str, options: &OpenOptions) -> Archive<VolumeSet<File>> {
+    /// The volumes of `case`, in volume order, which the fixtures' names give.
+    fn case_volumes(case: &str) -> Vec<File> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/rar")
             .join(case);
@@ -595,8 +610,22 @@ mod tests {
             .filter(|p| p.file_name().unwrap() != "expected.sha256")
             .collect();
         paths.sort();
-        let volumes = paths.iter().map(|p| File::open(p).unwrap()).collect();
-        let set = VolumeSet::new(volumes, options.password.as_deref()).unwrap();
+        paths.iter().map(|p| File::open(p).unwrap()).collect()
+    }
+
+    /// Volumes already in order, as a caller that ordered them by their labels holds them.
+    struct InOrder(Vec<File>);
+
+    impl VolumeSource for InOrder {
+        type Reader = File;
+
+        fn volume(&mut self, number: u32) -> io::Result<Option<&mut File>> {
+            Ok(self.0.get_mut(number as usize))
+        }
+    }
+
+    fn open_case(case: &str, options: &OpenOptions) -> Archive<VolumeSet<File>> {
+        let set = VolumeSet::new(case_volumes(case), options.password.as_deref()).unwrap();
         let mut archive = Archive::open(set, options).unwrap();
         archive.list_all().unwrap();
         archive
@@ -624,6 +653,73 @@ mod tests {
             archive.extract(index, &mut io::sink()).unwrap();
         }
         archive
+    }
+
+    /// The PBKDF2 iterations that opening `case`, listing it and extracting every entry runs.
+    fn derivation_work(case: &str, password: &str) -> u64 {
+        let options = OpenOptions {
+            password: Some(password.to_owned()),
+            dictionary_cap: u64::MAX,
+        };
+        let before = crate::crypto::iterations_run();
+        let mut archive = open_case(case, &options);
+        for index in 0..archive.entries().len() {
+            archive.extract(index, &mut io::sink()).unwrap();
+        }
+        crate::crypto::iterations_run() - before
+    }
+
+    /// rar writes one salt for every entry of an archive, at a KDF count of 2^15, and checks
+    /// each entry's password, decrypts it and converts its checksums with keys from that salt.
+    /// With encrypted headers every volume's headers use it too, and the volumes are read once
+    /// to be put in order and again by the archive.
+    #[test]
+    fn an_encrypted_archive_derives_its_salt_once() {
+        let chain = (1 << 15) + 32;
+        for case in [
+            "rar5-encrypted-data",
+            "rar5-encrypted-blake2sp",
+            "rar5-encrypted-multivolume",
+            "rar5-solid-encrypted",
+            "rar5-encrypted-headers",
+            "rar5-encrypted-headers-blake2sp",
+            "rar5-encrypted-headers-multivolume",
+            "rar5-compressed-encrypted-headers",
+        ] {
+            assert_eq!(derivation_work(case, "secret"), chain, "{case}");
+        }
+    }
+
+    /// A caller that orders the volumes itself reads their labels through a LabelReader, then
+    /// opens the set through it to list it, and again to extract it, as the engine does: all of
+    /// them go on with the one set of keys the labels derived.
+    #[test]
+    fn labels_and_the_archives_opened_through_them_derive_a_salt_once() {
+        let chain = (1 << 15) + 32;
+        let options = OpenOptions {
+            password: Some("secret".to_owned()),
+            dictionary_cap: u64::MAX,
+        };
+        for case in [
+            "rar5-encrypted-headers-multivolume",
+            "rar5-encrypted-multivolume",
+            "rar5-compressed-encrypted-headers",
+        ] {
+            let before = crate::crypto::iterations_run();
+            let mut labels = LabelReader::new(Some("secret"));
+            for volume in &mut case_volumes(case) {
+                labels.read(volume).unwrap();
+            }
+            let mut listed = labels.open(InOrder(case_volumes(case)), &options).unwrap();
+            listed.list_all().unwrap();
+            drop(listed);
+            let mut archive = labels.open(InOrder(case_volumes(case)), &options).unwrap();
+            archive.list_all().unwrap();
+            for index in 0..archive.entries().len() {
+                archive.extract(index, &mut io::sink()).unwrap();
+            }
+            assert_eq!(crate::crypto::iterations_run() - before, chain, "{case}");
+        }
     }
 
     /// The window grows with the data it holds, not with the dictionary an entry declares.

@@ -27,6 +27,7 @@ const FLAG_DATA: u64 = 0x0002;
 const FLAG_SPLIT_BEFORE: u64 = 0x0008;
 const FLAG_SPLIT_AFTER: u64 = 0x0010;
 
+const MAIN_VOLUME: u64 = 0x0001;
 const MAIN_VOLUME_NUMBER: u64 = 0x0002;
 
 const FILE_DIRECTORY: u64 = 0x0001;
@@ -69,6 +70,8 @@ pub(crate) struct Headers {
     header_key: Option<[u8; 32]>,
     first_encrypted: bool,
     number: Option<u32>,
+    /// The main header says the archive is a volume of a set.
+    volume: bool,
     seen_main: bool,
 }
 
@@ -81,6 +84,7 @@ impl Headers {
             header_key: None,
             first_encrypted: false,
             number: None,
+            volume: false,
             seen_main: false,
         }
     }
@@ -127,7 +131,7 @@ impl Headers {
                         return Err(CorruptReason::UnexpectedBlock.into());
                     }
                     self.seen_main = true;
-                    self.number = parse_main(common.fields)?;
+                    (self.volume, self.number) = parse_main(common.fields)?;
                     return Ok(Header::Number(self.number.unwrap_or(0)));
                 }
                 HEAD_FILE => {
@@ -153,6 +157,11 @@ impl Headers {
         }
         if !self.seen_main {
             return Err(CorruptReason::MissingMainHeader.into());
+        }
+        // Only the end header says whether another volume follows, so a volume of a set that
+        // ends without one was cut short.
+        if self.volume {
+            return Err(Fail::Truncated);
         }
         Ok(self.end(false))
     }
@@ -303,22 +312,27 @@ fn parse_header_encryption(
     if kdf_log2 > MAX_KDF_LOG2 {
         return Err(Unsupported::KdfCount(kdf_log2).into());
     }
-    let verdict = check.and_then(|check| keys.check_value(password, &salt, kdf_log2, &check));
+    let verdict = match check {
+        Some(check) => keys.check_value(password, &salt, kdf_log2, &check)?,
+        None => None,
+    };
     if verdict == Some(false) {
         return Err(Fail::WrongPassword);
     }
-    Ok((keys.aes_key(password, &salt, kdf_log2), verdict.is_some()))
+    Ok((keys.aes_key(password, &salt, kdf_log2)?, verdict.is_some()))
 }
 
-/// Returns the volume number, if the header carries one.
-fn parse_main(fields: &[u8]) -> Result<Option<u32>, Fail> {
+/// Whether the archive is a volume of a set, and its volume number, which every volume but the
+/// first carries.
+fn parse_main(fields: &[u8]) -> Result<(bool, Option<u32>), Fail> {
     let mut c = Cursor::new(fields);
     let flags = c.vint()?;
+    let volume = flags & (MAIN_VOLUME | MAIN_VOLUME_NUMBER) != 0;
     if flags & MAIN_VOLUME_NUMBER == 0 {
-        return Ok(None);
+        return Ok((volume, None));
     }
     let number = u32::try_from(c.vint()?).map_err(|_| CorruptReason::FieldOutOfRange)?;
-    Ok(Some(number))
+    Ok((volume, Some(number)))
 }
 
 fn parse_file(common: &Common<'_>, data_offset: u64) -> Result<RawFile, Fail> {

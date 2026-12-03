@@ -442,8 +442,10 @@ impl Unpack<'_> {
         outcome
     }
 
-    /// The paths of `set`'s volumes, in the order their headers give them.
-    fn order(&self, set: &RarSet) -> Result<Vec<PathBuf>, JobError> {
+    /// The paths of `set`'s volumes, in the order their headers give them, and the reader of
+    /// their labels, which the archives of the set are opened through so that they go on with
+    /// the keys it derived.
+    fn order(&self, set: &RarSet) -> Result<(Vec<PathBuf>, LabelReader), JobError> {
         let mut labels = LabelReader::new(self.password);
         let mut read = Vec::with_capacity(set.volumes.len());
         for &position in &set.volumes {
@@ -458,20 +460,27 @@ impl Unpack<'_> {
         }
         let first = &self.held[set.volumes[0]].path;
         let order = volume_order(&read).map_err(|error| rar_error(error, &set.name, first, &[]))?;
-        Ok(order
+        let paths = order
             .into_iter()
             .map(|index| self.held[set.volumes[index]].path.clone())
-            .collect())
+            .collect();
+        Ok((paths, labels))
     }
 
     /// Opens `set`, whose volumes are `paths` in volume order, and lists every entry.
-    fn open(&self, set: &RarSet, paths: Vec<PathBuf>) -> Result<Archive<Volumes>, JobError> {
+    fn open(
+        &self,
+        set: &RarSet,
+        paths: Vec<PathBuf>,
+        labels: &LabelReader,
+    ) -> Result<Archive<Volumes>, JobError> {
         let options = OpenOptions {
             password: self.password.map(str::to_owned),
             dictionary_cap: self.dictionary_cap,
         };
         let first = &self.held[set.volumes[0]].path;
-        Archive::open(Volumes { paths, open: None }, &options)
+        labels
+            .open(Volumes { paths, open: None }, &options)
             .and_then(|mut archive| {
                 archive.list_all()?;
                 Ok(archive)
@@ -486,8 +495,8 @@ impl Unpack<'_> {
         let mut ordered = Vec::with_capacity(self.sets.len());
         let mut total = 0u64;
         for set in self.sets {
-            let paths = self.order(set)?;
-            let archive = self.open(set, paths.clone())?;
+            let (paths, labels) = self.order(set)?;
+            let archive = self.open(set, paths.clone(), &labels)?;
             for entry in archive
                 .entries()
                 .iter()
@@ -500,14 +509,14 @@ impl Unpack<'_> {
                 }
                 total = total.saturating_add(entry.unpacked_size);
             }
-            ordered.push(paths);
+            ordered.push((paths, labels));
         }
 
         let meter = Meter::new(self.observe, total);
         let written = |bytes| meter.add(bytes);
         let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);
-        for (set, paths) in self.sets.iter().zip(ordered) {
-            let mut archive = self.open(set, paths)?;
+        for (set, (paths, labels)) in self.sets.iter().zip(ordered) {
+            let mut archive = self.open(set, paths, &labels)?;
             for index in 0..archive.entries().len() {
                 if archive.entries()[index].kind == EntryKind::File {
                     extraction.entry(&set.name, &mut archive, index)?;
