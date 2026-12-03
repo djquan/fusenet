@@ -992,7 +992,7 @@ pub(super) fn stored_entry(name: &str, data: &[u8]) -> Vec<u8> {
 }
 
 /// A one-volume RAR 5 archive that stores `files`, each with its CRC32.
-fn stored_rar5(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn stored_rar5(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = b"Rar!\x1a\x07\x01\x00".to_vec();
     out.extend(rar5_block(1, &vint(0), None));
     for (name, data) in files {
