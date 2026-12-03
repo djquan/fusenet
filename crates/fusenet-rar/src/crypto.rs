@@ -17,7 +17,6 @@ pub(crate) const MAX_KDF_LOG2: u8 = 24;
 const MAX_PASSWORD_UNITS: usize = 127;
 
 type Salt = [u8; 16];
-type CheckKey = (u8, Salt, [u8; 12]);
 
 /// A password as RAR hashes it: UTF-8, cut to the first 127 UTF-16 code units.
 pub(crate) struct Password(Vec<u8>);
@@ -48,75 +47,100 @@ pub(crate) fn iterations_run() -> u64 {
     ITERATIONS.with(std::cell::Cell::get)
 }
 
-fn pbkdf2(password: &Password, salt: &Salt, iterations: u32) -> [u8; 32] {
+/// What a salt gives: the PBKDF2 output after `2^n`, `2^n + 16` and `2^n + 32` iterations.
+#[derive(Clone, Copy)]
+struct Keys {
+    aes: [u8; 32],
+    hash: [u8; 32],
+    check: [u8; 32],
+}
+
+/// HMAC-SHA256 under `key`. A key longer than the 64-byte block is hashed first and a shorter
+/// one padded with zeros, as RFC 2104 says.
+fn mac(key: &[u8]) -> Hmac<Sha256> {
+    let mut block = [0u8; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    <Hmac<Sha256> as KeyInit>::new(&block.into())
+}
+
+/// Runs one PBKDF2-HMAC-SHA256 chain of `2^n + 32` iterations and reads it at the three counts.
+///
+/// A 32-byte PBKDF2 output after `c` iterations is `U_1 ^ ... ^ U_c`, where
+/// `U_1 = HMAC(password, salt || 1)` and `U_i = HMAC(password, U_(i-1))`. The output after
+/// `c + 16` goes on from the one after `c`, so the three keys cost one chain between them, as
+/// unrar derives them.
+fn derive(password: &Password, salt: &Salt, log2: u8) -> Keys {
+    let count = 1u32 << log2;
     #[cfg(test)]
-    ITERATIONS.with(|run| run.set(run.get() + u64::from(iterations)));
-    pbkdf2::pbkdf2_hmac_array::<pbkdf2::sha2::Sha256, 32>(&password.0, salt, iterations)
-}
-
-fn aes_key(password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-    pbkdf2(password, salt, 1 << log2)
-}
-
-fn hash_key(password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-    pbkdf2(password, salt, (1 << log2) + 16)
-}
-
-/// Compares the stored 12-byte check value with the password. `None` means the stored value is
-/// itself inconsistent (its own 4-byte sum is wrong), so it says nothing about the password.
-fn check_value(password: &Password, salt: &Salt, log2: u8, stored: &[u8; 12]) -> Option<bool> {
-    let (check, sum) = stored.split_at(8);
-    if Sha256::digest(check)[..4] != *sum {
-        return None;
+    ITERATIONS.with(|run| run.set(run.get() + u64::from(count) + 32));
+    let prf = mac(&password.0);
+    let mut link: [u8; 32] = prf
+        .clone()
+        .chain_update(salt)
+        .chain_update(1u32.to_be_bytes())
+        .finalize()
+        .into_bytes()
+        .into();
+    let mut sum = link;
+    let mut run = |links: u32| {
+        for _ in 0..links {
+            link = prf
+                .clone()
+                .chain_update(link)
+                .finalize()
+                .into_bytes()
+                .into();
+            for (s, l) in sum.iter_mut().zip(link) {
+                *s ^= l;
+            }
+        }
+        sum
+    };
+    Keys {
+        aes: run(count - 1),
+        hash: run(16),
+        check: run(16),
     }
-    let derived = pbkdf2(password, salt, (1 << log2) + 32);
-    let mut folded = [0u8; 8];
-    for (i, byte) in derived.iter().enumerate() {
-        folded[i % 8] ^= byte;
-    }
-    Some(folded == check)
 }
 
 /// Small memo of derived keys: archives reuse one salt across many records, and derivation is
 /// the only slow step. Bounded so a hostile archive with a salt per entry cannot grow it.
 #[derive(Default)]
 pub(crate) struct KeyCache {
-    aes: Vec<((u8, Salt), [u8; 32])>,
-    hash: Vec<((u8, Salt), [u8; 32])>,
-    checks: Vec<(CheckKey, Option<bool>)>,
+    derived: Vec<((u8, Salt), Keys)>,
 }
 
 const CACHE_LIMIT: usize = 8;
 
-fn memo<K: PartialEq + Copy, V: Copy>(
-    cache: &mut Vec<(K, V)>,
-    key: K,
-    make: impl FnOnce() -> V,
-) -> V {
-    if let Some((_, value)) = cache.iter().find(|(k, _)| *k == key) {
-        return *value;
-    }
-    let value = make();
-    if cache.len() == CACHE_LIMIT {
-        cache.remove(0);
-    }
-    cache.push((key, value));
-    value
-}
-
 impl KeyCache {
+    fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Keys {
+        let key = (log2, *salt);
+        if let Some((_, keys)) = self.derived.iter().find(|(k, _)| *k == key) {
+            return *keys;
+        }
+        let keys = derive(password, salt, log2);
+        if self.derived.len() == CACHE_LIMIT {
+            self.derived.remove(0);
+        }
+        self.derived.push((key, keys));
+        keys
+    }
+
     pub(crate) fn aes_key(&mut self, password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-        memo(&mut self.aes, (log2, *salt), || {
-            aes_key(password, salt, log2)
-        })
+        self.keys(password, salt, log2).aes
     }
 
     pub(crate) fn hash_key(&mut self, password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-        memo(&mut self.hash, (log2, *salt), || {
-            hash_key(password, salt, log2)
-        })
+        self.keys(password, salt, log2).hash
     }
 
+    /// Compares the stored 12-byte check value with the password. `None` means the stored
+    /// value is itself inconsistent (its own 4-byte sum is wrong), so it says nothing about the
+    /// password, and nothing is derived for it.
     pub(crate) fn check_value(
         &mut self,
         password: &Password,
@@ -124,9 +148,16 @@ impl KeyCache {
         log2: u8,
         stored: &[u8; 12],
     ) -> Option<bool> {
-        memo(&mut self.checks, (log2, *salt, *stored), || {
-            check_value(password, salt, log2, stored)
-        })
+        let (check, sum) = stored.split_at(8);
+        if Sha256::digest(check)[..4] != *sum {
+            return None;
+        }
+        let derived = self.keys(password, salt, log2).check;
+        let mut folded = [0u8; 8];
+        for (i, byte) in derived.iter().enumerate() {
+            folded[i % 8] ^= byte;
+        }
+        Some(folded == check)
     }
 }
 
@@ -152,11 +183,11 @@ impl Decryptor {
 }
 
 fn hmac(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
-    let mut padded = [0u8; 64];
-    padded[..32].copy_from_slice(key);
-    let mut mac = <Hmac<Sha256> as KeyInit>::new(&padded.into());
-    mac.update(message);
-    mac.finalize().into_bytes().into()
+    mac(key)
+        .chain_update(message)
+        .finalize()
+        .into_bytes()
+        .into()
 }
 
 /// What an encrypted record stores in place of a CRC32 when it uses key-dependent checksums:
@@ -265,7 +296,12 @@ mod tests {
     #[test]
     fn check_value_with_inconsistent_sum_says_nothing() {
         let pw = Password::new("x");
-        assert_eq!(check_value(&pw, &[0; 16], 0, &[0; 12]), None);
+        let before = iterations_run();
+        assert_eq!(
+            KeyCache::default().check_value(&pw, &[0; 16], 0, &[0; 12]),
+            None
+        );
+        assert_eq!(iterations_run(), before);
     }
 
     #[test]
@@ -273,16 +309,13 @@ mod tests {
         let pw = Password::new("secret");
         let salt = [9u8; 16];
         let log2 = 4;
-        let derived = pbkdf2(&pw, &salt, (1 << log2) + 32);
-        let mut check = [0u8; 12];
-        for (i, byte) in derived.iter().enumerate() {
-            check[i % 8] ^= byte;
-        }
-        let sum = Sha256::digest(&check[..8]);
-        check[8..].copy_from_slice(&sum[..4]);
-        assert_eq!(check_value(&pw, &salt, log2, &check), Some(true));
+        let check = stored_check(&reference(&pw, &salt, (1 << log2) + 32));
         assert_eq!(
-            check_value(&Password::new("other"), &salt, log2, &check),
+            KeyCache::default().check_value(&pw, &salt, log2, &check),
+            Some(true)
+        );
+        assert_eq!(
+            KeyCache::default().check_value(&Password::new("other"), &salt, log2, &check),
             Some(false)
         );
     }
@@ -370,6 +403,6 @@ mod tests {
         for i in 0..20u8 {
             cache.aes_key(&pw, &[i; 16], 1);
         }
-        assert!(cache.aes.len() <= CACHE_LIMIT);
+        assert!(cache.derived.len() <= CACHE_LIMIT);
     }
 }
