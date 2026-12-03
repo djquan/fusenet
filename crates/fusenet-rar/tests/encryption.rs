@@ -203,6 +203,45 @@ fn file_encryption_version_other_than_zero() {
     ));
 }
 
+/// Every entry has a salt of its own at the largest KDF count, which no archive rar writes has:
+/// rar writes one salt per archive, at 2^15. The archive derives the keys of three entries,
+/// as many as its key derivation budget holds at that count, and refuses the fourth as
+/// unsupported, not as a wrong password, so a caller does not try it with other passwords.
+#[test]
+fn a_salt_per_entry_at_2_24_runs_out_of_key_derivation_work_at_the_fourth() {
+    let data = [0u8; 16];
+    let names: Vec<String> = (0..4).map(|i| format!("f{i}")).collect();
+    let mut parts = vec![main5(None)];
+    for (i, name) in (0u8..).zip(&names) {
+        let mut crypt = vint(0);
+        crypt.extend(vint(0x02));
+        crypt.push(24);
+        crypt.extend([i; 16]);
+        crypt.extend([0u8; 16]);
+        let mut file = File5::new(name, &data);
+        file.extra = record5(1, &crypt);
+        parts.push(file.build());
+    }
+    parts.push(end5(false));
+    let mut archive = open_mem(archive5(&parts), Some("p")).unwrap();
+    for index in 0..3 {
+        // The data was never encrypted, so once decrypted it fails its checksum.
+        assert!(
+            matches!(
+                archive.extract(index, &mut Vec::new()),
+                Err(RarError::ChecksumMismatch { entry }) if entry == index
+            ),
+            "{index}"
+        );
+    }
+    assert!(matches!(
+        archive.extract(3, &mut Vec::new()),
+        Err(RarError::UnsupportedArchive {
+            reason: Unsupported::KdfBudget
+        })
+    ));
+}
+
 #[test]
 fn kdf_count_above_the_limit() {
     let bytes = encrypted_file(crypt_record(0, 0, 25, None), &[0; 16], 16);

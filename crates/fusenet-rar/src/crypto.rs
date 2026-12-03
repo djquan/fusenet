@@ -424,4 +424,43 @@ mod tests {
         }
         assert!(cache.derived.len() <= CACHE_LIMIT);
     }
+
+    /// What a set derived before it ran out of derivation work stays at hand, and the
+    /// derivation that would go past the budget is never run.
+    #[test]
+    fn derivation_stops_at_the_budget_and_keeps_what_it_derived() {
+        let pw = Password::new("p");
+        let log2 = 4;
+        let chain = (1u64 << log2) + 32;
+        let mut cache = KeyCache::default();
+        cache.work_left = 3 * chain + (1 << 3) + 32;
+        for i in 0..3u8 {
+            assert_eq!(
+                cache.aes_key(&pw, &[i; 16], log2),
+                Ok(reference(&pw, &[i; 16], 1 << log2)),
+                "salt {i}"
+            );
+        }
+        let before = iterations_run();
+        assert_eq!(
+            cache.aes_key(&pw, &[3; 16], log2),
+            Err(Unsupported::KdfBudget)
+        );
+        assert_eq!(
+            cache.hash_key(&pw, &[3; 16], log2),
+            Err(Unsupported::KdfBudget)
+        );
+        let check = stored_check(&reference(&pw, &[3; 16], (1 << log2) + 32));
+        assert_eq!(
+            cache.check_value(&pw, &[3; 16], log2, &check),
+            Err(Unsupported::KdfBudget)
+        );
+        assert_eq!(iterations_run(), before);
+        assert_eq!(
+            cache.hash_key(&pw, &[2; 16], log2),
+            Ok(reference(&pw, &[2; 16], (1 << log2) + 16))
+        );
+        // A shorter chain that still fits is derived.
+        assert!(cache.aes_key(&pw, &[4; 16], 3).is_ok());
+    }
 }
