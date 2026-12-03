@@ -1114,3 +1114,36 @@ fn volumes_are_independent_readers() {
     assert_eq!(extract_all(&mut archive, 0).unwrap(), b"second");
     assert_eq!(extract_all(&mut archive, 1).unwrap(), b"0123456789");
 }
+
+// ---- limits -----------------------------------------------------------------------------------
+
+/// An empty file's header is 16 bytes, and listing keeps a few hundred bytes for every entry,
+/// so a volume of nothing but such headers would make listing take many times its size. An
+/// archive lists at most 2^20 entries, far more than any post holds, and the one after is
+/// unsupported.
+#[test]
+fn an_archive_lists_at_most_2_20_entries() {
+    let cap = 1 << 20;
+    let header = File5 {
+        crc: None,
+        ..File5::new("a", b"")
+    }
+    .build();
+    assert_eq!(header.len(), 16);
+    let mut bytes = SIG5.to_vec();
+    bytes.extend(main5(None));
+    bytes.reserve(header.len() * (cap + 1) + 16);
+    for _ in 0..=cap {
+        bytes.extend_from_slice(&header);
+    }
+    bytes.extend(end5(false));
+    let set = VolumeSet::new(vec![Cursor::new(bytes)], None).unwrap();
+    let mut archive = Archive::open(set, &OpenOptions::default()).unwrap();
+    assert!(matches!(
+        archive.list_all(),
+        Err(RarError::UnsupportedArchive {
+            reason: Unsupported::TooManyEntries
+        })
+    ));
+    assert_eq!(archive.entries().len(), cap);
+}
