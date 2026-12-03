@@ -30,7 +30,8 @@ impl SliceHasher {
         self.len += bytes.len() as u64;
     }
 
-    /// The checksum of the bytes added, padded with zeros to `slice_size`.
+    /// The checksum of the bytes added, padded with zeros to `slice_size`. The padding is hashed
+    /// like the bytes, so this costs `slice_size` bytes of hashing however few were added.
     #[must_use]
     pub fn finish(mut self, slice_size: u64) -> SliceChecksum {
         let mut pad = slice_size.saturating_sub(self.len);
@@ -45,6 +46,34 @@ impl SliceHasher {
             crc32: self.crc.finalize(),
         }
     }
+
+    /// Whether the bytes added are a file shorter than one slice as its set describes it: they
+    /// have the MD5 `hash` the set gives the whole file and, padded to `slice_size`, the CRC32
+    /// of its one slice. Neither hashes the padding.
+    fn matches_short_file(self, slice_size: u64, hash: &[u8; 16], slice: &SliceChecksum) -> bool {
+        let pad = slice_size - self.len;
+        <[u8; 16]>::from(self.md5.finalize()) == *hash
+            && crc_with_zeros(self.crc, pad) == slice.crc32
+    }
+}
+
+/// The CRC32 of the bytes `crc` has seen followed by `zeros` zero bytes, in time logarithmic in
+/// `zeros`: runs of zeros twice as long as the last are appended by combining CRCs.
+fn crc_with_zeros(mut crc: Crc32, zeros: u64) -> u32 {
+    let mut run = Crc32::new();
+    run.update(&ZEROS);
+    let mut runs = zeros / ZEROS.len() as u64;
+    while runs > 0 {
+        if runs & 1 == 1 {
+            crc.combine(&run);
+        }
+        let same = run.clone();
+        run.combine(&same);
+        runs >>= 1;
+    }
+    let rest = usize::try_from(zeros % ZEROS.len() as u64).unwrap_or(0);
+    crc.update(&ZEROS[..rest]);
+    crc.finalize()
 }
 
 /// The checksum of every slice of a file, made while the file was written, so that verifying it
@@ -60,11 +89,20 @@ pub struct FileHashes {
 }
 
 impl FileHashes {
+    /// Whether slice hashes can stand for a file of `length` bytes in a set of `slice_size`. A
+    /// file shorter than one slice is checked by hashes of its bytes alone, not its padded
+    /// slice, so slice hashes never stand for it.
+    #[must_use]
+    pub fn can_stand_for(slice_size: u64, length: u64) -> bool {
+        length >= slice_size
+    }
+
     /// Whether the hashes were made with the layout `file` has in a set of `slice_size`, so that
     /// [`RecoverySet::verify_with`] checks the file by them without reading it.
     #[must_use]
     pub fn fit(&self, slice_size: u64, file: &FileDescription) -> bool {
-        self.slice_size == slice_size
+        Self::can_stand_for(slice_size, file.length)
+            && self.slice_size == slice_size
             && self.length == file.length
             && self.slices.len() == file.slices.len()
     }
@@ -178,6 +216,11 @@ impl RecoverySet {
     /// slice is zero-padded to the slice size first, as the spec defines its checksum. The
     /// alignment is fixed: slices are compared at their expected offsets only.
     ///
+    /// A file shorter than one slice is checked by the MD5 its description gives the whole file
+    /// and the CRC32 of its padded slice instead, so that a set of large slices and tiny files
+    /// costs the files' bytes, not a slice of padding each. The padding of any other file is
+    /// at most the slice it has already read.
+    ///
     /// The reader is consumed through its end of the expected length, plus one read to find
     /// out whether anything follows. It is never held in memory beyond a 1 MiB buffer.
     ///
@@ -289,6 +332,7 @@ fn check_file<R: Read>(
     let mut remaining = file.length;
     let mut bad = Vec::new();
     let mut truncated = false;
+    let short = file.length < slice_size;
 
     for (index, expected) in file.slices.iter().enumerate() {
         let real = remaining.min(slice_size);
@@ -317,7 +361,12 @@ fn check_file<R: Read>(
             bad.extend((index..file.slices.len()).map(slice_index));
             break;
         }
-        if hasher.finish(slice_size) != *expected {
+        let good = if short {
+            hasher.matches_short_file(slice_size, &file.hash, expected)
+        } else {
+            hasher.finish(slice_size) == *expected
+        };
+        if !good {
             bad.push(slice_index(index));
         }
     }
@@ -364,4 +413,35 @@ fn fill<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zeros_appended_by_combining_give_the_crc_of_hashing_them() {
+        let run = ZEROS.len();
+        for zeros in [
+            0,
+            1,
+            3,
+            run - 1,
+            run,
+            run + 1,
+            2 * run,
+            5 * run + 17,
+            8 * run - 4,
+        ] {
+            let mut crc = Crc32::new();
+            crc.update(b"abcd");
+            let mut padded = b"abcd".to_vec();
+            padded.resize(4 + zeros, 0);
+            assert_eq!(
+                crc_with_zeros(crc, zeros as u64),
+                crc32fast::hash(&padded),
+                "{zeros} zeros"
+            );
+        }
+    }
 }

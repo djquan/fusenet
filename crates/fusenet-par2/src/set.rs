@@ -10,7 +10,8 @@ use crate::scan::{Checksums, Description, Main, Scan};
 const FIRST_16K: u64 = 16 * 1024;
 
 /// Largest slice size accepted. Verification hashes a file's short last slice as if padded with
-/// zeros to this size, so the cap bounds the work a hostile Main packet can ask for.
+/// zeros to the slice size, so the cap bounds that padding; it never exceeds the slice before
+/// it, and a file shorter than one slice is checked without it.
 pub const MAX_SLICE_SIZE: u64 = 256 * 1024 * 1024;
 
 /// MD5 and CRC32 of one slice. The last slice of a file is hashed as if padded with zero bytes

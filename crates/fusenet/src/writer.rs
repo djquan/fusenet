@@ -659,7 +659,7 @@ mod tests {
 
     #[tokio::test]
     async fn slices_written_in_any_order_are_hashed_as_reading_the_finished_file_would() {
-        for len in [5 * 4096 + 1000, 3 * 4096, 100] {
+        for len in [5 * 4096 + 1000, 3 * 4096, 4096] {
             let bytes = data(len);
             for piece in [3000, 4096, len] {
                 let writes = pieces(0, &bytes, piece).len();
