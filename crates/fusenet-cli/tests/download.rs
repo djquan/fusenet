@@ -671,3 +671,78 @@ async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
     assert_eq!(fast.code(), 0, "{}", fast.stderr());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
+
+/// `nzb` with every subject's `(1/N)` total raised by `extra`, as a poster whose subjects
+/// count more articles than it posted writes them.
+fn with_subject_totals_raised(source: &ArticleSource, nzb: &str, extra: u32) -> String {
+    let mut raised = nzb.to_owned();
+    for file in 0..source.file_count() {
+        let parts = source.part_count(file).unwrap();
+        raised = raised.replace(
+            &format!(" yEnc (1/{parts})\">"),
+            &format!(" yEnc (1/{})\">", parts + extra),
+        );
+    }
+    assert_ne!(raised, nzb);
+    raised
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_whose_par2_index_is_gone_and_whose_subjects_overstate_its_articles_unpacks() {
+    let case = "dod4-stored-multivolume";
+    let source = fixture_source(case, 10_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: ids_of_named(&source, "archive.par2").into_iter().collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    std::fs::write(
+        rig.scratch.nzb(),
+        with_subject_totals_raised(&source, &nzb, 3),
+    )
+    .unwrap();
+    let run = rig.download(&["--json"]).await;
+    let done = run.last_event();
+    assert_eq!(run.code(), 0, "{done:?}");
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    assert_eq!(done.event(), "completed");
+    assert_eq!(
+        done.get("missing").arr().len(),
+        1,
+        "the index's one article"
+    );
+    assert_eq!(
+        done.get("unlisted_segments").uint(),
+        3,
+        "only the absent index's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nzb_cut_short_of_the_total_its_subject_gives_still_fails_without_par2() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    let last = source.message_id(0, 5);
+    let cut: Vec<&str> = nzb
+        .lines()
+        .filter(|line| !(line.contains("<segment ") && line.contains(&last)))
+        .collect();
+    std::fs::write(rig.scratch.nzb(), cut.join("\n")).unwrap();
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 4, "{}", run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.event(), "failed");
+    assert!(
+        failed
+            .get("message")
+            .str()
+            .contains("1 of 5 segments is missing"),
+        "{failed:?}"
+    );
+}

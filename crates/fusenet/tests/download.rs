@@ -744,6 +744,105 @@ async fn an_nzb_that_leaves_out_the_last_segment_without_saying_so_leaves_a_hole
     );
 }
 
+/// The source's NZB with every subject's `(1/N)` total raised by `extra`.
+fn with_subject_totals_raised(rig: &Rig, extra: u32) -> Vec<u8> {
+    let mut nzb = String::from_utf8(rig.nzb()).unwrap();
+    for file in 0..rig.source.file_count() {
+        let parts = rig.source.part_count(file).unwrap();
+        nzb = nzb.replace(
+            &format!(" yEnc (1/{parts})\">"),
+            &format!(" yEnc (1/{})\">", parts + extra),
+        );
+    }
+    nzb.into_bytes()
+}
+
+#[tokio::test]
+async fn segments_a_subject_total_promises_past_the_end_of_a_whole_file_are_not_missing() {
+    let source = files_source(&[("a.bin", 450_000), ("b.bin", 250_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let overstated = with_subject_totals_raised(&rig, 4);
+    let (result, events) = rig
+        .run_nzb_observed(overstated.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (0, 0));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::InconsistentFileLayout { .. })),
+        "{events:?}"
+    );
+    assert_all_files_identical(&rig);
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let report = rig
+        .run_nzb_observed(overstated, PostProcess::Unpack)
+        .await
+        .0
+        .unwrap();
+    assert_eq!(report.missing_segments(), 0);
+    assert_all_files_identical(&rig);
+}
+
+#[tokio::test]
+async fn an_incomplete_job_counts_only_the_segments_its_articles_did_not_disprove() {
+    let source = files_source(&[("a.bin", 450_000), ("b.bin", 250_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(1, 2)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let overstated = with_subject_totals_raised(&rig, 4);
+    let (result, _) = rig.run_nzb_observed(overstated, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            ..
+        } => assert_eq!(
+            (missing_segments, total_segments),
+            (1, 5 + 3),
+            "both files' last articles reach their ends, so no segment past them is missing"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_tail_the_subject_total_promises_and_the_nzb_leaves_out_is_still_missing() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let cut = without_segments_containing(&rig.nzb(), &source.message_id(0, 5));
+    let (result, events) = rig
+        .run_nzb_observed(cut.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (1, 0));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::InconsistentFileLayout { .. })),
+        "the subject's total accounts for the hole: {events:?}"
+    );
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let (result, _) = rig.run_nzb_observed(cut, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            ..
+        } => assert_eq!((missing_segments, total_segments), (1, 5)),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_missing_article_is_one_explained_hole_and_not_an_inconsistent_file() {
     let source = files_source(&[("a.bin", 500_000)], 100_000);
