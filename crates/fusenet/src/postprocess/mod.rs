@@ -539,14 +539,17 @@ impl PostProcessor {
         let covered: HashSet<usize> = recovery
             .map(|recovery| recovery.members.values().copied().collect())
             .unwrap_or_default();
-        let made: Vec<&str> = recovery
+        let made: Vec<absent::Made<'_>> = recovery
             .map(|recovery| {
                 recovery
                     .members
                     .iter()
                     .filter(|&(_, &held)| self.held[held].file.is_none())
                     .filter_map(|(id, _)| recovery.set.file(*id))
-                    .map(|file| file.name.as_str())
+                    .map(|file| absent::Made {
+                        name: &file.name,
+                        length: file.length,
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -593,8 +596,8 @@ impl PostProcessor {
     }
 
     /// Whether `file` was likely the set's index: every PAR2 file that arrived holds recovery
-    /// blocks, so the index is not among them, and the NZB lists `file` at no more bytes than
-    /// the smallest of them, as an index is smaller than any volume of its set.
+    /// blocks, so the index is not among them, and the NZB gives `file`'s size, at no more
+    /// bytes than the smallest of them, as an index is smaller than any volume of its set.
     fn smaller_than_any_par2_file_and_no_index_came(
         &self,
         recovery: &Recovery,
@@ -618,7 +621,7 @@ impl PostProcessor {
                 .len();
             smallest = smallest.min(length);
         }
-        Ok(file.bytes <= smallest)
+        Ok(file.bytes.is_some_and(|bytes| bytes.get() <= smallest))
     }
 
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked

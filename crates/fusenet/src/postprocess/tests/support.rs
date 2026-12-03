@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -310,9 +311,13 @@ impl Rig {
     }
 
     /// A file of `segments` articles the download got nothing of, which the NZB calls `name`
-    /// and lists at no bytes.
+    /// and gives no size for.
     pub(super) fn lose(&mut self, name: &str, segments: u32) {
-        self.lose_sized(name, segments, 0);
+        self.absent.push(AbsentFile {
+            name: Some(name.to_owned()),
+            segments,
+            bytes: None,
+        });
     }
 
     /// A file of `segments` articles the download got nothing of, which the NZB calls `name`
@@ -321,7 +326,7 @@ impl Rig {
         self.absent.push(AbsentFile {
             name: Some(name.to_owned()),
             segments,
-            bytes,
+            bytes: Some(NonZeroU64::new(bytes).unwrap()),
         });
     }
 

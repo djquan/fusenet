@@ -5,6 +5,8 @@
 //! recovery volumes, they are fetched by the machinery that fetched everything else, and it
 //! runs again.
 
+use std::num::NonZeroU64;
+
 use super::*;
 use crate::postprocess::{
     AbsentFile, DirectUnpack, DownloadedFile, Finished as Processed, PostInput, PostOutcome,
@@ -118,11 +120,17 @@ impl Scheduler {
                     missing_segments: self.lost_segments(file),
                     hashes: output.hashes.clone(),
                 }),
-                None => absent.push(AbsentFile {
-                    name: plan.nzb.files[position].name_guess.clone(),
-                    segments: entry.segments.saturating_add(entry.gaps),
-                    bytes: entry.estimated_bytes,
-                }),
+                None => {
+                    let listed = &plan.nzb.files[position];
+                    let sized = !listed.size_estimated() && entry.gaps == 0;
+                    absent.push(AbsentFile {
+                        name: listed.name_guess.clone(),
+                        segments: entry.segments.saturating_add(entry.gaps),
+                        bytes: sized
+                            .then_some(entry.estimated_bytes)
+                            .and_then(NonZeroU64::new),
+                    });
+                }
             }
         }
         PostInput {

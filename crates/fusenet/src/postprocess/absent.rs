@@ -4,6 +4,8 @@
 //!
 //! ```text
 //!   absent file ──▶ repair made a file in its place? ──yes──▶ rebuilt: fine
+//!                   (one of its name, or else one that
+//!                   names left over and it could hold)
 //!                      │ no
 //!                      ▼
 //!                   its name says PAR2? ───────────────yes──▶ a PAR2 file: costs only its
@@ -16,6 +18,8 @@
 //!                      ▼                                       does not cover
 //!                   missing payload: the job is incomplete
 //! ```
+
+use std::num::NonZeroU64;
 
 use fusenet_nzb::FileKind;
 
@@ -48,8 +52,24 @@ pub(crate) struct AbsentFile {
     pub(crate) name: Option<String>,
     /// Segments it lacks.
     pub(crate) segments: u32,
-    /// Its size as the NZB lists it, in encoded bytes.
-    pub(crate) bytes: u64,
+    /// Its size as the NZB lists it, in encoded bytes, when the NZB gives the size of every
+    /// article and leaves none out. The file is no larger.
+    pub(crate) bytes: Option<NonZeroU64>,
+}
+
+impl AbsentFile {
+    /// Whether the file could be one of `length` bytes. yEnc only grows a file, so one the NZB
+    /// lists at fewer bytes is not it.
+    fn could_hold(&self, length: u64) -> bool {
+        self.bytes.is_none_or(|bytes| bytes.get() >= length)
+    }
+}
+
+/// A file repair made, under the name and of the length its PAR2 set gives.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Made<'a> {
+    pub(super) name: &'a str,
+    pub(super) length: u64,
 }
 
 /// The absent files that are neither rebuilt nor named as PAR2 files.
@@ -65,24 +85,27 @@ pub(super) struct Unrebuilt<'a> {
 /// The `absent` files that are not rebuilt and do not name themselves PAR2 files, sorted by the
 /// states in the module's diagram.
 ///
-/// `made` holds the set's names of the files repair made, `others` the names of the post's
-/// other files, held or skipped, and `set_loaded` says whether a recovery set was found. An
-/// absent file is paired with a made one by name first: the last path component, named as it
-/// would be on disk, ignoring ASCII case. Each made file pairs with one absent file. Those left
-/// over pair one to one in NZB order, since an obfuscated post's names say nothing.
+/// `made` holds the files repair made, `others` the names of the post's other files, held or
+/// skipped, and `set_loaded` says whether a recovery set was found. An absent file is paired
+/// with a made one by name first: the last path component, named as it would be on disk,
+/// ignoring ASCII case. Each made file pairs with one absent file. The made files left over
+/// pair with the absent files left over that [`stand_ins`] picks.
 pub(super) fn unrebuilt<'a, 'b>(
     absent: &'a [AbsentFile],
-    made: &[&str],
+    made: &[Made<'_>],
     others: impl IntoIterator<Item = Option<&'b str>>,
     set_loaded: bool,
 ) -> Unrebuilt<'a> {
     let says = |file: &AbsentFile| NameSays::of(file.name.as_deref());
-    let mut made: Vec<Option<String>> = made.iter().map(|name| par2_file_name(name)).collect();
+    let mut made: Vec<(Option<String>, u64)> = made
+        .iter()
+        .map(|made| (par2_file_name(made.name), made.length))
+        .collect();
     let mut unpaired = Vec::new();
     for file in absent.iter().filter(|file| says(file) != NameSays::Par2) {
         let name = file.name.as_deref().and_then(par2_file_name);
         let pair = name.and_then(|name| {
-            made.iter().position(|made| {
+            made.iter().position(|(made, _)| {
                 made.as_ref()
                     .is_some_and(|made| made.eq_ignore_ascii_case(&name))
             })
@@ -94,6 +117,9 @@ pub(super) fn unrebuilt<'a, 'b>(
             None => unpaired.push(file),
         }
     }
+    unpaired.sort_by_key(|file| says(file) != NameSays::Nothing);
+    let lengths: Vec<u64> = made.iter().map(|&(_, length)| length).collect();
+    let rebuilt = stand_ins(&unpaired, &lengths);
 
     let hidden = set_loaded
         && absent.iter().all(|file| says(file) != NameSays::Par2)
@@ -101,7 +127,11 @@ pub(super) fn unrebuilt<'a, 'b>(
             .into_iter()
             .all(|name| NameSays::of(name) != NameSays::Par2);
     let mut unrebuilt = Unrebuilt::default();
-    for file in unpaired.into_iter().skip(made.len()) {
+    for (file, _) in unpaired
+        .into_iter()
+        .zip(rebuilt)
+        .filter(|&(_, rebuilt)| !rebuilt)
+    {
         if hidden && says(file) == NameSays::Nothing {
             unrebuilt.unexplained.push(file);
         } else {
@@ -109,6 +139,54 @@ pub(super) fn unrebuilt<'a, 'b>(
         }
     }
     unrebuilt
+}
+
+/// Which of the `absent` files stand in for the files of `lengths` bytes that repair made and
+/// names could not pair. Each made file stands in for one absent file that could hold it, and
+/// as many as can do. Of the pairings that pair that many, the one chosen pairs the earliest
+/// absent files, so the caller puts first the files whose names say nothing: a file whose name
+/// says payload that no made file carries is the least likely stand-in.
+///
+/// ```text
+///   absent, in order      made
+///   0b1c2d     any size ── beta.bin   70 KB   0b1c2d took gamma.txt first, and moved to
+///   gamma.nfo  31 KB ───── gamma.txt  30 KB   beta.bin when gamma.nfo, which fits only
+///   0a1b2c     2 KB        (fits neither)     gamma.txt, claimed it
+/// ```
+///
+/// An absent file claims a free made file it could hold, or one whose holder can move to
+/// another in its turn. Once claimed, a made file is never left free again.
+fn stand_ins(absent: &[&AbsentFile], lengths: &[u64]) -> Vec<bool> {
+    fn claim(
+        file: usize,
+        absent: &[&AbsentFile],
+        lengths: &[u64],
+        holder: &mut [Option<usize>],
+        tried: &mut [bool],
+    ) -> bool {
+        for (made, &length) in lengths.iter().enumerate() {
+            if tried[made] || !absent[file].could_hold(length) {
+                continue;
+            }
+            tried[made] = true;
+            if holder[made].is_none_or(|other| claim(other, absent, lengths, holder, tried)) {
+                holder[made] = Some(file);
+                return true;
+            }
+        }
+        false
+    }
+
+    let mut holder = vec![None; lengths.len()];
+    let mut rebuilt = vec![false; absent.len()];
+    for (file, rebuilt) in rebuilt.iter_mut().enumerate() {
+        if holder.iter().all(Option::is_some) {
+            break;
+        }
+        let mut tried = vec![false; lengths.len()];
+        *rebuilt = claim(file, absent, lengths, &mut holder, &mut tried);
+    }
+    rebuilt
 }
 
 #[cfg(test)]
@@ -119,8 +197,20 @@ mod tests {
         AbsentFile {
             name: Some(name.to_owned()),
             segments,
-            bytes: 0,
+            bytes: None,
         }
+    }
+
+    fn listed(name: &str, segments: u32, bytes: u64) -> AbsentFile {
+        AbsentFile {
+            bytes: NonZeroU64::new(bytes),
+            ..lost(name, segments)
+        }
+    }
+
+    /// Files repair made under these names, of one byte each.
+    fn made(names: &[&'static str]) -> Vec<Made<'static>> {
+        names.iter().map(|&name| Made { name, length: 1 }).collect()
     }
 
     fn named(names: &[&'static str]) -> Vec<Option<&'static str>> {
@@ -131,9 +221,9 @@ mod tests {
     fn a_file_made_under_a_set_name_with_a_directory_pairs_with_its_last_component() {
         let absent = [lost("extra.nfo", 2), lost("Beta.bin", 9)];
         let others = named(&["alpha.bin", "post.par2"]);
-        for made in ["CD1/beta.bin", "CD1\\BETA.BIN", "beta.bin"] {
-            let left = unrebuilt(&absent, &[made], others.clone(), true);
-            assert_eq!(left.missing, 2, "{made}: only extra.nfo is missing");
+        for name in ["CD1/beta.bin", "CD1\\BETA.BIN", "beta.bin"] {
+            let left = unrebuilt(&absent, &made(&[name]), others.clone(), true);
+            assert_eq!(left.missing, 2, "{name}: only extra.nfo is missing");
             assert!(left.unexplained.is_empty());
         }
     }
@@ -141,16 +231,16 @@ mod tests {
     #[test]
     fn a_made_file_pairs_with_one_absent_file_only() {
         let absent = [lost("beta.bin", 9), lost("beta.bin", 5), lost("0a1b2c", 1)];
-        let left = unrebuilt(&absent, &["beta.bin"], named(&["post.par2"]), true);
+        let left = unrebuilt(&absent, &made(&["beta.bin"]), named(&["post.par2"]), true);
         assert_eq!(left.missing, 5 + 1);
     }
 
     #[test]
-    fn absent_files_left_unpaired_by_name_pair_one_to_one_in_nzb_order() {
+    fn absent_files_that_nothing_tells_apart_stand_in_for_made_files_in_nzb_order() {
         let absent = [lost("0a1b2c", 3), lost("0d0e0f", 4), lost("101112", 5)];
         let left = unrebuilt(
             &absent,
-            &["beta.bin", "gamma.txt"],
+            &made(&["beta.bin", "gamma.txt"]),
             named(&["3c4d5e"]),
             true,
         );
@@ -170,7 +260,7 @@ mod tests {
             lost("post.vol00+1.par2", 2),
             lost("b.bin", 3),
         ];
-        let left = unrebuilt(&absent, &["b.bin"], named(&["a.bin"]), true);
+        let left = unrebuilt(&absent, &made(&["b.bin"]), named(&["a.bin"]), true);
         assert_eq!(left.missing, 0);
         let left = unrebuilt(&absent, &[], named(&["a.bin"]), false);
         assert_eq!(left.missing, 3, "without a set, b.bin alone is missing");
@@ -183,7 +273,7 @@ mod tests {
             AbsentFile {
                 name: None,
                 segments: 3,
-                bytes: 0,
+                bytes: None,
             },
         ];
         let hidden = named(&["3c4d5e", "6f7081"]);
@@ -209,5 +299,75 @@ mod tests {
     fn a_name_with_an_extension_is_missing_payload_even_in_a_post_that_hides_par2_names() {
         let absent = [lost("extra.nfo", 2)];
         assert_eq!(unrebuilt(&absent, &[], named(&["3c4d5e"]), true).missing, 2);
+    }
+
+    #[test]
+    fn a_file_whose_name_says_nothing_stands_in_before_one_whose_name_says_payload() {
+        let hidden = named(&["3c4d5e"]);
+        for absent in [
+            [lost("extra.nfo", 2), lost("0a1b2c", 9)],
+            [lost("0a1b2c", 9), lost("extra.nfo", 2)],
+        ] {
+            let left = unrebuilt(&absent, &made(&["beta.bin"]), hidden.clone(), true);
+            assert_eq!(left.missing, 2, "{absent:?}");
+            assert!(left.unexplained.is_empty(), "{absent:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_the_nzb_lists_at_fewer_bytes_than_a_made_file_does_not_stand_in_for_it() {
+        let beta = [Made {
+            name: "beta.bin",
+            length: 70_000,
+        }];
+        let hidden = named(&["3c4d5e"]);
+        let absent = [listed("0a1b2c", 1, 69_999), lost("beta.mkv", 9)];
+        let left = unrebuilt(&absent, &beta, hidden.clone(), true);
+        assert_eq!(left.missing, 0, "beta.mkv was beta.bin");
+        let unexplained: Vec<u32> = left.unexplained.iter().map(|file| file.segments).collect();
+        assert_eq!(unexplained, [1]);
+
+        let absent = [listed("0a1b2c", 1, 70_000), lost("beta.mkv", 9)];
+        let left = unrebuilt(&absent, &beta, hidden.clone(), true);
+        assert_eq!(
+            left.missing, 9,
+            "0a1b2c could hold beta.bin, and its name says nothing"
+        );
+
+        let absent = [listed("0a1b2c", 1, 100), listed("beta.mkv", 9, 100)];
+        let left = unrebuilt(&absent, &beta, hidden, true);
+        assert_eq!(
+            left.missing, 9,
+            "neither could hold beta.bin, so it excuses neither"
+        );
+        assert_eq!(left.unexplained.len(), 1);
+    }
+
+    #[test]
+    fn a_made_file_gives_way_to_one_that_only_it_can_stand_in_for() {
+        let made = [
+            Made {
+                name: "gamma.txt",
+                length: 30_000,
+            },
+            Made {
+                name: "beta.bin",
+                length: 70_000,
+            },
+        ];
+        let absent = [listed("0b1c2d", 9, 72_000), listed("gamma.nfo", 4, 31_000)];
+        let left = unrebuilt(&absent, &made, named(&["post.par2"]), true);
+        assert_eq!(
+            left.missing, 0,
+            "0b1c2d first took gamma.txt, then moved to beta.bin for gamma.nfo"
+        );
+
+        let absent = [
+            listed("0b1c2d", 9, 72_000),
+            listed("extra.nfo", 2, 29_999),
+            lost("0d0e0f", 4),
+        ];
+        let left = unrebuilt(&absent, &made, named(&["post.par2"]), true);
+        assert_eq!(left.missing, 2, "extra.nfo is too small for either");
     }
 }
