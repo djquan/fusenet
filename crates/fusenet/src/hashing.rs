@@ -28,6 +28,9 @@
 //! hashes are kept only if it ends at that length. A claim is never given back, so the slices
 //! the job hashes, and the hashes it holds, never outgrow the slices of the set, however many
 //! files of the post share a length. A file that cannot claim one is verified by reading it.
+//!
+//! No file shorter than one slice is hashed: verification checks it by its bytes alone, while
+//! its slice's hashes would cost a slice of padding, up to 256 MiB for a few bytes.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
@@ -63,13 +66,17 @@ impl Layout {
         Self::new(set.slice_size, set.files.iter().map(|file| file.length))
     }
 
-    /// The layout of a set of files of `lengths`, in slices of `slice_size` bytes.
+    /// The layout of a set of files of `lengths`, in slices of `slice_size` bytes. Files that
+    /// hashes cannot stand for are left out, so no file claims one.
     pub(crate) fn new(slice_size: u64, lengths: impl IntoIterator<Item = u64>) -> Option<Self> {
         if slice_size == 0 {
             return None;
         }
         let mut counts: HashMap<u64, u64> = HashMap::new();
-        for length in lengths {
+        for length in lengths
+            .into_iter()
+            .filter(|&length| FileHashes::can_stand_for(slice_size, length))
+        {
             *counts.entry(length).or_default() += 1;
         }
         Some(Self {

@@ -127,11 +127,8 @@ fn exercise(data: &[u8]) {
         assert_eq!(block.source, 0);
         assert!(block.offset + set.slice_size <= data.len() as u64);
     }
-    // Padding the last slice costs up to a slice of hashing, so keep fuzzing fast.
-    if set.slice_size <= 1 << 20 {
-        for file in set.files.iter().take(4) {
-            let _ = set.verify_file(file.id, Cursor::new(data));
-        }
+    for file in set.files.iter().take(4) {
+        let _ = set.verify_file(file.id, Cursor::new(data));
     }
     exercise_repair(&set, data);
 }

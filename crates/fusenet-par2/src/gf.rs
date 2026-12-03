@@ -59,7 +59,9 @@ const fn build_input_logs() -> [u16; MAX_INPUT_SLICES] {
     out
 }
 
-/// `a * b`.
+/// `a * b`. Repair multiplies through [`mul_acc`] and its kernels; this is the field operation
+/// the proofs and tests hold them to.
+#[cfg(any(test, kani))]
 #[must_use]
 pub(crate) fn mul(a: u16, b: u16) -> u16 {
     if a == 0 || b == 0 {
@@ -75,6 +77,7 @@ pub(crate) fn inv(a: NonZeroU16) -> u16 {
 }
 
 /// `a / b`.
+#[cfg(any(test, kani))]
 #[must_use]
 pub(crate) fn div(a: u16, b: NonZeroU16) -> u16 {
     mul(a, inv(b))
@@ -123,22 +126,6 @@ pub(crate) fn mul_acc(dst: &mut [u8], src: &[u8], c: u16) {
                 if word != 0 {
                     let product = TABLES.exp[usize::from(TABLES.log[usize::from(word)]) + log_c];
                     *d = (u16::from_le_bytes(*d) ^ product).to_le_bytes();
-                }
-            }
-        }
-    }
-}
-
-/// `dst ^= c * src` over native words, for the small matrices of the solver.
-pub(crate) fn mul_acc_words(dst: &mut [u16], src: &[u16], c: u16) {
-    match c {
-        0 => {}
-        1 => dst.iter_mut().zip(src).for_each(|(d, s)| *d ^= s),
-        _ => {
-            let log_c = usize::from(TABLES.log[usize::from(c)]);
-            for (d, &s) in dst.iter_mut().zip(src) {
-                if s != 0 {
-                    *d ^= TABLES.exp[usize::from(TABLES.log[usize::from(s)]) + log_c];
                 }
             }
         }
@@ -397,19 +384,6 @@ mod tests {
             let mut dst = [0u8; 5];
             mul_acc(&mut dst, &src, c);
             assert_eq!(dst, want, "c = {c}");
-        }
-    }
-
-    #[test]
-    fn mul_acc_words_agrees_with_mul_acc() {
-        let bytes = pseudo_bytes(11, 512);
-        let source = words(&bytes);
-        for c in [0u16, 1, 2, 0xABCD, 0xFFFF] {
-            let mut by_words = vec![0u16; source.len()];
-            mul_acc_words(&mut by_words, &source, c);
-            let mut by_bytes = vec![0u8; bytes.len()];
-            mul_acc(&mut by_bytes, &bytes, c);
-            assert_eq!(by_words, words(&by_bytes), "c = {c:#x}");
         }
     }
 }
