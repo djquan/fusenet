@@ -87,7 +87,8 @@ pub(super) struct Unrebuilt<'a> {
 /// states in the module's diagram.
 ///
 /// `made` holds the files repair made, `others` the names of the post's other files, held or
-/// skipped, and `set_loaded` says whether a recovery set was found. An absent file is paired
+/// skipped, and `set_loaded` says whether a recovery set was found. An empty made file pairs
+/// with no absent file, since no post carries an empty file in articles. An absent file is paired
 /// with a made one by name first: the last path component, named as it would be on disk,
 /// ignoring ASCII case. Each made file pairs with one absent file. The made files left over
 /// pair with the absent files left over that [`stand_ins`] picks.
@@ -100,6 +101,7 @@ pub(super) fn unrebuilt<'a, 'b>(
     let says = |file: &AbsentFile| NameSays::of(file.name.as_deref());
     let mut made: Vec<(Option<String>, u64)> = made
         .iter()
+        .filter(|made| made.length > 0)
         .map(|made| (par2_file_name(made.name), made.length))
         .collect();
     let mut unpaired = Vec::new();
