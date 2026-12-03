@@ -68,7 +68,7 @@ run failover-auth.sh -- --backup --auth-fail
 run rate-limit.sh PAYLOAD="big.bin:4194304" -- --part-size 524288
 run pipeline.sh PAYLOAD="big.bin:8000000" -- --latency-ms 100 --part-size 100000
 run repair.sh FIXTURE=dod2-repair -- --missing 0.3@fusenet.test --missing 1.2@fusenet.test
-run lost-index.sh FIXTURE=dod4-stored-multivolume -- --missing 0.1@fusenet.test
+run lost-index.sh FIXTURE=dod4-stored-multivolume -- --missing 0.1@fusenet.test --missing 2.3@fusenet.test
 run rename.sh FIXTURE=dod3-obfuscated
 run rename.sh FIXTURE=dod3-obfuscated-rar
 run extract.sh FIXTURE=dod4-stored-multivolume

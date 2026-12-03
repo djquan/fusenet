@@ -27,9 +27,11 @@ pub struct JobReport {
     pub skipped: Vec<SkippedFile>,
     /// Segments that are not in their files.
     pub missing: Vec<MissingSegment>,
-    /// Segments that are missing though no listed segment says so: numbers the NZB leaves out
-    /// between the ones it lists, and one for each file whose articles overlapped or left bytes
-    /// unwritten with nothing missing to explain it.
+    /// Segments that are missing though no listed segment says so, in the files the job
+    /// fetched: numbers the NZB leaves out between the ones it lists; numbers past the last one
+    /// it lists that the subject's `(1/N)` total promises, unless an article of the file reached
+    /// the end its yEnc `size` gives; and one for each file whose articles overlapped or left
+    /// bytes unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,

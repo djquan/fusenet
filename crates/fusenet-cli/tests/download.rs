@@ -672,24 +672,6 @@ async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
 }
 
-/// `nzb` with every subject's `(1/N)` total raised by `extra`, as a poster whose subjects
-/// count more articles than it posted writes them.
-fn with_subject_totals_raised(nzb: &str, extra: u32) -> String {
-    let raised: Vec<String> = nzb
-        .lines()
-        .map(|line| {
-            let Some((head, rest)) = line.split_once(" yEnc (1/") else {
-                return line.to_owned();
-            };
-            let (total, tail) = rest.split_once(')').unwrap();
-            let total: u32 = total.parse().unwrap();
-            format!("{head} yEnc (1/{}){tail}", total + extra)
-        })
-        .collect();
-    assert_ne!(raised.join("\n"), nzb.trim_end());
-    raised.join("\n")
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_post_whose_par2_index_is_gone_and_whose_subjects_overstate_its_articles_unpacks() {
     let case = "dod4-stored-multivolume";
