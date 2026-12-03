@@ -256,9 +256,12 @@ impl Task {
                         }
                     }
                     Err(error) => {
-                        return self
-                            .fail_front(Phase::Connecting, failure_from(&error))
-                            .await;
+                        let phase = if refused(&error) {
+                            Phase::Refused
+                        } else {
+                            Phase::Connecting
+                        };
+                        return self.fail_front(phase, failure_from(&error)).await;
                     }
                 }
             }
@@ -608,6 +611,12 @@ fn validate(part: Part, multi_segment: bool) -> Result<(Part, FileFacts), Corrup
 /// What a failed NNTP call says about the server.
 fn late(deadline: Duration) -> ServerFailure {
     ServerFailure::Unreachable(format!("the article took longer than {deadline:?}"))
+}
+
+fn refused(error: &NntpError) -> bool {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 pub(crate) fn failure_from(error: &NntpError) -> ServerFailure {

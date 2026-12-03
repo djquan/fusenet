@@ -26,11 +26,11 @@ impl Scheduler {
                 backs_off = self.connection_limit(conn, server_id);
                 Setback::Abandoned
             }
-            (_, Phase::Connecting) => Setback::Abandoned,
+            (_, Phase::Connecting | Phase::Refused) => Setback::Abandoned,
             (_, Phase::Fetching) => Setback::Transient,
         };
         if backs_off && self.servers[at].usable() {
-            self.slot_failed(conn, server_id, &failure, now)?;
+            self.slot_failed(conn, server_id, &failure, failed.phase, now)?;
         }
         self.setback(failed.segment, server_id, setback)
     }
@@ -42,6 +42,7 @@ impl Scheduler {
         conn: ConnId,
         server: ServerId,
         failure: &ServerFailure,
+        phase: Phase,
         now: Instant,
     ) -> Result<(), Stop> {
         let at = server.get() as usize;
@@ -55,7 +56,7 @@ impl Scheduler {
             mix(self.seed ^ mix(u64::from(server.get()) << 32 | conn as u64)) ^ u64::from(in_a_row);
         let wait = jittered(self.tuning.backoff(in_a_row), key);
         self.delayed.push(Reverse((now + wait, conn)));
-        let verdict = self.servers[at].note_failure(failure, in_a_row, now, &self.tuning);
+        let verdict = self.servers[at].note_failure(failure, phase, in_a_row, now, &self.tuning);
         if !self.servers[at].reported_failing {
             self.servers[at].reported_failing = true;
             self.warn(JobWarning::ConnectionLost {
