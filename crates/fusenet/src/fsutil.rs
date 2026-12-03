@@ -143,6 +143,44 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Runs only with `FUSENET_TEST_NO_HARD_LINKS` naming a directory on a filesystem without
+    /// hard links, such as a vfat mount; anywhere else it has nothing to prove and returns.
+    #[test]
+    fn a_move_on_a_filesystem_without_hard_links_needs_no_room_for_a_copy() {
+        let Some(mount) = std::env::var_os("FUSENET_TEST_NO_HARD_LINKS") else {
+            return;
+        };
+        let dir = Path::new(&mount).join(format!("fsutil-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("probe"), b"").unwrap();
+        assert!(
+            fs::hard_link(dir.join("probe"), dir.join("probe-link")).is_err(),
+            "the directory takes hard links"
+        );
+        let size = fs4::available_space(&dir).unwrap() * 3 / 5;
+        let mut big = File::create(dir.join("a")).unwrap();
+        let chunk = vec![7u8; COPY_CHUNK];
+        let mut left = size;
+        while left > 0 {
+            let now = left.min(COPY_CHUNK as u64);
+            big.write_all(&chunk[..now as usize]).unwrap();
+            left -= now;
+        }
+        drop(big);
+
+        move_file(&dir.join("a"), &dir.join("b")).unwrap();
+        assert_eq!(fs::metadata(dir.join("b")).unwrap().len(), size);
+        assert!(!dir.join("a").exists());
+
+        fs::write(dir.join("c"), b"new").unwrap();
+        let error = move_file(&dir.join("c"), &dir.join("b")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(dir.join("c")).unwrap(), b"new");
+        assert_eq!(fs::metadata(dir.join("b")).unwrap().len(), size);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_link_or_copy_leaves_the_source_and_refuses_a_taken_name() {
         let dir = scratch("place");
