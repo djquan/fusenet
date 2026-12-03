@@ -449,38 +449,89 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// What a run that died after placing some files leaves: the marker, a target with those
-    /// files in it, and a work directory that still has the sources.
-    fn after_a_crash(
-        base: &Path,
-        placed: &[(&str, &[u8])],
-        sources: &[(&str, &[u8])],
-    ) -> (WorkDir, Vec<PathBuf>, PathBuf) {
+    /// What a run that died once it began to publish leaves: the marker, the target, and a work
+    /// directory that still has the sources.
+    fn after_a_crash(base: &Path, sources: &[(&str, &[u8])]) -> (WorkDir, Vec<PathBuf>, PathBuf) {
         let (work, paths) = job(base, sources);
         let target = base.join("out/release");
         fs::create_dir_all(&target).unwrap();
         work.mark_publishing(&target).unwrap();
-        for (name, data) in placed {
-            fs::write(target.join(name), data).unwrap();
-        }
         (work, paths, target)
     }
 
     #[test]
     fn a_run_that_died_half_way_is_finished_by_the_next_without_overwriting() {
         let base = scratch("crashed");
-        let (work, sources, target) = after_a_crash(
-            &base,
-            &[("a", b"1"), ("b", b"2")],
-            &[("a", b"1"), ("b", b"2"), ("c", b"3")],
-        );
+        let (work, sources, target) =
+            after_a_crash(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3"), ("d", b"4")]);
+        fs::hard_link(&sources[0], target.join("a")).unwrap();
+        work.record_placed(Path::new("a")).unwrap();
+        fs::hard_link(&sources[1], target.join("b")).unwrap();
+        fs::write(target.join("c"), b"3").unwrap();
         let placed = publish(&work, &target, &sources, &|| false).unwrap();
         assert_eq!(
             placed,
-            [target.join("a"), target.join("b"), target.join("c")]
+            [
+                target.join("a"),
+                target.join("b"),
+                target.join("c"),
+                target.join("d")
+            ],
+            "a file it recorded, a link and a copy it died before recording, and one it never placed"
         );
-        assert_eq!(fs::read(target.join("c")).unwrap(), b"3");
+        assert_eq!(fs::read(target.join("d")).unwrap(), b"4");
         assert!(!work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_refuses_a_file_of_the_right_size_that_the_job_never_placed() {
+        let base = scratch("same-size");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let target = base.join("out");
+        let asked = std::cell::Cell::new(0);
+        let someone_writes_b = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::write(target.join("b"), b"U").unwrap();
+            }
+            false
+        };
+        assert!(publish(&work, &target, &sources, &someone_writes_b).is_err());
+        for attempt in 0..2 {
+            let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+            else {
+                panic!("rerun {attempt} took the user's file for the job's");
+            };
+            assert_eq!(failure.path, target.join("b"), "rerun {attempt}");
+            assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read(target.join("b")).unwrap(), b"U");
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"1");
+        assert!(!target.join("c").exists());
+        assert!(work.root.exists(), "nothing is recorded as finished");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_while_a_rerun_reads_a_file_nothing_vouches_for_stops_it() {
+        let base = scratch("cancel-reading");
+        let big = vec![7u8; 5 << 20];
+        let (work, sources, target) = after_a_crash(&base, &[("a", &big)]);
+        fs::write(target.join("a"), &big).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stop_once_it_reads = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= 2
+        };
+        let outcome = publish(&work, &target, &sources, &stop_once_it_reads);
+        assert!(matches!(outcome, Err(PublishError::Cancelled)));
+        assert_eq!(
+            fs::read(target.join("a")).unwrap().len(),
+            big.len(),
+            "a file not yet known to be the job's is not the job's to delete"
+        );
+        assert!(sources[0].exists() && work.root.exists());
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -507,11 +558,11 @@ mod tests {
         assert!(WorkDir::was_publishing(&work.root, &target));
 
         asked.set(0);
-        let stop_at_the_third = || {
+        let stop_at_the_second = || {
             asked.set(asked.get() + 1);
-            asked.get() >= 3
+            asked.get() >= 2
         };
-        let outcome = publish(&work, &target, &sources, &stop_at_the_third);
+        let outcome = publish(&work, &target, &sources, &stop_at_the_second);
         assert!(matches!(outcome, Err(PublishError::Cancelled)));
         assert!(
             !target.join("a").exists(),
@@ -546,8 +597,8 @@ mod tests {
     #[test]
     fn a_marked_target_still_refuses_a_file_that_is_not_the_one_the_job_made() {
         let base = scratch("different");
-        let (work, sources, target) =
-            after_a_crash(&base, &[("a", b"someone else's")], &[("a", b"1")]);
+        let (work, sources, target) = after_a_crash(&base, &[("a", b"1")]);
+        fs::write(target.join("a"), b"someone else's").unwrap();
         let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
         else {
             panic!("a file of another size was taken for the job's");
@@ -561,11 +612,8 @@ mod tests {
     #[test]
     fn a_publish_that_stops_part_way_leaves_every_source_in_the_work_directory() {
         let base = scratch("part-way");
-        let (work, sources, target) = after_a_crash(
-            &base,
-            &[("b", b"someone else's")],
-            &[("a", b"1"), ("b", b"2")],
-        );
+        let (work, sources, target) = after_a_crash(&base, &[("a", b"1"), ("b", b"2")]);
+        fs::write(target.join("b"), b"someone else's").unwrap();
         let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
         else {
             panic!("the file in the way was not refused");
