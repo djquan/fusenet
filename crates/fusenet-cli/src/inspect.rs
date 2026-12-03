@@ -7,7 +7,7 @@ use anyhow::Context;
 use fusenet::human_size;
 use fusenet::nzb::{self, FileKind, InvalidSegment, Nzb, Warning};
 
-use crate::text::{agree, plural};
+use crate::text::{plural, uncounted_volumes};
 
 /// Reads and parses `path` and returns the report to print.
 ///
@@ -132,13 +132,10 @@ fn totals(nzb: &Nzb) -> Vec<String> {
             FileKind::Par2Index | FileKind::Payload => {}
         }
     }
-    let blocks = match uncounted {
-        0 => blocks.to_string(),
-        _ => format!(
-            "{blocks}, plus {} whose {} not say",
-            plural(uncounted, "volume"),
-            agree(uncounted, "name does", "names do")
-        ),
+    let blocks = match (blocks, uncounted) {
+        (_, 0) => blocks.to_string(),
+        (0, _) => format!("unknown, in {}", uncounted_volumes(uncounted)),
+        _ => format!("{blocks}, plus {}", uncounted_volumes(uncounted)),
     };
     vec![
         "totals:".to_owned(),

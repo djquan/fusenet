@@ -37,7 +37,7 @@ expect "inspect exits 0" exit_is "$i" 0
 expect "inspect calls each of the 4 volumes a volume of unknown blocks, and none the index" \
   sh -c "[ \"\$(grep -c 'par2-volume (blocks unknown)' '$i/stdout.txt')\" = 4 ] && ! grep -q par2-index '$i/stdout.txt'"
 expect "inspect's totals say no name gives a count" \
-  grep -qx "  par2 recovery blocks: 0, plus 4 volumes whose names do not say" "$i/stdout.txt"
+  grep -qx "  par2 recovery blocks: unknown, in 4 volumes whose names do not say how many blocks" "$i/stdout.txt"
 
 "$here/capture.sh" uncounted -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$uncounted"
 sleep 0.5
@@ -74,6 +74,6 @@ done
 t=$RUN/evidence/uncounted-text
 expect "text mode exits 0" exit_is "$t" 0
 expect "text mode counts the volumes whose names give no block count beside the blocks the others give" \
-  grep -qx 'Left 2 PAR2 recovery volumes (0 blocks, plus 2 volumes whose names do not say) on the server; nothing needed them' "$t/stdout.txt"
+  grep -qx 'Left 2 PAR2 recovery volumes (2 volumes whose names do not say how many blocks) on the server; nothing needed them' "$t/stdout.txt"
 "$here/reset.sh" "$RUN"
 finish

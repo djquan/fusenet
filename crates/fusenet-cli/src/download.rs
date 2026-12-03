@@ -25,7 +25,7 @@ use crate::config::{Env, load, parse_rate, start};
 use crate::exit::{self, Failure};
 use crate::json::{Object, array};
 use crate::print_line;
-use crate::text::{agree, plural};
+use crate::text::{agree, plural, uncounted_volumes};
 
 #[derive(Debug, Args)]
 pub struct DownloadArgs {
@@ -356,17 +356,14 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
                 None => uncounted += 1,
             }
         }
-        let blocks = plural(usize::try_from(blocks).unwrap_or(usize::MAX), "block");
+        let counted = plural(usize::try_from(blocks).unwrap_or(usize::MAX), "block");
         print_line(&format!(
             "Left {} ({}) on the server; nothing needed {}",
             plural(report.skipped.len(), "PAR2 recovery volume"),
-            match uncounted {
-                0 => blocks,
-                _ => format!(
-                    "{blocks}, plus {} whose {} not say",
-                    plural(uncounted, "volume"),
-                    agree(uncounted, "name does", "names do")
-                ),
+            match (blocks, uncounted) {
+                (_, 0) => counted,
+                (0, _) => uncounted_volumes(uncounted),
+                _ => format!("{counted}, plus {}", uncounted_volumes(uncounted)),
             },
             if report.skipped.len() == 1 {
                 "it"
