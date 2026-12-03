@@ -483,7 +483,7 @@ proptest! {
     /// is still there for the next command.
     #[test]
     fn any_read_size_decodes_the_article_and_keeps_what_follows(
-        data in proptest::collection::vec(any::<u8>(), 0..4000),
+        data in proptest::collection::vec(any::<u8>(), 1..4000),
         capacity in 1usize..80,
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();

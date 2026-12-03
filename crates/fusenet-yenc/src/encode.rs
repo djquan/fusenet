@@ -27,7 +27,9 @@ pub struct EncodeOptions<'a> {
     /// Characters per line before the line break; 0 acts as 1. An escaped character at the end
     /// of a line makes that line one longer, as the draft requires.
     pub line_len: usize,
-    /// `None` for a single-part post.
+    /// `None` for a single-part post. A part holds at least one byte: `=ypart` names its first
+    /// and last byte, so an empty part cannot be written, and the decoder refuses the
+    /// `end` below `begin` that encoding one would give.
     pub part: Option<PartInfo>,
 }
 
