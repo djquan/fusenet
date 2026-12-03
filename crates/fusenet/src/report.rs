@@ -148,6 +148,9 @@ pub struct SkippedFile {
     pub recovery_blocks: Option<u32>,
     /// Its size as the NZB lists it, in encoded bytes.
     pub estimated_bytes: u64,
+    /// The NZB left out the size of at least one of its articles, so `estimated_bytes` is in
+    /// part a guess and no bound on the file's size.
+    pub size_guessed: bool,
 }
 
 /// A segment that is not in its file.

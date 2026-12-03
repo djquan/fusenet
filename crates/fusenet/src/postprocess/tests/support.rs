@@ -275,6 +275,7 @@ impl Rig {
             name_guess: Some(name.to_owned()),
             recovery_blocks: blocks,
             estimated_bytes,
+            size_guessed: false,
         });
         self.sources
             .insert(file, (case.to_owned(), name.to_owned()));

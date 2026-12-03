@@ -399,7 +399,8 @@ pub(crate) fn blocks_at_most(bytes: u64, slice_size: u64) -> u32 {
     u32::try_from(bytes / slice_size.saturating_add(BLOCK_FRAMING)).unwrap_or(u32::MAX)
 }
 
-/// The blocks a skipped volume offers: what its name says, else as many as its size allows.
+/// The blocks a skipped volume offers: what its name says, else as many as its size in the NZB
+/// allows, a guess when the NZB guessed at that size.
 fn offered(file: &SkippedFile, slice_size: u64) -> u32 {
     file.recovery_blocks
         .unwrap_or_else(|| blocks_at_most(file.estimated_bytes, slice_size))
@@ -413,7 +414,8 @@ pub(super) fn skipped_blocks(skipped: &[SkippedFile], slice_size: u64) -> u32 {
 
 /// Takes the cheapest skipped volumes that add `shortfall` blocks out of `skipped`. A volume
 /// whose name does not say its count may hold fewer than its size allows; once it is read, the
-/// next round asks for what is still short.
+/// next round asks for what is still short. One whose size the NZB guessed at may hold any
+/// number, so it is taken last, but taken before the post is called unrepairable.
 fn take_volumes(
     skipped: &mut Vec<SkippedFile>,
     shortfall: u32,
@@ -421,7 +423,10 @@ fn take_volumes(
 ) -> Option<Vec<FileIndex>> {
     let offered: Vec<u32> = skipped
         .iter()
-        .map(|file| offered(file, slice_size))
+        .map(|file| match file.recovery_blocks {
+            None if file.size_guessed => u32::MAX,
+            _ => offered(file, slice_size),
+        })
         .collect();
     let chosen = cheapest_cover(&offered, shortfall)?;
     let files = chosen

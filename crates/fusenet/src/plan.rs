@@ -110,6 +110,7 @@ impl Plan {
                     name_guess: file.name_guess.clone(),
                     recovery_blocks: blocks,
                     estimated_bytes: bytes_of(file),
+                    size_guessed: file.size_estimated(),
                 }),
                 FileKind::Payload => payload.push(index),
             }

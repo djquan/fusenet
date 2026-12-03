@@ -11,7 +11,9 @@
 //! with obfuscated names never trips it, and is judged after the download as before.
 //!
 //! A volume whose name does not say how many blocks it holds counts for as many as its size in
-//! the NZB could hold once the slice size is known, which is at least what it holds.
+//! the NZB could hold once the slice size is known, which is at least what it holds. When the
+//! NZB left out the size of any of its articles, that size is a guess, so the volume counts
+//! for as many blocks as any loss needs.
 
 use fusenet_nzb::{FileKind, Nzb};
 
@@ -55,8 +57,9 @@ fn slices_in(ranges: &[(u64, u64)], slice_size: u64) -> u64 {
 pub(super) struct FailFast {
     enabled: bool,
     available: u32,
-    /// The NZB's sizes of the volumes whose names do not say how many blocks they hold.
-    uncounted: Vec<u64>,
+    /// The NZB's sizes of the volumes whose names do not say how many blocks they hold, or
+    /// `None` for one whose size the NZB guessed at.
+    uncounted: Vec<Option<u64>>,
     index: Option<IndexFacts>,
     /// Losses of files settled before the index was read.
     waiting: Vec<Loss>,
@@ -73,11 +76,13 @@ impl FailFast {
                 FileKind::Par2Volume {
                     blocks: Some(blocks),
                 } => available = available.saturating_add(blocks),
-                FileKind::Par2Volume { blocks: None } => uncounted.push(
-                    file.segments
-                        .iter()
-                        .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes)),
-                ),
+                FileKind::Par2Volume { blocks: None } => {
+                    uncounted.push((!file.size_estimated()).then(|| {
+                        file.segments
+                            .iter()
+                            .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes))
+                    }))
+                }
                 FileKind::Par2Index | FileKind::Payload => {}
             }
         }
@@ -94,9 +99,9 @@ impl FailFast {
     /// The index the caller read. Returns `(needed, available)` if repair cannot work.
     pub(super) fn index_read(&mut self, index: IndexFacts) -> Option<(u32, u32)> {
         for bytes in std::mem::take(&mut self.uncounted) {
-            self.available = self
-                .available
-                .saturating_add(blocks_at_most(bytes, index.slice_size));
+            self.available = self.available.saturating_add(
+                bytes.map_or(u32::MAX, |bytes| blocks_at_most(bytes, index.slice_size)),
+            );
         }
         self.index = Some(index);
         for loss in std::mem::take(&mut self.waiting) {

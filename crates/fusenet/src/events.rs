@@ -100,7 +100,8 @@ pub enum JobEvent {
         /// Slices to rebuild, each needing one recovery block.
         blocks_needed: u32,
         /// Recovery blocks the post offers, downloaded or not. A volume not yet read whose name
-        /// does not say its count offers as many as its size allows.
+        /// does not say its count offers as many as its size in the NZB allows, a guess when the
+        /// NZB guessed at that size.
         blocks_available: u32,
     },
     /// A RAR set is being unpacked while the download still runs. Sent once, when the first

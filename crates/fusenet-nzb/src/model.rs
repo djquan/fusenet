@@ -44,6 +44,13 @@ pub struct NzbFile {
     pub kind: FileKind,
 }
 
+impl NzbFile {
+    /// Whether the size of any of its articles is an estimate.
+    pub fn size_estimated(&self) -> bool {
+        self.segments.iter().any(|segment| segment.bytes_estimated)
+    }
+}
+
 /// The largest [`Segment::bytes`]: twice the largest decoded article fusenet accepts (16 MiB), the
 /// most yEnc's escaping makes of it. A larger `bytes` is no article's size, and believing it
 /// would stretch the article's deadline and speed-limit charge and the job's size by as much.
@@ -56,6 +63,8 @@ pub struct Segment {
     /// progress, never a file offset. When the NZB's `bytes` is broken this is an estimate, see
     /// [`Warning::EstimatedBytes`].
     pub bytes: u64,
+    /// `bytes` is an estimate, and no bound on the article's size.
+    pub bytes_estimated: bool,
     pub message_id: MessageId,
 }
 

@@ -374,6 +374,7 @@ impl Builder {
                 Segment {
                     number: segment.number,
                     bytes,
+                    bytes_estimated: segment.bytes.is_none(),
                     message_id: segment.message_id,
                 }
             })
@@ -511,6 +512,13 @@ mod tests {
             assert_eq!(sizes(&nzb), [700, 700, 700, 300], "{case}");
             assert_eq!(nzb.files[0].gaps, [], "{case}");
             assert_eq!(nzb.warnings, estimated(&[2]), "{case}");
+            assert!(nzb.files[0].size_estimated(), "{case}");
+            let marked: Vec<bool> = nzb.files[0]
+                .segments
+                .iter()
+                .map(|segment| segment.bytes_estimated)
+                .collect();
+            assert_eq!(marked, [false, true, false, false], "{case}");
         }
     }
 
@@ -519,6 +527,7 @@ mod tests {
         let nzb = nzb_with_sizes(&[Some(" 42 "), Some("33554432"), Some("1")]);
         assert_eq!(sizes(&nzb), [42, MAX_SEGMENT_BYTES, 1]);
         assert_eq!(nzb.warnings, []);
+        assert!(!nzb.files[0].size_estimated());
     }
 
     #[test]
