@@ -240,6 +240,220 @@ async fn dod2_damage_beyond_the_first_volume_takes_more_than_one() {
     );
 }
 
+const DOD2_VOLUMES: [&str; 4] = [
+    "post.vol00+1.par2",
+    "post.vol01+2.par2",
+    "post.vol03+4.par2",
+    "post.vol07+8.par2",
+];
+
+/// Runs dod2-repair with `missing` answered `430`, expecting exit 0 and the posted bytes, and
+/// returns the events and how many times the server was asked for an article of each recovery
+/// volume, answered or not.
+async fn dod2_with_missing(missing: Vec<String>) -> (Vec<Json>, Vec<(&'static str, u64)>) {
+    let case = "dod2-repair";
+    let source = fixture_source(case, PART);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: missing.into_iter().collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    let fetched = DOD2_VOLUMES
+        .iter()
+        .map(|&name| (name, rig.fetched_of(&ids_of_named(&source, name))))
+        .collect();
+    (run.events(), fetched)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod2_a_lost_index_alone_is_verified_by_the_smallest_recovery_volume_in_its_place() {
+    let source = fixture_source("dod2-repair", PART);
+    let (events, fetched) = dod2_with_missing(ids_of_named(&source, "post.par2")).await;
+    assert_eq!(
+        transitions(&events),
+        [
+            "queued>downloading",
+            "downloading>verifying",
+            "verifying>downloading",
+            "downloading>verifying",
+            "verifying>completed"
+        ]
+    );
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol00+1.par2", 1),
+            ("post.vol01+2.par2", 0),
+            ("post.vol03+4.par2", 0),
+            ("post.vol07+8.par2", 0)
+        ]
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("exit_code").uint(), 0);
+    assert_eq!(done.get("damaged_files").uint(), 0);
+    assert_eq!(names(done.get("skipped")), &DOD2_VOLUMES[1..]);
+    assert!(
+        events.iter().all(|event| event.event() != "warning"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod2_a_lost_index_and_a_hole_are_repaired_with_a_recovery_volume_in_the_index_s_place() {
+    let source = fixture_source("dod2-repair", PART);
+    let mut missing = ids_of_named(&source, "post.par2");
+    missing.push(id_of(&source, "alpha.bin", 3));
+    let (events, fetched) = dod2_with_missing(missing).await;
+    assert_eq!(
+        transitions(&events),
+        [
+            "queued>downloading",
+            "downloading>verifying",
+            "verifying>downloading",
+            "downloading>verifying",
+            "verifying>downloading",
+            "downloading>verifying",
+            "verifying>repairing",
+            "repairing>completed"
+        ]
+    );
+    let planned = events
+        .iter()
+        .find(|event| event.event() == "repair_planned")
+        .unwrap();
+    assert_eq!(planned.get("blocks_needed").uint(), 2);
+    assert_eq!(
+        planned.get("blocks_available").uint(),
+        15,
+        "the volume in the index's place offers its block too"
+    );
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol00+1.par2", 1),
+            ("post.vol01+2.par2", 2),
+            ("post.vol03+4.par2", 0),
+            ("post.vol07+8.par2", 0)
+        ],
+        "the stand-in's block and the cheapest volume that makes up the other"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("damaged_files").uint(), 1);
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod2_a_recovery_volume_that_is_gone_gives_way_to_the_next_cheapest() {
+    let source = fixture_source("dod2-repair", PART);
+    let mut missing = ids_of_named(&source, "post.vol01+2.par2");
+    missing.push(id_of(&source, "alpha.bin", 3));
+    let (events, fetched) = dod2_with_missing(missing).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol00+1.par2", 0),
+            ("post.vol01+2.par2", 2),
+            ("post.vol03+4.par2", 4),
+            ("post.vol07+8.par2", 0)
+        ],
+        "vol01+2 is asked for once and gives nothing, so vol03+4 makes up its 2 blocks"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+    assert_eq!(
+        done.get("missing").arr().len(),
+        3,
+        "the hole and vol01+2's two articles"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod2_a_lost_index_whose_first_stand_in_is_gone_too_takes_the_next_volume() {
+    let source = fixture_source("dod2-repair", PART);
+    let mut missing = ids_of_named(&source, "post.par2");
+    missing.extend(ids_of_named(&source, "post.vol00+1.par2"));
+    missing.push(id_of(&source, "alpha.bin", 3));
+    let (events, fetched) = dod2_with_missing(missing).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol00+1.par2", 1),
+            ("post.vol01+2.par2", 2),
+            ("post.vol03+4.par2", 0),
+            ("post.vol07+8.par2", 0)
+        ],
+        "vol00+1 gives nothing, so vol01+2 stands in for the index and holds the 2 blocks the hole needs"
+    );
+    assert_eq!(
+        events
+            .last()
+            .unwrap()
+            .get("repair")
+            .get("slices_rebuilt")
+            .uint(),
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod2_a_post_with_no_par2_files_is_vouched_for_by_its_articles_alone() {
+    let case = "dod2-repair";
+    let payload: Vec<(String, Vec<u8>)> = fixture_files(case)
+        .into_iter()
+        .filter(|(name, _)| !name.ends_with(".par2"))
+        .collect();
+    let source = fusenet_testserver::ArticleSource::Files {
+        files: payload,
+        part_size: PART,
+    };
+    let rig = Rig::plain(source.clone()).await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    assert_eq!(
+        transitions(&run.events()),
+        [
+            "queued>downloading",
+            "downloading>verifying",
+            "verifying>completed"
+        ]
+    );
+
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [id_of(&source, "alpha.bin", 3)].into(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 4, "{}", run.stdout());
+    let failed = run.last_event();
+    assert_eq!(failed.event(), "failed");
+    assert!(
+        failed
+            .get("message")
+            .str()
+            .contains("1 of 25 segments is missing and no PAR2 data covers the loss"),
+        "{failed:?}"
+    );
+    assert!(
+        transitions(&run.events())
+            .iter()
+            .all(|step| step != "verifying>downloading"),
+        "nothing to fetch in the index's place"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
     for case in ["dod3-obfuscated", "dod3-obfuscated-rar"] {

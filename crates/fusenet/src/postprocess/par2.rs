@@ -395,7 +395,10 @@ pub(super) fn skipped_blocks(skipped: &[SkippedFile]) -> u32 {
 }
 
 /// Takes the cheapest skipped volumes that add `shortfall` blocks out of `skipped`.
-fn take_volumes(skipped: &mut Vec<SkippedFile>, shortfall: u32) -> Option<Vec<FileIndex>> {
+pub(super) fn take_volumes(
+    skipped: &mut Vec<SkippedFile>,
+    shortfall: u32,
+) -> Option<Vec<FileIndex>> {
     let offered: Vec<u32> = skipped.iter().map(|file| file.recovery_blocks).collect();
     let chosen = cheapest_cover(&offered, shortfall)?;
     let files = chosen

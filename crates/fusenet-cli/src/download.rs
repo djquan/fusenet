@@ -690,9 +690,7 @@ fn stage_line(from: JobState, to: JobState) -> Option<String> {
         JobState::Verifying => "verifying",
         JobState::Repairing => "repairing",
         JobState::Extracting => "unpacking",
-        JobState::Downloading if from == JobState::Verifying => {
-            "fetching the recovery volumes the repair needs"
-        }
+        JobState::Downloading if from == JobState::Verifying => "fetching PAR2 recovery volumes",
         _ => return None,
     };
     Some(verb.to_owned())

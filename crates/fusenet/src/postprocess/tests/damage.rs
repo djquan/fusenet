@@ -202,7 +202,7 @@ fn skipped_volumes_are_asked_for_the_cheapest_way_and_repair_resumes_when_they_a
     assert_eq!(recorder.stages(), [Stage::Verify], "no repair started");
     assert_eq!(rig.listing().len(), 5, "nothing was touched");
 
-    processor.volumes_arrived(rig.deliver(&volumes));
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
     let done = match processor.run(&recorder.observer()).unwrap() {
         PostOutcome::Finished(done) => done,
         other => panic!("{other:?}"),
@@ -230,6 +230,99 @@ fn skipped_volumes_are_asked_for_the_cheapest_way_and_repair_resumes_when_they_a
         PAYLOAD,
         "the fetched volume is left out with the rest of the intermediates"
     );
+}
+
+/// Downloads only the payload: the index is lost, and every volume is left to be asked for.
+fn index_lost(rig: &mut Rig) {
+    for name in PAYLOAD {
+        rig.add(DOD2, name);
+    }
+    rig.lose("post.par2", 1, true);
+    rig.skip(DOD2, "post.vol03+4.par2", 4);
+    rig.skip(DOD2, "post.vol00+1.par2", 1);
+    rig.skip(DOD2, "post.vol01+2.par2", 2);
+}
+
+fn request(outcome: Result<PostOutcome, JobError>) -> (Vec<crate::ids::FileIndex>, u32) {
+    match outcome.unwrap() {
+        PostOutcome::NeedRecoveryVolumes { volumes, shortfall } => (volumes, shortfall),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn with_the_index_lost_the_smallest_volume_stands_in_and_repair_goes_on_from_there() {
+    let mut rig = Rig::new("stand-in");
+    index_lost(&mut rig);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[3]);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let (volumes, shortfall) = request(processor.run(&recorder.observer()));
+    assert_eq!(volumes, [rig.skipped_named("post.vol00+1.par2")]);
+    assert_eq!(shortfall, 1);
+    assert!(
+        recorder.events().is_empty(),
+        "no warning while a volume may yet describe the set: {:?}",
+        recorder.events()
+    );
+
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
+    let (volumes, shortfall) = request(processor.run(&recorder.observer()));
+    assert_eq!(volumes, [rig.skipped_named("post.vol01+2.par2")]);
+    assert_eq!(
+        shortfall, 1,
+        "the stand-in's block counts toward the 2 the hole needs"
+    );
+
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
+    let done = finished(processor.run(&recorder.observer()));
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(done.report.damaged_files, 1);
+    assert_eq!(
+        recorder.stages(),
+        [Stage::Verify, Stage::Verify, Stage::Verify, Stage::Repair]
+    );
+}
+
+#[test]
+fn with_the_index_lost_and_no_volume_arriving_the_articles_alone_vouch_for_the_files() {
+    let mut rig = Rig::new("no-stand-in");
+    index_lost(&mut rig);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    for name in [
+        "post.vol00+1.par2",
+        "post.vol01+2.par2",
+        "post.vol03+4.par2",
+    ] {
+        let (volumes, _) = request(processor.run(&recorder.observer()));
+        assert_eq!(volumes, [rig.skipped_named(name)], "the next smallest");
+        processor.volumes_arrived(Vec::new(), 100);
+    }
+    let done = finished(processor.run(&recorder.observer()));
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert!(recorder.events().is_empty(), "{:?}", recorder.events());
+
+    let mut rig = Rig::new("no-stand-in-hole");
+    index_lost(&mut rig);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[3]);
+    let mut processor = rig.processor(PostProcess::Unpack);
+    for total in [101, 103, 107] {
+        request(processor.run(&recorder.observer()));
+        processor.volumes_arrived(Vec::new(), total);
+    }
+    match processor.run(&recorder.observer()) {
+        Err(JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            ..
+        }) => assert_eq!(
+            (missing_segments, total_segments),
+            (1, 107),
+            "the total counts the volumes the job went on to fetch"
+        ),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -277,7 +370,7 @@ fn a_requested_volume_that_arrives_damaged_makes_the_processor_ask_again() {
     hurt[2_000..].fill(0);
     fs::write(&arrived[0].path, hurt).unwrap();
     arrived[0].missing_segments = 3;
-    processor.volumes_arrived(arrived);
+    processor.volumes_arrived(arrived, 100);
     let PostOutcome::NeedRecoveryVolumes { volumes, shortfall } =
         processor.run(&recorder.observer()).unwrap()
     else {
@@ -286,7 +379,7 @@ fn a_requested_volume_that_arrives_damaged_makes_the_processor_ask_again() {
     assert_eq!(shortfall, 3, "the damaged volume added no blocks");
     assert_eq!(volumes, [rig.skipped_named("post.vol07+8.par2")]);
 
-    processor.volumes_arrived(rig.deliver(&volumes));
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
     match processor.run(&recorder.observer()).unwrap() {
         PostOutcome::Finished(done) => assert_eq!(hashes(&done.results), expected(DOD2)),
         other => panic!("{other:?}"),

@@ -112,6 +112,52 @@ fn without_par2_files_a_missing_article_makes_the_job_incomplete() {
 }
 
 #[test]
+fn a_par2_index_the_download_got_nothing_of_leaves_the_set_to_its_volumes() {
+    let mut rig = Rig::new("index-absent");
+    rig.add_case_except(DOD2, &["post.par2"]);
+    rig.lose("post.par2", 1, true);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(done.report.damaged_files, 0);
+    assert_eq!(done.removed.len(), PAR2.len() - 1);
+}
+
+#[test]
+fn every_par2_file_the_download_got_nothing_of_costs_only_its_blocks() {
+    let mut rig = Rig::new("all-par2-absent");
+    rig.add_bytes("a.bin", &[3; 100]);
+    for name in PAR2 {
+        rig.lose(name, 4, true);
+    }
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(names(&done.results), ["a.bin"]);
+
+    let mut rig = Rig::new("all-par2-absent-hole");
+    rig.add_bytes("a.bin", &[3; 100]);
+    rig.drop_bytes("a.bin", 0..10);
+    rig.lose("post.par2", 4, true);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 1, "only the payload's own article counts"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_payload_file_the_download_got_nothing_of_is_incomplete_unless_repair_makes_it() {
+    let mut rig = Rig::new("payload-absent");
+    rig.add_bytes("a.bin", &[3; 100]);
+    rig.lose("b.bin", 3, false);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 3),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_file_the_par2_set_does_not_describe_and_whose_article_is_missing_is_incomplete() {
     let mut rig = Rig::new("uncovered");
     rig.add_case(DOD2);

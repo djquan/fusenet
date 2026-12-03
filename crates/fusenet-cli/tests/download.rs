@@ -90,12 +90,15 @@ async fn without_json_the_summary_goes_to_stdout_and_noise_called_par2_is_a_warn
             .contains(&rig.scratch.out().join("post").display().to_string())
     );
     assert!(
+        !run.stdout().contains("Left 1 PAR2 recovery volume"),
+        "the volume was fetched in case it describes the set the index does not: {}",
         run.stdout()
-            .contains("Left 1 PAR2 recovery volume (2 blocks) on the server; nothing needed it")
     );
     assert!(
-        run.stderr()
-            .contains("the PAR2 files hold no usable recovery set"),
+        run.stderr().ends_with(
+            "fetching PAR2 recovery volumes\ndownloaded; verifying\n\
+             warning: the PAR2 files hold no usable recovery set, so the files could not be verified\n"
+        ),
         "{}",
         run.stderr()
     );
@@ -258,8 +261,8 @@ async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keep
         failed
             .get("message")
             .str()
-            .starts_with("1 of 15 segments is missing"),
-        "{}",
+            .starts_with("1 of 17 segments is missing"),
+        "the 15 scheduled and the 2 of the volume fetched in the noise index's place: {}",
         failed.get("message").str()
     );
     assert!(failed.get("hint").str().contains("rerun"));
@@ -267,7 +270,7 @@ async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keep
     let human = rig.download(&[]).await;
     assert_eq!(human.code(), 4);
     assert!(
-        human.stderr().contains("1 of 15 segments is missing"),
+        human.stderr().contains("1 of 17 segments is missing"),
         "{}",
         human.stderr()
     );
@@ -670,4 +673,60 @@ async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
         .await;
     assert_eq!(fast.code(), 0, "{}", fast.stderr());
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_whose_par2_index_is_gone_and_whose_subjects_overstate_its_articles_unpacks() {
+    let case = "dod4-stored-multivolume";
+    let source = fixture_source(case, 10_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: ids_of_named(&source, "archive.par2").into_iter().collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    std::fs::write(rig.scratch.nzb(), with_subject_totals_raised(&nzb, 3)).unwrap();
+    let run = rig.download(&["--json"]).await;
+    let done = run.last_event();
+    assert_eq!(run.code(), 0, "{done:?}");
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    assert_eq!(done.event(), "completed");
+    assert_eq!(
+        done.get("missing").arr().len(),
+        1,
+        "the index's one article"
+    );
+    assert_eq!(
+        done.get("unlisted_segments").uint(),
+        3,
+        "only the absent index's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nzb_cut_short_of_the_total_its_subject_gives_still_fails_without_par2() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    let last = source.message_id(0, 5);
+    let cut: Vec<&str> = nzb
+        .lines()
+        .filter(|line| !(line.contains("<segment ") && line.contains(&last)))
+        .collect();
+    std::fs::write(rig.scratch.nzb(), cut.join("\n")).unwrap();
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 4, "{}", run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.event(), "failed");
+    assert!(
+        failed
+            .get("message")
+            .str()
+            .contains("1 of 5 segments is missing"),
+        "{failed:?}"
+    );
 }

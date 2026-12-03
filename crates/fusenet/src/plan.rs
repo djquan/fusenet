@@ -19,6 +19,9 @@ pub(crate) struct FilePlan {
     pub(crate) segments: u32,
     /// Segment numbers the NZB leaves out.
     pub(crate) gaps: u32,
+    /// Of the gaps, those past the last listed segment. Only the subject's total says they
+    /// exist, and articles that reach the file's end say they do not.
+    pub(crate) tail_gaps: u32,
     /// The NZB's total for the file's segments, in encoded bytes.
     pub(crate) estimated_bytes: u64,
     /// The group a server that wants one for `BODY` gets: the first the NZB names.
@@ -62,10 +65,13 @@ impl Plan {
         for (position, file) in nzb.files.iter().enumerate() {
             let index = FileIndex::new(u32::try_from(position).unwrap_or(u32::MAX));
             let scheduled = fetch_volumes || !matches!(file.kind, FileKind::Par2Volume { .. });
+            let last = file.segments.last().map(|segment| segment.number);
+            let tail = file.gaps.iter().filter(|&&gap| Some(gap) > last).count();
             files.push(FilePlan {
                 scheduled,
                 segments: u32::try_from(file.segments.len()).unwrap_or(u32::MAX),
                 gaps: u32::try_from(file.gaps.len()).unwrap_or(u32::MAX),
+                tail_gaps: u32::try_from(tail).unwrap_or(u32::MAX),
                 estimated_bytes: file
                     .segments
                     .iter()
@@ -128,6 +134,20 @@ impl Plan {
         self.bytes_estimate = self.bytes_estimate.saturating_add(entry.estimated_bytes);
         self.skipped.retain(|skipped| skipped.file != file);
         true
+    }
+
+    /// The articles of `file` reach its end, so no segment of it lies past the last one the NZB
+    /// lists, whatever the subject's total said. Returns how many gaps that takes away.
+    pub(crate) fn end_arrived(&mut self, file: FileIndex) -> u32 {
+        let Some(entry) = self.files.get_mut(file.index()) else {
+            return 0;
+        };
+        let tail = std::mem::take(&mut entry.tail_gaps);
+        entry.gaps = entry.gaps.saturating_sub(tail);
+        if entry.scheduled {
+            self.segments_total = self.segments_total.saturating_sub(tail);
+        }
+        tail
     }
 }
 
@@ -289,5 +309,27 @@ mod tests {
         assert_eq!(plan.files[0].gaps, 2);
         assert_eq!(plan.segments_total, 4);
         assert!(plan.files[0].is_multi_segment());
+    }
+
+    #[test]
+    fn a_file_whose_end_arrived_loses_only_the_gaps_past_its_last_listed_segment() {
+        let xml = "<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;a.bin&quot; yEnc (1/9)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">a1@x</segment><segment bytes=\"9\" number=\"4\">a4@x</segment></segments></file><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol0+1.par2&quot; yEnc (1/3)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">v1@x</segment></segments></file></nzb>";
+        let mut plan = Plan::build(
+            Arc::new(fusenet_nzb::parse(xml.as_bytes()).unwrap()),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!((plan.files[0].gaps, plan.files[0].tail_gaps), (7, 5));
+        assert_eq!(plan.segments_total, 9);
+        assert_eq!(plan.end_arrived(FileIndex::new(0)), 5);
+        assert_eq!((plan.files[0].gaps, plan.files[0].tail_gaps), (2, 0));
+        assert_eq!(plan.segments_total, 4, "the two holes between 1 and 4 stay");
+        assert_eq!(plan.end_arrived(FileIndex::new(0)), 0, "once");
+        assert_eq!(plan.end_arrived(FileIndex::new(1)), 2);
+        assert_eq!(
+            plan.segments_total, 4,
+            "a skipped volume was never in the total"
+        );
+        assert_eq!(plan.end_arrived(FileIndex::new(9)), 0, "not in the NZB");
     }
 }

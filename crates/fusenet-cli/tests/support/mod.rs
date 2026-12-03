@@ -549,3 +549,21 @@ pub fn nzb_larger_than_the_disk_at(dir: &std::path::Path) -> Vec<u8> {
     nzb.push_str("</segments>\n</file>\n</nzb>\n");
     nzb.into_bytes()
 }
+
+/// `nzb` with every subject's `(1/N)` total raised by `extra`, as a poster whose subjects
+/// count more articles than it posted writes them.
+pub fn with_subject_totals_raised(nzb: &str, extra: u32) -> String {
+    let raised: Vec<String> = nzb
+        .lines()
+        .map(|line| {
+            let Some((head, rest)) = line.split_once(" yEnc (1/") else {
+                return line.to_owned();
+            };
+            let (total, tail) = rest.split_once(')').unwrap();
+            let total: u32 = total.parse().unwrap();
+            format!("{head} yEnc (1/{}){tail}", total + extra)
+        })
+        .collect();
+    assert_ne!(raised.join("\n"), nzb.trim_end());
+    raised.join("\n")
+}

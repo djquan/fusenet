@@ -135,7 +135,7 @@ fn totals(nzb: &Nzb) -> Vec<String> {
         format!("  segments: {segments}"),
         format!("  bytes: {bytes} ({})", human_size(bytes)),
         format!("  par2 recovery blocks: {blocks}"),
-        format!("  missing segments: {gaps}"),
+        format!("  unlisted segments: {gaps}"),
     ]
 }
 

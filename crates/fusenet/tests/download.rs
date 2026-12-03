@@ -115,37 +115,68 @@ async fn the_report_names_each_file_in_nzb_order_with_its_size_and_kind() {
     assert!(report.files.iter().all(|file| file.path.is_file()));
 }
 
+/// dod2-repair: three payload files, the index `post.par2` (file 3) and volumes of 1, 2, 4 and
+/// 8 blocks (files 4 to 7).
+fn post_with_a_par2_set() -> ArticleSource {
+    fixture("dod2-repair", &[])
+}
+
 #[tokio::test]
 async fn recovery_volumes_are_skipped_unless_the_job_wants_everything() {
-    let rig = Rig::plain(post_with_par2()).await;
-    let volume = rig.ids_of(2);
+    let rig = Rig::plain(post_with_a_par2_set()).await;
     let (result, events) = rig.run_observed(PostProcess::Unpack).await;
     let report = result.unwrap();
-    assert_eq!(
-        report.files.len(),
-        2,
-        "the payload; the PAR2 file is an intermediate"
-    );
-    assert!(!rig.output("movie.par2").exists());
-    assert!(!rig.output("movie.vol000+02.par2").exists());
-    for id in &volume {
-        assert_eq!(rig.server.stats().body_count(id), 0, "{id}");
+    assert_eq!(report.files.len(), 3, "the payload; the PAR2 files are not");
+    for file in 4..8 {
+        for id in rig.ids_of(file) {
+            assert_eq!(rig.server.stats().body_count(&id), 0, "{id}");
+        }
     }
-    assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].file, FileIndex::new(2));
-    assert_eq!(report.skipped[0].recovery_blocks, 2);
+    let skipped: Vec<(FileIndex, u32, Option<&str>)> = report
+        .skipped
+        .iter()
+        .map(|file| (file.file, file.recovery_blocks, file.name_guess.as_deref()))
+        .collect();
     assert_eq!(
-        report.skipped[0].name_guess.as_deref(),
-        Some("movie.vol000+02.par2")
+        skipped,
+        [
+            (FileIndex::new(4), 1, Some("post.vol00+1.par2")),
+            (FileIndex::new(5), 2, Some("post.vol01+2.par2")),
+            (FileIndex::new(6), 4, Some("post.vol03+4.par2")),
+            (FileIndex::new(7), 8, Some("post.vol07+8.par2")),
+        ]
     );
+    assert!(warnings(&events).is_empty(), "{events:?}");
+    for file in 0..3 {
+        let name = &rig.source_names()[file];
+        assert_eq!(
+            sha256_file(&rig.output(name)),
+            expected(&rig, file),
+            "{name}"
+        );
+    }
+    assert_eq!(report.removed, ["post.par2"]);
+}
+
+#[tokio::test]
+async fn an_index_that_describes_no_set_has_a_volume_fetched_in_its_place_before_giving_up() {
+    let rig = Rig::plain(post_with_par2()).await;
+    let (result, events) = rig.run_observed(PostProcess::Unpack).await;
+    let report = result.unwrap();
+    for id in &rig.ids_of(2) {
+        assert_eq!(rig.server.stats().body_count(id), 1, "{id}");
+    }
+    assert!(report.skipped.is_empty());
     assert_eq!(
         warnings(&events),
         [JobWarning::NoUsableRecoveryData],
-        "the post's PAR2 file is noise, so nothing could be verified"
+        "the post's PAR2 files are noise, so nothing could be verified"
     );
     assert_eq!(report.files[0].file, Some(FileIndex::new(0)));
     assert_eq!(sha256_file(&rig.output("movie.mkv")), expected(&rig, 0));
-    assert_eq!(report.removed, ["movie.par2"]);
+    let mut removed = report.removed.clone();
+    removed.sort();
+    assert_eq!(removed, ["movie.par2", "movie.vol000+02.par2"]);
 }
 
 #[tokio::test]
@@ -170,9 +201,9 @@ async fn one_connection_fetches_the_par2_index_then_the_payload_in_order_and_vol
 
 #[tokio::test]
 async fn without_download_only_the_volumes_are_not_even_asked_for() {
-    let rig = Rig::start(post_with_par2(), Faults::default(), false, 1).await;
+    let rig = Rig::start(post_with_a_par2_set(), Faults::default(), false, 1).await;
     rig.run(PostProcess::Repair).await.unwrap();
-    let want: Vec<String> = [rig.ids_of(1), rig.ids_of(0), rig.ids_of(3)].concat();
+    let want: Vec<String> = [rig.ids_of(3), rig.ids_of(0), rig.ids_of(1), rig.ids_of(2)].concat();
     assert_eq!(rig.server.stats().body_order, want);
 }
 
@@ -742,6 +773,109 @@ async fn an_nzb_that_leaves_out_the_last_segment_without_saying_so_leaves_a_hole
             uncovered: true
         })
     );
+}
+
+/// The source's NZB with every subject's `(1/N)` total raised by `extra`.
+fn with_subject_totals_raised(rig: &Rig, extra: u32) -> Vec<u8> {
+    let nzb = String::from_utf8(rig.nzb()).unwrap();
+    let raised: Vec<String> = nzb
+        .lines()
+        .map(|line| {
+            let Some((head, rest)) = line.split_once(" yEnc (1/") else {
+                return line.to_owned();
+            };
+            let (total, tail) = rest.split_once(')').unwrap();
+            let total: u32 = total.parse().unwrap();
+            format!("{head} yEnc (1/{}){tail}", total + extra)
+        })
+        .collect();
+    raised.join("\n").into_bytes()
+}
+
+#[tokio::test]
+async fn segments_a_subject_total_promises_past_the_end_of_a_whole_file_are_not_missing() {
+    let source = files_source(&[("a.bin", 450_000), ("b.bin", 250_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let overstated = with_subject_totals_raised(&rig, 4);
+    let (result, events) = rig
+        .run_nzb_observed(overstated.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (0, 0));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::InconsistentFileLayout { .. })),
+        "{events:?}"
+    );
+    assert_all_files_identical(&rig);
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let report = rig
+        .run_nzb_observed(overstated, PostProcess::Unpack)
+        .await
+        .0
+        .unwrap();
+    assert_eq!(report.missing_segments(), 0);
+    assert_all_files_identical(&rig);
+}
+
+#[tokio::test]
+async fn an_incomplete_job_counts_only_the_segments_its_articles_did_not_disprove() {
+    let source = files_source(&[("a.bin", 450_000), ("b.bin", 250_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: [source.message_id(1, 2)].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+    )
+    .await;
+    let overstated = with_subject_totals_raised(&rig, 4);
+    let (result, _) = rig.run_nzb_observed(overstated, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            ..
+        } => assert_eq!(
+            (missing_segments, total_segments),
+            (1, 5 + 3),
+            "both files' last articles reach their ends, so no segment past them is missing"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_tail_the_subject_total_promises_and_the_nzb_leaves_out_is_still_missing() {
+    let source = files_source(&[("a.bin", 500_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let cut = without_segments_containing(&rig.nzb(), &source.message_id(0, 5));
+    let (result, events) = rig
+        .run_nzb_observed(cut.clone(), PostProcess::DownloadOnly)
+        .await;
+    let report = result.unwrap();
+    assert_eq!((report.unlisted_segments, report.missing.len()), (1, 0));
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::InconsistentFileLayout { .. })),
+        "the subject's total accounts for the hole: {events:?}"
+    );
+    let _ = std::fs::remove_dir_all(rig.scratch.out());
+    let _ = std::fs::remove_dir_all(rig.scratch.work());
+    let (result, _) = rig.run_nzb_observed(cut, PostProcess::Unpack).await;
+    match result.unwrap_err() {
+        JobError::Incomplete {
+            missing_segments,
+            total_segments,
+            ..
+        } => assert_eq!((missing_segments, total_segments), (1, 5)),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

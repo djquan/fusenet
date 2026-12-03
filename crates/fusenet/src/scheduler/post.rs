@@ -28,7 +28,7 @@ impl Scheduler {
                         "fetching recovery volumes"
                     );
                     let arrived = self.fetch_volumes(&volumes).await?;
-                    processor.volumes_arrived(arrived);
+                    processor.volumes_arrived(arrived, self.job.plan.segments_total);
                 }
             }
         }
@@ -121,6 +121,7 @@ impl Scheduler {
                 None => absent.push(AbsentFile {
                     name: plan.nzb.files[position].name_guess.clone(),
                     segments: entry.segments.saturating_add(entry.gaps),
+                    par2: plan.nzb.files[position].kind != FileKind::Payload,
                 }),
             }
         }

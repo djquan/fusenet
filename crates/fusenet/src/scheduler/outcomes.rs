@@ -254,6 +254,11 @@ impl Scheduler {
         if asked_again {
             return Ok(());
         }
+        if layout::reaches_end(&self.files[file.index()].placed, leader, size) {
+            let disproved = self.job.plan.end_arrived(file);
+            self.counters.segments_missing =
+                self.counters.segments_missing.saturating_sub(disproved);
+        }
         let mut holes = Vec::new();
         if self.files[file.index()].remaining == 0 {
             self.check_layout(file, leader, size);

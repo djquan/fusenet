@@ -74,7 +74,7 @@ expect "text stdout: three recovery volumes (11 blocks) were left on the server"
   grep -qx 'Left 3 PAR2 recovery volumes (11 blocks) on the server; nothing needed them' "$t/stdout.txt"
 expect "text stderr names the plan" grep -qx 'repair needs 4 recovery blocks; the post offers 15' "$t/stderr.txt"
 expect "text stderr names the stages: fetching the recovery volume, repairing" \
-  sh -c "grep -qx 'fetching the recovery volumes the repair needs' '$t/stderr.txt' && grep -qx 'repairing' '$t/stderr.txt'"
+  sh -c "grep -qx 'fetching PAR2 recovery volumes' '$t/stderr.txt' && grep -qx 'repairing' '$t/stderr.txt'"
 expect "text mode wrote the same bytes" tree_equals_expected "$out"
 "$here/reset.sh" "$RUN"
 finish

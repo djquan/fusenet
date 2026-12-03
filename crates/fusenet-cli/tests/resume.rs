@@ -310,3 +310,125 @@ async fn a_journal_cut_in_a_record_or_with_a_flipped_bit_is_discarded_and_the_jo
         assert_identical(&rig);
     }
 }
+
+/// Runs `fusenet download --json <flags>`, sends Ctrl-C at the first event `stop_at` matches,
+/// gives the server `faults`, and runs the same command again. Returns the second run.
+async fn interrupted_then_rerun(
+    rig: &Rig,
+    flags: &[&str],
+    faults: Faults,
+    stop_at: impl Fn(&Json) -> bool + Send + 'static,
+) -> Run {
+    let config = rig.config(&rig.setup());
+    let args = rig.download_args(&config, flags);
+    let first = tokio::task::spawn_blocking({
+        let args = args.clone();
+        move || {
+            follow(args, |event| {
+                if stop_at(event) {
+                    Signal::Interrupt
+                } else {
+                    Signal::Continue
+                }
+            })
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(first.code, Some(130), "{:?}", first.events);
+    rig.server.set_faults(faults);
+    run_binary(args, Vec::new()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn segments_a_subject_total_promises_past_a_file_s_end_are_dropped_once_across_a_resume() {
+    let source = files_source(&[("a.bin", 500_000), ("b.bin", 3_000_000)], 50_000);
+    let rig = Rig::start(source, slow(1_000_000), false).await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    std::fs::write(rig.scratch.nzb(), with_subject_totals_raised(&nzb, 3)).unwrap();
+    let second = interrupted_then_rerun(&rig, &["--download-only"], Faults::default(), |event| {
+        event.event() == "progress" && event.get("bytes_done").uint() >= 1_500_000
+    })
+    .await;
+    assert_eq!(second.code(), 0, "{}", second.stdout());
+    assert_identical(&rig);
+    let events = second.events();
+    let resumed = resumed_segments(&events).expect("the second run says it resumed");
+    assert!(
+        resumed >= 10,
+        "a.bin was whole when the first run stopped: {resumed} segments kept"
+    );
+    for progress in events.iter().filter(|event| event.event() == "progress") {
+        let (total, missing) = (
+            progress.get("segments_total").uint(),
+            progress.get("segments_missing").uint(),
+        );
+        assert!(
+            (70..=76).contains(&total) && total - missing == 70,
+            "the 6 segments the subjects promise past the files' ends leave the count as each \
+             end is seen, and only once: {progress:?}"
+        );
+    }
+    let done = second.last_event();
+    assert_eq!(done.event(), "completed");
+    assert_eq!(done.get("exit_code").uint(), 0);
+    assert_eq!(done.get("unlisted_segments").uint(), 0);
+    assert!(done.get("missing").arr().is_empty());
+    assert_eq!(done.get("resumed_segments").uint(), resumed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_volume_fetched_in_a_lost_index_s_place_is_fetched_with_the_post_on_the_rerun() {
+    let case = "dod2-repair";
+    let source = fixture_source(case, PART);
+    let mut missing = ids_of_named(&source, "post.par2");
+    missing.push(id_of(&source, "alpha.bin", 3));
+    let lost = Faults {
+        missing: missing.into_iter().collect(),
+        ..Faults::default()
+    };
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            latency: Some(Duration::from_millis(200)),
+            ..lost.clone()
+        },
+        false,
+    )
+    .await;
+    let second = interrupted_then_rerun(&rig, &[], lost, |event| {
+        event.event() == "state"
+            && event.get("from").str() == "verifying"
+            && event.get("to").str() == "downloading"
+    })
+    .await;
+    assert_eq!(second.code(), 0, "{}", second.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    let transitions: Vec<String> = second
+        .events()
+        .iter()
+        .filter(|event| event.event() == "state")
+        .map(|event| format!("{}>{}", event.get("from").str(), event.get("to").str()))
+        .collect();
+    assert_eq!(
+        transitions,
+        [
+            "queued>downloading",
+            "downloading>verifying",
+            "verifying>downloading",
+            "downloading>verifying",
+            "verifying>repairing",
+            "repairing>completed"
+        ],
+        "the rerun fetches the stand-in with the post, and goes back only for the block repair needs"
+    );
+    let done = second.last_event();
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+    let skipped: Vec<&str> = done
+        .get("skipped")
+        .arr()
+        .iter()
+        .map(|file| file.get("name").str())
+        .collect();
+    assert_eq!(skipped, ["post.vol03+4.par2", "post.vol07+8.par2"]);
+}
