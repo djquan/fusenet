@@ -530,7 +530,7 @@ impl PostProcessor {
     /// A file that PAR2 does not describe is vouched for by its articles alone. If any of its
     /// articles is missing, nothing can say whether it is right, and nothing can repair it.
     /// PAR2 files are never payload, so none needs vouching for. What became of the files the
-    /// download got nothing of is [`absent::sort`]'s to say.
+    /// download got nothing of is [`absent::unrebuilt`]'s to say.
     fn check_every_file_is_vouched_for(&mut self, observe: &Observe<'_>) -> Result<(), JobError> {
         let recovery = match &self.par2 {
             Par2State::Loaded(recovery) => Some(recovery),
@@ -555,7 +555,7 @@ impl PostProcessor {
             .iter()
             .map(|file| Some(file.name.as_str()))
             .chain(self.skipped.iter().map(|file| file.name_guess.as_deref()));
-        let unrebuilt = absent::sort(&self.absent, &made, others, recovery.is_some());
+        let unrebuilt = absent::unrebuilt(&self.absent, &made, others, recovery.is_some());
         let missing = self
             .held
             .iter()

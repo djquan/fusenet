@@ -62,14 +62,15 @@ pub(super) struct Unrebuilt<'a> {
     pub(super) unexplained: Vec<&'a AbsentFile>,
 }
 
-/// Sorts the `absent` files by the states in the module's diagram.
+/// The `absent` files that are not rebuilt and do not name themselves PAR2 files, sorted by the
+/// states in the module's diagram.
 ///
 /// `made` holds the set's names of the files repair made, `others` the names of the post's
 /// other files, held or skipped, and `set_loaded` says whether a recovery set was found. An
 /// absent file is paired with a made one by name first: the last path component, named as it
 /// would be on disk, ignoring ASCII case. Each made file pairs with one absent file. Those left
 /// over pair one to one in NZB order, since an obfuscated post's names say nothing.
-pub(super) fn sort<'a, 'b>(
+pub(super) fn unrebuilt<'a, 'b>(
     absent: &'a [AbsentFile],
     made: &[&str],
     others: impl IntoIterator<Item = Option<&'b str>>,
@@ -131,36 +132,32 @@ mod tests {
         let absent = [lost("extra.nfo", 2), lost("Beta.bin", 9)];
         let others = named(&["alpha.bin", "post.par2"]);
         for made in ["CD1/beta.bin", "CD1\\BETA.BIN", "beta.bin"] {
-            let unrebuilt = sort(&absent, &[made], others.clone(), true);
-            assert_eq!(unrebuilt.missing, 2, "{made}: only extra.nfo is missing");
-            assert!(unrebuilt.unexplained.is_empty());
+            let left = unrebuilt(&absent, &[made], others.clone(), true);
+            assert_eq!(left.missing, 2, "{made}: only extra.nfo is missing");
+            assert!(left.unexplained.is_empty());
         }
     }
 
     #[test]
     fn a_made_file_pairs_with_one_absent_file_only() {
         let absent = [lost("beta.bin", 9), lost("beta.bin", 5), lost("0a1b2c", 1)];
-        let unrebuilt = sort(&absent, &["beta.bin"], named(&["post.par2"]), true);
-        assert_eq!(unrebuilt.missing, 5 + 1);
+        let left = unrebuilt(&absent, &["beta.bin"], named(&["post.par2"]), true);
+        assert_eq!(left.missing, 5 + 1);
     }
 
     #[test]
     fn absent_files_left_unpaired_by_name_pair_one_to_one_in_nzb_order() {
         let absent = [lost("0a1b2c", 3), lost("0d0e0f", 4), lost("101112", 5)];
-        let unrebuilt = sort(
+        let left = unrebuilt(
             &absent,
             &["beta.bin", "gamma.txt"],
             named(&["3c4d5e"]),
             true,
         );
-        assert_eq!(unrebuilt.missing, 0);
-        let left: Vec<u32> = unrebuilt
-            .unexplained
-            .iter()
-            .map(|file| file.segments)
-            .collect();
+        assert_eq!(left.missing, 0);
+        let unexplained: Vec<u32> = left.unexplained.iter().map(|file| file.segments).collect();
         assert_eq!(
-            left,
+            unexplained,
             [5],
             "the post hides its PAR2 names, so the last is unexplained"
         );
@@ -173,13 +170,10 @@ mod tests {
             lost("post.vol00+1.par2", 2),
             lost("b.bin", 3),
         ];
-        let unrebuilt = sort(&absent, &["b.bin"], named(&["a.bin"]), true);
-        assert_eq!(unrebuilt.missing, 0);
-        let unrebuilt = sort(&absent, &[], named(&["a.bin"]), false);
-        assert_eq!(
-            unrebuilt.missing, 3,
-            "without a set, b.bin alone is missing"
-        );
+        let left = unrebuilt(&absent, &["b.bin"], named(&["a.bin"]), true);
+        assert_eq!(left.missing, 0);
+        let left = unrebuilt(&absent, &[], named(&["a.bin"]), false);
+        assert_eq!(left.missing, 3, "without a set, b.bin alone is missing");
     }
 
     #[test]
@@ -193,19 +187,19 @@ mod tests {
             },
         ];
         let hidden = named(&["3c4d5e", "6f7081"]);
-        let unrebuilt = sort(&absent, &[], hidden.clone(), true);
-        assert_eq!(unrebuilt.missing, 0);
-        assert_eq!(unrebuilt.unexplained.len(), 2);
+        let left = unrebuilt(&absent, &[], hidden.clone(), true);
+        assert_eq!(left.missing, 0);
+        assert_eq!(left.unexplained.len(), 2);
 
-        assert_eq!(sort(&absent, &[], hidden, false).missing, 5, "no set");
+        assert_eq!(unrebuilt(&absent, &[], hidden, false).missing, 5, "no set");
         assert_eq!(
-            sort(&absent, &[], named(&["3c4d5e", "post.vol00+1.par2"]), true).missing,
+            unrebuilt(&absent, &[], named(&["3c4d5e", "post.vol00+1.par2"]), true).missing,
             5,
             "a held or skipped file names itself PAR2"
         );
         let with_named_par2 = [lost("0a1b2c", 2), lost("post.par2", 1)];
         assert_eq!(
-            sort(&with_named_par2, &[], named(&["3c4d5e"]), true).missing,
+            unrebuilt(&with_named_par2, &[], named(&["3c4d5e"]), true).missing,
             2,
             "an absent file names itself PAR2"
         );
@@ -214,6 +208,6 @@ mod tests {
     #[test]
     fn a_name_with_an_extension_is_missing_payload_even_in_a_post_that_hides_par2_names() {
         let absent = [lost("extra.nfo", 2)];
-        assert_eq!(sort(&absent, &[], named(&["3c4d5e"]), true).missing, 2);
+        assert_eq!(unrebuilt(&absent, &[], named(&["3c4d5e"]), true).missing, 2);
     }
 }
