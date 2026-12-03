@@ -135,6 +135,34 @@ fn encrypted_headers_need_the_password_to_open() {
     }
 }
 
+/// The archive goes on with the keys the set derived while it put the volumes in order, and
+/// those are for the set's password, not the archive's.
+#[test]
+fn an_archive_reads_encrypted_headers_with_its_own_password_not_the_sets() {
+    let files = || {
+        case_files("rar5-encrypted-headers-multivolume")
+            .iter()
+            .map(|p| File::open(p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let set = VolumeSet::new(files(), Some("secret")).unwrap();
+    assert!(matches!(
+        Archive::open(set, &options(Some("wrong"))),
+        Err(RarError::WrongPassword)
+    ));
+    let set = VolumeSet::new(files(), Some("secret")).unwrap();
+    assert!(matches!(
+        Archive::open(set, &options(None)),
+        Err(RarError::PasswordRequired)
+    ));
+    let set = VolumeSet::new(files(), Some("secret")).unwrap();
+    let mut archive = Archive::open(set, &options(Some("secret"))).unwrap();
+    archive.list_all().unwrap();
+    for index in 0..archive.entries().len() {
+        assert!(extract(&mut archive, index).0.is_ok(), "{index}");
+    }
+}
+
 // ---- records that cannot be honoured --------------------------------------------------------
 
 /// A file encryption record: version, flags, KDF count, salt, IV, and an optional check value.

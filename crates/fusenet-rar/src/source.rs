@@ -33,6 +33,13 @@ pub trait VolumeSource {
     ///
     /// Whatever stops the source from producing the volume; it comes back as [`RarError::Io`].
     fn volume(&mut self, number: u32) -> io::Result<Option<&mut Self::Reader>>;
+
+    /// The keys the source derived while it read the volumes' headers, which the archive goes
+    /// on with so that it derives none of them again. Only [`VolumeSet`] reads headers.
+    #[doc(hidden)]
+    fn keys(&mut self) -> KeyCache {
+        KeyCache::default()
+    }
 }
 
 /// Volumes that are all at hand, put in order by what their headers say.
@@ -42,6 +49,7 @@ pub trait VolumeSource {
 #[derive(Debug)]
 pub struct VolumeSet<R> {
     volumes: Vec<R>,
+    keys: KeyCache,
 }
 
 impl<R: Read + Seek> VolumeSet<R> {
@@ -98,7 +106,7 @@ impl<R: Read + Seek> VolumeSet<R> {
             .iter()
             .filter_map(|&(_, index)| slots[index].take())
             .collect();
-        Ok(Self { volumes })
+        Ok(Self { volumes, keys })
     }
 }
 
@@ -107,5 +115,9 @@ impl<R: Read + Seek> VolumeSource for VolumeSet<R> {
 
     fn volume(&mut self, number: u32) -> io::Result<Option<&mut R>> {
         Ok(self.volumes.get_mut(number as usize))
+    }
+
+    fn keys(&mut self) -> KeyCache {
+        std::mem::take(&mut self.keys)
     }
 }

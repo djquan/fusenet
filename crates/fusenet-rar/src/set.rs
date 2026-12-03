@@ -76,6 +76,7 @@ pub(crate) struct Set<S: VolumeSource> {
 impl<S: VolumeSource> Set<S> {
     /// Reads the headers of volume 0 as far as its first entry.
     pub(crate) fn open(mut source: S, options: &OpenOptions) -> Result<Self, RarError> {
+        let keys = source.keys();
         let (format, headers) = {
             let reader = source
                 .volume(0)?
@@ -85,7 +86,7 @@ impl<S: VolumeSource> Set<S> {
         let mut set = Self {
             source,
             password: options.password.as_deref().map(Password::new),
-            keys: KeyCache::default(),
+            keys,
             dictionary_cap: options.dictionary_cap,
             format,
             read: 0,

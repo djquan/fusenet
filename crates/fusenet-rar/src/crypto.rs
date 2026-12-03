@@ -4,6 +4,8 @@
 //! differ only in iteration count: `2^n` for the AES key, `2^n + 16` for the checksum key and
 //! `2^n + 32` for the password check value, where `n` is the record's KDF count.
 
+use std::fmt;
+
 use aes::Aes256;
 use aes::cipher::{Block, BlockModeDecrypt, KeyIvInit};
 use hmac::{Hmac, KeyInit, Mac};
@@ -19,6 +21,7 @@ const MAX_PASSWORD_UNITS: usize = 127;
 type Salt = [u8; 16];
 
 /// A password as RAR hashes it: UTF-8, cut to the first 127 UTF-16 code units.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Password(Vec<u8>);
 
 impl Password {
@@ -109,24 +112,40 @@ fn derive(password: &Password, salt: &Salt, log2: u8) -> Keys {
 
 /// Small memo of derived keys: archives reuse one salt across many records, and derivation is
 /// the only slow step. Bounded so a hostile archive with a salt per entry cannot grow it.
+///
+/// One cache serves a whole set, from the reading that puts its volumes in order to the last
+/// extraction, so it is keyed by the password as well. It is `pub` only so that
+/// [`VolumeSource::keys`](crate::VolumeSource::keys) can hand it over; outside the crate no
+/// path names it.
 #[derive(Default)]
-pub(crate) struct KeyCache {
-    derived: Vec<((u8, Salt), Keys)>,
+pub struct KeyCache {
+    derived: Vec<((Password, u8, Salt), Keys)>,
 }
 
 const CACHE_LIMIT: usize = 8;
 
+impl fmt::Debug for KeyCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeyCache")
+            .field("derived", &self.derived.len())
+            .finish()
+    }
+}
+
 impl KeyCache {
     fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Keys {
-        let key = (log2, *salt);
-        if let Some((_, keys)) = self.derived.iter().find(|(k, _)| *k == key) {
+        let found = self
+            .derived
+            .iter()
+            .find(|((p, l, s), _)| p == password && *l == log2 && s == salt);
+        if let Some((_, keys)) = found {
             return *keys;
         }
         let keys = derive(password, salt, log2);
         if self.derived.len() == CACHE_LIMIT {
             self.derived.remove(0);
         }
-        self.derived.push((key, keys));
+        self.derived.push(((password.clone(), log2, *salt), keys));
         keys
     }
 
