@@ -364,6 +364,36 @@ fn one_block_short_is_not_repairable() {
 }
 
 #[test]
+fn blocks_whose_exponent_the_format_cannot_use_are_not_available() {
+    let built = sample();
+    let volume = built.volume_of(&[0, 65534, 65535, 70000, u32::MAX]);
+    let set = RecoverySet::from_scans([scan_bytes(&volume)]).unwrap();
+    let mut hurt = built.file("c.dat").data.clone();
+    for at in [10, 1010, 2010] {
+        hurt[at] ^= 1;
+    }
+    let report = set
+        .verify(readers(
+            &built,
+            &[
+                ("a.bin", Some(built.file("a.bin").data.clone())),
+                ("b.txt", Some(built.file("b.txt").data.clone())),
+                ("c.dat", Some(hurt)),
+            ],
+        ))
+        .unwrap();
+    assert_eq!((report.blocks_needed, report.blocks_available), (3, 2));
+    assert!(!report.repairable());
+    assert!(matches!(
+        set.plan_repair(&report),
+        Err(fusenet_par2::RepairError::Unrepairable {
+            needed: 3,
+            available: 2
+        })
+    ));
+}
+
+#[test]
 fn files_the_caller_leaves_out_are_missing() {
     let built = sample();
     let set = set_of(&built, 0);
