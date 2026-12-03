@@ -919,8 +919,9 @@ mod tests {
         growth: &Arc<Growth>,
         n: usize,
     ) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
-        let mut reader = GrowingReader::new(Arc::clone(growth));
+        let growth = Arc::clone(growth);
         std::thread::spawn(move || {
+            let mut reader = GrowingReader::open(growth)?.expect("not whole yet");
             let mut bytes = vec![0; n];
             io::Read::read_exact(&mut reader, &mut bytes).map(|()| bytes)
         })
@@ -944,7 +945,7 @@ mod tests {
             .await;
         assert_eq!(reading.join().unwrap().unwrap(), b"helloworld");
 
-        let mut reader = GrowingReader::new(Arc::clone(&growth));
+        let mut reader = GrowingReader::open(Arc::clone(&growth)).unwrap().unwrap();
         assert_eq!(
             io::Seek::seek(&mut reader, io::SeekFrom::End(0)).unwrap(),
             10
@@ -956,6 +957,7 @@ mod tests {
             "the end is the length the first article said"
         );
         assert!(!growth.is_whole(), "not final until finalized");
+        io::Seek::seek(&mut reader, io::SeekFrom::Start(0)).unwrap();
 
         live.tell(WriterCommand::Finalize {
             file: FileIndex::new(0),
@@ -964,11 +966,15 @@ mod tests {
         })
         .await;
         assert!(growth.is_whole());
-        let reading = read_on_a_thread(&growth, 10);
+        let mut all = Vec::new();
+        io::Read::read_to_end(&mut reader, &mut all).unwrap();
         assert_eq!(
-            reading.join().unwrap().unwrap(),
-            b"helloworld",
-            "the file read after it was moved into place"
+            all, b"helloworld",
+            "a reader that began while the file grew reads it after it was moved into place"
+        );
+        assert!(
+            GrowingReader::open(growth).unwrap().is_none(),
+            "a whole file is opened where it was moved"
         );
     }
 

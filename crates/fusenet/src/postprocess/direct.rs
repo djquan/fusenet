@@ -485,23 +485,29 @@ impl VolumeSource for Arrivals {
             return Ok(None);
         }
         if self.open.as_ref().is_none_or(|(open, _)| *open != number) {
-            if let Some(growth) = self.growing.get(&number) {
-                let reader = GrowingReader::new(Arc::clone(growth));
-                self.open = Some((number, Volume::Growing(reader)));
-                return Ok(self.open.as_mut().map(|(_, reader)| reader));
-            }
-            while !self.paths.contains_key(&number) {
-                match self.coming.recv() {
-                    Ok(arrival) => {
-                        self.paths.insert(arrival.number, arrival.path);
-                    }
-                    Err(_) => return Ok(None),
-                }
-            }
-            let Some(path) = self.paths.get(&number) else {
-                return Ok(None);
+            self.open = None;
+            let growing = match self.growing.get(&number) {
+                Some(growth) => GrowingReader::open(Arc::clone(growth))?,
+                None => None,
             };
-            self.open = Some((number, Volume::Whole(BufReader::new(File::open(path)?))));
+            let volume = match growing {
+                Some(reader) => Volume::Growing(reader),
+                None => {
+                    while !self.paths.contains_key(&number) {
+                        match self.coming.recv() {
+                            Ok(arrival) => {
+                                self.paths.insert(arrival.number, arrival.path);
+                            }
+                            Err(_) => return Ok(None),
+                        }
+                    }
+                    let Some(path) = self.paths.get(&number) else {
+                        return Ok(None);
+                    };
+                    Volume::Whole(BufReader::new(File::open(path)?))
+                }
+            };
+            self.open = Some((number, volume));
         }
         Ok(self.open.as_mut().map(|(_, reader)| reader))
     }
@@ -1019,16 +1025,23 @@ mod tests {
     }
 
     /// Starts the unpacker on the stored fixture, whose four volumes are all read as they are
-    /// written and all written, and waits for it to end. The volumes in `finalized` are whole.
+    /// written and all written, and waits for it to end. The volumes in `finalized` are whole,
+    /// and reported so.
     fn read_while_written(scratch: &Path, finalized: &[u32]) -> DirectUnpack {
+        let mut arrived = Vec::new();
         let growing: Vec<(u32, Arc<Growth>)> = (0..4)
             .map(|number| {
                 let path = fixture(STORED, &format!("archive.part{}.rar", number + 1));
                 let len = fs::metadata(&path).unwrap().len();
                 let growth = Arc::new(Growth::default());
-                growth.opened(Arc::new(File::open(path).unwrap()), len, len);
+                growth.opened(Arc::new(File::open(&path).unwrap()), len, len);
                 if finalized.contains(&number) {
                     growth.whole();
+                    arrived.push(Arrival {
+                        number,
+                        file: file(number),
+                        path,
+                    });
                 }
                 (number, growth)
             })
@@ -1043,7 +1056,7 @@ mod tests {
                 dictionary_cap: u64::MAX,
                 remaining: 0,
             },
-            Vec::new(),
+            arrived,
             growing,
             events,
             Permits::new(),

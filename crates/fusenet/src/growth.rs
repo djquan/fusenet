@@ -14,6 +14,9 @@
 //!  finalizes, every byte once ─▶ Whole                    ──▶ reads to the end
 //! ```
 //!
+//! A reader reads through the handle the writer had open when the reader began, so a whole file
+//! keeps no handle of its own: one that nobody reads yet is opened where the writer moved it.
+//!
 //! The writer never waits for a reader: it holds the lock only to store the prefix, and a reader
 //! holds it only to look, never while it reads the file.
 
@@ -42,7 +45,7 @@ enum State {
         prefix: u64,
     },
     /// Every byte is written exactly once and the file is final at `len` bytes.
-    Whole { file: Arc<File>, len: u64 },
+    Whole { len: u64 },
     /// What was written may change, or the rest of it may never come.
     Spoiled,
 }
@@ -74,8 +77,8 @@ impl Growth {
     /// first article said.
     pub(crate) fn whole(&self) {
         let mut state = self.lock();
-        if let State::Growing { file, len, .. } = std::mem::take(&mut *state) {
-            *state = State::Whole { file, len };
+        if let State::Growing { len, .. } = std::mem::take(&mut *state) {
+            *state = State::Whole { len };
         } else {
             *state = State::Spoiled;
         }
@@ -95,19 +98,33 @@ impl Growth {
         matches!(*self.lock(), State::Whole { .. })
     }
 
-    /// Waits until byte `pos` may be read, or is past the end. Returns the file and how far it
-    /// may be read from `pos`.
-    fn readable(&self, pos: u64) -> io::Result<(Arc<File>, u64)> {
+    /// Waits until the writer has opened the file. Its handle while the file grows, or `None`
+    /// once it is whole.
+    fn handle(&self) -> io::Result<Option<Arc<File>>> {
         let mut state = self.lock();
         loop {
             match &*state {
-                State::Growing { file, prefix, .. } if pos < *prefix => {
-                    return Ok((Arc::clone(file), *prefix));
-                }
-                State::Growing { file, len, .. } | State::Whole { file, len } if pos >= *len => {
-                    return Ok((Arc::clone(file), *len));
-                }
-                State::Whole { file, len } => return Ok((Arc::clone(file), *len)),
+                State::Growing { file, .. } => return Ok(Some(Arc::clone(file))),
+                State::Whole { .. } => return Ok(None),
+                State::Spoiled => return Err(spoiled()),
+                State::Unopened => {}
+            }
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Waits until byte `pos` may be read, or is past the end. Returns how far the file may be
+    /// read from `pos`.
+    fn readable(&self, pos: u64) -> io::Result<u64> {
+        let mut state = self.lock();
+        loop {
+            match &*state {
+                State::Growing { prefix, .. } if pos < *prefix => return Ok(*prefix),
+                State::Growing { len, .. } if pos >= *len => return Ok(*len),
+                State::Whole { len } => return Ok(*len),
                 State::Spoiled => return Err(spoiled()),
                 State::Unopened | State::Growing { .. } => {}
             }
@@ -123,7 +140,7 @@ impl Growth {
         let mut state = self.lock();
         loop {
             match &*state {
-                State::Growing { len, .. } | State::Whole { len, .. } => return Ok(*len),
+                State::Growing { len, .. } | State::Whole { len } => return Ok(*len),
                 State::Spoiled => return Err(spoiled()),
                 State::Unopened => {}
             }
@@ -143,12 +160,19 @@ fn spoiled() -> io::Error {
 /// file's first article said.
 pub(crate) struct GrowingReader {
     growth: Arc<Growth>,
+    file: Arc<File>,
     pos: u64,
 }
 
 impl GrowingReader {
-    pub(crate) fn new(growth: Arc<Growth>) -> Self {
-        Self { growth, pos: 0 }
+    /// Waits until the writer has opened the file, and reads it through the writer's handle.
+    /// `None` when the file is whole already: it is read where the writer moved it.
+    pub(crate) fn open(growth: Arc<Growth>) -> io::Result<Option<Self>> {
+        Ok(growth.handle()?.map(|file| Self {
+            growth,
+            file,
+            pos: 0,
+        }))
     }
 }
 
@@ -157,12 +181,12 @@ impl Read for GrowingReader {
         if out.is_empty() {
             return Ok(0);
         }
-        let (file, end) = self.growth.readable(self.pos)?;
+        let end = self.growth.readable(self.pos)?;
         let Some(left) = end.checked_sub(self.pos).filter(|&left| left > 0) else {
             return Ok(0);
         };
         let n = usize::try_from(left).map_or(out.len(), |left| left.min(out.len()));
-        read_exact_at(&file, &mut out[..n], self.pos)?;
+        read_exact_at(&self.file, &mut out[..n], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }
