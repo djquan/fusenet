@@ -435,6 +435,49 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_rerun_takes_back_what_the_job_placed_but_not_a_file_someone_put_in_its_way() {
+        let base = scratch("in-the-way");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let target = base.join("out");
+        let asked = std::cell::Cell::new(0);
+        let someone_writes_b = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::write(target.join("b"), b"U").unwrap();
+            }
+            false
+        };
+        let Err(PublishError::Failed(failure)) =
+            publish(&work, &target, &sources, &someone_writes_b)
+        else {
+            panic!("the user's file was replaced");
+        };
+        assert_eq!(failure.path, target.join("b"));
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert!(WorkDir::was_publishing(&work.root, &target));
+
+        asked.set(0);
+        let stop_at_the_third = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= 3
+        };
+        let outcome = publish(&work, &target, &sources, &stop_at_the_third);
+        assert!(matches!(outcome, Err(PublishError::Cancelled)));
+        assert!(
+            !target.join("a").exists(),
+            "the job's own file is taken back"
+        );
+        assert_eq!(
+            fs::read(target.join("b")).unwrap(),
+            b"U",
+            "a file the job never placed is not the job's to delete"
+        );
+        assert!(!target.join("c").exists());
+        assert!(sources.iter().all(|source| source.exists()));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn a_half_full_target_is_the_jobs_only_if_the_job_marked_it() {
         let base = scratch("unmarked");
         let (work, sources) = job(&base, &[("a", b"1")]);
