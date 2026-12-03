@@ -199,7 +199,7 @@ pub struct DamageReport {
     pub files: Vec<(FileId, FileState)>,
     /// Slices to rebuild: bad slices of damaged files plus every slice of missing files.
     pub blocks_needed: u32,
-    /// Distinct recovery blocks the scans found.
+    /// Distinct recovery blocks the scans found that repair can use.
     pub blocks_available: u32,
 }
 

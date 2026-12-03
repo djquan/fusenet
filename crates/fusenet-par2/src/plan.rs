@@ -19,9 +19,6 @@ pub const MAX_LOST_SLICES: u32 = 8192;
 /// Lost slices solved for in any set, however small its slices: a few CPU-seconds of solve.
 const SOLVE_FLOOR: u32 = 1024;
 
-/// The format has `2^n` with `n` below this for recovery exponents: `2^65535` is `2^0` again.
-const EXPONENT_LIMIT: u32 = 65535;
-
 /// One slice to rebuild.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Lost {
@@ -96,7 +93,7 @@ impl RecoverySet {
     ///
     /// Blocks are taken in ascending exponent order. A block that adds nothing to the ones
     /// already chosen (the spec's matrix is not invertible for every set of exponents) is
-    /// skipped in favour of the next. Blocks with an exponent of 65535 or more are never used.
+    /// skipped in favour of the next.
     ///
     /// # Errors
     ///
@@ -127,23 +124,17 @@ impl RecoverySet {
             });
         }
 
-        let usable: Vec<RecoveryBlock> = self
-            .recovery_blocks
-            .iter()
-            .filter(|b| b.exponent < EXPONENT_LIMIT)
-            .copied()
-            .collect();
-        if usable.len() < needed {
+        if self.recovery_blocks.len() < needed {
             return Err(RepairError::Unrepairable {
                 needed: plan.blocks_needed(),
-                available: u32::try_from(usable.len()).unwrap_or(u32::MAX),
+                available: u32::try_from(self.recovery_blocks.len()).unwrap_or(u32::MAX),
             });
         }
         let constants = self.input_constants()?;
         let lost_constants: Vec<u16> = plan.lost.iter().map(|l| constants[l.global]).collect();
         let mut solver = Solver::new(needed);
         let mut equation = vec![0u16; needed];
-        for block in usable {
+        for &block in &self.recovery_blocks {
             for (weight, &constant) in equation.iter_mut().zip(&lost_constants) {
                 *weight = gf::pow(constant, u64::from(block.exponent));
             }

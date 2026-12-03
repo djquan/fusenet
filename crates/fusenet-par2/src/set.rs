@@ -14,6 +14,9 @@ const FIRST_16K: u64 = 16 * 1024;
 /// it, and a file shorter than one slice is checked without it.
 pub const MAX_SLICE_SIZE: u64 = 256 * 1024 * 1024;
 
+/// The format has `2^n` with `n` below this for recovery exponents: `2^65535` is `2^0` again.
+const EXPONENT_LIMIT: u32 = 65535;
+
 /// MD5 and CRC32 of one slice. The last slice of a file is hashed as if padded with zero bytes
 /// to the slice size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +66,7 @@ pub struct RecoverySet {
     /// The recoverable files, in the order the Main packet lists them (the order that assigns
     /// recovery constants to slices).
     pub files: Vec<FileDescription>,
-    /// One block per distinct exponent found, sorted by exponent.
+    /// One block per distinct exponent found below 65535, sorted by exponent.
     pub recovery_blocks: Vec<RecoveryBlock>,
     /// Text from the first Creator packet, cut to 1 KiB.
     pub creator: Option<String>,
@@ -75,7 +78,8 @@ impl RecoverySet {
     /// Merges the scans of all PAR2 files of a post into one recovery set.
     ///
     /// Packets that repeat across scans are merged. Packets of sets without a Main packet are
-    /// ignored. Recovery packets whose data length is not the slice size are ignored.
+    /// ignored. Recovery packets whose data length is not the slice size, or whose exponent is
+    /// 65535 or more, which the format does not allow, are ignored.
     ///
     /// # Errors
     ///
@@ -155,7 +159,7 @@ impl RecoverySet {
                 }
             }
             for r in scan.recovery {
-                if r.set == id && r.data_len == slice_size {
+                if r.set == id && r.data_len == slice_size && r.exponent < EXPONENT_LIMIT {
                     recovery.entry(r.exponent).or_insert((source, r.offset));
                 }
             }
