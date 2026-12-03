@@ -243,6 +243,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_target_is_not_marked_so_every_later_try_refuses_it_too() {
+        let base = scratch("refused-twice");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let target = base.join("out");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a"), b"U").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let cancel_at_the_second = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= 2
+        };
+        let tries: [&dyn Fn() -> bool; 3] = [&|| false, &|| false, &cancel_at_the_second];
+        for (attempt, cancelled) in tries.into_iter().enumerate() {
+            let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, cancelled)
+            else {
+                panic!("try {attempt} took a directory with the user's file in it");
+            };
+            assert_eq!(failure.path, target, "try {attempt}");
+            assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+            assert!(
+                !WorkDir::was_publishing(&work.root, &target),
+                "try {attempt} marked a directory it refused"
+            );
+        }
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"U");
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        assert!(sources.iter().all(|source| source.exists()));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn a_cancel_before_the_first_file_moves_nothing_and_removes_the_directory_it_made() {
         let base = scratch("cancel-first");
         let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
