@@ -33,9 +33,11 @@ pub struct JobReport {
     /// the end its yEnc `size` gives; and one for each file whose articles overlapped or left
     /// bytes unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
-    /// Files counted in [`missing`](Self::missing) that never arrived, whose names gave no
-    /// clue, while every file the PAR2 set describes is complete. They did not fail the job.
-    /// See [`JobWarning::UncoveredSegmentsMissing`](crate::JobWarning::UncoveredSegmentsMissing).
+    /// Files that never arrived, whose names gave no clue, while every file the PAR2 set
+    /// describes is complete. They did not fail the job. Their segments are counted in
+    /// [`missing`](Self::missing), and the numbers the NZB leaves out of them in
+    /// [`unlisted_segments`](Self::unlisted_segments). See
+    /// [`JobWarning::UncoveredSegmentsMissing`](crate::JobWarning::UncoveredSegmentsMissing).
     pub uncovered_missing: Option<UncoveredMissing>,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,
@@ -159,10 +161,10 @@ pub struct SkippedFile {
 pub struct UncoveredMissing {
     /// How many files.
     pub files: u32,
-    /// Their segments.
+    /// Their segments: those the NZB lists, and the numbers it leaves out.
     pub segments: u32,
-    /// One file is lost, no PAR2 index arrived, and the NZB lists the file at no more bytes
-    /// than the smallest PAR2 file that did: it was likely the index.
+    /// One file is lost, no PAR2 index arrived, and the NZB gives the file's size, at no more
+    /// bytes than the smallest PAR2 file that did: it was likely the index.
     pub likely_index: bool,
 }
 

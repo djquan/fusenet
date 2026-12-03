@@ -339,9 +339,6 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
             format!("Unpacked {files} ({bytes}) in {seconds:.1} s")
         });
     }
-    if let Some(uncovered) = &report.uncovered_missing {
-        print_line(&uncovered_missing(uncovered));
-    }
     for archive in &report.left_packed {
         print_line(&format!(
             "Left {} packed: fusenet does not unpack {} archives",
@@ -713,7 +710,7 @@ pub fn warning_text(warning: &JobWarning) -> String {
     }
 }
 
-/// The summary line and the warning for files that never arrived and whose names gave no clue.
+/// The warning for files that never arrived and whose names gave no clue.
 fn uncovered_missing(uncovered: &UncoveredMissing) -> String {
     let files = uncovered.files as usize;
     let lost = format!(
