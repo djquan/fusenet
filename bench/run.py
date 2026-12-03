@@ -261,19 +261,44 @@ def power():
         if shutil.which("powerprofilesctl"):
             profile = subprocess.run(["powerprofilesctl", "get"], capture_output=True,
                                      text=True).stdout.strip() or None
-        supplies = [p for p in Path("/sys/class/power_supply").glob("*")
-                    if read(p / "type") == "Mains"]
+        supplies = list(Path("/sys/class/power_supply").glob("*"))
+        mains = [p for p in supplies if read(p / "type") == "Mains"]
+        batteries = [p for p in supplies if read(p / "type") == "Battery"]
+        chargers = [int(read(p / "voltage_max") or 0) * int(read(p / "current_max") or 0) / 1e12
+                    for p in supplies if read(p / "type") == "USB" and read(p / "online") == "1"]
         return {"governor": read(cpufreq / "scaling_governor"),
                 "epp": read(cpufreq / "energy_performance_preference"),
                 "driver": read(cpufreq / "scaling_driver"),
                 "amd_pstate": read("/sys/devices/system/cpu/amd_pstate/status"),
-                "boost": read("/sys/devices/system/cpu/cpufreq/boost"),
-                "power_profile": profile,
-                "ac": any(read(p / "online") == "1" for p in supplies) if supplies else None}
+                "power_profile": profile, **clocks(),
+                "ac": any(read(p / "online") == "1" for p in mains) if mains else None,
+                "charger_watts": max(chargers) if chargers else None,
+                "battery": [{"capacity": read(p / "capacity"), "status": read(p / "status")}
+                            for p in batteries]}
     if sys.platform == "darwin":
         batt = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True).stdout
         return {"ac": "AC Power" in batt}
     return {}
+
+
+def clocks():
+    """What caps the clock and can change in the middle of a section without anyone asking:
+    the boost switch, the platform profile (which a desktop may lower on low battery) and the
+    highest frequency allowed."""
+    if sys.platform != "linux":
+        return {}
+    return {"boost": read("/sys/devices/system/cpu/cpufreq/boost"),
+            "platform_profile": read("/sys/firmware/acpi/platform_profile"),
+            "scaling_max_freq": read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq")}
+
+
+def check_clocks(section):
+    """Stops the section if the clocks are not what they were when it started, so no section
+    mixes runs at different clock speeds."""
+    started = {key: section["context"]["power"].get(key) for key in clocks()}
+    if clocks() != started:
+        raise RunFailed(f"the clocks changed in the middle of the section: {started} became "
+                        f"{clocks()}; rerun it with --only once they are back")
 
 
 def versions(kit):
@@ -597,6 +622,7 @@ def fusenet_counts(completed):
             "articles_fetched": sum(s.get("articles_fetched", 0) for s in servers),
             "articles_missing": sum(s.get("articles_missing", 0) for s in servers),
             "retries": sum(s.get("retries", 0) for s in servers),
+            "buffers_allocated": completed.get("buffers_allocated"),
             "exit_code": completed.get("exit_code")}
 
 
@@ -645,11 +671,13 @@ def section_pipeline(args, kit, results, section):
                     config = run_dir / "config.toml"
                     fusenet_config(config, run_dir / "work", server.port, 1, depth)
                     before = server.counters().get("bodies", 0)
-                    load = load_average()[0]
+                    check_clocks(section)
+                    started, load = now(), load_average()[0]
                     run = run_fusenet(kit.fusenet, server.nzb, config, run_dir / "out",
                                       ["--download-only"])
                     download = run["completed"]["timings"]["download"]
                     row = {"latency_ms": latency, "depth": depth, "round": round_number,
+                           "started": started,
                            "seconds": download,
                            "mb_per_s": args.articles * PART_SIZE / download / 1e6,
                            "bodies": server.counters()["bodies"] - before,
@@ -687,7 +715,8 @@ def download_only(args, kit, results, section, *, name, gigabytes, connections, 
                     config = run_dir / "config.toml"
                     fusenet_config(config, run_dir / "work", server.port, count)
                     extra = ["--download-only"] + (["--rate", rate] if rate else [])
-                    load = load_average()[0]
+                    check_clocks(section)
+                    started, load = now(), load_average()[0]
                     before = server.counters().get("bodies", 0)
                     run = run_fusenet(binary, server.nzb, config, run_dir / "out", extra)
                     wrong, _ = check_output(run_dir / "out", expected)
@@ -695,6 +724,7 @@ def download_only(args, kit, results, section, *, name, gigabytes, connections, 
                     samples = run["rss_samples"]
                     late = [kb for at, kb in samples if at >= run["wall"] / 2]
                     row = {"binary": label, "gigabytes": gigabytes, "connections": count,
+                           "started": started,
                            "round": round_number, "rate": rate, "seconds": wall,
                            "mb_per_s": size / wall / 1e6, "cpu": run["cpu"],
                            "cpu_s_per_gb": run["cpu"] / (size / 1e9),
@@ -1158,6 +1188,7 @@ def section_compare(args, kit, results, section):
             order = list(names)
             for round_number in range(-args.warmup, args.rounds):
                 for name in order:
+                    check_clocks(section)
                     row = compare_run(args, kit, server, expected, scenario_name, name,
                                       round_number)
                     section["runs"].append(row)
@@ -1180,7 +1211,7 @@ def compare_run(args, kit, server, expected, scenario_name, name, round_number):
     log(scenario_name, name, "round", round_number, "load", f"{load:.1f}")
     row = {"scenario": scenario_name, "downloader": name, "round": round_number,
            "warmup": round_number < 0, "slow_bytes_per_s_per_connection": args.slow,
-           "connections": args.connections, "load_before": load}
+           "connections": args.connections, "started": now(), "load_before": load}
     try:
         downloader = DOWNLOADERS[name](kit, run_dir, server.port, args.connections)
         result = downloader.run(server.nzb)
@@ -1220,7 +1251,9 @@ def digits_for(values):
 
 
 def measured(runs):
-    return [r for r in runs if not r.get("warmup")]
+    """The runs that count: not warmups, and not runs marked invalid afterwards (a run whose
+    conditions are later found wrong gets an `invalid` field saying why)."""
+    return [r for r in runs if not r.get("warmup") and not r.get("invalid")]
 
 
 def ok_text(rows):
@@ -1372,7 +1405,11 @@ def render_posts(section):
 
 
 def render_compare(section):
-    skipped = [f"- skipped {name}: {why}" for name, why in section.get("skipped", {}).items()]
+    skipped = [f"- skipped {name}: {' / '.join(why.splitlines())}"
+               for name, why in section.get("skipped", {}).items()]
+    invalid = [r for r in section["runs"] if r.get("invalid")]
+    if invalid:
+        skipped.append(f"- {len(invalid)} runs left out as invalid: {invalid[0]['invalid']}")
     return skipped + ([""] if skipped else []) + [markdown_compare(section["runs"])]
 
 
@@ -1475,6 +1512,7 @@ def command_suite(args):
     for name, path in kit.tools.items():
         log(f"{name}: {path or 'not found'}")
     results.doc.update(machine=machine(args.data), versions=versions(kit))
+    log("power:", json.dumps(power()))
     results.doc["invocations"].append({"started": now(), "argv": sys.argv[1:],
                                        "sections": chosen})
     results.save()
