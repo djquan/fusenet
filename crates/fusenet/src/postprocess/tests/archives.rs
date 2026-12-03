@@ -245,6 +245,46 @@ fn volumes_with_names_that_follow_no_scheme_are_one_set_whatever_order_they_come
     assert!(rig.left_in_files(&done).is_empty());
 }
 
+/// What `rar/rar5-stored` and `rar/rar5-compressed`, or a set that holds what the first does,
+/// unpack to side by side: both hold an `alpha.bin` of the same bytes.
+fn stored_beside_compressed() -> std::collections::BTreeMap<String, String> {
+    let stored = expected("rar/rar5-stored");
+    let compressed = expected("rar/rar5-compressed");
+    let mut want = stored.clone();
+    want.insert("alpha.1.bin".to_owned(), compressed["alpha.bin"].clone());
+    want.insert("text.txt".to_owned(), compressed["text.txt"].clone());
+    want
+}
+
+#[test]
+fn two_archives_whose_names_follow_no_scheme_are_two_sets_and_both_unpack() {
+    let mut rig = Rig::new("two-loose");
+    rig.add_as("rar/rar5-stored", "archive.rar", "0a1b2c3d4e5f");
+    rig.add_as("rar/rar5-compressed", "archive.rar", "f5e4d3c2b1a0");
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), stored_beside_compressed());
+    assert!(rig.left_in_files(&done).is_empty());
+}
+
+#[test]
+fn an_archive_whose_name_follows_no_scheme_is_a_set_of_its_own_beside_volumes_that_follow_none() {
+    let case = "rar/rar5-stored-multivolume";
+    let mut rig = Rig::new("loose-beside-loose-volumes");
+    rig.add_as(case, "archive.part3.rar", "b00b");
+    rig.add_as("rar/rar5-compressed", "archive.rar", "77aa");
+    for (hex, name) in [
+        ("d1c0", "archive.part4.rar"),
+        ("04ab", "archive.part1.rar"),
+        ("9e77", "archive.part5.rar"),
+        ("33f1", "archive.part2.rar"),
+    ] {
+        rig.add_as(case, name, hex);
+    }
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), stored_beside_compressed());
+    assert!(rig.left_in_files(&done).is_empty());
+}
+
 #[test]
 fn two_sets_in_one_job_both_unpack() {
     let mut rig = Rig::new("two-sets-rar");
