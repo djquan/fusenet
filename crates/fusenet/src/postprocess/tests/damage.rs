@@ -377,6 +377,15 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
 }
 
 #[test]
+fn a_member_named_as_payload_that_the_download_got_nothing_of_is_rebuilt_and_the_job_completes() {
+    let mut rig = Rig::new("named-member-lost");
+    rig.add_case_except(DOD2, &["beta.bin"]);
+    rig.lose(9, NameSays::Payload);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+}
+
+#[test]
 fn a_volume_whose_name_gives_no_count_offers_what_its_size_allows_until_it_is_read() {
     let mut rig = Rig::new("uncounted");
     for name in PAYLOAD {
