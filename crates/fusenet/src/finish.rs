@@ -29,10 +29,12 @@ pub(crate) enum PublishError {
 /// engine never overwrites. A relative path that is not plain components is refused before
 /// anything moves, so no result can leave `target`.
 ///
-/// Before the first file is placed, the work directory is marked as publishing into `target`.
-/// A run that dies half way leaves the marker, and the next run of the same job finds `target`
-/// part full and carries on: a result whose file is already there with the size it has is taken
-/// as placed by the run that died, and anything else in the way is still refused.
+/// Once `target` is known to be this job's, made here or found empty, and before the first file
+/// is placed, the work directory is marked as publishing into `target`. A refused `target` is
+/// never marked. A run that dies half way leaves the marker, and the next run of the same job
+/// finds `target` part full and carries on: a result whose file is already there with the size
+/// it has is taken as placed by the run that died, and anything else in the way is still
+/// refused.
 ///
 /// With `whole`, the results are the post as it was posted, and once they are all in place the
 /// work directory records them before it goes: a run that dies while it is deleted leaves a
@@ -71,9 +73,6 @@ pub(crate) fn publish_results(
         fs::create_dir_all(parent).map_err(fail(parent))?;
     }
     let continuing = WorkDir::was_publishing(&work.root, target);
-    if !continuing {
-        work.mark_publishing(target).map_err(fail(&work.root))?;
-    }
     let made = match fs::create_dir(target) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -85,6 +84,12 @@ pub(crate) fn publish_results(
         }
         Err(error) => return Err(fail(target)(error)),
     };
+    if !continuing && let Err(error) = work.mark_publishing(target) {
+        if made {
+            let _ = fs::remove_dir(target);
+        }
+        return Err(fail(&work.root)(error));
+    }
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
     for result in results {
         let to = target.join(&result.relative);
