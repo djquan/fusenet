@@ -410,20 +410,30 @@ pub(super) fn skipped_blocks(skipped: &[SkippedFile], slice_size: u64) -> u32 {
 /// Takes the cheapest skipped volumes that add `shortfall` blocks out of `skipped`. A volume
 /// whose name does not say its count may hold fewer than its size allows; once it is read, the
 /// next round asks for what is still short. One whose size the NZB guessed at may hold any
-/// number, so it is taken last, but taken before the post is called unrepairable.
+/// number, so it is taken last, but taken before the post is called unrepairable. Of volumes
+/// that offer as many blocks, the one the NZB lists at fewer bytes is taken.
 fn take_volumes(
     skipped: &mut Vec<SkippedFile>,
     shortfall: u32,
     slice_size: u64,
 ) -> Option<Vec<FileIndex>> {
-    let offered: Vec<u32> = skipped
+    let mut by_size: Vec<usize> = (0..skipped.len()).collect();
+    by_size.sort_by_key(|&position| skipped[position].estimated_bytes);
+    let offered: Vec<u32> = by_size
         .iter()
-        .map(|file| match file.recovery_blocks {
-            None if file.size_guessed => u32::MAX,
-            _ => offered(file, slice_size),
+        .map(|&position| {
+            let file = &skipped[position];
+            match file.recovery_blocks {
+                None if file.size_guessed => u32::MAX,
+                _ => offered(file, slice_size),
+            }
         })
         .collect();
-    let chosen = cheapest_cover(&offered, shortfall)?;
+    let mut chosen: Vec<usize> = cheapest_cover(&offered, shortfall)?
+        .into_iter()
+        .map(|at| by_size[at])
+        .collect();
+    chosen.sort_unstable();
     let files = chosen
         .iter()
         .map(|&position| skipped[position].file)
