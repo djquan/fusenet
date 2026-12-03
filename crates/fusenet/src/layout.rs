@@ -47,6 +47,14 @@ pub(crate) fn check(placed: &mut [Placed], winner: FactsId, size: u64) -> Layout
     layout
 }
 
+/// Whether an article of the winning claim ends where the file of `size` bytes ends. Then no
+/// article can lie past it.
+pub(crate) fn reaches_end(placed: &[Placed], winner: FactsId, size: u64) -> bool {
+    placed.iter().any(|article| {
+        article.claim == winner && article.offset.saturating_add(u64::from(article.len)) == size
+    })
+}
+
 /// The byte ranges of a file of `size` bytes that the articles of the winning claim leave
 /// unwritten, as `start..end` pairs in order.
 pub(crate) fn holes(placed: &[Placed], winner: FactsId, size: u64) -> Vec<(u64, u64)> {
@@ -92,6 +100,22 @@ mod tests {
 
     fn check_parts(parts: &[(u64, u32, FactsId)], size: u64) -> Layout {
         check(&mut placed(parts), WIN, size)
+    }
+
+    #[test]
+    fn only_an_article_of_the_winning_claim_that_ends_at_the_size_reaches_the_end() {
+        let end = placed(&[(0, 100, WIN), (200, 100, WIN)]);
+        assert!(
+            reaches_end(&end, WIN, 300),
+            "a hole before the last article does not matter"
+        );
+        assert!(!reaches_end(&end, WIN, 400));
+        assert!(!reaches_end(&placed(&[(200, 100, LOSE)]), WIN, 300));
+        assert!(!reaches_end(&[], WIN, 300));
+        assert!(
+            reaches_end(&placed(&[(0, 0, WIN)]), WIN, 0),
+            "an empty file"
+        );
     }
 
     #[test]

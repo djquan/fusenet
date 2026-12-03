@@ -674,17 +674,20 @@ async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
 
 /// `nzb` with every subject's `(1/N)` total raised by `extra`, as a poster whose subjects
 /// count more articles than it posted writes them.
-fn with_subject_totals_raised(source: &ArticleSource, nzb: &str, extra: u32) -> String {
-    let mut raised = nzb.to_owned();
-    for file in 0..source.file_count() {
-        let parts = source.part_count(file).unwrap();
-        raised = raised.replace(
-            &format!(" yEnc (1/{parts})\">"),
-            &format!(" yEnc (1/{})\">", parts + extra),
-        );
-    }
-    assert_ne!(raised, nzb);
-    raised
+fn with_subject_totals_raised(nzb: &str, extra: u32) -> String {
+    let raised: Vec<String> = nzb
+        .lines()
+        .map(|line| {
+            let Some((head, rest)) = line.split_once(" yEnc (1/") else {
+                return line.to_owned();
+            };
+            let (total, tail) = rest.split_once(')').unwrap();
+            let total: u32 = total.parse().unwrap();
+            format!("{head} yEnc (1/{}){tail}", total + extra)
+        })
+        .collect();
+    assert_ne!(raised.join("\n"), nzb.trim_end());
+    raised.join("\n")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -701,11 +704,7 @@ async fn a_post_whose_par2_index_is_gone_and_whose_subjects_overstate_its_articl
     )
     .await;
     let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
-    std::fs::write(
-        rig.scratch.nzb(),
-        with_subject_totals_raised(&source, &nzb, 3),
-    )
-    .unwrap();
+    std::fs::write(rig.scratch.nzb(), with_subject_totals_raised(&nzb, 3)).unwrap();
     let run = rig.download(&["--json"]).await;
     let done = run.last_event();
     assert_eq!(run.code(), 0, "{done:?}");

@@ -746,15 +746,19 @@ async fn an_nzb_that_leaves_out_the_last_segment_without_saying_so_leaves_a_hole
 
 /// The source's NZB with every subject's `(1/N)` total raised by `extra`.
 fn with_subject_totals_raised(rig: &Rig, extra: u32) -> Vec<u8> {
-    let mut nzb = String::from_utf8(rig.nzb()).unwrap();
-    for file in 0..rig.source.file_count() {
-        let parts = rig.source.part_count(file).unwrap();
-        nzb = nzb.replace(
-            &format!(" yEnc (1/{parts})\">"),
-            &format!(" yEnc (1/{})\">", parts + extra),
-        );
-    }
-    nzb.into_bytes()
+    let nzb = String::from_utf8(rig.nzb()).unwrap();
+    let raised: Vec<String> = nzb
+        .lines()
+        .map(|line| {
+            let Some((head, rest)) = line.split_once(" yEnc (1/") else {
+                return line.to_owned();
+            };
+            let (total, tail) = rest.split_once(')').unwrap();
+            let total: u32 = total.parse().unwrap();
+            format!("{head} yEnc (1/{}){tail}", total + extra)
+        })
+        .collect();
+    raised.join("\n").into_bytes()
 }
 
 #[tokio::test]

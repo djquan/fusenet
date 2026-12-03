@@ -71,7 +71,7 @@ totals:
   segments: 31
   bytes: 19900350 (19.0 MiB)
   par2 recovery blocks: 7
-  missing segments: 0
+  unlisted segments: 0
 
 warnings: none
 "
@@ -96,7 +96,7 @@ fn inspect_reports_gaps_and_warnings() {
 
     let output = inspect(&fixture("gaps"));
     let text = stdout(&output);
-    assert!(text.contains("  missing segments: 7\n"), "{text}");
+    assert!(text.contains("  unlisted segments: 7\n"), "{text}");
     assert!(
         text.contains("  1  payload         4     40     2  hole.bin\n"),
         "{text}"
@@ -112,7 +112,7 @@ fn inspect_keeps_a_segment_whose_size_is_broken_and_says_it_estimated_it() {
         text.contains("  1  payload         6     60     6  bad.bin\n"),
         "{text}"
     );
-    assert!(text.contains("  missing segments: 6\n"), "{text}");
+    assert!(text.contains("  unlisted segments: 6\n"), "{text}");
     assert!(
         text.ends_with(
             "\

@@ -27,8 +27,8 @@ i=$RUN/evidence/download-clean-inspect
 segments=$(grep -c '<segment ' "$NZB")
 out=$RUN/out/post
 
-expect "inspect exits 0 and reports no missing segments" \
-  sh -c "[ \"\$(cat '$i/exit-code.txt')\" = 0 ] && grep -q 'missing segments: 0' '$i/stdout.txt'"
+expect "inspect exits 0 and reports no unlisted segments" \
+  sh -c "[ \"\$(cat '$i/exit-code.txt')\" = 0 ] && grep -q 'unlisted segments: 0' '$i/stdout.txt'"
 expect "download exits 0" exit_is "$d" 0
 expect "stderr is empty" test ! -s "$d/stderr.txt"
 expect "every stdout line is JSON" jq -e . "$d/stdout.txt"
