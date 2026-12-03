@@ -11,9 +11,18 @@ use aes::cipher::{Block, BlockModeDecrypt, KeyIvInit};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
-/// RAR itself refuses larger counts. At 2^24 a key costs about a second of CPU, so a hostile
-/// header cannot stall a caller for long.
+use crate::error::Unsupported;
+
+/// RAR itself refuses larger counts. At 2^24 a salt costs a couple of seconds of CPU.
 pub(crate) const MAX_KDF_LOG2: u8 = 24;
+
+/// The PBKDF2 iterations one set may run, from ordering its volumes to its last extraction.
+///
+/// rar writes one salt per archive, shared by every entry and every volume's headers, at a KDF
+/// count of 2^15, so a set it wrote derives `2^15 + 32` iterations once. This budget holds 2045
+/// such salts, or three at 2^24, and holds a set that has a salt per entry to a few seconds of
+/// CPU, where it would otherwise cost seconds per entry.
+const KDF_BUDGET: u64 = 1 << 26;
 
 /// RAR keeps 127 UTF-16 code units of a password (128 with the terminator).
 const MAX_PASSWORD_UNITS: usize = 127;
@@ -117,44 +126,71 @@ fn derive(password: &Password, salt: &Salt, log2: u8) -> Keys {
 /// extraction, so it is keyed by the password as well. It is `pub` only so that
 /// [`VolumeSource::keys`](crate::VolumeSource::keys) can hand it over; outside the crate no
 /// path names it.
-#[derive(Default)]
 pub struct KeyCache {
     derived: Vec<((Password, u8, Salt), Keys)>,
+    /// What is left of [`KDF_BUDGET`].
+    work_left: u64,
 }
 
 const CACHE_LIMIT: usize = 8;
+
+impl Default for KeyCache {
+    fn default() -> Self {
+        Self {
+            derived: Vec::new(),
+            work_left: KDF_BUDGET,
+        }
+    }
+}
 
 impl fmt::Debug for KeyCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyCache")
             .field("derived", &self.derived.len())
+            .field("work_left", &self.work_left)
             .finish()
     }
 }
 
 impl KeyCache {
-    fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Keys {
+    /// The keys of a salt, derived unless they are at hand. Fails, deriving nothing, when the
+    /// derivation would go past [`KDF_BUDGET`].
+    fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Result<Keys, Unsupported> {
         let found = self
             .derived
             .iter()
             .find(|((p, l, s), _)| p == password && *l == log2 && s == salt);
         if let Some((_, keys)) = found {
-            return *keys;
+            return Ok(*keys);
         }
+        self.work_left = self
+            .work_left
+            .checked_sub((1 << log2) + 32)
+            .ok_or(Unsupported::KdfBudget)?;
         let keys = derive(password, salt, log2);
         if self.derived.len() == CACHE_LIMIT {
             self.derived.remove(0);
         }
         self.derived.push(((password.clone(), log2, *salt), keys));
-        keys
+        Ok(keys)
     }
 
-    pub(crate) fn aes_key(&mut self, password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-        self.keys(password, salt, log2).aes
+    pub(crate) fn aes_key(
+        &mut self,
+        password: &Password,
+        salt: &Salt,
+        log2: u8,
+    ) -> Result<[u8; 32], Unsupported> {
+        Ok(self.keys(password, salt, log2)?.aes)
     }
 
-    pub(crate) fn hash_key(&mut self, password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-        self.keys(password, salt, log2).hash
+    pub(crate) fn hash_key(
+        &mut self,
+        password: &Password,
+        salt: &Salt,
+        log2: u8,
+    ) -> Result<[u8; 32], Unsupported> {
+        Ok(self.keys(password, salt, log2)?.hash)
     }
 
     /// Compares the stored 12-byte check value with the password. `None` means the stored
@@ -166,17 +202,17 @@ impl KeyCache {
         salt: &Salt,
         log2: u8,
         stored: &[u8; 12],
-    ) -> Option<bool> {
+    ) -> Result<Option<bool>, Unsupported> {
         let (check, sum) = stored.split_at(8);
         if Sha256::digest(check)[..4] != *sum {
-            return None;
+            return Ok(None);
         }
-        let derived = self.keys(password, salt, log2).check;
+        let derived = self.keys(password, salt, log2)?.check;
         let mut folded = [0u8; 8];
         for (i, byte) in derived.iter().enumerate() {
             folded[i % 8] ^= byte;
         }
-        Some(folded == check)
+        Ok(Some(folded == check))
     }
 }
 
@@ -318,7 +354,7 @@ mod tests {
         let before = iterations_run();
         assert_eq!(
             KeyCache::default().check_value(&pw, &[0; 16], 0, &[0; 12]),
-            None
+            Ok(None)
         );
         assert_eq!(iterations_run(), before);
     }
@@ -331,11 +367,11 @@ mod tests {
         let check = stored_check(&reference(&pw, &salt, (1 << log2) + 32));
         assert_eq!(
             KeyCache::default().check_value(&pw, &salt, log2, &check),
-            Some(true)
+            Ok(Some(true))
         );
         assert_eq!(
             KeyCache::default().check_value(&Password::new("other"), &salt, log2, &check),
-            Some(false)
+            Ok(Some(false))
         );
     }
 
@@ -374,20 +410,20 @@ mod tests {
                 let mut cache = KeyCache::default();
                 assert_eq!(
                     cache.aes_key(&pw, &salt, log2),
-                    reference(&pw, &salt, count),
+                    Ok(reference(&pw, &salt, count)),
                     "{password:?} 2^{log2}"
                 );
                 assert_eq!(
                     cache.hash_key(&pw, &salt, log2),
-                    reference(&pw, &salt, count + 16),
+                    Ok(reference(&pw, &salt, count + 16)),
                     "{password:?} 2^{log2}"
                 );
                 let right = stored_check(&reference(&pw, &salt, count + 32));
-                assert_eq!(cache.check_value(&pw, &salt, log2, &right), Some(true));
+                assert_eq!(cache.check_value(&pw, &salt, log2, &right), Ok(Some(true)));
                 let off_by_one = stored_check(&reference(&pw, &salt, count + 31));
                 assert_eq!(
                     cache.check_value(&pw, &salt, log2, &off_by_one),
-                    Some(false)
+                    Ok(Some(false))
                 );
             }
         }
@@ -405,10 +441,10 @@ mod tests {
             let salt = [i; 16];
             let check = stored_check(&reference(&pw, &salt, (1 << log2) + 32));
             let before = iterations_run();
-            cache.aes_key(&pw, &salt, log2);
-            cache.hash_key(&pw, &salt, log2);
-            assert_eq!(cache.check_value(&pw, &salt, log2, &check), Some(true));
-            cache.aes_key(&pw, &salt, log2);
+            cache.aes_key(&pw, &salt, log2).unwrap();
+            cache.hash_key(&pw, &salt, log2).unwrap();
+            assert_eq!(cache.check_value(&pw, &salt, log2, &check), Ok(Some(true)));
+            cache.aes_key(&pw, &salt, log2).unwrap();
             assert_eq!(iterations_run() - before, chain, "salt {i}");
         }
     }
@@ -417,10 +453,10 @@ mod tests {
     fn cache_returns_the_same_key_and_is_bounded() {
         let pw = Password::new("p");
         let mut cache = KeyCache::default();
-        let first = cache.aes_key(&pw, &[1; 16], 1);
-        assert_eq!(cache.aes_key(&pw, &[1; 16], 1), first);
+        let first = cache.aes_key(&pw, &[1; 16], 1).unwrap();
+        assert_eq!(cache.aes_key(&pw, &[1; 16], 1), Ok(first));
         for i in 0..20u8 {
-            cache.aes_key(&pw, &[i; 16], 1);
+            cache.aes_key(&pw, &[i; 16], 1).unwrap();
         }
         assert!(cache.derived.len() <= CACHE_LIMIT);
     }
@@ -432,8 +468,10 @@ mod tests {
         let pw = Password::new("p");
         let log2 = 4;
         let chain = (1u64 << log2) + 32;
-        let mut cache = KeyCache::default();
-        cache.work_left = 3 * chain + (1 << 3) + 32;
+        let mut cache = KeyCache {
+            work_left: 3 * chain + (1 << 3) + 32,
+            ..KeyCache::default()
+        };
         for i in 0..3u8 {
             assert_eq!(
                 cache.aes_key(&pw, &[i; 16], log2),

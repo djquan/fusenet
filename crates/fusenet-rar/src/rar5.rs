@@ -303,11 +303,14 @@ fn parse_header_encryption(
     if kdf_log2 > MAX_KDF_LOG2 {
         return Err(Unsupported::KdfCount(kdf_log2).into());
     }
-    let verdict = check.and_then(|check| keys.check_value(password, &salt, kdf_log2, &check));
+    let verdict = match check {
+        Some(check) => keys.check_value(password, &salt, kdf_log2, &check)?,
+        None => None,
+    };
     if verdict == Some(false) {
         return Err(Fail::WrongPassword);
     }
-    Ok((keys.aes_key(password, &salt, kdf_log2), verdict.is_some()))
+    Ok((keys.aes_key(password, &salt, kdf_log2)?, verdict.is_some()))
 }
 
 /// Returns the volume number, if the header carries one.

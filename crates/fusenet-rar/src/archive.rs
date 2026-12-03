@@ -244,7 +244,7 @@ impl<S: VolumeSource> Archive<S> {
             });
         }
         self.set.finish_entry(index)?;
-        let hash_key = self.hash_key(index);
+        let hash_key = self.hash_key(index)?;
         if hasher.matches(self.set.checksum(index), hash_key.as_ref()) {
             Ok(())
         } else {
@@ -272,19 +272,18 @@ impl<S: VolumeSource> Archive<S> {
                     .password
                     .as_ref()
                     .ok_or(RarError::PasswordRequired)?;
+                let keys = &mut self.set.keys;
                 if let Some(check) = &crypto.check
-                    && self
-                        .set
-                        .keys
+                    && keys
                         .check_value(password, &crypto.salt, crypto.kdf_log2, check)
+                        .map_err(unsupported)?
                         == Some(false)
                 {
                     return Err(RarError::WrongPassword);
                 }
-                let key = self
-                    .set
-                    .keys
-                    .aes_key(password, &crypto.salt, crypto.kdf_log2);
+                let key = keys
+                    .aes_key(password, &crypto.salt, crypto.kdf_log2)
+                    .map_err(unsupported)?;
                 Ok(Some(Decryptor::new(&key, &crypto.iv)))
             }
         }
@@ -292,16 +291,18 @@ impl<S: VolumeSource> Archive<S> {
 
     /// The key the stored checksums of entry `index` are converted under, once its last part
     /// is read.
-    fn hash_key(&mut self, index: usize) -> Option<[u8; 32]> {
+    fn hash_key(&mut self, index: usize) -> Result<Option<[u8; 32]>, RarError> {
         let crypto = self.set.records[index]
             .crypto
-            .filter(|crypto| crypto.tweaked)?;
-        let password = self.set.password.as_ref()?;
-        Some(
-            self.set
-                .keys
-                .hash_key(password, &crypto.salt, crypto.kdf_log2),
-        )
+            .filter(|crypto| crypto.tweaked);
+        let (Some(crypto), Some(password)) = (crypto, self.set.password.as_ref()) else {
+            return Ok(None);
+        };
+        self.set
+            .keys
+            .hash_key(password, &crypto.salt, crypto.kdf_log2)
+            .map(Some)
+            .map_err(unsupported)
     }
 
     fn stream_stored(
@@ -492,6 +493,10 @@ impl<S: VolumeSource> Archive<S> {
         }
         Ok(())
     }
+}
+
+fn unsupported(reason: Unsupported) -> RarError {
+    RarError::UnsupportedArchive { reason }
 }
 
 /// Running checksum of the extracted bytes.

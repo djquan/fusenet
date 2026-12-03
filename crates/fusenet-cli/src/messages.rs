@@ -608,6 +608,7 @@ fn every_rar_unsupported() -> Vec<RarUnsupported> {
         RarUnsupported::UnknownRedirection(9),
         RarUnsupported::EncryptionVersion(1),
         RarUnsupported::KdfCount(30),
+        RarUnsupported::KdfBudget,
         RarUnsupported::HashType(1),
         RarUnsupported::UnknownSize,
         RarUnsupported::Rar4VolumeNumberMissing,
@@ -626,6 +627,7 @@ fn every_rar_unsupported() -> Vec<RarUnsupported> {
             | RarUnsupported::UnknownRedirection(_)
             | RarUnsupported::EncryptionVersion(_)
             | RarUnsupported::KdfCount(_)
+            | RarUnsupported::KdfBudget
             | RarUnsupported::HashType(_)
             | RarUnsupported::UnknownSize
             | RarUnsupported::Rar4VolumeNumberMissing => {}

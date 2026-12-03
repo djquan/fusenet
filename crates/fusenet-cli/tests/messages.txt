@@ -419,6 +419,11 @@ exit 6 unsupported_archive
 fusenet: unsupported archive: key derivation count 2^30
   run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
+## UnsupportedArchive: Rar(KdfBudget)
+exit 6 unsupported_archive
+fusenet: unsupported archive: more key derivation than the limit of 2^26 PBKDF2 iterations
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
+
 ## UnsupportedArchive: Rar(HashType(1))
 exit 6 unsupported_archive
 fusenet: unsupported archive: hash type 1

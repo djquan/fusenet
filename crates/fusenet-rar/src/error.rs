@@ -210,6 +210,11 @@ pub enum Unsupported {
     /// A PBKDF2 iteration count above the supported maximum.
     #[error("key derivation count 2^{0}")]
     KdfCount(u8),
+    /// The encryption records of a set ask for more key derivation than one set may run:
+    /// 2^26 PBKDF2 iterations, which is 2045 salts at RAR's KDF count of 2^15, or three at the
+    /// largest count, 2^24. rar writes one salt per archive.
+    #[error("more key derivation than the limit of 2^26 PBKDF2 iterations")]
+    KdfBudget,
     /// A RAR5 file hash of a type other than BLAKE2sp.
     #[error("hash type {0}")]
     HashType(u64),
