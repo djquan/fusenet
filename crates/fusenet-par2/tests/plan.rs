@@ -5,9 +5,13 @@
 mod support;
 
 use std::io::Cursor;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use fusenet_par2::{DamageReport, FileState, MAX_LOST_SLICES, RecoverySet, RepairError, scan};
-use support::{Built, bytes};
+use support::{
+    Built, TYPE_FILE_DESC, TYPE_IFSC, TYPE_MAIN, TYPE_RECOVERY, bytes, md5, packet, padded_name,
+};
 
 fn set_of(built: &Built, exponents: &[u32]) -> RecoverySet {
     let volume = built.volume_of(exponents);
@@ -301,4 +305,99 @@ fn a_report_from_another_set_is_refused() {
     let mut wrong_count = good.clone();
     wrong_count.blocks_needed = 2;
     assert!(mismatch(&wrong_count).contains("blocks_needed"));
+}
+
+/// A set of one file of `slices` slices of `slice_size` bytes, with recovery blocks of the
+/// exponents `0..recovery`: packets only, with zeros for checksums and recovery data.
+fn one_described_file(slices: u32, slice_size: u64, recovery: u32) -> RecoverySet {
+    let id = [7u8; 16];
+    let mut main = slice_size.to_le_bytes().to_vec();
+    main.extend_from_slice(&1u32.to_le_bytes());
+    main.extend_from_slice(&id);
+    let set = md5(&main);
+    let mut data = packet(set, &TYPE_MAIN, &main);
+    let mut description = id.to_vec();
+    description.extend_from_slice(&[0; 32]);
+    description.extend_from_slice(&(slice_size * u64::from(slices)).to_le_bytes());
+    description.extend_from_slice(&padded_name("x"));
+    data.extend(packet(set, &TYPE_FILE_DESC, &description));
+    let mut checksums = id.to_vec();
+    checksums.resize(16 + 20 * slices as usize, 0);
+    data.extend(packet(set, &TYPE_IFSC, &checksums));
+    for exponent in 0..recovery {
+        let mut block = exponent.to_le_bytes().to_vec();
+        block.resize(4 + slice_size as usize, 0);
+        data.extend(packet(set, &TYPE_RECOVERY, &block));
+    }
+    RecoverySet::from_scans([scan(&mut Cursor::new(&data)).unwrap()]).unwrap()
+}
+
+/// What planning the repair of every slice of the set says, given at most a minute.
+fn plan_everything(set: RecoverySet) -> Result<u32, RepairError> {
+    let report = set.verify::<Cursor<Vec<u8>>>(vec![]).unwrap();
+    let (done, planned) = mpsc::channel();
+    std::thread::spawn(move || done.send(set.plan_repair(&report).map(|p| p.blocks_needed())));
+    planned
+        .recv_timeout(Duration::from_secs(60))
+        .expect("planning took over a minute")
+}
+
+#[test]
+fn a_solve_far_costlier_than_the_repair_it_serves_is_refused_at_once() {
+    // A 754 KB index: 8192 four-byte slices to rebuild 32 KiB from, which took 222 s to solve.
+    let set = one_described_file(8192, 4, 8192);
+    let err = plan_everything(set).unwrap_err();
+    assert!(
+        matches!(err, RepairError::TooManyLost { lost: 8192, max } if max < 8192),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn up_to_1024_lost_slices_are_solved_however_small_and_more_only_when_the_set_is_large() {
+    // With no recovery blocks, Unrepairable says the solve's cost was let through.
+    let unrepairable = |needed| RepairError::Unrepairable {
+        needed,
+        available: 0,
+    };
+    let refused = |lost, max| RepairError::TooManyLost { lost, max };
+    let cases = [
+        (1024, 4, unrepairable(1024)),
+        (1025, 4, refused(1025, 1024)),
+        // A solve for `m` slices costs about `4 * m^3` bytes of work, a repair `m` times the
+        // set's bytes: 4000 slices are worth solving once the set has 64 MB.
+        (4000, 16_000, unrepairable(4000)),
+        (4000, 15_996, refused(4000, 3999)),
+    ];
+    for (slices, slice_size, want) in cases {
+        let got = plan_everything(one_described_file(slices, slice_size, 0)).unwrap_err();
+        assert_eq!(
+            format!("{got:?}"),
+            format!("{want:?}"),
+            "{slices} slices of {slice_size}"
+        );
+    }
+}
+
+#[test]
+fn thousands_of_lost_slices_of_a_realistic_size_are_solved_up_to_the_ceiling() {
+    for (slices, want) in [
+        (
+            MAX_LOST_SLICES,
+            RepairError::Unrepairable {
+                needed: MAX_LOST_SLICES,
+                available: 0,
+            },
+        ),
+        (
+            MAX_LOST_SLICES + 1,
+            RepairError::TooManyLost {
+                lost: MAX_LOST_SLICES + 1,
+                max: MAX_LOST_SLICES,
+            },
+        ),
+    ] {
+        let got = plan_everything(one_described_file(slices, 768_000, 0)).unwrap_err();
+        assert_eq!(format!("{got:?}"), format!("{want:?}"), "{slices} slices");
+    }
 }
