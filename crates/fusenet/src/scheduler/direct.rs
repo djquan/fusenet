@@ -4,13 +4,17 @@
 //!  per planned set
 //!  Off ◀── the set cannot be used: a volume lost an article, or cannot be told from another file
 //!   ▲
-//!  Waiting ── volume 0 is whole ──▶ Running ── the download ends ──▶ handed to post-processing
-//!  (volumes that are whole are kept)   │
-//!                                      └─ a volume loses an article ──▶ halted, still handed on
+//!  Waiting ── volume 0 is written to, ──▶ Running ── the download ends ──▶ handed to
+//!  (volumes that      or is whole           │                                post-processing
+//!   are whole are kept)                     └─ a volume loses an article ──▶ halted, still handed on
 //! ```
 //!
-//! The scheduler only tells each unpacker which of its volumes are whole. A volume that lost an
-//! article is never handed to one: that set will be repaired and unpacked after the download.
+//! The scheduler tells each unpacker which of its volumes are whole. The volumes that the NZB's
+//! names place and that this run creates are also read as they are written: before the first
+//! article is asked for, the writer of each is told to say how far it is written
+//! ([`crate::growth`]), and the set's unpacker starts once volume 0 has its first bytes. A volume
+//! that lost an article is never handed to one: that set will be repaired and unpacked after the
+//! download.
 //! The sets come from the NZB's names when they show RAR sets. When they show none, the post
 //! may be obfuscated, and its PAR2 index says which files are volumes of which sets: once the
 //! download has read it (see [`super::index`]), the files finished so far, and each one after,
@@ -22,6 +26,7 @@ use fusenet_par2::{RecoverySet, first_16k_md5};
 
 use super::*;
 use crate::events::DirectUnpackDiscard;
+use crate::growth::Growth;
 use crate::postprocess::{
     Bound, DirectArrival, DirectPermits, DirectPlace as Place, DirectPlan, DirectSettings,
     DirectUnpack, early_staging_of,
@@ -47,6 +52,8 @@ enum Names {
 pub(super) struct Direct {
     plan: DirectPlan,
     runs: Vec<Run>,
+    /// For each set, its volumes that are read as they are written, until its unpacker starts.
+    growing: Vec<Vec<(u32, Arc<Growth>)>>,
     names: Names,
     permits: Arc<DirectPermits>,
 }
@@ -56,6 +63,7 @@ impl Direct {
         Self {
             plan: DirectPlan::default(),
             runs: Vec::new(),
+            growing: Vec::new(),
             names: Names::Nzb,
             permits: DirectPermits::new(),
         }
@@ -63,6 +71,7 @@ impl Direct {
 
     fn waiting(&mut self, plan: DirectPlan, names: Names) {
         self.runs = (0..plan.sets()).map(|_| Run::Waiting(Vec::new())).collect();
+        self.growing = (0..plan.sets()).map(|_| Vec::new()).collect();
         self.plan = plan;
         self.names = names;
     }
@@ -98,6 +107,57 @@ impl Direct {
 }
 
 impl Scheduler {
+    /// Has the writers say how far each volume that the NZB's names place is written, for the
+    /// volumes no earlier run began. Runs before the first article is asked for, so a writer
+    /// hears it before it writes.
+    pub(super) fn direct_follow(&mut self) {
+        if !matches!(self.direct.names, Names::Nzb) {
+            return;
+        }
+        for set in 0..self.direct.plan.sets() {
+            let volumes: Vec<(u32, FileIndex)> = self.direct.plan.files(set).collect();
+            for (number, file) in volumes {
+                if self.files[file.index()].created {
+                    continue;
+                }
+                let growth = Arc::new(Growth::default());
+                let follow = WriterCommand::Follow {
+                    file,
+                    growth: Arc::clone(&growth),
+                };
+                if self
+                    .writer_of(file)
+                    .is_some_and(|writer| writer.send(follow).is_ok())
+                {
+                    self.direct.growing[set].push((number, growth));
+                }
+            }
+        }
+    }
+
+    /// This run wrote the first bytes of `file`: if it is volume 0 of a set and is read as it
+    /// is written, the set's unpacker starts.
+    pub(super) fn direct_first_bytes(&mut self, file: FileIndex) {
+        let Some(place) = self
+            .direct
+            .plan
+            .place(file)
+            .filter(|place| place.number == 0)
+        else {
+            return;
+        };
+        let read_early = self.direct.growing[place.set]
+            .iter()
+            .any(|(number, _)| *number == 0);
+        if !read_early {
+            return;
+        }
+        if let Run::Waiting(arrived) = std::mem::replace(&mut self.direct.runs[place.set], Run::Off)
+        {
+            self.direct.runs[place.set] = self.start_direct(place.set, arrived);
+        }
+    }
+
     /// The PAR2 index said what the post's files are. If the NZB's names did not, the plan is
     /// made from it, and the files the download has finished are matched to it.
     pub(super) fn direct_index(&mut self, found: RecoverySet) {
@@ -186,7 +246,7 @@ impl Scheduler {
         }
     }
 
-    fn start_direct(&self, set: usize, arrived: Vec<DirectArrival>) -> Run {
+    fn start_direct(&mut self, set: usize, arrived: Vec<DirectArrival>) -> Run {
         let settings = DirectSettings {
             staging: early_staging_of(&self.job.work, set),
             password: self.job.passwords.first().cloned(),
@@ -198,6 +258,7 @@ impl Scheduler {
             self.direct.plan.volumes(set),
             settings,
             arrived,
+            std::mem::take(&mut self.direct.growing[set]),
             self.events.clone(),
             Arc::clone(&self.direct.permits),
         );

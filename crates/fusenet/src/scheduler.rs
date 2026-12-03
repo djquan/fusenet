@@ -430,6 +430,7 @@ impl Scheduler {
         if start_paused {
             self.enter(JobState::Paused)?;
         }
+        self.direct_follow();
         self.assign()
     }
 
@@ -513,6 +514,12 @@ impl Scheduler {
 
     fn is_done(&self) -> bool {
         self.counters.unresolved == 0 && self.counters.finalizing == 0
+    }
+
+    /// The writer of `file`'s handle.
+    fn writer_of(&self, file: FileIndex) -> Option<&std::sync::mpsc::Sender<WriterCommand>> {
+        let shard = file.index() % self.writer_senders.len().max(1);
+        self.writer_senders.get(shard)
     }
 
     fn start_writers(&mut self) {

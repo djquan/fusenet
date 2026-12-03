@@ -434,6 +434,135 @@ async fn a_volume_that_lost_an_article_is_repaired_and_the_set_unpacked_after_th
     }
 }
 
+/// Articles small enough that a volume of the stored fixture is 31 of them, so a volume takes the
+/// four slow connections several rounds.
+const SMALL_PART: usize = 2_000;
+
+fn in_small_parts(case: &str) -> ArticleSource {
+    ArticleSource::Files {
+        files: read_dir_files(&e2e_dir(case)),
+        part_size: SMALL_PART,
+    }
+}
+
+#[tokio::test]
+async fn a_volume_is_unpacked_while_its_own_articles_are_still_downloading() {
+    // The server holds back the last article of the last volume, half sent if it is asked for,
+    // until the unpacker has finished the entries that end in that volume before the held
+    // bytes. A connection stuck on it then gives up and asks again.
+    let case = "dod4-stored-multivolume";
+    let source = in_small_parts(case);
+    let held = ids(&source, "archive.part4.rar").last().unwrap().clone();
+    let holding = Faults {
+        stall: [held.clone()].into(),
+        ..slow()
+    };
+    let mut tuning = quick();
+    tuning.read_idle_timeout = Duration::from_secs(3);
+    tuning.stall_limit = Duration::from_secs(30);
+    let farm = Farm::start(source, vec![holding], 4, tuning).await;
+    let handle = farm
+        .engine
+        .submit(
+            farm.nzb(),
+            JobOptions {
+                post_process: PostProcess::Unpack,
+                ..farm.options()
+            },
+        )
+        .await
+        .unwrap();
+    let job = farm.scratch.work().join(handle.id().to_string());
+    // movie.bin ends early in the last volume and readme.txt follows it.
+    until("two entries to be finished", || {
+        files_under_except_scratch(&job.join("early-0")) >= 2
+    })
+    .await;
+    let volume_was_whole = job.join("files/archive.part4.rar").exists();
+    let asked_while_held = farm.asked(0, &held);
+    farm.servers[0].set_faults(slow());
+    let report = patiently(handle.wait()).await.unwrap();
+
+    assert!(!volume_was_whole);
+    assert!(
+        asked_while_held <= 1,
+        "the held article was at most asked for, and never given"
+    );
+    assert!(report.direct_unpack);
+    assert!(report.missing.is_empty());
+    for (name, hash) in &expected(&e2e_dir(case)) {
+        assert_eq!(&sha256_file(&farm.output(name)), hash, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_article_lost_from_a_volume_being_read_discards_the_set_and_the_output_is_right() {
+    let case = "dod4-stored-multivolume";
+    let source = in_small_parts(case);
+    let late = ids(&source, "archive.part1.rar")[20].clone();
+    for faults in [
+        Faults {
+            missing: [late.clone()].into(),
+            ..slow()
+        },
+        Faults {
+            corrupt: [late.clone()].into(),
+            ..slow()
+        },
+    ] {
+        let rig = Rig::start(source.clone(), faults, false, 4).await;
+        let course = watch(&rig, rig.options(PostProcess::Unpack)).await;
+        assert_before_the_end(&course.when_unpacked, "the first volume was being read");
+        let report = course.result.unwrap();
+        assert_eq!(started(&course.events), ["archive.part1.rar"]);
+        assert_eq!(
+            discarded(&course.events),
+            [DirectUnpackDiscard::DamagedVolume]
+        );
+        assert!(!report.direct_unpack);
+        assert_eq!(report.damaged_files, 1);
+        assert!(report.repair.is_some());
+        assert_output_is(&rig, &expected(&e2e_dir(case)));
+    }
+}
+
+#[tokio::test]
+async fn bytes_another_server_writes_again_after_they_were_read_discard_the_set() {
+    // The primary server's article names another file, so the article is the odd one out when
+    // its volume is whole, and the backup's copy is written over it. Its bytes are the same, but
+    // the unpacker cannot know that.
+    let case = "dod4-stored-multivolume";
+    let source = in_small_parts(case);
+    let odd = ids(&source, "archive.part1.rar")[1].clone();
+    let primary = Faults {
+        wrong_name: [(odd.clone(), "other.bin".to_owned())].into(),
+        ..slow()
+    };
+    let farm = Farm::start(source, vec![primary, slow()], 4, quick()).await;
+    let handle = farm
+        .engine
+        .submit(
+            farm.nzb(),
+            JobOptions {
+                post_process: PostProcess::Unpack,
+                ..farm.options()
+            },
+        )
+        .await
+        .unwrap();
+    let events = handle.events();
+    let report = patiently(handle.wait()).await.unwrap();
+    let events = drain(events).await;
+    assert_eq!(farm.asked(1, &odd), 1, "the backup wrote the article again");
+    assert_eq!(started(&events), ["archive.part1.rar"]);
+    assert_eq!(discarded(&events), [DirectUnpackDiscard::DamagedVolume]);
+    assert!(!report.direct_unpack);
+    let expected = expected(&e2e_dir(case));
+    for (name, hash) in &expected {
+        assert_eq!(&sha256_file(&farm.output(name)), hash, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn a_volume_the_download_got_whole_but_par2_finds_changed_is_not_used() {
     // The post's last volume has bytes after the archive's end. Every checksum of the archive
@@ -956,6 +1085,52 @@ async fn a_job_that_was_interrupted_is_finished_by_the_next_run() {
     let report = patiently(handle.wait()).await.unwrap();
     assert!(report.resumed_segments > 0);
     assert_eq!(report.extracted_files, 3);
+    assert_output_is(&rig, &expected(&e2e_dir(case)));
+}
+
+#[tokio::test]
+async fn a_job_stopped_while_a_volume_was_read_as_it_downloaded_is_finished_by_the_next_run() {
+    // The first volume's last article is held, so the first run stops with that volume half
+    // read. The next run finds the volume begun by another run and reads it only once it is
+    // whole.
+    let case = "dod4-stored-multivolume";
+    let source = in_small_parts(case);
+    let held = ids(&source, "archive.part1.rar").last().unwrap().clone();
+    let holding = Faults {
+        stall: [held.clone()].into(),
+        ..slow()
+    };
+    let rig = Rig::start(source, holding, false, 4).await;
+    let first = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let work = rig.scratch.work().join(first.id().to_string());
+    until("an entry to be begun", || {
+        files_under(&work.join("early-0")) > 0
+    })
+    .await;
+    let volume_was_whole = work.join("files/archive.part1.rar").exists();
+    rig.engine.clone().shutdown().await;
+    let _ = patiently(first.wait()).await;
+    assert!(!volume_was_whole);
+
+    rig.server.set_faults(slow());
+    let engine =
+        fusenet::Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 4)).unwrap();
+    let handle = engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let events = handle.events();
+    let report = patiently(handle.wait()).await.unwrap();
+    let events = drain(events).await;
+    assert!(report.resumed_segments > 0);
+    assert!(report.missing.is_empty());
+    assert_eq!(report.extracted_files, 3);
+    assert!(discarded(&events).is_empty(), "{:?}", discarded(&events));
+    assert!(report.direct_unpack);
     assert_output_is(&rig, &expected(&e2e_dir(case)));
 }
 

@@ -1,5 +1,7 @@
 //! The writer threads: each owns the handles of its files, does positional writes, and keeps the
-//! books of the slices it hashes as they are written (see [`crate::hashing`]).
+//! books of what this run wrote of each file: the ranges, the slices it hashes as they are
+//! written (see [`crate::hashing`]), and how far from the start a file may be read while it is
+//! written (see [`crate::growth`]).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -13,7 +15,8 @@ use tokio::sync::mpsc::Sender;
 use tokio::task::JoinHandle;
 
 use crate::fsutil::move_file;
-use crate::hashing::{Hasher, Hashing, Layout, WrittenHashes};
+use crate::growth::Growth;
+use crate::hashing::{Hasher, Hashing, Layout, Ranges, WrittenHashes};
 use crate::ids::FileIndex;
 use crate::messages::{
     FinalFile, FinalizeReport, Inbound, WriteFailure, WriteJob, WriteReport, WriterCommand,
@@ -40,6 +43,7 @@ pub(crate) fn spawn(
     tokio::task::spawn_blocking(move || {
         Writer {
             open: HashMap::new(),
+            following: HashMap::new(),
             partial_dir,
             files_dir,
             hasher: Hasher::new(pool),
@@ -50,15 +54,68 @@ pub(crate) fn spawn(
 
 struct Writer {
     open: HashMap<FileIndex, Open>,
+    /// Files someone reads as they are written, which this writer has not opened yet.
+    following: HashMap<FileIndex, Arc<Growth>>,
     partial_dir: PathBuf,
     files_dir: PathBuf,
     hasher: Hasher,
 }
 
-/// A file being written. `hashing` is `None` when its hashes cannot stand for it.
+/// A file being written.
 struct Open {
     file: Arc<File>,
+    /// The size the file's first article of this run declared.
+    declared: u64,
+    /// What this run wrote of the file: `None` when the file holds bytes an earlier run wrote,
+    /// or this run wrote a byte twice. Then neither `hashing` nor `growth` is kept.
+    written: Option<Ranges>,
+    /// `None` when its hashes cannot stand for it.
     hashing: Option<Hashing>,
+    /// Whoever reads the file as it is written.
+    growth: Option<Arc<Growth>>,
+}
+
+impl Open {
+    /// `len` bytes were written at `start`.
+    fn wrote(&mut self, start: u64, len: u64, hasher: &Hasher) {
+        if len == 0 {
+            return;
+        }
+        let end = start.saturating_add(len);
+        let Some(merged) = self
+            .written
+            .as_mut()
+            .and_then(|written| written.add(start, end))
+        else {
+            self.written = None;
+            self.hashing = None;
+            if let Some(growth) = self.growth.take() {
+                growth.spoil();
+            }
+            return;
+        };
+        if let Some(hashing) = &mut self.hashing
+            && !hashing.wrote(start, end, merged, hasher)
+        {
+            self.hashing = None;
+        }
+        if let (0, high) = merged
+            && let Some(growth) = &self.growth
+        {
+            growth.grew(high);
+        }
+    }
+
+    /// `growth` reads the file from now on, as far as this run has written it from the start.
+    fn follow(&mut self, growth: Arc<Growth>) {
+        match &self.written {
+            Some(written) => {
+                growth.opened(Arc::clone(&self.file), self.declared, written.prefix());
+                self.growth = Some(growth);
+            }
+            None => growth.spoil(),
+        }
+    }
 }
 
 impl Writer {
@@ -73,6 +130,15 @@ impl Writer {
                     self.index_read(layout);
                     continue;
                 }
+                WriterCommand::Follow { file, growth } => {
+                    match self.open.get_mut(&file) {
+                        Some(open) => open.follow(growth),
+                        None => {
+                            self.following.insert(file, growth);
+                        }
+                    }
+                    continue;
+                }
             };
             if reports.blocking_send(report).is_err() {
                 return;
@@ -83,8 +149,8 @@ impl Writer {
     fn index_read(&mut self, layout: Arc<Layout>) {
         if self.hasher.learn(layout) {
             for open in self.open.values_mut() {
-                if let Some(hashing) = &mut open.hashing
-                    && !hashing.catch_up(&self.hasher)
+                if let (Some(hashing), Some(written)) = (&mut open.hashing, &open.written)
+                    && !hashing.catch_up(written, &self.hasher)
                 {
                     open.hashing = None;
                 }
@@ -112,33 +178,46 @@ impl Writer {
         })?;
         let open = open_file(
             &mut self.open,
+            &mut self.following,
             &self.hasher,
             job.segment.file,
             job.file_size,
             path,
         )?;
         write_all_at(&open.file, bytes, job.offset)?;
-        if let Some(hashing) = &mut open.hashing
-            && !hashing.wrote(job.offset, bytes.len() as u64, &self.hasher)
-        {
-            open.hashing = None;
-        }
+        open.wrote(job.offset, bytes.len() as u64, &self.hasher);
         Ok(())
     }
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
         let from = partial_path(&self.partial_dir, file);
-        let (handle, hashing) = match self.open.remove(&file) {
-            Some(open) => (Ok(open.file), open.hashing),
+        let (handle, hashing, growth, exactly, whole) = match self.open.remove(&file) {
+            Some(open) => {
+                let exactly = open.written.is_some_and(|written| written.is_exactly(size));
+                let whole = exactly && size == open.declared;
+                (Ok(open.file), open.hashing, open.growth, exactly, whole)
+            }
             None => (
                 OpenOptions::new().write(true).open(&from).map(Arc::new),
                 None,
+                self.following.remove(&file),
+                false,
+                false,
             ),
         };
-        let result = match handle.and_then(|handle| handle.set_len(size)) {
+        let sized = handle.and_then(|handle| handle.set_len(size));
+        if let Some(growth) = growth {
+            if whole && sized.is_ok() {
+                growth.whole();
+            } else {
+                growth.spoil();
+            }
+        }
+        let result = match sized {
             Err(source) => Err((from.clone(), source)),
             Ok(()) => {
-                let hashes = hashing.and_then(|hashing| hashing.finish(size, &self.hasher));
+                let hashes =
+                    hashing.and_then(|hashing| hashing.finish(size, exactly, &self.hasher));
                 self.move_into_place(&from, name).map(|path| {
                     let hashes = hashes
                         .and_then(|hashes| WrittenHashes::of(hashes, &path))
@@ -180,9 +259,11 @@ impl Writer {
 /// The file's handle, creating the file, or opening the one an earlier run left, and growing it
 /// to the size the first article of this run declared. A later article may disagree; the final
 /// size is set when the file is finalized. A file never shrinks here: bytes an earlier run wrote
-/// stay, and make it a file whose slices are not hashed as they are written.
+/// stay, and make it a file whose slices are not hashed as they are written and that is not
+/// read as it is written.
 fn open_file<'a>(
     open: &'a mut HashMap<FileIndex, Open>,
+    following: &mut HashMap<FileIndex, Arc<Growth>>,
     hasher: &Hasher,
     file: FileIndex,
     size: u64,
@@ -201,13 +282,22 @@ fn open_file<'a>(
             if found < size {
                 handle.set_len(size)?;
             }
-            let file = Arc::new(handle);
-            let hashing = if found == 0 {
-                hasher.start(Arc::clone(&file), size)
-            } else {
-                None
+            let handle = Arc::new(handle);
+            let mut open = Open {
+                hashing: None,
+                written: None,
+                growth: None,
+                declared: size,
+                file: Arc::clone(&handle),
             };
-            Ok(slot.insert(Open { file, hashing }))
+            if found == 0 {
+                open.hashing = hasher.start(handle, size);
+                open.written = Some(Ranges::default());
+            }
+            if let Some(growth) = following.remove(&file) {
+                open.follow(growth);
+            }
+            Ok(slot.insert(open))
         }
     }
 }
@@ -241,6 +331,7 @@ mod tests {
 
     use super::*;
     use crate::buffers::Buffer;
+    use crate::growth::GrowingReader;
     use crate::ids::SegmentIndex;
     use crate::segments::SegRef;
 
@@ -771,5 +862,184 @@ mod tests {
         handle.set_modified(modified).unwrap();
         assert!(!written.still_describe(&metadata()), "grown");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A writer that is told things one at a time, with the test in between.
+    struct Live {
+        commands: mpsc::Sender<WriterCommand>,
+        reports: tokio::sync::mpsc::Receiver<Inbound>,
+        dir: PathBuf,
+    }
+
+    impl Live {
+        fn start(name: &str) -> Self {
+            let dir = scratch(name);
+            let (commands, receiver) = mpsc::channel();
+            let (reports, received) = tokio::sync::mpsc::channel(64);
+            drop(spawn(
+                receiver,
+                reports,
+                dir.join("partial"),
+                dir.join("files"),
+                pool(),
+            ));
+            Self {
+                commands,
+                reports: received,
+                dir,
+            }
+        }
+
+        fn follow(&self, file: u32) -> Arc<Growth> {
+            let growth = Arc::new(Growth::default());
+            self.commands
+                .send(WriterCommand::Follow {
+                    file: FileIndex::new(file),
+                    growth: Arc::clone(&growth),
+                })
+                .unwrap();
+            growth
+        }
+
+        /// Sends `command` and waits for what the writer says of it.
+        async fn tell(&mut self, command: WriterCommand) -> Inbound {
+            self.commands.send(command).unwrap();
+            self.reports.recv().await.unwrap()
+        }
+    }
+
+    impl Drop for Live {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Reads `n` bytes of `growth` from its start on a thread of its own, which waits for them.
+    fn read_on_a_thread(
+        growth: &Arc<Growth>,
+        n: usize,
+    ) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
+        let mut reader = GrowingReader::new(Arc::clone(growth));
+        std::thread::spawn(move || {
+            let mut bytes = vec![0; n];
+            io::Read::read_exact(&mut reader, &mut bytes).map(|()| bytes)
+        })
+    }
+
+    fn waits(reading: &std::thread::JoinHandle<io::Result<Vec<u8>>>) -> bool {
+        std::thread::sleep(Duration::from_millis(100));
+        !reading.is_finished()
+    }
+
+    #[tokio::test]
+    async fn a_followed_file_is_read_as_far_as_it_is_written_from_its_start_and_whole_once_final() {
+        let mut live = Live::start("follow");
+        let growth = live.follow(0);
+        live.tell(WriterCommand::Write(job(0, 1, 10, 5, b"world")))
+            .await;
+        let reading = read_on_a_thread(&growth, 10);
+        assert!(waits(&reading), "nothing from the start is written");
+
+        live.tell(WriterCommand::Write(job(0, 0, 10, 0, b"hello")))
+            .await;
+        assert_eq!(reading.join().unwrap().unwrap(), b"helloworld");
+
+        let mut reader = GrowingReader::new(Arc::clone(&growth));
+        assert_eq!(
+            io::Seek::seek(&mut reader, io::SeekFrom::End(0)).unwrap(),
+            10
+        );
+        let mut rest = Vec::new();
+        io::Read::read_to_end(&mut reader, &mut rest).unwrap();
+        assert!(
+            rest.is_empty(),
+            "the end is the length the first article said"
+        );
+        assert!(!growth.is_whole(), "not final until finalized");
+
+        live.tell(WriterCommand::Finalize {
+            file: FileIndex::new(0),
+            name: "greeting".into(),
+            size: 10,
+        })
+        .await;
+        assert!(growth.is_whole());
+        let reading = read_on_a_thread(&growth, 10);
+        assert_eq!(
+            reading.join().unwrap().unwrap(),
+            b"helloworld",
+            "the file read after it was moved into place"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reader_waiting_for_bytes_that_will_not_come_as_written_fails() {
+        // Each case writes "hello" at the start, then does what may change what was read.
+        let cases: Vec<(&str, Vec<WriterCommand>)> = vec![
+            (
+                "a byte written twice",
+                vec![WriterCommand::Write(job(0, 1, 10, 3, b"LO"))],
+            ),
+            (
+                "a final size other than the first article said",
+                vec![WriterCommand::Write(job(0, 1, 10, 5, b"worl")), finalize(9)],
+            ),
+            (
+                "a hole at the end",
+                vec![
+                    WriterCommand::Write(job(0, 1, 10, 6, b"orld")),
+                    finalize(10),
+                ],
+            ),
+        ];
+        for (case, then) in cases {
+            let mut live = Live::start("spoiled");
+            let growth = live.follow(0);
+            live.tell(WriterCommand::Write(job(0, 0, 10, 0, b"hello")))
+                .await;
+            let reading = read_on_a_thread(&growth, 10);
+            assert!(waits(&reading), "{case}");
+            for command in then {
+                live.tell(command).await;
+            }
+            assert!(reading.join().unwrap().is_err(), "{case}");
+            assert!(!growth.is_whole(), "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_an_earlier_run_began_is_never_read_as_it_is_written() {
+        let mut live = Live::start("earlier");
+        std::fs::write(live.dir.join("partial/file-0"), b"he").unwrap();
+        let growth = live.follow(0);
+        live.tell(WriterCommand::Write(job(0, 1, 10, 2, b"llo")))
+            .await;
+        assert!(read_on_a_thread(&growth, 1).join().unwrap().is_err());
+        live.tell(finalize(10)).await;
+        assert!(!growth.is_whole());
+    }
+
+    #[tokio::test]
+    async fn a_file_followed_after_its_first_writes_is_read_from_its_start() {
+        let mut live = Live::start("late");
+        live.tell(WriterCommand::Write(job(0, 0, 10, 0, b"hello")))
+            .await;
+        let growth = live.follow(0);
+        assert_eq!(
+            read_on_a_thread(&growth, 5).join().unwrap().unwrap(),
+            b"hello"
+        );
+
+        let unwritten = live.follow(1);
+        live.tell(WriterCommand::Finalize {
+            file: FileIndex::new(1),
+            name: "never".into(),
+            size: 4,
+        })
+        .await;
+        assert!(
+            read_on_a_thread(&unwritten, 1).join().unwrap().is_err(),
+            "a file this run never wrote"
+        );
     }
 }
