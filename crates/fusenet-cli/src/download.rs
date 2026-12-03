@@ -641,6 +641,7 @@ pub fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::ConnectionLost { .. } => "connection_lost",
         JobWarning::ServerPenalised { .. } => "server_penalised",
         JobWarning::ConnectionLimit { .. } => "connection_limit",
+        JobWarning::JournalFailed { .. } => "journal_failed",
         JobWarning::NoUsableRecoveryData => "no_usable_recovery_data",
         JobWarning::UncoveredSegmentsMissing { .. } => "uncovered_segments_missing",
         JobWarning::ArchiveLeftPacked { .. } => "archive_left_packed",
@@ -696,6 +697,9 @@ pub fn warning_text(warning: &JobWarning) -> String {
             "server {server} has no room for more, so {} {} used",
             plural(*connections as usize, "connection"),
             agree(*connections as usize, "is", "are")
+        ),
+        JobWarning::JournalFailed { reason } => format!(
+            "the resume journal cannot be written ({reason}); the download goes on, but a rerun cannot resume from here"
         ),
         JobWarning::NoUsableRecoveryData => {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
