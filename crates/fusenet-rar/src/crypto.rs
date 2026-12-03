@@ -37,7 +37,20 @@ impl Password {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The PBKDF2 iterations run so far on the calling thread, which is the work derivation costs.
+#[cfg(test)]
+pub(crate) fn iterations_run() -> u64 {
+    ITERATIONS.with(std::cell::Cell::get)
+}
+
 fn pbkdf2(password: &Password, salt: &Salt, iterations: u32) -> [u8; 32] {
+    #[cfg(test)]
+    ITERATIONS.with(|run| run.set(run.get() + u64::from(iterations)));
     pbkdf2::pbkdf2_hmac_array::<pbkdf2::sha2::Sha256, 32>(&password.0, salt, iterations)
 }
 
@@ -272,6 +285,80 @@ mod tests {
             check_value(&Password::new("other"), &salt, log2, &check),
             Some(false)
         );
+    }
+
+    /// The output of PBKDF2-HMAC-SHA256 after `iterations`, from the `pbkdf2` crate.
+    fn reference(password: &Password, salt: &Salt, iterations: u32) -> [u8; 32] {
+        pbkdf2::pbkdf2_hmac_array::<pbkdf2::sha2::Sha256, 32>(&password.0, salt, iterations)
+    }
+
+    /// A stored check value for `derived`: its XOR-fold to 8 bytes, then the first 4 bytes of
+    /// the SHA-256 of that.
+    fn stored_check(derived: &[u8; 32]) -> [u8; 12] {
+        let mut check = [0u8; 12];
+        for (i, byte) in derived.iter().enumerate() {
+            check[i % 8] ^= byte;
+        }
+        let sum = Sha256::digest(&check[..8]);
+        check[8..].copy_from_slice(&sum[..4]);
+        check
+    }
+
+    #[test]
+    fn the_three_values_are_pbkdf2_at_their_own_counts() {
+        // Passwords on both sides of the 64-byte HMAC block, which a longer key is hashed down to.
+        let passwords = [
+            String::new(),
+            "p".to_owned(),
+            "x".repeat(64),
+            "y".repeat(65),
+            "\u{e9}".repeat(100),
+        ];
+        for password in &passwords {
+            let pw = Password::new(password);
+            for log2 in 0..=6u8 {
+                let salt = [log2.wrapping_mul(37); 16];
+                let count = 1u32 << log2;
+                let mut cache = KeyCache::default();
+                assert_eq!(
+                    cache.aes_key(&pw, &salt, log2),
+                    reference(&pw, &salt, count),
+                    "{password:?} 2^{log2}"
+                );
+                assert_eq!(
+                    cache.hash_key(&pw, &salt, log2),
+                    reference(&pw, &salt, count + 16),
+                    "{password:?} 2^{log2}"
+                );
+                let right = stored_check(&reference(&pw, &salt, count + 32));
+                assert_eq!(cache.check_value(&pw, &salt, log2, &right), Some(true));
+                let off_by_one = stored_check(&reference(&pw, &salt, count + 31));
+                assert_eq!(
+                    cache.check_value(&pw, &salt, log2, &off_by_one),
+                    Some(false)
+                );
+            }
+        }
+    }
+
+    /// The three values of a salt are one PBKDF2 chain read at three points, so a salt costs
+    /// `2^n + 32` iterations whichever of them a caller asks for, and only once.
+    #[test]
+    fn a_salt_costs_one_chain_of_two_to_the_n_plus_32_iterations() {
+        let pw = Password::new("p");
+        let log2 = 6;
+        let chain = (1u64 << log2) + 32;
+        let mut cache = KeyCache::default();
+        for i in 0..4u8 {
+            let salt = [i; 16];
+            let check = stored_check(&reference(&pw, &salt, (1 << log2) + 32));
+            let before = iterations_run();
+            cache.aes_key(&pw, &salt, log2);
+            cache.hash_key(&pw, &salt, log2);
+            assert_eq!(cache.check_value(&pw, &salt, log2, &check), Some(true));
+            cache.aes_key(&pw, &salt, log2);
+            assert_eq!(iterations_run() - before, chain, "salt {i}");
+        }
     }
 
     #[test]

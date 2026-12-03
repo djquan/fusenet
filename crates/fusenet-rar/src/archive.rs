@@ -626,6 +626,35 @@ mod tests {
         archive
     }
 
+    /// The PBKDF2 iterations that opening `case`, listing it and extracting every entry runs.
+    fn derivation_work(case: &str, password: &str) -> u64 {
+        let options = OpenOptions {
+            password: Some(password.to_owned()),
+            dictionary_cap: u64::MAX,
+        };
+        let before = crate::crypto::iterations_run();
+        let mut archive = open_case(case, &options);
+        for index in 0..archive.entries().len() {
+            archive.extract(index, &mut io::sink()).unwrap();
+        }
+        crate::crypto::iterations_run() - before
+    }
+
+    /// rar writes one salt for every entry of an archive, at a KDF count of 2^15, and checks
+    /// each entry's password, decrypts it and converts its checksums with keys from that salt.
+    #[test]
+    fn an_encrypted_archive_derives_its_salt_once() {
+        let chain = (1 << 15) + 32;
+        for case in [
+            "rar5-encrypted-data",
+            "rar5-encrypted-blake2sp",
+            "rar5-encrypted-multivolume",
+            "rar5-solid-encrypted",
+        ] {
+            assert_eq!(derivation_work(case, "secret"), chain, "{case}");
+        }
+    }
+
     /// The window grows with the data it holds, not with the dictionary an entry declares.
     #[test]
     fn the_window_is_allocated_for_the_data_not_the_dictionary() {
