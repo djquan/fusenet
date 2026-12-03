@@ -285,3 +285,48 @@ fn a_slice_of_zeros_a_lost_article_left_pairs_nothing_even_when_one_file_of_the_
     assert_eq!(members.get(&id_of(&set, PART1)), Some(&0));
     assert_eq!(members.get(&id_of(&set, PART2)), Some(&1));
 }
+
+#[test]
+fn a_file_is_paired_by_its_name_when_the_set_names_it_inside_a_directory() {
+    let dir = fixture_dir(OBFUSCATED);
+    let mut set = read_index(&dir.join(hex_of(OBFUSCATED, "post.par2"))).unwrap();
+    for file in &mut set.files {
+        file.name = format!("CD1/{}", file.name);
+    }
+    let scratch = Scratch::new("named-in-a-directory");
+    let mut bytes = fs::read(dir.join(hex_of(OBFUSCATED, "alpha.bin"))).unwrap();
+    bytes[..16].fill(b'x');
+    let path = scratch.0.join("alpha.bin");
+    fs::write(&path, bytes).unwrap();
+    let members = pair(&set, &[Held::new(None, path, 0, false)]).unwrap();
+    assert_eq!(members.get(&id_of(&set, "CD1/alpha.bin")), Some(&0));
+}
+
+#[test]
+fn identical_files_the_set_names_inside_a_directory_are_each_paired_with_their_own_name() {
+    let case = "par2/obfuscated-identical-files";
+    let dir = fixture_dir(case);
+    let mut set = read_index(&dir.join(hex_of(case, "twins.par2"))).unwrap();
+    for file in &mut set.files {
+        file.name = format!("D/{}", file.name);
+    }
+    let scratch = Scratch::new("twins-in-a-directory");
+    for order in [["copy-a.bin", "copy-b.bin"], ["copy-b.bin", "copy-a.bin"]] {
+        let held: Vec<Held> = order
+            .iter()
+            .map(|name| {
+                let path = scratch.0.join(name);
+                fs::copy(dir.join(hex_of(case, name)), &path).unwrap();
+                Held::new(None, path, 0, false)
+            })
+            .collect();
+        let members = pair(&set, &held).unwrap();
+        for (position, name) in order.iter().enumerate() {
+            assert_eq!(
+                members.get(&id_of(&set, &format!("D/{name}"))),
+                Some(&position),
+                "{order:?}"
+            );
+        }
+    }
+}
