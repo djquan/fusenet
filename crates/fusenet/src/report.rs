@@ -33,6 +33,11 @@ pub struct JobReport {
     /// the end its yEnc `size` gives; and one for each file whose articles overlapped or left
     /// bytes unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
+    /// Segments of the files counted in [`missing`](Self::missing) that never arrived, whose
+    /// names say nothing about what they are, and that no PAR2 data covers. They did not fail
+    /// the job: an obfuscated post names its PAR2 files that way. See
+    /// [`JobWarning::UncoveredSegmentsMissing`](crate::JobWarning::UncoveredSegmentsMissing).
+    pub uncovered_missing_segments: u32,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,
     /// An earlier run of the job had put every file in the output directory and died while it

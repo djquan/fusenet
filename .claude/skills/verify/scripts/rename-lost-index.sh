@@ -33,6 +33,8 @@ expect "the one segment_missing event is the index's article" \
   jq -es '[.[] | select(.event == "segment_missing") | [.file, .segment]] == [[4, 0]]' "$d/stdout.txt"
 expect "completed: nothing damaged, the index's article still listed as missing" \
   jq -es '.[-1] | .exit_code == 0 and .damaged_files == 0 and (.missing | length) == 1' "$d/stdout.txt"
+expect "one warning, uncovered_segments_missing, and completed counts the index's article as uncovered" \
+  jq -es '[.[] | select(.event == "warning") | .kind] == ["uncovered_segments_missing"] and .[-1].uncovered_missing_segments == 1' "$d/stdout.txt"
 expect "the output holds exactly the files the fixture lists, byte-identical, under their real names" tree_equals_expected "$out"
 "$here/reset.sh" "$RUN"
 finish

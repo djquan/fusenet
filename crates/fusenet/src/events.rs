@@ -220,6 +220,13 @@ pub enum JobWarning {
     /// The post has PAR2 files but none holds a usable recovery set, so nothing could be
     /// verified. Per-article checksums are all that vouch for the files.
     NoUsableRecoveryData,
+    /// Files whose names say nothing about what they are never arrived, and no PAR2 data
+    /// covers them. An obfuscated post names its PAR2 files that way, so the job still
+    /// succeeds, but if they were payload the output lacks them.
+    UncoveredSegmentsMissing {
+        /// The segments of those files.
+        segments: u32,
+    },
     /// The post holds an archive in a format the engine does not unpack. It goes into the
     /// output as it was posted, and the job still succeeds.
     ArchiveLeftPacked {

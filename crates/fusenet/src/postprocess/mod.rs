@@ -210,6 +210,8 @@ pub(crate) struct PostReport {
     pub(crate) repaired: Option<RepairStats>,
     /// Archives the engine does not unpack, which are results as they are.
     pub(crate) left_packed: Vec<PackedArchive>,
+    /// Segments of absent files whose names say nothing, which no recovery set covers.
+    pub(crate) uncovered_missing_segments: u32,
     /// The files of at least one set are those that were made while the download ran.
     pub(crate) direct_unpack: bool,
     /// Files unpacked from archives.
@@ -390,7 +392,7 @@ impl PostProcessor {
         if let Some(outcome) = self.repair_damage(observe)? {
             return Ok(outcome);
         }
-        self.check_every_file_is_vouched_for()?;
+        self.check_every_file_is_vouched_for(observe)?;
 
         let unpacked = if self.mode == PostProcess::Unpack {
             self.unpack(observe)?
@@ -560,9 +562,9 @@ impl PostProcessor {
     /// A file the download got nothing of is missing payload when its name says it is payload.
     /// With no recovery set, a name that says nothing counts too, since nothing else speaks for
     /// the file. With a set, repair has made every file the set describes by now, so only a
-    /// file the set does not name is missing, and a name that says nothing may be one of the
-    /// set's PAR2 files under an obfuscated name.
-    fn check_every_file_is_vouched_for(&self) -> Result<(), JobError> {
+    /// file the set does not name is missing. A name that says nothing may be one of the set's
+    /// PAR2 files under an obfuscated name, so its segments are only reported.
+    fn check_every_file_is_vouched_for(&mut self, observe: &Observe<'_>) -> Result<(), JobError> {
         let recovery = match &self.par2 {
             Par2State::Loaded(recovery) => Some(recovery),
             _ => None,
@@ -570,15 +572,18 @@ impl PostProcessor {
         let covered: HashSet<usize> = recovery
             .map(|recovery| recovery.members.values().copied().collect())
             .unwrap_or_default();
-        let absent = self
-            .absent
-            .iter()
-            .filter(|absent| match (absent.says, recovery) {
-                (NameSays::Par2, _) | (NameSays::Nothing, Some(_)) => false,
-                (NameSays::Payload, Some(recovery)) => !recovery.names(absent.name.as_deref()),
-                (NameSays::Payload | NameSays::Nothing, None) => true,
-            })
-            .fold(0u32, |sum, absent| sum.saturating_add(absent.segments));
+        let (mut absent, mut uncovered) = (0u32, 0u32);
+        for file in &self.absent {
+            let count = match (file.says, recovery) {
+                (NameSays::Par2, _) => continue,
+                (NameSays::Nothing, Some(_)) => &mut uncovered,
+                (NameSays::Payload, Some(recovery)) if recovery.names(file.name.as_deref()) => {
+                    continue;
+                }
+                (NameSays::Payload | NameSays::Nothing, _) => &mut absent,
+            };
+            *count = count.saturating_add(file.segments);
+        }
         let missing = self
             .held
             .iter()
@@ -593,6 +598,14 @@ impl PostProcessor {
                 total_segments: self.total_segments,
                 work_dir: self.work.root.clone(),
             });
+        }
+        if uncovered > 0 {
+            observe(Update::Event(JobEvent::Warning(
+                JobWarning::UncoveredSegmentsMissing {
+                    segments: uncovered,
+                },
+            )));
+            self.report.uncovered_missing_segments = uncovered;
         }
         Ok(())
     }

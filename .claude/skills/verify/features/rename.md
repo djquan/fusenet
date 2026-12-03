@@ -8,7 +8,7 @@ A post whose files carry random names is read through its PAR2 data: the index l
 - `ren-bytes` the output holds only the real names with the fixture's hashes, and no hex name.
 - `ren-states` plain files: `queued>downloading>verifying>completed` (the rename happens in `verifying`). RAR volumes: `queued>downloading>verifying>extracting>completed`.
 - `ren-clean` no PAR2 file is in the output, the work directory is gone, and no article was asked for twice.
-- `ren-lost-index` when the index never arrives, the volumes describe the set. The index's hex name says nothing, so the download cannot tell it from payload, but every file the set describes is there, so the job completes with exit 0 and the index's article in `missing`. A lost file whose name says it is payload, such as `extra.nfo`, still fails the job.
+- `ren-lost-index` when the index never arrives, the volumes describe the set. The index's hex name says nothing, so the download cannot tell it from payload, but every file the set describes is there, so the job completes with exit 0 and the index's article in `missing`. Nothing can say the lost file was not payload, so a `warning` of kind `uncovered_segments_missing` reports its segments, `completed` counts them in `uncovered_missing_segments`, and the text summary says `1 segment of files no PAR2 data covers never arrived`. A lost file whose name says it is payload, such as `extra.nfo`, still fails the job.
 
 ## How to get to it (user POV)
 
@@ -31,7 +31,7 @@ Preconditions:
 
 - `FIXTURE=dod3-obfuscated .claude/skills/verify/scripts/launch.sh --missing 4.1@fusenet.test` succeeded. File 4 in the byte-order sort is `96f72c4a380183fa56cb8b87`, the index (`post.par2` in `mapping.txt`), one article. `scripts/doctor.sh` is all `ok`.
 
-- **Whole journey.** `.claude/skills/verify/scripts/rename-lost-index.sh`. It downloads with `--json` and asserts exit 0, the state path `queued>downloading>verifying>completed`, one `segment_missing` event (the index's), `damaged_files` 0 with the article in `missing`, and the files under their real names, byte-identical. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/rename-lost-index/`.
+- **Whole journey.** `.claude/skills/verify/scripts/rename-lost-index.sh`. It downloads with `--json` and asserts exit 0, the state path `queued>downloading>verifying>completed`, one `segment_missing` event (the index's), `damaged_files` 0 with the article in `missing`, one `uncovered_segments_missing` warning with `uncovered_missing_segments` 1, and the files under their real names, byte-identical. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/rename-lost-index/`.
 
 ## Gotchas
 

@@ -553,6 +553,13 @@ fn nzb_warning_cases(list: &mut List) {
             &format!("warning: {}", crate::download::warning_text(&warning)),
         );
     }
+    for segments in [1, 3] {
+        let warning = JobWarning::UncoveredSegmentsMissing { segments };
+        list.line(
+            &format!("download: {warning:?}"),
+            &format!("warning: {}", crate::download::warning_text(&warning)),
+        );
+    }
 }
 
 fn check_cases(list: &mut List) {

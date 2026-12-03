@@ -649,6 +649,12 @@ warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is 
 ## download: ArchiveLeftPacked { name: "post.zip", format: Zip }
 warning: post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted
 
+## download: UncoveredSegmentsMissing { segments: 1 }
+warning: 1 segment of files no PAR2 data covers never arrived; nothing says whether they were PAR2 data or payload
+
+## download: UncoveredSegmentsMissing { segments: 3 }
+warning: 3 segments of files no PAR2 data covers never arrived; nothing says whether they were PAR2 data or payload
+
 # config check
 
 ## status ok

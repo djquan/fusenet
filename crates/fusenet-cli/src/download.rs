@@ -337,6 +337,9 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
             format!("Unpacked {files} ({bytes}) in {seconds:.1} s")
         });
     }
+    if report.uncovered_missing_segments > 0 {
+        print_line(&uncovered_missing(report.uncovered_missing_segments));
+    }
     for archive in &report.left_packed {
         print_line(&format!(
             "Left {} packed: fusenet does not unpack {} archives",
@@ -451,6 +454,10 @@ fn completed_line(
         .raw("files", &files)
         .raw("missing", &missing)
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
+        .uint(
+            "uncovered_missing_segments",
+            u64::from(report.uncovered_missing_segments),
+        )
         .uint("resumed_segments", u64::from(report.resumed_segments))
         .bool("finished_earlier", report.finished_earlier)
         .raw("skipped", &skipped)
@@ -626,6 +633,7 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::ServerPenalised { .. } => "server_penalised",
         JobWarning::ConnectionLimit { .. } => "connection_limit",
         JobWarning::NoUsableRecoveryData => "no_usable_recovery_data",
+        JobWarning::UncoveredSegmentsMissing { .. } => "uncovered_segments_missing",
         JobWarning::ArchiveLeftPacked { .. } => "archive_left_packed",
         JobWarning::EventsDropped { .. } => "events_dropped",
         _ => "unknown",
@@ -684,12 +692,23 @@ pub fn warning_text(warning: &JobWarning) -> String {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
                 .to_owned()
         }
+        JobWarning::UncoveredSegmentsMissing { segments } => format!(
+            "{}; nothing says whether they were PAR2 data or payload",
+            uncovered_missing(*segments)
+        ),
         JobWarning::ArchiveLeftPacked { name, format } => format!(
             "{name} is a {format} archive; fusenet does not unpack that format, so it is in the output as it was posted"
         ),
         JobWarning::EventsDropped { count } => format!("{count} events were dropped"),
         _ => "an unknown warning".to_owned(),
     }
+}
+
+fn uncovered_missing(segments: u32) -> String {
+    format!(
+        "{} of files no PAR2 data covers never arrived",
+        plural(segments as usize, "segment")
+    )
 }
 
 fn stage_line(from: JobState, to: JobState) -> Option<String> {
