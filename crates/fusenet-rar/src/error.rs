@@ -8,7 +8,8 @@ pub enum RarError {
     /// The input does not start with a RAR 4.x or RAR 5.0 signature.
     #[error("not a RAR archive")]
     NotRar,
-    /// The volume ends inside a header or inside a data area.
+    /// The volume ends inside a header or inside a data area, or, for a volume of a
+    /// multi-volume set, before the end header that says whether another volume follows.
     #[error("volume {volume} is truncated")]
     Truncated {
         /// The volume's number, where the first volume is 0. For a failure found by

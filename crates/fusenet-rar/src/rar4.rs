@@ -154,6 +154,12 @@ impl Headers {
         if !self.seen_main {
             return Err(CorruptReason::MissingMainHeader.into());
         }
+        // RAR 3.0 and later, which mark the first volume, end every volume with an end header,
+        // and only it says whether another volume follows: a first volume without one was cut
+        // short. A later volume without one has no number, which fails on its own.
+        if self.volume_flag && self.first_volume {
+            return Err(Fail::Truncated);
+        }
         self.end(None, false)
     }
 
