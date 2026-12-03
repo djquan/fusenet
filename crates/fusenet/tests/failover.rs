@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use fusenet::{
     CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure, ServerId,
 };
-use fusenet_testserver::{ArticleSource, Faults};
+use fusenet_testserver::{ArticleSource, DeadAddress, Faults};
 use support::*;
 
 fn post() -> ArticleSource {
@@ -362,6 +362,37 @@ async fn a_primary_that_never_answers_is_given_up_once_a_connection_fails_five_t
         .filter(|w| matches!(w, JobWarning::ConnectionLost { .. }))
         .count();
     assert_eq!(lost, 1, "one warning for the run of failures");
+}
+
+#[tokio::test]
+async fn a_primary_where_nothing_answers_is_given_up_in_about_one_connect_timeout() {
+    let dead_address = DeadAddress::start().await.unwrap();
+    let farm = Farm::start(post(), vec![Faults::default()], 5, quick()).await;
+    let port = dead_address.addr().unwrap().port();
+    let mut dead = fusenet::ServerConfig::new("127.0.0.1", port);
+    dead.tls = fusenet::TlsMode::None;
+    dead.max_connections = 5;
+    let mut backup = peer(&farm, 5);
+    backup.priority = 1;
+    let mut config = fusenet::Config::new(vec![dead, backup], farm.scratch.work());
+    config.tuning = quick();
+    config.tuning.connect_timeout = std::time::Duration::from_secs(1);
+    config.tuning.stall_limit = std::time::Duration::from_secs(30);
+    let engine = fusenet::Engine::new(config).unwrap();
+    let started = std::time::Instant::now();
+    let handle = engine.submit(farm.nzb(), farm.options()).await.unwrap();
+    let events = handle.events();
+    let report = patiently(handle.wait()).await.unwrap();
+    let took = started.elapsed();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    let gone = unavailable(&drain(events).await);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].0, ServerId::new(0));
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "{took:?}: the first five connections each waited one timeout of a second, at once"
+    );
 }
 
 #[tokio::test]
