@@ -59,14 +59,17 @@ impl Window {
 
     /// Makes room for `extra` more bytes. The room comes zeroed from the allocator, which hands
     /// out a large buffer as pages nothing has touched, so room the data never reaches holds
-    /// no memory: an entry that declares far more than it carries costs what it decodes.
+    /// no memory: an entry that declares far more than it carries costs what it decodes. The
+    /// ring at least doubles when it grows, so a solid chain of many small entries copies its
+    /// history a few times rather than once per entry.
     pub(super) fn reserve(&mut self, extra: u64) -> Result<(), TryReserveError> {
         let full = self.dictionary.saturating_add(SLACK);
-        let wanted =
+        let needed =
             usize::try_from(self.total.saturating_add(extra)).map_or(full, |n| n.min(full));
         let len = self.buf.len();
         // Once the history has wrapped the buffer is already full size.
-        if wanted > len && self.total <= len as u64 {
+        if needed > len && self.total <= len as u64 {
+            let wanted = needed.max(len.saturating_mul(2)).min(full);
             // `vec!` aborts when the allocation fails; asking fallibly first makes that an error.
             Vec::<u8>::new().try_reserve_exact(wanted)?;
             let mut grown = vec![0u8; wanted];
@@ -327,7 +330,11 @@ mod tests {
                 sizes.push(w.allocated());
             }
         }
-        assert!(sizes.len() <= 16, "the ring was regrown {} times", sizes.len());
+        assert!(
+            sizes.len() <= 16,
+            "the ring was regrown {} times",
+            sizes.len()
+        );
         assert!(w.allocated() <= 2 * (64 << 20), "{}", w.allocated());
     }
 
