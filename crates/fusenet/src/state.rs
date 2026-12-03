@@ -31,8 +31,9 @@ use JobState::{
 
 /// Every legal move. The first block is the diagram in PLAN section 3. The second block is what
 /// the diagram leaves implicit: `PostProcess` can end a job after any stage, a pause can
-/// outlive the failure of a fetch that was still running when it began, and a job that an
-/// earlier run finished is complete as soon as it is submitted.
+/// outlive the failure of a fetch that was still running when it began, a job that an earlier
+/// run finished is complete as soon as it is submitted, and a cancel or a shutdown can stop a
+/// job in any stage of post-processing or while its results move into the output directory.
 const TRANSITIONS: &[(JobState, JobState)] = &[
     (Queued, Downloading),
     (Downloading, Paused),
@@ -55,6 +56,9 @@ const TRANSITIONS: &[(JobState, JobState)] = &[
     (Repairing, Completed),
     (Paused, Failed),
     (Queued, Completed),
+    (Verifying, Cancelled),
+    (Repairing, Cancelled),
+    (Extracting, Cancelled),
 ];
 
 /// A move the table does not list.
