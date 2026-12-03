@@ -401,24 +401,36 @@ fn a_lost_file_whose_name_gives_no_clue_is_called_the_likely_index_only_when_no_
     let smallest_volume = fs::metadata(fixture_dir(DOD2).join("post.vol00+1.par2"))
         .unwrap()
         .len();
-    let run = |name: &str, absent: Option<&str>, bytes: u64| {
+    let run = |name: &str, absent: Option<&str>, bytes: Option<u64>| {
         let mut rig = Rig::new(name);
         rig.add_case_except(OBFUSCATED, &absent.into_iter().collect::<Vec<_>>());
-        rig.lose_sized(absent.unwrap_or("0a1b2c"), 1, bytes);
+        let lost = absent.unwrap_or("0a1b2c");
+        match bytes {
+            Some(bytes) => rig.lose_sized(lost, 1, bytes),
+            None => rig.lose(lost, 1),
+        }
         finished(rig.run(PostProcess::Unpack).0)
             .report
             .uncovered_missing
             .unwrap()
             .likely_index
     };
-    assert!(run("as-small-as-a-volume", Some(&index), smallest_volume));
+    assert!(run(
+        "as-small-as-a-volume",
+        Some(&index),
+        Some(smallest_volume)
+    ));
     assert!(!run(
         "larger-than-a-volume",
         Some(&index),
-        smallest_volume + 1
+        Some(smallest_volume + 1)
     ));
     assert!(
-        !run("index-came", None, 1),
+        !run("size-unknown", Some(&index), None),
+        "the NZB gives no size for the lost file, so nothing says it is small"
+    );
+    assert!(
+        !run("index-came", None, Some(1)),
         "the index arrived, so a lost file is not it"
     );
 }
@@ -778,4 +790,110 @@ fn damage_one_block_beyond_the_post_is_unrepairable_and_exactly_the_post_is_not(
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(hashes(&done.results), expected(DOD2));
     assert_eq!(names(&done.results), PAYLOAD);
+}
+
+/// The segments an incomplete job lacks.
+fn incomplete(outcome: Result<PostOutcome, JobError>) -> u32 {
+    match failure(outcome) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => missing_segments,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn in_a_post_that_hides_its_par2_names_a_lost_named_file_is_missing_wherever_the_nzb_lists_it() {
+    let beta = hex_of(OBFUSCATED, "beta.bin");
+    for order in [["extra.nfo", beta.as_str()], [beta.as_str(), "extra.nfo"]] {
+        let mut rig = Rig::new(&format!("hidden-{}-first", order[0]));
+        rig.add_case_except(OBFUSCATED, &[beta.as_str()]);
+        for name in order {
+            rig.lose(name, if name == "extra.nfo" { 2 } else { 9 });
+        }
+        assert_eq!(
+            incomplete(rig.run(PostProcess::Unpack).0),
+            2,
+            "{order:?}: beta.bin was rebuilt in its hex name's place, so only extra.nfo is missing"
+        );
+    }
+}
+
+#[test]
+fn in_a_post_that_names_its_par2_files_a_lost_named_file_is_missing_wherever_the_nzb_lists_it() {
+    for order in [["extra.nfo", "0b1c2d"], ["0b1c2d", "extra.nfo"]] {
+        let mut rig = Rig::new(&format!("named-{}-first", order[0]));
+        rig.add_case_except(DOD2, &["beta.bin"]);
+        for name in order {
+            rig.lose(name, if name == "extra.nfo" { 2 } else { 9 });
+        }
+        assert_eq!(
+            incomplete(rig.run(PostProcess::Unpack).0),
+            2,
+            "{order:?}: beta.bin was rebuilt in 0b1c2d's place, so only extra.nfo is missing"
+        );
+    }
+}
+
+#[test]
+fn a_lost_file_the_nzb_lists_at_fewer_bytes_than_a_rebuilt_member_is_not_that_member() {
+    let beta = hex_of(OBFUSCATED, "beta.bin");
+    let mut rig = Rig::new("fake-extension-beside-small-hex");
+    rig.add_case_except(OBFUSCATED, &[beta.as_str()]);
+    rig.lose_sized("0a1b2c", 1, 1_600);
+    rig.lose("beta.mkv", 9);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(OBFUSCATED));
+    let uncovered = UncoveredMissing {
+        files: 1,
+        segments: 1,
+        likely_index: false,
+    };
+    assert_eq!(
+        warnings(&recorder),
+        [JobWarning::UncoveredSegmentsMissing(uncovered)],
+        "0a1b2c is too small to be beta.bin, so beta.mkv was, and 0a1b2c was likely a PAR2 file"
+    );
+
+    let mut rig = Rig::new("fake-extension-beside-hex-of-unknown-size");
+    rig.add_case_except(OBFUSCATED, &[beta.as_str()]);
+    rig.lose("0a1b2c", 1);
+    rig.lose("beta.mkv", 9);
+    assert_eq!(
+        incomplete(rig.run(PostProcess::Unpack).0),
+        9,
+        "nothing tells them apart, so the file whose name says payload is the one missing"
+    );
+
+    let mut rig = Rig::new("fake-extension-beside-hex-as-large");
+    rig.add_case_except(OBFUSCATED, &[beta.as_str()]);
+    rig.lose_sized("0a1b2c", 1, BETA as u64);
+    rig.lose("beta.mkv", 9);
+    assert_eq!(incomplete(rig.run(PostProcess::Unpack).0), 9);
+}
+
+#[test]
+fn each_rebuilt_member_stands_in_for_a_lost_file_large_enough_to_be_it() {
+    let mut rig = Rig::new("two-members-two-stand-ins");
+    rig.add_case_except(DOD2, &["beta.bin", "gamma.txt"]);
+    rig.lose_sized("0b1c2d", 9, BETA as u64 + 2_000);
+    rig.lose_sized("gamma.nfo", 4, GAMMA as u64 + 1_000);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(
+        hashes(&done.results),
+        expected(DOD2),
+        "only 0b1c2d is large enough to be beta.bin, so gamma.nfo was gamma.txt"
+    );
+
+    let mut rig = Rig::new("two-members-one-too-small");
+    rig.add_case_except(DOD2, &["beta.bin", "gamma.txt"]);
+    rig.lose_sized("0b1c2d", 9, BETA as u64 + 2_000);
+    rig.lose_sized("extra.nfo", 2, GAMMA as u64 - 1);
+    rig.lose("0d0e0f", 4);
+    assert_eq!(
+        incomplete(rig.run(PostProcess::Unpack).0),
+        2,
+        "extra.nfo is too small to be either member, so 0d0e0f was gamma.txt"
+    );
 }
