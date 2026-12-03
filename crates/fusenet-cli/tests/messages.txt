@@ -439,6 +439,11 @@ exit 6 unsupported_archive
 fusenet: unsupported archive: RAR 4 volume without a volume number
   run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
+## UnsupportedArchive: Rar(TooManyEntries)
+exit 6 unsupported_archive
+fusenet: unsupported archive: more than 1048576 entries
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
+
 ## ExtractFailed: MissingVolume { volume: 2 }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: volume 2 is missing

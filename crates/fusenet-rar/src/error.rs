@@ -224,4 +224,8 @@ pub enum Unsupported {
     /// A multi-volume RAR 4 volume that records no volume number.
     #[error("RAR 4 volume without a volume number")]
     Rar4VolumeNumberMissing,
+    /// The archive has more than 2^20 entries, far more than any post holds. Listing keeps
+    /// every entry in memory, so it stops there.
+    #[error("more than 1048576 entries")]
+    TooManyEntries,
 }

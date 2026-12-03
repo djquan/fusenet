@@ -29,6 +29,11 @@ use crate::source::VolumeSource;
 use crate::volume::{Encryption, Fail, FileCrypto, Header, RawFile, read_exact_at};
 use crate::{rar4, rar5};
 
+/// The most entries an archive lists. Listing keeps about 260 bytes for an entry, from a header
+/// that can be 16 bytes, so a volume of empty files would otherwise make listing take 16 times
+/// its size. Real posts hold thousands of files at most; 2^20 entries is about 270 MiB.
+const MAX_ENTRIES: usize = 1 << 20;
+
 /// Where a piece of an entry's data lives.
 #[derive(Clone, Copy)]
 pub(crate) struct Part {
@@ -207,6 +212,11 @@ impl<S: VolumeSource> Set<S> {
                     });
                 }
                 let index = self.entries.len();
+                if index == MAX_ENTRIES {
+                    return Err(RarError::UnsupportedArchive {
+                        reason: Unsupported::TooManyEntries,
+                    });
+                }
                 self.entries.push(Entry {
                     path: file.path.clone(),
                     kind: file.kind,

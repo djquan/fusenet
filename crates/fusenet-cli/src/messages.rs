@@ -612,6 +612,7 @@ fn every_rar_unsupported() -> Vec<RarUnsupported> {
         RarUnsupported::HashType(1),
         RarUnsupported::UnknownSize,
         RarUnsupported::Rar4VolumeNumberMissing,
+        RarUnsupported::TooManyEntries,
     ];
     for reason in &all {
         match reason {
@@ -630,7 +631,8 @@ fn every_rar_unsupported() -> Vec<RarUnsupported> {
             | RarUnsupported::KdfBudget
             | RarUnsupported::HashType(_)
             | RarUnsupported::UnknownSize
-            | RarUnsupported::Rar4VolumeNumberMissing => {}
+            | RarUnsupported::Rar4VolumeNumberMissing
+            | RarUnsupported::TooManyEntries => {}
         }
     }
     all
