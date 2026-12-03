@@ -4,7 +4,7 @@
 //! A job name comes from the caller or the NZB, which are trusted less than the user's own
 //! options but are not attackers; they get separators replaced instead of being refused.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Component, Path};
 
@@ -113,18 +113,27 @@ pub(crate) fn job_name(
 #[derive(Debug, Default)]
 pub(crate) struct NameRegistry {
     taken: HashSet<String>,
+    /// For each name asked for, the number to try first when it is asked for again. Every lower
+    /// one was taken when it was counted, and nothing is ever given back.
+    next: HashMap<String, u32>,
 }
 
 impl NameRegistry {
     /// `desired` if nobody has it, else `desired` with a number before its extension.
     pub(crate) fn claim(&mut self, desired: &str) -> String {
-        let mut candidate = desired.to_owned();
-        let mut number = 1;
-        while !self.taken.insert(candidate.to_lowercase()) {
-            candidate = numbered(desired, number);
+        let asked = desired.to_lowercase();
+        let mut number = self.next.get(&asked).copied().unwrap_or(0);
+        loop {
+            let candidate = match number {
+                0 => desired.to_owned(),
+                _ => numbered(desired, number),
+            };
             number += 1;
+            if self.taken.insert(candidate.to_lowercase()) {
+                self.next.insert(asked, number);
+                return candidate;
+            }
         }
-        candidate
     }
 }
 

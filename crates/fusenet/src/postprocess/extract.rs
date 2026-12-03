@@ -164,6 +164,9 @@ fn rar_error(error: RarError, archive: &str, path: &Path, entries: &[Entry]) -> 
 pub(super) struct Claims {
     files: HashSet<String>,
     dirs: HashSet<String>,
+    /// For each path asked for, the number to try first when it is asked for again. Every lower
+    /// one was taken when it was counted, and nothing is ever given back.
+    next: HashMap<String, u32>,
 }
 
 /// The directories a path runs through, as the keys [`Claims`] keeps them under.
@@ -231,18 +234,24 @@ impl Claims {
             return Err(entry.to_string());
         };
         let parents = self.parents(above).ok_or_else(|| entry.to_string())?;
-        let mut name = (*last).to_owned();
-        let mut number = 0;
-        while self.taken(&Self::key(&parents, &name)) {
+        let asked = Self::key(&parents, last);
+        let mut number = self.next.get(&asked).copied().unwrap_or(0);
+        loop {
+            let name = match number {
+                0 => (*last).to_owned(),
+                _ => numbered(last, number),
+            };
             number += 1;
-            name = numbered(last, number);
+            let key = Self::key(&parents, &name);
+            if !self.taken(&key) {
+                self.next.insert(asked, number);
+                self.take(parents, key);
+                return Ok(above
+                    .iter()
+                    .fold(PathBuf::new(), |path, part| path.join(part))
+                    .join(name));
+            }
         }
-        let key = Self::key(&parents, &name);
-        self.take(parents, key);
-        Ok(above
-            .iter()
-            .fold(PathBuf::new(), |path, part| path.join(part))
-            .join(name))
     }
 
     /// Gives `relative`, a path that an unpacking made under another directory, to the file that
