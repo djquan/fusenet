@@ -1,5 +1,7 @@
 use std::num::NonZeroU32;
 
+use crate::name::segment_total;
+
 /// A parsed NZB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nzb {
@@ -48,6 +50,15 @@ impl NzbFile {
     /// Whether the size of any of its articles is an estimate.
     pub fn size_estimated(&self) -> bool {
         self.segments.iter().any(|segment| segment.bytes_estimated)
+    }
+
+    /// Whether the subject's `(1/yy)` total says how many articles the file has and the NZB
+    /// lists every one of them. Without a total, nothing says an NZB that leaves out the
+    /// file's last articles left any out.
+    pub fn lists_every_article(&self) -> bool {
+        self.gaps.is_empty()
+            && segment_total(&self.subject)
+                .is_some_and(|total| self.segments.last().map(|s| s.number.get()) == Some(total))
     }
 }
 

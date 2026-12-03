@@ -122,7 +122,7 @@ impl Scheduler {
                 }),
                 None => {
                     let listed = &plan.nzb.files[position];
-                    let sized = !listed.size_estimated() && entry.gaps == 0;
+                    let sized = listed.lists_every_article() && !listed.size_estimated();
                     absent.push(AbsentFile {
                         name: listed.name_guess.clone(),
                         segments: entry.segments.saturating_add(entry.gaps),

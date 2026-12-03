@@ -52,8 +52,9 @@ pub(crate) struct AbsentFile {
     pub(crate) name: Option<String>,
     /// Segments it lacks.
     pub(crate) segments: u32,
-    /// Its size as the NZB lists it, in encoded bytes, when the NZB gives the size of every
-    /// article and leaves none out. The file is no larger.
+    /// Its size as the NZB lists it, in encoded bytes, when the subject's segment total says
+    /// how many articles the file has, the NZB lists each of them, and it gives the size of
+    /// every one. The file is no larger.
     pub(crate) bytes: Option<NonZeroU64>,
 }
 
