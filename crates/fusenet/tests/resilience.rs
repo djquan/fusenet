@@ -487,3 +487,41 @@ async fn a_server_that_only_ever_says_it_is_busy_ends_the_job_long_before_the_st
     let elapsed = started.elapsed();
     assert!(elapsed < quick().stall_limit / 2, "{elapsed:?}");
 }
+
+/// Nothing listens at the address: no backoff could change that, so the job does not wait one
+/// out before it fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_whose_port_refuses_every_connection_fails_the_job_without_waiting_out_a_backoff()
+{
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let scratch = Scratch::new("refused");
+    let mut setup = ServerConfig::new("127.0.0.1", port);
+    setup.tls = TlsMode::None;
+    setup.max_connections = 5;
+    let mut config = Config::new(vec![setup], scratch.work());
+    config.tuning = quick();
+    config.tuning.backoff_initial = Duration::from_secs(5);
+    config.tuning.backoff_max = Duration::from_secs(5);
+    let engine = Engine::new(config).unwrap();
+    let options = JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..JobOptions::new(scratch.out())
+    };
+    let started = std::time::Instant::now();
+    let handle = engine
+        .submit(small_post(5).nzb("news.test").into_bytes(), options)
+        .await
+        .unwrap();
+    match patiently(handle.wait()).await {
+        Err(JobError::AllServersFailed { failures }) => assert!(
+            matches!(failures[..], [(_, ServerFailure::Unreachable(_))]),
+            "{failures:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
+}
