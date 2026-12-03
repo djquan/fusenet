@@ -98,6 +98,18 @@ fn copy_chunks(
     }
 }
 
+/// Whether `dir`'s filesystem takes hard links. It links a file it makes in `dir` and removes
+/// both, so `dir` must be one that only the caller writes.
+pub(crate) fn hard_links_work(dir: &Path) -> bool {
+    let (probe, link) = (dir.join("link-probe"), dir.join("link-probe.link"));
+    let works = File::create(&probe)
+        .and_then(|_| fs::hard_link(&probe, &link))
+        .is_ok();
+    let _ = fs::remove_file(&link);
+    let _ = fs::remove_file(&probe);
+    works
+}
+
 /// Reads exactly `buffer.len()` bytes of `file` at `offset`.
 #[cfg(unix)]
 pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {

@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use crate::error::SubmitError;
+use crate::fsutil::hard_links_work;
 use crate::options::PostProcess;
 use crate::plan::Plan;
 use crate::resume::Resume;
@@ -19,16 +20,20 @@ pub(crate) struct Demand {
     /// unpacks, the archives' size again, because the volumes stay until the unpacked files are
     /// in the output.
     pub(crate) work: u64,
-    /// On the output directory's filesystem, if that is not the work directory's: a copy of
-    /// every result. On one filesystem results are hard links and take nothing.
+    /// A copy of every result in the output directory. Where results reach it as hard links
+    /// they take nothing.
     pub(crate) output: u64,
 }
 
 /// What the disks have free.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Room {
-    /// The work and output directories are on one filesystem.
-    Shared(Option<u64>),
+    /// The work and output directories are on one filesystem, and results reach the output as
+    /// hard links.
+    Linked(Option<u64>),
+    /// They are on one filesystem without hard links, so each result is copied beside the
+    /// download it came from.
+    Copied(Option<u64>),
     /// They are on two.
     Separate {
         work: Option<u64>,
@@ -115,18 +120,31 @@ pub(crate) fn shortfall(demand: Demand, room: Room) -> Option<Shortfall> {
             })
     };
     match room {
-        Room::Shared(available) => lacking(Place::Work, demand.work, available),
+        Room::Linked(available) => lacking(Place::Work, demand.work, available),
+        Room::Copied(available) => lacking(
+            Place::Work,
+            demand.work.saturating_add(demand.output),
+            available,
+        ),
         Room::Separate { work, output } => lacking(Place::Work, demand.work, work)
             .or_else(|| lacking(Place::Output, demand.output, output)),
     }
 }
 
-/// Reads the free space of the filesystems that hold `work_dir` and `output_dir`.
-pub(crate) fn measure(work_dir: &Path, output_dir: &Path) -> Room {
+/// Reads the free space of the filesystems that hold `work_dir` and `output_dir`, and, when they
+/// share one, whether it takes hard links, tried in `scratch`, a directory on it that only the
+/// caller writes.
+pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> Room {
     let work = Probe::of(work_dir);
     let output = Probe::of(output_dir);
     match (work, output) {
-        (Some(work), Some(output)) if work.device == output.device => Room::Shared(work.available),
+        (Some(work), Some(output)) if work.device == output.device => {
+            if hard_links_work(scratch) {
+                Room::Linked(work.available)
+            } else {
+                Room::Copied(work.available)
+            }
+        }
         (work, output) => Room::Separate {
             work: work.and_then(|probe| probe.available),
             output: output.and_then(|probe| probe.available),
@@ -179,13 +197,15 @@ impl Device {
     }
 }
 
-/// Refuses the job when a filesystem it needs has less free than `demand`.
+/// Refuses the job when a filesystem it needs has less free than `demand`. `scratch` is as for
+/// [`measure`].
 pub(crate) fn ensure_room(
     demand: Demand,
     work_dir: &Path,
     output_dir: &Path,
+    scratch: &Path,
 ) -> Result<(), SubmitError> {
-    match shortfall(demand, measure(work_dir, output_dir)) {
+    match shortfall(demand, measure(work_dir, output_dir, scratch)) {
         None => Ok(()),
         Some(Shortfall {
             place,
@@ -389,13 +409,21 @@ mod tests {
         Demand { work, output }
     }
 
+    /// A directory only this test writes, for the hard link probe.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("fusenet-space-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[test]
-    fn one_filesystem_is_asked_for_the_work_demand_alone() {
+    fn one_filesystem_with_hard_links_is_asked_for_the_work_demand_alone() {
         let demand = need(10 * GB, 8 * GB);
-        assert_eq!(shortfall(demand, Room::Shared(Some(10 * GB))), None);
-        assert_eq!(shortfall(demand, Room::Shared(Some(20 * GB))), None);
+        assert_eq!(shortfall(demand, Room::Linked(Some(10 * GB))), None);
+        assert_eq!(shortfall(demand, Room::Linked(Some(20 * GB))), None);
         assert_eq!(
-            shortfall(demand, Room::Shared(Some(10 * GB - 1))),
+            shortfall(demand, Room::Linked(Some(10 * GB - 1))),
             Some(Shortfall {
                 place: Place::Work,
                 needed: 10 * GB,
@@ -403,9 +431,30 @@ mod tests {
             })
         );
         assert_eq!(
-            shortfall(demand, Room::Shared(Some(0))).map(|short| short.available),
+            shortfall(demand, Room::Linked(Some(0))).map(|short| short.available),
             Some(0)
         );
+    }
+
+    #[test]
+    fn one_filesystem_without_hard_links_is_asked_for_the_work_and_the_copy() {
+        let demand = need(10 * GB, 8 * GB);
+        assert_eq!(shortfall(demand, Room::Copied(Some(18 * GB))), None);
+        assert_eq!(
+            shortfall(demand, Room::Copied(Some(18 * GB - 1))),
+            Some(Shortfall {
+                place: Place::Work,
+                needed: 18 * GB,
+                available: 18 * GB - 1
+            })
+        );
+        assert_eq!(
+            shortfall(need(u64::MAX, u64::MAX), Room::Copied(Some(u64::MAX - 1)))
+                .map(|short| short.needed),
+            Some(u64::MAX),
+            "the sum saturates"
+        );
+        assert_eq!(shortfall(need(u64::MAX, 1), Room::Copied(None)), None);
     }
 
     #[test]
@@ -449,7 +498,7 @@ mod tests {
     #[test]
     fn a_filesystem_that_reports_nothing_is_never_refused() {
         let demand = need(u64::MAX, u64::MAX);
-        assert_eq!(shortfall(demand, Room::Shared(None)), None);
+        assert_eq!(shortfall(demand, Room::Linked(None)), None);
         assert_eq!(
             shortfall(
                 demand,
@@ -486,50 +535,84 @@ mod tests {
 
     #[test]
     fn a_job_that_needs_nothing_always_fits() {
-        assert_eq!(shortfall(need(0, 0), Room::Shared(Some(0))), None);
+        assert_eq!(shortfall(need(0, 0), Room::Linked(Some(0))), None);
+        assert_eq!(shortfall(need(0, 0), Room::Copied(Some(0))), None);
     }
 
     #[test]
     fn a_path_that_does_not_exist_is_measured_through_its_nearest_parent() {
-        let base = std::env::temp_dir();
-        let missing = base.join(format!("fusenet-space-{}/a/b/c", std::process::id()));
-        let room = measure(&missing, &base);
-        assert!(matches!(room, Room::Shared(Some(_))), "{room:?}");
+        let base = scratch("missing");
+        let missing = base.join("a/b/c");
+        let room = measure(&missing, &base, &base);
+        assert!(matches!(room, Room::Linked(Some(_))), "{room:?}");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn a_real_filesystem_refuses_an_absurd_demand_and_accepts_none() {
-        let dir = std::env::temp_dir();
-        assert!(shortfall(need(u64::MAX, u64::MAX), measure(&dir, &dir)).is_some());
-        assert!(shortfall(need(0, 0), measure(&dir, &dir)).is_none());
+        let dir = scratch("absurd");
+        assert!(shortfall(need(u64::MAX, u64::MAX), measure(&dir, &dir, &dir)).is_some());
+        assert!(shortfall(need(0, 0), measure(&dir, &dir, &dir)).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_refusal_names_the_directory_of_the_disk_that_is_short() {
-        let dir = std::env::temp_dir();
+        let dir = scratch("names");
         let Err(SubmitError::DiskFull {
             path,
             needed,
             available,
-        }) = ensure_room(need(u64::MAX, u64::MAX), &dir.join("w"), &dir.join("o"))
+        }) = ensure_room(
+            need(u64::MAX, u64::MAX),
+            &dir.join("w"),
+            &dir.join("o"),
+            &dir,
+        )
         else {
             panic!("an absurd demand fits");
         };
         assert_eq!(path, dir.join("w"));
         assert_eq!(needed, u64::MAX);
         assert!(available < u64::MAX);
-        assert!(ensure_room(need(0, 0), &dir, &dir).is_ok());
+        assert!(ensure_room(need(0, 0), &dir, &dir, &dir).is_ok());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn directories_on_different_devices_are_told_apart() {
-        let temp = std::env::temp_dir();
+        let temp = scratch("devices");
         let root = Path::new("/dev");
         let (a, b) = (Device::of(&temp), Device::of(root));
         if a != b {
-            assert!(matches!(measure(&temp, root), Room::Separate { .. }));
+            assert!(matches!(measure(&temp, root, &temp), Room::Separate { .. }));
         }
-        assert!(matches!(measure(&temp, &temp), Room::Shared(_)));
+        assert!(matches!(measure(&temp, &temp, &temp), Room::Linked(_)));
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+
+    #[test]
+    fn the_hard_link_probe_leaves_nothing_behind() {
+        let dir = scratch("probe");
+        assert!(hard_links_work(&dir));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Runs only with `FUSENET_TEST_NO_HARD_LINKS` naming a directory on a filesystem without
+    /// hard links, such as a vfat mount.
+    #[test]
+    fn one_filesystem_without_hard_links_is_measured_as_copied() {
+        let Some(mount) = std::env::var_os("FUSENET_TEST_NO_HARD_LINKS") else {
+            return;
+        };
+        let dir = Path::new(&mount).join(format!("space-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let room = measure(&dir.join("work"), &dir.join("out"), &dir);
+        assert!(matches!(room, Room::Copied(Some(_))), "{room:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
