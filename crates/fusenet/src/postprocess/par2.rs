@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fusenet_par2::{
     DamageReport, FileDescription, FileId, FileState, FileStatus, Par2Error, RecoverySet,
-    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, Source,
+    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, SliceHasher, Source,
     first_16k_md5, scan,
 };
 use md5::{Digest, Md5};
@@ -212,9 +212,9 @@ fn among_lookalikes(
 ///
 /// A file is matched by what it is: its length and first 16 KiB. Failing that, by its name; and
 /// failing that, a file the download knows is damaged is matched by its length when it is the
-/// only one of that length on either side. Two matches that disagree only cost repair some
-/// extra slices, since repair rebuilds whatever verification finds wrong; none of them can pass
-/// as good bytes.
+/// only one of that length on either side, else by a slice it holds that only one file of the
+/// set of its length has. Two matches that disagree only cost repair some extra slices, since
+/// repair rebuilds whatever verification finds wrong; none of them can pass as good bytes.
 pub(super) fn pair(set: &RecoverySet, held: &[Held]) -> Result<HashMap<FileId, usize>, JobError> {
     let mut members: HashMap<FileId, usize> = HashMap::new();
     let mut unmatched: Vec<usize> = Vec::new();
@@ -264,15 +264,61 @@ pub(super) fn pair(set: &RecoverySet, held: &[Held]) -> Result<HashMap<FileId, u
             .iter()
             .filter(|&&(_, other)| other == length)
             .count();
-        let mut open = set
+        let open: Vec<&FileDescription> = set
             .files
             .iter()
-            .filter(|file| file.length == length && !members.contains_key(&file.id));
-        if let (1, Some(file), None) = (rivals, open.next(), open.next()) {
-            members.insert(file.id, position);
+            .filter(|file| file.length == length && !members.contains_key(&file.id))
+            .collect();
+        let path = &held[position].path;
+        let found = match open.as_slice() {
+            [] => None,
+            [only] if rivals == 1 => Some(only.id),
+            _ => by_content(&open, set.slice_size, path)
+                .map_err(|source| JobError::from_io(path, source))?,
+        };
+        if let Some(id) = found {
+            members.insert(id, position);
         }
     }
     Ok(members)
+}
+
+/// The one file of `open`, files of the set as long as the file at `path`, that the file shares
+/// a slice with: the first slice of the file that exactly one of them has at that place decides.
+/// A slice of zeros decides nothing, since that is what a lost article leaves. The file is read
+/// only up to the slice that decides, for a file that lost its first article one of its first
+/// few.
+fn by_content(
+    open: &[&FileDescription],
+    slice_size: u64,
+    path: &Path,
+) -> io::Result<Option<FileId>> {
+    let zeros = SliceHasher::default().finish(slice_size);
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0u8; usize::try_from(slice_size.min(1 << 20)).unwrap_or(1 << 20)];
+    let slices = open.first().map_or(0, |file| file.slices.len());
+    for index in 0..slices {
+        let mut slice = (&mut file).take(slice_size);
+        let mut hasher = SliceHasher::default();
+        loop {
+            let read = slice.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        let sum = hasher.finish(slice_size);
+        if sum == zeros {
+            continue;
+        }
+        let mut holders = open
+            .iter()
+            .filter(|candidate| candidate.slices.get(index) == Some(&sum));
+        if let (Some(only), None) = (holders.next(), holders.next()) {
+            return Ok(Some(only.id));
+        }
+    }
+    Ok(None)
 }
 
 /// What each matched file should be called, for the files that are called something else.
