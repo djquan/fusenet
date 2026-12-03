@@ -475,6 +475,46 @@ fn a_volume_whose_name_gives_no_count_and_whose_nzb_size_is_a_guess_is_fetched_w
 }
 
 #[test]
+fn a_volume_that_holds_fewer_blocks_than_its_size_promised_is_followed_by_the_next_volume_alone() {
+    let mut rig = Rig::new("over-promised");
+    for name in PAYLOAD {
+        rig.add(DOD2, name);
+    }
+    rig.add(DOD2, "post.par2");
+    for name in [
+        "post.vol00+1.par2",
+        "post.vol01+2.par2",
+        "post.vol03+4.par2",
+        "post.vol07+8.par2",
+    ] {
+        rig.skip_uncounted(DOD2, name);
+    }
+    // Room for two blocks of 8,000 bytes and their framing; the volume holds one.
+    rig.skipped[0].estimated_bytes = 2 * (8_000 + 68);
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[3]);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let (first, shortfall) = request(processor.run(&recorder.observer()));
+    assert_eq!(first, [rig.skipped_named("post.vol00+1.par2")]);
+    assert_eq!(shortfall, 2);
+
+    processor.volumes_arrived(rig.deliver(&first), 100);
+    let (second, shortfall) = request(processor.run(&recorder.observer()));
+    assert_eq!(second, [rig.skipped_named("post.vol01+2.par2")]);
+    assert_eq!(shortfall, 1, "the block the first volume did hold counts");
+
+    processor.volumes_arrived(rig.deliver(&second), 100);
+    let done = finished(processor.run(&recorder.observer()));
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    let planned = recorder
+        .events()
+        .into_iter()
+        .filter(|event| matches!(event, JobEvent::RepairPlanned { .. }))
+        .count();
+    assert_eq!(planned, 1);
+}
+
+#[test]
 fn the_volumes_asked_for_are_the_cheapest_set_that_covers_the_shortfall() {
     let mut rig = Rig::new("cover");
     lean(&mut rig);
