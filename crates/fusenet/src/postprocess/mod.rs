@@ -51,6 +51,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fusenet_nzb::FileKind;
 use fusenet_par2::RepairStats;
 
 use self::classify::Signature;
@@ -123,16 +124,32 @@ pub(crate) struct DownloadedFile {
     pub(crate) hashes: Option<Arc<WrittenHashes>>,
 }
 
+/// What a file's name in the NZB says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameSays {
+    Par2,
+    Payload,
+    /// The file has no name, or one without an extension, as an obfuscated post names every
+    /// file. It may be PAR2 data or payload.
+    Nothing,
+}
+
+impl NameSays {
+    pub(crate) fn of(kind: FileKind, name: Option<&str>) -> Self {
+        match kind {
+            FileKind::Par2Index | FileKind::Par2Volume { .. } => Self::Par2,
+            FileKind::Payload if name.is_some_and(|name| name.contains('.')) => Self::Payload,
+            FileKind::Payload => Self::Nothing,
+        }
+    }
+}
+
 /// A file of the post that the download got nothing of.
 #[derive(Debug, Clone)]
 pub(crate) struct AbsentFile {
-    /// The name the NZB's subject suggests, if it suggests one.
-    pub(crate) name: Option<String>,
     /// Segments it lacks.
     pub(crate) segments: u32,
-    /// The NZB names it a PAR2 file. Repair never makes one, and losing one costs only the
-    /// recovery blocks it held, which repair counts.
-    pub(crate) par2: bool,
+    pub(crate) name: NameSays,
 }
 
 /// What post-processing works on.
@@ -532,23 +549,34 @@ impl PostProcessor {
     }
 
     /// A file that PAR2 does not describe is vouched for by its articles alone. If any of its
-    /// articles is missing, nothing can say whether it is right, and nothing can repair it. A
-    /// file the download got nothing of is vouched for only by a file repair made in its place.
+    /// articles is missing, nothing can say whether it is right, and nothing can repair it.
     /// PAR2 files are never payload, so none needs vouching for.
+    ///
+    /// A file the download got nothing of is missing payload when its name says it is payload.
+    /// With no recovery set, a name that says nothing counts too, since nothing else speaks for
+    /// the file. With a set, repair has made every file the set describes by now, and a name
+    /// that says nothing may be one of the set's PAR2 files under an obfuscated name.
     fn check_every_file_is_vouched_for(&self) -> Result<(), JobError> {
-        let covered: HashSet<usize> = match &self.par2 {
-            Par2State::Loaded(recovery) => recovery.members.values().copied().collect(),
-            _ => HashSet::new(),
+        let (covered, payload): (HashSet<usize>, &[NameSays]) = match &self.par2 {
+            Par2State::Loaded(recovery) => (
+                recovery.members.values().copied().collect(),
+                &[NameSays::Payload],
+            ),
+            _ => (HashSet::new(), &[NameSays::Payload, NameSays::Nothing]),
         };
-        let held = self
+        let absent = self
+            .absent
+            .iter()
+            .filter(|absent| payload.contains(&absent.name))
+            .fold(0u32, |sum, absent| sum.saturating_add(absent.segments));
+        let missing = self
             .held
             .iter()
             .enumerate()
             .filter(|(position, file)| !file.par2 && !covered.contains(position))
-            .fold(0u32, |sum, (_, file)| {
+            .fold(absent, |sum, (_, file)| {
                 sum.saturating_add(file.missing_segments)
             });
-        let missing = held.saturating_add(self.unrebuilt_segments());
         if missing > 0 {
             return Err(JobError::Incomplete {
                 missing_segments: missing,
@@ -557,35 +585,6 @@ impl PostProcessor {
             });
         }
         Ok(())
-    }
-
-    /// Segments of the payload files the download got nothing of that repair did not rebuild.
-    /// An absent file is matched to a rebuilt one by name; those left over are matched one to
-    /// one, as an obfuscated post's names say nothing.
-    fn unrebuilt_segments(&self) -> u32 {
-        let mut rebuilt: Vec<String> = self
-            .held
-            .iter()
-            .filter(|file| file.file.is_none())
-            .map(Held::name)
-            .collect();
-        let mut leftover = Vec::new();
-        for absent in self.absent.iter().filter(|absent| !absent.par2) {
-            let by_name = absent
-                .name
-                .as_ref()
-                .and_then(|name| rebuilt.iter().position(|made| made == name));
-            match by_name {
-                Some(at) => {
-                    rebuilt.swap_remove(at);
-                }
-                None => leftover.push(absent.segments),
-            }
-        }
-        leftover
-            .into_iter()
-            .skip(rebuilt.len())
-            .fold(0u32, u32::saturating_add)
     }
 
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked

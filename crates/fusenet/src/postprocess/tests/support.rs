@@ -18,8 +18,8 @@ use crate::messages::{Inbound, WriteJob, WriterCommand};
 use crate::options::PostProcess;
 use crate::postprocess::{
     AbsentFile, DirectArrival, DirectPermits, DirectPlan, DirectSettings, DirectUnpack,
-    DownloadedFile, Finished, PostInput, PostOutcome, PostProcessor, ResultFile, Stage, Update,
-    early_staging_of, read_index,
+    DownloadedFile, Finished, NameSays, PostInput, PostOutcome, PostProcessor, ResultFile, Stage,
+    Update, early_staging_of, read_index,
 };
 use crate::report::SkippedFile;
 use crate::segments::SegRef;
@@ -297,14 +297,9 @@ impl Rig {
             .unwrap()
     }
 
-    /// A file of `segments` articles the download got nothing of. `par2` says whether the NZB
-    /// names it a PAR2 file.
-    pub(super) fn lose(&mut self, name: &str, segments: u32, par2: bool) {
-        self.absent.push(AbsentFile {
-            name: Some(name.to_owned()),
-            segments,
-            par2,
-        });
+    /// A file of `segments` articles the download got nothing of, whose NZB name says `name`.
+    pub(super) fn lose(&mut self, segments: u32, name: NameSays) {
+        self.absent.push(AbsentFile { segments, name });
     }
 
     /// Zeroes a byte range of a file, as the assembler leaves a missing article, and counts one

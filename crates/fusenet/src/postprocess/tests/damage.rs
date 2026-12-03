@@ -7,7 +7,7 @@ use super::support::{Rig, bad_slices, expected, failure, finished, hashes, names
 use crate::error::{JobError, RepairFailure};
 use crate::events::JobEvent;
 use crate::options::PostProcess;
-use crate::postprocess::{PostOutcome, Stage};
+use crate::postprocess::{NameSays, PostOutcome, Stage};
 
 /// The posted sizes of dod2-repair's files and the geometry the README states for them.
 const ALPHA: usize = 150_000;
@@ -237,7 +237,7 @@ fn index_lost(rig: &mut Rig) {
     for name in PAYLOAD {
         rig.add(DOD2, name);
     }
-    rig.lose("post.par2", 1, true);
+    rig.lose(1, NameSays::Par2);
     rig.skip(DOD2, "post.vol03+4.par2", 4);
     rig.skip(DOD2, "post.vol00+1.par2", 1);
     rig.skip(DOD2, "post.vol01+2.par2", 2);
@@ -325,28 +325,33 @@ fn with_the_index_lost_and_no_volume_arriving_the_articles_alone_vouch_for_the_f
     }
 }
 
-/// The obfuscated names dod3-obfuscated gives dod2-repair's index and alpha.bin. Their NZB
-/// names say nothing of what they are, so the download takes them for payload.
-const OBFUSCATED_INDEX: &str = "96f72c4a380183fa56cb8b87";
-const OBFUSCATED_ALPHA: &str = "6592ebb87b64f0ee91706b40";
-
 #[test]
-fn once_a_volume_describes_the_set_an_absent_file_counts_only_if_the_set_lacks_it() {
+fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lacks_it() {
     let mut rig = Rig::new("obfuscated-index-lost");
     rig.add_case_except(DOD2, &["post.par2"]);
-    rig.lose(OBFUSCATED_INDEX, 1, false);
+    rig.lose(1, NameSays::Nothing);
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(
         hashes(&done.results),
         expected(DOD2),
-        "every file of the set is here, so the absent one is not payload it promises"
+        "every file of the set is here, so the absent one may be a PAR2 file of it"
     );
 
     let mut rig = Rig::new("obfuscated-member-lost");
     rig.add_case_except(DOD2, &["alpha.bin"]);
-    rig.lose(OBFUSCATED_ALPHA, 15, false);
+    rig.lose(15, NameSays::Nothing);
     match failure(rig.run(PostProcess::Unpack).0) {
         JobError::Unrepairable { needed, available } => assert_eq!((needed, available), (19, 15)),
+        other => panic!("{other:?}"),
+    }
+
+    let mut rig = Rig::new("named-extra-lost");
+    rig.add_case(DOD2);
+    rig.lose(2, NameSays::Payload);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Incomplete {
+            missing_segments, ..
+        } => assert_eq!(missing_segments, 2, "a file named as payload is missing"),
         other => panic!("{other:?}"),
     }
 }

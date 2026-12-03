@@ -6,7 +6,7 @@ use super::support::{Rig, expected, failure, finished, hashes, names};
 use crate::error::{JobError, RepairFailure};
 use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
-use crate::postprocess::Stage;
+use crate::postprocess::{NameSays, Stage};
 use crate::state::JobState;
 
 pub(super) const DOD2: &str = "e2e/dod2-repair";
@@ -115,7 +115,7 @@ fn without_par2_files_a_missing_article_makes_the_job_incomplete() {
 fn a_par2_index_the_download_got_nothing_of_leaves_the_set_to_its_volumes() {
     let mut rig = Rig::new("index-absent");
     rig.add_case_except(DOD2, &["post.par2"]);
-    rig.lose("post.par2", 1, true);
+    rig.lose(1, NameSays::Par2);
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(hashes(&done.results), expected(DOD2));
     assert_eq!(done.report.damaged_files, 0);
@@ -126,8 +126,8 @@ fn a_par2_index_the_download_got_nothing_of_leaves_the_set_to_its_volumes() {
 fn every_par2_file_the_download_got_nothing_of_costs_only_its_blocks() {
     let mut rig = Rig::new("all-par2-absent");
     rig.add_bytes("a.bin", &[3; 100]);
-    for name in PAR2 {
-        rig.lose(name, 4, true);
+    for _ in PAR2 {
+        rig.lose(4, NameSays::Par2);
     }
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(names(&done.results), ["a.bin"]);
@@ -135,7 +135,7 @@ fn every_par2_file_the_download_got_nothing_of_costs_only_its_blocks() {
     let mut rig = Rig::new("all-par2-absent-hole");
     rig.add_bytes("a.bin", &[3; 100]);
     rig.drop_bytes("a.bin", 0..10);
-    rig.lose("post.par2", 4, true);
+    rig.lose(4, NameSays::Par2);
     match failure(rig.run(PostProcess::Unpack).0) {
         JobError::Incomplete {
             missing_segments, ..
@@ -146,14 +146,16 @@ fn every_par2_file_the_download_got_nothing_of_costs_only_its_blocks() {
 
 #[test]
 fn a_payload_file_the_download_got_nothing_of_is_incomplete_unless_repair_makes_it() {
-    let mut rig = Rig::new("payload-absent");
-    rig.add_bytes("a.bin", &[3; 100]);
-    rig.lose("b.bin", 3, false);
-    match failure(rig.run(PostProcess::Unpack).0) {
-        JobError::Incomplete {
-            missing_segments, ..
-        } => assert_eq!(missing_segments, 3),
-        other => panic!("{other:?}"),
+    for name in [NameSays::Payload, NameSays::Nothing] {
+        let mut rig = Rig::new("payload-absent");
+        rig.add_bytes("a.bin", &[3; 100]);
+        rig.lose(3, name);
+        match failure(rig.run(PostProcess::Unpack).0) {
+            JobError::Incomplete {
+                missing_segments, ..
+            } => assert_eq!(missing_segments, 3, "{name:?}"),
+            other => panic!("{other:?}"),
+        }
     }
 }
 
