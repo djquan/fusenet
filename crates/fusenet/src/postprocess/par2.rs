@@ -7,9 +7,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use fusenet_par2::{
-    DamageReport, FileDescription, FileId, FileState, FileStatus, Par2Error, RecoverySet,
-    RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan, SliceHasher, Source,
-    first_16k_md5, scan,
+    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Par2Error,
+    RecoverySet, RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan,
+    SliceHasher, Source, first_16k_md5, scan,
 };
 use md5::{Digest, Md5};
 
@@ -291,30 +291,37 @@ pub(super) fn pair(set: &RecoverySet, held: &[Held]) -> Result<HashMap<FileId, u
 /// a slice with: the first slice of the file that exactly one of them has at that place decides.
 /// A slice of zeros decides nothing, since that is what a lost article leaves. The file is read
 /// only up to the slice that decides, for a file that lost its first article one of its first
-/// few.
+/// few. A file shorter than one slice is not read: its checksum pads it to a whole slice, which
+/// a hostile set makes far more than its bytes.
 fn by_content(
     open: &[&FileDescription],
     slice_size: u64,
     path: &Path,
 ) -> io::Result<Option<FileId>> {
-    let zeros = SliceHasher::default().finish(slice_size);
+    let Some(first) = open.first() else {
+        return Ok(None);
+    };
+    if !FileHashes::can_stand_for(slice_size, first.length) {
+        return Ok(None);
+    }
     let mut file = File::open(path)?;
     let mut buffer = vec![0u8; usize::try_from(slice_size.min(1 << 20)).unwrap_or(1 << 20)];
-    let slices = open.first().map_or(0, |file| file.slices.len());
-    for index in 0..slices {
+    for index in 0..first.slices.len() {
         let mut slice = (&mut file).take(slice_size);
         let mut hasher = SliceHasher::default();
+        let mut zeros = true;
         loop {
             let read = slice.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
+            zeros &= buffer[..read].iter().all(|&byte| byte == 0);
             hasher.update(&buffer[..read]);
         }
-        let sum = hasher.finish(slice_size);
-        if sum == zeros {
+        if zeros {
             continue;
         }
+        let sum = hasher.finish(slice_size);
         let mut holders = open
             .iter()
             .filter(|candidate| candidate.slices.get(index) == Some(&sum));
