@@ -10,7 +10,7 @@
 - `rep-on-demand` the server's own counters show that only `post.vol03+4.par2` (4 blocks, exactly the 4 that are short) was fetched, once per article. The other three volumes have no `body` line at all. The index `post.par2` was fetched once, and the two missing articles were asked for once each, not retried.
 - `rep-report` `completed` lists `post.par2` and `post.vol03+4.par2` as `removed` and the three volumes it never fetched as `skipped`, with their block counts.
 - `rep-lost-index` a post whose PAR2 index never arrives exits 0 when nothing else is lost: a PAR2 file is never payload, so its loss costs only the recovery blocks it held. Subjects that promise more articles than the NZB lists do not fail it either: a file whose last article ends where its yEnc `size` ends has no segment past it.
-- `rep-text` without `--json`, stdout says `Downloaded 3 files`, `2 files of the post did not verify; repair rebuilt 4 slices` and `Left 3 PAR2 recovery volumes (11 blocks) on the server`; stderr says `repair needs 4 recovery blocks; the post offers 15`, `fetching the recovery volumes the repair needs` and `repairing`.
+- `rep-text` without `--json`, stdout says `Downloaded 3 files`, `2 files of the post did not verify; repair rebuilt 4 slices` and `Left 3 PAR2 recovery volumes (11 blocks) on the server`; stderr says `repair needs 4 recovery blocks; the post offers 15`, `fetching PAR2 recovery volumes` and `repairing`.
 
 ## How to get to it (user POV)
 

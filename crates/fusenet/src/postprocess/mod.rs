@@ -1,15 +1,19 @@
 //! Post-processing of a finished download: classify files by content, rename obfuscated ones by
 //! hash, verify against PAR2, repair, unpack, and clean up.
 //!
-//! The scheduler owns a [`PostProcessor`] and drives it, because one stage can hand control back:
-//! when verification finds more damage than the downloaded recovery blocks repair,
-//! [`PostProcessor::run`] returns [`PostOutcome::NeedRecoveryVolumes`] naming skipped PAR2
-//! volumes. The scheduler fetches them, passes them to [`PostProcessor::volumes_arrived`], and
-//! calls `run` again. The processor keeps what it learned (the recovery set, which file is
-//! which, the damage report), so nothing is verified twice.
+//! The scheduler owns a [`PostProcessor`] and drives it, because one stage can hand control back,
+//! returning [`PostOutcome::NeedRecoveryVolumes`] naming skipped PAR2 volumes. It does so when
+//! verification finds more damage than the downloaded recovery blocks repair, and when no PAR2
+//! file the download brought describes a recovery set: the index never came, or the NZB has
+//! none. Every volume carries the packets that describe the set, so the smallest stands in for
+//! the index. The scheduler fetches the volumes, passes them to
+//! [`PostProcessor::volumes_arrived`], and calls `run` again. The processor keeps what it learned
+//! (the recovery set, which file is which, the damage report), so nothing is verified twice.
 //!
 //! ```text
-//! run -> Verifying -> clean? --------------------------------------> Extracting -> Finished
+//! run -> Verifying -> no set? -> a volume skipped? -> NeedRecoveryVolumes ... volumes_arrived ... run
+//!                  |                               \-> the articles alone vouch for the files
+//!                  \-> clean? -----------------------------------------> Extracting -> Finished
 //!                  \-> damaged -> blocks enough? -> Repairing -> verify again -/
 //!                              \-> NeedRecoveryVolumes ... volumes_arrived ... run
 //!                              \-> Unrepairable
@@ -215,12 +219,14 @@ pub(crate) struct Finished {
 /// Where [`PostProcessor::run`] stopped.
 #[derive(Debug)]
 pub(crate) enum PostOutcome {
-    /// The downloaded recovery blocks do not cover the damage. Fetch these skipped volumes,
-    /// call [`PostProcessor::volumes_arrived`] with whatever came, and run again.
+    /// The downloaded recovery blocks do not cover the damage, or no downloaded PAR2 file
+    /// describes the set. Fetch these skipped volumes, call [`PostProcessor::volumes_arrived`]
+    /// with whatever came, and run again.
     NeedRecoveryVolumes {
         /// The volumes, the fewest blocks that make up the shortfall.
         volumes: Vec<FileIndex>,
-        /// Blocks short of repairing the damage.
+        /// Blocks short of repairing the damage: 1 when the volume stands in for the index, as
+        /// it is not known yet what repair needs.
         shortfall: u32,
     },
     /// Done.
@@ -348,7 +354,10 @@ impl PostProcessor {
         let started = Instant::now();
         self.absorb(true)?;
         if matches!(self.par2, Par2State::Unloaded) {
-            self.load(observe)?;
+            if let Some(outcome) = self.load(observe)? {
+                self.report.verify += started.elapsed();
+                return Ok(outcome);
+            }
             self.stop_direct_if_a_volume_is_damaged();
         }
         self.report.verify += started.elapsed();
@@ -401,8 +410,9 @@ impl PostProcessor {
     }
 
     /// Reads every PAR2 file, matches the other files to the set it describes, renames the ones
-    /// a poster obfuscated, and verifies.
-    fn load(&mut self, observe: &Observe<'_>) -> Result<(), JobError> {
+    /// a poster obfuscated, and verifies. When the PAR2 files describe no set, it asks for the
+    /// smallest skipped volume to stand in for the index, until none is left.
+    fn load(&mut self, observe: &Observe<'_>) -> Result<Option<PostOutcome>, JobError> {
         let mut scans = Vec::new();
         for (held, file) in self.held.iter().enumerate().filter(|(_, file)| file.par2) {
             scans.push(Scanned {
@@ -411,13 +421,19 @@ impl PostProcessor {
             });
         }
         let Some(set) = par2::build_set(&scans)? else {
+            if let Some(volumes) = par2::take_volumes(&mut self.skipped, 1) {
+                return Ok(Some(PostOutcome::NeedRecoveryVolumes {
+                    volumes,
+                    shortfall: 1,
+                }));
+            }
             if !scans.is_empty() {
                 observe(Update::Event(JobEvent::Warning(
                     JobWarning::NoUsableRecoveryData,
                 )));
             }
             self.par2 = Par2State::Absent;
-            return Ok(());
+            return Ok(None);
         };
         let members = par2::pair(&set, &self.held)?;
         let wanted = par2::wanted_names(&set, &members, &self.held);
@@ -442,7 +458,7 @@ impl PostProcessor {
             members,
             report,
         }));
-        Ok(())
+        Ok(None)
     }
 
     /// The position among the held files of the file the NZB lists at `file`.
