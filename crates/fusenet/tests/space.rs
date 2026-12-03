@@ -7,7 +7,7 @@
 
 mod support;
 
-use fusenet::{JobId, PostProcess, SubmitError};
+use fusenet::{Engine, JobId, JobOptions, PostProcess, SubmitError};
 use fusenet_testserver::ArticleSource;
 use support::*;
 
@@ -101,4 +101,44 @@ async fn an_output_directory_that_does_not_exist_yet_is_measured_through_its_par
     let handle = rig.engine.submit(rig.nzb(), options.clone()).await.unwrap();
     patiently(handle.wait()).await.unwrap();
     assert!(options.output_dir.join("job").join("a.bin").exists());
+}
+
+/// Runs only with `FUSENET_TEST_NO_HARD_LINKS` naming a directory on a filesystem without hard
+/// links, such as a vfat mount; anywhere else it has nothing to prove and returns. There the
+/// results are copied into the output directory beside the download, so a job needs room for
+/// both.
+#[tokio::test]
+async fn without_hard_links_a_job_needs_room_for_its_download_and_a_copy_of_it() {
+    let Some(mount) = std::env::var_os("FUSENET_TEST_NO_HARD_LINKS") else {
+        return;
+    };
+    let rig = Rig::plain(source()).await;
+    let base = std::path::Path::new(&mount).join(format!("space-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let work = base.join("work");
+    let engine = Engine::new(engine_config(&rig.server, false, work.clone(), 4)).unwrap();
+    let options = JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..JobOptions::new(base.join("out"))
+    };
+    let free = fs4::available_space(&base).unwrap();
+
+    let refused = engine
+        .submit(nzb_listing(free * 3 / 5, "once"), options.clone())
+        .await
+        .expect_err("room for the download but not for a copy of it");
+    assert!(
+        matches!(&refused, SubmitError::DiskFull { path, .. } if *path == work),
+        "{refused}"
+    );
+
+    let handle = engine
+        .submit(nzb_listing(free * 2 / 5, "twice"), options)
+        .await
+        .expect("room for the download and a copy of it");
+    handle.cancel().await;
+    let _ = patiently(handle.wait()).await;
+    std::fs::remove_dir_all(&base).unwrap();
 }

@@ -245,6 +245,46 @@ fn volumes_with_names_that_follow_no_scheme_are_one_set_whatever_order_they_come
     assert!(rig.left_in_files(&done).is_empty());
 }
 
+/// What `rar/rar5-stored` and `rar/rar5-compressed`, or a set that holds what the first does,
+/// unpack to side by side: both hold an `alpha.bin` of the same bytes.
+fn stored_beside_compressed() -> std::collections::BTreeMap<String, String> {
+    let stored = expected("rar/rar5-stored");
+    let compressed = expected("rar/rar5-compressed");
+    let mut want = stored.clone();
+    want.insert("alpha.1.bin".to_owned(), compressed["alpha.bin"].clone());
+    want.insert("text.txt".to_owned(), compressed["text.txt"].clone());
+    want
+}
+
+#[test]
+fn two_archives_whose_names_follow_no_scheme_are_two_sets_and_both_unpack() {
+    let mut rig = Rig::new("two-loose");
+    rig.add_as("rar/rar5-stored", "archive.rar", "0a1b2c3d4e5f");
+    rig.add_as("rar/rar5-compressed", "archive.rar", "f5e4d3c2b1a0");
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), stored_beside_compressed());
+    assert!(rig.left_in_files(&done).is_empty());
+}
+
+#[test]
+fn an_archive_whose_name_follows_no_scheme_is_a_set_of_its_own_beside_volumes_that_follow_none() {
+    let case = "rar/rar5-stored-multivolume";
+    let mut rig = Rig::new("loose-beside-loose-volumes");
+    rig.add_as(case, "archive.part3.rar", "b00b");
+    rig.add_as("rar/rar5-compressed", "archive.rar", "77aa");
+    for (hex, name) in [
+        ("d1c0", "archive.part4.rar"),
+        ("04ab", "archive.part1.rar"),
+        ("9e77", "archive.part5.rar"),
+        ("33f1", "archive.part2.rar"),
+    ] {
+        rig.add_as(case, name, hex);
+    }
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), stored_beside_compressed());
+    assert!(rig.left_in_files(&done).is_empty());
+}
+
 #[test]
 fn two_sets_in_one_job_both_unpack() {
     let mut rig = Rig::new("two-sets-rar");
@@ -908,7 +948,7 @@ fn a_failure_in_a_set_that_is_unpacked_after_the_download_removes_the_sets_that_
 }
 
 /// A RAR 5 number, seven bits to a byte, low first.
-fn vint(mut value: u64) -> Vec<u8> {
+pub(super) fn vint(mut value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
         let byte = (value & 0x7f) as u8;
@@ -923,7 +963,7 @@ fn vint(mut value: u64) -> Vec<u8> {
 
 /// A RAR 5 header: its CRC32 and size around the type, the flags, the size of the data that
 /// follows it if any, and the fields.
-fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u8> {
+pub(super) fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u8> {
     let mut body = vint(kind);
     body.extend(vint(if data.is_some() { 0x02 } else { 0 }));
     if let Some(data) = data {
@@ -938,20 +978,25 @@ fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
+/// The RAR 5 header of a stored file and its data, with its CRC32.
+pub(super) fn stored_entry(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut fields = vint(0x04);
+    fields.extend(vint(data.len() as u64));
+    fields.extend(vint(0o644));
+    fields.extend(crc32fast::hash(data).to_le_bytes());
+    fields.extend(vint(0));
+    fields.extend(vint(1));
+    fields.extend(vint(name.len() as u64));
+    fields.extend_from_slice(name.as_bytes());
+    rar5_block(2, &fields, Some(data))
+}
+
 /// A one-volume RAR 5 archive that stores `files`, each with its CRC32.
-fn stored_rar5(files: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn stored_rar5(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = b"Rar!\x1a\x07\x01\x00".to_vec();
     out.extend(rar5_block(1, &vint(0), None));
     for (name, data) in files {
-        let mut fields = vint(0x04);
-        fields.extend(vint(data.len() as u64));
-        fields.extend(vint(0o644));
-        fields.extend(crc32fast::hash(data).to_le_bytes());
-        fields.extend(vint(0));
-        fields.extend(vint(1));
-        fields.extend(vint(name.len() as u64));
-        fields.extend_from_slice(name.as_bytes());
-        out.extend(rar5_block(2, &fields, Some(data)));
+        out.extend(stored_entry(name, data));
     }
     out.extend(rar5_block(5, &vint(0), None));
     out

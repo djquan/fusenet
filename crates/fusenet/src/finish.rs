@@ -29,10 +29,12 @@ pub(crate) enum PublishError {
 /// engine never overwrites. A relative path that is not plain components is refused before
 /// anything moves, so no result can leave `target`.
 ///
-/// Before the first file is placed, the work directory is marked as publishing into `target`.
-/// A run that dies half way leaves the marker, and the next run of the same job finds `target`
-/// part full and carries on: a result whose file is already there with the size it has is taken
-/// as placed by the run that died, and anything else in the way is still refused.
+/// Once `target` is known to be this job's, made here or found empty, and before the first file
+/// is placed, the work directory is marked as publishing into `target`. A refused `target` is
+/// never marked. A run that dies half way leaves the marker, and the next run of the same job
+/// finds `target` part full and carries on: a result whose file is already there with the size
+/// it has is taken as placed by the run that died, and anything else in the way is still
+/// refused.
 ///
 /// With `whole`, the results are the post as it was posted, and once they are all in place the
 /// work directory records them before it goes: a run that dies while it is deleted leaves a
@@ -40,9 +42,11 @@ pub(crate) enum PublishError {
 /// so a damaged download is never reported as a success after the fact.
 ///
 /// `cancelled` is asked before each file and, while a file is copied between filesystems,
-/// between chunks. When it says yes the files already placed are deleted and `target` is removed
-/// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
-/// left for the caller, who is about to delete it.
+/// between chunks. When it says yes the job's files are deleted and `target` is removed if this
+/// call made it, so a cancelled job leaves no half-filled output. The job's files are the ones
+/// this call placed and the ones the work directory records an earlier run placing; a file
+/// taken as placed that the record does not list may be someone else's, and stays. The work
+/// directory is left for the caller, who is about to delete it.
 pub(crate) fn publish_results(
     work: &WorkDir,
     target: &Path,
@@ -71,9 +75,6 @@ pub(crate) fn publish_results(
         fs::create_dir_all(parent).map_err(fail(parent))?;
     }
     let continuing = WorkDir::was_publishing(&work.root, target);
-    if !continuing {
-        work.mark_publishing(target).map_err(fail(&work.root))?;
-    }
     let made = match fs::create_dir(target) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -85,12 +86,23 @@ pub(crate) fn publish_results(
         }
         Err(error) => return Err(fail(target)(error)),
     };
+    if !continuing && let Err(error) = work.mark_publishing(target) {
+        if made {
+            let _ = fs::remove_dir(target);
+        }
+        return Err(fail(&work.root)(error));
+    }
+    let recorded = work.placed();
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
+    let mut ours: Vec<PathBuf> = Vec::with_capacity(results.len());
     for result in results {
         let to = target.join(&result.relative);
         let moved = if cancelled() {
             Err(io::ErrorKind::Interrupted.into())
         } else if continuing && already_placed(&result.path, &to) {
+            if recorded.contains(result.relative.as_os_str().as_encoded_bytes()) {
+                ours.push(to.clone());
+            }
             Ok(())
         } else {
             match to.parent() {
@@ -98,11 +110,17 @@ pub(crate) fn publish_results(
                 None => Ok(()),
             }
             .and_then(|()| link_or_copy_unless(&result.path, &to, cancelled))
+            .map(|()| {
+                ours.push(to.clone());
+                if let Err(error) = work.record_placed(&result.relative) {
+                    tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
+                }
+            })
         };
         match moved.and_then(|()| fs::metadata(&to)) {
             Ok(meta) => placed.push((to, meta.len())),
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
-                take_back(target, &placed, made);
+                take_back(target, &ours, made);
                 return Err(PublishError::Cancelled);
             }
             Err(error) => return Err(fail(&to)(error)),
@@ -138,21 +156,21 @@ fn already_placed(from: &Path, to: &Path) -> bool {
 }
 
 /// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
-/// and `target` itself if the publish made it.
-fn take_back(target: &Path, placed: &[(PathBuf, u64)], made: bool) {
-    for (path, _) in placed {
+/// and `target` itself if the publish made it. A directory goes only once it is empty, so what
+/// another job put there meanwhile stays.
+fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
+    for path in placed {
         let _ = fs::remove_file(path);
     }
-    if made {
-        let _ = fs::remove_dir_all(target);
-        return;
-    }
-    for (path, _) in placed {
+    for path in placed {
         for directory in path.ancestors().skip(1) {
             if directory == target || fs::remove_dir(directory).is_err() {
                 break;
             }
         }
+    }
+    if made {
+        let _ = fs::remove_dir(target);
     }
 }
 
@@ -243,6 +261,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_target_is_not_marked_so_every_later_try_refuses_it_too() {
+        let base = scratch("refused-twice");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let target = base.join("out");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("a"), b"U").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let cancel_at_the_second = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= 2
+        };
+        let tries: [&dyn Fn() -> bool; 3] = [&|| false, &|| false, &cancel_at_the_second];
+        for (attempt, cancelled) in tries.into_iter().enumerate() {
+            let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, cancelled)
+            else {
+                panic!("try {attempt} took a directory with the user's file in it");
+            };
+            assert_eq!(failure.path, target, "try {attempt}");
+            assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+            assert!(
+                !WorkDir::was_publishing(&work.root, &target),
+                "try {attempt} marked a directory it refused"
+            );
+        }
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"U");
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 1);
+        assert!(sources.iter().all(|source| source.exists()));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn a_cancel_before_the_first_file_moves_nothing_and_removes_the_directory_it_made() {
         let base = scratch("cancel-first");
         let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
@@ -272,6 +321,43 @@ mod tests {
         assert!(target.is_dir(), "an empty directory that was there stays");
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
         assert!(work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_keeps_what_someone_else_put_in_the_directory_it_made() {
+        let base = scratch("cancel-shared");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let results: Vec<ResultFile> = ["x/a", "b"]
+            .iter()
+            .zip(&sources)
+            .map(|(relative, path)| ResultFile {
+                file: None,
+                path: path.clone(),
+                relative: PathBuf::from(relative),
+            })
+            .collect();
+        let target = base.join("fresh");
+        let asked = std::cell::Cell::new(0);
+        let another_job_arrives = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::write(target.join("other-job.mkv"), b"theirs").unwrap();
+            }
+            asked.get() >= 2
+        };
+        let outcome = publish_results(&work, &target, &results, true, &another_job_arrives);
+        assert!(matches!(outcome, Err(PublishError::Cancelled)));
+        assert_eq!(fs::read(target.join("other-job.mkv")).unwrap(), b"theirs");
+        let left: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            ["other-job.mkv"],
+            "the job's file and directory are gone"
+        );
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -395,6 +481,49 @@ mod tests {
         );
         assert_eq!(fs::read(target.join("c")).unwrap(), b"3");
         assert!(!work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_rerun_takes_back_what_the_job_placed_but_not_a_file_someone_put_in_its_way() {
+        let base = scratch("in-the-way");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let target = base.join("out");
+        let asked = std::cell::Cell::new(0);
+        let someone_writes_b = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::write(target.join("b"), b"U").unwrap();
+            }
+            false
+        };
+        let Err(PublishError::Failed(failure)) =
+            publish(&work, &target, &sources, &someone_writes_b)
+        else {
+            panic!("the user's file was replaced");
+        };
+        assert_eq!(failure.path, target.join("b"));
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert!(WorkDir::was_publishing(&work.root, &target));
+
+        asked.set(0);
+        let stop_at_the_third = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= 3
+        };
+        let outcome = publish(&work, &target, &sources, &stop_at_the_third);
+        assert!(matches!(outcome, Err(PublishError::Cancelled)));
+        assert!(
+            !target.join("a").exists(),
+            "the job's own file is taken back"
+        );
+        assert_eq!(
+            fs::read(target.join("b")).unwrap(),
+            b"U",
+            "a file the job never placed is not the job's to delete"
+        );
+        assert!(!target.join("c").exists());
+        assert!(sources.iter().all(|source| source.exists()));
         fs::remove_dir_all(&base).unwrap();
     }
 

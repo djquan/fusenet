@@ -224,8 +224,14 @@ impl Engine {
             plan.activate(file);
         }
         let demand = Demand::of(&plan, &resume, post_process);
-        let (work_dir, output_dir) = (self.inner.work_dir.clone(), options.output_dir.clone());
-        if let Err(refused) = blocking(move || ensure_room(demand, &work_dir, &output_dir)).await? {
+        let (work_dir, output_dir, scratch) = (
+            self.inner.work_dir.clone(),
+            options.output_dir.clone(),
+            work.root.clone(),
+        );
+        if let Err(refused) =
+            blocking(move || ensure_room(demand, &work_dir, &output_dir, &scratch)).await?
+        {
             drop(journal);
             if work.fresh {
                 let _ = work.remove();

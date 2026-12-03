@@ -50,4 +50,4 @@ pub use error::{CorruptReason, RarError, Unsupported};
 pub use model::{Checksum, Entry, EntryKind, Format, Method};
 pub use naming::group_volume_names;
 pub use path::EntryPath;
-pub use source::{VolumeSet, VolumeSource};
+pub use source::{LabelReader, VolumeLabel, VolumeSet, VolumeSource, volume_order};

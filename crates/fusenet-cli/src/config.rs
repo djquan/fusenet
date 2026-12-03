@@ -1,5 +1,6 @@
 //! The config file: `~/.config/fusenet/config.toml` (PLAN 7.7).
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -7,7 +8,7 @@ use fusenet::{
     ByteRate, Config, ConfigError, Credentials, Engine, MAX_PIPELINE_DEPTH, ServerConfig, ServerId,
     TlsMode, TlsRoots,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::exit::{self, Failure};
 
@@ -28,12 +29,33 @@ struct Server {
     port: Option<u16>,
     tls: Option<bool>,
     username: Option<String>,
-    password: Option<String>,
+    password: Option<Password>,
     password_env: Option<String>,
     connections: Option<u16>,
     priority: Option<u8>,
     pipeline_depth: Option<u8>,
     ca_file: Option<String>,
+}
+
+/// A `password` written in the file. Anything but a string is refused with an error that does
+/// not quote it, since an unquoted password is still a password, and Debug prints none of it.
+struct Password(String);
+
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match toml::Value::deserialize(deserializer) {
+            Ok(toml::Value::String(password)) => Ok(Self(password)),
+            _ => Err(serde::de::Error::custom(
+                "`password` must be a quoted string",
+            )),
+        }
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt("<redacted>", f)
+    }
 }
 
 /// A loaded config and what to tell the user about it.
@@ -180,7 +202,7 @@ fn server_config(
     }
     let password = match (&server.password, &server.password_env) {
         (Some(_), Some(_)) => bail!("`password` and `password_env` are both set; choose one"),
-        (Some(password), None) => Some(password.clone()),
+        (Some(Password(password)), None) => Some(password.clone()),
         (None, Some(name)) => Some(lookup(name).ok_or_else(|| {
             anyhow!("the environment variable {name} named by `password_env` is not set")
         })?),
@@ -274,13 +296,15 @@ fn readable_by_others(_: &Path) -> bool {
 }
 
 /// `50MB/s`, `1.5 MiB/s`, `800k`, `1000000`. KB, MB and GB are powers of 1000; KiB, MiB and
-/// GiB powers of 1024. A bare number is bytes per second.
+/// GiB powers of 1024. The prefix's case does not matter, but the `B` must be uppercase: a
+/// lowercase `b`, or `bit`, means bits, as in a link speed like `100Mbps`, and is refused with
+/// the rate in bytes, since read as bytes it would be 8 times the rate meant. A bare number,
+/// or a decimal prefix alone (`800k`), is bytes per second.
 pub fn parse_rate(text: &str) -> Result<ByteRate> {
-    let lowered = text.trim().to_ascii_lowercase();
-    let without_time = lowered
-        .strip_suffix("/s")
-        .or_else(|| lowered.strip_suffix("ps"))
-        .unwrap_or(&lowered)
+    let trimmed = text.trim();
+    let without_time = strip_suffix_ignoring_case(trimmed, "/s")
+        .or_else(|| strip_suffix_ignoring_case(trimmed, "ps"))
+        .unwrap_or(trimmed)
         .trim_end();
     let split = without_time
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -289,26 +313,97 @@ pub fn parse_rate(text: &str) -> Result<ByteRate> {
     if number.is_empty() {
         bail!("`{text}` is not a rate like 50MB/s");
     }
-    let multiplier: f64 = match unit.trim() {
-        "" | "b" => 1.0,
-        "k" | "kb" => 1e3,
-        "m" | "mb" => 1e6,
-        "g" | "gb" => 1e9,
-        "kib" => 1024.0,
-        "mib" => 1024.0 * 1024.0,
-        "gib" => 1024.0 * 1024.0 * 1024.0,
-        other => {
-            bail!("`{text}` has an unknown unit `{other}`; use B, KB, MB, GB, KiB, MiB or GiB")
+    let unit = unit.trim();
+    let (family, prefix, rest) = prefix_of(unit);
+    let in_bits = match rest {
+        "B" => false,
+        "" if !prefix.symbol.ends_with('i') => false,
+        "b" => true,
+        _ if rest.eq_ignore_ascii_case("bit") || rest.eq_ignore_ascii_case("bits") => true,
+        _ => {
+            bail!("`{text}` has an unknown unit `{unit}`; use B, KB, MB, GB, KiB, MiB or GiB")
         }
     };
     let value: f64 = number
         .parse()
         .map_err(|_| anyhow!("`{text}` is not a rate like 50MB/s"))?;
-    let bytes = value * multiplier;
+    let bytes = value * prefix.scale / if in_bits { 8.0 } else { 1.0 };
     if !bytes.is_finite() || bytes < 1.0 || bytes > u64::MAX as f64 {
         bail!("`{text}` is not a usable rate");
     }
+    if in_bits {
+        bail!(
+            "`{text}` is {}; rates are in bytes, so write {}",
+            prefix.bits,
+            written_in(family, bytes)
+        );
+    }
     ByteRate::new(bytes as u64).ok_or_else(|| anyhow!("`{text}` is not a usable rate"))
+}
+
+/// A unit prefix: how a byte unit writes it, what it multiplies by, and the name of the bits
+/// it makes.
+#[derive(Clone, Copy)]
+struct Prefix {
+    symbol: &'static str,
+    scale: f64,
+    bits: &'static str,
+}
+
+/// The prefixes of one family of units, smallest first.
+type Family = [Prefix; 4];
+
+const fn prefix(symbol: &'static str, scale: f64, bits: &'static str) -> Prefix {
+    Prefix {
+        symbol,
+        scale,
+        bits,
+    }
+}
+
+const DECIMAL: Family = [
+    prefix("", 1.0, "bits"),
+    prefix("K", 1e3, "kilobits"),
+    prefix("M", 1e6, "megabits"),
+    prefix("G", 1e9, "gigabits"),
+];
+
+const BINARY: Family = [
+    prefix("", 1.0, "bits"),
+    prefix("Ki", 1024.0, "kibibits"),
+    prefix("Mi", 1024.0 * 1024.0, "mebibits"),
+    prefix("Gi", 1024.0 * 1024.0 * 1024.0, "gibibits"),
+];
+
+/// The prefix `unit` starts with, in any case, its family, and the rest of `unit`.
+fn prefix_of(unit: &str) -> (&'static Family, Prefix, &str) {
+    for family in [&BINARY, &DECIMAL] {
+        for prefix in &family[1..] {
+            if let Some((start, rest)) = unit.split_at_checked(prefix.symbol.len())
+                && start.eq_ignore_ascii_case(prefix.symbol)
+            {
+                return (family, *prefix, rest);
+            }
+        }
+    }
+    (&DECIMAL, DECIMAL[0], unit)
+}
+
+/// `bytes` per second in the largest unit of `family` it fills, like `12.5MB/s`.
+fn written_in(family: &Family, bytes: f64) -> String {
+    let unit = family
+        .iter()
+        .rev()
+        .find(|prefix| bytes >= prefix.scale)
+        .unwrap_or(&family[0]);
+    let number = format!("{:.3}", bytes / unit.scale);
+    let number = number.trim_end_matches('0').trim_end_matches('.');
+    format!("{number}{}B/s", unit.symbol)
+}
+
+fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
 }
 
 #[cfg(test)]
@@ -507,6 +602,11 @@ pipeline_depth = 4
                 "rate",
             ),
             (
+                "rate-bits",
+                "rate_limit = \"100Mbps\"\n[[server]]\nhost = \"a\"\n",
+                "in rate_limit: `100Mbps` is megabits; rates are in bytes, so write 12.5MB/s",
+            ),
+            (
                 "ca-plain",
                 "[[server]]\nhost = \"a\"\ntls = false\nca_file = \"x.pem\"\n",
                 "tls",
@@ -524,6 +624,42 @@ pipeline_depth = 4
                 .unwrap_or_else(|| panic!("{name} loaded"));
             let shown = format!("{error:#}");
             assert!(shown.contains(wants), "{name}: {shown}");
+        }
+    }
+
+    #[test]
+    fn a_password_that_is_not_a_string_is_refused_without_being_shown() {
+        for (name, value) in [
+            ("integer", "90817263"),
+            ("boolean", "true"),
+            ("float", "90817.263"),
+            ("datetime", "1979-05-27T07:32:00Z"),
+            ("array", "[9081, 7263]"),
+            ("table", "{ secret = 90817263 }"),
+        ] {
+            let text = format!("[[server]]\nhost = \"a\"\nusername = \"u\"\npassword = {value}\n");
+            let error = load_text(name, &text, &[])
+                .err()
+                .unwrap_or_else(|| panic!("{name} loaded"));
+            let shown = format!("{error:#} {error:?}");
+            assert!(
+                shown.contains("line 4: `password` must be a quoted string"),
+                "{name}: {shown}"
+            );
+            for secret in ["90817263", "true", "90817.263", "1979", "9081", "7263"] {
+                assert!(!shown.contains(secret), "{name} shows {secret}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn debug_output_of_the_parsed_file_and_the_loaded_config_hides_the_password() {
+        let text = "[[server]]\nhost = \"a\"\nusername = \"u\"\npassword = \"hunter2-secret\"\n";
+        let parsed: File = toml::from_str(text).unwrap();
+        let loaded = load_text("debug", text, &[]).unwrap();
+        for shown in [format!("{parsed:?}"), format!("{:?}", loaded.config)] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+            assert!(shown.contains("redacted"), "{shown}");
         }
     }
 
@@ -578,13 +714,18 @@ pipeline_depth = 4
     fn rates_parse_with_decimal_and_binary_units() {
         let bytes = |text: &str| parse_rate(text).unwrap().bytes_per_second();
         assert_eq!(bytes("50MB/s"), 50_000_000);
-        assert_eq!(bytes("50 mb/s"), 50_000_000);
+        assert_eq!(bytes("50 mB/s"), 50_000_000);
         assert_eq!(bytes("1.5MiB/s"), 1_572_864);
         assert_eq!(bytes("800k"), 800_000);
+        assert_eq!(bytes("800K/s"), 800_000);
         assert_eq!(bytes("2GiB"), 2_147_483_648);
+        assert_eq!(bytes("2gIB"), 2_147_483_648);
         assert_eq!(bytes("1000000"), 1_000_000);
+        assert_eq!(bytes("100B/s"), 100);
         assert_eq!(bytes("100KB/s"), 100_000);
+        assert_eq!(bytes("100kBps"), 100_000);
         assert_eq!(bytes("100KiBps"), 102_400);
+        assert_eq!(bytes("5MBPS"), 5_000_000);
         for bad in [
             "",
             "MB",
@@ -594,8 +735,41 @@ pipeline_depth = 4
             "12 parsecs",
             "1.2.3MB",
             "inf",
+            "800Ki",
+            "0Mbps",
+            "4bps",
         ] {
             assert!(parse_rate(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A link speed is quoted in bits; read as bytes it would be 8 times the rate meant.
+    #[test]
+    fn rates_in_bits_are_refused_with_the_rate_in_bytes() {
+        let cases = [
+            ("100Mbps", "megabits", "12.5MB/s", 12_500_000),
+            ("8Mb/s", "megabits", "1MB/s", 1_000_000),
+            ("50 mb/s", "megabits", "6.25MB/s", 6_250_000),
+            ("100kbps", "kilobits", "12.5KB/s", 12_500),
+            ("1Gbit/s", "gigabits", "125MB/s", 125_000_000),
+            ("2 GBits", "gigabits", "250MB/s", 250_000_000),
+            ("1Mibps", "mebibits", "128KiB/s", 131_072),
+            ("800bps", "bits", "100B/s", 100),
+            ("800b", "bits", "100B/s", 100),
+        ];
+        for (text, unit, bytes, per_second) in cases {
+            let error = parse_rate(text)
+                .err()
+                .unwrap_or_else(|| panic!("{text} parsed"));
+            assert_eq!(
+                error.to_string(),
+                format!("`{text}` is {unit}; rates are in bytes, so write {bytes}")
+            );
+            assert_eq!(
+                parse_rate(bytes).unwrap().bytes_per_second(),
+                per_second,
+                "{text}"
+            );
         }
     }
 }

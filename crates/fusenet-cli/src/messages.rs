@@ -3,16 +3,20 @@
 //!
 //! Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io;
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use clap::Parser;
 use fusenet::nzb::{InvalidSegment, ParseError, SegmentNumber, Warning};
 use fusenet::{
-    ArchiveFormat, ConfigError, ExtractFailure, JobError, JobId, JobWarning, RarCorruption,
-    RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError, UncoveredMissing,
+    ArchiveFormat, ConfigError, ExtractFailure, FileIndex, JobError, JobId, JobWarning,
+    RarCorruption, RarUnsupported, RepairFailure, SegmentIndex, ServerFailure, ServerId,
+    SubmitError, UncoveredMissing,
 };
 
 use crate::config::{Env, load, parse_rate, start};
@@ -128,6 +132,10 @@ fn config_cases(list: &mut List) {
         (
             "a username without a password",
             format!("{server}username = \"u\"\n"),
+        ),
+        (
+            "a password that is not a quoted string",
+            format!("{server}username = \"u\"\npassword = 90817263\n"),
         ),
         (
             "a password without a username",
@@ -251,7 +259,7 @@ fn usage_cases(list: &mut List) {
             error.render().to_string().trim_end(),
         );
     }
-    for rate in ["fast", "5 furlongs/s", "0", "1e400"] {
+    for rate in ["fast", "5 furlongs/s", "0", "1e400", "100Mbps"] {
         let error = parse_rate(rate).err().unwrap();
         list.failure(
             &format!("--rate {rate}"),
@@ -500,7 +508,7 @@ fn job_cases(list: &mut List) {
     );
 }
 
-/// Every NZB warning as `inspect` prints it, and the one line `download` prints for them all.
+/// Every NZB warning as `inspect` prints it.
 fn nzb_warning_cases(list: &mut List) {
     list.section("NZB warnings");
     let number = SegmentNumber::new(7).unwrap();
@@ -533,37 +541,97 @@ fn nzb_warning_cases(list: &mut List) {
             &crate::inspect::warning_line(warning),
         );
     }
-    for warnings in [1, 3] {
-        let warning = JobWarning::NzbRepaired { warnings };
+}
+
+/// Every job warning as `download` prints it, and the kind its `--json` event names.
+fn job_warning_cases(list: &mut List) {
+    list.section("job warnings");
+    for warning in every_job_warning() {
         list.line(
             &format!("download: {warning:?}"),
-            &format!("warning: {}", crate::download::warning_text(&warning)),
+            &format!(
+                "warning: {}\njson kind: {}",
+                crate::download::warning_text(&warning),
+                crate::download::warning_kind(&warning)
+            ),
         );
     }
-    for (name, format) in [
-        ("post.7z", ArchiveFormat::SevenZip),
-        ("post.zip", ArchiveFormat::Zip),
-    ] {
-        let warning = JobWarning::ArchiveLeftPacked {
+}
+
+/// Every variant, some in more than one shape. `JobWarning` is `#[non_exhaustive]`, so the
+/// compiler cannot say when one is missing here: add each new variant by hand.
+fn every_job_warning() -> Vec<JobWarning> {
+    let file = FileIndex::new(2);
+    let server = ServerId::new(1);
+    let mut all = vec![
+        JobWarning::NzbRepaired { warnings: 1 },
+        JobWarning::NzbRepaired { warnings: 3 },
+        JobWarning::UnsafeFileName { file },
+        JobWarning::DisputedFileLayout {
+            file,
+            rejected_segments: 1,
+        },
+        JobWarning::DisputedFileLayout {
+            file,
+            rejected_segments: 4,
+        },
+    ];
+    all.extend(
+        [(true, true), (true, false), (false, true)].map(|(overlapping, uncovered)| {
+            JobWarning::InconsistentFileLayout {
+                file,
+                overlapping,
+                uncovered,
+            }
+        }),
+    );
+    all.extend([
+        JobWarning::ArticleLargerThanListed {
+            file,
+            segment: SegmentIndex::new(6),
+        },
+        JobWarning::ConnectionLost {
+            server,
+            failure: ServerFailure::Unreachable("connection reset by peer".into()),
+        },
+        JobWarning::ServerPenalised {
+            server,
+            duration: Duration::from_secs(60),
+        },
+        JobWarning::ConnectionLimit {
+            server,
+            connections: 1,
+        },
+        JobWarning::ConnectionLimit {
+            server,
+            connections: 8,
+        },
+        JobWarning::JournalFailed {
+            reason: "No space left on device (os error 28)".into(),
+        },
+        JobWarning::NoUsableRecoveryData,
+    ]);
+    all.extend([(1, 1, true), (1, 3, false), (2, 5, false)].map(
+        |(files, segments, likely_index)| {
+            JobWarning::UncoveredSegmentsMissing(UncoveredMissing {
+                files,
+                segments,
+                likely_index,
+            })
+        },
+    ));
+    all.extend(
+        [
+            ("post.7z", ArchiveFormat::SevenZip),
+            ("post.zip", ArchiveFormat::Zip),
+        ]
+        .map(|(name, format)| JobWarning::ArchiveLeftPacked {
             name: name.into(),
             format,
-        };
-        list.line(
-            &format!("download: {warning:?}"),
-            &format!("warning: {}", crate::download::warning_text(&warning)),
-        );
-    }
-    for (files, segments, likely_index) in [(1, 1, true), (1, 3, false), (2, 5, false)] {
-        let warning = JobWarning::UncoveredSegmentsMissing(UncoveredMissing {
-            files,
-            segments,
-            likely_index,
-        });
-        list.line(
-            &format!("download: {warning:?}"),
-            &format!("warning: {}", crate::download::warning_text(&warning)),
-        );
-    }
+        }),
+    );
+    all.push(JobWarning::EventsDropped { count: 12 });
+    all
 }
 
 fn check_cases(list: &mut List) {
@@ -722,6 +790,7 @@ fn render() -> String {
     submit_cases(&mut list);
     job_cases(&mut list);
     nzb_warning_cases(&mut list);
+    job_warning_cases(&mut list);
     check_cases(&mut list);
     list.failure("a panic", &Failure::panic());
     let _ = std::fs::remove_dir_all(&list.scratch);
@@ -774,4 +843,24 @@ fn every_message_is_one_line_and_every_failure_names_its_cause() {
             );
         }
     }
+}
+
+/// The `--json` kind is what a script branches on, so each variant needs one of its own.
+#[test]
+fn every_job_warning_has_a_json_kind_of_its_own() {
+    let mut kinds = HashMap::new();
+    for warning in every_job_warning() {
+        let kind = crate::download::warning_kind(&warning);
+        assert_ne!(kind, "unknown", "{warning:?}");
+        let first = *kinds.entry(discriminant(&warning)).or_insert(kind);
+        assert_eq!(first, kind, "{warning:?} has two kinds");
+    }
+    let mut distinct: Vec<_> = kinds.values().collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        kinds.len(),
+        "two variants share a kind: {kinds:?}"
+    );
 }

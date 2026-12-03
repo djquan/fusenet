@@ -10,6 +10,8 @@ A post whose files carry random names is read through its PAR2 data: the index l
 - `ren-clean` no PAR2 file is in the output, the work directory is gone, and no article was asked for twice.
 - `ren-lost-index` when the index never arrives, the volumes describe the set. The index's hex name says nothing, so the download cannot tell it from payload, but every file the set describes is there, so the job completes with exit 0 and the index's article in `missing`. Nothing can say the lost file was not payload, so a `warning` of kind `uncovered_segments_missing` reports it, `completed` counts its segments in `uncovered_missing_segments`, and a run without `--json` prints the warning once, as a `warning:` line on stderr. No PAR2 file that arrived is free of recovery blocks, and the NZB gives the lost file's size, no larger than the smallest, so the warning calls it the likely PAR2 index: `1 file (1 segment) never arrived and its name gave no clue; every file the PAR2 set describes is complete, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index`. Without that evidence it says the lost files were likely PAR2 files, or payload the set does not cover. Only a post where no file's name says PAR2 gets this benefit of the doubt: in a post that names its PAR2 files, a lost file whose name says nothing, such as `README`, fails the job, and so does a lost file whose name says it is payload, such as `extra.nfo`, unless repair rebuilt it. A file repair rebuilds that no lost file's name matches stands in for a lost file whose name says nothing before one whose name says payload, and never for one the NZB lists, every article sized and none left out, at fewer bytes than the file.
 
+- `ren-lost-heads` a file the download lost articles of is matched by what it still holds. Its first 16 KiB no longer match the set, so when another damaged file shares its length, it is paired with the one file of the set of that length that has one of its slices at the same place; a slice of zeros, which a lost article leaves, counts for nothing. RAR volumes all share one length, so two volumes that each lost their first article are both renamed, repair rebuilds only their lost slices, and the archive unpacks.
+
 ## How to get to it (user POV)
 
 - Run `fusenet download post.nzb`. Nothing to configure; the rename is part of the default mode and of `--no-unpack`. `fusenet inspect` shows the hex names as they are in the NZB.
@@ -32,6 +34,14 @@ Preconditions:
 - `FIXTURE=dod3-obfuscated .claude/skills/verify/scripts/launch.sh --missing 4.1@fusenet.test` succeeded. File 4 in the byte-order sort is `96f72c4a380183fa56cb8b87`, the index (`post.par2` in `mapping.txt`), one article. `scripts/doctor.sh` is all `ok`.
 
 - **Whole journey.** `.claude/skills/verify/scripts/rename-lost-index.sh`. It downloads with `--json` and asserts exit 0, the state path `queued>downloading>verifying>completed`, one `segment_missing` event (the index's), `damaged_files` 0 with the article in `missing`, one `uncovered_segments_missing` warning that calls the lost file the likely PAR2 index, `uncovered_missing_segments` 1, and the files under their real names, byte-identical. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/rename-lost-index/`.
+
+## Driving it with scripts/rename-lost-heads.sh
+
+Preconditions:
+
+- `FIXTURE=dod3-obfuscated-rar .claude/skills/verify/scripts/launch.sh --missing 1.1@fusenet.test --missing 5.1@fusenet.test` succeeded. Files 1 and 5 in the byte-order sort are `archive.part1.rar` and `archive.part2.rar` in `mapping.txt`, 61,440 bytes each like `archive.part3.rar`, and their first articles are bytes 0 to 9,999. `scripts/doctor.sh` is all `ok`.
+
+- **Whole journey.** `.claude/skills/verify/scripts/rename-lost-heads.sh`. It checks the missing articles are the two volumes' first ones, downloads with `--json` and asserts exit 0, the state path `queued>downloading>verifying>repairing>extracting>completed`, both volumes renamed to their real names, one `repair_planned` of 4 blocks needed and 15 on offer, `damaged_files` 2 with 4 slices rebuilt in 2 files, and the unpacked files byte-identical. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/rename-lost-heads/`.
 
 ## Gotchas
 
