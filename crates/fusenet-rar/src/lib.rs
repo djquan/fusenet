@@ -1,10 +1,11 @@
 //! RAR4/RAR5 container reader, native decompression, RAR5 decryption.
 //!
-//! [`Archive::open`] reads the headers of volume 0 of a [`VolumeSource`], and the volumes after it
-//! are read when the archive reaches them: [`Archive::entry`] lists the merged [`Entry`] values
-//! as far as they are needed, [`Archive::list_all`] lists them all, and [`Archive::extract`]
-//! streams one entry to a writer, reading the volumes it spans as it goes, so that a set can be
-//! unpacked while its last volumes are still arriving. [`VolumeSet`] is the source for volumes
+//! [`Archive::open`] reads the headers of volume 0 of a [`VolumeSource`] as far as its first
+//! entry, and every header after that is read when the archive reaches it: [`Archive::entry`]
+//! lists the merged [`Entry`] values as far as they are needed, [`Archive::list_all`] lists them
+//! all, and [`Archive::extract`] streams one entry to a writer, reading the volumes it spans as
+//! it goes. So a set can be unpacked while its last volumes are still arriving, and a volume's
+//! data read while the rest of that volume is. [`VolumeSet`] is the source for volumes
 //! that are all at hand: it orders them by their header volume numbers. [`OpenOptions`] sets the
 //! password and the largest dictionary an archive may ask this crate to allocate. Extraction
 //! decrypts RAR 5.0 data, decompresses it, and verifies its CRC32 or BLAKE2sp checksum. RAR 5.0 methods 1 to 5 are LZ with Huffman coding, the delta, x86 and ARM filters,
@@ -17,7 +18,7 @@
 //! decodes, and discards, the entries it depends on first.
 //!
 //! The reader is synchronous: volumes are anything that is `Read + Seek`, and a source that has
-//! to wait for a volume makes the calling thread wait. Headers are bounded
+//! to wait for a volume, or a reader that waits for its bytes, makes the calling thread wait. Headers are bounded
 //! and checked before their sizes are trusted, so memory use follows the input, not the claims
 //! in it. The decompressor allocates its window as the data needs it, up to the declared
 //! dictionary and never past [`OpenOptions::dictionary_cap`]; output is bounded by the entry's

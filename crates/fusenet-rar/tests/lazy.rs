@@ -10,12 +10,13 @@ mod support;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Cursor, Write};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use fusenet_rar::{
     Archive, Checksum, CorruptReason, EntryKind, Method, OpenOptions, RarError, VolumeSource,
@@ -170,11 +171,11 @@ fn until_waiting_for(waited: &mpsc::Receiver<u32>, number: u32) {
 }
 
 #[test]
-fn opening_reads_volume_0_and_nothing_else() {
+fn opening_reads_volume_0_as_far_as_its_first_entry_and_nothing_else() {
     let (source, asked) = Recording::new(volumes("rar5-stored-multivolume"));
     let archive = Archive::open(source, &OpenOptions::default()).unwrap();
-    assert_eq!(*asked.borrow(), [0]);
-    assert_eq!(archive.volumes_read(), 1);
+    assert!(asked.borrow().iter().all(|&number| number == 0));
+    assert_eq!(archive.volumes_read(), 0, "volume 0's end is not read");
     assert_eq!(archive.entries().len(), 1, "alpha.bin starts in volume 0");
 }
 
@@ -210,7 +211,11 @@ fn listing_the_next_entry_reads_only_as_far_as_its_header() {
     let beta = archive.entry(1).unwrap().unwrap();
     assert_eq!(beta.path.as_str(), "beta.txt");
     assert_eq!(furthest(&asked), Some(3));
-    assert_eq!(archive.volumes_read(), 4);
+    assert_eq!(
+        archive.volumes_read(),
+        3,
+        "volume 3 is read only as far as beta.txt"
+    );
     assert!(
         archive.entry(2).unwrap().is_none(),
         "volume 4 lists nothing new"
@@ -271,7 +276,169 @@ fn a_compressed_entry_asks_for_the_next_volume_only_when_the_decoder_has_used_th
     send.send(all[1].clone()).unwrap();
     let (out, read) = worker.join().unwrap();
     assert_eq!(sha256_hex(&out), expected(case)["words.txt"]);
-    assert_eq!(read, 2);
+    assert_eq!(
+        read, 1,
+        "volume 1 is read only as far as the entry's last part"
+    );
+}
+
+/// How many bytes of each volume are there, shared between a test and the [`Growing`] readers
+/// that wait for them, and where a reader waits.
+#[derive(Default)]
+struct Written {
+    bytes: Mutex<Vec<usize>>,
+    grew: Condvar,
+    waiting_at: Mutex<Option<(usize, usize)>>,
+}
+
+impl Written {
+    fn set(&self, volume: usize, bytes: usize) {
+        self.bytes.lock().unwrap()[volume] = bytes;
+        self.grew.notify_all();
+    }
+}
+
+/// A volume as a download writes it: its length is known, a read past what is written so far
+/// waits for more, and what is written comes in uneven pieces, as articles land.
+struct Growing {
+    data: Vec<u8>,
+    volume: usize,
+    written: Arc<Written>,
+    pos: u64,
+}
+
+impl Read for Growing {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let pos = usize::try_from(self.pos).unwrap();
+        if pos >= self.data.len() {
+            return Ok(0);
+        }
+        let mut bytes = self.written.bytes.lock().unwrap();
+        while bytes[self.volume] <= pos {
+            *self.written.waiting_at.lock().unwrap() = Some((self.volume, pos));
+            bytes = self.written.grew.wait(bytes).unwrap();
+        }
+        let piece = 1 + (pos * 7919) % 97;
+        let n = out.len().min(bytes[self.volume] - pos).min(piece);
+        drop(bytes);
+        out[..n].copy_from_slice(&self.data[pos..pos + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Growing {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.pos = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::End(back) => self.data.len() as u64 - back.unsigned_abs(),
+            SeekFrom::Current(by) => self.pos.checked_add_signed(by).unwrap(),
+        };
+        Ok(self.pos)
+    }
+}
+
+struct GrowingSet(Vec<Growing>);
+
+impl VolumeSource for GrowingSet {
+    type Reader = Growing;
+
+    fn volume(&mut self, number: u32) -> io::Result<Option<&mut Growing>> {
+        Ok(self.0.get_mut(number as usize))
+    }
+}
+
+/// Extracts entry 0 of `case`, whose volumes are all there but the last `held` bytes of each.
+/// Once the archive waits for the first byte held back of volume 0, which it must within a
+/// few seconds, the test lets the rest in. Returns how much the archive had written by then,
+/// and the whole entry.
+fn extract_with_tails_held(case: &str, held: usize, options: OpenOptions) -> (u64, Vec<u8>) {
+    let all = volumes(case);
+    let written = Arc::new(Written {
+        bytes: Mutex::new(all.iter().map(|v| v.len() - held).collect()),
+        ..Written::default()
+    });
+    let source = GrowingSet(
+        all.iter()
+            .enumerate()
+            .map(|(volume, data)| Growing {
+                data: data.clone(),
+                volume,
+                written: Arc::clone(&written),
+                pos: 0,
+            })
+            .collect(),
+    );
+    let seen = Arc::new(AtomicU64::new(0));
+    let worker = thread::spawn({
+        let seen = Arc::clone(&seen);
+        move || {
+            let mut archive = Archive::open(source, &options).unwrap();
+            let mut out = Counting {
+                seen,
+                kept: Vec::new(),
+            };
+            archive.extract(0, &mut out).unwrap();
+            out.kept
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let end_of_data = all[0].len() - held;
+    while *written.waiting_at.lock().unwrap() != Some((0, end_of_data)) {
+        assert!(
+            Instant::now() < deadline,
+            "the archive waits at {:?}",
+            written.waiting_at.lock().unwrap()
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+    let early = seen.load(Ordering::SeqCst);
+    for (volume, data) in all.iter().enumerate() {
+        written.set(volume, data.len());
+    }
+    (early, worker.join().unwrap())
+}
+
+#[test]
+fn the_data_of_a_volume_is_read_before_the_rest_of_the_volume_is_there() {
+    // alpha.bin's first part is the 883 bytes of data in volume 0. What follows it, the
+    // end-of-archive header that says another volume follows and 73 bytes of padding, is held
+    // back.
+    let case = "rar5-stored-multivolume";
+    let (early, out) = extract_with_tails_held(case, 81, cap_free());
+    assert_eq!(
+        early, 883,
+        "the first part was written while the volume's end was missing"
+    );
+    assert_eq!(sha256_hex(&out), expected(case)["alpha.bin"]);
+
+    // A RAR 4 volume says its number only in its last header, the 20 bytes held here.
+    for case in [
+        "rar4-stored-multivolume-part-naming",
+        "rar4-ppmd-multivolume",
+    ] {
+        let (_, out) = extract_with_tails_held(case, 20, cap_free());
+        let (_, hash) = expected(case).into_iter().next().unwrap();
+        assert_eq!(sha256_hex(&out), hash, "{case}");
+    }
+}
+
+#[test]
+fn encrypted_data_that_comes_in_pieces_of_any_length_is_decrypted_right() {
+    // AES works on 16-byte blocks; the pieces are of every length up to 97 bytes, and what is
+    // held back of each volume ends in the middle of its data.
+    let options = OpenOptions {
+        password: Some("secret".to_owned()),
+        ..cap_free()
+    };
+    for case in [
+        "rar5-encrypted-multivolume",
+        "rar5-compressed-encrypted-multivolume",
+    ] {
+        let (_, out) = extract_with_tails_held(case, 200, options.clone());
+        let (_, hash) = expected(case).into_iter().next().unwrap();
+        assert_eq!(sha256_hex(&out), hash, "{case}");
+    }
 }
 
 #[test]

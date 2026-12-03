@@ -7,7 +7,8 @@
 # 40 kB/s each).
 # Every download runs with PATH set to an empty directory. The first run watches the work
 # directory from outside while fusenet runs and takes the server's counters the moment the first
-# file shows in the staging directory. The second run turns the feature off with
+# file shows in the staging directory; the first volume must not be finished by then, since the
+# unpacker reads a volume while it is written. The second run turns the feature off with
 # --no-direct-unpack and must make the same files. Writes evidence/direct-unpack/ and
 # evidence/direct-unpack-off/.
 #
@@ -47,8 +48,13 @@ pid=$!
 # and take what the server has been asked for a moment later (its counters refresh every 100 ms,
 # so waiting makes them larger, never smaller).
 seen=no
+first_was_whole=unknown
 for _ in $(seq 6000); do
-  if compgen -G "$RUN/work/*/early-0/.partial/*" > /dev/null; then seen=yes; break; fi
+  if compgen -G "$RUN/work/*/early-0/.partial/*" > /dev/null; then
+    seen=yes
+    if compgen -G "$RUN/work/*/files/$first_volume" > /dev/null; then first_was_whole=yes; else first_was_whole=no; fi
+    break
+  fi
   kill -0 "$pid" 2> /dev/null || break
   sleep 0.01
 done
@@ -66,6 +72,8 @@ echo "when unpacking was seen: $bodies_then of $want_bodies articles asked for, 
 
 expect "the staging directory had a file in it while fusenet ran" test "$seen" = yes
 expect "fusenet was still running when it was seen" test "$still_running" = yes
+expect "the first volume, $first_volume, was still being downloaded when it was seen (it was read as it was written)" \
+  test "$first_was_whole" = no
 expect "the server had been asked for fewer than all $want_bodies articles by then ($bodies_then)" test "$bodies_then" -lt "$want_bodies"
 expect "the server had not been asked for every article of the last volume, $last_volume, by then ($asked_last of $last_articles)" \
   test "$asked_last" -lt "$last_articles"

@@ -508,6 +508,7 @@ impl Rig {
             volumes.len(),
             settings,
             arrived,
+            Vec::new(),
             events,
             DirectPermits::new(),
         )

@@ -440,13 +440,16 @@ fn succeeds(case: &str, password: Option<&str>, format: Format, wants: &[Want]) 
     }
 
     // The same archive read as extraction reaches its volumes, which must come out the same.
+    // Opening reads volume 0 as far as its first entry, and no further.
     let mut gradual = open_gradually(case, password);
-    assert_eq!(gradual.volumes_read(), 1, "{case}");
+    let first_entry = gradual.entries().len() == 1 && gradual.volumes_read() == 0;
+    let no_entry = gradual.entries().is_empty() && gradual.volumes_read() == 1;
+    assert!(first_entry || no_entry, "{case}");
     assert_extraction(case, &mut gradual, wants, &oracle);
     assert_listing(case, gradual.entries(), wants);
 }
 
-/// Opens `case` with the headers of volume 0 only read.
+/// Opens `case` with only the headers of volume 0 up to its first entry read.
 fn open_gradually(case: &str, password: Option<&str>) -> Archive<VolumeSet<File>> {
     let volumes = volume_paths(case)
         .iter()

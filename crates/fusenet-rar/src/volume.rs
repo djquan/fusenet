@@ -91,13 +91,19 @@ pub(crate) struct RawFile {
     pub(crate) split_after: bool,
 }
 
-pub(crate) struct ParsedVolume {
-    /// The volume number from the headers. `None` when the format can omit it and this volume
-    /// did.
-    pub(crate) number: Option<u32>,
-    /// The end-of-archive header says another volume follows.
-    pub(crate) has_next: bool,
-    pub(crate) files: Vec<RawFile>,
+/// What the next header of a volume says.
+pub(crate) enum Header {
+    /// The volume's number, which RAR 5 says in the main header, before the files.
+    Number(u32),
+    File(RawFile),
+    /// The volume ends here.
+    End {
+        /// The volume number from the headers. `None` when the format can omit it and this
+        /// volume did.
+        number: Option<u32>,
+        /// The end-of-archive header says another volume follows.
+        has_next: bool,
+    },
 }
 
 /// Reads `buf.len()` bytes at `pos`, failing with [`Fail::Truncated`] when the volume is too

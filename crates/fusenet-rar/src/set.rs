@@ -11,9 +11,13 @@
 //! read 2:  entries [a, b, c, d] the set has ended
 //! ```
 //!
-//! An entry is listed as soon as its first part is read, so a caller can start on it while the
-//! volumes that hold the rest of it are still to come. What belongs to the whole entry and sits in
-//! its last part, the checksum, is filled in when that part is read.
+//! An entry is listed as soon as the header of its first part is read, so a caller can start on
+//! it while the rest of its volume, and the volumes that hold the rest of it, are still to come.
+//! Headers are read one at a time, when the archive reaches them, and a volume is read to its end
+//! before the next is begun. What belongs to the whole entry and sits in its last part, the
+//! checksum, is filled in when that part's header is read. A RAR 4 volume says its number in its
+//! last header, so that is checked at the end of the volume, after its entries are listed: a
+//! caller that reads the archive to its end sees the error.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -22,7 +26,7 @@ use crate::crypto::{KeyCache, Password};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
 use crate::source::VolumeSource;
-use crate::volume::{Encryption, Fail, FileCrypto, ParsedVolume, RawFile, read_exact_at};
+use crate::volume::{Encryption, Fail, FileCrypto, Header, RawFile, read_exact_at};
 use crate::{rar4, rar5};
 
 /// Where a piece of an entry's data lives.
@@ -56,8 +60,10 @@ pub(crate) struct Set<S: VolumeSource> {
     pub(crate) keys: KeyCache,
     dictionary_cap: u64,
     pub(crate) format: Format,
-    /// How many volumes have been read: the number of the next one.
+    /// How many volumes have been read to their end: the number of the one being read.
     read: u32,
+    /// Where reading the headers of volume `read` has got to, once it has begun.
+    reading: Option<Headers>,
     /// No volume follows the last one read.
     ended: bool,
     /// Reading a volume failed. The set reads no further: what was listed before stays.
@@ -68,94 +74,106 @@ pub(crate) struct Set<S: VolumeSource> {
 }
 
 impl<S: VolumeSource> Set<S> {
-    /// Reads volume 0.
+    /// Reads the headers of volume 0 as far as its first entry.
     pub(crate) fn open(mut source: S, options: &OpenOptions) -> Result<Self, RarError> {
-        let password = options.password.as_deref().map(Password::new);
-        let mut keys = KeyCache::default();
-        let (format, parsed) = {
+        let (format, headers) = {
             let reader = source
                 .volume(0)?
                 .ok_or(RarError::MissingVolume { index: 0 })?;
-            open_volume(reader, password.as_ref(), &mut keys).map_err(|f| f.at(0))?
+            start_volume(reader).map_err(|f| f.at(0))?
         };
         let mut set = Self {
             source,
-            password,
-            keys,
+            password: options.password.as_deref().map(Password::new),
+            keys: KeyCache::default(),
             dictionary_cap: options.dictionary_cap,
             format,
             read: 0,
+            reading: Some(headers),
             ended: false,
             failed: false,
             open: None,
             entries: Vec::new(),
             records: Vec::new(),
         };
-        set.take(parsed)?;
+        while set.entries.is_empty() && set.reading.is_some() {
+            set.step()?;
+        }
         Ok(set)
     }
 
-    /// Reads the next volume. Once one has failed, the others are missing as far as this set
-    /// is concerned.
-    pub(crate) fn read_volume(&mut self) -> Result<(), RarError> {
+    /// Reads the next header, beginning the next volume when the last one read has ended. Once
+    /// a read has failed, the volumes after it are missing as far as this set is concerned.
+    pub(crate) fn step(&mut self) -> Result<(), RarError> {
         let number = self.read;
         if self.ended || self.failed {
             return Err(RarError::MissingVolume { index: number });
         }
-        let result = self.next_volume(number);
+        let result = self.next_header(number);
         self.failed = result.is_err();
         result
     }
 
-    fn next_volume(&mut self, number: u32) -> Result<(), RarError> {
+    fn next_header(&mut self, number: u32) -> Result<(), RarError> {
+        let at = |f: Fail| f.at(number as usize);
         let reader = self
             .source
             .volume(number)?
             .ok_or(RarError::MissingVolume { index: number })?;
-        let (format, parsed) = open_volume(reader, self.password.as_ref(), &mut self.keys)
-            .map_err(|f| f.at(number as usize))?;
-        if format != self.format {
-            return Err(RarError::Corrupt {
-                volume: number as usize,
-                reason: CorruptReason::MixedFormats,
-            });
+        let headers = match &mut self.reading {
+            Some(headers) => headers,
+            None => {
+                let (format, headers) = start_volume(reader).map_err(at)?;
+                if format != self.format {
+                    return Err(RarError::Corrupt {
+                        volume: number as usize,
+                        reason: CorruptReason::MixedFormats,
+                    });
+                }
+                self.reading.insert(headers)
+            }
+        };
+        match headers
+            .next(reader, self.password.as_ref(), &mut self.keys)
+            .map_err(at)?
+        {
+            Header::Number(said) => self.check_number(Some(said)),
+            Header::File(file) => self.merge(number, file),
+            Header::End {
+                number: said,
+                has_next,
+            } => {
+                self.check_number(said)?;
+                self.reading = None;
+                self.read += 1;
+                if !has_next {
+                    self.ended = true;
+                    if self.open.is_some() {
+                        return Err(RarError::Corrupt {
+                            volume: number as usize,
+                            reason: CorruptReason::BadSplit,
+                        });
+                    }
+                }
+                Ok(())
+            }
         }
-        self.take(parsed)
     }
 
-    /// Checks that `parsed` is the volume that was asked for and lists what it holds.
-    fn take(&mut self, parsed: ParsedVolume) -> Result<(), RarError> {
+    /// Checks that the volume being read says it is the one that was asked for.
+    fn check_number(&self, said: Option<u32>) -> Result<(), RarError> {
         let number = self.read;
-        let volume = number as usize;
-        match parsed.number {
-            Some(n) if n == number => {}
-            Some(n) if n < number => {
-                return Err(RarError::Corrupt {
-                    volume,
-                    reason: CorruptReason::DuplicateVolume,
-                });
-            }
-            Some(_) => return Err(RarError::MissingVolume { index: number }),
-            None => {
-                return Err(RarError::UnsupportedArchive {
-                    reason: Unsupported::Rar4VolumeNumberMissing,
-                });
-            }
+        match said {
+            Some(n) if n == number => Ok(()),
+            Some(n) if n < number => Err(RarError::Corrupt {
+                volume: number as usize,
+                reason: CorruptReason::DuplicateVolume,
+            }),
+            Some(_) => Err(RarError::MissingVolume { index: number }),
+            None => Err(RarError::UnsupportedArchive {
+                reason: Unsupported::Rar4VolumeNumberMissing,
+            }),
         }
-        for file in parsed.files {
-            self.merge(number, file)?;
-        }
-        self.read += 1;
-        if !parsed.has_next {
-            self.ended = true;
-            if self.open.is_some() {
-                return Err(RarError::Corrupt {
-                    volume,
-                    reason: CorruptReason::BadSplit,
-                });
-            }
-        }
-        Ok(())
     }
 
     fn merge(&mut self, volume: u32, file: RawFile) -> Result<(), RarError> {
@@ -241,7 +259,7 @@ impl<S: VolumeSource> Set<S> {
             if self.ended {
                 return Ok(None);
             }
-            self.read_volume()?;
+            self.step()?;
         }
         Ok(self.entries.get(index))
     }
@@ -249,7 +267,7 @@ impl<S: VolumeSource> Set<S> {
     /// Reads volumes until every part of entry `index` is known.
     pub(crate) fn finish_entry(&mut self, index: usize) -> Result<(), RarError> {
         while self.is_open(index) {
-            self.read_volume()?;
+            self.step()?;
         }
         Ok(())
     }
@@ -257,7 +275,7 @@ impl<S: VolumeSource> Set<S> {
     /// Reads every volume that is left.
     pub(crate) fn read_all(&mut self) -> Result<(), RarError> {
         while !self.ended {
-            self.read_volume()?;
+            self.step()?;
         }
         Ok(())
     }
@@ -285,30 +303,60 @@ impl<S: VolumeSource> Set<S> {
             .ok_or(RarError::MissingVolume { index: number })
     }
 
-    /// How many volumes have been read.
+    /// How many volumes have been read to their end.
     pub(crate) fn volumes_read(&self) -> u32 {
         self.read
     }
 }
 
-pub(crate) fn open_volume<R: Read + Seek>(
-    reader: &mut R,
-    password: Option<&Password>,
-    keys: &mut KeyCache,
-) -> Result<(Format, ParsedVolume), Fail> {
+/// Where reading the headers of one volume has got to.
+pub(crate) enum Headers {
+    Rar4(rar4::Headers),
+    Rar5(rar5::Headers),
+}
+
+impl Headers {
+    /// The next header that says something to the set.
+    fn next<R: Read + Seek>(
+        &mut self,
+        reader: &mut R,
+        password: Option<&Password>,
+        keys: &mut KeyCache,
+    ) -> Result<Header, Fail> {
+        match self {
+            Self::Rar4(headers) => headers.next(reader),
+            Self::Rar5(headers) => headers.next(reader, password, keys),
+        }
+    }
+}
+
+/// Reads the signature of a volume: its format, and its headers ready to be read.
+fn start_volume<R: Read + Seek>(reader: &mut R) -> Result<(Format, Headers), Fail> {
     let len = reader.seek(SeekFrom::End(0))?;
     let mut signature = [0u8; 8];
     let n = usize::try_from(len.min(8)).unwrap_or(8);
     read_exact_at(reader, len, 0, &mut signature[..n])?;
     let signature = &signature[..n];
     if signature == rar5::SIGNATURE {
-        let volume = rar5::parse_volume(reader, len, password, keys)?;
-        Ok((Format::Rar5, volume))
+        Ok((Format::Rar5, Headers::Rar5(rar5::Headers::new(len))))
     } else if signature.starts_with(&rar4::SIGNATURE) {
-        let volume = rar4::parse_volume(reader, len)?;
-        Ok((Format::Rar4, volume))
+        Ok((Format::Rar4, Headers::Rar4(rar4::Headers::new(len))))
     } else {
         Err(Fail::NotRar)
+    }
+}
+
+/// Reads every header of a volume: its format and the number it says it has.
+pub(crate) fn volume_number<R: Read + Seek>(
+    reader: &mut R,
+    password: Option<&Password>,
+    keys: &mut KeyCache,
+) -> Result<(Format, Option<u32>), Fail> {
+    let (format, mut headers) = start_volume(reader)?;
+    loop {
+        if let Header::End { number, .. } = headers.next(reader, password, keys)? {
+            return Ok((format, number));
+        }
     }
 }
 

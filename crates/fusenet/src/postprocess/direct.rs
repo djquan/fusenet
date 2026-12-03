@@ -3,18 +3,22 @@
 //! ```text
 //!  scheduler                                     unpacker thread
 //!  ─────────                                     ───────────────
-//!  volume n is whole ── Arrival(n, path) ──▶     Arrivals::volume(n)  ◀── Archive: the data
-//!  (no article missing)       (channel)                                       reached volume n
-//!  download over, or the job stops ─ drop the sender ─▶ recv fails ─▶ the volume never comes
+//!  writer: volume n grows ─── Growth ──────▶     Arrivals::volume(n)  ◀── Archive: the data
+//!  volume n is whole ── Arrival(n, path) ──▶     (a growing volume first,     reached volume n
+//!  (no article missing)       (channel)           else the whole one)
+//!  download over, or the job stops ─ drop the sender, spoil the growths ─▶ the volume never comes
 //!  pause, resume, halt ─────────────── Gate ───────────▶ checked before every write
 //! ```
 //!
 //! Each set has a thread of its own, which owns an [`Archive`] whose [`VolumeSource`] waits for
-//! the volumes the scheduler reports, and a staging directory of its own. It extracts by the
-//! same rules as the unpacking that follows the download ([`Extraction`]). What it makes is only
-//! a candidate: post-processing judges each set on its own ([`super::PostProcessor`]) and
-//! uses the ones nothing contradicts. The others are thrown away and unpacked as if this had
-//! never run. So everything here may give up at any point, quietly.
+//! the volumes the scheduler reports, and a staging directory of its own. A volume that this run
+//! creates and the NZB's names place is read while it is written ([`Growth`]): as far as the
+//! writer has written it from its start, each byte once. If any byte it read could still
+//! change, the set is discarded. Other volumes, such as one an earlier run began, are read once
+//! they are whole. It extracts by the same rules as the unpacking that follows the download
+//! ([`Extraction`]). What it makes is only a candidate: post-processing judges each set on its
+//! own ([`super::PostProcessor`]) and uses the ones nothing contradicts. The others are thrown
+//! away and unpacked as if this had never run. So everything here may give up at any point, quietly.
 //!
 //! Sets are unpacked one at a time ([`Permits`]). Volumes arrive in the order of the NZB, so the
 //! sets are whole in that order too and one unpacker follows them. The decoder of one set
@@ -44,6 +48,7 @@ use tokio::sync::broadcast;
 use super::extract::{Claims, Extraction, Unpacked, Written, prepare};
 use super::par2::par2_file_name;
 use crate::events::{DirectUnpackDiscard, JobEvent};
+use crate::growth::{GrowingReader, Growth};
 use crate::ids::FileIndex;
 
 /// How many bytes the unpacker writes between looks at the free space of the disk.
@@ -205,6 +210,15 @@ impl DirectPlan {
     /// How many volumes the names make set `set`.
     pub(crate) fn volumes(&self, set: usize) -> usize {
         self.sets.get(set).map_or(0, Vec::len)
+    }
+
+    /// The volumes of set `set` whose files are known, by number.
+    pub(crate) fn files(&self, set: usize) -> impl Iterator<Item = (u32, FileIndex)> + '_ {
+        self.sets
+            .get(set)
+            .into_iter()
+            .flat_map(|slots| (0u32..).zip(slots))
+            .filter_map(|(number, slot)| Some((number, slot.file?)))
     }
 
     /// Where `file` is, if it is known to be a volume.
@@ -430,33 +444,70 @@ struct Arrivals {
     coming: Receiver<Arrival>,
     /// Where each volume reported so far is.
     paths: HashMap<u32, PathBuf>,
+    /// The volumes read as they are written, by number.
+    growing: HashMap<u32, Arc<Growth>>,
     /// How many volumes the NZB's names make the set.
     volumes: u32,
     /// The volume that is open. Only one is, so a set of hundreds of volumes needs one file
     /// handle.
-    open: Option<(u32, BufReader<File>)>,
+    open: Option<(u32, Volume)>,
+}
+
+/// A volume being read.
+enum Volume {
+    Growing(GrowingReader),
+    Whole(BufReader<File>),
+}
+
+impl io::Read for Volume {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Growing(reader) => reader.read(out),
+            Self::Whole(reader) => reader.read(out),
+        }
+    }
+}
+
+impl io::Seek for Volume {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Growing(reader) => reader.seek(to),
+            Self::Whole(reader) => reader.seek(to),
+        }
+    }
 }
 
 impl VolumeSource for Arrivals {
-    type Reader = BufReader<File>;
+    type Reader = Volume;
 
     fn volume(&mut self, number: u32) -> io::Result<Option<&mut Self::Reader>> {
         if number >= self.volumes {
             return Ok(None);
         }
         if self.open.as_ref().is_none_or(|(open, _)| *open != number) {
-            while !self.paths.contains_key(&number) {
-                match self.coming.recv() {
-                    Ok(arrival) => {
-                        self.paths.insert(arrival.number, arrival.path);
-                    }
-                    Err(_) => return Ok(None),
-                }
-            }
-            let Some(path) = self.paths.get(&number) else {
-                return Ok(None);
+            self.open = None;
+            let growing = match self.growing.get(&number) {
+                Some(growth) => GrowingReader::open(Arc::clone(growth))?,
+                None => None,
             };
-            self.open = Some((number, BufReader::new(File::open(path)?)));
+            let volume = match growing {
+                Some(reader) => Volume::Growing(reader),
+                None => {
+                    while !self.paths.contains_key(&number) {
+                        match self.coming.recv() {
+                            Ok(arrival) => {
+                                self.paths.insert(arrival.number, arrival.path);
+                            }
+                            Err(_) => return Ok(None),
+                        }
+                    }
+                    let Some(path) = self.paths.get(&number) else {
+                        return Ok(None);
+                    };
+                    Volume::Whole(BufReader::new(File::open(path)?))
+                }
+            };
+            self.open = Some((number, volume));
         }
         Ok(self.open.as_mut().map(|(_, reader)| reader))
     }
@@ -469,6 +520,8 @@ pub(crate) struct DirectUnpack {
     /// The files that have been reported whole, by volume number.
     members: Vec<Option<FileIndex>>,
     arrivals: Option<Sender<Arrival>>,
+    /// The volumes the thread reads as they are written.
+    growing: Vec<Arc<Growth>>,
     gate: Arc<Gate>,
     thread: Option<JoinHandle<Result<Done, DirectUnpackDiscard>>>,
     staging: PathBuf,
@@ -485,8 +538,9 @@ impl std::fmt::Debug for DirectUnpack {
 
 impl DirectUnpack {
     /// Starts unpacking the set that `name` is the first volume of, whose names make it
-    /// `volumes` volumes. `arrived` are the volumes that are whole already. The thread says
-    /// [`JobEvent::DirectUnpackStarted`] to `events` once it has opened the first volume.
+    /// `volumes` volumes. `arrived` are the volumes that are whole already, and `growing` those
+    /// read as they are written, by number. The thread says [`JobEvent::DirectUnpackStarted`] to
+    /// `events` once it has opened the first volume.
     ///
     /// # Errors
     ///
@@ -496,6 +550,7 @@ impl DirectUnpack {
         volumes: usize,
         settings: Settings,
         arrived: Vec<Arrival>,
+        growing: Vec<(u32, Arc<Growth>)>,
         events: broadcast::Sender<JobEvent>,
         permits: Arc<Permits>,
     ) -> io::Result<Self> {
@@ -508,19 +563,27 @@ impl DirectUnpack {
         let gate = Arc::new(Gate::default());
         gate.remaining.store(settings.remaining, Ordering::Relaxed);
         let staging = settings.staging.clone();
+        let source = Arrivals {
+            coming,
+            paths: HashMap::new(),
+            growing: growing
+                .iter()
+                .map(|(number, growth)| (*number, Arc::clone(growth)))
+                .collect(),
+            volumes: u32::try_from(volumes).unwrap_or(u32::MAX),
+            open: None,
+        };
         let thread = thread::Builder::new()
             .name("fusenet-direct-unpack".to_owned())
             .spawn({
                 let (name, gate) = (name.clone(), Arc::clone(&gate));
-                move || {
-                    let set = Set { name, volumes };
-                    unpack(&set, &settings, coming, &gate, &events, &permits)
-                }
+                move || unpack(&name, &settings, source, &gate, &events, &permits)
             })?;
         Ok(Self {
             name,
             members,
             arrivals: Some(sender),
+            growing: growing.into_iter().map(|(_, growth)| growth).collect(),
             gate,
             thread: Some(thread),
             staging,
@@ -566,9 +629,13 @@ impl DirectUnpack {
         self.gate.set_paused(false);
     }
 
-    /// No volume will come that has not come: the thread ends when it asks for one.
+    /// No volume will come that has not come, and no volume grows that is not whole: the
+    /// thread ends when it asks for more.
     pub(crate) fn close(&mut self) {
         self.arrivals = None;
+        for growth in &self.growing {
+            growth.spoil();
+        }
     }
 
     /// Stops the thread, which removes what it made. It does not wait.
@@ -599,10 +666,24 @@ impl DirectUnpack {
             }
             thread::sleep(POLL);
         }
-        let ended = self.thread.take().map(JoinHandle::join);
-        match ended {
+        let ended = match self.thread.take().map(JoinHandle::join) {
             Some(Ok(result)) => result,
             _ => Err(DirectUnpackDiscard::Failed),
+        };
+        // A volume read as it was written that is not whole now may hold other bytes than the
+        // thread read, or its end never came.
+        if self.growing.iter().all(|growth| growth.is_whole()) {
+            return ended;
+        }
+        match ended {
+            Ok(done) => {
+                let _ = fs::remove_dir_all(&done.staging);
+                Err(DirectUnpackDiscard::DamagedVolume)
+            }
+            Err(DirectUnpackDiscard::Failed) if self.gate.halted().is_none() => {
+                Err(DirectUnpackDiscard::DamagedVolume)
+            }
+            Err(reason) => Err(reason),
         }
     }
 }
@@ -626,24 +707,16 @@ impl Drop for DirectUnpack {
     }
 }
 
-/// The set a thread unpacks.
-struct Set {
-    /// The first volume's name.
-    name: String,
-    /// How many volumes the names make it.
-    volumes: usize,
-}
-
 /// The thread's body: unpacks, and removes what it made unless it made all of it.
 fn unpack(
-    set: &Set,
+    name: &str,
     settings: &Settings,
-    coming: Receiver<Arrival>,
+    source: Arrivals,
     gate: &Gate,
     events: &broadcast::Sender<JobEvent>,
     permits: &Arc<Permits>,
 ) -> Result<Done, DirectUnpackDiscard> {
-    let result = run(set, settings, coming, gate, events, permits);
+    let result = run(name, settings, source, gate, events, permits);
     if result.is_err() {
         let _ = fs::remove_dir_all(&settings.staging);
     }
@@ -651,9 +724,9 @@ fn unpack(
 }
 
 fn run(
-    set: &Set,
+    name: &str,
     settings: &Settings,
-    coming: Receiver<Arrival>,
+    source: Arrivals,
     gate: &Gate,
     events: &broadcast::Sender<JobEvent>,
     permits: &Arc<Permits>,
@@ -661,19 +734,13 @@ fn run(
     // Whatever went wrong, the thread was told to stop if it was, and has failed if it was not.
     let why = |_: &dyn std::fmt::Debug| gate.halted().unwrap_or(DirectUnpackDiscard::Failed);
     let _permit = permits.acquire(gate)?;
-    let source = Arrivals {
-        coming,
-        paths: HashMap::new(),
-        volumes: u32::try_from(set.volumes).unwrap_or(u32::MAX),
-        open: None,
-    };
     let options = OpenOptions {
         password: settings.password.clone(),
         dictionary_cap: settings.dictionary_cap,
     };
     let mut archive = Archive::open(source, &options).map_err(|e| why(&e))?;
     let _ = events.send(JobEvent::DirectUnpackStarted {
-        archive: set.name.clone(),
+        archive: name.to_owned(),
     });
     prepare(&settings.staging).map_err(|e| why(&e))?;
 
@@ -692,7 +759,7 @@ fn run(
                 return Err(why(&"a password is needed"));
             }
             extraction
-                .entry(&set.name, &mut archive, index)
+                .entry(name, &mut archive, index)
                 .map_err(|e| why(&e))?;
         }
         index += 1;
@@ -957,6 +1024,78 @@ mod tests {
         );
     }
 
+    /// Starts the unpacker on the stored fixture, whose four volumes are all read as they are
+    /// written and all written, and waits for it to end. The volumes in `finalized` are whole,
+    /// and reported so.
+    fn read_while_written(scratch: &Path, finalized: &[u32]) -> DirectUnpack {
+        let mut arrived = Vec::new();
+        let growing: Vec<(u32, Arc<Growth>)> = (0..4)
+            .map(|number| {
+                let path = fixture(STORED, &format!("archive.part{}.rar", number + 1));
+                let len = fs::metadata(&path).unwrap().len();
+                let growth = Arc::new(Growth::default());
+                growth.opened(Arc::new(File::open(&path).unwrap()), len, len);
+                if finalized.contains(&number) {
+                    growth.whole();
+                    arrived.push(Arrival {
+                        number,
+                        file: file(number),
+                        path,
+                    });
+                }
+                (number, growth)
+            })
+            .collect();
+        let (events, _heard) = broadcast::channel(16);
+        let direct = DirectUnpack::start(
+            "archive.part1.rar".to_owned(),
+            4,
+            Settings {
+                staging: scratch.join("early-0"),
+                password: None,
+                dictionary_cap: u64::MAX,
+                remaining: 0,
+            },
+            arrived,
+            growing,
+            events,
+            Permits::new(),
+        )
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !direct.ended() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the unpacker never ended"
+            );
+            sleep(Duration::from_millis(5));
+        }
+        direct
+    }
+
+    #[test]
+    fn what_was_read_of_volumes_as_they_were_written_is_used_only_if_they_all_ended_as_read() {
+        let scratch =
+            std::env::temp_dir().join(format!("fusenet-direct-growing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+
+        let done = read_while_written(&scratch, &[0, 1, 2, 3])
+            .finish(&|| true)
+            .unwrap();
+        assert_eq!((done.volumes, done.unpacked.files), (4, 3));
+        fs::remove_dir_all(&done.staging).unwrap();
+
+        // The thread read every volume to its end, but the last was never final: its bytes may
+        // be other than those read.
+        let direct = read_while_written(&scratch, &[0, 1, 2]);
+        assert_eq!(
+            direct.finish(&|| true).err(),
+            Some(DirectUnpackDiscard::DamagedVolume)
+        );
+        assert!(!scratch.join("early-0").exists(), "what it made is removed");
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
     #[test]
     fn finish_told_to_stop_halts_a_busy_thread_and_removes_what_it_made() {
         let scratch =
@@ -981,6 +1120,7 @@ mod tests {
                 remaining: 0,
             },
             arrived,
+            Vec::new(),
             events,
             Permits::new(),
         )

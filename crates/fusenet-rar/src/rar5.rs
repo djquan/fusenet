@@ -8,7 +8,7 @@ use crate::error::{CorruptReason, Unsupported};
 use crate::model::{Checksum, EntryKind, Method};
 use crate::path::MAX_NAME_BYTES;
 use crate::volume::{
-    Encryption, Fail, FileCrypto, ParsedVolume, RawFile, entry_path, read_exact_at, read_vec_at,
+    Encryption, Fail, FileCrypto, Header, RawFile, entry_path, read_exact_at, read_vec_at,
 };
 
 pub(crate) const SIGNATURE: [u8; 8] = *b"Rar!\x1A\x07\x01\x00";
@@ -61,86 +61,109 @@ struct Common<'a> {
     extra: &'a [u8],
 }
 
-/// Parses every header of one volume.
-pub(crate) fn parse_volume<R: Read + Seek>(
-    reader: &mut R,
+/// The headers of one volume, read one at a time as the archive reaches them, so the data that
+/// follows a header can be read before the rest of the volume is there.
+pub(crate) struct Headers {
     len: u64,
-    password: Option<&Password>,
-    keys: &mut KeyCache,
-) -> Result<ParsedVolume, Fail> {
-    let mut pos = SIGNATURE.len() as u64;
-    let mut header_key: Option<[u8; 32]> = None;
-    let mut first_encrypted = false;
-    let mut number = None;
-    let mut seen_main = false;
-    let mut has_next = false;
-    let mut files = Vec::new();
+    pos: u64,
+    header_key: Option<[u8; 32]>,
+    first_encrypted: bool,
+    number: Option<u32>,
+    seen_main: bool,
+}
 
-    while pos < len {
-        let block = match &header_key {
-            Some(key) => read_encrypted_header(reader, len, pos, key, first_encrypted),
-            None => read_plain_header(reader, len, pos),
-        }?;
-        let first_in_volume = pos == SIGNATURE.len() as u64;
-        first_encrypted = false;
-
-        let common = parse_common(&block.body)?;
-        let data_end = block
-            .end
-            .checked_add(common.data_size)
-            .ok_or(CorruptReason::FieldOutOfRange)?;
-        if data_end > len {
-            return Err(Fail::Truncated);
+impl Headers {
+    /// The headers of a volume of `len` bytes, after its signature.
+    pub(crate) fn new(len: u64) -> Self {
+        Self {
+            len,
+            pos: SIGNATURE.len() as u64,
+            header_key: None,
+            first_encrypted: false,
+            number: None,
+            seen_main: false,
         }
-
-        match common.kind {
-            HEAD_CRYPT => {
-                if !first_in_volume || header_key.is_some() {
-                    return Err(CorruptReason::UnexpectedBlock.into());
-                }
-                let (key, has_check_value) =
-                    parse_header_encryption(common.fields, password, keys)?;
-                header_key = Some(key);
-                first_encrypted = !has_check_value;
-            }
-            HEAD_MAIN => {
-                if seen_main {
-                    return Err(CorruptReason::UnexpectedBlock.into());
-                }
-                seen_main = true;
-                number = parse_main(common.fields)?;
-            }
-            HEAD_FILE => {
-                if !seen_main {
-                    return Err(CorruptReason::MissingMainHeader.into());
-                }
-                files.push(parse_file(&common, block.end)?);
-            }
-            HEAD_SERVICE => {
-                if !seen_main {
-                    return Err(CorruptReason::MissingMainHeader.into());
-                }
-            }
-            HEAD_END => {
-                if !seen_main {
-                    return Err(CorruptReason::MissingMainHeader.into());
-                }
-                has_next = Cursor::new(common.fields).vint()? & END_NEXT_VOLUME != 0;
-                break;
-            }
-            _ => {}
-        }
-        pos = data_end;
     }
 
-    if !seen_main {
-        return Err(CorruptReason::MissingMainHeader.into());
+    /// The next file header, or the end of the volume.
+    pub(crate) fn next<R: Read + Seek>(
+        &mut self,
+        reader: &mut R,
+        password: Option<&Password>,
+        keys: &mut KeyCache,
+    ) -> Result<Header, Fail> {
+        let len = self.len;
+        while self.pos < len {
+            let pos = self.pos;
+            let block = match &self.header_key {
+                Some(key) => read_encrypted_header(reader, len, pos, key, self.first_encrypted),
+                None => read_plain_header(reader, len, pos),
+            }?;
+            let first_in_volume = pos == SIGNATURE.len() as u64;
+            self.first_encrypted = false;
+
+            let common = parse_common(&block.body)?;
+            let data_end = block
+                .end
+                .checked_add(common.data_size)
+                .ok_or(CorruptReason::FieldOutOfRange)?;
+            if data_end > len {
+                return Err(Fail::Truncated);
+            }
+            self.pos = data_end;
+
+            match common.kind {
+                HEAD_CRYPT => {
+                    if !first_in_volume || self.header_key.is_some() {
+                        return Err(CorruptReason::UnexpectedBlock.into());
+                    }
+                    let (key, has_check_value) =
+                        parse_header_encryption(common.fields, password, keys)?;
+                    self.header_key = Some(key);
+                    self.first_encrypted = !has_check_value;
+                }
+                HEAD_MAIN => {
+                    if self.seen_main {
+                        return Err(CorruptReason::UnexpectedBlock.into());
+                    }
+                    self.seen_main = true;
+                    self.number = parse_main(common.fields)?;
+                    return Ok(Header::Number(self.number.unwrap_or(0)));
+                }
+                HEAD_FILE => {
+                    if !self.seen_main {
+                        return Err(CorruptReason::MissingMainHeader.into());
+                    }
+                    return Ok(Header::File(parse_file(&common, block.end)?));
+                }
+                HEAD_SERVICE => {
+                    if !self.seen_main {
+                        return Err(CorruptReason::MissingMainHeader.into());
+                    }
+                }
+                HEAD_END => {
+                    if !self.seen_main {
+                        return Err(CorruptReason::MissingMainHeader.into());
+                    }
+                    let has_next = Cursor::new(common.fields).vint()? & END_NEXT_VOLUME != 0;
+                    return Ok(self.end(has_next));
+                }
+                _ => {}
+            }
+        }
+        if !self.seen_main {
+            return Err(CorruptReason::MissingMainHeader.into());
+        }
+        Ok(self.end(false))
     }
-    Ok(ParsedVolume {
-        number: Some(number.unwrap_or(0)),
-        has_next,
-        files,
-    })
+
+    fn end(&mut self, has_next: bool) -> Header {
+        self.pos = self.len;
+        Header::End {
+            number: Some(self.number.unwrap_or(0)),
+            has_next,
+        }
+    }
 }
 
 /// Reads the size prefix and body of an unencrypted header and checks its CRC32.

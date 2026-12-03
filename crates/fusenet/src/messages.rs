@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 
 use crate::buffers::Buffer;
 use crate::events::{MissingReason, ServerFailure};
+use crate::growth::Growth;
 use crate::hashing::{Layout, WrittenHashes};
 use crate::ids::FileIndex;
 use crate::segments::SegRef;
@@ -171,6 +172,11 @@ pub(crate) enum WriterCommand {
     },
     /// What the PAR2 index says: hash the slices of the files as they are written.
     Index(Arc<Layout>),
+    /// Someone reads `file` as it is written: tell `growth` how far it may.
+    Follow {
+        file: FileIndex,
+        growth: Arc<Growth>,
+    },
 }
 
 #[derive(Debug)]

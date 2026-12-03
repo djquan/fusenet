@@ -157,7 +157,10 @@ impl Scheduler {
         self.counters.writing = self.counters.writing.saturating_sub(1);
         self.last_progress = Instant::now();
         let facts = self.table.written(report.segment)?;
-        self.files[report.segment.file.index()].created = true;
+        let file = report.segment.file;
+        if !std::mem::replace(&mut self.files[file.index()].created, true) {
+            self.direct_first_bytes(file);
+        }
         if facts == OVERFLOW {
             self.table.outlier(report.segment, ServerSet::default())?;
             self.resolve_missing(report.segment, MissingReason::Outlier)?;
@@ -293,10 +296,8 @@ impl Scheduler {
         self.files[file.index()].finalizing = true;
         self.counters.finalizing += 1;
         self.set_counted_bytes(file, size);
-        let shard = file.index() % self.writer_senders.len().max(1);
         let sent = self
-            .writer_senders
-            .get(shard)
+            .writer_of(file)
             .map(|writer| writer.send(WriterCommand::Finalize { file, name, size }));
         match sent {
             Some(Ok(())) => Ok(()),

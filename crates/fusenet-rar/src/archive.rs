@@ -109,19 +109,21 @@ impl Unpacker {
 }
 
 impl<S: VolumeSource> Archive<S> {
-    /// Reads the headers of volume 0 of the set that `source` holds. The headers of the others
-    /// are read when they are needed: see [`entry`](Self::entry), [`list_all`](Self::list_all)
-    /// and [`extract`](Self::extract).
+    /// Reads the headers of volume 0 of the set that `source` holds as far as its first entry.
+    /// The headers after it are read when they are needed: see [`entry`](Self::entry),
+    /// [`list_all`](Self::list_all) and [`extract`](Self::extract).
     ///
     /// The password is used for encrypted headers, which must be opened to be read at all, and
     /// later for encrypted data.
     ///
     /// # Errors
     ///
-    /// Fails when the volume is not RAR, is truncated or corrupt, is not the first volume,
-    /// when an entry name would escape the output directory, when the headers are encrypted
-    /// and the password is absent or wrong, when an entry declares a dictionary above
-    /// [`OpenOptions::dictionary_cap`], and when the archive uses an unsupported feature.
+    /// Fails when the headers it reads say the volume is not RAR, is truncated or corrupt, is not
+    /// the first volume (a RAR 4 volume says its number only in its last header), when an entry
+    /// name would escape the output directory, when the headers are encrypted and the password
+    /// is absent or wrong, when an entry declares a dictionary above
+    /// [`OpenOptions::dictionary_cap`], and when the archive uses an unsupported feature. The
+    /// headers read later fail the same ways, from the call that reads them.
     /// [`RarError::Truncated`], [`RarError::Corrupt`] and [`RarError::Io`] carry the number of
     /// the volume where they were found.
     pub fn open(source: S, options: &OpenOptions) -> Result<Self, RarError> {
@@ -150,13 +152,13 @@ impl<S: VolumeSource> Archive<S> {
         &self.set.entries
     }
 
-    /// How many volumes have had their headers read.
+    /// How many volumes have had their headers read to the end.
     #[must_use]
     pub fn volumes_read(&self) -> u32 {
         self.set.volumes_read()
     }
 
-    /// Entry `index`, reading the headers of further volumes until it is listed. `None` when
+    /// Entry `index`, reading further headers until it is listed. `None` when
     /// the archive ends before it.
     ///
     /// # Errors
@@ -185,7 +187,7 @@ impl<S: VolumeSource> Archive<S> {
     ///
     /// An entry that continues across volumes is streamed as its volumes are reached; the
     /// source decides how long that takes. The checksum of the whole entry is in the header of
-    /// its last part, so the volume that holds it is read before this returns.
+    /// its last part, so that header is read before this returns.
     ///
     /// On [`RarError::ChecksumMismatch`] the bytes already written are wrong and must be
     /// discarded. A directory writes nothing.

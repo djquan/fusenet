@@ -128,7 +128,8 @@ pub enum JobEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DirectUnpackDiscard {
-    /// A volume came with articles missing, or damaged, or PAR2 found it damaged.
+    /// A volume came with articles missing, or damaged, or PAR2 found it damaged, or it did not
+    /// end as the unpacker read it while it downloaded: bytes written again, or another length.
     DamagedVolume,
     /// Unpacking the volumes as they came failed: a password that is missing or wrong, a feature
     /// that is not supported, or an archive that is damaged. Post-processing reports it if it

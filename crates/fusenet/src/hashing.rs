@@ -40,6 +40,8 @@ use std::time::SystemTime;
 
 use fusenet_par2::{FileHashes, RecoverySet, SliceChecksum, SliceHasher};
 
+use crate::fsutil::read_exact_at;
+
 /// Bytes read back at a time.
 const CHUNK: u64 = 256 * 1024;
 
@@ -123,13 +125,13 @@ impl Hasher {
 
 type Hashed = (u64, io::Result<Vec<SliceChecksum>>);
 
-/// One file's slices being hashed as its bytes are written.
+/// One file's slices being hashed as its bytes are written. The writer keeps the ranges written
+/// ([`Ranges`]) and says what each write made of them.
 pub(crate) struct Hashing {
     file: Arc<File>,
     /// The size the file's first article declared. Once the layout is known, the file has
     /// claimed a file of the set this long.
     length: u64,
-    written: Ranges,
     /// Jobs sent to the pool whose result has not been taken.
     pending: u64,
     sender: Sender<Hashed>,
@@ -142,24 +144,22 @@ impl Hashing {
         Self {
             file,
             length,
-            written: Ranges::default(),
             pending: 0,
             sender,
             results,
         }
     }
 
-    /// `len` bytes were written at `start`: hashes the slices they make whole. Returns false
-    /// when the hashes can no longer stand for the file: the bytes overlap bytes written before,
-    /// or reach past the length it claimed.
-    pub(crate) fn wrote(&mut self, start: u64, len: u64, hasher: &Hasher) -> bool {
-        if len == 0 {
-            return true;
-        }
-        let end = start.saturating_add(len);
-        let Some((low, high)) = self.written.add(start, end) else {
-            return false;
-        };
+    /// The bytes `start..end` were written, which made the written range `low..high`: hashes
+    /// the slices they make whole. Returns false when the hashes can no longer stand for the
+    /// file: the bytes reach past the length it claimed.
+    pub(crate) fn wrote(
+        &mut self,
+        start: u64,
+        end: u64,
+        (low, high): (u64, u64),
+        hasher: &Hasher,
+    ) -> bool {
         let Some(layout) = &hasher.layout else {
             return true;
         };
@@ -186,18 +186,17 @@ impl Hashing {
     }
 
     /// The layout has just become known: claims a file of the set and hashes the slices
-    /// already whole. Returns false when there is no file to claim, or the file already reaches
-    /// past it.
-    pub(crate) fn catch_up(&mut self, hasher: &Hasher) -> bool {
+    /// already whole of what is `written`. Returns false when there is no file to claim, or the
+    /// file already reaches past it.
+    pub(crate) fn catch_up(&mut self, written: &Ranges, hasher: &Hasher) -> bool {
         let Some(layout) = &hasher.layout else {
             return true;
         };
-        if self.written.end() > self.length || !layout.claim(self.length) {
+        if written.end() > self.length || !layout.claim(self.length) {
             return false;
         }
         let size = layout.slice_size;
-        let whole: Vec<(u64, u64)> = self
-            .written
+        let whole: Vec<(u64, u64)> = written
             .0
             .iter()
             .map(|(&low, &high)| (low.div_ceil(size) * size, high / size * size))
@@ -209,14 +208,20 @@ impl Hashing {
         true
     }
 
-    /// The file is finished at `size` bytes: its hashes, if they are the hashes of exactly those
-    /// bytes and `size` is the length it claimed. Waits for the slices still on the pool, so no
-    /// read of the file outlives the call.
-    pub(crate) fn finish(mut self, size: u64, hasher: &Hasher) -> Option<FileHashes> {
+    /// The file is finished at `size` bytes, of which this run wrote each `exactly` once and
+    /// nothing else: its hashes, if they are the hashes of exactly those bytes and `size` is the
+    /// length it claimed. Waits for the slices still on the pool, so no read of the file
+    /// outlives the call.
+    pub(crate) fn finish(
+        mut self,
+        size: u64,
+        exactly: bool,
+        hasher: &Hasher,
+    ) -> Option<FileHashes> {
         let wanted = hasher
             .layout
             .as_ref()
-            .filter(|_| size == self.length && self.written.is_exactly(size));
+            .filter(|_| size == self.length && exactly);
         if let Some(layout) = wanted
             && !size.is_multiple_of(layout.slice_size)
         {
@@ -332,14 +337,14 @@ impl WrittenHashes {
     }
 }
 
-/// Byte ranges, merged where they touch: start to end.
+/// The byte ranges of a file that this run wrote, merged where they touch: start to end.
 #[derive(Debug, Default)]
-struct Ranges(BTreeMap<u64, u64>);
+pub(crate) struct Ranges(BTreeMap<u64, u64>);
 
 impl Ranges {
     /// Adds `start..end` and returns the merged range that holds it, or `None`, adding nothing,
     /// when it overlaps a range already there.
-    fn add(&mut self, start: u64, end: u64) -> Option<(u64, u64)> {
+    pub(crate) fn add(&mut self, start: u64, end: u64) -> Option<(u64, u64)> {
         let before = self.0.range(..=start).next_back().map(|(&s, &e)| (s, e));
         let after = self.0.range(start..).next().map(|(&s, &e)| (s, e));
         if before.is_some_and(|(_, e)| e > start) || after.is_some_and(|(s, _)| s < end) {
@@ -363,33 +368,16 @@ impl Ranges {
         self.0.values().next_back().copied().unwrap_or(0)
     }
 
+    /// How many bytes from the start are written.
+    pub(crate) fn prefix(&self) -> u64 {
+        self.0.get(&0).copied().unwrap_or(0)
+    }
+
     /// Whether the ranges are exactly `0..end`.
-    fn is_exactly(&self, end: u64) -> bool {
+    pub(crate) fn is_exactly(&self, end: u64) -> bool {
         if end == 0 {
             return self.0.is_empty();
         }
         self.0.len() == 1 && self.0.get(&0) == Some(&end)
     }
-}
-
-#[cfg(unix)]
-fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
-    std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
-}
-
-#[cfg(windows)]
-fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64) -> io::Result<()> {
-    use std::os::windows::fs::FileExt;
-    while !buffer.is_empty() {
-        match file.seek_read(buffer, offset) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(read) => {
-                buffer = &mut buffer[read..];
-                offset += read as u64;
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
 }

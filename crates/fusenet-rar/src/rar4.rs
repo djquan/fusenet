@@ -7,9 +7,7 @@ use crate::cursor::Cursor;
 use crate::error::{CorruptReason, Unsupported};
 use crate::model::{Checksum, EntryKind, Method};
 use crate::path::MAX_NAME_BYTES;
-use crate::volume::{
-    Encryption, Fail, ParsedVolume, RawFile, entry_path, lossless_name, read_vec_at,
-};
+use crate::volume::{Encryption, Fail, Header, RawFile, entry_path, lossless_name, read_vec_at};
 
 pub(crate) const SIGNATURE: [u8; 7] = *b"Rar!\x1A\x07\x00";
 
@@ -48,106 +46,129 @@ const HOST_UNIX: u8 = 3;
 const UNIX_TYPE_MASK: u32 = 0xF000;
 const UNIX_SYMLINK: u32 = 0xA000;
 
-/// Parses every header of one volume.
-pub(crate) fn parse_volume<R: Read + Seek>(reader: &mut R, len: u64) -> Result<ParsedVolume, Fail> {
-    let mut pos = SIGNATURE.len() as u64;
-    let mut seen_main = false;
-    let mut volume_flag = false;
-    let mut first_volume = false;
-    let mut number = None;
-    let mut has_next = false;
-    let mut files = Vec::new();
+/// The headers of one volume, read one at a time as the archive reaches them, so the data that
+/// follows a header can be read before the rest of the volume is there. A RAR 4 volume says its
+/// number in its last header, so that is only known at the end.
+pub(crate) struct Headers {
+    len: u64,
+    pos: u64,
+    seen_main: bool,
+    volume_flag: bool,
+    first_volume: bool,
+}
 
-    while pos < len {
-        let base = read_vec_at(reader, len, pos, BASE)?;
-        let stored_crc = u16::from_le_bytes([base[0], base[1]]);
-        let kind = base[2];
-        let flags = u16::from_le_bytes([base[3], base[4]]);
-        let head_size = usize::from(u16::from_le_bytes([base[5], base[6]]));
-        if head_size < BASE {
-            return Err(CorruptReason::HeaderTooShort.into());
+impl Headers {
+    /// The headers of a volume of `len` bytes, after its signature.
+    pub(crate) fn new(len: u64) -> Self {
+        Self {
+            len,
+            pos: SIGNATURE.len() as u64,
+            seen_main: false,
+            volume_flag: false,
+            first_volume: false,
         }
-        let header = read_vec_at(reader, len, pos, head_size)?;
-        let header_end = pos + head_size as u64;
+    }
 
-        let mut data_size = 0u64;
-        match kind {
-            HEAD_MAIN => {
-                if seen_main {
-                    return Err(CorruptReason::UnexpectedBlock.into());
-                }
-                check_crc(&header, stored_crc)?;
-                seen_main = true;
-                if flags & MAIN_HEADERS_ENCRYPTED != 0 {
-                    return Err(Unsupported::Rar4Encryption.into());
-                }
-                if head_size < BASE + 6 {
-                    return Err(CorruptReason::HeaderTooShort.into());
-                }
-                volume_flag = flags & MAIN_VOLUME != 0;
-                first_volume = flags & MAIN_FIRST_VOLUME != 0;
+    /// The next file header, or the end of the volume.
+    pub(crate) fn next<R: Read + Seek>(&mut self, reader: &mut R) -> Result<Header, Fail> {
+        let len = self.len;
+        while self.pos < len {
+            let pos = self.pos;
+            let base = read_vec_at(reader, len, pos, BASE)?;
+            let stored_crc = u16::from_le_bytes([base[0], base[1]]);
+            let kind = base[2];
+            let flags = u16::from_le_bytes([base[3], base[4]]);
+            let head_size = usize::from(u16::from_le_bytes([base[5], base[6]]));
+            if head_size < BASE {
+                return Err(CorruptReason::HeaderTooShort.into());
             }
-            HEAD_FILE | HEAD_NEWSUB => {
-                if !seen_main {
-                    return Err(CorruptReason::MissingMainHeader.into());
+            let header = read_vec_at(reader, len, pos, head_size)?;
+            let header_end = pos + head_size as u64;
+
+            let mut data_size = 0u64;
+            let mut file = None;
+            match kind {
+                HEAD_MAIN => {
+                    if self.seen_main {
+                        return Err(CorruptReason::UnexpectedBlock.into());
+                    }
+                    check_crc(&header, stored_crc)?;
+                    self.seen_main = true;
+                    if flags & MAIN_HEADERS_ENCRYPTED != 0 {
+                        return Err(Unsupported::Rar4Encryption.into());
+                    }
+                    if head_size < BASE + 6 {
+                        return Err(CorruptReason::HeaderTooShort.into());
+                    }
+                    self.volume_flag = flags & MAIN_VOLUME != 0;
+                    self.first_volume = flags & MAIN_FIRST_VOLUME != 0;
                 }
-                check_crc(&header, stored_crc)?;
-                let fixed = parse_file_fixed(&header, flags)?;
-                data_size = fixed.packed_size;
-                if kind == HEAD_FILE {
-                    files.push(parse_file(&header, flags, &fixed, header_end)?);
+                HEAD_FILE | HEAD_NEWSUB => {
+                    if !self.seen_main {
+                        return Err(CorruptReason::MissingMainHeader.into());
+                    }
+                    check_crc(&header, stored_crc)?;
+                    let fixed = parse_file_fixed(&header, flags)?;
+                    data_size = fixed.packed_size;
+                    if kind == HEAD_FILE {
+                        file = Some(parse_file(&header, flags, &fixed, header_end)?);
+                    }
                 }
-            }
-            HEAD_END => {
-                if !seen_main {
-                    return Err(CorruptReason::MissingMainHeader.into());
-                }
-                check_crc(&header, stored_crc)?;
-                let mut c = Cursor::new(&header[BASE..]);
-                if flags & END_DATA_CRC != 0 {
-                    c.skip(4)?;
-                }
-                if flags & END_VOLUME_NUMBER != 0 {
-                    number = Some(u32::from(c.u16()?));
-                }
-                has_next = flags & END_NEXT_VOLUME != 0;
-                break;
-            }
-            _ => {
-                if !seen_main {
-                    return Err(CorruptReason::MissingMainHeader.into());
-                }
-                if flags & ADD_SIZE_PRESENT != 0 {
+                HEAD_END => {
+                    if !self.seen_main {
+                        return Err(CorruptReason::MissingMainHeader.into());
+                    }
+                    check_crc(&header, stored_crc)?;
                     let mut c = Cursor::new(&header[BASE..]);
-                    data_size = u64::from(c.u32()?);
+                    if flags & END_DATA_CRC != 0 {
+                        c.skip(4)?;
+                    }
+                    let number = if flags & END_VOLUME_NUMBER != 0 {
+                        Some(u32::from(c.u16()?))
+                    } else {
+                        None
+                    };
+                    return self.end(number, flags & END_NEXT_VOLUME != 0);
+                }
+                _ => {
+                    if !self.seen_main {
+                        return Err(CorruptReason::MissingMainHeader.into());
+                    }
+                    if flags & ADD_SIZE_PRESENT != 0 {
+                        let mut c = Cursor::new(&header[BASE..]);
+                        data_size = u64::from(c.u32()?);
+                    }
                 }
             }
+            let data_end = header_end
+                .checked_add(data_size)
+                .ok_or(CorruptReason::FieldOutOfRange)?;
+            if data_end > len {
+                return Err(Fail::Truncated);
+            }
+            self.pos = data_end;
+            if let Some(file) = file {
+                return Ok(Header::File(file));
+            }
         }
-        let data_end = header_end
-            .checked_add(data_size)
-            .ok_or(CorruptReason::FieldOutOfRange)?;
-        if data_end > len {
-            return Err(Fail::Truncated);
+        if !self.seen_main {
+            return Err(CorruptReason::MissingMainHeader.into());
         }
-        pos = data_end;
+        self.end(None, false)
     }
 
-    if !seen_main {
-        return Err(CorruptReason::MissingMainHeader.into());
+    fn end(&mut self, number: Option<u32>, has_next: bool) -> Result<Header, Fail> {
+        self.pos = self.len;
+        let number = match number {
+            Some(n) if self.first_volume && n != 0 => {
+                return Err(CorruptReason::FieldOutOfRange.into());
+            }
+            Some(n) => Some(n),
+            None if self.first_volume || !self.volume_flag => Some(0),
+            None => None,
+        };
+        Ok(Header::End { number, has_next })
     }
-    let number = match number {
-        Some(n) if first_volume && n != 0 => {
-            return Err(CorruptReason::FieldOutOfRange.into());
-        }
-        Some(n) => Some(n),
-        None if first_volume || !volume_flag => Some(0),
-        None => None,
-    };
-    Ok(ParsedVolume {
-        number,
-        has_next,
-        files,
-    })
 }
 
 /// The CRC16 is the low half of the CRC32 of everything after the first two bytes.

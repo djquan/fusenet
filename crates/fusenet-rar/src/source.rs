@@ -4,7 +4,7 @@ use std::io::{self, Read, Seek};
 
 use crate::crypto::{KeyCache, Password};
 use crate::error::{CorruptReason, RarError, Unsupported};
-use crate::set::open_volume;
+use crate::set::volume_number;
 
 /// The volumes of one archive, handed over one at a time as the archive reaches them.
 ///
@@ -12,6 +12,12 @@ use crate::set::open_volume;
 /// an entry's data runs on past the end of volume `n`, or when it looks for the entry after the
 /// last one of volume `n`. A source may make the archive wait by not returning until the volume
 /// is there, which is what lets a caller unpack a set while the rest of it is still arriving.
+///
+/// Within a volume the archive reads each header when it reaches it, and the data after a header
+/// before the header after that data. So a reader may also make the archive wait, by not
+/// returning from a read until the bytes it asks for are there: the archive then reads a volume
+/// as it is written. Such a reader must say the volume's final length when asked to seek to its
+/// end.
 pub trait VolumeSource {
     /// What the archive reads a volume through.
     type Reader: Read + Seek;
@@ -57,15 +63,15 @@ impl<R: Read + Seek> VolumeSet<R> {
         let mut numbered = Vec::with_capacity(volumes.len());
         let mut format = None;
         for (index, reader) in volumes.iter_mut().enumerate() {
-            let (volume_format, volume) =
-                open_volume(reader, password.as_ref(), &mut keys).map_err(|f| f.at(index))?;
+            let (volume_format, number) =
+                volume_number(reader, password.as_ref(), &mut keys).map_err(|f| f.at(index))?;
             if *format.get_or_insert(volume_format) != volume_format {
                 return Err(RarError::Corrupt {
                     volume: index,
                     reason: CorruptReason::MixedFormats,
                 });
             }
-            let number = volume.number.ok_or(RarError::UnsupportedArchive {
+            let number = number.ok_or(RarError::UnsupportedArchive {
                 reason: Unsupported::Rar4VolumeNumberMissing,
             })?;
             numbered.push((number, index));
