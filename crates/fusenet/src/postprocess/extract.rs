@@ -6,8 +6,8 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use fusenet_rar::{
-    Archive, Entry, EntryKind, EntryPath, Format, LabelReader, OpenOptions, RarError, VolumeSet,
-    VolumeSource, group_volume_names,
+    Archive, Entry, EntryKind, EntryPath, Format, LabelReader, OpenOptions, RarError, VolumeSource,
+    group_volume_names, volume_order,
 };
 
 use super::classify::Signature;
@@ -442,38 +442,52 @@ impl Unpack<'_> {
         outcome
     }
 
-    fn open(&self, set: &RarSet) -> Result<Archive<VolumeSet<BufReader<File>>>, JobError> {
+    /// The paths of `set`'s volumes, in the order their headers give them.
+    fn order(&self, set: &RarSet) -> Result<Vec<PathBuf>, JobError> {
+        let mut labels = LabelReader::new(self.password);
+        let mut read = Vec::with_capacity(set.volumes.len());
+        for &position in &set.volumes {
+            let path = &self.held[position].path;
+            let mut reader = File::open(path)
+                .map(BufReader::new)
+                .map_err(|source| JobError::from_io(path, source))?;
+            let label = labels
+                .read(&mut reader)
+                .map_err(|error| rar_error(error, &set.name, path, &[]))?;
+            read.push(label);
+        }
         let first = &self.held[set.volumes[0]].path;
-        let volumes = set
-            .volumes
-            .iter()
-            .map(|&position| {
-                let path = &self.held[position].path;
-                File::open(path)
-                    .map(BufReader::new)
-                    .map_err(|source| JobError::from_io(path, source))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let order = volume_order(&read).map_err(|error| rar_error(error, &set.name, first, &[]))?;
+        Ok(order
+            .into_iter()
+            .map(|index| self.held[set.volumes[index]].path.clone())
+            .collect())
+    }
+
+    /// Opens `set`, whose volumes are `paths` in volume order, and lists every entry.
+    fn open(&self, set: &RarSet, paths: Vec<PathBuf>) -> Result<Archive<Volumes>, JobError> {
         let options = OpenOptions {
             password: self.password.map(str::to_owned),
             dictionary_cap: self.dictionary_cap,
         };
-        let listed = VolumeSet::new(volumes, self.password).and_then(|volumes| {
-            let mut archive = Archive::open(volumes, &options)?;
-            archive.list_all()?;
-            Ok(archive)
-        });
-        listed.map_err(|error| rar_error(error, &set.name, first, &[]))
+        let first = &self.held[set.volumes[0]].path;
+        Archive::open(Volumes { paths, open: None }, &options)
+            .and_then(|mut archive| {
+                archive.list_all()?;
+                Ok(archive)
+            })
+            .map_err(|error| rar_error(error, &set.name, first, &[]))
     }
 
+    /// Lists every set before it writes a file, so that a set that cannot be unpacked fails the
+    /// run first, and closes each set again before it opens the next.
     fn unpack_all(&self) -> Result<Unpacked, JobError> {
         prepare(self.staging)?;
-        let mut archives = Vec::with_capacity(self.sets.len());
-        for set in self.sets {
-            archives.push(self.open(set)?);
-        }
+        let mut ordered = Vec::with_capacity(self.sets.len());
         let mut total = 0u64;
-        for archive in &archives {
+        for set in self.sets {
+            let paths = self.order(set)?;
+            let archive = self.open(set, paths.clone())?;
             for entry in archive
                 .entries()
                 .iter()
@@ -486,12 +500,14 @@ impl Unpack<'_> {
                 }
                 total = total.saturating_add(entry.unpacked_size);
             }
+            ordered.push(paths);
         }
 
         let meter = Meter::new(self.observe, total);
         let written = |bytes| meter.add(bytes);
         let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);
-        for (set, mut archive) in self.sets.iter().zip(archives) {
+        for (set, paths) in self.sets.iter().zip(ordered) {
+            let mut archive = self.open(set, paths)?;
             for index in 0..archive.entries().len() {
                 if archive.entries()[index].kind == EntryKind::File {
                     extraction.entry(&set.name, &mut archive, index)?;
@@ -500,6 +516,29 @@ impl Unpack<'_> {
         }
         meter.finish();
         Ok(extraction.finish())
+    }
+}
+
+/// The volumes of a set, in volume order, each opened when the archive reaches it. Only one is
+/// open at a time, so a set of any number of volumes needs one file handle.
+struct Volumes {
+    paths: Vec<PathBuf>,
+    open: Option<(u32, BufReader<File>)>,
+}
+
+impl VolumeSource for Volumes {
+    type Reader = BufReader<File>;
+
+    fn volume(&mut self, number: u32) -> io::Result<Option<&mut Self::Reader>> {
+        let Some(path) = self.paths.get(number as usize) else {
+            return Ok(None);
+        };
+        if self.open.as_ref().is_none_or(|(open, _)| *open != number) {
+            // Closed before the next is opened, not after.
+            self.open = None;
+            self.open = Some((number, BufReader::new(File::open(path)?)));
+        }
+        Ok(self.open.as_mut().map(|(_, reader)| reader))
     }
 }
 
