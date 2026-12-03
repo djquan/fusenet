@@ -10,7 +10,14 @@ use crate::verify::{DamageReport, FileState};
 
 /// The most slices one repair rebuilds. Solving for `n` lost slices takes work proportional to
 /// `n^3` and `4 * n^2` bytes, and a hostile set can claim any number of them.
+///
+/// A set of small slices is held to fewer. The solve multiply-accumulates about `4 * n^3` bytes
+/// and the repair it serves about `n` times the bytes of the set's slices, so a repair solves
+/// for more than 1024 slices only while the solve costs no more than the repair.
 pub const MAX_LOST_SLICES: u32 = 8192;
+
+/// Lost slices solved for in any set, however small its slices: a few CPU-seconds of solve.
+const SOLVE_FLOOR: u32 = 1024;
 
 /// The format has `2^n` with `n` below this for recovery exponents: `2^65535` is `2^0` again.
 const EXPONENT_LIMIT: u32 = 65535;
@@ -93,11 +100,12 @@ impl RecoverySet {
     ///
     /// # Errors
     ///
-    /// [`RepairError::Unrepairable`] when fewer usable blocks exist than slices are lost,
-    /// [`RepairError::Singular`] when no choice of them determines every lost slice,
-    /// [`RepairError::TooManySlices`] when the set has more slices than the format has
-    /// constants for, [`RepairError::TooManyLost`] past [`MAX_LOST_SLICES`], and
-    /// [`RepairError::ReportMismatch`] when `report` is not a report of this set.
+    /// [`RepairError::TooManyLost`] past the lost slices [`MAX_LOST_SLICES`] lets this set
+    /// solve for, whatever blocks exist, [`RepairError::Unrepairable`] when fewer usable blocks
+    /// exist than slices are lost, [`RepairError::Singular`] when no choice of them determines
+    /// every lost slice, [`RepairError::TooManySlices`] when the set has more slices than the
+    /// format has constants for, and [`RepairError::ReportMismatch`] when `report` is not a
+    /// report of this set.
     pub fn plan_repair(&self, report: &DamageReport) -> Result<RepairPlan, RepairError> {
         let (lost, outputs) = self.lost_slices(report)?;
         let mut plan = RepairPlan {
@@ -110,6 +118,13 @@ impl RecoverySet {
         let needed = plan.lost.len();
         if needed == 0 {
             return Ok(plan);
+        }
+        let max = self.max_lost_slices();
+        if needed > max as usize {
+            return Err(RepairError::TooManyLost {
+                lost: plan.blocks_needed(),
+                max,
+            });
         }
 
         let usable: Vec<RecoveryBlock> = self
@@ -125,13 +140,6 @@ impl RecoverySet {
             });
         }
         let constants = self.input_constants()?;
-        if needed > MAX_LOST_SLICES as usize {
-            return Err(RepairError::TooManyLost {
-                lost: plan.blocks_needed(),
-                max: MAX_LOST_SLICES,
-            });
-        }
-
         let lost_constants: Vec<u16> = plan.lost.iter().map(|l| constants[l.global]).collect();
         let mut solver = Solver::new(needed);
         let mut equation = vec![0u16; needed];
@@ -152,6 +160,13 @@ impl RecoverySet {
             rank: u32::try_from(rank).unwrap_or(u32::MAX),
         })?;
         Ok(plan)
+    }
+
+    /// The most lost slices a repair of this set solves for: see [`MAX_LOST_SLICES`].
+    fn max_lost_slices(&self) -> u32 {
+        let bytes = u64::from(self.total_slices()).saturating_mul(self.slice_size);
+        let served = u32::try_from((bytes / 4).isqrt()).unwrap_or(u32::MAX);
+        served.clamp(SOLVE_FLOOR, MAX_LOST_SLICES)
     }
 
     /// The constant of every input slice, in the order the spec numbers them: Main packet file

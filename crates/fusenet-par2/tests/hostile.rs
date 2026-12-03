@@ -176,7 +176,7 @@ fn thousands_of_tiny_files_in_the_largest_slices_are_checked_by_their_bytes_not_
     std::thread::spawn(move || done.send(set.verify(files)));
     let report = report
         .recv_timeout(Duration::from_secs(60))
-        .expect("verification hashes the padding")
+        .unwrap_or_else(|_| panic!("verification took over a minute"))
         .unwrap();
     for (i, (id, state)) in report.files.iter().enumerate() {
         assert_eq!((id, state), (&ids[i], &on_disk[i % 4].1), "file {i}");

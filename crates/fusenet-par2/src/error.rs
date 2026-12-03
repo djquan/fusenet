@@ -104,7 +104,8 @@ pub enum RepairError {
     TooManyLost {
         /// Slices to rebuild.
         lost: u32,
-        /// [`MAX_LOST_SLICES`](crate::MAX_LOST_SLICES).
+        /// The most this set's repair solves for: [`MAX_LOST_SLICES`](crate::MAX_LOST_SLICES),
+        /// or fewer for a set of small slices.
         max: u32,
     },
     /// The damage report is not a report of this recovery set.

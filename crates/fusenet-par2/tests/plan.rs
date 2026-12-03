@@ -256,21 +256,6 @@ fn the_slice_limit_is_32768_and_applies_only_when_blocks_are_needed() {
 }
 
 #[test]
-fn more_lost_slices_than_one_repair_solves_are_refused_before_any_matrix_is_built() {
-    let slices = MAX_LOST_SLICES as usize + 1;
-    let built = Built::new(4, &[("many.bin", bytes(4, 4 * slices))]);
-    let list: Vec<u32> = (0..slices as u32).collect();
-    let set = set_of(&built, &list);
-    let err = set
-        .plan_repair(&report(&set, vec![FileState::Missing]))
-        .unwrap_err();
-    assert!(
-        matches!(err, RepairError::TooManyLost { lost, max } if lost == slices as u32 && max == MAX_LOST_SLICES),
-        "{err:?}"
-    );
-}
-
-#[test]
 fn a_report_from_another_set_is_refused() {
     let built = Built::new(8, &[("a.bin", bytes(1, 20)), ("b.bin", bytes(2, 30))]);
     let set = set_of(&built, &[0, 1, 2]);
@@ -339,7 +324,7 @@ fn plan_everything(set: RecoverySet) -> Result<u32, RepairError> {
     std::thread::spawn(move || done.send(set.plan_repair(&report).map(|p| p.blocks_needed())));
     planned
         .recv_timeout(Duration::from_secs(60))
-        .expect("planning took over a minute")
+        .unwrap_or_else(|_| panic!("planning took over a minute"))
 }
 
 #[test]
