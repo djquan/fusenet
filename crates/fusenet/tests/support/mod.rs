@@ -422,3 +422,35 @@ pub fn nzb_larger_than_the_disk_at(dir: &std::path::Path) -> Vec<u8> {
     nzb.push_str("</segments>\n</file>\n</nzb>\n");
     nzb.into_bytes()
 }
+
+/// The files of `fixtures/e2e/<case>/` as a poster uploads them, payload first and PAR2 files
+/// last, each group by name, then `extra`, in 10000-byte articles.
+pub fn fixture(case: &str, extra: &[(&str, Vec<u8>)]) -> ArticleSource {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/e2e")
+        .join(case);
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            !["expected.sha256", "password.txt", "mapping.txt"]
+                .contains(&entry.file_name().to_string_lossy().as_ref())
+        })
+        .map(|entry| {
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort_by_key(|(name, _)| (name.ends_with(".par2"), name.clone()));
+    files.extend(
+        extra
+            .iter()
+            .map(|(name, data)| ((*name).to_owned(), data.clone())),
+    );
+    ArticleSource::Files {
+        files,
+        part_size: 10_000,
+    }
+}

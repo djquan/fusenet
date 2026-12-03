@@ -328,11 +328,13 @@ impl PostProcessor {
         }
     }
 
-    /// Takes the volumes the scheduler fetched after a [`PostOutcome::NeedRecoveryVolumes`]. A
-    /// volume that did not come, or came with articles missing, is simply short of blocks: the
-    /// next [`run`](Self::run) asks for more from what is left.
-    pub(crate) fn volumes_arrived(&mut self, files: Vec<DownloadedFile>) {
+    /// Takes the volumes the scheduler fetched after a [`PostOutcome::NeedRecoveryVolumes`], and
+    /// the job's segment total, which now counts them. A volume that did not come, or came with
+    /// articles missing, is simply short of blocks: the next [`run`](Self::run) asks for more
+    /// from what is left.
+    pub(crate) fn volumes_arrived(&mut self, files: Vec<DownloadedFile>, total_segments: u32) {
         self.pending.extend(files);
+        self.total_segments = total_segments;
     }
 
     /// Runs until the job is done or needs recovery volumes. After a

@@ -28,7 +28,7 @@ impl Scheduler {
                         "fetching recovery volumes"
                     );
                     let arrived = self.fetch_volumes(&volumes).await?;
-                    processor.volumes_arrived(arrived);
+                    processor.volumes_arrived(arrived, self.job.plan.segments_total);
                 }
             }
         }

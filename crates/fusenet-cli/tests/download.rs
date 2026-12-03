@@ -90,12 +90,15 @@ async fn without_json_the_summary_goes_to_stdout_and_noise_called_par2_is_a_warn
             .contains(&rig.scratch.out().join("post").display().to_string())
     );
     assert!(
+        !run.stdout().contains("Left 1 PAR2 recovery volume"),
+        "the volume was fetched in case it describes the set the index does not: {}",
         run.stdout()
-            .contains("Left 1 PAR2 recovery volume (2 blocks) on the server; nothing needed it")
     );
     assert!(
-        run.stderr()
-            .contains("the PAR2 files hold no usable recovery set"),
+        run.stderr().ends_with(
+            "fetching PAR2 recovery volumes\ndownloaded; verifying\n\
+             warning: the PAR2 files hold no usable recovery set, so the files could not be verified\n"
+        ),
         "{}",
         run.stderr()
     );
@@ -258,8 +261,8 @@ async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keep
         failed
             .get("message")
             .str()
-            .starts_with("1 of 15 segments is missing"),
-        "{}",
+            .starts_with("1 of 17 segments is missing"),
+        "the 15 scheduled and the 2 of the volume fetched in the noise index's place: {}",
         failed.get("message").str()
     );
     assert!(failed.get("hint").str().contains("rerun"));
@@ -267,7 +270,7 @@ async fn missing_articles_nothing_can_repair_fail_the_job_but_download_only_keep
     let human = rig.download(&[]).await;
     assert_eq!(human.code(), 4);
     assert!(
-        human.stderr().contains("1 of 15 segments is missing"),
+        human.stderr().contains("1 of 17 segments is missing"),
         "{}",
         human.stderr()
     );

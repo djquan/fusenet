@@ -576,7 +576,7 @@ fn a_processor_can_run_on_one_thread_and_resume_on_another() {
     })
     .join()
     .unwrap();
-    processor.volumes_arrived(rig.deliver(&volumes));
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
     let outcome = std::thread::spawn(move || processor.run(&|_| true))
         .join()
         .unwrap();
