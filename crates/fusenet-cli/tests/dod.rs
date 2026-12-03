@@ -686,6 +686,16 @@ const OBFUSCATED_INDEX: &str = "96f72c4a380183fa56cb8b87";
 /// Downloads dod3-obfuscated with `extra` posted after its files and every article of the files
 /// named in `lost` answered `430`, expecting exit 0 and the case's files.
 async fn obfuscated_with_lost(extra: &[(&str, usize)], lost: &[&str], args: &[&str]) -> Run {
+    obfuscated_with_lost_from(extra, lost, |nzb| nzb, args).await
+}
+
+/// [`obfuscated_with_lost`], from the NZB that `edit` makes of the server's.
+async fn obfuscated_with_lost_from(
+    extra: &[(&str, usize)],
+    lost: &[&str],
+    edit: impl FnOnce(String) -> String,
+    args: &[&str],
+) -> Run {
     let case = "dod3-obfuscated";
     let mut files = fixture_files(case);
     files.extend(
@@ -709,10 +719,54 @@ async fn obfuscated_with_lost(extra: &[(&str, usize)], lost: &[&str], args: &[&s
         false,
     )
     .await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    std::fs::write(rig.scratch.nzb(), edit(nzb)).unwrap();
     let run = rig.download(args).await;
     assert_eq!(run.code(), 0, "{}\n{}", run.stdout(), run.stderr());
     assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
     run
+}
+
+/// `nzb` with `edit` applied to the `<file>` element of the file it names `name`.
+fn edit_file(nzb: &str, name: &str, edit: impl FnOnce(&str) -> String) -> String {
+    let named = nzb.find(&format!("&quot;{name}&quot;")).unwrap();
+    let start = nzb[..named].rfind("<file ").unwrap();
+    let end = named + nzb[named..].find("</file>").unwrap();
+    format!("{}{}{}", &nzb[..start], edit(&nzb[start..end]), &nzb[end..])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_a_lost_file_is_not_called_the_likely_index_when_the_nzb_does_not_give_its_size() {
+    let unsized_index = |nzb: String| {
+        edit_file(&nzb, OBFUSCATED_INDEX, |file| {
+            let start = file.find("bytes=\"").unwrap() + "bytes=\"".len();
+            let end = start + file[start..].find('"').unwrap();
+            format!("{}0{}", &file[..start], &file[end..])
+        })
+    };
+    let a_second_article_unlisted = |nzb: String| {
+        edit_file(&nzb, OBFUSCATED_INDEX, |file| {
+            file.replace("(1/1)", "(1/2)")
+        })
+    };
+    for (edit, segments) in [
+        (&unsized_index as &dyn Fn(String) -> String, 1),
+        (&a_second_article_unlisted, 2),
+    ] {
+        let run = obfuscated_with_lost_from(&[], &[OBFUSCATED_INDEX], edit, &["--json"]).await;
+        let uncovered: Vec<String> = warnings_of(&run)
+            .into_iter()
+            .filter(|(kind, _)| kind == "uncovered_segments_missing")
+            .map(|(_, message)| message)
+            .collect();
+        assert_eq!(
+            uncovered,
+            [format!(
+                "1 file ({segments} segment{}) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover",
+                if segments == 1 { "" } else { "s" }
+            )]
+        );
+    }
 }
 
 fn warnings_of(run: &Run) -> Vec<(String, String)> {
