@@ -651,6 +651,35 @@ mod tests {
     }
 
     #[test]
+    fn each_server_gets_its_own_retries_whoever_failed_before_it() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        for _ in 0..3 {
+            table.start(s, A).unwrap();
+            table.setback(s, A, Setback::Transient, 3, both).unwrap();
+        }
+        for strike in 1..=3 {
+            table.start(s, B).unwrap();
+            let fate = table.setback(s, B, Setback::Transient, 3, both).unwrap();
+            assert_eq!(
+                fate,
+                Fate::Requeued {
+                    tried: ServerSet::default()
+                },
+                "the backup's failure {strike} after the primary's three"
+            );
+        }
+        table.start(s, B).unwrap();
+        let fate = table.setback(s, B, Setback::Transient, 3, both).unwrap();
+        assert_eq!(
+            fate,
+            Fate::Requeued { tried: set(&[B]) },
+            "the backup's fourth"
+        );
+    }
+
+    #[test]
     fn a_connection_that_never_asked_leaves_the_segment_as_it_was() {
         let mut table = SegmentTable::new(&[1]);
         let s = seg(0, 0);
