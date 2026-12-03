@@ -649,11 +649,14 @@ warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is 
 ## download: ArchiveLeftPacked { name: "post.zip", format: Zip }
 warning: post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted
 
-## download: UncoveredSegmentsMissing { segments: 1 }
-warning: 1 segment of files no PAR2 data covers never arrived; nothing says whether they were PAR2 data or payload
+## download: UncoveredSegmentsMissing(UncoveredMissing { files: 1, segments: 1, likely_index: true })
+warning: 1 file (1 segment) never arrived and its name gave no clue; every file the PAR2 set describes is complete, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index
 
-## download: UncoveredSegmentsMissing { segments: 3 }
-warning: 3 segments of files no PAR2 data covers never arrived; nothing says whether they were PAR2 data or payload
+## download: UncoveredSegmentsMissing(UncoveredMissing { files: 1, segments: 3, likely_index: false })
+warning: 1 file (3 segments) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover
+
+## download: UncoveredSegmentsMissing(UncoveredMissing { files: 2, segments: 5, likely_index: false })
+warning: 2 files (5 segments) never arrived and their names gave no clue; every file the PAR2 set describes is complete, so they were likely PAR2 files, or payload the set does not cover
 
 # config check
 

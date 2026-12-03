@@ -39,6 +39,7 @@
 //! out of its results go when the caller deletes the job's directory, after it has published the
 //! results, so a run that dies in between can be run again from the same files.
 
+mod absent;
 mod classify;
 mod direct;
 mod extract;
@@ -47,13 +48,14 @@ mod par2;
 mod volumes;
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fusenet_nzb::FileKind;
 use fusenet_par2::RepairStats;
 
+pub(crate) use self::absent::{AbsentFile, NameSays};
 use self::classify::Signature;
 pub(crate) use self::direct::{
     Arrival as DirectArrival, Bound, DirectPlan, DirectUnpack, Permits as DirectPermits,
@@ -67,7 +69,7 @@ use crate::events::{DirectUnpackDiscard, JobEvent, JobWarning};
 use crate::hashing::WrittenHashes;
 use crate::ids::FileIndex;
 use crate::options::PostProcess;
-use crate::report::{PackedArchive, SkippedFile};
+use crate::report::{PackedArchive, SkippedFile, UncoveredMissing};
 use crate::state::JobState;
 use crate::workdir::WorkDir;
 
@@ -122,36 +124,6 @@ pub(crate) struct DownloadedFile {
     pub(crate) missing_segments: u32,
     /// Its PAR2 slice hashes, if the download made them as it wrote the file.
     pub(crate) hashes: Option<Arc<WrittenHashes>>,
-}
-
-/// What a file's name in the NZB says it is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NameSays {
-    Par2,
-    Payload,
-    /// The file has no name, or one without an extension, as an obfuscated post names every
-    /// file. It may be PAR2 data or payload.
-    Nothing,
-}
-
-impl NameSays {
-    pub(crate) fn of(kind: FileKind, name: Option<&str>) -> Self {
-        match kind {
-            FileKind::Par2Index | FileKind::Par2Volume { .. } => Self::Par2,
-            FileKind::Payload if name.is_some_and(|name| name.contains('.')) => Self::Payload,
-            FileKind::Payload => Self::Nothing,
-        }
-    }
-}
-
-/// A file of the post that the download got nothing of.
-#[derive(Debug, Clone)]
-pub(crate) struct AbsentFile {
-    /// Segments it lacks.
-    pub(crate) segments: u32,
-    /// The name the NZB's subject suggests, if it suggests one.
-    pub(crate) name: Option<String>,
-    pub(crate) says: NameSays,
 }
 
 /// What post-processing works on.
@@ -210,8 +182,8 @@ pub(crate) struct PostReport {
     pub(crate) repaired: Option<RepairStats>,
     /// Archives the engine does not unpack, which are results as they are.
     pub(crate) left_packed: Vec<PackedArchive>,
-    /// Segments of absent files whose names say nothing, which no recovery set covers.
-    pub(crate) uncovered_missing_segments: u32,
+    /// Absent files whose names give no clue, which were likely PAR2 files.
+    pub(crate) uncovered_missing: Option<UncoveredMissing>,
     /// The files of at least one set are those that were made while the download ran.
     pub(crate) direct_unpack: bool,
     /// Files unpacked from archives.
@@ -557,13 +529,8 @@ impl PostProcessor {
 
     /// A file that PAR2 does not describe is vouched for by its articles alone. If any of its
     /// articles is missing, nothing can say whether it is right, and nothing can repair it.
-    /// PAR2 files are never payload, so none needs vouching for.
-    ///
-    /// A file the download got nothing of is missing payload when its name says it is payload.
-    /// With no recovery set, a name that says nothing counts too, since nothing else speaks for
-    /// the file. With a set, repair has made every file the set describes by now, so only a
-    /// file the set does not name is missing. A name that says nothing may be one of the set's
-    /// PAR2 files under an obfuscated name, so its segments are only reported.
+    /// PAR2 files are never payload, so none needs vouching for. What became of the files the
+    /// download got nothing of is [`absent::sort`]'s to say.
     fn check_every_file_is_vouched_for(&mut self, observe: &Observe<'_>) -> Result<(), JobError> {
         let recovery = match &self.par2 {
             Par2State::Loaded(recovery) => Some(recovery),
@@ -572,24 +539,29 @@ impl PostProcessor {
         let covered: HashSet<usize> = recovery
             .map(|recovery| recovery.members.values().copied().collect())
             .unwrap_or_default();
-        let (mut absent, mut uncovered) = (0u32, 0u32);
-        for file in &self.absent {
-            let count = match (file.says, recovery) {
-                (NameSays::Par2, _) => continue,
-                (NameSays::Nothing, Some(_)) => &mut uncovered,
-                (NameSays::Payload, Some(recovery)) if recovery.names(file.name.as_deref()) => {
-                    continue;
-                }
-                (NameSays::Payload | NameSays::Nothing, _) => &mut absent,
-            };
-            *count = count.saturating_add(file.segments);
-        }
+        let made: Vec<&str> = recovery
+            .map(|recovery| {
+                recovery
+                    .members
+                    .iter()
+                    .filter(|&(_, &held)| self.held[held].file.is_none())
+                    .filter_map(|(id, _)| recovery.set.file(*id))
+                    .map(|file| file.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let others = self
+            .held
+            .iter()
+            .map(|file| Some(file.name.as_str()))
+            .chain(self.skipped.iter().map(|file| file.name_guess.as_deref()));
+        let unrebuilt = absent::sort(&self.absent, &made, others, recovery.is_some());
         let missing = self
             .held
             .iter()
             .enumerate()
             .filter(|(position, file)| !file.par2 && !covered.contains(position))
-            .fold(absent, |sum, (_, file)| {
+            .fold(unrebuilt.missing, |sum, (_, file)| {
                 sum.saturating_add(file.missing_segments)
             });
         if missing > 0 {
@@ -599,15 +571,54 @@ impl PostProcessor {
                 work_dir: self.work.root.clone(),
             });
         }
-        if uncovered > 0 {
-            observe(Update::Event(JobEvent::Warning(
-                JobWarning::UncoveredSegmentsMissing {
-                    segments: uncovered,
-                },
-            )));
-            self.report.uncovered_missing_segments = uncovered;
-        }
+        let Some(recovery) = recovery.filter(|_| !unrebuilt.unexplained.is_empty()) else {
+            return Ok(());
+        };
+        let uncovered = UncoveredMissing {
+            files: u32::try_from(unrebuilt.unexplained.len()).unwrap_or(u32::MAX),
+            segments: unrebuilt
+                .unexplained
+                .iter()
+                .fold(0u32, |sum, file| sum.saturating_add(file.segments)),
+            likely_index: match unrebuilt.unexplained.as_slice() {
+                [file] => self.smaller_than_any_par2_file_and_no_index_came(recovery, file)?,
+                _ => false,
+            },
+        };
+        observe(Update::Event(JobEvent::Warning(
+            JobWarning::UncoveredSegmentsMissing(uncovered),
+        )));
+        self.report.uncovered_missing = Some(uncovered);
         Ok(())
+    }
+
+    /// Whether `file` was likely the set's index: every PAR2 file that arrived holds recovery
+    /// blocks, so the index is not among them, and the NZB lists `file` at no more bytes than
+    /// the smallest of them, as an index is smaller than any volume of its set.
+    fn smaller_than_any_par2_file_and_no_index_came(
+        &self,
+        recovery: &Recovery,
+        file: &AbsentFile,
+    ) -> Result<bool, JobError> {
+        let index_came = (0..self.scans.len()).any(|source| {
+            !recovery
+                .set
+                .recovery_blocks
+                .iter()
+                .any(|block| block.source == source)
+        });
+        if index_came {
+            return Ok(false);
+        }
+        let mut smallest = u64::MAX;
+        for scanned in &self.scans {
+            let path = &self.held[scanned.held].path;
+            let length = fs::metadata(path)
+                .map_err(|source| JobError::from_io(path, source))?
+                .len();
+            smallest = smallest.min(length);
+        }
+        Ok(file.bytes <= smallest)
     }
 
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked

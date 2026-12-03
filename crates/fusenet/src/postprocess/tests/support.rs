@@ -18,14 +18,13 @@ use crate::messages::{Inbound, WriteJob, WriterCommand};
 use crate::options::PostProcess;
 use crate::postprocess::{
     AbsentFile, DirectArrival, DirectPermits, DirectPlan, DirectSettings, DirectUnpack,
-    DownloadedFile, Finished, NameSays, PostInput, PostOutcome, PostProcessor, ResultFile, Stage,
-    Update, early_staging_of, read_index,
+    DownloadedFile, Finished, PostInput, PostOutcome, PostProcessor, ResultFile, Stage, Update,
+    early_staging_of, read_index,
 };
 use crate::report::SkippedFile;
 use crate::segments::SegRef;
 use crate::workdir::WorkDir;
 use crate::writer;
-use fusenet_nzb::FileKind;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -310,17 +309,19 @@ impl Rig {
             .unwrap()
     }
 
-    /// A file of `segments` articles the download got nothing of, which the NZB calls `name`.
+    /// A file of `segments` articles the download got nothing of, which the NZB calls `name`
+    /// and lists at no bytes.
     pub(super) fn lose(&mut self, name: &str, segments: u32) {
-        let kind = if name.to_ascii_lowercase().ends_with(".par2") {
-            FileKind::Par2Index
-        } else {
-            FileKind::Payload
-        };
+        self.lose_sized(name, segments, 0);
+    }
+
+    /// A file of `segments` articles the download got nothing of, which the NZB calls `name`
+    /// and lists at `bytes`.
+    pub(super) fn lose_sized(&mut self, name: &str, segments: u32, bytes: u64) {
         self.absent.push(AbsentFile {
-            segments,
             name: Some(name.to_owned()),
-            says: NameSays::of(kind, Some(name)),
+            segments,
+            bytes,
         });
     }
 

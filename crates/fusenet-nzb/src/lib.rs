@@ -14,5 +14,5 @@ pub use model::{
     FileKind, InvalidSegment, MAX_SEGMENT_BYTES, MessageId, Meta, Nzb, NzbFile, Segment,
     SegmentNumber, Warning,
 };
-pub use name::{FileName, split_filename_password};
+pub use name::{FileName, classify, split_filename_password};
 pub use parse::parse;

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use fusenet::{
     DirectUnpackDiscard, Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
-    JobWarning, MissingReason, PostProcess, Progress, human_size,
+    JobWarning, MissingReason, PostProcess, Progress, UncoveredMissing, human_size,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -339,8 +339,8 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
             format!("Unpacked {files} ({bytes}) in {seconds:.1} s")
         });
     }
-    if report.uncovered_missing_segments > 0 {
-        print_line(&uncovered_missing(report.uncovered_missing_segments));
+    if let Some(uncovered) = &report.uncovered_missing {
+        print_line(&uncovered_missing(uncovered));
     }
     for archive in &report.left_packed {
         print_line(&format!(
@@ -469,7 +469,9 @@ fn completed_line(
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
         .uint(
             "uncovered_missing_segments",
-            u64::from(report.uncovered_missing_segments),
+            report
+                .uncovered_missing
+                .map_or(0, |uncovered| u64::from(uncovered.segments)),
         )
         .uint("resumed_segments", u64::from(report.resumed_segments))
         .bool("finished_earlier", report.finished_earlier)
@@ -705,10 +707,7 @@ pub fn warning_text(warning: &JobWarning) -> String {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
                 .to_owned()
         }
-        JobWarning::UncoveredSegmentsMissing { segments } => format!(
-            "{}; nothing says whether they were PAR2 data or payload",
-            uncovered_missing(*segments)
-        ),
+        JobWarning::UncoveredSegmentsMissing(uncovered) => uncovered_missing(uncovered),
         JobWarning::ArchiveLeftPacked { name, format } => format!(
             "{name} is a {format} archive; fusenet does not unpack that format, so it is in the output as it was posted"
         ),
@@ -717,11 +716,26 @@ pub fn warning_text(warning: &JobWarning) -> String {
     }
 }
 
-fn uncovered_missing(segments: u32) -> String {
-    format!(
-        "{} of files no PAR2 data covers never arrived",
-        plural(segments as usize, "segment")
-    )
+/// The summary line and the warning for files that never arrived and whose names gave no clue.
+fn uncovered_missing(uncovered: &UncoveredMissing) -> String {
+    let files = uncovered.files as usize;
+    let lost = format!(
+        "{} ({}) never arrived and {} no clue; every file the PAR2 set describes is complete",
+        plural(files, "file"),
+        plural(uncovered.segments as usize, "segment"),
+        agree(files, "its name gave", "their names gave"),
+    );
+    if uncovered.likely_index {
+        format!(
+            "{lost}, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index"
+        )
+    } else {
+        format!(
+            "{lost}, so {} likely {}, or payload the set does not cover",
+            agree(files, "it was", "they were"),
+            agree(files, "a PAR2 file", "PAR2 files"),
+        )
+    }
 }
 
 fn stage_line(from: JobState, to: JobState) -> Option<String> {

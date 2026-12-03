@@ -4,11 +4,14 @@ use std::fs;
 
 use super::classes::{DOD2, PAYLOAD};
 use super::obfuscated::{OBFUSCATED, hex_of};
-use super::support::{Recorder, Rig, bad_slices, expected, failure, finished, hashes, names};
+use super::support::{
+    Recorder, Rig, bad_slices, expected, failure, finished, fixture_dir, hashes, names,
+};
 use crate::error::{JobError, RepairFailure};
 use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
 use crate::postprocess::{PostOutcome, Stage};
+use crate::report::UncoveredMissing;
 
 /// The posted sizes of dod2-repair's files and the geometry the README states for them.
 const ALPHA: usize = 150_000;
@@ -347,20 +350,34 @@ fn a_par2_file_is_read_once_however_many_rounds_the_stand_in_search_takes() {
 }
 
 #[test]
-fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lacks_it() {
+fn in_a_post_that_hides_its_par2_names_a_lost_file_whose_name_gives_no_clue_counts_only_if_the_set_lacks_it()
+ {
     let mut rig = Rig::new("obfuscated-index-lost");
-    rig.add_case_except(DOD2, &["post.par2"]);
-    rig.lose("0a1b2c", 1);
-    let done = finished(rig.run(PostProcess::Unpack).0);
+    let index = hex_of(OBFUSCATED, "post.par2");
+    rig.add_case_except(OBFUSCATED, &[index.as_str()]);
+    rig.lose_sized(&index, 1, 1_600);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
     assert_eq!(
         hashes(&done.results),
-        expected(DOD2),
+        expected(OBFUSCATED),
         "every file of the set is here, so the absent one may be a PAR2 file of it"
+    );
+    let likely_index = UncoveredMissing {
+        files: 1,
+        segments: 1,
+        likely_index: true,
+    };
+    assert_eq!(done.report.uncovered_missing, Some(likely_index));
+    assert_eq!(
+        warnings(&recorder),
+        [JobWarning::UncoveredSegmentsMissing(likely_index)]
     );
 
     let mut rig = Rig::new("obfuscated-member-lost");
-    rig.add_case_except(DOD2, &["alpha.bin"]);
-    rig.lose("3d4e5f", 15);
+    let alpha = hex_of(OBFUSCATED, "alpha.bin");
+    rig.add_case_except(OBFUSCATED, &[alpha.as_str()]);
+    rig.lose(&alpha, 15);
     match failure(rig.run(PostProcess::Unpack).0) {
         JobError::Unrepairable { needed, available } => assert_eq!((needed, available), (19, 15)),
         other => panic!("{other:?}"),
@@ -378,39 +395,60 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
 }
 
 #[test]
-fn with_a_set_the_segments_of_absent_files_whose_names_say_nothing_are_reported_with_a_warning() {
+fn a_lost_file_whose_name_gives_no_clue_is_called_the_likely_index_only_when_no_index_came_and_it_is_small()
+ {
+    let index = hex_of(OBFUSCATED, "post.par2");
+    let smallest_volume = fs::metadata(fixture_dir(DOD2).join("post.vol00+1.par2"))
+        .unwrap()
+        .len();
+    let run = |name: &str, absent: Option<&str>, bytes: u64| {
+        let mut rig = Rig::new(name);
+        rig.add_case_except(OBFUSCATED, &absent.into_iter().collect::<Vec<_>>());
+        rig.lose_sized(absent.unwrap_or("0a1b2c"), 1, bytes);
+        finished(rig.run(PostProcess::Unpack).0)
+            .report
+            .uncovered_missing
+            .unwrap()
+            .likely_index
+    };
+    assert!(run("as-small-as-a-volume", Some(&index), smallest_volume));
+    assert!(!run(
+        "larger-than-a-volume",
+        Some(&index),
+        smallest_volume + 1
+    ));
+    assert!(
+        !run("index-came", None, 1),
+        "the index arrived, so a lost file is not it"
+    );
+}
+
+#[test]
+fn in_a_post_that_hides_its_par2_names_lost_files_whose_names_give_no_clue_are_reported_with_a_warning()
+ {
     let mut rig = Rig::new("nothing-extra-lost");
-    rig.add_case(DOD2);
-    rig.lose("0a1b2c", 2);
-    rig.lose("3d4e5f", 3);
-    rig.lose("post.vol15+16.par2", 4);
+    rig.add_case(OBFUSCATED);
+    rig.lose_sized("0a1b2c", 2, 20_000);
+    rig.lose_sized("3d4e5f", 3, 30_000);
     let (outcome, recorder) = rig.run(PostProcess::Unpack);
     let done = finished(outcome);
-    assert_eq!(hashes(&done.results), expected(DOD2));
-    assert_eq!(done.report.uncovered_missing_segments, 5);
-    let warnings: Vec<JobWarning> = recorder
-        .events()
-        .into_iter()
-        .filter_map(|event| match event {
-            JobEvent::Warning(warning) => Some(warning),
-            _ => None,
-        })
-        .collect();
+    assert_eq!(hashes(&done.results), expected(OBFUSCATED));
+    let uncovered = UncoveredMissing {
+        files: 2,
+        segments: 5,
+        likely_index: false,
+    };
+    assert_eq!(done.report.uncovered_missing, Some(uncovered));
     assert_eq!(
-        warnings,
-        [JobWarning::UncoveredSegmentsMissing { segments: 5 }]
+        warnings(&recorder),
+        [JobWarning::UncoveredSegmentsMissing(uncovered)]
     );
 
     let mut rig = Rig::new("nothing-absent");
-    rig.add_case(DOD2);
+    rig.add_case(OBFUSCATED);
     let (outcome, recorder) = rig.run(PostProcess::Unpack);
-    assert_eq!(finished(outcome).report.uncovered_missing_segments, 0);
-    assert!(
-        !recorder
-            .events()
-            .iter()
-            .any(|event| matches!(event, JobEvent::Warning(_)))
-    );
+    assert_eq!(finished(outcome).report.uncovered_missing, None);
+    assert_eq!(warnings(&recorder), []);
 }
 
 #[test]

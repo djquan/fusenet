@@ -7,8 +7,8 @@
 
 use super::*;
 use crate::postprocess::{
-    AbsentFile, DirectUnpack, DownloadedFile, Finished as Processed, NameSays, PostInput,
-    PostOutcome, PostProcessor, Update,
+    AbsentFile, DirectUnpack, DownloadedFile, Finished as Processed, PostInput, PostOutcome,
+    PostProcessor, Update,
 };
 
 impl Scheduler {
@@ -118,14 +118,11 @@ impl Scheduler {
                     missing_segments: self.lost_segments(file),
                     hashes: output.hashes.clone(),
                 }),
-                None => {
-                    let nzb = &plan.nzb.files[position];
-                    absent.push(AbsentFile {
-                        segments: entry.segments.saturating_add(entry.gaps),
-                        name: nzb.name_guess.clone(),
-                        says: NameSays::of(nzb.kind, nzb.name_guess.as_deref()),
-                    });
-                }
+                None => absent.push(AbsentFile {
+                    name: plan.nzb.files[position].name_guess.clone(),
+                    segments: entry.segments.saturating_add(entry.gaps),
+                    bytes: entry.estimated_bytes,
+                }),
             }
         }
         PostInput {

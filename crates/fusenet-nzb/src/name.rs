@@ -56,7 +56,7 @@ pub(crate) fn guess_name(subject: &str) -> Option<String> {
 /// `name.volNNN+MMM.par2` is a volume of MMM blocks. A `.vol` followed by digits and `+` or `-`
 /// that do not make that shape is a volume that does not say its count. Any other `.par2` is
 /// the index, everything else payload.
-pub(crate) fn classify(name: Option<&str>) -> FileKind {
+pub fn classify(name: Option<&str>) -> FileKind {
     let Some(name) = name else {
         return FileKind::Payload;
     };

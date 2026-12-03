@@ -33,11 +33,10 @@ pub struct JobReport {
     /// the end its yEnc `size` gives; and one for each file whose articles overlapped or left
     /// bytes unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
-    /// Segments of the files counted in [`missing`](Self::missing) that never arrived, whose
-    /// names say nothing about what they are, and that no PAR2 data covers. They did not fail
-    /// the job: an obfuscated post names its PAR2 files that way. See
-    /// [`JobWarning::UncoveredSegmentsMissing`](crate::JobWarning::UncoveredSegmentsMissing).
-    pub uncovered_missing_segments: u32,
+    /// Files counted in [`missing`](Self::missing) that never arrived, whose names gave no
+    /// clue, while every file the PAR2 set describes is complete. They did not fail the job.
+    /// See [`JobWarning::UncoveredSegmentsMissing`](crate::JobWarning::UncoveredSegmentsMissing).
+    pub uncovered_missing: Option<UncoveredMissing>,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,
     /// An earlier run of the job had put every file in the output directory and died while it
@@ -151,6 +150,20 @@ pub struct SkippedFile {
     /// The NZB left out the size of at least one of its articles, so `estimated_bytes` is in
     /// part a guess and no bound on the file's size.
     pub size_guessed: bool,
+}
+
+/// Files of a post that never arrived and whose names gave no clue, while every file its PAR2
+/// set describes is complete. An obfuscated post names its PAR2 files that way, so they were
+/// likely PAR2 files, but they may be payload the set does not cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UncoveredMissing {
+    /// How many files.
+    pub files: u32,
+    /// Their segments.
+    pub segments: u32,
+    /// One file is lost, no PAR2 index arrived, and the NZB lists the file at no more bytes
+    /// than the smallest PAR2 file that did: it was likely the index.
+    pub likely_index: bool,
 }
 
 /// A segment that is not in its file.

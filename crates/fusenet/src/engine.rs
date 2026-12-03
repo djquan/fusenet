@@ -436,7 +436,7 @@ fn finished_earlier(
         skipped: Vec::new(),
         missing: Vec::new(),
         unlisted_segments: 0,
-        uncovered_missing_segments: 0,
+        uncovered_missing: None,
         resumed_segments: 0,
         finished_earlier: true,
         damaged_files: 0,

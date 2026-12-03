@@ -42,7 +42,7 @@ impl Scheduler {
             return;
         };
         let entry = &self.job.plan.nzb.files[file.index()];
-        let may_be = NameSays::of(entry.kind, entry.name_guess.as_deref()) != NameSays::Payload;
+        let may_be = NameSays::of(entry.name_guess.as_deref()) != NameSays::Payload;
         if !may_be || *looked_at >= MAX_LOOKED_AT {
             return;
         }

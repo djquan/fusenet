@@ -57,7 +57,7 @@ impl Scheduler {
             skipped: plan.skipped.clone(),
             missing,
             unlisted_segments: unlisted,
-            uncovered_missing_segments: report.uncovered_missing_segments,
+            uncovered_missing: report.uncovered_missing,
             resumed_segments: self.resumed,
             finished_earlier: false,
             damaged_files: report.damaged_files,
