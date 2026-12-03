@@ -79,10 +79,10 @@ impl<'a, S: VolumeSource> PackedReader<'a, S> {
             let want = usize::try_from(self.left).map_or(CHUNK, |l| l.min(CHUNK));
             let reader = self.set.reader(self.volume)?;
             reader.seek(SeekFrom::Start(self.position))?;
-            read_part(reader, &mut self.buf[have..have + want], self.volume)?;
-            self.position += want as u64;
-            self.left -= want as u64;
-            have += want;
+            let got = read_part(reader, &mut self.buf[have..have + want], self.volume)?;
+            self.position += got as u64;
+            self.left -= got as u64;
+            have += got;
             let Some(decryptor) = &mut self.decryptor else {
                 self.end = have;
                 return Ok(true);
@@ -133,14 +133,19 @@ pub(crate) fn read_failure(error: RarError) -> RarError {
     }
 }
 
-fn read_part<R: Read>(reader: &mut R, buf: &mut [u8], volume: u32) -> Result<(), RarError> {
-    reader.read_exact(buf).map_err(|e| {
-        if e.kind() == io::ErrorKind::UnexpectedEof {
-            RarError::Truncated {
-                volume: volume as usize,
+/// Reads as much of `buf` as the volume gives at once, which is at least a byte: a volume being
+/// written hands out what it has, so the data is used as it arrives.
+fn read_part<R: Read>(reader: &mut R, buf: &mut [u8], volume: u32) -> Result<usize, RarError> {
+    loop {
+        match reader.read(buf) {
+            Ok(0) => {
+                return Err(RarError::Truncated {
+                    volume: volume as usize,
+                });
             }
-        } else {
-            RarError::Io(e)
+            Ok(got) => return Ok(got),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(RarError::Io(e)),
         }
-    })
+    }
 }
