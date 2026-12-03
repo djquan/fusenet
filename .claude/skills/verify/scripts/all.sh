@@ -73,6 +73,7 @@ run uncounted.sh FIXTURE=dod2-repair -- --missing 0.3@fusenet.test
 run rename.sh FIXTURE=dod3-obfuscated
 run rename.sh FIXTURE=dod3-obfuscated-rar
 run rename-lost-index.sh FIXTURE=dod3-obfuscated -- --missing 4.1@fusenet.test
+run rename-lost-heads.sh FIXTURE=dod3-obfuscated-rar -- --missing 1.1@fusenet.test --missing 5.1@fusenet.test
 run extract.sh FIXTURE=dod4-stored-multivolume
 run extract.sh FIXTURE=dod9-rar5-compressed
 run extract.sh FIXTURE=dod9-rar4-solid

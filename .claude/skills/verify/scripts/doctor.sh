@@ -21,7 +21,7 @@ if [ "${BACKUP_PORT:-0}" != 0 ]; then
   check "backup process $backup_pid is alive and is our serve binary" sh -c \
     "kill -0 $backup_pid && ps -p $backup_pid -o command= | grep -q '$SERVE'"
   check "backup pid $backup_pid owns port $BACKUP_PORT" sh -c "lsof -nP -a -p $backup_pid -iTCP:$BACKUP_PORT -sTCP:LISTEN"
-  check "greeting on the backup 127.0.0.1:$BACKUP_PORT starts with 200" sh -c \
+  check "greeting on the backup 127.0.0.1:$BACKUP_PORT starts with 200" bash -c \
     "exec 3<>/dev/tcp/127.0.0.1/$BACKUP_PORT && read -t 3 line <&3 && case \"\$line\" in 200*) true ;; *) false ;; esac"
 fi
 check "fusenet binary exists" test -x "$FUSENET"
@@ -30,12 +30,12 @@ check "fusenet is newer than the sources it is built from" sh -c \
 check "serve is newer than the test server and yEnc sources" sh -c \
   "! find '$ROOT/crates/fusenet-testserver' '$ROOT/crates/fusenet-yenc' -name '*.rs' -not -path '*/tests/*' -not -path '*/benches/*' -newer '$SERVE' | grep -q ."
 check "the NZB parses" "$FUSENET" inspect "$NZB"
-check "config is not readable by others" sh -c "[ \$(stat -f %Lp '$CONFIG' 2>/dev/null || stat -c %a '$CONFIG') = 600 ]"
+check "config is not readable by others" sh -c "[ \$(stat -c %a '$CONFIG' 2>/dev/null || stat -f %Lp '$CONFIG') = 600 ]"
 if [ "$TLS" = 1 ]; then
   check "TLS handshake with fixtures/nntp/tls/ca.pem, then a 200 greeting" sh -c \
     "printf 'QUIT\r\n' | openssl s_client -connect 127.0.0.1:$PORT -CAfile '$CA' -quiet 2> /dev/null | head -1 | grep -q '^200'"
 else
-  check "greeting on 127.0.0.1:$PORT starts with 200" sh -c \
+  check "greeting on 127.0.0.1:$PORT starts with 200" bash -c \
     "exec 3<>/dev/tcp/127.0.0.1/$PORT && read -t 3 line <&3 && case \"\$line\" in 200*) true ;; *) false ;; esac"
 fi
 exit $bad

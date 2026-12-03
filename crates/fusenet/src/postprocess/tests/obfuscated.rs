@@ -2,11 +2,14 @@
 
 use std::fs;
 
+use fusenet_par2::{FileId, RecoverySet, SliceHasher};
+
 use super::classes::{DOD2, PAR2, PAYLOAD};
-use super::support::{Rig, expected, finished, fixture_dir, hashes, names, sha256_hex};
+use super::support::{Rig, Scratch, expected, finished, fixture_dir, hashes, names, sha256_hex};
 use crate::events::JobEvent;
 use crate::options::PostProcess;
-use crate::postprocess::Stage;
+use crate::postprocess::par2::pair;
+use crate::postprocess::{Held, Stage, read_index};
 
 pub(super) const OBFUSCATED: &str = "e2e/dod3-obfuscated";
 const OBFUSCATED_RAR: &str = "e2e/dod3-obfuscated-rar";
@@ -169,4 +172,161 @@ fn identical_files_are_both_matched_and_both_kept() {
     let hashes = hashes(&done.results);
     assert_eq!(hashes["copy-a.bin"], hashes["copy-b.bin"]);
     assert_ne!(hashes["copy-a.bin"], hashes["other.bin"]);
+}
+
+#[test]
+fn damaged_obfuscated_volumes_of_one_length_are_told_apart_by_the_slices_they_kept() {
+    let volumes = [PART1, PART2, PART3];
+    for lost_heads in [&volumes[..2], &volumes[..]] {
+        let mut rig = Rig::new("lost-heads");
+        rig.add_case(OBFUSCATED_RAR);
+        for name in lost_heads {
+            rig.drop_bytes(&hex_of(OBFUSCATED_RAR, name), 0..10_000);
+        }
+        let (outcome, recorder) = rig.run(PostProcess::Unpack);
+        let done = finished(outcome);
+        assert_eq!(
+            hashes(&done.results),
+            expected(OBFUSCATED_RAR),
+            "{lost_heads:?}"
+        );
+        assert_eq!(
+            recorder.stages(),
+            [Stage::Verify, Stage::Repair, Stage::Extract]
+        );
+        let renamed: Vec<(String, String)> = recorder
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                JobEvent::FileRenamed { from, to, .. } => Some((from, to)),
+                _ => None,
+            })
+            .collect();
+        for name in lost_heads {
+            let hex = hex_of(OBFUSCATED_RAR, name);
+            assert!(renamed.contains(&(hex, (*name).to_owned())), "{name}");
+        }
+    }
+}
+
+const PART1: &str = "archive.part1.rar";
+const PART2: &str = "archive.part2.rar";
+const PART3: &str = "archive.part3.rar";
+
+/// The RAR fixture's index, and the files named in `order` copied into a scratch directory, the
+/// ones in `lost_heads` with their first 10,000 bytes zeroed, as a lost first article leaves
+/// them.
+fn lost_heads(lost_heads: &[&str], order: &[&str]) -> (RecoverySet, Scratch, Vec<Held>) {
+    let dir = fixture_dir(OBFUSCATED_RAR);
+    let set = read_index(&dir.join(hex_of(OBFUSCATED_RAR, "archive.par2"))).unwrap();
+    let scratch = Scratch::new("pairing");
+    let held = order
+        .iter()
+        .map(|name| {
+            let hex = hex_of(OBFUSCATED_RAR, name);
+            let mut bytes = fs::read(dir.join(&hex)).unwrap();
+            let lost = lost_heads.contains(name);
+            if lost {
+                bytes[..10_000].fill(0);
+            }
+            let path = scratch.0.join(&hex);
+            fs::write(&path, bytes).unwrap();
+            Held::new(None, path, u32::from(lost), false)
+        })
+        .collect();
+    (set, scratch, held)
+}
+
+fn id_of(set: &RecoverySet, name: &str) -> FileId {
+    set.files.iter().find(|file| file.name == name).unwrap().id
+}
+
+#[test]
+fn a_slice_two_files_of_the_set_share_does_not_pair_a_damaged_file_but_a_later_one_does() {
+    let (mut set, _scratch, held) = lost_heads(&[PART1, PART2], &[PART1, PART2, PART3]);
+    let part1 = id_of(&set, PART1);
+    let shared = set.file(part1).unwrap().slices[2];
+    for file in &mut set.files {
+        if file.name == PART2 || file.name == PART3 {
+            file.slices[2] = shared;
+        }
+    }
+    let members = pair(&set, &held).unwrap();
+    assert_eq!(members.get(&part1), Some(&0));
+    assert_eq!(members.get(&id_of(&set, PART2)), Some(&1));
+    assert_eq!(members.get(&id_of(&set, PART3)), Some(&2));
+}
+
+#[test]
+fn a_damaged_file_two_files_of_the_set_match_slice_for_slice_is_paired_with_neither() {
+    let (mut set, _scratch, held) = lost_heads(&[PART1, PART2], &[PART1, PART2]);
+    let part1 = id_of(&set, PART1);
+    let twin = set.file(part1).unwrap().slices.clone();
+    for file in &mut set.files {
+        if file.name == PART2 {
+            file.slices.clone_from(&twin);
+        }
+    }
+    let members = pair(&set, &held).unwrap();
+    assert_eq!(members.get(&part1), None);
+    assert_eq!(members.get(&id_of(&set, PART2)), None);
+}
+
+#[test]
+fn a_slice_of_zeros_a_lost_article_left_pairs_nothing_even_when_one_file_of_the_set_has_it() {
+    let (mut set, _scratch, held) = lost_heads(&[PART1, PART2], &[PART1, PART2]);
+    let zeros = SliceHasher::default().finish(set.slice_size);
+    for file in &mut set.files {
+        if file.name == PART2 {
+            file.slices[0] = zeros;
+        }
+    }
+    let members = pair(&set, &held).unwrap();
+    assert_eq!(members.get(&id_of(&set, PART1)), Some(&0));
+    assert_eq!(members.get(&id_of(&set, PART2)), Some(&1));
+}
+
+#[test]
+fn a_file_is_paired_by_its_name_when_the_set_names_it_inside_a_directory() {
+    let dir = fixture_dir(OBFUSCATED);
+    let mut set = read_index(&dir.join(hex_of(OBFUSCATED, "post.par2"))).unwrap();
+    for file in &mut set.files {
+        file.name = format!("CD1/{}", file.name);
+    }
+    let scratch = Scratch::new("named-in-a-directory");
+    let mut bytes = fs::read(dir.join(hex_of(OBFUSCATED, "alpha.bin"))).unwrap();
+    bytes[..16].fill(b'x');
+    let path = scratch.0.join("alpha.bin");
+    fs::write(&path, bytes).unwrap();
+    let members = pair(&set, &[Held::new(None, path, 0, false)]).unwrap();
+    assert_eq!(members.get(&id_of(&set, "CD1/alpha.bin")), Some(&0));
+}
+
+#[test]
+fn identical_files_the_set_names_inside_a_directory_are_each_paired_with_their_own_name() {
+    let case = "par2/obfuscated-identical-files";
+    let dir = fixture_dir(case);
+    let mut set = read_index(&dir.join(hex_of(case, "twins.par2"))).unwrap();
+    for file in &mut set.files {
+        file.name = format!("D/{}", file.name);
+    }
+    let scratch = Scratch::new("twins-in-a-directory");
+    for order in [["copy-a.bin", "copy-b.bin"], ["copy-b.bin", "copy-a.bin"]] {
+        let held: Vec<Held> = order
+            .iter()
+            .map(|name| {
+                let path = scratch.0.join(name);
+                fs::copy(dir.join(hex_of(case, name)), &path).unwrap();
+                Held::new(None, path, 0, false)
+            })
+            .collect();
+        let members = pair(&set, &held).unwrap();
+        for (position, name) in order.iter().enumerate() {
+            assert_eq!(
+                members.get(&id_of(&set, &format!("D/{name}"))),
+                Some(&position),
+                "{order:?}"
+            );
+        }
+    }
 }
