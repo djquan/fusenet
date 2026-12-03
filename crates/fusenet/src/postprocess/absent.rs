@@ -405,9 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn twenty_thousand_files_that_nothing_tells_apart_are_paired_at_once_on_a_small_stack() {
-        let absent: Vec<AbsentFile> = (0..20_000).map(|n| lost(&format!("{n:06x}"), 1)).collect();
-        let names: Vec<String> = (0..10_000).map(|n| format!("m{n}.bin")).collect();
+    fn fifty_thousand_files_pair_by_name_and_twenty_thousand_by_size_at_once_on_a_small_stack() {
+        let absent: Vec<AbsentFile> = (0..50_000)
+            .map(|n| lost(&format!("m{n}.bin"), 1))
+            .chain((0..20_000).map(|n| lost(&format!("{n:06x}"), 1)))
+            .collect();
+        let names: Vec<String> = (0..50_000)
+            .rev()
+            .map(|n| format!("CD1/M{n}.BIN"))
+            .chain((0..10_000).map(|n| format!("x{n}.bin")))
+            .collect();
         let worker = std::thread::Builder::new()
             .stack_size(128 * 1024)
             .spawn(move || {
@@ -433,7 +440,10 @@ mod tests {
         assert!(took < Duration::from_secs(5), "took {took:?}");
         assert_eq!(missing, 0);
         let last: Vec<String> = (10_000..20_000).map(|n| format!("{n:06x}")).collect();
-        assert_eq!(unexplained, last, "the first 10,000 in NZB order stand in");
+        assert_eq!(
+            unexplained, last,
+            "the m files paired by name, and the first 10,000 hex files in NZB order stand in"
+        );
     }
 
     /// The stand-ins by definition: of the sets of absent files that can each be paired with a
