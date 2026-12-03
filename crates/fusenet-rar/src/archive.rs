@@ -642,6 +642,8 @@ mod tests {
 
     /// rar writes one salt for every entry of an archive, at a KDF count of 2^15, and checks
     /// each entry's password, decrypts it and converts its checksums with keys from that salt.
+    /// With encrypted headers every volume's headers use it too, and the volumes are read once
+    /// to be put in order and again by the archive.
     #[test]
     fn an_encrypted_archive_derives_its_salt_once() {
         let chain = (1 << 15) + 32;
@@ -650,6 +652,10 @@ mod tests {
             "rar5-encrypted-blake2sp",
             "rar5-encrypted-multivolume",
             "rar5-solid-encrypted",
+            "rar5-encrypted-headers",
+            "rar5-encrypted-headers-blake2sp",
+            "rar5-encrypted-headers-multivolume",
+            "rar5-compressed-encrypted-headers",
         ] {
             assert_eq!(derivation_work(case, "secret"), chain, "{case}");
         }
