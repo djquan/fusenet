@@ -705,6 +705,31 @@ mod tests {
     }
 
     #[test]
+    fn servers_that_take_turns_failing_an_article_use_it_up_and_it_is_lost() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        let mut turns = [A, B].into_iter().cycle();
+        for asks in 1..=100 {
+            let tried = attempts(&table, s).tried;
+            let server = turns.find(|&server| !tried.contains(server)).unwrap();
+            table.start(s, server).unwrap();
+            let fate = table
+                .setback(s, server, Setback::Transient, 3, both)
+                .unwrap();
+            if let Fate::Lost(reason) = fate {
+                assert_eq!(reason, MissingReason::ServerFailed);
+                assert!(
+                    asks <= 10,
+                    "four asks for each server and one more each once those are spent, not {asks}"
+                );
+                return;
+            }
+        }
+        panic!("still asked after 100 failures");
+    }
+
+    #[test]
     fn a_connection_that_never_asked_leaves_the_segment_as_it_was() {
         let mut table = SegmentTable::new(&[1]);
         let s = seg(0, 0);
