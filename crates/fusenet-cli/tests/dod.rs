@@ -619,6 +619,44 @@ async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volume
         1,
         "the index's article is still reported missing"
     );
+    assert_eq!(done.get("uncovered_missing_segments").uint(), 1);
+    let warnings: Vec<(String, String)> = run
+        .events()
+        .iter()
+        .filter(|event| event.event() == "warning")
+        .map(|event| {
+            (
+                event.get("kind").str().to_owned(),
+                event.get("message").str().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [(
+            "uncovered_segments_missing".to_owned(),
+            "1 segment of files no PAR2 data covers never arrived; nothing says whether they were PAR2 data or payload".to_owned()
+        )]
+    );
+
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: ids_of_named(&source, index).into_iter().collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout()
+            .lines()
+            .any(|line| line == "1 segment of files no PAR2 data covers never arrived"),
+        "{}",
+        run.stdout()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

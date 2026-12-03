@@ -5,7 +5,7 @@ use std::fs;
 use super::classes::{DOD2, PAYLOAD};
 use super::support::{Rig, bad_slices, expected, failure, finished, hashes, names};
 use crate::error::{JobError, RepairFailure};
-use crate::events::JobEvent;
+use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
 use crate::postprocess::{PostOutcome, Stage};
 
@@ -374,6 +374,42 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
         } => assert_eq!(missing_segments, 2, "a file named as payload is missing"),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn with_a_set_the_segments_of_absent_files_whose_names_say_nothing_are_reported_with_a_warning() {
+    let mut rig = Rig::new("nothing-extra-lost");
+    rig.add_case(DOD2);
+    rig.lose("0a1b2c", 2);
+    rig.lose("3d4e5f", 3);
+    rig.lose("post.vol15+16.par2", 4);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let done = finished(outcome);
+    assert_eq!(hashes(&done.results), expected(DOD2));
+    assert_eq!(done.report.uncovered_missing_segments, 5);
+    let warnings: Vec<JobWarning> = recorder
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            JobEvent::Warning(warning) => Some(warning),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        warnings,
+        [JobWarning::UncoveredSegmentsMissing { segments: 5 }]
+    );
+
+    let mut rig = Rig::new("nothing-absent");
+    rig.add_case(DOD2);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    assert_eq!(finished(outcome).report.uncovered_missing_segments, 0);
+    assert!(
+        !recorder
+            .events()
+            .iter()
+            .any(|event| matches!(event, JobEvent::Warning(_)))
+    );
 }
 
 #[test]
