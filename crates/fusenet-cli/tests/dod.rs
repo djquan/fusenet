@@ -487,6 +487,32 @@ async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volumes_build_the_set() {
+    let case = "dod3-obfuscated";
+    let source = fixture_source(case, PART);
+    let index = "96f72c4a380183fa56cb8b87";
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: ids_of_named(&source, index).into_iter().collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
+    let done = run.last_event();
+    assert_eq!(done.get("damaged_files").uint(), 0);
+    assert_eq!(
+        done.get("missing").arr().len(),
+        1,
+        "the index's article is still reported missing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn dod4_a_multi_volume_stored_rar_is_extracted_and_its_volumes_and_par2_files_are_removed() {
     let case = "dod4-stored-multivolume";
     let rig = Rig::plain(fixture_source(case, PART)).await;

@@ -325,6 +325,32 @@ fn with_the_index_lost_and_no_volume_arriving_the_articles_alone_vouch_for_the_f
     }
 }
 
+/// The obfuscated names dod3-obfuscated gives dod2-repair's index and alpha.bin. Their NZB
+/// names say nothing of what they are, so the download takes them for payload.
+const OBFUSCATED_INDEX: &str = "96f72c4a380183fa56cb8b87";
+const OBFUSCATED_ALPHA: &str = "6592ebb87b64f0ee91706b40";
+
+#[test]
+fn once_a_volume_describes_the_set_an_absent_file_counts_only_if_the_set_lacks_it() {
+    let mut rig = Rig::new("obfuscated-index-lost");
+    rig.add_case_except(DOD2, &["post.par2"]);
+    rig.lose(OBFUSCATED_INDEX, 1, false);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(
+        hashes(&done.results),
+        expected(DOD2),
+        "every file of the set is here, so the absent one is not payload it promises"
+    );
+
+    let mut rig = Rig::new("obfuscated-member-lost");
+    rig.add_case_except(DOD2, &["alpha.bin"]);
+    rig.lose(OBFUSCATED_ALPHA, 15, false);
+    match failure(rig.run(PostProcess::Unpack).0) {
+        JobError::Unrepairable { needed, available } => assert_eq!((needed, available), (19, 15)),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn the_volumes_asked_for_are_the_cheapest_set_that_covers_the_shortfall() {
     let mut rig = Rig::new("cover");
