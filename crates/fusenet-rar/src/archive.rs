@@ -2,7 +2,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 use crate::blake2sp::Blake2sp;
-use crate::crypto::{Decryptor, convert_blake2sp, convert_crc32};
+use crate::crypto::{Decryptor, KeyCache, convert_blake2sp, convert_crc32};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
 use crate::packed::{CHUNK, PackedReader, read_failure};
@@ -126,8 +126,17 @@ impl<S: VolumeSource> Archive<S> {
     /// headers read later fail the same ways, from the call that reads them.
     /// [`RarError::Truncated`], [`RarError::Corrupt`] and [`RarError::Io`] carry the number of
     /// the volume where they were found.
-    pub fn open(source: S, options: &OpenOptions) -> Result<Self, RarError> {
-        let set = Set::open(source, options)?;
+    pub fn open(mut source: S, options: &OpenOptions) -> Result<Self, RarError> {
+        let keys = source.keys();
+        Self::open_with_keys(source, options, keys)
+    }
+
+    pub(crate) fn open_with_keys(
+        source: S,
+        options: &OpenOptions,
+        keys: KeyCache,
+    ) -> Result<Self, RarError> {
+        let set = Set::open(source, options, keys)?;
         Ok(Self {
             set,
             unpacker: None,

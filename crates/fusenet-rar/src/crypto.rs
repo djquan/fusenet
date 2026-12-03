@@ -5,6 +5,7 @@
 //! `2^n + 32` for the password check value, where `n` is the record's KDF count.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aes::Aes256;
 use aes::cipher::{Block, BlockModeDecrypt, KeyIvInit};
@@ -122,22 +123,26 @@ fn derive(password: &Password, salt: &Salt, log2: u8) -> Keys {
 /// Small memo of derived keys: archives reuse one salt across many records, and derivation is
 /// the only slow step. Bounded so a hostile archive with a salt per entry cannot grow it.
 ///
-/// One cache serves a whole set, from the reading that puts its volumes in order to the last
-/// extraction, so it is keyed by the password as well. It is `pub` only so that
-/// [`VolumeSource::keys`](crate::VolumeSource::keys) can hand it over; outside the crate no
-/// path names it.
-pub struct KeyCache {
-    derived: Vec<((Password, u8, Salt), Keys)>,
+/// One cache serves a whole set, from the reading of its volumes' labels to the last
+/// extraction, and its clones share it, memo and budget alike. It is keyed by the password
+/// as well, since the readers of one set are given their passwords apart. It is `pub` only so
+/// that [`VolumeSource::keys`](crate::VolumeSource::keys) can hand it over; outside the crate
+/// no path names it.
+#[derive(Clone, Default)]
+pub struct KeyCache(Arc<Mutex<Derived>>);
+
+struct Derived {
+    keys: Vec<((Password, u8, Salt), Keys)>,
     /// What is left of [`KDF_BUDGET`].
     work_left: u64,
 }
 
 const CACHE_LIMIT: usize = 8;
 
-impl Default for KeyCache {
+impl Default for Derived {
     fn default() -> Self {
         Self {
-            derived: Vec::new(),
+            keys: Vec::new(),
             work_left: KDF_BUDGET,
         }
     }
@@ -145,19 +150,20 @@ impl Default for KeyCache {
 
 impl fmt::Debug for KeyCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let derived = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         f.debug_struct("KeyCache")
-            .field("derived", &self.derived.len())
-            .field("work_left", &self.work_left)
+            .field("derived", &derived.keys.len())
+            .field("work_left", &derived.work_left)
             .finish()
     }
 }
 
-impl KeyCache {
+impl Derived {
     /// The keys of a salt, derived unless they are at hand. Fails, deriving nothing, when the
     /// derivation would go past [`KDF_BUDGET`].
     fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Result<Keys, Unsupported> {
         let found = self
-            .derived
+            .keys
             .iter()
             .find(|((p, l, s), _)| p == password && *l == log2 && s == salt);
         if let Some((_, keys)) = found {
@@ -168,11 +174,20 @@ impl KeyCache {
             .checked_sub((1 << log2) + 32)
             .ok_or(Unsupported::KdfBudget)?;
         let keys = derive(password, salt, log2);
-        if self.derived.len() == CACHE_LIMIT {
-            self.derived.remove(0);
+        if self.keys.len() == CACHE_LIMIT {
+            self.keys.remove(0);
         }
-        self.derived.push(((password.clone(), log2, *salt), keys));
+        self.keys.push(((password.clone(), log2, *salt), keys));
         Ok(keys)
+    }
+}
+
+impl KeyCache {
+    fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Result<Keys, Unsupported> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys(password, salt, log2)
     }
 
     pub(crate) fn aes_key(
@@ -458,7 +473,7 @@ mod tests {
         for i in 0..20u8 {
             cache.aes_key(&pw, &[i; 16], 1).unwrap();
         }
-        assert!(cache.derived.len() <= CACHE_LIMIT);
+        assert!(cache.0.lock().unwrap().keys.len() <= CACHE_LIMIT);
     }
 
     /// What a set derived before it ran out of derivation work stays at hand, and the
@@ -468,10 +483,10 @@ mod tests {
         let pw = Password::new("p");
         let log2 = 4;
         let chain = (1u64 << log2) + 32;
-        let mut cache = KeyCache {
+        let mut cache = KeyCache(Arc::new(Mutex::new(Derived {
             work_left: 3 * chain + (1 << 3) + 32,
-            ..KeyCache::default()
-        };
+            ..Derived::default()
+        })));
         for i in 0..3u8 {
             assert_eq!(
                 cache.aes_key(&pw, &[i; 16], log2),

@@ -79,9 +79,12 @@ pub(crate) struct Set<S: VolumeSource> {
 }
 
 impl<S: VolumeSource> Set<S> {
-    /// Reads the headers of volume 0 as far as its first entry.
-    pub(crate) fn open(mut source: S, options: &OpenOptions) -> Result<Self, RarError> {
-        let keys = source.keys();
+    /// Reads the headers of volume 0 as far as its first entry, going on with `keys`.
+    pub(crate) fn open(
+        mut source: S,
+        options: &OpenOptions,
+        keys: KeyCache,
+    ) -> Result<Self, RarError> {
         let (format, headers) = {
             let reader = source
                 .volume(0)?

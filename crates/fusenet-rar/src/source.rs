@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Seek};
 
+use crate::archive::{Archive, OpenOptions};
 use crate::crypto::{KeyCache, Password};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::Format;
@@ -36,8 +37,9 @@ pub trait VolumeSource {
     /// Whatever stops the source from producing the volume; it comes back as [`RarError::Io`].
     fn volume(&mut self, number: u32) -> io::Result<Option<&mut Self::Reader>>;
 
-    /// The keys the source derived while it read the volumes' headers, which the archive goes
-    /// on with so that it derives none of them again. Only [`VolumeSet`] reads headers.
+    /// The keys the source derived while it read the volumes' labels, which the archive goes on
+    /// with so that it derives none of them again. Only [`VolumeSet`] reads labels; a caller
+    /// that reads them itself opens the archive with [`LabelReader::open`].
     #[doc(hidden)]
     fn keys(&mut self) -> KeyCache {
         KeyCache::default()
@@ -79,6 +81,22 @@ impl LabelReader {
     /// [`RarError::Corrupt`] name volume 0.
     pub fn read<R: Read + Seek>(&mut self, reader: &mut R) -> Result<VolumeLabel, RarError> {
         self.label(reader).map_err(|f| f.at(0))
+    }
+
+    /// Opens the archive that `source` holds, as [`Archive::open`] does, going on with the keys
+    /// this reader derived for the labels. Every archive opened through one reader shares them,
+    /// and with them the one limit on key derivation,
+    /// [`Unsupported::KdfBudget`](crate::Unsupported::KdfBudget).
+    ///
+    /// # Errors
+    ///
+    /// As [`Archive::open`].
+    pub fn open<S: VolumeSource>(
+        &self,
+        source: S,
+        options: &OpenOptions,
+    ) -> Result<Archive<S>, RarError> {
+        Archive::open_with_keys(source, options, self.keys.clone())
     }
 
     fn label<R: Read + Seek>(&mut self, reader: &mut R) -> Result<VolumeLabel, Fail> {
@@ -177,6 +195,6 @@ impl<R: Read + Seek> VolumeSource for VolumeSet<R> {
     }
 
     fn keys(&mut self) -> KeyCache {
-        std::mem::take(&mut self.keys)
+        self.keys.clone()
     }
 }
