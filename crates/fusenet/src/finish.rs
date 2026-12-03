@@ -156,14 +156,11 @@ fn already_placed(from: &Path, to: &Path) -> bool {
 }
 
 /// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
-/// and `target` itself if the publish made it.
+/// and `target` itself if the publish made it. A directory goes only once it is empty, so what
+/// another job put there meanwhile stays.
 fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
     for path in placed {
         let _ = fs::remove_file(path);
-    }
-    if made {
-        let _ = fs::remove_dir_all(target);
-        return;
     }
     for path in placed {
         for directory in path.ancestors().skip(1) {
@@ -171,6 +168,9 @@ fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
                 break;
             }
         }
+    }
+    if made {
+        let _ = fs::remove_dir(target);
     }
 }
 
