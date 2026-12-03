@@ -152,10 +152,11 @@ impl Scheduler {
         if !read_early {
             return;
         }
-        if let Run::Waiting(arrived) = std::mem::replace(&mut self.direct.runs[place.set], Run::Off)
-        {
-            self.direct.runs[place.set] = self.start_direct(place.set, arrived);
-        }
+        let Run::Waiting(arrived) = &mut self.direct.runs[place.set] else {
+            return;
+        };
+        let arrived = std::mem::take(arrived);
+        self.direct.runs[place.set] = self.start_direct(place.set, arrived);
     }
 
     /// The PAR2 index said what the post's files are. If the NZB's names did not, the plan is
