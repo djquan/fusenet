@@ -25,7 +25,7 @@ use crate::archive::OpenOptions;
 use crate::crypto::{KeyCache, Password};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
-use crate::source::VolumeSource;
+use crate::source::{VolumeLabel, VolumeSource};
 use crate::volume::{Encryption, Fail, FileCrypto, Header, RawFile, read_exact_at};
 use crate::{rar4, rar5};
 
@@ -346,16 +346,20 @@ fn start_volume<R: Read + Seek>(reader: &mut R) -> Result<(Format, Headers), Fai
     }
 }
 
-/// Reads every header of a volume: its format and the number it says it has.
-pub(crate) fn volume_number<R: Read + Seek>(
+/// Reads every header of a volume to its end header.
+pub(crate) fn volume_label<R: Read + Seek>(
     reader: &mut R,
     password: Option<&Password>,
     keys: &mut KeyCache,
-) -> Result<(Format, Option<u32>), Fail> {
+) -> Result<VolumeLabel, Fail> {
     let (format, mut headers) = start_volume(reader)?;
     loop {
-        if let Header::End { number, .. } = headers.next(reader, password, keys)? {
-            return Ok((format, number));
+        if let Header::End { number, has_next } = headers.next(reader, password, keys)? {
+            return Ok(VolumeLabel {
+                format,
+                number,
+                has_next,
+            });
         }
     }
 }

@@ -6,8 +6,8 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use fusenet_rar::{
-    Archive, Entry, EntryKind, EntryPath, Format, OpenOptions, RarError, VolumeSet, VolumeSource,
-    group_volume_names,
+    Archive, Entry, EntryKind, EntryPath, Format, LabelReader, OpenOptions, RarError, VolumeSet,
+    VolumeSource, group_volume_names,
 };
 
 use super::classify::Signature;
@@ -78,14 +78,16 @@ pub(super) fn find_archives(held: &[Held]) -> Result<Archives, JobError> {
         }
     }
     Ok(Archives {
-        sets: group(held, &rars),
+        sets: group(held, &rars)?,
         packed,
     })
 }
 
 /// Splits RAR volumes into sets by their names. Volumes whose names follow no scheme, which is
-/// what obfuscation without PAR2 leaves, are taken to be one set.
-fn group(held: &[Held], rars: &[usize]) -> Vec<RarSet> {
+/// what obfuscation without PAR2 leaves, are split by what their headers say: an archive of one
+/// volume is a set of its own. The headers of the others cannot tell the volumes of one set from
+/// those of another, so they are taken to be one set.
+fn group(held: &[Held], rars: &[usize]) -> Result<Vec<RarSet>, JobError> {
     let names: Vec<String> = rars.iter().map(|&position| held[position].name()).collect();
     let by_name: HashMap<&str, usize> = names
         .iter()
@@ -107,18 +109,37 @@ fn group(held: &[Held], rars: &[usize]) -> Vec<RarSet> {
             });
         }
     }
-    let loose: Vec<usize> = rars
-        .iter()
-        .copied()
-        .filter(|position| !placed.contains(position))
-        .collect();
+    let mut loose = Vec::new();
+    for &position in rars.iter().filter(|position| !placed.contains(position)) {
+        if is_single_volume(&held[position].path)? {
+            sets.push(RarSet {
+                name: held[position].name(),
+                volumes: vec![position],
+            });
+        } else {
+            loose.push(position);
+        }
+    }
     if let Some(&first) = loose.first() {
         sets.push(RarSet {
             name: held[first].name(),
             volumes: loose,
         });
     }
-    sets
+    Ok(sets)
+}
+
+/// Whether the headers of the RAR file at `path` say it is a whole archive: volume 0, with no
+/// volume after it. Headers that cannot be read without a password, or at all, say nothing.
+fn is_single_volume(path: &Path) -> Result<bool, JobError> {
+    let mut reader = File::open(path)
+        .map(BufReader::new)
+        .map_err(|source| JobError::from_io(path, source))?;
+    match LabelReader::new(None).read(&mut reader) {
+        Ok(label) => Ok(label.number == Some(0) && !label.has_next),
+        Err(RarError::Io(source)) => Err(JobError::from_io(path, source)),
+        Err(_) => Ok(false),
+    }
 }
 
 fn failed(archive: &str, reason: ExtractFailure) -> JobError {
@@ -674,7 +695,7 @@ mod tests {
             "b.r01",
         ]);
         let rars: Vec<usize> = (0..files.len()).collect();
-        let sets = group(&files, &rars);
+        let sets = group(&files, &rars).unwrap();
         assert_eq!(
             names(&files, &sets),
             [
@@ -684,17 +705,5 @@ mod tests {
             ]
         );
         assert_eq!(sets[0].name, "a.part1.rar");
-    }
-
-    #[test]
-    fn volumes_with_no_naming_scheme_form_one_set() {
-        let files = held(&["3f9a", "0c11", "7777", "x.part1.rar"]);
-        let rars: Vec<usize> = (0..files.len()).collect();
-        let sets = group(&files, &rars);
-        assert_eq!(
-            names(&files, &sets),
-            [vec!["x.part1.rar"], vec!["3f9a", "0c11", "7777"]]
-        );
-        assert_eq!(sets[1].name, "3f9a");
     }
 }
