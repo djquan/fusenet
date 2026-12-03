@@ -1,5 +1,6 @@
 //! The config file: `~/.config/fusenet/config.toml` (PLAN 7.7).
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -7,7 +8,7 @@ use fusenet::{
     ByteRate, Config, ConfigError, Credentials, Engine, MAX_PIPELINE_DEPTH, ServerConfig, ServerId,
     TlsMode, TlsRoots,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::exit::{self, Failure};
 
@@ -28,12 +29,33 @@ struct Server {
     port: Option<u16>,
     tls: Option<bool>,
     username: Option<String>,
-    password: Option<String>,
+    password: Option<Password>,
     password_env: Option<String>,
     connections: Option<u16>,
     priority: Option<u8>,
     pipeline_depth: Option<u8>,
     ca_file: Option<String>,
+}
+
+/// A `password` written in the file. Anything but a string is refused with an error that does
+/// not quote it, since an unquoted password is still a password, and Debug prints none of it.
+struct Password(String);
+
+impl<'de> Deserialize<'de> for Password {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match toml::Value::deserialize(deserializer) {
+            Ok(toml::Value::String(password)) => Ok(Self(password)),
+            _ => Err(serde::de::Error::custom(
+                "`password` must be a quoted string",
+            )),
+        }
+    }
+}
+
+impl fmt::Debug for Password {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt("<redacted>", f)
+    }
 }
 
 /// A loaded config and what to tell the user about it.
@@ -180,7 +202,7 @@ fn server_config(
     }
     let password = match (&server.password, &server.password_env) {
         (Some(_), Some(_)) => bail!("`password` and `password_env` are both set; choose one"),
-        (Some(password), None) => Some(password.clone()),
+        (Some(Password(password)), None) => Some(password.clone()),
         (None, Some(name)) => Some(lookup(name).ok_or_else(|| {
             anyhow!("the environment variable {name} named by `password_env` is not set")
         })?),

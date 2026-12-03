@@ -32,6 +32,10 @@ fusenet: invalid config file $SCRATCH/config/password_env-names-an-unset-variabl
 exit 2 config
 fusenet: invalid config file $SCRATCH/config/a-username-without-a-password.toml: in [[server]] number 1: `username` is set but there is no `password` or `password_env`
 
+## a password that is not a quoted string
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/a-password-that-is-not-a-quoted-string.toml, line 4: `password` must be a quoted string
+
 ## a password without a username
 exit 2 config
 fusenet: invalid config file $SCRATCH/config/a-password-without-a-username.toml: in [[server]] number 1: a password is set but there is no `username`
