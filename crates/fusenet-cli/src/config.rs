@@ -528,6 +528,42 @@ pipeline_depth = 4
     }
 
     #[test]
+    fn a_password_that_is_not_a_string_is_refused_without_being_shown() {
+        for (name, value) in [
+            ("integer", "90817263"),
+            ("boolean", "true"),
+            ("float", "90817.263"),
+            ("datetime", "1979-05-27T07:32:00Z"),
+            ("array", "[9081, 7263]"),
+            ("table", "{ secret = 90817263 }"),
+        ] {
+            let text = format!("[[server]]\nhost = \"a\"\nusername = \"u\"\npassword = {value}\n");
+            let error = load_text(name, &text, &[])
+                .err()
+                .unwrap_or_else(|| panic!("{name} loaded"));
+            let shown = format!("{error:#} {error:?}");
+            assert!(
+                shown.contains("line 4: `password` must be a quoted string"),
+                "{name}: {shown}"
+            );
+            for secret in ["90817263", "true", "90817.263", "1979", "9081", "7263"] {
+                assert!(!shown.contains(secret), "{name} shows {secret}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn debug_output_of_the_parsed_file_and_the_loaded_config_hides_the_password() {
+        let text = "[[server]]\nhost = \"a\"\nusername = \"u\"\npassword = \"hunter2-secret\"\n";
+        let parsed: File = toml::from_str(text).unwrap();
+        let loaded = load_text("debug", text, &[]).unwrap();
+        for shown in [format!("{parsed:?}"), format!("{:?}", loaded.config)] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+            assert!(shown.contains("redacted"), "{shown}");
+        }
+    }
+
+    #[test]
     fn a_ca_file_next_to_the_config_replaces_the_platform_roots() {
         let dir = scratch("ca");
         let pem = include_bytes!("../../../fixtures/nntp/tls/ca.pem");

@@ -134,6 +134,10 @@ fn config_cases(list: &mut List) {
             format!("{server}username = \"u\"\n"),
         ),
         (
+            "a password that is not a quoted string",
+            format!("{server}username = \"u\"\npassword = 90817263\n"),
+        ),
+        (
             "a password without a username",
             format!("{server}password = \"p\"\n"),
         ),
