@@ -8,4 +8,5 @@ mod classes;
 mod damage;
 mod hashed;
 mod obfuscated;
+mod scale;
 mod support;

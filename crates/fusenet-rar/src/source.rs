@@ -4,7 +4,9 @@ use std::io::{self, Read, Seek};
 
 use crate::crypto::{KeyCache, Password};
 use crate::error::{CorruptReason, RarError, Unsupported};
-use crate::set::volume_number;
+use crate::model::Format;
+use crate::set::volume_label;
+use crate::volume::Fail;
 
 /// The volumes of one archive, handed over one at a time as the archive reaches them.
 ///
@@ -35,6 +37,92 @@ pub trait VolumeSource {
     fn volume(&mut self, number: u32) -> io::Result<Option<&mut Self::Reader>>;
 }
 
+/// What a volume's headers say about its place in a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VolumeLabel {
+    pub format: Format,
+    /// The volume's number, where the first volume is 0. `None` for a RAR 4 volume that does
+    /// not say it.
+    pub number: Option<u32>,
+    /// The volume's end header says another volume follows.
+    pub has_next: bool,
+}
+
+/// Reads the labels of volumes, one reader at a time. Encrypted headers are opened with the
+/// password, and the volumes of one set derive its key once.
+pub struct LabelReader {
+    password: Option<Password>,
+    keys: KeyCache,
+}
+
+impl LabelReader {
+    pub fn new(password: Option<&str>) -> Self {
+        Self {
+            password: password.map(Password::new),
+            keys: KeyCache::default(),
+        }
+    }
+
+    /// Reads every header of `reader`, a whole volume, to learn its label.
+    ///
+    /// # Errors
+    ///
+    /// The volume's own failures: it is not RAR, is truncated or corrupt, or holds encrypted
+    /// headers that the password does not open. [`RarError::Truncated`] and
+    /// [`RarError::Corrupt`] name volume 0.
+    pub fn read<R: Read + Seek>(&mut self, reader: &mut R) -> Result<VolumeLabel, RarError> {
+        self.label(reader).map_err(|f| f.at(0))
+    }
+
+    fn label<R: Read + Seek>(&mut self, reader: &mut R) -> Result<VolumeLabel, Fail> {
+        volume_label(reader, self.password.as_ref(), &mut self.keys)
+    }
+}
+
+/// The positions in `labels` in volume order, when the volumes they label make one set.
+///
+/// # Errors
+///
+/// [`RarError::Corrupt`] with [`CorruptReason::MixedFormats`] when the volumes are not all RAR 4
+/// or all RAR 5, and with [`CorruptReason::DuplicateVolume`] when two volumes carry the same
+/// number; [`RarError::UnsupportedArchive`] for a volume that does not say its number;
+/// [`RarError::MissingVolume`] when the numbers do not run from 0 without a gap, which includes
+/// no volumes at all. [`RarError::Corrupt`] carries the position in `labels`.
+pub fn volume_order(labels: &[VolumeLabel]) -> Result<Vec<usize>, RarError> {
+    let mut numbered = Vec::with_capacity(labels.len());
+    let mut format = None;
+    for (index, label) in labels.iter().enumerate() {
+        if *format.get_or_insert(label.format) != label.format {
+            return Err(RarError::Corrupt {
+                volume: index,
+                reason: CorruptReason::MixedFormats,
+            });
+        }
+        let number = label.number.ok_or(RarError::UnsupportedArchive {
+            reason: Unsupported::Rar4VolumeNumberMissing,
+        })?;
+        numbered.push((number, index));
+    }
+    numbered.sort_unstable();
+    for pair in numbered.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return Err(RarError::Corrupt {
+                volume: pair[1].1,
+                reason: CorruptReason::DuplicateVolume,
+            });
+        }
+    }
+    for (expected, &(number, _)) in (0u32..).zip(&numbered) {
+        if number != expected {
+            return Err(RarError::MissingVolume { index: expected });
+        }
+    }
+    if numbered.is_empty() {
+        return Err(RarError::MissingVolume { index: 0 });
+    }
+    Ok(numbered.into_iter().map(|(_, index)| index).collect())
+}
+
 /// Volumes that are all at hand, put in order by what their headers say.
 ///
 /// Posters obfuscate file names, so the order of a set comes from the volume numbers in the
@@ -45,58 +133,26 @@ pub struct VolumeSet<R> {
 }
 
 impl<R: Read + Seek> VolumeSet<R> {
-    /// Reads the volume number of every reader, in any order, and orders them by it. Encrypted
-    /// headers are opened with `password`.
+    /// Reads the label of every reader, in any order, and orders them by it. Encrypted headers
+    /// are opened with `password`.
     ///
     /// # Errors
     ///
-    /// The volumes' own failures: a volume that is not RAR, is truncated or corrupt, or holds
-    /// encrypted headers that the password does not open; [`RarError::Corrupt`] with
-    /// [`CorruptReason::MixedFormats`] when the volumes are not all RAR 4 or all RAR 5, and with
-    /// [`CorruptReason::DuplicateVolume`] when two volumes carry the same number;
-    /// [`RarError::MissingVolume`] when the numbers do not run from 0 without a gap, which
-    /// includes a set of no volumes at all. [`RarError::Truncated`], [`RarError::Corrupt`] and
-    /// [`RarError::Io`] carry the index of the reader in `volumes`.
+    /// The volumes' own failures, as [`LabelReader::read`] gives them, and those of
+    /// [`volume_order`]. [`RarError::Truncated`], [`RarError::Corrupt`] and [`RarError::Io`]
+    /// carry the index of the reader in `volumes`.
     pub fn new(mut volumes: Vec<R>, password: Option<&str>) -> Result<Self, RarError> {
-        let password = password.map(Password::new);
-        let mut keys = KeyCache::default();
-        let mut numbered = Vec::with_capacity(volumes.len());
-        let mut format = None;
-        for (index, reader) in volumes.iter_mut().enumerate() {
-            let (volume_format, number) =
-                volume_number(reader, password.as_ref(), &mut keys).map_err(|f| f.at(index))?;
-            if *format.get_or_insert(volume_format) != volume_format {
-                return Err(RarError::Corrupt {
-                    volume: index,
-                    reason: CorruptReason::MixedFormats,
-                });
-            }
-            let number = number.ok_or(RarError::UnsupportedArchive {
-                reason: Unsupported::Rar4VolumeNumberMissing,
-            })?;
-            numbered.push((number, index));
-        }
-        numbered.sort_unstable();
-        for pair in numbered.windows(2) {
-            if pair[0].0 == pair[1].0 {
-                return Err(RarError::Corrupt {
-                    volume: pair[1].1,
-                    reason: CorruptReason::DuplicateVolume,
-                });
-            }
-        }
-        for (expected, &(number, _)) in (0u32..).zip(&numbered) {
-            if number != expected {
-                return Err(RarError::MissingVolume { index: expected });
-            }
-        }
-        if numbered.is_empty() {
-            return Err(RarError::MissingVolume { index: 0 });
-        }
+        let mut reader = LabelReader::new(password);
+        let labels = volumes
+            .iter_mut()
+            .enumerate()
+            .map(|(index, volume)| reader.label(volume).map_err(|f| f.at(index)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let order = volume_order(&labels)?;
         let mut slots: Vec<Option<R>> = volumes.into_iter().map(Some).collect();
-        let volumes = numbered
-            .iter()
-            .filter_map(|&(_, index)| slots[index].take())
+        let volumes = order
+            .into_iter()
+            .filter_map(|index| slots[index].take())
             .collect();
         Ok(Self { volumes })
     }
