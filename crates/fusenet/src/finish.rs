@@ -42,9 +42,11 @@ pub(crate) enum PublishError {
 /// so a damaged download is never reported as a success after the fact.
 ///
 /// `cancelled` is asked before each file and, while a file is copied between filesystems,
-/// between chunks. When it says yes the files already placed are deleted and `target` is removed
-/// if this call made it, so a cancelled job leaves no half-filled output. The work directory is
-/// left for the caller, who is about to delete it.
+/// between chunks. When it says yes the job's files are deleted and `target` is removed if this
+/// call made it, so a cancelled job leaves no half-filled output. The job's files are the ones
+/// this call placed and the ones the work directory records an earlier run placing; a file
+/// taken as placed that the record does not list may be someone else's, and stays. The work
+/// directory is left for the caller, who is about to delete it.
 pub(crate) fn publish_results(
     work: &WorkDir,
     target: &Path,
@@ -90,12 +92,17 @@ pub(crate) fn publish_results(
         }
         return Err(fail(&work.root)(error));
     }
+    let recorded = work.placed();
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
+    let mut ours: Vec<PathBuf> = Vec::with_capacity(results.len());
     for result in results {
         let to = target.join(&result.relative);
         let moved = if cancelled() {
             Err(io::ErrorKind::Interrupted.into())
         } else if continuing && already_placed(&result.path, &to) {
+            if recorded.contains(result.relative.as_os_str().as_encoded_bytes()) {
+                ours.push(to.clone());
+            }
             Ok(())
         } else {
             match to.parent() {
@@ -103,11 +110,17 @@ pub(crate) fn publish_results(
                 None => Ok(()),
             }
             .and_then(|()| link_or_copy_unless(&result.path, &to, cancelled))
+            .map(|()| {
+                ours.push(to.clone());
+                if let Err(error) = work.record_placed(&result.relative) {
+                    tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
+                }
+            })
         };
         match moved.and_then(|()| fs::metadata(&to)) {
             Ok(meta) => placed.push((to, meta.len())),
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
-                take_back(target, &placed, made);
+                take_back(target, &ours, made);
                 return Err(PublishError::Cancelled);
             }
             Err(error) => return Err(fail(&to)(error)),
@@ -144,15 +157,15 @@ fn already_placed(from: &Path, to: &Path) -> bool {
 
 /// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
 /// and `target` itself if the publish made it.
-fn take_back(target: &Path, placed: &[(PathBuf, u64)], made: bool) {
-    for (path, _) in placed {
+fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
+    for path in placed {
         let _ = fs::remove_file(path);
     }
     if made {
         let _ = fs::remove_dir_all(target);
         return;
     }
-    for (path, _) in placed {
+    for path in placed {
         for directory in path.ancestors().skip(1) {
             if directory == target || fs::remove_dir(directory).is_err() {
                 break;
