@@ -696,6 +696,23 @@ async fn obfuscated_with_lost_from(
     edit: impl FnOnce(String) -> String,
     args: &[&str],
 ) -> Run {
+    let (rig, run) = obfuscated_run(extra, lost, edit, args).await;
+    assert_eq!(run.code(), 0, "{}\n{}", run.stdout(), run.stderr());
+    assert_eq!(
+        tree_hashes(&rig.out_dir()),
+        expected_outputs("dod3-obfuscated")
+    );
+    run
+}
+
+/// Downloads dod3-obfuscated with `extra` posted after its files, every article of the files
+/// named in `lost` answered `430`, and the NZB that `edit` makes of the server's.
+async fn obfuscated_run(
+    extra: &[(&str, usize)],
+    lost: &[&str],
+    edit: impl FnOnce(String) -> String,
+    args: &[&str],
+) -> (Rig, Run) {
     let case = "dod3-obfuscated";
     let mut files = fixture_files(case);
     files.extend(
@@ -722,9 +739,7 @@ async fn obfuscated_with_lost_from(
     let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
     std::fs::write(rig.scratch.nzb(), edit(nzb)).unwrap();
     let run = rig.download(args).await;
-    assert_eq!(run.code(), 0, "{}\n{}", run.stdout(), run.stderr());
-    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
-    run
+    (rig, run)
 }
 
 /// `nzb` with `edit` applied to the `<file>` element of the file it names `name`.
@@ -767,6 +782,39 @@ async fn dod3_a_lost_file_is_not_called_the_likely_index_when_the_nzb_does_not_g
             )]
         );
     }
+}
+
+/// dod3-obfuscated's beta.bin, 70,000 bytes in seven articles, under its hex name.
+const OBFUSCATED_BETA: &str = "8673782a7e8b6929747c3fce";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_a_lost_file_whose_subject_gives_no_total_is_not_known_to_be_smaller_than_its_listing()
+{
+    let beta_truncated_without_a_total = |nzb: String| {
+        edit_file(&nzb, OBFUSCATED_BETA, |file| {
+            file.replace(" yEnc (1/7)", " yEnc")
+                .lines()
+                .filter(|line| !line.contains("number=\"7\""))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    };
+    let (_rig, run) = obfuscated_run(
+        &[("extra.mkv", 200_000)],
+        &[OBFUSCATED_BETA, "extra.mkv"],
+        beta_truncated_without_a_total,
+        &["--json"],
+    )
+    .await;
+    assert_eq!(run.code(), 4, "{}\n{}", run.stdout(), run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.get("error").str(), "incomplete");
+    assert!(
+        failed.get("message").str().starts_with("20 of "),
+        "beta.bin was rebuilt in its hex name's place, though the NZB lists six of its seven \
+         articles, so extra.mkv is what is missing: {}",
+        failed.get("message").str()
+    );
 }
 
 fn warnings_of(run: &Run) -> Vec<(String, String)> {
