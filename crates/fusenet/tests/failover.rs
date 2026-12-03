@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use fusenet::{
     CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure, ServerId,
 };
-use fusenet_testserver::{ArticleSource, Faults};
+use fusenet_testserver::{ArticleSource, DeadAddress, Faults};
 use support::*;
 
 fn post() -> ArticleSource {
@@ -365,6 +365,37 @@ async fn a_primary_that_never_answers_is_given_up_once_a_connection_fails_five_t
 }
 
 #[tokio::test]
+async fn a_primary_where_nothing_answers_is_given_up_in_about_one_connect_timeout() {
+    let dead_address = DeadAddress::start().await.unwrap();
+    let farm = Farm::start(post(), vec![Faults::default()], 5, quick()).await;
+    let port = dead_address.addr().unwrap().port();
+    let mut dead = fusenet::ServerConfig::new("127.0.0.1", port);
+    dead.tls = fusenet::TlsMode::None;
+    dead.max_connections = 5;
+    let mut backup = peer(&farm, 5);
+    backup.priority = 1;
+    let mut config = fusenet::Config::new(vec![dead, backup], farm.scratch.work());
+    config.tuning = quick();
+    config.tuning.connect_timeout = std::time::Duration::from_secs(1);
+    config.tuning.stall_limit = std::time::Duration::from_secs(30);
+    let engine = fusenet::Engine::new(config).unwrap();
+    let started = std::time::Instant::now();
+    let handle = engine.submit(farm.nzb(), farm.options()).await.unwrap();
+    let events = handle.events();
+    let report = patiently(handle.wait()).await.unwrap();
+    let took = started.elapsed();
+    assert!(report.missing.is_empty());
+    farm.assert_identical();
+    let gone = unavailable(&drain(events).await);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].0, ServerId::new(0));
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "{took:?}: the first five connections each waited one timeout of a second, at once"
+    );
+}
+
+#[tokio::test]
 async fn a_single_server_that_never_answers_fails_the_job_in_seconds() {
     let farm = Farm::start(
         post(),
@@ -460,7 +491,10 @@ async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other(
     )
     .await;
     let second = Farm::start(source.clone(), vec![Faults::default()], 2, quick()).await;
-    let mut config = fusenet::Config::new(vec![peer(&first), peer(&second)], first.scratch.work());
+    let mut config = fusenet::Config::new(
+        vec![peer(&first, 2), peer(&second, 2)],
+        first.scratch.work(),
+    );
     config.tuning = quick();
     let engine = fusenet::Engine::new(config).unwrap();
     let handle = engine.submit(first.nzb(), first.options()).await.unwrap();
@@ -484,11 +518,58 @@ async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other(
     }
 }
 
-fn peer(farm: &Farm) -> fusenet::ServerConfig {
+/// Two servers of equal priority that both drop the same article partway through its body, so
+/// each failure hands it to the other. Bytes keep arriving, so only the retries can end it.
+#[tokio::test]
+async fn an_article_that_servers_of_equal_priority_both_fail_is_missing_soon() {
+    let source = files_source(&[("a.bin", 300_000)], 100_000);
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let id = probe.every_id()[1].clone();
+    drop(probe);
+    let dropping = || Faults {
+        disconnect_mid_body: set([id.clone()]),
+        ..Faults::default()
+    };
+    let first = Farm::start(source.clone(), vec![dropping()], 1, quick()).await;
+    let second = Farm::start(source, vec![dropping()], 1, quick()).await;
+    let mut config = fusenet::Config::new(
+        vec![peer(&first, 1), peer(&second, 1)],
+        first.scratch.work(),
+    );
+    config.tuning = quick();
+    config.tuning.stall_limit = std::time::Duration::from_secs(30);
+    let engine = fusenet::Engine::new(config).unwrap();
+    let handle = engine.submit(first.nzb(), first.options()).await.unwrap();
+    let started = std::time::Instant::now();
+    let report = tokio::time::timeout(std::time::Duration::from_secs(20), handle.wait())
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "still asking after 20 s: {} and {} times",
+                first.asked(0, &id),
+                second.asked(0, &id)
+            )
+        })
+        .unwrap();
+    assert_eq!(report.missing.len(), 1, "{:?}", report.missing);
+    assert_eq!(report.missing[0].reason, MissingReason::ServerFailed);
+    let asked = (first.asked(0, &id), second.asked(0, &id));
+    assert!(
+        asked.0 + asked.1 <= 10,
+        "four asks of each and one more each once those are spent: {asked:?}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+fn peer(farm: &Farm, connections: u16) -> fusenet::ServerConfig {
     let mut config = fusenet::ServerConfig::new("127.0.0.1", farm.servers[0].addr().port());
     config.tls = fusenet::TlsMode::None;
     config.credentials = Some(fusenet::Credentials::new(USER, PASSWORD));
-    config.max_connections = 2;
+    config.max_connections = connections;
     config.priority = 0;
     config
 }

@@ -1,7 +1,7 @@
 //! Putting a finished job's files where the user asked for them.
 
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 
 use crate::fsutil::link_or_copy_unless;
@@ -30,22 +30,23 @@ pub(crate) enum PublishError {
 /// anything moves, so no result can leave `target`.
 ///
 /// Once `target` is known to be this job's, made here or found empty, and before the first file
-/// is placed, the work directory is marked as publishing into `target`. A refused `target` is
-/// never marked. A run that dies half way leaves the marker, and the next run of the same job
-/// finds `target` part full and carries on: a result whose file is already there with the size
-/// it has is taken as placed by the run that died, and anything else in the way is still
-/// refused.
+/// is placed, the work directory is marked as publishing into `target`, and each file placed is
+/// recorded. A refused `target` is never marked. A run that dies half way leaves the marker, and
+/// the next run of the same job finds `target` part full and carries on. A result whose file is
+/// already there is taken as placed by an earlier run if the record lists it at the result's
+/// size, or if it holds the result's bytes: a run killed between placing a file and recording
+/// it leaves such a file, and the rerun may have made the result again, so only its bytes tell.
+/// Anything else in the way is refused.
 ///
 /// With `whole`, the results are the post as it was posted, and once they are all in place the
 /// work directory records them before it goes: a run that dies while it is deleted leaves a
 /// job the next run of it recognises as finished. Without, a rerun finds the output occupied,
 /// so a damaged download is never reported as a success after the fact.
 ///
-/// `cancelled` is asked before each file and, while a file is copied between filesystems,
-/// between chunks. When it says yes the job's files are deleted and `target` is removed if this
-/// call made it, so a cancelled job leaves no half-filled output. The job's files are the ones
-/// this call placed and the ones the work directory records an earlier run placing; a file
-/// taken as placed that the record does not list may be someone else's, and stays. The work
+/// `cancelled` is asked before each file and, while a file is copied between filesystems or
+/// read to compare, between chunks. When it says yes the job's files are deleted and `target` is
+/// removed if this call made it, so a cancelled job leaves no half-filled output. The job's
+/// files are the ones this call placed and the ones taken as placed by an earlier run. The work
 /// directory is left for the caller, who is about to delete it.
 pub(crate) fn publish_results(
     work: &WorkDir,
@@ -97,26 +98,28 @@ pub(crate) fn publish_results(
     let mut ours: Vec<PathBuf> = Vec::with_capacity(results.len());
     for result in results {
         let to = target.join(&result.relative);
-        let moved = if cancelled() {
+        let found = if cancelled() {
             Err(io::ErrorKind::Interrupted.into())
-        } else if continuing && already_placed(&result.path, &to) {
-            if recorded.contains(result.relative.as_os_str().as_encoded_bytes()) {
-                ours.push(to.clone());
-            }
-            Ok(())
+        } else if continuing {
+            let listed = recorded.contains(result.relative.as_os_str().as_encoded_bytes());
+            already_placed(&result.path, &to, listed, cancelled)
         } else {
-            match to.parent() {
-                Some(parent) => fs::create_dir_all(parent),
-                None => Ok(()),
-            }
-            .and_then(|()| link_or_copy_unless(&result.path, &to, cancelled))
-            .map(|()| {
-                ours.push(to.clone());
+            Ok(false)
+        };
+        let moved = found.and_then(|found| {
+            if !found {
+                match to.parent() {
+                    Some(parent) => fs::create_dir_all(parent),
+                    None => Ok(()),
+                }?;
+                link_or_copy_unless(&result.path, &to, cancelled)?;
                 if let Err(error) = work.record_placed(&result.relative) {
                     tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
                 }
-            })
-        };
+            }
+            ours.push(to.clone());
+            Ok(())
+        });
         match moved.and_then(|()| fs::metadata(&to)) {
             Ok(meta) => placed.push((to, meta.len())),
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
@@ -146,12 +149,41 @@ pub(crate) fn publish_results(
     Ok(placed)
 }
 
-/// Whether `to` is a file of the size `from` has: a result that an earlier run of the job
-/// already put in place.
-fn already_placed(from: &Path, to: &Path) -> bool {
+/// Whether an earlier run of the job put the result `from` in place at `to`: `to` is a file of
+/// its size that the run `recorded` placing, or one that holds its bytes.
+fn already_placed(
+    from: &Path,
+    to: &Path,
+    recorded: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<bool> {
     match (fs::metadata(from), fs::metadata(to)) {
-        (Ok(source), Ok(placed)) => placed.is_file() && placed.len() == source.len(),
-        _ => false,
+        (Ok(source), Ok(placed)) if placed.is_file() && placed.len() == source.len() => {
+            Ok(recorded || same_bytes(from, to, cancelled)?)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether two files hold the same bytes, asking `cancelled` between chunks.
+fn same_bytes(one: &Path, other: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<bool> {
+    const CHUNK: usize = 1 << 20;
+    let mut one = BufReader::with_capacity(CHUNK, fs::File::open(one)?);
+    let mut other = BufReader::with_capacity(CHUNK, fs::File::open(other)?);
+    loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
+        let length = left.len().min(right.len());
+        if length == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        one.consume(length);
+        other.consume(length);
     }
 }
 
@@ -449,38 +481,115 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
-    /// What a run that died after placing some files leaves: the marker, a target with those
-    /// files in it, and a work directory that still has the sources.
-    fn after_a_crash(
-        base: &Path,
-        placed: &[(&str, &[u8])],
-        sources: &[(&str, &[u8])],
-    ) -> (WorkDir, Vec<PathBuf>, PathBuf) {
+    /// What a run that died once it began to publish leaves: the marker, the target, and a work
+    /// directory that still has the sources.
+    fn after_a_crash(base: &Path, sources: &[(&str, &[u8])]) -> (WorkDir, Vec<PathBuf>, PathBuf) {
         let (work, paths) = job(base, sources);
         let target = base.join("out/release");
         fs::create_dir_all(&target).unwrap();
         work.mark_publishing(&target).unwrap();
-        for (name, data) in placed {
-            fs::write(target.join(name), data).unwrap();
-        }
         (work, paths, target)
     }
 
     #[test]
     fn a_run_that_died_half_way_is_finished_by_the_next_without_overwriting() {
         let base = scratch("crashed");
-        let (work, sources, target) = after_a_crash(
-            &base,
-            &[("a", b"1"), ("b", b"2")],
-            &[("a", b"1"), ("b", b"2"), ("c", b"3")],
-        );
+        let (work, sources, target) =
+            after_a_crash(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3"), ("d", b"4")]);
+        fs::hard_link(&sources[0], target.join("a")).unwrap();
+        work.record_placed(Path::new("a")).unwrap();
+        fs::hard_link(&sources[1], target.join("b")).unwrap();
+        fs::write(target.join("c"), b"3").unwrap();
         let placed = publish(&work, &target, &sources, &|| false).unwrap();
         assert_eq!(
             placed,
-            [target.join("a"), target.join("b"), target.join("c")]
+            [
+                target.join("a"),
+                target.join("b"),
+                target.join("c"),
+                target.join("d")
+            ],
+            "a file it recorded, a link and a copy it died before recording, and one it never placed"
         );
-        assert_eq!(fs::read(target.join("c")).unwrap(), b"3");
+        assert_eq!(fs::read(target.join("d")).unwrap(), b"4");
         assert!(!work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_refuses_a_file_of_the_right_size_that_the_job_never_placed() {
+        let base = scratch("same-size");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let target = base.join("out");
+        let asked = std::cell::Cell::new(0);
+        let someone_writes_b = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::write(target.join("b"), b"U").unwrap();
+            }
+            false
+        };
+        assert!(publish(&work, &target, &sources, &someone_writes_b).is_err());
+        for attempt in 0..2 {
+            let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+            else {
+                panic!("rerun {attempt} took the user's file for the job's");
+            };
+            assert_eq!(failure.path, target.join("b"), "rerun {attempt}");
+            assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        }
+        assert_eq!(fs::read(target.join("b")).unwrap(), b"U");
+        assert_eq!(fs::read(target.join("a")).unwrap(), b"1");
+        assert!(!target.join("c").exists());
+        assert!(work.root.exists(), "nothing is recorded as finished");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_differs_from_the_result_only_in_its_last_byte_is_refused() {
+        let base = scratch("last-byte");
+        let big = vec![7u8; (3 << 20) + 5];
+        let (work, sources, target) = after_a_crash(&base, &[("a", &big), ("e", b"")]);
+        let mut theirs = big.clone();
+        *theirs.last_mut().unwrap() = 8;
+        fs::write(target.join("a"), &theirs).unwrap();
+        fs::write(target.join("e"), b"").unwrap();
+        let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+        else {
+            panic!("a file of other bytes was taken for the job's");
+        };
+        assert_eq!(failure.path, target.join("a"));
+        assert_eq!(failure.source.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(target.join("a")).unwrap(), theirs);
+        fs::remove_file(target.join("a")).unwrap();
+        let placed = publish(&work, &target, &sources, &|| false).unwrap();
+        assert_eq!(
+            placed,
+            [target.join("a"), target.join("e")],
+            "an empty file holds the empty result's bytes"
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_cancel_while_a_rerun_reads_a_file_nothing_vouches_for_stops_it() {
+        let base = scratch("cancel-reading");
+        let big = vec![7u8; 5 << 20];
+        let (work, sources, target) = after_a_crash(&base, &[("a", &big)]);
+        fs::write(target.join("a"), &big).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stop_once_it_reads = || {
+            asked.set(asked.get() + 1);
+            asked.get() >= 2
+        };
+        let outcome = publish(&work, &target, &sources, &stop_once_it_reads);
+        assert!(matches!(outcome, Err(PublishError::Cancelled)));
+        assert_eq!(
+            fs::read(target.join("a")).unwrap().len(),
+            big.len(),
+            "a file not yet known to be the job's is not the job's to delete"
+        );
+        assert!(sources[0].exists() && work.root.exists());
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -507,11 +616,11 @@ mod tests {
         assert!(WorkDir::was_publishing(&work.root, &target));
 
         asked.set(0);
-        let stop_at_the_third = || {
+        let stop_at_the_second = || {
             asked.set(asked.get() + 1);
-            asked.get() >= 3
+            asked.get() >= 2
         };
-        let outcome = publish(&work, &target, &sources, &stop_at_the_third);
+        let outcome = publish(&work, &target, &sources, &stop_at_the_second);
         assert!(matches!(outcome, Err(PublishError::Cancelled)));
         assert!(
             !target.join("a").exists(),
@@ -546,8 +655,8 @@ mod tests {
     #[test]
     fn a_marked_target_still_refuses_a_file_that_is_not_the_one_the_job_made() {
         let base = scratch("different");
-        let (work, sources, target) =
-            after_a_crash(&base, &[("a", b"someone else's")], &[("a", b"1")]);
+        let (work, sources, target) = after_a_crash(&base, &[("a", b"1")]);
+        fs::write(target.join("a"), b"someone else's").unwrap();
         let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
         else {
             panic!("a file of another size was taken for the job's");
@@ -561,11 +670,8 @@ mod tests {
     #[test]
     fn a_publish_that_stops_part_way_leaves_every_source_in_the_work_directory() {
         let base = scratch("part-way");
-        let (work, sources, target) = after_a_crash(
-            &base,
-            &[("b", b"someone else's")],
-            &[("a", b"1"), ("b", b"2")],
-        );
+        let (work, sources, target) = after_a_crash(&base, &[("a", b"1"), ("b", b"2")]);
+        fs::write(target.join("b"), b"someone else's").unwrap();
         let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
         else {
             panic!("the file in the way was not refused");

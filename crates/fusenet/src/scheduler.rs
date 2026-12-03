@@ -42,7 +42,8 @@ use crate::postprocess::ResultFile;
 use crate::report::{JobReport, MissingSegment, OutputFile, RepairReport, StageTimings};
 use crate::resume::Resume;
 use crate::segments::{
-    BadMove, FactsId, Fate, SegRef, SegmentState, SegmentTable, ServerSet, Setback, WorkQueue,
+    BadMove, FactsId, Fate, Retries, SegRef, SegmentState, SegmentTable, ServerSet, Setback,
+    WorkQueue,
 };
 use crate::servers::{ServerRuntime, ServerState, Verdict};
 use crate::state::JobState;

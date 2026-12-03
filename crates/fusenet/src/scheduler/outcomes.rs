@@ -94,7 +94,7 @@ impl Scheduler {
             segment,
             server,
             setback,
-            self.tuning.transient_retries,
+            Retries::new(self.tuning.transient_retries, self.servers.len()),
             self.usable,
         )?;
         match fate {

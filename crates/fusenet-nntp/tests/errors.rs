@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use fusenet_nntp::{
     ArticleId, BodyError, Connection, Credentials, DiscardBody, ErrorKind, NntpStream,
 };
-use fusenet_testserver::{Faults, ServerConfig};
+use fusenet_testserver::{DeadAddress, Faults, ServerConfig};
 use fusenet_yenc::DecodeError;
 use support::{
     BOTH, Rig, Transport, credentials, fetch, files_source, id, impatient, nntp_error, patient,
@@ -217,6 +217,63 @@ async fn nothing_listening_is_transient() {
         assert_eq!(error.kind, ErrorKind::Transient, "{transport:?}: {error}");
         assert_eq!(error.code, None);
     }
+}
+
+/// The kind of the IO failure under `error`, which says whether anything answered.
+fn io_kind(error: &fusenet_nntp::NntpError) -> Option<std::io::ErrorKind> {
+    std::error::Error::source(error)
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind)
+}
+
+#[tokio::test]
+async fn a_connection_nothing_answers_says_it_timed_out_or_was_refused_and_a_silent_greeting_does_not()
+ {
+    let dead = DeadAddress::start().await.unwrap();
+    let port = dead.addr().unwrap().port();
+    let address = fusenet_nntp::ServerAddr::new("127.0.0.1", port, fusenet_nntp::TlsMode::None);
+    let timeouts = fusenet_nntp::Timeouts {
+        connect: Duration::from_millis(300),
+        ..patient()
+    };
+    let error = fusenet_nntp::connect(&address, None, &timeouts)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, ErrorKind::Transient, "{error}");
+    assert_eq!(
+        io_kind(&error),
+        Some(std::io::ErrorKind::TimedOut),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("timed out after 300ms"),
+        "{error}"
+    );
+    drop(dead);
+
+    let error = fusenet_nntp::connect(&address, None, &timeouts)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(
+        io_kind(&error),
+        Some(std::io::ErrorKind::ConnectionRefused),
+        "{error}"
+    );
+
+    let rig = Rig::start(
+        Transport::Tcp,
+        faults(Faults {
+            stall_greeting: true,
+            ..Faults::default()
+        }),
+    )
+    .await;
+    let error = rig.connect_with(None, impatient()).await.err().unwrap();
+    assert!(error.text.contains("timed out"), "{error}");
+    assert_eq!(io_kind(&error), None, "the server answered the connection");
+    rig.server.shutdown().await;
 }
 
 #[tokio::test]
