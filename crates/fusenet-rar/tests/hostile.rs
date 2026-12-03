@@ -647,6 +647,41 @@ fn rar5_entry_left_open_in_the_last_volume() {
     assert_eq!(corrupt(&err1(v0)), Some(CorruptReason::BadSplit));
 }
 
+/// The end header is what says whether another volume follows, so a volume of a set that ends
+/// without one was cut short, and taking it as the last would drop the files of the volumes
+/// after it, and of its own lost tail, from the listing without a word.
+#[test]
+fn rar5_volume_of_a_set_without_its_end_header_is_truncated() {
+    let file = |name: &str| File5::new(name, b"data").build();
+    // The first volume says it is a volume and gives no number.
+    let first = |files: &[Vec<u8>], end: bool| {
+        let mut parts = vec![block5(1, 0, &vint(0x01), &[], None)];
+        parts.extend(files.iter().cloned());
+        if end {
+            parts.push(end5(true));
+        }
+        archive5(&parts)
+    };
+    let mut second = part5(Some(1), &[file("b")], false);
+    let whole = open(vec![first(&[file("a")], true), second.clone()]).unwrap();
+    assert_eq!(whole.entries().len(), 2);
+
+    let cut = open(vec![first(&[file("a")], false), second.clone()]);
+    assert!(
+        matches!(cut, Err(RarError::Truncated { volume: 0 })),
+        "{:?}",
+        cut.map(|a| a.entries().len())
+    );
+
+    second.truncate(second.len() - end5(false).len());
+    let cut = open(vec![first(&[file("a")], true), second]);
+    assert!(
+        matches!(cut, Err(RarError::Truncated { volume: 1 })),
+        "{:?}",
+        cut.map(|a| a.entries().len())
+    );
+}
+
 #[test]
 fn rar5_next_volume_flag_on_the_last_given_volume() {
     let (a, _) = split5("f", b"0123456789", 4);
@@ -1029,6 +1064,27 @@ fn rar4_volume_numbers() {
         err1(vol(0x0101, Some(0), true)),
         RarError::MissingVolume { index: 1 }
     ));
+}
+
+/// As in RAR 5, a first volume that ends without its end header was cut short. A later RAR 4
+/// volume says its number only in its end header, so without one it cannot be placed at all.
+#[test]
+fn rar4_first_volume_without_its_end_header_is_truncated() {
+    let file = |name: &str| File4::new(name, b"data").build();
+    let second = archive4(&[main4(0x0001), file("b"), end4(false, Some(1))]);
+    let whole = open(vec![
+        archive4(&[main4(0x0101), file("a"), end4(true, Some(0))]),
+        second.clone(),
+    ])
+    .unwrap();
+    assert_eq!(whole.entries().len(), 2);
+
+    let cut = open(vec![archive4(&[main4(0x0101), file("a")]), second]);
+    assert!(
+        matches!(cut, Err(RarError::Truncated { volume: 0 })),
+        "{:?}",
+        cut.map(|a| a.entries().len())
+    );
 }
 
 #[test]
