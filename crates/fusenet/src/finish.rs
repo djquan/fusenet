@@ -325,6 +325,43 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_keeps_what_someone_else_put_in_the_directory_it_made() {
+        let base = scratch("cancel-shared");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let results: Vec<ResultFile> = ["x/a", "b"]
+            .iter()
+            .zip(&sources)
+            .map(|(relative, path)| ResultFile {
+                file: None,
+                path: path.clone(),
+                relative: PathBuf::from(relative),
+            })
+            .collect();
+        let target = base.join("fresh");
+        let asked = std::cell::Cell::new(0);
+        let another_job_arrives = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 2 {
+                fs::write(target.join("other-job.mkv"), b"theirs").unwrap();
+            }
+            asked.get() >= 2
+        };
+        let outcome = publish_results(&work, &target, &results, true, &another_job_arrives);
+        assert!(matches!(outcome, Err(PublishError::Cancelled)));
+        assert_eq!(fs::read(target.join("other-job.mkv")).unwrap(), b"theirs");
+        let left: Vec<_> = fs::read_dir(&target)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            ["other-job.mkv"],
+            "the job's file and directory are gone"
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn nested_results_make_their_directories_and_move_in_the_order_given() {
         let base = scratch("nested");
         let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
