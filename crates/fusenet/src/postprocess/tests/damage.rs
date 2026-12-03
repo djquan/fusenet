@@ -326,6 +326,26 @@ fn with_the_index_lost_and_no_volume_arriving_the_articles_alone_vouch_for_the_f
 }
 
 #[test]
+fn a_par2_file_is_read_once_however_many_rounds_the_stand_in_search_takes() {
+    let mut rig = Rig::new("read-once");
+    index_lost(&mut rig);
+    let noise = rig.add_bytes("noise.par2", &[7; 4096]);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let (volumes, _) = request(processor.run(&recorder.observer()));
+    assert_eq!(volumes, [rig.skipped_named("post.vol00+1.par2")]);
+
+    fs::remove_file(&noise).unwrap();
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
+    let done = finished(processor.run(&recorder.observer()));
+    assert_eq!(
+        hashes(&done.results),
+        expected(DOD2),
+        "the second round reads only the volume that arrived, not the file the first read"
+    );
+}
+
+#[test]
 fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lacks_it() {
     let mut rig = Rig::new("obfuscated-index-lost");
     rig.add_case_except(DOD2, &["post.par2"]);
