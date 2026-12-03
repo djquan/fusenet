@@ -313,6 +313,9 @@ pub(crate) struct PostProcessor {
     pending: Vec<DownloadedFile>,
     absent: Vec<AbsentFile>,
     skipped: Vec<SkippedFile>,
+    /// Every PAR2 file held, read once when it arrived.
+    /// [`RecoveryBlock::source`](fusenet_par2::RecoveryBlock) is a position in this list.
+    scans: Vec<Scanned>,
     par2: Par2State,
     /// Where files in the PAR2 set were found damaged by the first verification.
     damaged: HashSet<usize>,
@@ -336,6 +339,7 @@ impl PostProcessor {
             pending: input.files,
             absent: input.absent,
             skipped: input.skipped,
+            scans: Vec::new(),
             par2: Par2State::Unloaded,
             damaged: HashSet::new(),
             direct: input.direct,
@@ -395,9 +399,9 @@ impl PostProcessor {
     }
 
     /// Takes the files that arrived since the last call into the processor: judges what they
-    /// are, and adds recovery volumes to the recovery set.
+    /// are, reads the PAR2 ones, and adds recovery volumes to a loaded recovery set.
     fn absorb(&mut self, classify: bool) -> Result<(), JobError> {
-        let mut volumes_added = false;
+        let mut par2_added = false;
         for file in std::mem::take(&mut self.pending) {
             let par2 = classify && {
                 let name = file
@@ -411,42 +415,35 @@ impl PostProcessor {
             let mut held = Held::new(Some(file.file), file.path, file.missing_segments, par2);
             held.hashes = file.hashes;
             self.held.push(held);
-            if let (true, Par2State::Loaded(recovery)) = (par2, &mut self.par2) {
+            if par2 {
                 let held = self.held.len() - 1;
-                recovery.scans.push(Scanned {
+                self.scans.push(Scanned {
                     held,
                     scan: par2::scan_file(&self.held[held].path)?,
                 });
-                volumes_added = true;
+                par2_added = true;
             }
         }
-        if let (true, Par2State::Loaded(recovery)) = (volumes_added, &mut self.par2) {
-            recovery.set = par2::build_set(&recovery.scans)?.ok_or_else(|| {
+        if let (true, Par2State::Loaded(recovery)) = (par2_added, &mut self.par2) {
+            recovery.set = par2::build_set(&self.scans)?.ok_or_else(|| {
                 JobError::Internal("the recovery set vanished when a volume arrived".into())
             })?;
         }
         Ok(())
     }
 
-    /// Reads every PAR2 file, matches the other files to the set it describes, renames the ones
-    /// a poster obfuscated, and verifies. When the PAR2 files describe no set, it asks for the
+    /// Finds the set the PAR2 files describe, matches the other files to it, renames the ones a
+    /// poster obfuscated, and verifies. When the PAR2 files describe no set, it asks for the
     /// smallest skipped volume to stand in for the index, until none is left.
     fn load(&mut self, observe: &Observe<'_>) -> Result<Option<PostOutcome>, JobError> {
-        let mut scans = Vec::new();
-        for (held, file) in self.held.iter().enumerate().filter(|(_, file)| file.par2) {
-            scans.push(Scanned {
-                held,
-                scan: par2::scan_file(&file.path)?,
-            });
-        }
-        let Some(set) = par2::build_set(&scans)? else {
+        let Some(set) = par2::build_set(&self.scans)? else {
             if let Some(volumes) = par2::take_volumes(&mut self.skipped, 1) {
                 return Ok(Some(PostOutcome::NeedRecoveryVolumes {
                     volumes,
                     shortfall: 1,
                 }));
             }
-            if !scans.is_empty() {
+            if !self.scans.is_empty() {
                 observe(Update::Event(JobEvent::Warning(
                     JobWarning::NoUsableRecoveryData,
                 )));
@@ -472,7 +469,6 @@ impl PostProcessor {
             .filter_map(|(id, _)| members.get(id).copied())
             .collect();
         self.par2 = Par2State::Loaded(Box::new(Recovery {
-            scans,
             set,
             members,
             report,
@@ -542,7 +538,14 @@ impl PostProcessor {
             Plan::Ready(plan) => plan,
         };
         observe(Update::Stage(Stage::Repair));
-        let stats = par2::repair(recovery, &plan, &mut self.held, &self.work.files, observe)?;
+        let stats = par2::repair(
+            recovery,
+            &self.scans,
+            &plan,
+            &mut self.held,
+            &self.work.files,
+            observe,
+        )?;
         self.report.repaired = Some(stats);
         self.report.repair += started.elapsed();
         Ok(None)

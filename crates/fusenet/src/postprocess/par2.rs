@@ -33,9 +33,6 @@ pub(super) struct Scanned {
 /// The recovery set of the post, which of the job's files belong to it, and what verification
 /// found.
 pub(super) struct Recovery {
-    /// Every PAR2 file scanned so far. [`RecoveryBlock::source`](fusenet_par2::RecoveryBlock)
-    /// is a position in this list.
-    pub(super) scans: Vec<Scanned>,
     pub(super) set: RecoverySet,
     /// The job's file that stands for each file of the set.
     pub(super) members: HashMap<FileId, usize>,
@@ -571,7 +568,8 @@ impl<'a> RepairStorage for Storage<'a> {
     }
 }
 
-/// Rebuilds what the plan says is lost, then checks the files that were damaged again.
+/// Rebuilds what the plan says is lost, from the recovery blocks of `scans`, then checks the
+/// files that were damaged again.
 ///
 /// # Errors
 ///
@@ -579,6 +577,7 @@ impl<'a> RepairStorage for Storage<'a> {
 /// [`JobError::Io`] or [`JobError::DiskFull`] when a file cannot be read or written.
 pub(super) fn repair(
     recovery: &mut Recovery,
+    scans: &[Scanned],
     plan: &RepairPlan,
     held: &mut Vec<Held>,
     files_dir: &Path,
@@ -607,8 +606,7 @@ pub(super) fn repair(
         files_dir,
         set,
         paths: paths.clone(),
-        recovery: recovery
-            .scans
+        recovery: scans
             .iter()
             .map(|scanned| held[scanned.held].path.clone())
             .collect(),
