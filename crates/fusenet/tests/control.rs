@@ -378,9 +378,17 @@ enum Stopper {
     Shutdown,
 }
 
+fn post_processing(state: JobState) -> bool {
+    matches!(
+        state,
+        JobState::Verifying | JobState::Repairing | JobState::Extracting
+    )
+}
+
 /// Runs a post that needs repair and stops it as soon as the job says it is verifying,
 /// repairing or extracting. Whatever the stop catches, the job ends in a final state that it
-/// both reports and announces. Returns whether the stop landed before the job completed.
+/// both reports and announces. Returns whether the stop caught the job in post-processing:
+/// it can also come too late, or while the job fetches recovery volumes verifying asked for.
 async fn stop_during_post_processing(stopper: Stopper) -> bool {
     let rig = Rig::plain(fixture("dod2-repair", &[])).await;
     let nzb = without_segments_containing(&rig.nzb(), &rig.ids_of(0)[2]);
@@ -397,13 +405,7 @@ async fn stop_during_post_processing(stopper: Stopper) -> bool {
         let event = patiently(events.recv())
             .await
             .expect("the job ended before post-processing");
-        let post = matches!(
-            event,
-            JobEvent::StateChanged {
-                to: JobState::Verifying | JobState::Repairing | JobState::Extracting,
-                ..
-            }
-        );
+        let post = matches!(event, JobEvent::StateChanged { to, .. } if post_processing(to));
         seen.push(event);
         if post {
             break;
@@ -442,28 +444,21 @@ async fn stop_during_post_processing(stopper: Stopper) -> bool {
             "{stopper:?}: {:?}",
             states(&seen)
         );
-        assert!(
-            matches!(
-                last.0,
-                JobState::Verifying | JobState::Repairing | JobState::Extracting
-            ),
-            "{stopper:?}: {last:?}"
-        );
         assert!(!rig.scratch.out().join("job").exists());
     }
     assert_eq!(progress.borrow().state, last.1, "{stopper:?}");
-    landed
+    landed && post_processing(last.0)
 }
 
 /// Post-processing a small post is quick, so a stop can miss it; a few tries catch it.
 async fn a_stop_during_post_processing_ends_the_job_cancelled(stopper: Stopper) {
-    let mut landed = 0;
+    let mut caught = 0;
     for _ in 0..8 {
         if stop_during_post_processing(stopper).await {
-            landed += 1;
+            caught += 1;
         }
     }
-    assert!(landed > 0, "{stopper:?} never caught post-processing");
+    assert!(caught > 0, "{stopper:?} never caught post-processing");
 }
 
 #[tokio::test]
