@@ -345,6 +345,27 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_made_file_stands_in_for_no_lost_file() {
+        let empty = [Made {
+            name: "empty.txt",
+            length: 0,
+        }];
+        let hidden = named(&["3c4d5e"]);
+        let named_payload = [lost("extra.nfo", 2)];
+        let left = unrebuilt(&named_payload, &empty, hidden.clone(), true);
+        assert_eq!(left.missing, 2, "no post carries an empty file in articles");
+
+        let same_name = [lost("empty.txt", 2)];
+        let left = unrebuilt(&same_name, &empty, hidden.clone(), true);
+        assert_eq!(left.missing, 2, "the posted empty.txt was not the set's");
+
+        let nameless = [lost("0a1b2c", 3)];
+        let left = unrebuilt(&nameless, &empty, hidden, true);
+        assert_eq!(left.missing, 0);
+        assert_eq!(left.unexplained.len(), 1);
+    }
+
+    #[test]
     fn a_made_file_gives_way_to_one_that_only_it_can_stand_in_for() {
         let made = [
             Made {
