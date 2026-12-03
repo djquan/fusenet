@@ -1651,11 +1651,7 @@ async fn dod7_an_output_the_user_filled_stays_theirs_and_the_rerun_finishes_with
     for name in ["alpha.bin", "beta.bin", "gamma.txt", "post.par2"] {
         for id in ids_of_named(&source, name) {
             if !missing.contains(&id) {
-                assert_eq!(
-                    stats.body_count(&id),
-                    1,
-                    "{id} of {name} was fetched again"
-                );
+                assert_eq!(stats.body_count(&id), 1, "{id} of {name} was fetched again");
             }
         }
     }
