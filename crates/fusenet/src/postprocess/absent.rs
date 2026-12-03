@@ -88,8 +88,7 @@ pub(super) struct Unrebuilt<'a> {
 /// states in the module's diagram.
 ///
 /// `made` holds the files repair made, `others` the names of the post's other files, held or
-/// skipped, and `set_loaded` says whether a recovery set was found. An empty made file pairs
-/// with no absent file, since no post carries an empty file in articles. An absent file is paired
+/// skipped, and `set_loaded` says whether a recovery set was found. An absent file is paired
 /// with a made one by name first: the last path component, named as it would be on disk,
 /// ignoring ASCII case. Each made file pairs with one absent file. The made files left over
 /// pair with the absent files left over that [`stand_ins`] picks.
@@ -102,7 +101,7 @@ pub(super) fn unrebuilt<'a, 'b>(
     let says = |file: &AbsentFile| NameSays::of(file.name.as_deref());
     let mut lengths = Vec::new();
     let mut by_name: HashMap<String, VecDeque<u64>> = HashMap::new();
-    for made in made.iter().filter(|made| made.length > 0) {
+    for made in made {
         match par2_file_name(made.name) {
             Some(name) => by_name
                 .entry(name.to_ascii_lowercase())
@@ -148,13 +147,21 @@ pub(super) fn unrebuilt<'a, 'b>(
 
 /// Which of the `absent` files stand in for the files of `lengths` bytes that repair made and
 /// names could not pair. Each made file stands in for one absent file that could hold it, and
-/// as many as can do. Of the pairings that pair that many, the one chosen pairs the earliest
-/// absent files, so the caller puts first the files whose names say nothing: a file whose name
-/// says payload that no made file carries is the least likely stand-in.
+/// as many as can do. An empty made file stands in only for a file whose name says nothing: a
+/// post may carry an empty file, but an absent file named as other payload is not it, and an
+/// empty file costs no article to rebuild, so the set may describe one the post never carried.
 ///
-/// An absent file that could hold a made file could hold every smaller one, so the made files,
-/// smallest first, are slots, and each absent file in turn takes the last free slot it could
-/// hold:
+/// The empty made files go first, each to a file whose name says nothing, those that could hold
+/// the fewest other made files before the rest, in NZB order among equals. A pairing that gives
+/// an empty file to one that could hold more can trade: the file that could hold fewer takes the
+/// empty file, and the other takes the slot the first held, which it could hold too. So this
+/// choice pairs no fewer.
+///
+/// Of the pairings of the other made files that pair the most, the one chosen pairs the earliest
+/// absent files, so the caller puts first the files whose names say nothing: a file whose name
+/// says payload that no made file carries is the least likely stand-in. An absent file that
+/// could hold a made file could hold every smaller one, so these made files, smallest first,
+/// are slots, and each absent file in turn takes the last free slot it could hold:
 ///
 /// ```text
 ///   made, smallest first     absent, in order    could hold    takes
@@ -164,26 +171,41 @@ pub(super) fn unrebuilt<'a, 'b>(
 /// ```
 ///
 /// Taking the last free slot leaves the earlier ones to files that could hold only those. A file
-/// finds no slot only when every slot up to its last is taken by files that could hold no later
-/// one, so it goes without exactly when it and the files chosen before it cannot all be paired.
+/// that finds no free slot could hold only taken ones. Let t be the end of the run of taken slots
+/// that starts at slot 1 and covers the last slot the file could hold. Each file that took one of
+/// slots 1 to t could hold none past t, or it would have taken slot t + 1, which is still free.
+/// So those t files and this one could hold only t slots between them, and no pairing pairs them
+/// all: a file goes without exactly when it and the files chosen before it cannot all be paired.
 fn stand_ins(absent: &[&AbsentFile], lengths: &[u64]) -> Vec<bool> {
     let mut lengths = lengths.to_vec();
     lengths.sort_unstable();
+    let empty = lengths.partition_point(|&length| length == 0);
+    let lengths = &lengths[empty..];
+    let holds = |file: &AbsentFile| lengths.partition_point(|&length| file.could_hold(length));
+
+    let mut rebuilt = vec![false; absent.len()];
+    let mut nameless: Vec<usize> = (0..absent.len())
+        .filter(|&at| NameSays::of(absent[at].name.as_deref()) == NameSays::Nothing)
+        .collect();
+    nameless.sort_by_key(|&at| holds(absent[at]));
+    for &at in nameless.iter().take(empty) {
+        rebuilt[at] = true;
+    }
+
     // Slots are numbered from 1; `free[slot]` leads, link by link, to the last free slot at or
     // before it, or to 0 when there is none.
     let mut free: Vec<usize> = (0..=lengths.len()).collect();
-    absent
-        .iter()
-        .map(|file| {
-            let last = lengths.partition_point(|&length| file.could_hold(length));
-            let slot = last_free(&mut free, last);
-            if slot == 0 {
-                return false;
-            }
+    for (file, rebuilt) in absent.iter().zip(&mut rebuilt) {
+        if *rebuilt {
+            continue;
+        }
+        let slot = last_free(&mut free, holds(file));
+        if slot != 0 {
             free[slot] = slot - 1;
-            true
-        })
-        .collect()
+            *rebuilt = true;
+        }
+    }
+    rebuilt
 }
 
 /// The last free slot at or before `slot`, shortening the links it follows.
@@ -358,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_made_file_stands_in_for_no_lost_file() {
+    fn an_empty_made_file_pairs_by_name_and_stands_in_only_for_a_file_whose_name_says_nothing() {
         let empty = [Made {
             name: "empty.txt",
             length: 0,
@@ -366,16 +388,49 @@ mod tests {
         let hidden = named(&["3c4d5e"]);
         let named_payload = [lost("extra.nfo", 2)];
         let left = unrebuilt(&named_payload, &empty, hidden.clone(), true);
-        assert_eq!(left.missing, 2, "no post carries an empty file in articles");
+        assert_eq!(left.missing, 2, "extra.nfo was not the empty file");
 
-        let same_name = [lost("empty.txt", 2)];
+        let same_name = [lost("EMPTY.TXT", 2)];
         let left = unrebuilt(&same_name, &empty, hidden.clone(), true);
-        assert_eq!(left.missing, 2, "the posted empty.txt was not the set's");
+        assert_eq!(left.missing, 0);
 
         let nameless = [lost("0a1b2c", 3)];
-        let left = unrebuilt(&nameless, &empty, hidden, true);
+        let left = unrebuilt(&nameless, &empty, hidden.clone(), true);
         assert_eq!(left.missing, 0);
-        assert_eq!(left.unexplained.len(), 1);
+        assert!(left.unexplained.is_empty());
+
+        let nameless = [lost("0a1b2c", 3)];
+        let left = unrebuilt(&nameless, &empty, named(&["post.par2"]), true);
+        assert_eq!(left.missing, 0, "a post that names its PAR2 files too");
+    }
+
+    #[test]
+    fn an_empty_made_file_goes_to_the_nameless_file_that_could_hold_the_fewest_others() {
+        let made = [
+            Made {
+                name: "empty.txt",
+                length: 0,
+            },
+            Made {
+                name: "beta.bin",
+                length: 70_000,
+            },
+        ];
+        let hidden = named(&["3c4d5e"]);
+        let absent = [lost("0a1b2c", 9), listed("0d0e0f", 1, 120)];
+        let left = unrebuilt(&absent, &made, hidden.clone(), true);
+        assert!(
+            left.unexplained.is_empty(),
+            "0d0e0f could hold only the empty file, so 0a1b2c takes beta.bin"
+        );
+
+        let absent = [lost("0a1b2c", 1), lost("beta.mkv", 9)];
+        let left = unrebuilt(&absent, &made, hidden, true);
+        assert_eq!(
+            left.missing, 0,
+            "beta.mkv takes beta.bin, 0a1b2c the empty file"
+        );
+        assert!(left.unexplained.is_empty());
     }
 
     #[test]
@@ -449,15 +504,20 @@ mod tests {
     }
 
     /// The stand-ins by definition: of the sets of absent files that can each be paired with a
-    /// different made file they could hold, the largest, and of those, the one that keeps the
-    /// earliest files, tried over every set and every pairing.
+    /// different made file they could be, the largest, and of those, the one that keeps the
+    /// earliest files, tried over every set and every pairing. A file could be an empty made file
+    /// only when its name says nothing.
     fn stand_ins_by_search(absent: &[&AbsentFile], lengths: &[u64]) -> Vec<bool> {
         fn pairs(set: &[&AbsentFile], lengths: &[u64], taken: &mut Vec<bool>) -> bool {
             let Some((file, rest)) = set.split_first() else {
                 return true;
             };
+            let could_be = |length: u64| {
+                file.could_hold(length)
+                    && (length > 0 || NameSays::of(file.name.as_deref()) == NameSays::Nothing)
+            };
             (0..lengths.len()).any(|made| {
-                if taken[made] || !file.could_hold(lengths[made]) {
+                if taken[made] || !could_be(lengths[made]) {
                     return false;
                 }
                 taken[made] = true;
@@ -506,6 +566,30 @@ mod tests {
             prop_assert_eq!(
                 stand_ins(&absent, &lengths),
                 stand_ins_by_search(&absent, &lengths)
+            );
+        }
+
+        #[test]
+        fn empty_made_files_pair_as_many_files_as_any_pairing_does(
+            files in proptest::collection::vec(
+                (any::<bool>(), proptest::option::of(1u64..10)),
+                0..8,
+            ),
+            lengths in proptest::collection::vec(0u64..10, 0..8),
+        ) {
+            let absent: Vec<AbsentFile> = files
+                .iter()
+                .map(|&(nameless, bytes)| AbsentFile {
+                    name: (!nameless).then(|| "extra.nfo".to_owned()),
+                    segments: 1,
+                    bytes: bytes.and_then(NonZeroU64::new),
+                })
+                .collect();
+            let absent: Vec<&AbsentFile> = absent.iter().collect();
+            let count = |rebuilt: Vec<bool>| rebuilt.into_iter().filter(|&rebuilt| rebuilt).count();
+            prop_assert_eq!(
+                count(stand_ins(&absent, &lengths)),
+                count(stand_ins_by_search(&absent, &lengths))
             );
         }
     }
