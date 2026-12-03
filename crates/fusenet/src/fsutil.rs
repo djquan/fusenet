@@ -10,9 +10,30 @@ const COPY_CHUNK: usize = 1 << 20;
 /// Moves a file to a name nobody has, and fails with `AlreadyExists` instead of replacing one
 /// that is taken. `rename` would replace it silently.
 ///
-/// It is [`link_or_copy_unless`] followed by removing the source.
+/// A hard link puts the file in place atomically, and the source name is then removed. Where
+/// hard links do not work, as on vfat and exFAT, the file is renamed into place, so a move never
+/// needs room for a second copy. Only between filesystems is it copied.
 pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    link_or_copy_unless(from, to, &|| false)?;
+    match fs::hard_link(from, to) {
+        Ok(()) => fs::remove_file(from),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => rename_into_place(from, to),
+    }
+}
+
+/// Takes `to` with an empty file, which fails if the name is taken, and renames `from` over it.
+/// Creating the file is atomic, so no one can take the name between the check and the rename.
+fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(to)?;
+    let renamed = fs::rename(from, to);
+    let Err(error) = renamed else {
+        return Ok(());
+    };
+    let _ = fs::remove_file(to);
+    if error.kind() != io::ErrorKind::CrossesDevices {
+        return Err(error);
+    }
+    copy_into_place(from, to, &|| false)?;
     fs::remove_file(from)
 }
 
@@ -178,6 +199,52 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"new");
         assert_eq!(fs::metadata(dir.join("b")).unwrap().len(), size);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_rename_path_moves_to_a_free_name_and_refuses_a_taken_one() {
+        let dir = scratch("rename");
+        fs::write(dir.join("a"), b"data").unwrap();
+        rename_into_place(&dir.join("a"), &dir.join("b")).unwrap();
+        assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
+        assert!(!dir.join("a").exists());
+
+        fs::write(dir.join("c"), b"new").unwrap();
+        let error = rename_into_place(&dir.join("c"), &dir.join("b")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
+        assert_eq!(fs::read(dir.join("c")).unwrap(), b"new");
+
+        let error = rename_into_place(&dir.join("nope"), &dir.join("d")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!dir.join("d").exists(), "the name it took is given back");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Needs `/dev/shm` on another filesystem than the temporary directory, as on most Linux
+    /// systems; elsewhere it returns.
+    #[cfg(unix)]
+    #[test]
+    fn a_move_between_filesystems_copies_and_removes_the_source() {
+        use std::os::unix::fs::MetadataExt;
+        let shm = Path::new("/dev/shm");
+        let dir = scratch("across");
+        let device = |path: &Path| fs::metadata(path).map(|meta| meta.dev()).ok();
+        if device(shm).is_none() || device(shm) == device(&dir) {
+            fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        let from = shm.join(format!("fusenet-fsutil-{}-across", std::process::id()));
+        fs::write(&from, b"data").unwrap();
+        move_file(&from, &dir.join("b")).unwrap();
+        assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
+        assert!(!from.exists());
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["b"], "no temporary file is left behind");
         fs::remove_dir_all(&dir).unwrap();
     }
 
