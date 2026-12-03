@@ -7,7 +7,7 @@ use super::support::{Rig, bad_slices, expected, failure, finished, hashes, names
 use crate::error::{JobError, RepairFailure};
 use crate::events::JobEvent;
 use crate::options::PostProcess;
-use crate::postprocess::{NameSays, PostOutcome, Stage};
+use crate::postprocess::{PostOutcome, Stage};
 
 /// The posted sizes of dod2-repair's files and the geometry the README states for them.
 const ALPHA: usize = 150_000;
@@ -237,7 +237,7 @@ fn index_lost(rig: &mut Rig) {
     for name in PAYLOAD {
         rig.add(DOD2, name);
     }
-    rig.lose(1, NameSays::Par2);
+    rig.lose("post.par2", 1);
     rig.skip(DOD2, "post.vol03+4.par2", 4);
     rig.skip(DOD2, "post.vol00+1.par2", 1);
     rig.skip(DOD2, "post.vol01+2.par2", 2);
@@ -349,7 +349,7 @@ fn a_par2_file_is_read_once_however_many_rounds_the_stand_in_search_takes() {
 fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lacks_it() {
     let mut rig = Rig::new("obfuscated-index-lost");
     rig.add_case_except(DOD2, &["post.par2"]);
-    rig.lose(1, NameSays::Nothing);
+    rig.lose("0a1b2c", 1);
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(
         hashes(&done.results),
@@ -359,7 +359,7 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
 
     let mut rig = Rig::new("obfuscated-member-lost");
     rig.add_case_except(DOD2, &["alpha.bin"]);
-    rig.lose(15, NameSays::Nothing);
+    rig.lose("3d4e5f", 15);
     match failure(rig.run(PostProcess::Unpack).0) {
         JobError::Unrepairable { needed, available } => assert_eq!((needed, available), (19, 15)),
         other => panic!("{other:?}"),
@@ -367,7 +367,7 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
 
     let mut rig = Rig::new("named-extra-lost");
     rig.add_case(DOD2);
-    rig.lose(2, NameSays::Payload);
+    rig.lose("extra.nfo", 2);
     match failure(rig.run(PostProcess::Unpack).0) {
         JobError::Incomplete {
             missing_segments, ..
@@ -380,7 +380,7 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
 fn a_member_named_as_payload_that_the_download_got_nothing_of_is_rebuilt_and_the_job_completes() {
     let mut rig = Rig::new("named-member-lost");
     rig.add_case_except(DOD2, &["beta.bin"]);
-    rig.lose(9, NameSays::Payload);
+    rig.lose("beta.bin", 9);
     let done = finished(rig.run(PostProcess::Unpack).0);
     assert_eq!(hashes(&done.results), expected(DOD2));
 }

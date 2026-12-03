@@ -63,6 +63,11 @@ impl Recovery {
         u32::try_from(damaged).unwrap_or(u32::MAX)
     }
 
+    /// Whether the set describes a file called `name`.
+    pub(super) fn names(&self, name: Option<&str>) -> bool {
+        name.is_some_and(|name| self.set.files.iter().any(|file| file.name == name))
+    }
+
     /// Recovery blocks in the volumes read so far.
     pub(super) fn blocks_found(&self) -> u32 {
         u32::try_from(self.set.recovery_blocks.len()).unwrap_or(u32::MAX)

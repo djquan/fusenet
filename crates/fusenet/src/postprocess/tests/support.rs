@@ -25,6 +25,7 @@ use crate::report::SkippedFile;
 use crate::segments::SegRef;
 use crate::workdir::WorkDir;
 use crate::writer;
+use fusenet_nzb::FileKind;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -308,9 +309,18 @@ impl Rig {
             .unwrap()
     }
 
-    /// A file of `segments` articles the download got nothing of, whose NZB name says `name`.
-    pub(super) fn lose(&mut self, segments: u32, name: NameSays) {
-        self.absent.push(AbsentFile { segments, name });
+    /// A file of `segments` articles the download got nothing of, which the NZB calls `name`.
+    pub(super) fn lose(&mut self, name: &str, segments: u32) {
+        let kind = if name.to_ascii_lowercase().ends_with(".par2") {
+            FileKind::Par2Index
+        } else {
+            FileKind::Payload
+        };
+        self.absent.push(AbsentFile {
+            segments,
+            name: Some(name.to_owned()),
+            says: NameSays::of(kind, Some(name)),
+        });
     }
 
     /// Zeroes a byte range of a file, as the assembler leaves a missing article, and counts one

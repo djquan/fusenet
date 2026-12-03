@@ -118,13 +118,14 @@ impl Scheduler {
                     missing_segments: self.lost_segments(file),
                     hashes: output.hashes.clone(),
                 }),
-                None => absent.push(AbsentFile {
-                    segments: entry.segments.saturating_add(entry.gaps),
-                    name: NameSays::of(
-                        plan.nzb.files[position].kind,
-                        plan.nzb.files[position].name_guess.as_deref(),
-                    ),
-                }),
+                None => {
+                    let nzb = &plan.nzb.files[position];
+                    absent.push(AbsentFile {
+                        segments: entry.segments.saturating_add(entry.gaps),
+                        name: nzb.name_guess.clone(),
+                        says: NameSays::of(nzb.kind, nzb.name_guess.as_deref()),
+                    });
+                }
             }
         }
         PostInput {

@@ -149,7 +149,9 @@ impl NameSays {
 pub(crate) struct AbsentFile {
     /// Segments it lacks.
     pub(crate) segments: u32,
-    pub(crate) name: NameSays,
+    /// The name the NZB's subject suggests, if it suggests one.
+    pub(crate) name: Option<String>,
+    pub(crate) says: NameSays,
 }
 
 /// What post-processing works on.
@@ -557,20 +559,25 @@ impl PostProcessor {
     ///
     /// A file the download got nothing of is missing payload when its name says it is payload.
     /// With no recovery set, a name that says nothing counts too, since nothing else speaks for
-    /// the file. With a set, repair has made every file the set describes by now, and a name
-    /// that says nothing may be one of the set's PAR2 files under an obfuscated name.
+    /// the file. With a set, repair has made every file the set describes by now, so only a
+    /// file the set does not name is missing, and a name that says nothing may be one of the
+    /// set's PAR2 files under an obfuscated name.
     fn check_every_file_is_vouched_for(&self) -> Result<(), JobError> {
-        let (covered, payload): (HashSet<usize>, &[NameSays]) = match &self.par2 {
-            Par2State::Loaded(recovery) => (
-                recovery.members.values().copied().collect(),
-                &[NameSays::Payload],
-            ),
-            _ => (HashSet::new(), &[NameSays::Payload, NameSays::Nothing]),
+        let recovery = match &self.par2 {
+            Par2State::Loaded(recovery) => Some(recovery),
+            _ => None,
         };
+        let covered: HashSet<usize> = recovery
+            .map(|recovery| recovery.members.values().copied().collect())
+            .unwrap_or_default();
         let absent = self
             .absent
             .iter()
-            .filter(|absent| payload.contains(&absent.name))
+            .filter(|absent| match (absent.says, recovery) {
+                (NameSays::Par2, _) | (NameSays::Nothing, Some(_)) => false,
+                (NameSays::Payload, Some(recovery)) => !recovery.names(absent.name.as_deref()),
+                (NameSays::Payload | NameSays::Nothing, None) => true,
+            })
             .fold(0u32, |sum, absent| sum.saturating_add(absent.segments));
         let missing = self
             .held
