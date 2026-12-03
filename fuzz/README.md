@@ -76,7 +76,9 @@ Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting
 is written past an entry's `unpacked_size`. Even-length inputs also pass a password, so encrypted
 headers and data are reachable. Each input runs twice: as given, and with every header CRC
 rewritten (RAR 4 and RAR 5 framing), because a mutated header otherwise dies at its checksum
-and the field parsers never see it.
+and the field parsers never see it. Each run reads the volume twice, at once and a few bytes at
+a time as a volume being downloaded gives them, and asserts that every entry ends the same way
+with the same bytes.
 
 Raw inputs can pick any PBKDF2 count up to 2^24, which costs seconds under ASAN, so expect a
 few slow units in a long run.

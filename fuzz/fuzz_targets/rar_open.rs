@@ -1,6 +1,6 @@
 #![no_main]
 
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use fusenet_rar::{Archive, OpenOptions, VolumeSet};
 use libfuzzer_sys::fuzz_target;
@@ -13,6 +13,7 @@ const OUTPUT_LIMIT: u64 = 16 << 20;
 struct Bounded {
     limit: u64,
     written: u64,
+    crc: crc32fast::Hasher,
 }
 
 impl Write for Bounded {
@@ -22,6 +23,7 @@ impl Write for Bounded {
         if self.written > OUTPUT_LIMIT {
             return Err(std::io::Error::other("output limit"));
         }
+        self.crc.update(buf);
         Ok(buf.len())
     }
 
@@ -30,25 +32,62 @@ impl Write for Bounded {
     }
 }
 
-fn exercise(data: &[u8], password: Option<&str>) {
+/// A volume that hands out its bytes a few at a time, as one still being downloaded does.
+struct Trickle {
+    bytes: Cursor<Vec<u8>>,
+    seed: u64,
+}
+
+impl Read for Trickle {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let piece = 1 + (self.bytes.position().wrapping_mul(31) ^ self.seed) % 37;
+        let n = out.len().min(usize::try_from(piece).unwrap_or(1));
+        self.bytes.read(&mut out[..n])
+    }
+}
+
+impl Seek for Trickle {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.bytes.seek(to)
+    }
+}
+
+/// What extracting each entry gave: whether it ended well, and how many bytes it wrote with
+/// their CRC32. `None` when the archive did not open.
+fn exercise<R: Read + Seek>(volume: R, password: Option<&str>) -> Option<Vec<(bool, u64, u32)>> {
     let options = OpenOptions {
         password: password.map(str::to_owned),
         ..OpenOptions::default()
     };
-    let Ok(set) = VolumeSet::new(vec![Cursor::new(data.to_vec())], password) else {
-        return;
-    };
-    let Ok(mut archive) = Archive::open(set, &options) else {
-        return;
-    };
-    if archive.list_all().is_err() {
-        return;
-    }
+    let set = VolumeSet::new(vec![volume], password).ok()?;
+    let mut archive = Archive::open(set, &options).ok()?;
+    archive.list_all().ok()?;
+    let mut extracted = Vec::new();
     for index in 0..archive.entries().len() {
         let limit = archive.entries()[index].unpacked_size;
-        let mut sink = Bounded { limit, written: 0 };
-        let _ = archive.extract(index, &mut sink);
+        let mut sink = Bounded {
+            limit,
+            written: 0,
+            crc: crc32fast::Hasher::new(),
+        };
+        let ok = archive.extract(index, &mut sink).is_ok();
+        extracted.push((ok, sink.written, sink.crc.finalize()));
     }
+    Some(extracted)
+}
+
+/// Reading the volume all at once and a few bytes at a time give the same entries.
+fn exercise_both(data: &[u8], password: Option<&str>) {
+    let whole = exercise(Cursor::new(data.to_vec()), password);
+    let trickle = Trickle {
+        bytes: Cursor::new(data.to_vec()),
+        seed: data.first().copied().map_or(0, u64::from),
+    };
+    assert_eq!(
+        exercise(trickle, password),
+        whole,
+        "short reads changed the result"
+    );
 }
 
 fn vint(buf: &[u8], mut pos: usize, max: usize) -> Option<(u64, usize)> {
@@ -133,7 +172,7 @@ fn repair_rar4(buf: &mut [u8]) {
 fuzz_target!(|data: &[u8]| {
     // An even length also supplies a password, so encrypted headers and data are reachable.
     let password = data.len().is_multiple_of(2).then_some("fuzz");
-    exercise(data, password);
+    exercise_both(data, password);
 
     let mut repaired = data.to_vec();
     if repaired.starts_with(b"Rar!\x1A\x07\x01\x00") {
@@ -142,6 +181,6 @@ fuzz_target!(|data: &[u8]| {
         repair_rar4(&mut repaired);
     }
     if repaired != data {
-        exercise(&repaired, password);
+        exercise_both(&repaired, password);
     }
 });
