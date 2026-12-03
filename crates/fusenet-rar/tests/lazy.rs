@@ -298,8 +298,8 @@ impl Written {
     }
 }
 
-/// A volume as a download writes it: its length is known, and a read past what is written so
-/// far waits for more.
+/// A volume as a download writes it: its length is known, a read past what is written so far
+/// waits for more, and what is written comes in uneven pieces, as articles land.
 struct Growing {
     data: Vec<u8>,
     volume: usize,
@@ -318,7 +318,8 @@ impl Read for Growing {
             *self.written.waiting_at.lock().unwrap() = Some((self.volume, pos));
             bytes = self.written.grew.wait(bytes).unwrap();
         }
-        let n = out.len().min(bytes[self.volume] - pos);
+        let piece = 1 + (pos * 7919) % 97;
+        let n = out.len().min(bytes[self.volume] - pos).min(piece);
         drop(bytes);
         out[..n].copy_from_slice(&self.data[pos..pos + n]);
         self.pos += n as u64;
@@ -351,7 +352,7 @@ impl VolumeSource for GrowingSet {
 /// Once the archive waits for the first byte held back of volume 0, which it must within a
 /// few seconds, the test lets the rest in. Returns how much the archive had written by then,
 /// and the whole entry.
-fn extract_with_tails_held(case: &str, held: usize) -> (u64, Vec<u8>) {
+fn extract_with_tails_held(case: &str, held: usize, options: OpenOptions) -> (u64, Vec<u8>) {
     let all = volumes(case);
     let written = Arc::new(Written {
         bytes: Mutex::new(all.iter().map(|v| v.len() - held).collect()),
@@ -372,7 +373,7 @@ fn extract_with_tails_held(case: &str, held: usize) -> (u64, Vec<u8>) {
     let worker = thread::spawn({
         let seen = Arc::clone(&seen);
         move || {
-            let mut archive = Archive::open(source, &cap_free()).unwrap();
+            let mut archive = Archive::open(source, &options).unwrap();
             let mut out = Counting {
                 seen,
                 kept: Vec::new(),
@@ -404,7 +405,7 @@ fn the_data_of_a_volume_is_read_before_the_rest_of_the_volume_is_there() {
     // end-of-archive header that says another volume follows and 73 bytes of padding, is held
     // back.
     let case = "rar5-stored-multivolume";
-    let (early, out) = extract_with_tails_held(case, 81);
+    let (early, out) = extract_with_tails_held(case, 81, cap_free());
     assert_eq!(
         early, 883,
         "the first part was written while the volume's end was missing"
@@ -416,7 +417,25 @@ fn the_data_of_a_volume_is_read_before_the_rest_of_the_volume_is_there() {
         "rar4-stored-multivolume-part-naming",
         "rar4-ppmd-multivolume",
     ] {
-        let (_, out) = extract_with_tails_held(case, 20);
+        let (_, out) = extract_with_tails_held(case, 20, cap_free());
+        let (_, hash) = expected(case).into_iter().next().unwrap();
+        assert_eq!(sha256_hex(&out), hash, "{case}");
+    }
+}
+
+#[test]
+fn encrypted_data_that_comes_in_pieces_of_any_length_is_decrypted_right() {
+    // AES works on 16-byte blocks; the pieces are of every length up to 97 bytes, and what is
+    // held back of each volume ends in the middle of its data.
+    let options = OpenOptions {
+        password: Some("secret".to_owned()),
+        ..cap_free()
+    };
+    for case in [
+        "rar5-encrypted-multivolume",
+        "rar5-compressed-encrypted-multivolume",
+    ] {
+        let (_, out) = extract_with_tails_held(case, 200, options.clone());
         let (_, hash) = expected(case).into_iter().next().unwrap();
         assert_eq!(sha256_hex(&out), hash, "{case}");
     }
