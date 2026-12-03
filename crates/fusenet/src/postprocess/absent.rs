@@ -272,6 +272,27 @@ mod tests {
     }
 
     #[test]
+    fn of_made_files_that_share_a_name_the_lost_file_of_that_name_takes_the_longest_in_any_order() {
+        let short = Made {
+            name: "CD1/beta.bin",
+            length: 10,
+        };
+        let long = Made {
+            name: "CD2/beta.bin",
+            length: 70_000,
+        };
+        let absent = [lost("beta.bin", 9), listed("0a1b2c", 1, 20)];
+        for made in [[short, long], [long, short]] {
+            let left = unrebuilt(&absent, &made, named(&["3c4d5e"]), true);
+            assert_eq!(left.missing, 0, "{made:?}");
+            assert!(
+                left.unexplained.is_empty(),
+                "{made:?}: the short one is left over for 0a1b2c"
+            );
+        }
+    }
+
+    #[test]
     fn absent_files_that_nothing_tells_apart_stand_in_for_made_files_in_nzb_order() {
         let absent = [lost("0a1b2c", 3), lost("0d0e0f", 4), lost("101112", 5)];
         let left = unrebuilt(
