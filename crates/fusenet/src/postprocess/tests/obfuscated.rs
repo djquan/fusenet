@@ -287,6 +287,21 @@ fn a_slice_of_zeros_a_lost_article_left_pairs_nothing_even_when_one_file_of_the_
 }
 
 #[test]
+fn damaged_files_shorter_than_one_slice_are_not_padded_to_be_told_apart() {
+    let (mut set, _scratch, held) = lost_heads(&[PART1, PART2], &[PART1, PART2]);
+    set.slice_size = fusenet_par2::MAX_SLICE_SIZE;
+    let started = std::time::Instant::now();
+    let members = pair(&set, &held).unwrap();
+    let took = started.elapsed();
+    assert_eq!(members.get(&id_of(&set, PART1)), None);
+    assert_eq!(members.get(&id_of(&set, PART2)), None);
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "two files of 60 KB took {took:?} to compare with a set of 256 MiB slices"
+    );
+}
+
+#[test]
 fn a_file_is_paired_by_its_name_when_the_set_names_it_inside_a_directory() {
     let dir = fixture_dir(OBFUSCATED);
     let mut set = read_index(&dir.join(hex_of(OBFUSCATED, "post.par2"))).unwrap();
