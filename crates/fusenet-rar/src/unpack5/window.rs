@@ -314,6 +314,24 @@ mod tests {
     }
 
     #[test]
+    fn a_solid_chain_of_small_entries_regrows_the_ring_a_few_times_not_once_per_entry() {
+        let mut w = Window::new(64 << 20);
+        let entry = [7u8; 4096];
+        let mut sizes = Vec::new();
+        for _ in 0..16_384 {
+            w.reserve(entry.len() as u64).unwrap();
+            for chunk in entry.chunks(SMALL_COPY) {
+                w.put(chunk, chunk.len());
+            }
+            if sizes.last() != Some(&w.allocated()) {
+                sizes.push(w.allocated());
+            }
+        }
+        assert!(sizes.len() <= 16, "the ring was regrown {} times", sizes.len());
+        assert!(w.allocated() <= 2 * (64 << 20), "{}", w.allocated());
+    }
+
+    #[test]
     fn reset_forgets_history() {
         let mut w = Window::new(64);
         w.reserve(64).unwrap();
