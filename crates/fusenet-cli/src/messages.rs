@@ -259,7 +259,7 @@ fn usage_cases(list: &mut List) {
             error.render().to_string().trim_end(),
         );
     }
-    for rate in ["fast", "5 furlongs/s", "0", "1e400"] {
+    for rate in ["fast", "5 furlongs/s", "0", "1e400", "100Mbps"] {
         let error = parse_rate(rate).err().unwrap();
         list.failure(
             &format!("--rate {rate}"),

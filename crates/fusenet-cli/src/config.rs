@@ -529,6 +529,11 @@ pipeline_depth = 4
                 "rate",
             ),
             (
+                "rate-bits",
+                "rate_limit = \"100Mbps\"\n[[server]]\nhost = \"a\"\n",
+                "in rate_limit: `100Mbps` is megabits; rates are in bytes, so write 12.5MB/s",
+            ),
+            (
                 "ca-plain",
                 "[[server]]\nhost = \"a\"\ntls = false\nca_file = \"x.pem\"\n",
                 "tls",
@@ -636,13 +641,18 @@ pipeline_depth = 4
     fn rates_parse_with_decimal_and_binary_units() {
         let bytes = |text: &str| parse_rate(text).unwrap().bytes_per_second();
         assert_eq!(bytes("50MB/s"), 50_000_000);
-        assert_eq!(bytes("50 mb/s"), 50_000_000);
+        assert_eq!(bytes("50 mB/s"), 50_000_000);
         assert_eq!(bytes("1.5MiB/s"), 1_572_864);
         assert_eq!(bytes("800k"), 800_000);
+        assert_eq!(bytes("800K/s"), 800_000);
         assert_eq!(bytes("2GiB"), 2_147_483_648);
+        assert_eq!(bytes("2gIB"), 2_147_483_648);
         assert_eq!(bytes("1000000"), 1_000_000);
+        assert_eq!(bytes("100B/s"), 100);
         assert_eq!(bytes("100KB/s"), 100_000);
+        assert_eq!(bytes("100kBps"), 100_000);
         assert_eq!(bytes("100KiBps"), 102_400);
+        assert_eq!(bytes("5MBPS"), 5_000_000);
         for bad in [
             "",
             "MB",
@@ -652,8 +662,41 @@ pipeline_depth = 4
             "12 parsecs",
             "1.2.3MB",
             "inf",
+            "800Ki",
+            "0Mbps",
+            "4bps",
         ] {
             assert!(parse_rate(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// A link speed is quoted in bits; read as bytes it would be 8 times the rate meant.
+    #[test]
+    fn rates_in_bits_are_refused_with_the_rate_in_bytes() {
+        let cases = [
+            ("100Mbps", "megabits", "12.5MB/s", 12_500_000),
+            ("8Mb/s", "megabits", "1MB/s", 1_000_000),
+            ("50 mb/s", "megabits", "6.25MB/s", 6_250_000),
+            ("100kbps", "kilobits", "12.5KB/s", 12_500),
+            ("1Gbit/s", "gigabits", "125MB/s", 125_000_000),
+            ("2 GBits", "gigabits", "250MB/s", 250_000_000),
+            ("1Mibps", "mebibits", "128KiB/s", 131_072),
+            ("800bps", "bits", "100B/s", 100),
+            ("800b", "bits", "100B/s", 100),
+        ];
+        for (text, unit, bytes, per_second) in cases {
+            let error = parse_rate(text)
+                .err()
+                .unwrap_or_else(|| panic!("{text} parsed"));
+            assert_eq!(
+                error.to_string(),
+                format!("`{text}` is {unit}; rates are in bytes, so write {bytes}")
+            );
+            assert_eq!(
+                parse_rate(bytes).unwrap().bytes_per_second(),
+                per_second,
+                "{text}"
+            );
         }
     }
 }
