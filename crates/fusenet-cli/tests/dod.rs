@@ -677,7 +677,7 @@ async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
     }
 }
 
-/// The warning and summary line when dod3-obfuscated's index alone is lost.
+/// The warning when dod3-obfuscated's index alone is lost.
 const LOST_INDEX: &str = "1 file (1 segment) never arrived and its name gave no clue; every file the PAR2 set describes is complete, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index";
 
 /// dod3-obfuscated's index, 96f72c4a380183fa56cb8b87, under its hex name.
@@ -748,10 +748,24 @@ async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volume
     );
 
     let run = obfuscated_with_lost(&[], &[OBFUSCATED_INDEX], &[]).await;
-    assert!(
-        run.stdout().lines().any(|line| line == LOST_INDEX),
-        "{}",
-        run.stdout()
+    assert_said_once(&run, LOST_INDEX);
+}
+
+/// A human run prints `warning` once, as a warning on stderr, and the summary does not repeat it.
+fn assert_said_once(run: &Run, warning: &str) {
+    let warned = format!("warning: {warning}");
+    let said: Vec<&str> = run
+        .stderr()
+        .lines()
+        .chain(run.stdout().lines())
+        .filter(|line| line.contains(warning))
+        .collect();
+    assert_eq!(
+        said,
+        [warned.as_str()],
+        "{}\n{}",
+        run.stdout(),
+        run.stderr()
     );
 }
 
@@ -778,11 +792,9 @@ async fn dod3_lost_files_whose_names_give_no_clue_are_called_likely_par2_or_unco
         &[],
     )
     .await;
-    assert!(
-        run.stdout().lines().any(|line| line
-            == "1 file (2 segments) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover"),
-        "an index arrived, so the lost file is not called the index: {}",
-        run.stdout()
+    assert_said_once(
+        &run,
+        "1 file (2 segments) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover",
     );
 }
 
