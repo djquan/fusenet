@@ -78,6 +78,8 @@ pub(crate) enum Finished {
 pub(crate) enum Phase {
     /// It was opening a connection: nothing was asked of the server.
     Connecting,
+    /// Nothing listens at the server's address: the connection was refused.
+    Refused,
     /// It had asked for the article.
     Fetching,
 }

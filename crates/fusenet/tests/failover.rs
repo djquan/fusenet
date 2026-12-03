@@ -224,6 +224,46 @@ async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_the
     assert_eq!(missing_events(&events), 0);
 }
 
+/// Every article fails on the primary until it is penalised; the backup drops each one once.
+/// The backup has its own retries, so its second ask serves what the primary never will.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_gets_its_own_retries_after_the_primary_is_penalised() {
+    for (connections, penalty_after) in [(1u16, 3u32), (2, 5), (2, 5), (2, 5), (2, 5), (2, 5)] {
+        let mut tuning = quick();
+        tuning.penalty_after = penalty_after;
+        let source = files_source(&[("a.bin", 400_000)], 50_000);
+        let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+        let ids = probe.every_id();
+        drop(probe);
+        let drop_each = |times: u32| Faults {
+            drop_first_bodies: ids.iter().map(|id| (id.clone(), times)).collect(),
+            ..Faults::default()
+        };
+        let farm = Farm::start(
+            source,
+            vec![drop_each(1_000), drop_each(1)],
+            connections,
+            tuning,
+        )
+        .await;
+        let report = farm.run().await.0.unwrap();
+        let lost: Vec<(u32, u64, u64)> = report
+            .missing
+            .iter()
+            .map(|m| {
+                let id = &ids[m.segment.get() as usize];
+                (m.segment.get(), farm.asked(0, id), farm.asked(1, id))
+            })
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "{connections} connections, penalty after {penalty_after}; lost (segment, primary \
+             asks, backup asks): {lost:?}"
+        );
+        farm.assert_identical();
+    }
+}
+
 #[tokio::test]
 async fn a_primary_that_refuses_the_login_is_given_up_and_the_backup_does_all_of_it() {
     let farm = Farm::start(
@@ -286,7 +326,8 @@ async fn when_every_server_refuses_the_login_the_job_fails_naming_each_server() 
 }
 
 #[tokio::test]
-async fn a_primary_that_never_answers_is_given_up_after_five_failures_and_the_backup_takes_over() {
+async fn a_primary_that_never_answers_is_given_up_once_a_connection_fails_five_times_and_the_backup_takes_over()
+ {
     let farm = Farm::start(
         post(),
         vec![
@@ -311,7 +352,10 @@ async fn a_primary_that_never_answers_is_given_up_after_five_failures_and_the_ba
         "{gone:?}"
     );
     let tried = farm.servers[0].stats().connections_opened;
-    assert!((5..=8).contains(&tried), "{tried} attempts on the primary");
+    assert!(
+        (5..=15).contains(&tried),
+        "{tried} attempts on the primary: five at most on each of three connections"
+    );
     assert_eq!(farm.servers[0].stats().total_bodies(), 0);
     let lost = warnings(&events)
         .iter()

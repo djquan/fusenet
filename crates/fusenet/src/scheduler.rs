@@ -137,7 +137,8 @@ struct Slot {
     open: bool,
     /// Never given work again: the server allows fewer connections than were configured.
     parked: bool,
-    /// Failures in a row, for this connection's backoff.
+    /// Failures in a row since it last brought an answer. They set its backoff, and judge a
+    /// server that has never let a connection in.
     failures: u32,
     /// Requests it may have in flight.
     depth: usize,
