@@ -16,7 +16,7 @@ use super::ppmd::Paths;
 use super::*;
 use crate::model::{Checksum, EntryKind, Method};
 use crate::rar4;
-use crate::volume::{Encryption, RawFile};
+use crate::volume::{Encryption, Header, RawFile};
 
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rar")
@@ -43,8 +43,16 @@ pub(super) fn packed_entries(case: &str) -> Option<Vec<PackedEntry>> {
             return None;
         }
         let mut cursor = Cursor::new(&bytes[..]);
-        let parsed = rar4::parse_volume(&mut cursor, bytes.len() as u64).ok()?;
-        volumes.push((parsed.number.unwrap(), bytes, parsed.files));
+        let mut headers = rar4::Headers::new(bytes.len() as u64);
+        let mut files = Vec::new();
+        let number = loop {
+            match headers.next(&mut cursor).ok()? {
+                Header::Number(_) => {}
+                Header::File(file) => files.push(file),
+                Header::End { number, .. } => break number,
+            }
+        };
+        volumes.push((number.unwrap(), bytes, files));
     }
     volumes.sort_by_key(|v| v.0);
     let mut entries: Vec<PackedEntry> = Vec::new();

@@ -12,8 +12,8 @@ pub(crate) const CHUNK: usize = 64 * 1024;
 
 /// Every part of an entry in order, decrypted if the entry is encrypted.
 ///
-/// When the last part read so far is used up and the entry goes on in the next volume, the next
-/// volume is read here, which may mean waiting for it.
+/// When the last part read so far is used up and the entry goes on, the headers up to its next
+/// part are read here, which may mean waiting for them.
 ///
 /// Encrypted data is one CBC stream across all parts, and a part can end in the middle of an
 /// AES block, so up to 15 bytes carry from one read to the next.
@@ -68,7 +68,7 @@ impl<'a, S: VolumeSource> PackedReader<'a, S> {
                     if !self.set.is_open(self.index) {
                         return Ok(false);
                     }
-                    self.set.read_volume()?;
+                    self.set.step()?;
                 };
                 self.next_part += 1;
                 self.volume = part.volume;
