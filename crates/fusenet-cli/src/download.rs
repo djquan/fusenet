@@ -631,7 +631,7 @@ fn reason_text(reason: MissingReason) -> String {
     }
 }
 
-fn warning_kind(warning: &JobWarning) -> &'static str {
+pub fn warning_kind(warning: &JobWarning) -> &'static str {
     match warning {
         JobWarning::NzbRepaired { .. } => "nzb_repaired",
         JobWarning::UnsafeFileName { .. } => "unsafe_file_name",
