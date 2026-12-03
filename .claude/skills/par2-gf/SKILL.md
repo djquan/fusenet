@@ -86,8 +86,6 @@ is the ring axioms of carry-less multiplication modulo a polynomial. The byte ha
   tests check the spec's own list of the first eleven constants, that exactly 32768 exponents
   qualify, and that each constant has order exactly 65535 by testing `c^(65535/p) != 1` for every
   prime factor `p`.
-- `mul_acc_words` (the `u16` variant the solver uses) is not proved; `mul_acc_words_agrees_with_mul_acc`
-  and the solver's inverse tests cover it.
 - `log[0]` is unused and not checked; `mul` and `inv` never read it.
 - Loop bounds come from `#[kani::unwind]`; Kani fails the harness if a bound is too small. The
   `definition` loop runs 16 times, hence `unwind(17)`.

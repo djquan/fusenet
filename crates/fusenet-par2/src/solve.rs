@@ -10,22 +10,31 @@
 //! Every kept row is stored as `[reduced coefficients | combination]`. The combination tracks
 //! which kept equations were added up to get the reduced row. Once the coefficients are a unit
 //! vector for every column, the combinations are the rows of the inverse.
+//!
+//! Rows are kept as little-endian words, the layout repair's vector kernels work on, so each
+//! row update is the same multiply-accumulate that rebuilds the slices.
 
 use std::num::NonZeroU16;
 
 use rayon::prelude::*;
 
 use crate::gf;
+use crate::gf::kernel::{self, MulTable};
 
-/// Columns of a row handled by one parallel task.
-const COLUMNS_PER_TASK: usize = 512;
+/// Bytes of a row handled by one parallel task.
+const BYTES_PER_TASK: usize = 1024;
 
 pub(crate) struct Solver {
     columns: usize,
-    /// Kept rows, `2 * columns` words each.
-    rows: Vec<u16>,
+    /// Kept rows, `2 * columns` little-endian words each.
+    rows: Vec<u8>,
     /// The column each kept row has its leading one in.
     pivots: Vec<usize>,
+}
+
+/// The word of `row` in `column`.
+fn word(row: &[u8], column: usize) -> u16 {
+    u16::from_le_bytes([row[2 * column], row[2 * column + 1]])
 }
 
 impl Solver {
@@ -33,7 +42,7 @@ impl Solver {
     pub(crate) fn new(columns: usize) -> Self {
         Self {
             columns,
-            rows: Vec::with_capacity(columns * 2 * columns),
+            rows: Vec::with_capacity(columns * 4 * columns),
             pivots: Vec::with_capacity(columns),
         }
     }
@@ -54,38 +63,44 @@ impl Solver {
         if coefficients.len() != self.columns || self.is_full() {
             return false;
         }
-        let stride = 2 * self.columns;
-        let mut row = vec![0u16; stride];
-        row[..self.columns].copy_from_slice(coefficients);
-        row[self.columns + self.rank()] = 1;
+        let stride = 4 * self.columns;
+        let mut row = vec![0u8; stride];
+        for (bytes, coefficient) in row.as_chunks_mut::<2>().0.iter_mut().zip(coefficients) {
+            *bytes = coefficient.to_le_bytes();
+        }
+        row[2 * (self.columns + self.rank())] = 1;
 
         // Held rows are zero in each other's pivot columns, so the factor that clears pivot
         // column `p` is the coefficient the new row started with, and the clears do not
         // disturb each other.
-        let factors: Vec<u16> = self.pivots.iter().map(|&p| row[p]).collect();
+        let factors: Vec<MulTable> = self
+            .pivots
+            .iter()
+            .map(|&p| MulTable::new(word(&row, p)))
+            .collect();
         let held = &self.rows;
-        row.par_chunks_mut(COLUMNS_PER_TASK)
+        row.par_chunks_mut(BYTES_PER_TASK)
             .enumerate()
             .for_each(|(i, part)| {
-                let start = i * COLUMNS_PER_TASK;
-                for (r, &factor) in factors.iter().enumerate() {
+                let start = i * BYTES_PER_TASK;
+                for (r, factor) in factors.iter().enumerate() {
                     let from = r * stride + start;
-                    gf::mul_acc_words(part, &held[from..from + part.len()], factor);
+                    kernel::mul_acc(part, &held[from..from + part.len()], factor);
                 }
             });
 
-        let Some((pivot_column, pivot)) = row[..self.columns]
-            .iter()
-            .enumerate()
-            .find_map(|(column, &v)| NonZeroU16::new(v).map(|p| (column, p)))
+        let Some((pivot_column, pivot)) = (0..self.columns)
+            .find_map(|column| NonZeroU16::new(word(&row, column)).map(|p| (column, p)))
         else {
             return false;
         };
-        row.iter_mut().for_each(|w| *w = gf::div(*w, pivot));
+        let mut scaled = vec![0u8; stride];
+        kernel::mul_acc(&mut scaled, &row, &MulTable::new(gf::inv(pivot)));
+        let row = scaled;
 
         self.rows.par_chunks_mut(stride).for_each(|held_row| {
-            let factor = held_row[pivot_column];
-            gf::mul_acc_words(held_row, &row, factor);
+            let factor = MulTable::new(word(held_row, pivot_column));
+            kernel::mul_acc(held_row, &row, &factor);
         });
         self.rows.extend_from_slice(&row);
         self.pivots.push(pivot_column);
@@ -102,8 +117,13 @@ impl Solver {
         let n = self.columns;
         let mut inverse = vec![0u16; n * n];
         for (kept, &column) in self.pivots.iter().enumerate() {
-            let combination = &self.rows[kept * 2 * n + n..(kept + 1) * 2 * n];
-            inverse[column * n..(column + 1) * n].copy_from_slice(combination);
+            let combination = &self.rows[kept * 4 * n + 2 * n..(kept + 1) * 4 * n];
+            for (to, from) in inverse[column * n..(column + 1) * n]
+                .iter_mut()
+                .zip(combination.as_chunks::<2>().0)
+            {
+                *to = u16::from_le_bytes(*from);
+            }
         }
         Some(inverse)
     }
@@ -159,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_larger_system_than_one_parallel_task_covers_still_inverts() {
-        let n = COLUMNS_PER_TASK / 2 + 20;
+        let n = BYTES_PER_TASK / 4 + 20;
         let logs: Vec<usize> = (0..n).collect();
         let mut solver = Solver::new(n);
         let mut kept = Vec::new();
