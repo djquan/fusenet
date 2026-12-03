@@ -256,8 +256,8 @@ impl Task {
                         }
                     }
                     Err(error) => {
-                        let phase = if refused(&error) {
-                            Phase::Refused
+                        let phase = if unanswered(&error) {
+                            Phase::Unanswered
                         } else {
                             Phase::Connecting
                         };
@@ -613,10 +613,17 @@ fn late(deadline: Duration) -> ServerFailure {
     ServerFailure::Unreachable(format!("the article took longer than {deadline:?}"))
 }
 
-fn refused(error: &NntpError) -> bool {
+/// Whether nothing at the server's address answered: the connection was refused, or it timed
+/// out before a byte came back.
+fn unanswered(error: &NntpError) -> bool {
     std::error::Error::source(error)
         .and_then(|source| source.downcast_ref::<std::io::Error>())
-        .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+        .is_some_and(|io| {
+            matches!(
+                io.kind(),
+                std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::TimedOut
+            )
+        })
 }
 
 pub(crate) fn failure_from(error: &NntpError) -> ServerFailure {

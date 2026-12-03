@@ -67,8 +67,8 @@ pub(crate) struct ServerState {
     active: u16,
     /// Failures since an article last came back, connection or transfer, once it is proven.
     failures: u32,
-    /// Connections refused before it was proven, on any of its connections.
-    refusals: u32,
+    /// Connections that nothing answered before it was proven, on any of its connections.
+    unanswered: u32,
     penalty_until: Option<Instant>,
     /// Whether a run of failures has been reported yet.
     pub(crate) reported_failing: bool,
@@ -87,7 +87,7 @@ impl ServerState {
             target: connections,
             active: connections,
             failures: 0,
-            refusals: 0,
+            unanswered: 0,
             penalty_until: None,
             reported_failing: false,
             last_failure: None,
@@ -152,8 +152,9 @@ impl ServerState {
     /// A server that has never let a connection in is wrong once a connection has failed
     /// `penalty_after` times in a row, each try after its backoff. The connections a job opens
     /// at once can all be turned away by a server that is busy for a moment, and that says
-    /// nothing about the next try. Refusals are the exception: nothing listens at the address,
-    /// so `penalty_after` of them on any connections are enough.
+    /// nothing about the next try. Connections nothing answered are the exception: refused or
+    /// timed out, they say nothing is at the address, so `penalty_after` of them on any
+    /// connections are enough, and a host that is down is given up in about one timeout.
     pub(crate) fn note_failure(
         &mut self,
         failure: &ServerFailure,
@@ -164,10 +165,10 @@ impl ServerState {
     ) -> Verdict {
         self.last_failure = Some(failure.clone());
         if !self.proven {
-            if phase == Phase::Refused {
-                self.refusals += 1;
+            if phase == Phase::Unanswered {
+                self.unanswered += 1;
             }
-            return if in_a_row.max(self.refusals) >= tuning.penalty_after {
+            return if in_a_row.max(self.unanswered) >= tuning.penalty_after {
                 Verdict::Disable
             } else {
                 Verdict::Retry
@@ -384,37 +385,37 @@ mod tests {
     }
 
     #[test]
-    fn a_server_that_never_let_a_connection_in_is_disabled_after_five_refusals_on_any_connections()
+    fn a_server_that_never_let_a_connection_in_is_disabled_once_nothing_answered_five_connections()
     {
         let tuning = Tuning::default();
         let now = Instant::now();
         let mut server = server(4);
         for _ in 0..4 {
             assert_eq!(
-                server.note_failure(&down(), Phase::Refused, 1, now, &tuning),
+                server.note_failure(&down(), Phase::Unanswered, 1, now, &tuning),
                 Verdict::Retry
             );
         }
         assert_eq!(
-            server.note_failure(&down(), Phase::Refused, 1, now, &tuning),
+            server.note_failure(&down(), Phase::Unanswered, 1, now, &tuning),
             Verdict::Disable
         );
     }
 
     #[test]
-    fn refusals_after_a_server_let_a_connection_in_are_an_outage() {
+    fn unanswered_connections_after_a_server_let_one_in_are_an_outage() {
         let tuning = Tuning::default();
         let now = Instant::now();
         let mut server = server(4);
         server.note_connected();
         for _ in 0..4 {
             assert_eq!(
-                server.note_failure(&down(), Phase::Refused, 1, now, &tuning),
+                server.note_failure(&down(), Phase::Unanswered, 1, now, &tuning),
                 Verdict::Retry
             );
         }
         assert!(matches!(
-            server.note_failure(&down(), Phase::Refused, 1, now, &tuning),
+            server.note_failure(&down(), Phase::Unanswered, 1, now, &tuning),
             Verdict::Penalise(_)
         ));
     }

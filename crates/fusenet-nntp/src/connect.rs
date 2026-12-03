@@ -161,7 +161,10 @@ impl Connector {
         let address = (self.server.host.as_str(), self.server.port);
         let tcp = tokio::time::timeout(self.timeouts.connect, TcpStream::connect(address))
             .await
-            .map_err(|_| NntpError::timeout("connecting", self.timeouts.connect))?
+            .map_err(|_| {
+                let after = format!("timed out after {:?}", self.timeouts.connect);
+                NntpError::io("connecting", io::Error::new(io::ErrorKind::TimedOut, after))
+            })?
             .map_err(|error| NntpError::io("connecting", error))?;
         // Commands are tiny and the next one waits for a response, so Nagle only adds latency.
         let _ = tcp.set_nodelay(true);

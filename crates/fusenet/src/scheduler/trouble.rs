@@ -26,7 +26,7 @@ impl Scheduler {
                 backs_off = self.connection_limit(conn, server_id);
                 Setback::Abandoned
             }
-            (_, Phase::Connecting | Phase::Refused) => Setback::Abandoned,
+            (_, Phase::Connecting | Phase::Unanswered) => Setback::Abandoned,
             (_, Phase::Fetching) => Setback::Transient,
         };
         if backs_off && self.servers[at].usable() {
