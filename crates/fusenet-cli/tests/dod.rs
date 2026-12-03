@@ -564,6 +564,64 @@ async fn a_post_whose_volume_names_give_no_count_and_whose_smallest_is_lost_take
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_summary_gives_the_blocks_names_count_and_how_many_volumes_names_do_not() {
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .map(|(name, bytes)| {
+            let renamed = UNCOUNTED[2..]
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let rig = Rig::plain(fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().lines().any(|line| line
+            == "Left 4 PAR2 recovery volumes (3 blocks, plus 2 volumes whose names do not say) on the server; nothing needed them"),
+        "{}",
+        run.stdout()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn block_counts_in_names_too_large_to_add_up_in_32_bits_are_summed_whole() {
+    let huge = [
+        ("post.vol00+1.par2", "post.vol00+4294967295.par2"),
+        ("post.vol01+2.par2", "post.vol01+4294967295.par2"),
+    ];
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .map(|(name, bytes)| {
+            let renamed = huge
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let rig = Rig::plain(fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().lines().any(|line| line
+            == "Left 4 PAR2 recovery volumes (8589934602 blocks) on the server; nothing needed them"),
+        "{}",
+        run.stdout()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
     for case in ["dod3-obfuscated", "dod3-obfuscated-rar"] {
         let source = fixture_source(case, PART);
