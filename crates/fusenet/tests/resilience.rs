@@ -6,11 +6,18 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use fusenet::{JobError, JobEvent, JobWarning, MissingReason, ServerFailure, Tuning};
-use fusenet_testserver::{ArticleSource, Faults};
+use fusenet::{
+    Config, Credentials, Engine, JobError, JobEvent, JobOptions, JobReport, JobWarning,
+    MissingReason, PostProcess, ServerConfig, ServerFailure, TlsMode, Tuning,
+};
+use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
 use support::*;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 
 fn gaps(times: &[Duration]) -> Vec<Duration> {
     times.windows(2).map(|pair| pair[1] - pair[0]).collect()
@@ -397,4 +404,86 @@ async fn a_backup_hangs_up_when_the_job_has_nothing_more_for_it_and_the_primary_
     assert!(report.missing.is_empty());
     farm.assert_identical();
     assert_eq!(backup.stats().connections_opened, 1);
+}
+
+/// A port in front of `upstream` that greets its first `refuse` sessions with a `400` and
+/// hangs up, and passes every later one through.
+async fn busy_at_first(upstream: std::net::SocketAddr, refuse: u32) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(AtomicU32::new(0));
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut client, _)) = listener.accept().await else {
+                return;
+            };
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                if n < refuse {
+                    let _ = client
+                        .write_all(b"400 Service temporarily unavailable\r\n")
+                        .await;
+                    let _ = client.shutdown().await;
+                    return;
+                }
+                let mut server = TcpStream::connect(upstream).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+            });
+        }
+    });
+    port
+}
+
+/// Runs `source` from one server with ten connections, behind [`busy_at_first`].
+async fn run_behind_busy_front(source: &ArticleSource, refuse: u32) -> Result<JobReport, JobError> {
+    let server = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerSetup::new(source.clone())
+    })
+    .await
+    .unwrap();
+    let port = busy_at_first(server.addr(), refuse).await;
+    let scratch = Scratch::new("busy-front");
+    let mut setup = ServerConfig::new("127.0.0.1", port);
+    setup.tls = TlsMode::None;
+    setup.credentials = Some(Credentials::new(USER, PASSWORD));
+    setup.max_connections = 10;
+    let mut config = Config::new(vec![setup], scratch.work());
+    config.tuning = quick();
+    let engine = Engine::new(config).unwrap();
+    let options = JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..JobOptions::new(scratch.out())
+    };
+    let handle = engine
+        .submit(source.nzb("news.test").into_bytes(), options)
+        .await
+        .unwrap();
+    patiently(handle.wait()).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_busy_answers_at_the_start_does_not_give_up_a_working_server() {
+    let source = files_source(&[("a.bin", 2_000_000)], 100_000);
+    for round in 0..4 {
+        let report = run_behind_busy_front(&source, 5)
+            .await
+            .unwrap_or_else(|error| panic!("round {round}: five busy answers in one burst gave up a working server: {error:?}"));
+        assert!(report.missing.is_empty(), "round {round}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_only_ever_says_it_is_busy_ends_the_job_long_before_the_stall_limit() {
+    let started = std::time::Instant::now();
+    match run_behind_busy_front(&small_post(3), u32::MAX).await {
+        Err(JobError::AllServersFailed { failures }) => assert!(
+            matches!(failures[..], [(_, ServerFailure::Unreachable(_))]),
+            "{failures:?}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed < quick().stall_limit / 2, "{elapsed:?}");
 }
