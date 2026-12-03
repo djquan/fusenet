@@ -74,10 +74,39 @@ pub(crate) struct Attempts {
     /// The servers that have been asked and are not to be asked again. While a connection has
     /// the segment, this includes that connection's server.
     pub(crate) tried: ServerSet,
-    /// Failures that may pass, on the server now being tried, since it was last asked.
-    pub(crate) strikes: u8,
+    pub(crate) strikes: Strikes,
     /// Why the last server that was asked did not deliver it.
     pub(crate) last: Option<MissingReason>,
+}
+
+/// Failures that may pass, all on one server. A failure on another server starts the count
+/// again for that one, so each server is asked
+/// [`Tuning::transient_retries`](crate::Tuning::transient_retries) more times of its own
+/// whoever failed before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Strikes {
+    /// The position of the server they were counted on. A job has at most [`MAX_SERVERS`].
+    server: u8,
+    count: u8,
+}
+
+impl Strikes {
+    /// How many of them were on `server`.
+    fn on(self, server: ServerId) -> u8 {
+        if u32::from(self.server) == server.get() {
+            self.count
+        } else {
+            0
+        }
+    }
+
+    /// The count after one more on `server`.
+    fn add(self, server: ServerId) -> Self {
+        Self {
+            server: u8::try_from(server.get()).unwrap_or(u8::MAX),
+            count: self.on(server).saturating_add(1),
+        }
+    }
 }
 
 /// Where one segment is.
@@ -283,17 +312,13 @@ impl SegmentTable {
             let mut next = attempts;
             match setback {
                 Setback::Abandoned => next.tried = attempts.tried.without(server),
-                Setback::Answered(reason) => {
-                    next.strikes = 0;
-                    next.last = Some(reason);
-                }
-                Setback::Transient if attempts.strikes >= retries => {
-                    next.strikes = 0;
+                Setback::Answered(reason) => next.last = Some(reason),
+                Setback::Transient if attempts.strikes.on(server) >= retries => {
                     next.last = Some(MissingReason::ServerFailed);
                 }
                 Setback::Transient => {
                     next.tried = attempts.tried.without(server);
-                    next.strikes = attempts.strikes + 1;
+                    next.strikes = attempts.strikes.add(server);
                 }
             }
             Some(settle(&mut fate, next, usable))
@@ -311,7 +336,7 @@ impl SegmentTable {
             };
             let attempts = Attempts {
                 tried,
-                strikes: 0,
+                strikes: Strikes::default(),
                 last: Some(MissingReason::Outlier),
             };
             Some(settle(&mut fate, attempts, usable))
@@ -623,7 +648,7 @@ mod tests {
                 },
                 "failure {strike}"
             );
-            assert_eq!(attempts(&table, s).strikes, strike);
+            assert_eq!(attempts(&table, s).strikes.on(A), strike);
         }
         table.start(s, A).unwrap();
         let fate = table
@@ -643,11 +668,11 @@ mod tests {
         }
         let waiting = attempts(&table, s);
         assert_eq!(waiting.tried, set(&[A]));
-        assert_eq!(waiting.strikes, 0);
+        assert_eq!(waiting.strikes.on(B), 0);
         assert_eq!(waiting.last, Some(MissingReason::ServerFailed));
         table.start(s, B).unwrap();
         table.setback(s, B, Setback::Transient, 3, both).unwrap();
-        assert_eq!(attempts(&table, s).strikes, 1);
+        assert_eq!(attempts(&table, s).strikes.on(B), 1);
     }
 
     #[test]
