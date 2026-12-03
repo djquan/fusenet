@@ -19,6 +19,7 @@
 //!                   missing payload: the job is incomplete
 //! ```
 
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroU64;
 
 use fusenet_nzb::FileKind;
@@ -99,29 +100,30 @@ pub(super) fn unrebuilt<'a, 'b>(
     set_loaded: bool,
 ) -> Unrebuilt<'a> {
     let says = |file: &AbsentFile| NameSays::of(file.name.as_deref());
-    let mut made: Vec<(Option<String>, u64)> = made
-        .iter()
-        .filter(|made| made.length > 0)
-        .map(|made| (par2_file_name(made.name), made.length))
-        .collect();
+    let mut lengths = Vec::new();
+    let mut by_name: HashMap<String, VecDeque<u64>> = HashMap::new();
+    for made in made.iter().filter(|made| made.length > 0) {
+        match par2_file_name(made.name) {
+            Some(name) => by_name
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .push_back(made.length),
+            None => lengths.push(made.length),
+        }
+    }
     let mut unpaired = Vec::new();
     for file in absent.iter().filter(|file| says(file) != NameSays::Par2) {
-        let name = file.name.as_deref().and_then(par2_file_name);
-        let pair = name.and_then(|name| {
-            made.iter().position(|(made, _)| {
-                made.as_ref()
-                    .is_some_and(|made| made.eq_ignore_ascii_case(&name))
-            })
-        });
-        match pair {
-            Some(at) => {
-                made.swap_remove(at);
-            }
-            None => unpaired.push(file),
+        let paired = file
+            .name
+            .as_deref()
+            .and_then(par2_file_name)
+            .and_then(|name| by_name.get_mut(&name.to_ascii_lowercase())?.pop_front());
+        if paired.is_none() {
+            unpaired.push(file);
         }
     }
     unpaired.sort_by_key(|file| says(file) != NameSays::Nothing);
-    let lengths: Vec<u64> = made.iter().map(|&(_, length)| length).collect();
+    lengths.extend(by_name.into_values().flatten());
     let rebuilt = stand_ins(&unpaired, &lengths);
 
     let hidden = set_loaded
