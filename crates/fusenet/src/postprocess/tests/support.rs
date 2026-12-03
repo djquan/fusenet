@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroU64;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -258,11 +259,23 @@ impl Rig {
 
     /// A PAR2 volume the download did not fetch, which repair may ask for.
     pub(super) fn skip(&mut self, case: &str, name: &str, blocks: u32) -> FileIndex {
+        self.skip_counted(case, name, Some(blocks))
+    }
+
+    /// A skipped PAR2 volume whose NZB name does not say how many blocks it holds.
+    pub(super) fn skip_uncounted(&mut self, case: &str, name: &str) -> FileIndex {
+        self.skip_counted(case, name, None)
+    }
+
+    fn skip_counted(&mut self, case: &str, name: &str, blocks: Option<u32>) -> FileIndex {
         let file = self.index();
+        let estimated_bytes = fs::metadata(fixture_dir(case).join(name)).unwrap().len();
         self.skipped.push(SkippedFile {
             file,
             name_guess: Some(name.to_owned()),
             recovery_blocks: blocks,
+            estimated_bytes,
+            size_guessed: false,
         });
         self.sources
             .insert(file, (case.to_owned(), name.to_owned()));
@@ -297,13 +310,23 @@ impl Rig {
             .unwrap()
     }
 
-    /// A file of `segments` articles the download got nothing of. `par2` says whether the NZB
-    /// names it a PAR2 file.
-    pub(super) fn lose(&mut self, name: &str, segments: u32, par2: bool) {
+    /// A file of `segments` articles the download got nothing of, which the NZB calls `name`
+    /// and gives no size for.
+    pub(super) fn lose(&mut self, name: &str, segments: u32) {
         self.absent.push(AbsentFile {
             name: Some(name.to_owned()),
             segments,
-            par2,
+            bytes: None,
+        });
+    }
+
+    /// A file of `segments` articles the download got nothing of, which the NZB calls `name`
+    /// and lists at `bytes`.
+    pub(super) fn lose_sized(&mut self, name: &str, segments: u32, bytes: u64) {
+        self.absent.push(AbsentFile {
+            name: Some(name.to_owned()),
+            segments,
+            bytes: Some(NonZeroU64::new(bytes).unwrap()),
         });
     }
 

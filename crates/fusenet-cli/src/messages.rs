@@ -12,7 +12,7 @@ use clap::Parser;
 use fusenet::nzb::{InvalidSegment, ParseError, SegmentNumber, Warning};
 use fusenet::{
     ArchiveFormat, ConfigError, ExtractFailure, JobError, JobId, JobWarning, RarCorruption,
-    RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError,
+    RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError, UncoveredMissing,
 };
 
 use crate::config::{Env, load, parse_rate, start};
@@ -548,6 +548,17 @@ fn nzb_warning_cases(list: &mut List) {
             name: name.into(),
             format,
         };
+        list.line(
+            &format!("download: {warning:?}"),
+            &format!("warning: {}", crate::download::warning_text(&warning)),
+        );
+    }
+    for (files, segments, likely_index) in [(1, 1, true), (1, 3, false), (2, 5, false)] {
+        let warning = JobWarning::UncoveredSegmentsMissing(UncoveredMissing {
+            files,
+            segments,
+            likely_index,
+        });
         list.line(
             &format!("download: {warning:?}"),
             &format!("warning: {}", crate::download::warning_text(&warning)),

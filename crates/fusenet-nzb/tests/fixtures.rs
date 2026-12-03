@@ -178,9 +178,8 @@ fn realistic_multi_file(outcome: Outcome) {
     assert!(nzb.meta.tags.is_empty() && nzb.meta.other.is_empty());
     assert_eq!(nzb.warnings, []);
 
-    let volume = |first_block, blocks| FileKind::Par2Volume {
-        first_block,
-        blocks,
+    let volume = |blocks| FileKind::Par2Volume {
+        blocks: Some(blocks),
     };
     let expected = [
         (
@@ -191,19 +190,19 @@ fn realistic_multi_file(outcome: Outcome) {
         ),
         (
             "Some.Release.2024.1080p.vol000+01.par2",
-            volume(0, 1),
+            volume(1),
             2,
             851_222,
         ),
         (
             "Some.Release.2024.1080p.vol001+02.par2",
-            volume(1, 2),
+            volume(2),
             3,
             1_713_703,
         ),
         (
             "Some.Release.2024.1080p.vol003+04.par2",
-            volume(3, 4),
+            volume(4),
             5,
             3_379_204,
         ),
@@ -623,13 +622,7 @@ fn unquoted_subject(outcome: Outcome) {
         nzb.files[1].name_guess.as_deref(),
         Some("Some.Release.vol003+04.PAR2")
     );
-    assert_eq!(
-        nzb.files[1].kind,
-        FileKind::Par2Volume {
-            first_block: 3,
-            blocks: 4
-        }
-    );
+    assert_eq!(nzb.files[1].kind, FileKind::Par2Volume { blocks: Some(4) });
     assert_eq!(nzb.files[2].name_guess, None);
     assert_eq!(nzb.files[2].kind, FileKind::Payload);
 }

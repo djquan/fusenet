@@ -4,7 +4,7 @@
 
 ## Sub-features
 
-- `inspect-summary` the table lists each file with its kind, segment count, bytes, gaps and name, and totals agree with the file.
+- `inspect-summary` the table lists each file with its kind, segment count, bytes, gaps and name, and totals agree with the file. A PAR2 volume named `name.vol-NN.par2`, with no block count, is `par2-volume (blocks unknown)`, and the totals say `par2 recovery blocks: N, plus M volumes whose names do not say how many blocks`, or `par2 recovery blocks: unknown, in M volumes whose names do not say how many blocks` when no name gives a count (`scripts/uncounted.sh` asserts the table and the second form).
 - `inspect-password` a `{{password}}` in the NZB file name is counted in `passwords:` and never printed.
 - `inspect-errors` an unreadable or malformed file exits 2 with one line on stderr and nothing on stdout.
 

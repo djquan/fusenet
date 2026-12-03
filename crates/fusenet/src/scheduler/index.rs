@@ -11,7 +11,7 @@ use fusenet_par2::RecoverySet;
 
 use super::*;
 use crate::hashing::Layout;
-use crate::postprocess::{IndexFacts, read_index};
+use crate::postprocess::{IndexFacts, NameSays, read_index};
 
 /// How many files of a post are looked at to find its PAR2 index.
 const MAX_LOOKED_AT: u32 = 4096;
@@ -42,13 +42,7 @@ impl Scheduler {
             return;
         };
         let entry = &self.job.plan.nzb.files[file.index()];
-        let may_be = match entry.kind {
-            FileKind::Par2Index | FileKind::Par2Volume { .. } => true,
-            FileKind::Payload => entry
-                .name_guess
-                .as_deref()
-                .is_none_or(|name| !name.contains('.')),
-        };
+        let may_be = NameSays::of(entry.name_guess.as_deref()) != NameSays::Payload;
         if !may_be || *looked_at >= MAX_LOOKED_AT {
             return;
         }

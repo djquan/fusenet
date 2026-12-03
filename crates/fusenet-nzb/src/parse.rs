@@ -374,6 +374,7 @@ impl Builder {
                 Segment {
                     number: segment.number,
                     bytes,
+                    bytes_estimated: segment.bytes.is_none(),
                     message_id: segment.message_id,
                 }
             })
@@ -511,6 +512,46 @@ mod tests {
             assert_eq!(sizes(&nzb), [700, 700, 700, 300], "{case}");
             assert_eq!(nzb.files[0].gaps, [], "{case}");
             assert_eq!(nzb.warnings, estimated(&[2]), "{case}");
+            assert!(nzb.files[0].size_estimated(), "{case}");
+            let marked: Vec<bool> = nzb.files[0]
+                .segments
+                .iter()
+                .map(|segment| segment.bytes_estimated)
+                .collect();
+            assert_eq!(marked, [false, true, false, false], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_file_lists_every_article_only_when_its_segments_reach_the_subjects_total() {
+        let file = |subject: &str, numbers: &[u32]| {
+            let mut doc = format!(r#"<nzb><file subject="{subject}"><segments>"#);
+            for number in numbers {
+                doc.push_str(&format!(
+                    r#"<segment bytes="1" number="{number}">id{number}@x</segment>"#
+                ));
+            }
+            doc.push_str("</segments></file></nzb>");
+            parse(doc.as_bytes()).unwrap().files.remove(0)
+        };
+        assert!(file("a.bin yEnc (1/3)", &[1, 2, 3]).lists_every_article());
+        assert!(file("a.bin yEnc (1/1)", &[1]).lists_every_article());
+        for (case, subject, numbers) in [
+            ("no total", "a.bin yEnc", &[1, 2, 3][..]),
+            ("the last articles unlisted", "a.bin yEnc (1/4)", &[1, 2, 3]),
+            (
+                "an article in between unlisted",
+                "a.bin yEnc (1/3)",
+                &[1, 3],
+            ),
+            ("listed past the total", "a.bin yEnc (1/2)", &[1, 2, 3]),
+            (
+                "a total past what the document can list",
+                "a (1/4000000000)",
+                &[1],
+            ),
+        ] {
+            assert!(!file(subject, numbers).lists_every_article(), "{case}");
         }
     }
 
@@ -519,6 +560,7 @@ mod tests {
         let nzb = nzb_with_sizes(&[Some(" 42 "), Some("33554432"), Some("1")]);
         assert_eq!(sizes(&nzb), [42, MAX_SEGMENT_BYTES, 1]);
         assert_eq!(nzb.warnings, []);
+        assert!(!nzb.files[0].size_estimated());
     }
 
     #[test]

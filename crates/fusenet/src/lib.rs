@@ -57,7 +57,7 @@ pub use job::{EventReceiver, JobHandle};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
     ArchiveFormat, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive, RepairReport,
-    ServerCheck, ServerReport, SkippedFile, StageTimings,
+    ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,
 };
 pub use state::{IllegalTransition, JobState};
 pub use text::human_size;

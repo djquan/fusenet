@@ -10,6 +10,15 @@ pub fn agree(count: usize, one: &'static str, many: &'static str) -> &'static st
     if count == 1 { one } else { many }
 }
 
+/// `count` PAR2 volumes whose names do not say how many recovery blocks they hold.
+pub fn uncounted_volumes(count: usize) -> String {
+    format!(
+        "{} whose {} not say how many blocks",
+        plural(count, "volume"),
+        agree(count, "name does", "names do")
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -22,5 +31,13 @@ mod tests {
         assert_eq!(agree(0, "is", "are"), "are");
         assert_eq!(agree(1, "is", "are"), "is");
         assert_eq!(agree(7, "was", "were"), "were");
+        assert_eq!(
+            uncounted_volumes(1),
+            "1 volume whose name does not say how many blocks"
+        );
+        assert_eq!(
+            uncounted_volumes(2),
+            "2 volumes whose names do not say how many blocks"
+        );
     }
 }

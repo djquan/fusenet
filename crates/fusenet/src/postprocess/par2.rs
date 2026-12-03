@@ -33,9 +33,6 @@ pub(super) struct Scanned {
 /// The recovery set of the post, which of the job's files belong to it, and what verification
 /// found.
 pub(super) struct Recovery {
-    /// Every PAR2 file scanned so far. [`RecoveryBlock::source`](fusenet_par2::RecoveryBlock)
-    /// is a position in this list.
-    pub(super) scans: Vec<Scanned>,
     pub(super) set: RecoverySet,
     /// The job's file that stands for each file of the set.
     pub(super) members: HashMap<FileId, usize>,
@@ -388,19 +385,55 @@ pub(super) enum Plan {
     },
 }
 
-pub(super) fn skipped_blocks(skipped: &[SkippedFile]) -> u32 {
-    skipped
-        .iter()
-        .fold(0u32, |sum, file| sum.saturating_add(file.recovery_blocks))
+/// The bytes a recovery block takes in a volume beside its slice: a 64-byte packet header and
+/// the block's 4-byte exponent.
+const BLOCK_FRAMING: u64 = 68;
+
+/// The most recovery blocks a PAR2 volume of `bytes` can hold in a set of `slice_size`.
+pub(crate) fn blocks_at_most(bytes: u64, slice_size: u64) -> u32 {
+    u32::try_from(bytes / slice_size.saturating_add(BLOCK_FRAMING)).unwrap_or(u32::MAX)
 }
 
-/// Takes the cheapest skipped volumes that add `shortfall` blocks out of `skipped`.
-pub(super) fn take_volumes(
+/// The blocks a skipped volume offers: what its name says, else as many as its size in the NZB
+/// allows, a guess when the NZB guessed at that size.
+fn offered(file: &SkippedFile, slice_size: u64) -> u32 {
+    file.recovery_blocks
+        .unwrap_or_else(|| blocks_at_most(file.estimated_bytes, slice_size))
+}
+
+pub(super) fn skipped_blocks(skipped: &[SkippedFile], slice_size: u64) -> u32 {
+    skipped.iter().fold(0u32, |sum, file| {
+        sum.saturating_add(offered(file, slice_size))
+    })
+}
+
+/// Takes the cheapest skipped volumes that add `shortfall` blocks out of `skipped`. A volume
+/// whose name does not say its count may hold fewer than its size allows; once it is read, the
+/// next round asks for what is still short. One whose size the NZB guessed at may hold any
+/// number, so it is taken last, but taken before the post is called unrepairable. Of volumes
+/// that offer as many blocks, the one the NZB lists at fewer bytes is taken.
+fn take_volumes(
     skipped: &mut Vec<SkippedFile>,
     shortfall: u32,
+    slice_size: u64,
 ) -> Option<Vec<FileIndex>> {
-    let offered: Vec<u32> = skipped.iter().map(|file| file.recovery_blocks).collect();
-    let chosen = cheapest_cover(&offered, shortfall)?;
+    let mut by_size: Vec<usize> = (0..skipped.len()).collect();
+    by_size.sort_by_key(|&position| skipped[position].estimated_bytes);
+    let offered: Vec<u32> = by_size
+        .iter()
+        .map(|&position| {
+            let file = &skipped[position];
+            match file.recovery_blocks {
+                None if file.size_guessed => u32::MAX,
+                _ => offered(file, slice_size),
+            }
+        })
+        .collect();
+    let mut chosen: Vec<usize> = cheapest_cover(&offered, shortfall)?
+        .into_iter()
+        .map(|at| by_size[at])
+        .collect();
+    chosen.sort_unstable();
     let files = chosen
         .iter()
         .map(|&position| skipped[position].file)
@@ -411,6 +444,17 @@ pub(super) fn take_volumes(
     Some(files)
 }
 
+/// Takes the smallest skipped volume out of `skipped`, to stand in for an index that never
+/// came: every volume describes the set.
+pub(super) fn take_smallest(skipped: &mut Vec<SkippedFile>) -> Option<FileIndex> {
+    let position = skipped
+        .iter()
+        .enumerate()
+        .min_by_key(|(position, file)| (file.estimated_bytes, *position))?
+        .0;
+    Some(skipped.remove(position).file)
+}
+
 /// Chooses the recovery blocks for the damage, or the skipped volumes to fetch to have enough.
 ///
 /// # Errors
@@ -419,15 +463,16 @@ pub(super) fn take_volumes(
 /// short, and [`JobError::RepairFailed`] when no more blocks are on offer and the ones at hand
 /// cannot be combined, or the set is beyond what repair can solve.
 pub(super) fn plan(recovery: &Recovery, skipped: &mut Vec<SkippedFile>) -> Result<Plan, JobError> {
+    let slice_size = recovery.set.slice_size;
     match recovery.set.plan_repair(&recovery.report) {
         Ok(plan) => Ok(Plan::Ready(plan)),
         Err(RepairError::Unrepairable { needed, available }) => {
             let shortfall = needed.saturating_sub(available);
-            match take_volumes(skipped, shortfall) {
+            match take_volumes(skipped, shortfall, slice_size) {
                 Some(volumes) => Ok(Plan::Fetch { volumes, shortfall }),
                 None => Err(JobError::Unrepairable {
                     needed,
-                    available: available.saturating_add(skipped_blocks(skipped)),
+                    available: available.saturating_add(skipped_blocks(skipped, slice_size)),
                 }),
             }
         }
@@ -441,7 +486,7 @@ pub(super) fn plan(recovery: &Recovery, skipped: &mut Vec<SkippedFile>) -> Resul
                 });
             }
             let shortfall = needed.saturating_sub(rank).max(1);
-            let volumes = take_volumes(skipped, shortfall)
+            let volumes = take_volumes(skipped, shortfall, slice_size)
                 .unwrap_or_else(|| skipped.drain(..).map(|file| file.file).collect());
             Ok(Plan::Fetch { volumes, shortfall })
         }
@@ -571,7 +616,8 @@ impl<'a> RepairStorage for Storage<'a> {
     }
 }
 
-/// Rebuilds what the plan says is lost, then checks the files that were damaged again.
+/// Rebuilds what the plan says is lost, from the recovery blocks of `scans`, then checks the
+/// files that were damaged again.
 ///
 /// # Errors
 ///
@@ -579,6 +625,7 @@ impl<'a> RepairStorage for Storage<'a> {
 /// [`JobError::Io`] or [`JobError::DiskFull`] when a file cannot be read or written.
 pub(super) fn repair(
     recovery: &mut Recovery,
+    scans: &[Scanned],
     plan: &RepairPlan,
     held: &mut Vec<Held>,
     files_dir: &Path,
@@ -607,8 +654,7 @@ pub(super) fn repair(
         files_dir,
         set,
         paths: paths.clone(),
-        recovery: recovery
-            .scans
+        recovery: scans
             .iter()
             .map(|scanned| held[scanned.held].path.clone())
             .collect(),

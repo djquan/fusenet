@@ -5,7 +5,9 @@
 //! `file_renamed`, `repair_planned`, `progress`, and finally exactly one of `completed` or
 //! `failed`. A `state` event names the stage the job enters (`downloading`, `verifying`,
 //! `repairing`, `extracting`), and a `progress` event carries `stage_fraction` while one of
-//! the last three runs. Anything meant for a person goes to stderr.
+//! the last three runs. In `completed`, each `skipped` volume's `recovery_blocks` is `null`
+//! when its name does not say how many blocks it holds. Anything meant for a person goes to
+//! stderr.
 
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use fusenet::{
     DirectUnpackDiscard, Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
-    JobWarning, MissingReason, PostProcess, Progress, human_size,
+    JobWarning, MissingReason, PostProcess, Progress, UncoveredMissing, human_size,
 };
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
@@ -23,7 +25,7 @@ use crate::config::{Env, load, parse_rate, start};
 use crate::exit::{self, Failure};
 use crate::json::{Object, array};
 use crate::print_line;
-use crate::text::{agree, plural};
+use crate::text::{agree, plural, uncounted_volumes};
 
 #[derive(Debug, Args)]
 pub struct DownloadArgs {
@@ -344,11 +346,22 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         ));
     }
     if !report.skipped.is_empty() {
-        let blocks: u32 = report.skipped.iter().map(|file| file.recovery_blocks).sum();
+        let (mut blocks, mut uncounted) = (0u64, 0usize);
+        for file in &report.skipped {
+            match file.recovery_blocks {
+                Some(count) => blocks = blocks.saturating_add(u64::from(count)),
+                None => uncounted += 1,
+            }
+        }
+        let counted = plural(usize::try_from(blocks).unwrap_or(usize::MAX), "block");
         print_line(&format!(
             "Left {} ({}) on the server; nothing needed {}",
             plural(report.skipped.len(), "PAR2 recovery volume"),
-            plural(blocks as usize, "block"),
+            match (blocks, uncounted) {
+                (_, 0) => counted,
+                (0, _) => uncounted_volumes(uncounted),
+                _ => format!("{counted}, plus {}", uncounted_volumes(uncounted)),
+            },
             if report.skipped.len() == 1 {
                 "it"
             } else {
@@ -388,7 +401,12 @@ fn completed_line(
         Object::new()
             .uint("file", u64::from(file.file.get()))
             .str("name", file.name_guess.as_deref().unwrap_or(""))
-            .uint("recovery_blocks", u64::from(file.recovery_blocks))
+            .raw(
+                "recovery_blocks",
+                &file
+                    .recovery_blocks
+                    .map_or_else(|| "null".to_owned(), |blocks| blocks.to_string()),
+            )
             .finish()
     }));
     let servers = array(report.servers.iter().map(|server| {
@@ -443,6 +461,12 @@ fn completed_line(
         .raw("files", &files)
         .raw("missing", &missing)
         .uint("unlisted_segments", u64::from(report.unlisted_segments))
+        .uint(
+            "uncovered_missing_segments",
+            report
+                .uncovered_missing
+                .map_or(0, |uncovered| u64::from(uncovered.segments)),
+        )
         .uint("resumed_segments", u64::from(report.resumed_segments))
         .bool("finished_earlier", report.finished_earlier)
         .raw("skipped", &skipped)
@@ -618,6 +642,7 @@ fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::ServerPenalised { .. } => "server_penalised",
         JobWarning::ConnectionLimit { .. } => "connection_limit",
         JobWarning::NoUsableRecoveryData => "no_usable_recovery_data",
+        JobWarning::UncoveredSegmentsMissing { .. } => "uncovered_segments_missing",
         JobWarning::ArchiveLeftPacked { .. } => "archive_left_packed",
         JobWarning::EventsDropped { .. } => "events_dropped",
         _ => "unknown",
@@ -676,11 +701,34 @@ pub fn warning_text(warning: &JobWarning) -> String {
             "the PAR2 files hold no usable recovery set, so the files could not be verified"
                 .to_owned()
         }
+        JobWarning::UncoveredSegmentsMissing(uncovered) => uncovered_missing(uncovered),
         JobWarning::ArchiveLeftPacked { name, format } => format!(
             "{name} is a {format} archive; fusenet does not unpack that format, so it is in the output as it was posted"
         ),
         JobWarning::EventsDropped { count } => format!("{count} events were dropped"),
         _ => "an unknown warning".to_owned(),
+    }
+}
+
+/// The warning for files that never arrived and whose names gave no clue.
+fn uncovered_missing(uncovered: &UncoveredMissing) -> String {
+    let files = uncovered.files as usize;
+    let lost = format!(
+        "{} ({}) never arrived and {} no clue; every file the PAR2 set describes is complete",
+        plural(files, "file"),
+        plural(uncovered.segments as usize, "segment"),
+        agree(files, "its name gave", "their names gave"),
+    );
+    if uncovered.likely_index {
+        format!(
+            "{lost}, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index"
+        )
+    } else {
+        format!(
+            "{lost}, so {} likely {}, or payload the set does not cover",
+            agree(files, "it was", "they were"),
+            agree(files, "a PAR2 file", "PAR2 files"),
+        )
     }
 }
 

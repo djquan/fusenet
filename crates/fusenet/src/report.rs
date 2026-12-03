@@ -33,6 +33,12 @@ pub struct JobReport {
     /// the end its yEnc `size` gives; and one for each file whose articles overlapped or left
     /// bytes unwritten with nothing missing to explain it.
     pub unlisted_segments: u32,
+    /// Files that never arrived, whose names gave no clue, while every file the PAR2 set
+    /// describes is complete. They did not fail the job. Their segments are counted in
+    /// [`missing`](Self::missing), and the numbers the NZB leaves out of them in
+    /// [`unlisted_segments`](Self::unlisted_segments). See
+    /// [`JobWarning::UncoveredSegmentsMissing`](crate::JobWarning::UncoveredSegmentsMissing).
+    pub uncovered_missing: Option<UncoveredMissing>,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,
     /// An earlier run of the job had put every file in the output directory and died while it
@@ -138,9 +144,28 @@ pub struct SkippedFile {
     pub file: FileIndex,
     /// The name the NZB's subject suggests.
     pub name_guess: Option<String>,
-    /// PAR2 recovery blocks the file would have added. Post-processing fetches such a file
-    /// when verification finds damage it can repair.
-    pub recovery_blocks: u32,
+    /// PAR2 recovery blocks the file would have added, or `None` when its name does not say.
+    /// Post-processing fetches such a file when verification finds damage it can repair.
+    pub recovery_blocks: Option<u32>,
+    /// Its size as the NZB lists it, in encoded bytes.
+    pub estimated_bytes: u64,
+    /// The NZB left out the size of at least one of its articles, so `estimated_bytes` is in
+    /// part a guess and no bound on the file's size.
+    pub size_guessed: bool,
+}
+
+/// Files of a post that never arrived and whose names gave no clue, while every file its PAR2
+/// set describes is complete. An obfuscated post names its PAR2 files that way, so they were
+/// likely PAR2 files, but they may be payload the set does not cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UncoveredMissing {
+    /// How many files.
+    pub files: u32,
+    /// Their segments: those the NZB lists, and the numbers it leaves out.
+    pub segments: u32,
+    /// One file is lost, no PAR2 index arrived, and the NZB gives the file's size, at no more
+    /// bytes than the smallest PAR2 file that did: it was likely the index.
+    pub likely_index: bool,
 }
 
 /// A segment that is not in its file.

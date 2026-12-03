@@ -9,11 +9,16 @@
 //! The count is a lower bound. A loss only counts when it can be placed in the set by name, and
 //! articles still to come can only add damage, so a verdict of "hopeless" is never wrong. A post
 //! with obfuscated names never trips it, and is judged after the download as before.
+//!
+//! A volume whose name does not say how many blocks it holds counts for as many as its size in
+//! the NZB could hold once the slice size is known, which is at least what it holds. When the
+//! NZB left out the size of any of its articles, that size is a guess, so the volume counts
+//! for as many blocks as any loss needs.
 
 use fusenet_nzb::{FileKind, Nzb};
 
 use crate::options::PostProcess;
-use crate::postprocess::IndexFacts;
+use crate::postprocess::{IndexFacts, blocks_at_most};
 
 /// What a settled file lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +57,9 @@ fn slices_in(ranges: &[(u64, u64)], slice_size: u64) -> u64 {
 pub(super) struct FailFast {
     enabled: bool,
     available: u32,
+    /// The NZB's sizes of the volumes whose names do not say how many blocks they hold, or
+    /// `None` for one whose size the NZB guessed at.
+    uncounted: Vec<Option<u64>>,
     index: Option<IndexFacts>,
     /// Losses of files settled before the index was read.
     waiting: Vec<Loss>,
@@ -61,17 +69,27 @@ pub(super) struct FailFast {
 impl FailFast {
     /// Repair is possible only in the modes that repair.
     pub(super) fn new(nzb: &Nzb, mode: PostProcess) -> Self {
-        let available = nzb
-            .files
-            .iter()
-            .filter_map(|file| match file.kind {
-                FileKind::Par2Volume { blocks, .. } => Some(blocks),
-                _ => None,
-            })
-            .fold(0u32, u32::saturating_add);
+        let mut available = 0u32;
+        let mut uncounted = Vec::new();
+        for file in &nzb.files {
+            match file.kind {
+                FileKind::Par2Volume {
+                    blocks: Some(blocks),
+                } => available = available.saturating_add(blocks),
+                FileKind::Par2Volume { blocks: None } => {
+                    uncounted.push((!file.size_estimated()).then(|| {
+                        file.segments
+                            .iter()
+                            .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes))
+                    }))
+                }
+                FileKind::Par2Index | FileKind::Payload => {}
+            }
+        }
         Self {
-            enabled: matches!(mode, PostProcess::Repair | PostProcess::Unpack) && available > 0,
+            enabled: matches!(mode, PostProcess::Repair | PostProcess::Unpack),
             available,
+            uncounted,
             index: None,
             waiting: Vec::new(),
             needed: 0,
@@ -80,6 +98,11 @@ impl FailFast {
 
     /// The index the caller read. Returns `(needed, available)` if repair cannot work.
     pub(super) fn index_read(&mut self, index: IndexFacts) -> Option<(u32, u32)> {
+        for bytes in std::mem::take(&mut self.uncounted) {
+            self.available = self.available.saturating_add(
+                bytes.map_or(u32::MAX, |bytes| blocks_at_most(bytes, index.slice_size)),
+            );
+        }
         self.index = Some(index);
         for loss in std::mem::take(&mut self.waiting) {
             self.count(&loss);
@@ -125,9 +148,10 @@ impl FailFast {
         };
     }
 
+    /// A post with no recovery blocks is left to post-processing, which says what is missing.
     fn verdict(&self) -> Option<(u32, u32)> {
         let needed = u32::try_from(self.needed).unwrap_or(u32::MAX);
-        (needed > self.available).then_some((needed, self.available))
+        (self.available > 0 && needed > self.available).then_some((needed, self.available))
     }
 }
 
@@ -219,6 +243,80 @@ mod tests {
             None,
             "a file of another length is not the set's file"
         );
+    }
+
+    #[test]
+    fn a_volume_whose_name_gives_no_count_holds_at_most_what_its_size_allows() {
+        // A recovery block takes its slice and 68 bytes of packet framing.
+        let blocks_in = |blocks: u64| blocks * (8_000 + 68);
+        let post = |bytes: &[u64]| {
+            let mut xml = String::from("<nzb>");
+            for (position, bytes) in bytes.iter().enumerate() {
+                xml.push_str(&format!(
+                    "<file poster=\"p\" date=\"1\" subject=\"&quot;p.vol-{:02}.par2&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"{bytes}\" number=\"1\">v{position}@x</segment></segments></file>",
+                    position + 1
+                ));
+            }
+            xml.push_str("</nzb>");
+            fusenet_nzb::parse(xml.as_bytes()).unwrap()
+        };
+        let whole_a = || Loss::Whole {
+            name: "a.bin".into(),
+        };
+
+        let mut fast = FailFast::new(
+            &post(&[blocks_in(1), blocks_in(2) + 8_067]),
+            PostProcess::Unpack,
+        );
+        assert_eq!(fast.index_read(index()), None);
+        assert_eq!(fast.lost(whole_a()), Some((19, 3)));
+
+        let mut fast = FailFast::new(&post(&[blocks_in(1), blocks_in(18)]), PostProcess::Unpack);
+        assert_eq!(fast.index_read(index()), None);
+        assert_eq!(fast.lost(whole_a()), None, "19 blocks may be there");
+    }
+
+    #[test]
+    fn a_volume_whose_name_gives_no_count_and_whose_nzb_size_is_a_guess_could_hold_enough() {
+        let index = IndexFacts {
+            slice_size: 1_000_000,
+            files: vec![("a.bin".into(), 30_000_000)],
+        };
+        let segment = |number: u32, bytes: Option<u64>| {
+            let bytes = bytes.map_or_else(String::new, |bytes| format!(" bytes=\"{bytes}\""));
+            format!("<segment{bytes} number=\"{number}\">u{number}@x</segment>")
+        };
+        let post = |segments: &[String]| {
+            let xml = format!(
+                "<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol000+01.par2&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">c@x</segment></segments></file><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol-01.par2&quot; yEnc (1/2)\"><groups><group>g</group></groups><segments>{}</segments></file></nzb>",
+                segments.concat()
+            );
+            fusenet_nzb::parse(xml.as_bytes()).unwrap()
+        };
+        let whole_a = || Loss::Whole {
+            name: "a.bin".into(),
+        };
+
+        let mut fast = FailFast::new(&post(&[segment(1, Some(500_000))]), PostProcess::Unpack);
+        assert_eq!(fast.index_read(index.clone()), None);
+        assert_eq!(
+            fast.lost(whole_a()),
+            Some((30, 1)),
+            "a listed size bounds the volume"
+        );
+
+        for guessed in [
+            vec![segment(1, None)],
+            vec![segment(1, Some(500_000)), segment(2, None)],
+        ] {
+            let mut fast = FailFast::new(&post(&guessed), PostProcess::Unpack);
+            assert_eq!(fast.index_read(index.clone()), None);
+            assert_eq!(
+                fast.lost(whole_a()),
+                None,
+                "articles of any size may hide behind a guessed size"
+            );
+        }
     }
 
     #[test]

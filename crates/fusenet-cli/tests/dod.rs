@@ -454,6 +454,197 @@ async fn dod2_a_post_with_no_par2_files_is_vouched_for_by_its_articles_alone() {
     );
 }
 
+/// dod2-repair's volumes under names that give no block count, numbered by size, and no file
+/// named as the index, as some posters upload a set: `vol-01` holds 1 block, `vol-04` holds 8.
+const UNCOUNTED: [(&str, &str); 4] = [
+    ("post.vol00+1.par2", "post.vol-01.par2"),
+    ("post.vol01+2.par2", "post.vol-02.par2"),
+    ("post.vol03+4.par2", "post.vol-03.par2"),
+    ("post.vol07+8.par2", "post.vol-04.par2"),
+];
+
+/// Runs the uncounted post with `missing` (articles named by file and part) answered `430`,
+/// expecting exit 0 and the posted bytes, and returns the events and how many times the server
+/// was asked for an article of each volume.
+async fn uncounted_with_missing(missing: &[(&str, u32)]) -> (Vec<Json>, Vec<(&'static str, u64)>) {
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .filter(|(name, _)| name != "post.par2")
+        .map(|(name, bytes)| {
+            let renamed = UNCOUNTED
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let source = fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    };
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: missing
+                .iter()
+                .map(|&(name, part)| id_of(&source, name, part))
+                .collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs("dod2-repair"));
+    let fetched = UNCOUNTED
+        .iter()
+        .map(|&(_, name)| (name, rig.fetched_of(&ids_of_named(&source, name))))
+        .collect();
+    (run.events(), fetched)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_whose_volume_names_give_no_count_fetches_its_smallest_volume_as_the_index() {
+    let (events, fetched) = uncounted_with_missing(&[]).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol-01.par2", 1),
+            ("post.vol-02.par2", 0),
+            ("post.vol-03.par2", 0),
+            ("post.vol-04.par2", 0)
+        ]
+    );
+    let done = events.last().unwrap();
+    assert_eq!(
+        names(done.get("skipped")),
+        ["post.vol-02.par2", "post.vol-03.par2", "post.vol-04.par2"]
+    );
+    assert!(
+        done.get("skipped")
+            .arr()
+            .iter()
+            .all(|file| matches!(file.get("recovery_blocks"), Json::Null)),
+        "no name says how many blocks: {done:?}"
+    );
+
+    let (events, fetched) = uncounted_with_missing(&[("alpha.bin", 3)]).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol-01.par2", 1),
+            ("post.vol-02.par2", 2),
+            ("post.vol-03.par2", 0),
+            ("post.vol-04.par2", 0)
+        ],
+        "the hole needs 2 blocks: vol-01's and one more from the smallest volume after it"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("damaged_files").uint(), 1);
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_whose_volume_names_give_no_count_and_whose_smallest_is_lost_takes_the_next() {
+    let (events, fetched) =
+        uncounted_with_missing(&[("post.vol-01.par2", 1), ("alpha.bin", 3)]).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol-01.par2", 1),
+            ("post.vol-02.par2", 2),
+            ("post.vol-03.par2", 0),
+            ("post.vol-04.par2", 0)
+        ],
+        "vol-02 stands in for the lost vol-01 and holds the 2 blocks the hole needs"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_summary_gives_the_blocks_names_count_and_how_many_volumes_names_do_not() {
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .map(|(name, bytes)| {
+            let renamed = UNCOUNTED[2..]
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let rig = Rig::plain(fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().lines().any(|line| line
+            == "Left 4 PAR2 recovery volumes (3 blocks, plus 2 volumes whose names do not say how many blocks) on the server; nothing needed them"),
+        "{}",
+        run.stdout()
+    );
+
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .map(|(name, bytes)| {
+            let renamed = UNCOUNTED
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let rig = Rig::plain(fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().lines().any(|line| line
+            == "Left 4 PAR2 recovery volumes (4 volumes whose names do not say how many blocks) on the server; nothing needed them"),
+        "no name counts a block, so no count is given: {}",
+        run.stdout()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn block_counts_in_names_too_large_to_add_up_in_32_bits_are_summed_whole() {
+    let huge = [
+        ("post.vol00+1.par2", "post.vol00+4294967295.par2"),
+        ("post.vol01+2.par2", "post.vol01+4294967295.par2"),
+    ];
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .map(|(name, bytes)| {
+            let renamed = huge
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let rig = Rig::plain(fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let run = rig.download(&[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(
+        run.stdout().lines().any(|line| line
+            == "Left 4 PAR2 recovery volumes (8589934602 blocks) on the server; nothing needed them"),
+        "{}",
+        run.stdout()
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
     for case in ["dod3-obfuscated", "dod3-obfuscated-rar"] {
@@ -484,6 +675,229 @@ async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
             "{case}: no obfuscated name was renamed to a real one: {renamed:?}"
         );
     }
+}
+
+/// The warning when dod3-obfuscated's index alone is lost.
+const LOST_INDEX: &str = "1 file (1 segment) never arrived and its name gave no clue; every file the PAR2 set describes is complete, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index";
+
+/// dod3-obfuscated's index, 96f72c4a380183fa56cb8b87, under its hex name.
+const OBFUSCATED_INDEX: &str = "96f72c4a380183fa56cb8b87";
+
+/// Downloads dod3-obfuscated with `extra` posted after its files and every article of the files
+/// named in `lost` answered `430`, expecting exit 0 and the case's files.
+async fn obfuscated_with_lost(extra: &[(&str, usize)], lost: &[&str], args: &[&str]) -> Run {
+    obfuscated_with_lost_from(extra, lost, |nzb| nzb, args).await
+}
+
+/// [`obfuscated_with_lost`], from the NZB that `edit` makes of the server's.
+async fn obfuscated_with_lost_from(
+    extra: &[(&str, usize)],
+    lost: &[&str],
+    edit: impl FnOnce(String) -> String,
+    args: &[&str],
+) -> Run {
+    let (rig, run) = obfuscated_run(extra, lost, edit, args).await;
+    assert_eq!(run.code(), 0, "{}\n{}", run.stdout(), run.stderr());
+    assert_eq!(
+        tree_hashes(&rig.out_dir()),
+        expected_outputs("dod3-obfuscated")
+    );
+    run
+}
+
+/// Downloads dod3-obfuscated with `extra` posted after its files, every article of the files
+/// named in `lost` answered `430`, and the NZB that `edit` makes of the server's.
+async fn obfuscated_run(
+    extra: &[(&str, usize)],
+    lost: &[&str],
+    edit: impl FnOnce(String) -> String,
+    args: &[&str],
+) -> (Rig, Run) {
+    let case = "dod3-obfuscated";
+    let mut files = fixture_files(case);
+    files.extend(
+        extra
+            .iter()
+            .map(|&(name, length)| (name.to_owned(), vec![0x5a; length])),
+    );
+    let source = fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    };
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: lost
+                .iter()
+                .flat_map(|name| ids_of_named(&source, name))
+                .collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
+    std::fs::write(rig.scratch.nzb(), edit(nzb)).unwrap();
+    let run = rig.download(args).await;
+    (rig, run)
+}
+
+/// `nzb` with `edit` applied to the `<file>` element of the file it names `name`.
+fn edit_file(nzb: &str, name: &str, edit: impl FnOnce(&str) -> String) -> String {
+    let named = nzb.find(&format!("&quot;{name}&quot;")).unwrap();
+    let start = nzb[..named].rfind("<file ").unwrap();
+    let end = named + nzb[named..].find("</file>").unwrap();
+    format!("{}{}{}", &nzb[..start], edit(&nzb[start..end]), &nzb[end..])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_a_lost_file_is_not_called_the_likely_index_when_the_nzb_does_not_give_its_size() {
+    let unsized_index = |nzb: String| {
+        edit_file(&nzb, OBFUSCATED_INDEX, |file| {
+            let start = file.find("bytes=\"").unwrap() + "bytes=\"".len();
+            let end = start + file[start..].find('"').unwrap();
+            format!("{}0{}", &file[..start], &file[end..])
+        })
+    };
+    let a_second_article_unlisted = |nzb: String| {
+        edit_file(&nzb, OBFUSCATED_INDEX, |file| {
+            file.replace("(1/1)", "(1/2)")
+        })
+    };
+    for (edit, segments) in [
+        (&unsized_index as &dyn Fn(String) -> String, 1),
+        (&a_second_article_unlisted, 2),
+    ] {
+        let run = obfuscated_with_lost_from(&[], &[OBFUSCATED_INDEX], edit, &["--json"]).await;
+        let uncovered: Vec<String> = warnings_of(&run)
+            .into_iter()
+            .filter(|(kind, _)| kind == "uncovered_segments_missing")
+            .map(|(_, message)| message)
+            .collect();
+        assert_eq!(
+            uncovered,
+            [format!(
+                "1 file ({segments} segment{}) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover",
+                if segments == 1 { "" } else { "s" }
+            )]
+        );
+    }
+}
+
+/// dod3-obfuscated's beta.bin, 70,000 bytes in seven articles, under its hex name.
+const OBFUSCATED_BETA: &str = "8673782a7e8b6929747c3fce";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_a_lost_file_whose_subject_gives_no_total_is_not_known_to_be_smaller_than_its_listing()
+{
+    let beta_truncated_without_a_total = |nzb: String| {
+        edit_file(&nzb, OBFUSCATED_BETA, |file| {
+            file.replace(" yEnc (1/7)", " yEnc")
+                .lines()
+                .filter(|line| !line.contains("number=\"7\""))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    };
+    let (_rig, run) = obfuscated_run(
+        &[("extra.mkv", 200_000)],
+        &[OBFUSCATED_BETA, "extra.mkv"],
+        beta_truncated_without_a_total,
+        &["--json"],
+    )
+    .await;
+    assert_eq!(run.code(), 4, "{}\n{}", run.stdout(), run.stderr());
+    let failed = run.last_event();
+    assert_eq!(failed.get("error").str(), "incomplete");
+    assert!(
+        failed.get("message").str().starts_with("20 of "),
+        "beta.bin was rebuilt in its hex name's place, though the NZB lists six of its seven \
+         articles, so extra.mkv is what is missing: {}",
+        failed.get("message").str()
+    );
+}
+
+fn warnings_of(run: &Run) -> Vec<(String, String)> {
+    run.events()
+        .iter()
+        .filter(|event| event.event() == "warning")
+        .map(|event| {
+            (
+                event.get("kind").str().to_owned(),
+                event.get("message").str().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_an_obfuscated_post_whose_index_is_lost_is_complete_when_its_volumes_build_the_set() {
+    let run = obfuscated_with_lost(&[], &[OBFUSCATED_INDEX], &["--json"]).await;
+    let done = run.last_event();
+    assert_eq!(done.get("damaged_files").uint(), 0);
+    assert_eq!(
+        done.get("missing").arr().len(),
+        1,
+        "the index's article is still reported missing"
+    );
+    assert_eq!(done.get("uncovered_missing_segments").uint(), 1);
+    assert_eq!(
+        warnings_of(&run),
+        [(
+            "uncovered_segments_missing".to_owned(),
+            LOST_INDEX.to_owned()
+        )]
+    );
+
+    let run = obfuscated_with_lost(&[], &[OBFUSCATED_INDEX], &[]).await;
+    assert_said_once(&run, LOST_INDEX);
+}
+
+/// A human run prints `warning` once, as a warning on stderr, and the summary does not repeat it.
+fn assert_said_once(run: &Run, warning: &str) {
+    let warned = format!("warning: {warning}");
+    let said: Vec<&str> = run
+        .stderr()
+        .lines()
+        .chain(run.stdout().lines())
+        .filter(|line| line.contains(warning))
+        .collect();
+    assert_eq!(
+        said,
+        [warned.as_str()],
+        "{}\n{}",
+        run.stdout(),
+        run.stderr()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dod3_lost_files_whose_names_give_no_clue_are_called_likely_par2_or_uncovered_payload() {
+    let run = obfuscated_with_lost(
+        &[("0f1e2d3c4b5a69788796a5b4", 2 * PART)],
+        &[OBFUSCATED_INDEX, "0f1e2d3c4b5a69788796a5b4"],
+        &["--json"],
+    )
+    .await;
+    assert_eq!(run.last_event().get("uncovered_missing_segments").uint(), 3);
+    assert_eq!(
+        warnings_of(&run),
+        [(
+            "uncovered_segments_missing".to_owned(),
+            "2 files (3 segments) never arrived and their names gave no clue; every file the PAR2 set describes is complete, so they were likely PAR2 files, or payload the set does not cover".to_owned()
+        )]
+    );
+
+    let run = obfuscated_with_lost(
+        &[("0f1e2d3c4b5a69788796a5b4", 2 * PART)],
+        &["0f1e2d3c4b5a69788796a5b4"],
+        &[],
+    )
+    .await;
+    assert_said_once(
+        &run,
+        "1 file (2 segments) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover",
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

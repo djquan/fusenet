@@ -5,7 +5,7 @@ use std::time::Duration;
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
-use crate::report::ArchiveFormat;
+use crate::report::{ArchiveFormat, UncoveredMissing};
 use crate::state::JobState;
 
 /// A snapshot of a job, cheap to read at any time through
@@ -99,7 +99,9 @@ pub enum JobEvent {
     RepairPlanned {
         /// Slices to rebuild, each needing one recovery block.
         blocks_needed: u32,
-        /// Recovery blocks the post offers, downloaded or not.
+        /// Recovery blocks the post offers, downloaded or not. A volume not yet read whose name
+        /// does not say its count offers as many as its size in the NZB allows, a guess when the
+        /// NZB guessed at that size.
         blocks_available: u32,
     },
     /// A RAR set is being unpacked while the download still runs. Sent once, when the first
@@ -220,6 +222,10 @@ pub enum JobWarning {
     /// The post has PAR2 files but none holds a usable recovery set, so nothing could be
     /// verified. Per-article checksums are all that vouch for the files.
     NoUsableRecoveryData,
+    /// Files whose names gave no clue never arrived, while every file the PAR2 set describes
+    /// is complete. An obfuscated post names its PAR2 files that way, so the job still
+    /// succeeds, but if they were payload the set does not cover, the output lacks them.
+    UncoveredSegmentsMissing(UncoveredMissing),
     /// The post holds an archive in a format the engine does not unpack. It goes into the
     /// output as it was posted, and the job still succeeds.
     ArchiveLeftPacked {

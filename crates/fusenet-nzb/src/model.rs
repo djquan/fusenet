@@ -1,5 +1,7 @@
 use std::num::NonZeroU32;
 
+use crate::name::segment_total;
+
 /// A parsed NZB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nzb {
@@ -44,6 +46,22 @@ pub struct NzbFile {
     pub kind: FileKind,
 }
 
+impl NzbFile {
+    /// Whether the size of any of its articles is an estimate.
+    pub fn size_estimated(&self) -> bool {
+        self.segments.iter().any(|segment| segment.bytes_estimated)
+    }
+
+    /// Whether the subject's `(1/yy)` total says how many articles the file has and the NZB
+    /// lists every one of them. Without a total, nothing says an NZB that leaves out the
+    /// file's last articles left any out.
+    pub fn lists_every_article(&self) -> bool {
+        self.gaps.is_empty()
+            && segment_total(&self.subject)
+                .is_some_and(|total| self.segments.last().map(|s| s.number.get()) == Some(total))
+    }
+}
+
 /// The largest [`Segment::bytes`]: twice the largest decoded article fusenet accepts (16 MiB), the
 /// most yEnc's escaping makes of it. A larger `bytes` is no article's size, and believing it
 /// would stretch the article's deadline and speed-limit charge and the job's size by as much.
@@ -56,6 +74,8 @@ pub struct Segment {
     /// progress, never a file offset. When the NZB's `bytes` is broken this is an estimate, see
     /// [`Warning::EstimatedBytes`].
     pub bytes: u64,
+    /// `bytes` is an estimate, and no bound on the article's size.
+    pub bytes_estimated: bool,
     pub message_id: MessageId,
 }
 
@@ -107,10 +127,10 @@ impl MessageId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Par2Index,
-    /// `name.volNNN+MMM.par2`: `blocks` recovery blocks starting at block `first_block`.
+    /// `name.volNNN+MMM.par2` holds `Some(MMM)` recovery blocks. A name like `name.vol-07.par2`
+    /// or `name.vol7.par2` marks a volume without saying how many, and only its bytes tell.
     Par2Volume {
-        first_block: u32,
-        blocks: u32,
+        blocks: Option<u32>,
     },
     Payload,
 }

@@ -216,10 +216,35 @@ async fn a_whole_file_that_repair_rebuilds_is_not_a_missing_file_even_when_names
 }
 
 #[tokio::test]
-async fn two_whole_files_gone_where_repair_rebuilds_one_leave_one_unaccounted_for() {
+async fn a_named_file_the_download_got_nothing_of_is_rebuilt_by_repair_and_the_job_completes() {
+    let source = fixture("dod2-repair", &[]);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: ids(&source, "beta.bin").into_iter().collect(),
+            ..Faults::default()
+        },
+        false,
+        4,
+    )
+    .await;
+    let report = rig.run(PostProcess::Unpack).await.unwrap();
+    assert_eq!(report.repair.unwrap().slices_rebuilt, 9);
+    for name in ["alpha.bin", "beta.bin", "gamma.txt"] {
+        assert_eq!(sha256_file(&rig.output(name)), dod2_sha256(name), "{name}");
+    }
+}
+
+/// The extra file's name says it is payload. A name that says nothing could be a PAR2 file of
+/// the set, which an obfuscated post loses no differently.
+#[tokio::test]
+async fn of_two_files_gone_repair_rebuilds_one_and_the_one_named_payload_is_missing() {
     let mut extra = noise(78, 12_000);
     extra[0] = b'x';
-    let source = fixture("dod3-obfuscated", &[("0123456789abcdef01234567", extra)]);
+    let source = fixture(
+        "dod3-obfuscated",
+        &[("0123456789abcdef01234567.nfo", extra)],
+    );
     let beta = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/e2e/dod3-obfuscated/mapping.txt"),
@@ -229,7 +254,7 @@ async fn two_whole_files_gone_where_repair_rebuilds_one_leave_one_unaccounted_fo
     .find_map(|line| line.strip_suffix(" beta.bin").map(str::to_owned))
     .unwrap();
     let mut missing: std::collections::HashSet<String> = ids(&source, &beta).into_iter().collect();
-    missing.extend(ids(&source, "0123456789abcdef01234567"));
+    missing.extend(ids(&source, "0123456789abcdef01234567.nfo"));
     let rig = Rig::start(
         source,
         Faults {

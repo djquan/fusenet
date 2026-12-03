@@ -39,6 +39,7 @@
 //! out of its results go when the caller deletes the job's directory, after it has published the
 //! results, so a run that dies in between can be run again from the same files.
 
+mod absent;
 mod classify;
 mod direct;
 mod extract;
@@ -47,26 +48,28 @@ mod par2;
 mod volumes;
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet_par2::RepairStats;
 
+pub(crate) use self::absent::{AbsentFile, NameSays};
 use self::classify::Signature;
 pub(crate) use self::direct::{
     Arrival as DirectArrival, Bound, DirectPlan, DirectUnpack, Permits as DirectPermits,
     Place as DirectPlace, Settings as DirectSettings,
 };
 use self::extract::Claims;
-pub(crate) use self::par2::{IndexFacts, read_index};
+pub(crate) use self::par2::{IndexFacts, blocks_at_most, read_index};
 use self::par2::{Plan, Recovery, Scanned};
 use crate::error::JobError;
 use crate::events::{DirectUnpackDiscard, JobEvent, JobWarning};
 use crate::hashing::WrittenHashes;
 use crate::ids::FileIndex;
 use crate::options::PostProcess;
-use crate::report::{PackedArchive, SkippedFile};
+use crate::report::{PackedArchive, SkippedFile, UncoveredMissing};
 use crate::state::JobState;
 use crate::workdir::WorkDir;
 
@@ -121,18 +124,6 @@ pub(crate) struct DownloadedFile {
     pub(crate) missing_segments: u32,
     /// Its PAR2 slice hashes, if the download made them as it wrote the file.
     pub(crate) hashes: Option<Arc<WrittenHashes>>,
-}
-
-/// A file of the post that the download got nothing of.
-#[derive(Debug, Clone)]
-pub(crate) struct AbsentFile {
-    /// The name the NZB's subject suggests, if it suggests one.
-    pub(crate) name: Option<String>,
-    /// Segments it lacks.
-    pub(crate) segments: u32,
-    /// The NZB names it a PAR2 file. Repair never makes one, and losing one costs only the
-    /// recovery blocks it held, which repair counts.
-    pub(crate) par2: bool,
 }
 
 /// What post-processing works on.
@@ -191,6 +182,8 @@ pub(crate) struct PostReport {
     pub(crate) repaired: Option<RepairStats>,
     /// Archives the engine does not unpack, which are results as they are.
     pub(crate) left_packed: Vec<PackedArchive>,
+    /// Absent files whose names give no clue, which were likely PAR2 files.
+    pub(crate) uncovered_missing: Option<UncoveredMissing>,
     /// The files of at least one set are those that were made while the download ran.
     pub(crate) direct_unpack: bool,
     /// Files unpacked from archives.
@@ -296,6 +289,9 @@ pub(crate) struct PostProcessor {
     pending: Vec<DownloadedFile>,
     absent: Vec<AbsentFile>,
     skipped: Vec<SkippedFile>,
+    /// Every PAR2 file held, read once when it arrived.
+    /// [`RecoveryBlock::source`](fusenet_par2::RecoveryBlock) is a position in this list.
+    scans: Vec<Scanned>,
     par2: Par2State,
     /// Where files in the PAR2 set were found damaged by the first verification.
     damaged: HashSet<usize>,
@@ -319,6 +315,7 @@ impl PostProcessor {
             pending: input.files,
             absent: input.absent,
             skipped: input.skipped,
+            scans: Vec::new(),
             par2: Par2State::Unloaded,
             damaged: HashSet::new(),
             direct: input.direct,
@@ -367,7 +364,7 @@ impl PostProcessor {
         if let Some(outcome) = self.repair_damage(observe)? {
             return Ok(outcome);
         }
-        self.check_every_file_is_vouched_for()?;
+        self.check_every_file_is_vouched_for(observe)?;
 
         let unpacked = if self.mode == PostProcess::Unpack {
             self.unpack(observe)?
@@ -378,9 +375,9 @@ impl PostProcessor {
     }
 
     /// Takes the files that arrived since the last call into the processor: judges what they
-    /// are, and adds recovery volumes to the recovery set.
+    /// are, reads the PAR2 ones, and adds recovery volumes to a loaded recovery set.
     fn absorb(&mut self, classify: bool) -> Result<(), JobError> {
-        let mut volumes_added = false;
+        let mut par2_added = false;
         for file in std::mem::take(&mut self.pending) {
             let par2 = classify && {
                 let name = file
@@ -394,42 +391,35 @@ impl PostProcessor {
             let mut held = Held::new(Some(file.file), file.path, file.missing_segments, par2);
             held.hashes = file.hashes;
             self.held.push(held);
-            if let (true, Par2State::Loaded(recovery)) = (par2, &mut self.par2) {
+            if par2 {
                 let held = self.held.len() - 1;
-                recovery.scans.push(Scanned {
+                self.scans.push(Scanned {
                     held,
                     scan: par2::scan_file(&self.held[held].path)?,
                 });
-                volumes_added = true;
+                par2_added = true;
             }
         }
-        if let (true, Par2State::Loaded(recovery)) = (volumes_added, &mut self.par2) {
-            recovery.set = par2::build_set(&recovery.scans)?.ok_or_else(|| {
+        if let (true, Par2State::Loaded(recovery)) = (par2_added, &mut self.par2) {
+            recovery.set = par2::build_set(&self.scans)?.ok_or_else(|| {
                 JobError::Internal("the recovery set vanished when a volume arrived".into())
             })?;
         }
         Ok(())
     }
 
-    /// Reads every PAR2 file, matches the other files to the set it describes, renames the ones
-    /// a poster obfuscated, and verifies. When the PAR2 files describe no set, it asks for the
+    /// Finds the set the PAR2 files describe, matches the other files to it, renames the ones a
+    /// poster obfuscated, and verifies. When the PAR2 files describe no set, it asks for the
     /// smallest skipped volume to stand in for the index, until none is left.
     fn load(&mut self, observe: &Observe<'_>) -> Result<Option<PostOutcome>, JobError> {
-        let mut scans = Vec::new();
-        for (held, file) in self.held.iter().enumerate().filter(|(_, file)| file.par2) {
-            scans.push(Scanned {
-                held,
-                scan: par2::scan_file(&file.path)?,
-            });
-        }
-        let Some(set) = par2::build_set(&scans)? else {
-            if let Some(volumes) = par2::take_volumes(&mut self.skipped, 1) {
+        let Some(set) = par2::build_set(&self.scans)? else {
+            if let Some(volume) = par2::take_smallest(&mut self.skipped) {
                 return Ok(Some(PostOutcome::NeedRecoveryVolumes {
-                    volumes,
+                    volumes: vec![volume],
                     shortfall: 1,
                 }));
             }
-            if !scans.is_empty() {
+            if !self.scans.is_empty() {
                 observe(Update::Event(JobEvent::Warning(
                     JobWarning::NoUsableRecoveryData,
                 )));
@@ -455,7 +445,6 @@ impl PostProcessor {
             .filter_map(|(id, _)| members.get(id).copied())
             .collect();
         self.par2 = Par2State::Loaded(Box::new(Recovery {
-            scans,
             set,
             members,
             report,
@@ -499,7 +488,7 @@ impl PostProcessor {
         }
         let blocks_available = recovery
             .blocks_found()
-            .saturating_add(par2::skipped_blocks(&self.skipped));
+            .saturating_add(par2::skipped_blocks(&self.skipped, recovery.set.slice_size));
         if self.mode == PostProcess::Verify {
             return Err(JobError::Damaged {
                 files: recovery.damaged_files(),
@@ -525,30 +514,59 @@ impl PostProcessor {
             Plan::Ready(plan) => plan,
         };
         observe(Update::Stage(Stage::Repair));
-        let stats = par2::repair(recovery, &plan, &mut self.held, &self.work.files, observe)?;
+        let stats = par2::repair(
+            recovery,
+            &self.scans,
+            &plan,
+            &mut self.held,
+            &self.work.files,
+            observe,
+        )?;
         self.report.repaired = Some(stats);
         self.report.repair += started.elapsed();
         Ok(None)
     }
 
     /// A file that PAR2 does not describe is vouched for by its articles alone. If any of its
-    /// articles is missing, nothing can say whether it is right, and nothing can repair it. A
-    /// file the download got nothing of is vouched for only by a file repair made in its place.
-    /// PAR2 files are never payload, so none needs vouching for.
-    fn check_every_file_is_vouched_for(&self) -> Result<(), JobError> {
-        let covered: HashSet<usize> = match &self.par2 {
-            Par2State::Loaded(recovery) => recovery.members.values().copied().collect(),
-            _ => HashSet::new(),
+    /// articles is missing, nothing can say whether it is right, and nothing can repair it.
+    /// PAR2 files are never payload, so none needs vouching for. What became of the files the
+    /// download got nothing of is [`absent::unrebuilt`]'s to say.
+    fn check_every_file_is_vouched_for(&mut self, observe: &Observe<'_>) -> Result<(), JobError> {
+        let recovery = match &self.par2 {
+            Par2State::Loaded(recovery) => Some(recovery),
+            _ => None,
         };
-        let held = self
+        let covered: HashSet<usize> = recovery
+            .map(|recovery| recovery.members.values().copied().collect())
+            .unwrap_or_default();
+        let made: Vec<absent::Made<'_>> = recovery
+            .map(|recovery| {
+                recovery
+                    .members
+                    .iter()
+                    .filter(|&(_, &held)| self.held[held].file.is_none())
+                    .filter_map(|(id, _)| recovery.set.file(*id))
+                    .map(|file| absent::Made {
+                        name: &file.name,
+                        length: file.length,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let others = self
+            .held
+            .iter()
+            .map(|file| Some(file.name.as_str()))
+            .chain(self.skipped.iter().map(|file| file.name_guess.as_deref()));
+        let unrebuilt = absent::unrebuilt(&self.absent, &made, others, recovery.is_some());
+        let missing = self
             .held
             .iter()
             .enumerate()
             .filter(|(position, file)| !file.par2 && !covered.contains(position))
-            .fold(0u32, |sum, (_, file)| {
+            .fold(unrebuilt.missing, |sum, (_, file)| {
                 sum.saturating_add(file.missing_segments)
             });
-        let missing = held.saturating_add(self.unrebuilt_segments());
         if missing > 0 {
             return Err(JobError::Incomplete {
                 missing_segments: missing,
@@ -556,36 +574,54 @@ impl PostProcessor {
                 work_dir: self.work.root.clone(),
             });
         }
+        let Some(recovery) = recovery.filter(|_| !unrebuilt.unexplained.is_empty()) else {
+            return Ok(());
+        };
+        let uncovered = UncoveredMissing {
+            files: u32::try_from(unrebuilt.unexplained.len()).unwrap_or(u32::MAX),
+            segments: unrebuilt
+                .unexplained
+                .iter()
+                .fold(0u32, |sum, file| sum.saturating_add(file.segments)),
+            likely_index: match unrebuilt.unexplained.as_slice() {
+                [file] => self.smaller_than_any_par2_file_and_no_index_came(recovery, file)?,
+                _ => false,
+            },
+        };
+        observe(Update::Event(JobEvent::Warning(
+            JobWarning::UncoveredSegmentsMissing(uncovered),
+        )));
+        self.report.uncovered_missing = Some(uncovered);
         Ok(())
     }
 
-    /// Segments of the payload files the download got nothing of that repair did not rebuild.
-    /// An absent file is matched to a rebuilt one by name; those left over are matched one to
-    /// one, as an obfuscated post's names say nothing.
-    fn unrebuilt_segments(&self) -> u32 {
-        let mut rebuilt: Vec<String> = self
-            .held
-            .iter()
-            .filter(|file| file.file.is_none())
-            .map(Held::name)
-            .collect();
-        let mut leftover = Vec::new();
-        for absent in self.absent.iter().filter(|absent| !absent.par2) {
-            let by_name = absent
-                .name
-                .as_ref()
-                .and_then(|name| rebuilt.iter().position(|made| made == name));
-            match by_name {
-                Some(at) => {
-                    rebuilt.swap_remove(at);
-                }
-                None => leftover.push(absent.segments),
-            }
+    /// Whether `file` was likely the set's index: every PAR2 file that arrived holds recovery
+    /// blocks, so the index is not among them, and the NZB gives `file`'s size, at no more
+    /// bytes than the smallest of them, as an index is smaller than any volume of its set.
+    fn smaller_than_any_par2_file_and_no_index_came(
+        &self,
+        recovery: &Recovery,
+        file: &AbsentFile,
+    ) -> Result<bool, JobError> {
+        let index_came = (0..self.scans.len()).any(|source| {
+            !recovery
+                .set
+                .recovery_blocks
+                .iter()
+                .any(|block| block.source == source)
+        });
+        if index_came {
+            return Ok(false);
         }
-        leftover
-            .into_iter()
-            .skip(rebuilt.len())
-            .fold(0u32, u32::saturating_add)
+        let mut smallest = u64::MAX;
+        for scanned in &self.scans {
+            let path = &self.held[scanned.held].path;
+            let length = fs::metadata(path)
+                .map_err(|source| JobError::from_io(path, source))?
+                .len();
+            smallest = smallest.min(length);
+        }
+        Ok(file.bytes.is_some_and(|bytes| bytes.get() <= smallest))
     }
 
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked

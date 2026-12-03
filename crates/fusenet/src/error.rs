@@ -137,7 +137,9 @@ pub enum JobError {
         files: u32,
         /// Recovery blocks a repair would use: the lost slices.
         blocks_needed: u32,
-        /// Recovery blocks the post offers, downloaded or not.
+        /// Recovery blocks the post offers, downloaded or not. A volume not yet read whose name
+        /// does not say its count offers as many as its size in the NZB allows, a guess when the
+        /// NZB guessed at that size.
         blocks_available: u32,
     },
     /// The post does not hold enough PAR2 recovery blocks to repair the damage. The files stay
@@ -146,7 +148,9 @@ pub enum JobError {
     Unrepairable {
         /// Recovery blocks a repair would use: the lost slices.
         needed: u32,
-        /// Recovery blocks the post offers, downloaded or not.
+        /// Recovery blocks the post offers, downloaded or not. A volume not yet read whose name
+        /// does not say its count offers as many as its size in the NZB allows, a guess when the
+        /// NZB guessed at that size.
         available: u32,
     },
     /// Repair could not be completed, or its result does not verify. The files stay in the work

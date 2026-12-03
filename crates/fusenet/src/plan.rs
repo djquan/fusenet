@@ -56,15 +56,42 @@ pub(crate) struct Plan {
 impl Plan {
     /// Fetch order: the PAR2 index first (it names the files early), then the payload in NZB
     /// order, then, only when the job wants everything, the recovery volumes. Recovery volumes
-    /// the job does not fetch are recorded as skipped.
+    /// the job does not fetch are recorded as skipped. Every volume describes the set as the
+    /// index does, so a post with payload that names no index has its smallest volume fetched
+    /// in its place.
     pub(crate) fn build(nzb: Arc<Nzb>, post_process: PostProcess) -> Result<Self, SubmitError> {
         let fetch_volumes = post_process == PostProcess::DownloadOnly;
+        let bytes_of = |file: &fusenet_nzb::NzbFile| {
+            file.segments
+                .iter()
+                .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes))
+        };
+        let names_no_index = nzb
+            .files
+            .iter()
+            .all(|file| file.kind != FileKind::Par2Index);
+        let has_payload = nzb.files.iter().any(|file| file.kind == FileKind::Payload);
+        let stand_in = if names_no_index && has_payload {
+            nzb.files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| matches!(file.kind, FileKind::Par2Volume { .. }))
+                .min_by_key(|(position, file)| (bytes_of(file), *position))
+                .map(|(position, _)| position)
+        } else {
+            None
+        };
         let mut files = Vec::with_capacity(nzb.files.len());
         let (mut indexes, mut payload, mut volumes, mut skipped) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (position, file) in nzb.files.iter().enumerate() {
             let index = FileIndex::new(u32::try_from(position).unwrap_or(u32::MAX));
-            let scheduled = fetch_volumes || !matches!(file.kind, FileKind::Par2Volume { .. });
+            let kind = if stand_in == Some(position) {
+                FileKind::Par2Index
+            } else {
+                file.kind
+            };
+            let scheduled = fetch_volumes || !matches!(kind, FileKind::Par2Volume { .. });
             let last = file.segments.last().map(|segment| segment.number);
             let tail = file.gaps.iter().filter(|&&gap| Some(gap) > last).count();
             files.push(FilePlan {
@@ -72,19 +99,18 @@ impl Plan {
                 segments: u32::try_from(file.segments.len()).unwrap_or(u32::MAX),
                 gaps: u32::try_from(file.gaps.len()).unwrap_or(u32::MAX),
                 tail_gaps: u32::try_from(tail).unwrap_or(u32::MAX),
-                estimated_bytes: file
-                    .segments
-                    .iter()
-                    .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes)),
+                estimated_bytes: bytes_of(file),
                 group: file.groups.first().map(|group| Arc::from(group.as_str())),
             });
-            match file.kind {
+            match kind {
                 FileKind::Par2Index => indexes.push(index),
                 FileKind::Par2Volume { .. } if scheduled => volumes.push(index),
-                FileKind::Par2Volume { blocks, .. } => skipped.push(SkippedFile {
+                FileKind::Par2Volume { blocks } => skipped.push(SkippedFile {
                     file: index,
                     name_guess: file.name_guess.clone(),
                     recovery_blocks: blocks,
+                    estimated_bytes: bytes_of(file),
+                    size_guessed: file.size_estimated(),
                 }),
                 FileKind::Payload => payload.push(index),
             }
@@ -217,8 +243,8 @@ mod tests {
         assert_eq!(
             skipped,
             [
-                (1, 1, Some("p.vol000+01.par2")),
-                (4, 2, Some("p.vol001+02.par2"))
+                (1, Some(1), Some("p.vol000+01.par2")),
+                (4, Some(2), Some("p.vol001+02.par2"))
             ]
         );
         assert!(!plan.files[1].scheduled && plan.files[0].scheduled);
@@ -282,6 +308,36 @@ mod tests {
     }
 
     #[test]
+    fn a_post_that_names_no_index_fetches_its_smallest_volume_first_in_the_index_s_place() {
+        let skipped =
+            |plan: &Plan| -> Vec<u32> { plan.skipped.iter().map(|s| s.file.get()).collect() };
+        let uncounted = Plan::build(
+            nzb(&[
+                ("p.vol-02.par2", &[70, 70]),
+                ("a.rar", &[100]),
+                ("p.vol-01.par2", &[50]),
+                ("p.vol-03.par2", &[90, 90, 90]),
+            ]),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!(names(&uncounted), ["p.vol-01.par2", "a.rar"]);
+        assert_eq!(skipped(&uncounted), [0, 3]);
+
+        let counted = Plan::build(
+            nzb(&[
+                ("p.vol001+02.par2", &[70, 70]),
+                ("a.rar", &[100]),
+                ("p.vol000+01.par2", &[50]),
+            ]),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!(names(&counted), ["p.vol000+01.par2", "a.rar"]);
+        assert_eq!(skipped(&counted), [0]);
+    }
+
+    #[test]
     fn a_post_without_par2_skips_nothing_and_names_its_group() {
         let plan = Plan::build(nzb(&[("a.bin", &[10])]), PostProcess::Unpack).unwrap();
         assert!(plan.skipped.is_empty());
@@ -313,21 +369,26 @@ mod tests {
 
     #[test]
     fn a_file_whose_end_arrived_loses_only_the_gaps_past_its_last_listed_segment() {
-        let xml = "<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;a.bin&quot; yEnc (1/9)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">a1@x</segment><segment bytes=\"9\" number=\"4\">a4@x</segment></segments></file><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol0+1.par2&quot; yEnc (1/3)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">v1@x</segment></segments></file></nzb>";
+        let xml = "<nzb><file poster=\"p\" date=\"1\" subject=\"&quot;a.bin&quot; yEnc (1/9)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">a1@x</segment><segment bytes=\"9\" number=\"4\">a4@x</segment></segments></file><file poster=\"p\" date=\"1\" subject=\"&quot;p.vol0+1.par2&quot; yEnc (1/3)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">v1@x</segment></segments></file><file poster=\"p\" date=\"1\" subject=\"&quot;p.par2&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"9\" number=\"1\">i1@x</segment></segments></file></nzb>";
         let mut plan = Plan::build(
             Arc::new(fusenet_nzb::parse(xml.as_bytes()).unwrap()),
             PostProcess::Unpack,
         )
         .unwrap();
         assert_eq!((plan.files[0].gaps, plan.files[0].tail_gaps), (7, 5));
-        assert_eq!(plan.segments_total, 9);
+        assert_eq!(plan.segments_total, 1 + 9);
         assert_eq!(plan.end_arrived(FileIndex::new(0)), 5);
         assert_eq!((plan.files[0].gaps, plan.files[0].tail_gaps), (2, 0));
-        assert_eq!(plan.segments_total, 4, "the two holes between 1 and 4 stay");
+        assert_eq!(
+            plan.segments_total,
+            1 + 4,
+            "the two holes between 1 and 4 stay"
+        );
         assert_eq!(plan.end_arrived(FileIndex::new(0)), 0, "once");
         assert_eq!(plan.end_arrived(FileIndex::new(1)), 2);
         assert_eq!(
-            plan.segments_total, 4,
+            plan.segments_total,
+            1 + 4,
             "a skipped volume was never in the total"
         );
         assert_eq!(plan.end_arrived(FileIndex::new(9)), 0, "not in the NZB");
