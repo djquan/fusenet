@@ -19,7 +19,7 @@
 //!                   missing payload: the job is incomplete
 //! ```
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::num::NonZeroU64;
 
 use fusenet_nzb::FileKind;
@@ -90,8 +90,9 @@ pub(super) struct Unrebuilt<'a> {
 /// `made` holds the files repair made, `others` the names of the post's other files, held or
 /// skipped, and `set_loaded` says whether a recovery set was found. An absent file is paired
 /// with a made one by name first: the last path component, named as it would be on disk,
-/// ignoring ASCII case. Each made file pairs with one absent file. The made files left over
-/// pair with the absent files left over that [`stand_ins`] picks.
+/// ignoring ASCII case. Each made file pairs with one absent file, and of made files that share
+/// a name the longest pairs first, leaving the shorter, which more absent files could hold. The
+/// made files left over pair with the absent files left over that [`stand_ins`] picks.
 pub(super) fn unrebuilt<'a, 'b>(
     absent: &'a [AbsentFile],
     made: &[Made<'_>],
@@ -100,15 +101,18 @@ pub(super) fn unrebuilt<'a, 'b>(
 ) -> Unrebuilt<'a> {
     let says = |file: &AbsentFile| NameSays::of(file.name.as_deref());
     let mut lengths = Vec::new();
-    let mut by_name: HashMap<String, VecDeque<u64>> = HashMap::new();
+    let mut by_name: HashMap<String, Vec<u64>> = HashMap::new();
     for made in made {
         match par2_file_name(made.name) {
             Some(name) => by_name
                 .entry(name.to_ascii_lowercase())
                 .or_default()
-                .push_back(made.length),
+                .push(made.length),
             None => lengths.push(made.length),
         }
+    }
+    for lengths in by_name.values_mut() {
+        lengths.sort_unstable();
     }
     let mut unpaired = Vec::new();
     for file in absent.iter().filter(|file| says(file) != NameSays::Par2) {
@@ -116,7 +120,7 @@ pub(super) fn unrebuilt<'a, 'b>(
             .name
             .as_deref()
             .and_then(par2_file_name)
-            .and_then(|name| by_name.get_mut(&name.to_ascii_lowercase())?.pop_front());
+            .and_then(|name| by_name.get_mut(&name.to_ascii_lowercase())?.pop());
         if paired.is_none() {
             unpaired.push(file);
         }
