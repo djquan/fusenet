@@ -258,11 +258,22 @@ impl Rig {
 
     /// A PAR2 volume the download did not fetch, which repair may ask for.
     pub(super) fn skip(&mut self, case: &str, name: &str, blocks: u32) -> FileIndex {
+        self.skip_counted(case, name, Some(blocks))
+    }
+
+    /// A skipped PAR2 volume whose NZB name does not say how many blocks it holds.
+    pub(super) fn skip_uncounted(&mut self, case: &str, name: &str) -> FileIndex {
+        self.skip_counted(case, name, None)
+    }
+
+    fn skip_counted(&mut self, case: &str, name: &str, blocks: Option<u32>) -> FileIndex {
         let file = self.index();
+        let estimated_bytes = fs::metadata(fixture_dir(case).join(name)).unwrap().len();
         self.skipped.push(SkippedFile {
             file,
             name_guess: Some(name.to_owned()),
             recovery_blocks: blocks,
+            estimated_bytes,
         });
         self.sources
             .insert(file, (case.to_owned(), name.to_owned()));

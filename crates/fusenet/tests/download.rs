@@ -104,10 +104,7 @@ async fn the_report_names_each_file_in_nzb_order_with_its_size_and_kind() {
                 2,
                 "movie.vol000+02.par2".to_owned(),
                 120_000,
-                Par2Volume {
-                    first_block: 0,
-                    blocks: 2
-                }
+                Par2Volume { blocks: Some(2) }
             ),
             (3, "movie.nfo".to_owned(), 900, Payload),
         ]
@@ -132,7 +129,7 @@ async fn recovery_volumes_are_skipped_unless_the_job_wants_everything() {
             assert_eq!(rig.server.stats().body_count(&id), 0, "{id}");
         }
     }
-    let skipped: Vec<(FileIndex, u32, Option<&str>)> = report
+    let skipped: Vec<(FileIndex, Option<u32>, Option<&str>)> = report
         .skipped
         .iter()
         .map(|file| (file.file, file.recovery_blocks, file.name_guess.as_deref()))
@@ -140,10 +137,10 @@ async fn recovery_volumes_are_skipped_unless_the_job_wants_everything() {
     assert_eq!(
         skipped,
         [
-            (FileIndex::new(4), 1, Some("post.vol00+1.par2")),
-            (FileIndex::new(5), 2, Some("post.vol01+2.par2")),
-            (FileIndex::new(6), 4, Some("post.vol03+4.par2")),
-            (FileIndex::new(7), 8, Some("post.vol07+8.par2")),
+            (FileIndex::new(4), Some(1), Some("post.vol00+1.par2")),
+            (FileIndex::new(5), Some(2), Some("post.vol01+2.par2")),
+            (FileIndex::new(6), Some(4), Some("post.vol03+4.par2")),
+            (FileIndex::new(7), Some(8), Some("post.vol07+8.par2")),
         ]
     );
     assert!(warnings(&events).is_empty(), "{events:?}");

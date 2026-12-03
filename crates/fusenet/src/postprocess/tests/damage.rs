@@ -377,6 +377,37 @@ fn with_a_set_an_absent_file_whose_name_says_nothing_counts_only_if_the_set_lack
 }
 
 #[test]
+fn a_volume_whose_name_gives_no_count_offers_what_its_size_allows_until_it_is_read() {
+    let mut rig = Rig::new("uncounted");
+    for name in PAYLOAD {
+        rig.add(DOD2, name);
+    }
+    rig.add(DOD2, "post.par2");
+    for name in [
+        "post.vol00+1.par2",
+        "post.vol01+2.par2",
+        "post.vol03+4.par2",
+        "post.vol07+8.par2",
+    ] {
+        rig.skip_uncounted(DOD2, name);
+    }
+    drop_parts(&mut rig, "alpha.bin", ALPHA, &[3]);
+    let recorder = super::support::Recorder::default();
+    let mut processor = rig.processor(PostProcess::Unpack);
+    let (volumes, shortfall) = request(processor.run(&recorder.observer()));
+    assert_eq!(volumes, [rig.skipped_named("post.vol01+2.par2")]);
+    assert_eq!(shortfall, 2);
+    assert!(recorder.events().contains(&JobEvent::RepairPlanned {
+        blocks_needed: 2,
+        blocks_available: 15,
+    }));
+
+    processor.volumes_arrived(rig.deliver(&volumes), 100);
+    let done = finished(processor.run(&recorder.observer()));
+    assert_eq!(hashes(&done.results), expected(DOD2));
+}
+
+#[test]
 fn the_volumes_asked_for_are_the_cheapest_set_that_covers_the_shortfall() {
     let mut rig = Rig::new("cover");
     lean(&mut rig);

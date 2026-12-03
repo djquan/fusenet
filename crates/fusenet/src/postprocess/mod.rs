@@ -60,7 +60,7 @@ pub(crate) use self::direct::{
     Place as DirectPlace, Settings as DirectSettings,
 };
 use self::extract::Claims;
-pub(crate) use self::par2::{IndexFacts, read_index};
+pub(crate) use self::par2::{IndexFacts, blocks_at_most, read_index};
 use self::par2::{Plan, Recovery, Scanned};
 use crate::error::JobError;
 use crate::events::{DirectUnpackDiscard, JobEvent, JobWarning};
@@ -437,9 +437,9 @@ impl PostProcessor {
     /// smallest skipped volume to stand in for the index, until none is left.
     fn load(&mut self, observe: &Observe<'_>) -> Result<Option<PostOutcome>, JobError> {
         let Some(set) = par2::build_set(&self.scans)? else {
-            if let Some(volumes) = par2::take_volumes(&mut self.skipped, 1) {
+            if let Some(volume) = par2::take_smallest(&mut self.skipped) {
                 return Ok(Some(PostOutcome::NeedRecoveryVolumes {
-                    volumes,
+                    volumes: vec![volume],
                     shortfall: 1,
                 }));
             }
@@ -512,7 +512,7 @@ impl PostProcessor {
         }
         let blocks_available = recovery
             .blocks_found()
-            .saturating_add(par2::skipped_blocks(&self.skipped));
+            .saturating_add(par2::skipped_blocks(&self.skipped, recovery.set.slice_size));
         if self.mode == PostProcess::Verify {
             return Err(JobError::Damaged {
                 files: recovery.damaged_files(),

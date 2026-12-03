@@ -99,7 +99,8 @@ pub enum JobEvent {
     RepairPlanned {
         /// Slices to rebuild, each needing one recovery block.
         blocks_needed: u32,
-        /// Recovery blocks the post offers, downloaded or not.
+        /// Recovery blocks the post offers, downloaded or not. A volume not yet read whose name
+        /// does not say its count offers as many as its size allows.
         blocks_available: u32,
     },
     /// A RAR set is being unpacked while the download still runs. Sent once, when the first

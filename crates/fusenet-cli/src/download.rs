@@ -344,11 +344,14 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
         ));
     }
     if !report.skipped.is_empty() {
-        let blocks: u32 = report.skipped.iter().map(|file| file.recovery_blocks).sum();
+        let blocks: Option<u32> = report.skipped.iter().map(|file| file.recovery_blocks).sum();
         print_line(&format!(
-            "Left {} ({}) on the server; nothing needed {}",
+            "Left {}{} on the server; nothing needed {}",
             plural(report.skipped.len(), "PAR2 recovery volume"),
-            plural(blocks as usize, "block"),
+            blocks.map_or_else(String::new, |blocks| format!(
+                " ({})",
+                plural(blocks as usize, "block")
+            )),
             if report.skipped.len() == 1 {
                 "it"
             } else {
@@ -388,7 +391,12 @@ fn completed_line(
         Object::new()
             .uint("file", u64::from(file.file.get()))
             .str("name", file.name_guess.as_deref().unwrap_or(""))
-            .uint("recovery_blocks", u64::from(file.recovery_blocks))
+            .raw(
+                "recovery_blocks",
+                &file
+                    .recovery_blocks
+                    .map_or_else(|| "null".to_owned(), |blocks| blocks.to_string()),
+            )
             .finish()
     }));
     let servers = array(report.servers.iter().map(|server| {

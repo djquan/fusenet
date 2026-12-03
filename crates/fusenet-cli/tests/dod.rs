@@ -521,6 +521,13 @@ async fn a_post_whose_volume_names_give_no_count_fetches_its_smallest_volume_as_
         names(done.get("skipped")),
         ["post.vol-02.par2", "post.vol-03.par2", "post.vol-04.par2"]
     );
+    assert!(
+        done.get("skipped")
+            .arr()
+            .iter()
+            .all(|file| matches!(file.get("recovery_blocks"), Json::Null)),
+        "no name says how many blocks: {done:?}"
+    );
 
     let (events, fetched) = uncounted_with_missing(&[("alpha.bin", 3)]).await;
     assert_eq!(

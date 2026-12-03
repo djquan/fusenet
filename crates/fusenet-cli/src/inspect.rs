@@ -7,7 +7,7 @@ use anyhow::Context;
 use fusenet::human_size;
 use fusenet::nzb::{self, FileKind, InvalidSegment, Nzb, Warning};
 
-use crate::text::plural;
+use crate::text::{agree, plural};
 
 /// Reads and parses `path` and returns the report to print.
 ///
@@ -105,9 +105,10 @@ fn file_table(nzb: &Nzb) -> Vec<String> {
 fn kind_label(kind: FileKind) -> String {
     match kind {
         FileKind::Par2Index => "par2-index".to_owned(),
-        FileKind::Par2Volume { blocks, .. } => {
-            format!("par2-volume ({})", plural(blocks as usize, "block"))
-        }
+        FileKind::Par2Volume {
+            blocks: Some(blocks),
+        } => format!("par2-volume ({})", plural(blocks as usize, "block")),
+        FileKind::Par2Volume { blocks: None } => "par2-volume (blocks unknown)".to_owned(),
         FileKind::Payload => "payload".to_owned(),
     }
 }
@@ -121,14 +122,24 @@ fn totals(nzb: &Nzb) -> Vec<String> {
         .map(|s| s.bytes)
         .sum();
     let gaps: usize = nzb.files.iter().map(|f| f.gaps.len()).sum();
-    let blocks: u64 = nzb
-        .files
-        .iter()
-        .map(|f| match f.kind {
-            FileKind::Par2Volume { blocks, .. } => u64::from(blocks),
-            FileKind::Par2Index | FileKind::Payload => 0,
-        })
-        .sum();
+    let (mut blocks, mut uncounted) = (0u64, 0usize);
+    for file in &nzb.files {
+        match file.kind {
+            FileKind::Par2Volume {
+                blocks: Some(count),
+            } => blocks += u64::from(count),
+            FileKind::Par2Volume { blocks: None } => uncounted += 1,
+            FileKind::Par2Index | FileKind::Payload => {}
+        }
+    }
+    let blocks = match uncounted {
+        0 => blocks.to_string(),
+        _ => format!(
+            "{blocks}, plus {} whose {} not say",
+            plural(uncounted, "volume"),
+            agree(uncounted, "name does", "names do")
+        ),
+    };
     vec![
         "totals:".to_owned(),
         format!("  files: {}", nzb.files.len()),

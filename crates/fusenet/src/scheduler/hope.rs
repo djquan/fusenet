@@ -9,11 +9,14 @@
 //! The count is a lower bound. A loss only counts when it can be placed in the set by name, and
 //! articles still to come can only add damage, so a verdict of "hopeless" is never wrong. A post
 //! with obfuscated names never trips it, and is judged after the download as before.
+//!
+//! A volume whose name does not say how many blocks it holds counts for as many as its size in
+//! the NZB could hold once the slice size is known, which is at least what it holds.
 
 use fusenet_nzb::{FileKind, Nzb};
 
 use crate::options::PostProcess;
-use crate::postprocess::IndexFacts;
+use crate::postprocess::{IndexFacts, blocks_at_most};
 
 /// What a settled file lost.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +55,8 @@ fn slices_in(ranges: &[(u64, u64)], slice_size: u64) -> u64 {
 pub(super) struct FailFast {
     enabled: bool,
     available: u32,
+    /// The NZB's sizes of the volumes whose names do not say how many blocks they hold.
+    uncounted: Vec<u64>,
     index: Option<IndexFacts>,
     /// Losses of files settled before the index was read.
     waiting: Vec<Loss>,
@@ -61,17 +66,25 @@ pub(super) struct FailFast {
 impl FailFast {
     /// Repair is possible only in the modes that repair.
     pub(super) fn new(nzb: &Nzb, mode: PostProcess) -> Self {
-        let available = nzb
-            .files
-            .iter()
-            .filter_map(|file| match file.kind {
-                FileKind::Par2Volume { blocks, .. } => Some(blocks),
-                _ => None,
-            })
-            .fold(0u32, u32::saturating_add);
+        let mut available = 0u32;
+        let mut uncounted = Vec::new();
+        for file in &nzb.files {
+            match file.kind {
+                FileKind::Par2Volume {
+                    blocks: Some(blocks),
+                } => available = available.saturating_add(blocks),
+                FileKind::Par2Volume { blocks: None } => uncounted.push(
+                    file.segments
+                        .iter()
+                        .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes)),
+                ),
+                FileKind::Par2Index | FileKind::Payload => {}
+            }
+        }
         Self {
-            enabled: matches!(mode, PostProcess::Repair | PostProcess::Unpack) && available > 0,
+            enabled: matches!(mode, PostProcess::Repair | PostProcess::Unpack),
             available,
+            uncounted,
             index: None,
             waiting: Vec::new(),
             needed: 0,
@@ -80,6 +93,11 @@ impl FailFast {
 
     /// The index the caller read. Returns `(needed, available)` if repair cannot work.
     pub(super) fn index_read(&mut self, index: IndexFacts) -> Option<(u32, u32)> {
+        for bytes in std::mem::take(&mut self.uncounted) {
+            self.available = self
+                .available
+                .saturating_add(blocks_at_most(bytes, index.slice_size));
+        }
         self.index = Some(index);
         for loss in std::mem::take(&mut self.waiting) {
             self.count(&loss);
@@ -125,9 +143,10 @@ impl FailFast {
         };
     }
 
+    /// A post with no recovery blocks is left to post-processing, which says what is missing.
     fn verdict(&self) -> Option<(u32, u32)> {
         let needed = u32::try_from(self.needed).unwrap_or(u32::MAX);
-        (needed > self.available).then_some((needed, self.available))
+        (self.available > 0 && needed > self.available).then_some((needed, self.available))
     }
 }
 

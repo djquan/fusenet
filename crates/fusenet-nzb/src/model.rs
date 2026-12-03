@@ -107,10 +107,10 @@ impl MessageId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileKind {
     Par2Index,
-    /// `name.volNNN+MMM.par2`: `blocks` recovery blocks starting at block `first_block`.
+    /// `name.volNNN+MMM.par2` holds `Some(MMM)` recovery blocks. A name like `name.vol-07.par2`
+    /// or `name.vol7.par2` marks a volume without saying how many, and only its bytes tell.
     Par2Volume {
-        first_block: u32,
-        blocks: u32,
+        blocks: Option<u32>,
     },
     Payload,
 }

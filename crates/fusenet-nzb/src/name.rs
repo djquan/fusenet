@@ -53,7 +53,9 @@ pub(crate) fn guess_name(subject: &str) -> Option<String> {
     before.split_whitespace().next_back().map(str::to_owned)
 }
 
-/// `name.volNNN+MMM.par2` is a volume, any other `.par2` the index, everything else payload.
+/// `name.volNNN+MMM.par2` is a volume of MMM blocks. A `.vol` followed by digits and `+` or `-`
+/// that do not make that shape is a volume that does not say its count. Any other `.par2` is
+/// the index, everything else payload.
 pub(crate) fn classify(name: Option<&str>) -> FileKind {
     let Some(name) = name else {
         return FileKind::Payload;
@@ -62,15 +64,21 @@ pub(crate) fn classify(name: Option<&str>) -> FileKind {
     let Some(base) = lowered.strip_suffix(".par2") else {
         return FileKind::Payload;
     };
-    base.rsplit_once(".vol")
-        .and_then(|(_, range)| range.split_once('+'))
-        .and_then(|(first, count)| Some((digits(first)?, digits(count)?)))
-        .map_or(FileKind::Par2Index, |(first_block, blocks)| {
-            FileKind::Par2Volume {
-                first_block,
-                blocks,
-            }
-        })
+    let Some((_, range)) = base.rsplit_once(".vol") else {
+        return FileKind::Par2Index;
+    };
+    let counted = range
+        .split_once('+')
+        .and_then(|(first, count)| digits(first).and(digits(count)));
+    let numbered = range.bytes().any(|b| b.is_ascii_digit())
+        && range
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'+' || b == b'-');
+    if counted.is_some() || numbered {
+        FileKind::Par2Volume { blocks: counted }
+    } else {
+        FileKind::Par2Index
+    }
 }
 
 fn digits(s: &str) -> Option<u32> {
@@ -280,34 +288,39 @@ mod tests {
     fn classify_volume_with_block_range() {
         assert_eq!(
             classify(Some("Some.Release.vol012+034.par2")),
-            FileKind::Par2Volume {
-                first_block: 12,
-                blocks: 34
-            }
+            FileKind::Par2Volume { blocks: Some(34) }
         );
         assert_eq!(
             classify(Some("A.B.VOL000+01.PAR2")),
-            FileKind::Par2Volume {
-                first_block: 0,
-                blocks: 1
-            }
+            FileKind::Par2Volume { blocks: Some(1) }
         );
+    }
+
+    #[test]
+    fn classify_a_numbered_volume_without_a_count_as_a_volume_of_unknown_blocks() {
+        let unknown = FileKind::Par2Volume { blocks: None };
+        for name in [
+            "post.vol-01.par2",
+            "post.vol-11.PAR2",
+            "a.vol1.par2",
+            "a.vol-01-02.par2",
+            "a.vol01+.par2",
+            "a.vol+1.par2",
+            "a.vol+1+2.par2",
+            "a.vol99999999999+1.par2",
+        ] {
+            assert_eq!(classify(Some(name)), unknown, "{name}");
+        }
     }
 
     #[test]
     fn classify_index_and_other_par2_names() {
         assert_eq!(classify(Some("Some.Release.par2")), FileKind::Par2Index);
         assert_eq!(classify(Some("Some.Release.PAR2")), FileKind::Par2Index);
-        assert_eq!(classify(Some("a.vol1.par2")), FileKind::Par2Index);
-        assert_eq!(classify(Some("a.vol-01-02.par2")), FileKind::Par2Index);
         assert_eq!(classify(Some("a.volxx+01.par2")), FileKind::Par2Index);
-        assert_eq!(classify(Some("a.vol01+.par2")), FileKind::Par2Index);
-        assert_eq!(classify(Some("a.vol+1.par2")), FileKind::Par2Index);
-        assert_eq!(classify(Some("a.vol+1+2.par2")), FileKind::Par2Index);
-        assert_eq!(
-            classify(Some("a.vol99999999999+1.par2")),
-            FileKind::Par2Index
-        );
+        assert_eq!(classify(Some("a.volume.par2")), FileKind::Par2Index);
+        assert_eq!(classify(Some("a.vol.par2")), FileKind::Par2Index);
+        assert_eq!(classify(Some("a.vol-.par2")), FileKind::Par2Index);
         assert_eq!(classify(Some(".par2")), FileKind::Par2Index);
     }
 

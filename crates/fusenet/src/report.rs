@@ -138,9 +138,11 @@ pub struct SkippedFile {
     pub file: FileIndex,
     /// The name the NZB's subject suggests.
     pub name_guess: Option<String>,
-    /// PAR2 recovery blocks the file would have added. Post-processing fetches such a file
-    /// when verification finds damage it can repair.
-    pub recovery_blocks: u32,
+    /// PAR2 recovery blocks the file would have added, or `None` when its name does not say.
+    /// Post-processing fetches such a file when verification finds damage it can repair.
+    pub recovery_blocks: Option<u32>,
+    /// Its size as the NZB lists it, in encoded bytes.
+    pub estimated_bytes: u64,
 }
 
 /// A segment that is not in its file.
