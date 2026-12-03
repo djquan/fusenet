@@ -399,8 +399,7 @@ impl Farm {
     }
 }
 
-/// An NZB whose one file lists more bytes than the disk that holds `dir` has free, in segments of
-/// the largest size an NZB may list, so the parser takes every size as listed.
+/// An NZB whose one file lists more bytes than the disk that holds `dir` has free.
 pub fn nzb_larger_than_the_disk_at(dir: &std::path::Path) -> Vec<u8> {
     let measured = dir
         .ancestors()
@@ -408,16 +407,31 @@ pub fn nzb_larger_than_the_disk_at(dir: &std::path::Path) -> Vec<u8> {
         .expect("some ancestor exists");
     let free = fs4::available_space(measured).unwrap();
     let size = fusenet::nzb::MAX_SEGMENT_BYTES;
-    let segments = (free + (1 << 30)) / size + 1;
+    nzb_listing(
+        ((free + (1 << 30)) / size + 1) * size,
+        "larger-than-the-disk",
+    )
+}
+
+/// An NZB whose one file lists `bytes` in all, in segments no larger than an NZB may list, so
+/// the parser takes every size as listed. No server has the articles; `domain` keeps the ids of
+/// two such NZBs apart.
+pub fn nzb_listing(bytes: u64, domain: &str) -> Vec<u8> {
+    let largest = fusenet::nzb::MAX_SEGMENT_BYTES;
     let mut nzb = String::from(
         "<?xml version=\"1.0\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n\
          <file poster=\"p\" date=\"1\" subject=\"&quot;big.bin&quot; yEnc (1/1)\">\n\
          <groups><group>alt.binaries.test</group></groups>\n<segments>\n",
     );
-    for number in 1..=segments {
+    let mut left = bytes;
+    let mut number = 1;
+    while left > 0 {
+        let size = left.min(largest);
         nzb.push_str(&format!(
-            "<segment bytes=\"{size}\" number=\"{number}\">{number}@larger-than-the-disk</segment>\n"
+            "<segment bytes=\"{size}\" number=\"{number}\">{number}@{domain}</segment>\n"
         ));
+        left -= size;
+        number += 1;
     }
     nzb.push_str("</segments>\n</file>\n</nzb>\n");
     nzb.into_bytes()
