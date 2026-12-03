@@ -194,6 +194,10 @@ fn stand_ins(absent: &[&AbsentFile], lengths: &[u64]) -> Vec<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use proptest::prelude::*;
+
     use super::*;
 
     fn lost(name: &str, segments: u32) -> AbsentFile {
@@ -393,5 +397,99 @@ mod tests {
         ];
         let left = unrebuilt(&absent, &made, named(&["post.par2"]), true);
         assert_eq!(left.missing, 2, "extra.nfo is too small for either");
+    }
+
+    #[test]
+    fn twenty_thousand_files_that_nothing_tells_apart_are_paired_at_once_on_a_small_stack() {
+        let absent: Vec<AbsentFile> = (0..20_000).map(|n| lost(&format!("{n:06x}"), 1)).collect();
+        let names: Vec<String> = (0..10_000).map(|n| format!("m{n}.bin")).collect();
+        let worker = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let made: Vec<Made<'_>> = names
+                    .iter()
+                    .enumerate()
+                    .map(|(n, name)| Made {
+                        name,
+                        length: n as u64 + 1,
+                    })
+                    .collect();
+                let start = Instant::now();
+                let left = unrebuilt(&absent, &made, named(&["3c4d5e"]), true);
+                let unexplained: Vec<String> = left
+                    .unexplained
+                    .iter()
+                    .map(|file| file.name.clone().unwrap())
+                    .collect();
+                (start.elapsed(), left.missing, unexplained)
+            })
+            .unwrap();
+        let (took, missing, unexplained) = worker.join().unwrap();
+        assert!(took < Duration::from_secs(5), "took {took:?}");
+        assert_eq!(missing, 0);
+        let last: Vec<String> = (10_000..20_000).map(|n| format!("{n:06x}")).collect();
+        assert_eq!(unexplained, last, "the first 10,000 in NZB order stand in");
+    }
+
+    /// The stand-ins by definition: of the sets of absent files that can each be paired with a
+    /// different made file they could hold, the largest, and of those, the one that keeps the
+    /// earliest files, tried over every set and every pairing.
+    fn stand_ins_by_search(absent: &[&AbsentFile], lengths: &[u64]) -> Vec<bool> {
+        fn pairs(set: &[&AbsentFile], lengths: &[u64], taken: &mut Vec<bool>) -> bool {
+            let Some((file, rest)) = set.split_first() else {
+                return true;
+            };
+            (0..lengths.len()).any(|made| {
+                if taken[made] || !file.could_hold(lengths[made]) {
+                    return false;
+                }
+                taken[made] = true;
+                let paired = pairs(rest, lengths, taken);
+                taken[made] = false;
+                paired
+            })
+        }
+
+        (0u32..1 << absent.len())
+            .map(|mask| {
+                (0..absent.len())
+                    .map(|file| mask >> file & 1 == 1)
+                    .collect::<Vec<bool>>()
+            })
+            .filter(|chosen| {
+                let set: Vec<&AbsentFile> = absent
+                    .iter()
+                    .zip(chosen)
+                    .filter_map(|(file, &chosen)| chosen.then_some(*file))
+                    .collect();
+                pairs(&set, lengths, &mut vec![false; lengths.len()])
+            })
+            .max_by(|a, b| {
+                let size = |chosen: &[bool]| chosen.iter().filter(|&&chosen| chosen).count();
+                size(a).cmp(&size(b)).then_with(|| a.cmp(b))
+            })
+            .unwrap()
+    }
+
+    proptest! {
+        #[test]
+        fn the_stand_ins_are_the_most_and_the_earliest_files_that_can_be_paired(
+            bytes in proptest::collection::vec(proptest::option::of(1u64..10), 0..8),
+            lengths in proptest::collection::vec(1u64..10, 0..8),
+        ) {
+            let absent: Vec<AbsentFile> = bytes
+                .iter()
+                .map(|&bytes| AbsentFile {
+                    name: None,
+                    segments: 1,
+                    bytes: bytes.and_then(NonZeroU64::new),
+                })
+                .collect();
+            let absent: Vec<&AbsentFile> = absent.iter().collect();
+            prop_assert_eq!(
+                stand_ins(&absent, &lengths),
+                stand_ins_by_search(&absent, &lengths)
+            );
+        }
     }
 }
