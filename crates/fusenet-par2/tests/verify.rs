@@ -585,6 +585,40 @@ fn hashes_of_a_slice_shorter_than_the_slice_size_are_of_the_zero_padded_slice() 
 }
 
 #[test]
+fn hashes_never_stand_for_a_file_shorter_than_one_slice_so_it_is_read() {
+    let built = sample();
+    let set = set_of(&built, 0);
+    let b = built.file("b.txt");
+    let hashes = hashes_of(&b.data, set.slice_size, 64);
+    let description = set.file(b.file_id()).unwrap();
+    assert_eq!(hashes.slices, description.slices, "the hashes are right");
+    assert!(!hashes.fit(set.slice_size, description));
+    let mut hurt = b.data.clone();
+    hurt[10] ^= 1;
+    let report = set
+        .verify_with(|f| {
+            let data = if f.name == "b.txt" {
+                hurt.clone()
+            } else {
+                built.file(&f.name).data.clone()
+            };
+            Ok(if f.name == "b.txt" {
+                Source::Hashed(&hashes, Cursor::new(data))
+            } else {
+                Source::Read(Cursor::new(data))
+            })
+        })
+        .unwrap();
+    assert_eq!(
+        state(&report, &built, "b.txt"),
+        &FileState::Damaged {
+            bad_slices: vec![0],
+            oversize: false
+        }
+    );
+}
+
+#[test]
 fn hashes_made_with_another_length_or_slice_size_are_passed_over_and_the_file_is_read() {
     let built = sample();
     let set = set_of(&built, 0);

@@ -682,6 +682,21 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_file_shorter_than_one_slice_gets_no_hashes_and_is_left_to_be_read() {
+        // Hashes of its only slice would cost the slice's padding, up to 256 MiB for a few bytes.
+        let bytes = data(100);
+        let dir = scratch("short");
+        let mut commands = pieces(0, &bytes, 30);
+        commands.insert(0, WriterCommand::Index(index(&[100, 99])));
+        commands.push(finalize(100));
+        let reports = run_commands(&dir, commands).await;
+        let file = final_file(&reports);
+        assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
+        assert!(file.hashes.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// What a case is called, what an earlier run left in its file, and what the writer is told.
     type Case<'a> = (&'a str, Option<&'a [u8]>, Vec<WriterCommand>);
 
