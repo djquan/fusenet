@@ -296,13 +296,15 @@ fn readable_by_others(_: &Path) -> bool {
 }
 
 /// `50MB/s`, `1.5 MiB/s`, `800k`, `1000000`. KB, MB and GB are powers of 1000; KiB, MiB and
-/// GiB powers of 1024. A bare number is bytes per second.
+/// GiB powers of 1024. The prefix's case does not matter, but the `B` must be uppercase: a
+/// lowercase `b`, or `bit`, means bits, as in a link speed like `100Mbps`, and is refused with
+/// the rate in bytes, since read as bytes it would be 8 times the rate meant. A bare number,
+/// or a decimal prefix alone (`800k`), is bytes per second.
 pub fn parse_rate(text: &str) -> Result<ByteRate> {
-    let lowered = text.trim().to_ascii_lowercase();
-    let without_time = lowered
-        .strip_suffix("/s")
-        .or_else(|| lowered.strip_suffix("ps"))
-        .unwrap_or(&lowered)
+    let trimmed = text.trim();
+    let without_time = strip_suffix_ignoring_case(trimmed, "/s")
+        .or_else(|| strip_suffix_ignoring_case(trimmed, "ps"))
+        .unwrap_or(trimmed)
         .trim_end();
     let split = without_time
         .find(|c: char| !(c.is_ascii_digit() || c == '.'))
@@ -311,26 +313,97 @@ pub fn parse_rate(text: &str) -> Result<ByteRate> {
     if number.is_empty() {
         bail!("`{text}` is not a rate like 50MB/s");
     }
-    let multiplier: f64 = match unit.trim() {
-        "" | "b" => 1.0,
-        "k" | "kb" => 1e3,
-        "m" | "mb" => 1e6,
-        "g" | "gb" => 1e9,
-        "kib" => 1024.0,
-        "mib" => 1024.0 * 1024.0,
-        "gib" => 1024.0 * 1024.0 * 1024.0,
-        other => {
-            bail!("`{text}` has an unknown unit `{other}`; use B, KB, MB, GB, KiB, MiB or GiB")
+    let unit = unit.trim();
+    let (family, prefix, rest) = prefix_of(unit);
+    let in_bits = match rest {
+        "B" => false,
+        "" if !prefix.symbol.ends_with('i') => false,
+        "b" => true,
+        _ if rest.eq_ignore_ascii_case("bit") || rest.eq_ignore_ascii_case("bits") => true,
+        _ => {
+            bail!("`{text}` has an unknown unit `{unit}`; use B, KB, MB, GB, KiB, MiB or GiB")
         }
     };
     let value: f64 = number
         .parse()
         .map_err(|_| anyhow!("`{text}` is not a rate like 50MB/s"))?;
-    let bytes = value * multiplier;
+    let bytes = value * prefix.scale / if in_bits { 8.0 } else { 1.0 };
     if !bytes.is_finite() || bytes < 1.0 || bytes > u64::MAX as f64 {
         bail!("`{text}` is not a usable rate");
     }
+    if in_bits {
+        bail!(
+            "`{text}` is {}; rates are in bytes, so write {}",
+            prefix.bits,
+            written_in(family, bytes)
+        );
+    }
     ByteRate::new(bytes as u64).ok_or_else(|| anyhow!("`{text}` is not a usable rate"))
+}
+
+/// A unit prefix: how a byte unit writes it, what it multiplies by, and the name of the bits
+/// it makes.
+#[derive(Clone, Copy)]
+struct Prefix {
+    symbol: &'static str,
+    scale: f64,
+    bits: &'static str,
+}
+
+/// The prefixes of one family of units, smallest first.
+type Family = [Prefix; 4];
+
+const fn prefix(symbol: &'static str, scale: f64, bits: &'static str) -> Prefix {
+    Prefix {
+        symbol,
+        scale,
+        bits,
+    }
+}
+
+const DECIMAL: Family = [
+    prefix("", 1.0, "bits"),
+    prefix("K", 1e3, "kilobits"),
+    prefix("M", 1e6, "megabits"),
+    prefix("G", 1e9, "gigabits"),
+];
+
+const BINARY: Family = [
+    prefix("", 1.0, "bits"),
+    prefix("Ki", 1024.0, "kibibits"),
+    prefix("Mi", 1024.0 * 1024.0, "mebibits"),
+    prefix("Gi", 1024.0 * 1024.0 * 1024.0, "gibibits"),
+];
+
+/// The prefix `unit` starts with, in any case, its family, and the rest of `unit`.
+fn prefix_of(unit: &str) -> (&'static Family, Prefix, &str) {
+    for family in [&BINARY, &DECIMAL] {
+        for prefix in &family[1..] {
+            if let Some((start, rest)) = unit.split_at_checked(prefix.symbol.len())
+                && start.eq_ignore_ascii_case(prefix.symbol)
+            {
+                return (family, *prefix, rest);
+            }
+        }
+    }
+    (&DECIMAL, DECIMAL[0], unit)
+}
+
+/// `bytes` per second in the largest unit of `family` it fills, like `12.5MB/s`.
+fn written_in(family: &Family, bytes: f64) -> String {
+    let unit = family
+        .iter()
+        .rev()
+        .find(|prefix| bytes >= prefix.scale)
+        .unwrap_or(&family[0]);
+    let number = format!("{:.3}", bytes / unit.scale);
+    let number = number.trim_end_matches('0').trim_end_matches('.');
+    format!("{number}{}B/s", unit.symbol)
+}
+
+fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let (head, tail) = text.split_at_checked(text.len().checked_sub(suffix.len())?)?;
+    tail.eq_ignore_ascii_case(suffix).then_some(head)
 }
 
 #[cfg(test)]

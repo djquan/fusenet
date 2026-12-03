@@ -173,6 +173,10 @@ fusenet: --rate: `0` is not a usable rate
 exit 2 usage
 fusenet: --rate: `1e400` has an unknown unit `e400`; use B, KB, MB, GB, KiB, MiB or GiB
 
+## --rate 100Mbps
+exit 2 usage
+fusenet: --rate: `100Mbps` is megabits; rates are in bytes, so write 12.5MB/s
+
 ## the NZB file does not exist
 exit 2 usage
 fusenet: cannot read $SCRATCH/absent.nzb: No such file or directory (os error 2)
