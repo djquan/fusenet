@@ -79,6 +79,38 @@ warnings: none
 }
 
 #[test]
+fn inspect_says_a_par2_volume_whose_name_gives_no_count_is_a_volume_of_unknown_blocks() {
+    let mut xml = String::from("<nzb>");
+    for (name, bytes) in [
+        ("post.vol-01.par2", 9_000),
+        ("post.vol-02.par2", 17_000),
+        ("post.vol-03.par2", 33_000),
+        ("post.vol003+04.par2", 33_000),
+        ("post.part1.rar", 50_000),
+    ] {
+        xml.push_str(&format!(
+            "<file poster=\"p\" date=\"1\" subject=\"&quot;{name}&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"{bytes}\" number=\"1\">{name}@x</segment></segments></file>"
+        ));
+    }
+    xml.push_str("</nzb>");
+    let path = scratch_dir("uncounted").join("post.nzb");
+    fs::write(&path, xml).unwrap();
+    let output = inspect(&path);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.contains(
+            "  1  par2-volume (blocks unknown)         1   9000     0  post.vol-01.par2\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  par2 recovery blocks: 4, plus 3 volumes whose names do not say\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn inspect_reports_gaps_and_warnings() {
     let output = inspect(&fixture("file-without-segments"));
     assert_eq!(output.status.code(), Some(0));

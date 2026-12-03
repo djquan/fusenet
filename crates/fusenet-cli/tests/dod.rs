@@ -454,6 +454,108 @@ async fn dod2_a_post_with_no_par2_files_is_vouched_for_by_its_articles_alone() {
     );
 }
 
+/// dod2-repair's volumes under names that give no block count, numbered by size, and no file
+/// named as the index, as some posters upload a set: `vol-01` holds 1 block, `vol-04` holds 8.
+const UNCOUNTED: [(&str, &str); 4] = [
+    ("post.vol00+1.par2", "post.vol-01.par2"),
+    ("post.vol01+2.par2", "post.vol-02.par2"),
+    ("post.vol03+4.par2", "post.vol-03.par2"),
+    ("post.vol07+8.par2", "post.vol-04.par2"),
+];
+
+/// Runs the uncounted post with `missing` (articles named by file and part) answered `430`,
+/// expecting exit 0 and the posted bytes, and returns the events and how many times the server
+/// was asked for an article of each volume.
+async fn uncounted_with_missing(missing: &[(&str, u32)]) -> (Vec<Json>, Vec<(&'static str, u64)>) {
+    let files = fixture_files("dod2-repair")
+        .into_iter()
+        .filter(|(name, _)| name != "post.par2")
+        .map(|(name, bytes)| {
+            let renamed = UNCOUNTED
+                .iter()
+                .find(|(from, _)| *from == name)
+                .map_or(name, |(_, to)| (*to).to_owned());
+            (renamed, bytes)
+        })
+        .collect();
+    let source = fusenet_testserver::ArticleSource::Files {
+        files,
+        part_size: PART,
+    };
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: missing
+                .iter()
+                .map(|&(name, part)| id_of(&source, name, part))
+                .collect(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let run = rig.download(&["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs("dod2-repair"));
+    let fetched = UNCOUNTED
+        .iter()
+        .map(|&(_, name)| (name, rig.fetched_of(&ids_of_named(&source, name))))
+        .collect();
+    (run.events(), fetched)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_whose_volume_names_give_no_count_fetches_its_smallest_volume_as_the_index() {
+    let (events, fetched) = uncounted_with_missing(&[]).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol-01.par2", 1),
+            ("post.vol-02.par2", 0),
+            ("post.vol-03.par2", 0),
+            ("post.vol-04.par2", 0)
+        ]
+    );
+    let done = events.last().unwrap();
+    assert_eq!(
+        names(done.get("skipped")),
+        ["post.vol-02.par2", "post.vol-03.par2", "post.vol-04.par2"]
+    );
+
+    let (events, fetched) = uncounted_with_missing(&[("alpha.bin", 3)]).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol-01.par2", 1),
+            ("post.vol-02.par2", 2),
+            ("post.vol-03.par2", 0),
+            ("post.vol-04.par2", 0)
+        ],
+        "the hole needs 2 blocks: vol-01's and one more from the smallest volume after it"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("damaged_files").uint(), 1);
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_whose_volume_names_give_no_count_and_whose_smallest_is_lost_takes_the_next() {
+    let (events, fetched) =
+        uncounted_with_missing(&[("post.vol-01.par2", 1), ("alpha.bin", 3)]).await;
+    assert_eq!(
+        fetched,
+        [
+            ("post.vol-01.par2", 1),
+            ("post.vol-02.par2", 2),
+            ("post.vol-03.par2", 0),
+            ("post.vol-04.par2", 0)
+        ],
+        "vol-02 stands in for the lost vol-01 and holds the 2 blocks the hole needs"
+    );
+    let done = events.last().unwrap();
+    assert_eq!(done.get("repair").get("slices_rebuilt").uint(), 2);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn dod3_obfuscated_names_come_back_from_the_par2_metadata() {
     for case in ["dod3-obfuscated", "dod3-obfuscated-rar"] {

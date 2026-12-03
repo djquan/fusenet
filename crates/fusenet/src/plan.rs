@@ -282,6 +282,36 @@ mod tests {
     }
 
     #[test]
+    fn a_post_that_names_no_index_fetches_its_smallest_volume_first_in_the_index_s_place() {
+        let skipped =
+            |plan: &Plan| -> Vec<u32> { plan.skipped.iter().map(|s| s.file.get()).collect() };
+        let uncounted = Plan::build(
+            nzb(&[
+                ("p.vol-02.par2", &[70, 70]),
+                ("a.rar", &[100]),
+                ("p.vol-01.par2", &[50]),
+                ("p.vol-03.par2", &[90, 90, 90]),
+            ]),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!(names(&uncounted), ["p.vol-01.par2", "a.rar"]);
+        assert_eq!(skipped(&uncounted), [0, 3]);
+
+        let counted = Plan::build(
+            nzb(&[
+                ("p.vol001+02.par2", &[70, 70]),
+                ("a.rar", &[100]),
+                ("p.vol000+01.par2", &[50]),
+            ]),
+            PostProcess::Unpack,
+        )
+        .unwrap();
+        assert_eq!(names(&counted), ["p.vol000+01.par2", "a.rar"]);
+        assert_eq!(skipped(&counted), [0]);
+    }
+
+    #[test]
     fn a_post_without_par2_skips_nothing_and_names_its_group() {
         let plan = Plan::build(nzb(&[("a.bin", &[10])]), PostProcess::Unpack).unwrap();
         assert!(plan.skipped.is_empty());

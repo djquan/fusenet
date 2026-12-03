@@ -222,6 +222,37 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_whose_name_gives_no_count_holds_at_most_what_its_size_allows() {
+        // A recovery block takes its slice and 68 bytes of packet framing.
+        let blocks_in = |blocks: u64| blocks * (8_000 + 68);
+        let post = |bytes: &[u64]| {
+            let mut xml = String::from("<nzb>");
+            for (position, bytes) in bytes.iter().enumerate() {
+                xml.push_str(&format!(
+                    "<file poster=\"p\" date=\"1\" subject=\"&quot;p.vol-{:02}.par2&quot; yEnc (1/1)\"><groups><group>g</group></groups><segments><segment bytes=\"{bytes}\" number=\"1\">v{position}@x</segment></segments></file>",
+                    position + 1
+                ));
+            }
+            xml.push_str("</nzb>");
+            fusenet_nzb::parse(xml.as_bytes()).unwrap()
+        };
+        let whole_a = || Loss::Whole {
+            name: "a.bin".into(),
+        };
+
+        let mut fast = FailFast::new(
+            &post(&[blocks_in(1), blocks_in(2) + 8_067]),
+            PostProcess::Unpack,
+        );
+        assert_eq!(fast.index_read(index()), None);
+        assert_eq!(fast.lost(whole_a()), Some((19, 3)));
+
+        let mut fast = FailFast::new(&post(&[blocks_in(1), blocks_in(18)]), PostProcess::Unpack);
+        assert_eq!(fast.index_read(index()), None);
+        assert_eq!(fast.lost(whole_a()), None, "19 blocks may be there");
+    }
+
+    #[test]
     fn jobs_that_do_not_repair_never_fail_fast() {
         for mode in [PostProcess::DownloadOnly, PostProcess::Verify] {
             let mut fast = FailFast::new(&nzb(&[1]), mode);
