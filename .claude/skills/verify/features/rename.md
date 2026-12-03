@@ -8,6 +8,7 @@ A post whose files carry random names is read through its PAR2 data: the index l
 - `ren-bytes` the output holds only the real names with the fixture's hashes, and no hex name.
 - `ren-states` plain files: `queued>downloading>verifying>completed` (the rename happens in `verifying`). RAR volumes: `queued>downloading>verifying>extracting>completed`.
 - `ren-clean` no PAR2 file is in the output, the work directory is gone, and no article was asked for twice.
+- `ren-lost-index` when the index never arrives, the volumes describe the set. The index's hex name says nothing, so the download cannot tell it from payload, but every file the set describes is there, so the job completes with exit 0 and the index's article in `missing`. A lost file whose name says it is payload, such as `extra.nfo`, still fails the job.
 
 ## How to get to it (user POV)
 
@@ -23,6 +24,14 @@ Preconditions, either of:
 
 - **Whole journey.** `.claude/skills/verify/scripts/rename.sh`. It checks that every file of the NZB has a hex name, downloads with `--json` and asserts the items above, comparing the events with `$RUN/mapping.txt`. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/rename/`.
 - **By hand.** `jq -c 'select(.event == "file_renamed")' $RUN/evidence/rename/stdout.txt` next to `cat $RUN/mapping.txt`.
+
+## Driving it with scripts/rename-lost-index.sh
+
+Preconditions:
+
+- `FIXTURE=dod3-obfuscated .claude/skills/verify/scripts/launch.sh --missing 4.1@fusenet.test` succeeded. File 4 in the byte-order sort is `96f72c4a380183fa56cb8b87`, the index (`post.par2` in `mapping.txt`), one article. `scripts/doctor.sh` is all `ok`.
+
+- **Whole journey.** `.claude/skills/verify/scripts/rename-lost-index.sh`. It downloads with `--json` and asserts exit 0, the state path `queued>downloading>verifying>completed`, one `segment_missing` event (the index's), `damaged_files` 0 with the article in `missing`, and the files under their real names, byte-identical. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/rename-lost-index/`.
 
 ## Gotchas
 

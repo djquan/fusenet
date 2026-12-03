@@ -10,6 +10,7 @@
 - `rep-on-demand` the server's own counters show that only `post.vol03+4.par2` (4 blocks, exactly the 4 that are short) was fetched, once per article. The other three volumes have no `body` line at all. The index `post.par2` was fetched once, and the two missing articles were asked for once each, not retried.
 - `rep-report` `completed` lists `post.par2` and `post.vol03+4.par2` as `removed` and the three volumes it never fetched as `skipped`, with their block counts.
 - `rep-lost-index` a post whose PAR2 index never arrives is still verified and repaired. Every recovery volume carries the packets that describe the set, so the job fetches the smallest skipped volume in the index's place (`verifying>downloading`), verifies, and repairs as usual; the stand-in's blocks count toward the repair. If that volume does not come either, the next smallest stands in. Only when no volume is left do the articles alone vouch for the files. Subjects that promise more articles than the NZB lists do not fail the job: a file whose last article ends where its yEnc `size` ends has no segment past it.
+- `rep-uncounted` volumes named `name.vol-NN.par2`, which give no block count, are volumes, not indexes. A post that names no index has its smallest volume fetched with the payload in the index's place, and the others are skipped. A volume whose name gives no count offers as many blocks as its NZB size allows until it is read, which can be one more than it holds; a round that falls short asks for more. `skipped` gives such a volume `recovery_blocks: null`, and the text summary leaves the block count out.
 - `rep-text` without `--json`, stdout says `Downloaded 3 files`, `2 files of the post did not verify; repair rebuilt 4 slices` and `Left 3 PAR2 recovery volumes (11 blocks) on the server`; stderr says `repair needs 4 recovery blocks; the post offers 15`, `fetching PAR2 recovery volumes` and `repairing`.
 
 ## How to get to it (user POV)
@@ -33,6 +34,14 @@ Preconditions:
 - `FIXTURE=dod4-stored-multivolume .claude/skills/verify/scripts/launch.sh --missing 0.1@fusenet.test --missing 2.3@fusenet.test` succeeded. The server answers `430` for the one article of `archive.par2`, the index, and for article 3 of `archive.part2.rar`, which damages two slices. `scripts/doctor.sh` is all `ok`.
 
 - **Whole journey.** `.claude/skills/verify/scripts/lost-index.sh`. It writes `$RUN/overstated.nzb`, the NZB with every subject's `(1/N)` raised by 3, runs `inspect` on it, then downloads it with `--json`. It asserts exit 0; two `segment_missing` events (the index and the payload article); the state path `queued>downloading>verifying>downloading>verifying>downloading>verifying>repairing>extracting>completed`, where the first trip back fetches `archive.vol00+1.par2` in the index's place and the second fetches `archive.vol01+2.par2` for the block repair still lacks; `repair_planned` with 2 needed and 15 on offer; `unlisted_segments` 3 (the index's); 2 slices rebuilt; the 4- and 8-block volumes never asked for; and the unpacked files byte-identical to `expected.sha256`. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/lost-index-inspect/` and `$RUN/evidence/lost-index/`.
+
+## Driving it with scripts/uncounted.sh
+
+Preconditions:
+
+- `FIXTURE=dod2-repair .claude/skills/verify/scripts/launch.sh --missing 0.3@fusenet.test` succeeded. The server answers `430` for article 3 of `alpha.bin`, which damages two slices. `scripts/doctor.sh` is all `ok`.
+
+- **Whole journey.** `.claude/skills/verify/scripts/uncounted.sh`. It writes `$RUN/uncounted.nzb`, the NZB without `post.par2` and with the volumes renamed `post.vol-01.par2` to `post.vol-04.par2` in order of size, runs `inspect` on it, downloads it with `--json`, then again in text mode. It asserts that inspect calls the four volumes `par2-volume (blocks unknown)` and none the index; exit 0; the state path `queued>downloading>verifying>downloading>verifying>repairing>completed`; `repair_planned` with 2 needed and 16 on offer (vol-01's 1, then at most 2, 4 and 9 by the others' encoded sizes); 2 slices rebuilt; vol-03 and vol-04 skipped with `recovery_blocks` null and never asked for; vol-01 and vol-02 fetched once each; and the files byte-identical to `expected.sha256`. Text mode prints `Left 2 PAR2 recovery volumes on the server; nothing needed them`. It ends with `RESULT: pass`. Evidence: `$RUN/evidence/uncounted-inspect/`, `$RUN/evidence/uncounted/` and `$RUN/evidence/uncounted-text/`.
 
 ## Gotchas
 

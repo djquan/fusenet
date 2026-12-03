@@ -55,7 +55,9 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/rate-limit.sh [run]` | `PAYLOAD="big.bin:4194304" launch.sh --part-size 524288` | [rate-limit](features/rate-limit.md) |
 | `scripts/repair.sh [run]` | `FIXTURE=dod2-repair launch.sh --missing 0.3@fusenet.test --missing 1.2@fusenet.test` | [repair](features/repair.md) |
 | `scripts/lost-index.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh --missing 0.1@fusenet.test --missing 2.3@fusenet.test` | [repair](features/repair.md) |
+| `scripts/uncounted.sh [run]` | `FIXTURE=dod2-repair launch.sh --missing 0.3@fusenet.test` | [repair](features/repair.md) |
 | `scripts/rename.sh [run]` | `FIXTURE=dod3-obfuscated launch.sh`, then again with `FIXTURE=dod3-obfuscated-rar` | [rename](features/rename.md) |
+| `scripts/rename-lost-index.sh [run]` | `FIXTURE=dod3-obfuscated launch.sh --missing 4.1@fusenet.test` | [rename](features/rename.md) |
 | `scripts/extract.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh`, then `FIXTURE=dod9-rar5-compressed`, then `FIXTURE=dod9-rar4-solid` | [extract](features/extract.md) |
 | `scripts/direct-unpack.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh --slow 40000` | [direct-unpack](features/direct-unpack.md) |
 | `scripts/direct-unpack-damaged.sh [run]` | `FIXTURE=dod4-stored-multivolume launch.sh --slow 40000 --missing 3.3@fusenet.test` | [direct-unpack](features/direct-unpack.md) |
