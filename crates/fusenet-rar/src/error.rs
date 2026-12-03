@@ -8,7 +8,8 @@ pub enum RarError {
     /// The input does not start with a RAR 4.x or RAR 5.0 signature.
     #[error("not a RAR archive")]
     NotRar,
-    /// The volume ends inside a header or inside a data area.
+    /// The volume ends inside a header or inside a data area, or, for a volume of a
+    /// multi-volume set, before the end header that says whether another volume follows.
     #[error("volume {volume} is truncated")]
     Truncated {
         /// The volume's number, where the first volume is 0. For a failure found by
@@ -210,6 +211,11 @@ pub enum Unsupported {
     /// A PBKDF2 iteration count above the supported maximum.
     #[error("key derivation count 2^{0}")]
     KdfCount(u8),
+    /// The encryption records of a set ask for more key derivation than one set may run:
+    /// 2^26 PBKDF2 iterations, which is 2045 salts at RAR's KDF count of 2^15, or three at the
+    /// largest count, 2^24. rar writes one salt per archive.
+    #[error("more key derivation than the limit of 2^26 PBKDF2 iterations")]
+    KdfBudget,
     /// A RAR5 file hash of a type other than BLAKE2sp.
     #[error("hash type {0}")]
     HashType(u64),
@@ -219,4 +225,8 @@ pub enum Unsupported {
     /// A multi-volume RAR 4 volume that records no volume number.
     #[error("RAR 4 volume without a volume number")]
     Rar4VolumeNumberMissing,
+    /// The archive has more than 2^20 entries, far more than any post holds. Listing keeps
+    /// every entry in memory, so it stops there.
+    #[error("more than 1048576 entries")]
+    TooManyEntries,
 }

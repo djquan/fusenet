@@ -6,6 +6,7 @@
 //! changed while it runs. Several servers can run at once. It knows nothing about the client
 //! under test.
 
+mod dead;
 mod faults;
 mod server;
 mod session;
@@ -14,6 +15,7 @@ mod synthetic;
 mod tamper;
 mod tls;
 
+pub use dead::DeadAddress;
 pub use faults::{BODY_ORDER_LIMIT, CONNECTION_TIMES_LIMIT, Faults, Stats};
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};

@@ -4,22 +4,34 @@
 //! differ only in iteration count: `2^n` for the AES key, `2^n + 16` for the checksum key and
 //! `2^n + 32` for the password check value, where `n` is the record's KDF count.
 
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use aes::Aes256;
 use aes::cipher::{Block, BlockModeDecrypt, KeyIvInit};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
-/// RAR itself refuses larger counts. At 2^24 a key costs about a second of CPU, so a hostile
-/// header cannot stall a caller for long.
+use crate::error::Unsupported;
+
+/// RAR itself refuses larger counts. At 2^24 a salt costs a couple of seconds of CPU.
 pub(crate) const MAX_KDF_LOG2: u8 = 24;
+
+/// The PBKDF2 iterations one set may run, from ordering its volumes to its last extraction.
+///
+/// rar writes one salt per archive, shared by every entry and every volume's headers, at a KDF
+/// count of 2^15, so a set it wrote derives `2^15 + 32` iterations once. This budget holds 2045
+/// such salts, or three at 2^24, and holds a set that has a salt per entry to a few seconds of
+/// CPU, where it would otherwise cost seconds per entry.
+const KDF_BUDGET: u64 = 1 << 26;
 
 /// RAR keeps 127 UTF-16 code units of a password (128 with the terminator).
 const MAX_PASSWORD_UNITS: usize = 127;
 
 type Salt = [u8; 16];
-type CheckKey = (u8, Salt, [u8; 12]);
 
 /// A password as RAR hashes it: UTF-8, cut to the first 127 UTF-16 code units.
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Password(Vec<u8>);
 
 impl Password {
@@ -37,83 +49,185 @@ impl Password {
     }
 }
 
-fn pbkdf2(password: &Password, salt: &Salt, iterations: u32) -> [u8; 32] {
-    pbkdf2::pbkdf2_hmac_array::<pbkdf2::sha2::Sha256, 32>(&password.0, salt, iterations)
+#[cfg(test)]
+thread_local! {
+    static ITERATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-fn aes_key(password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-    pbkdf2(password, salt, 1 << log2)
+/// The PBKDF2 iterations run so far on the calling thread, which is the work derivation costs.
+#[cfg(test)]
+pub(crate) fn iterations_run() -> u64 {
+    ITERATIONS.with(std::cell::Cell::get)
 }
 
-fn hash_key(password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-    pbkdf2(password, salt, (1 << log2) + 16)
+/// What a salt gives: the PBKDF2 output after `2^n`, `2^n + 16` and `2^n + 32` iterations.
+#[derive(Clone, Copy)]
+struct Keys {
+    aes: [u8; 32],
+    hash: [u8; 32],
+    check: [u8; 32],
 }
 
-/// Compares the stored 12-byte check value with the password. `None` means the stored value is
-/// itself inconsistent (its own 4-byte sum is wrong), so it says nothing about the password.
-fn check_value(password: &Password, salt: &Salt, log2: u8, stored: &[u8; 12]) -> Option<bool> {
-    let (check, sum) = stored.split_at(8);
-    if Sha256::digest(check)[..4] != *sum {
-        return None;
+/// HMAC-SHA256 under `key`. A key longer than the 64-byte block is hashed first and a shorter
+/// one padded with zeros, as RFC 2104 says.
+fn mac(key: &[u8]) -> Hmac<Sha256> {
+    let mut block = [0u8; 64];
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
     }
-    let derived = pbkdf2(password, salt, (1 << log2) + 32);
-    let mut folded = [0u8; 8];
-    for (i, byte) in derived.iter().enumerate() {
-        folded[i % 8] ^= byte;
+    <Hmac<Sha256> as KeyInit>::new(&block.into())
+}
+
+/// Runs one PBKDF2-HMAC-SHA256 chain of `2^n + 32` iterations and reads it at the three counts.
+///
+/// A 32-byte PBKDF2 output after `c` iterations is `U_1 ^ ... ^ U_c`, where
+/// `U_1 = HMAC(password, salt || 1)` and `U_i = HMAC(password, U_(i-1))`. The output after
+/// `c + 16` goes on from the one after `c`, so the three keys cost one chain between them, as
+/// unrar derives them.
+fn derive(password: &Password, salt: &Salt, log2: u8) -> Keys {
+    let count = 1u32 << log2;
+    #[cfg(test)]
+    ITERATIONS.with(|run| run.set(run.get() + u64::from(count) + 32));
+    let prf = mac(&password.0);
+    let mut link: [u8; 32] = prf
+        .clone()
+        .chain_update(salt)
+        .chain_update(1u32.to_be_bytes())
+        .finalize()
+        .into_bytes()
+        .into();
+    let mut sum = link;
+    let mut run = |links: u32| {
+        for _ in 0..links {
+            link = prf
+                .clone()
+                .chain_update(link)
+                .finalize()
+                .into_bytes()
+                .into();
+            for (s, l) in sum.iter_mut().zip(link) {
+                *s ^= l;
+            }
+        }
+        sum
+    };
+    Keys {
+        aes: run(count - 1),
+        hash: run(16),
+        check: run(16),
     }
-    Some(folded == check)
 }
 
 /// Small memo of derived keys: archives reuse one salt across many records, and derivation is
 /// the only slow step. Bounded so a hostile archive with a salt per entry cannot grow it.
-#[derive(Default)]
-pub(crate) struct KeyCache {
-    aes: Vec<((u8, Salt), [u8; 32])>,
-    hash: Vec<((u8, Salt), [u8; 32])>,
-    checks: Vec<(CheckKey, Option<bool>)>,
+///
+/// One cache serves a whole set, from the reading of its volumes' labels to the last
+/// extraction, and its clones share it, memo and budget alike. It is keyed by the password
+/// as well, since the readers of one set are given their passwords apart. It is `pub` only so
+/// that [`VolumeSource::keys`](crate::VolumeSource::keys) can hand it over; outside the crate
+/// no path names it.
+#[derive(Clone, Default)]
+pub struct KeyCache(Arc<Mutex<Derived>>);
+
+struct Derived {
+    keys: Vec<((Password, u8, Salt), Keys)>,
+    /// What is left of [`KDF_BUDGET`].
+    work_left: u64,
 }
 
 const CACHE_LIMIT: usize = 8;
 
-fn memo<K: PartialEq + Copy, V: Copy>(
-    cache: &mut Vec<(K, V)>,
-    key: K,
-    make: impl FnOnce() -> V,
-) -> V {
-    if let Some((_, value)) = cache.iter().find(|(k, _)| *k == key) {
-        return *value;
+impl Default for Derived {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            work_left: KDF_BUDGET,
+        }
     }
-    let value = make();
-    if cache.len() == CACHE_LIMIT {
-        cache.remove(0);
+}
+
+impl fmt::Debug for KeyCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let derived = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        f.debug_struct("KeyCache")
+            .field("derived", &derived.keys.len())
+            .field("work_left", &derived.work_left)
+            .finish()
     }
-    cache.push((key, value));
-    value
+}
+
+impl Derived {
+    /// The keys of a salt, derived unless they are at hand. Fails, deriving nothing, when the
+    /// derivation would go past [`KDF_BUDGET`].
+    fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Result<Keys, Unsupported> {
+        let found = self
+            .keys
+            .iter()
+            .find(|((p, l, s), _)| p == password && *l == log2 && s == salt);
+        if let Some((_, keys)) = found {
+            return Ok(*keys);
+        }
+        self.work_left = self
+            .work_left
+            .checked_sub((1 << log2) + 32)
+            .ok_or(Unsupported::KdfBudget)?;
+        let keys = derive(password, salt, log2);
+        if self.keys.len() == CACHE_LIMIT {
+            self.keys.remove(0);
+        }
+        self.keys.push(((password.clone(), log2, *salt), keys));
+        Ok(keys)
+    }
 }
 
 impl KeyCache {
-    pub(crate) fn aes_key(&mut self, password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-        memo(&mut self.aes, (log2, *salt), || {
-            aes_key(password, salt, log2)
-        })
+    fn keys(&mut self, password: &Password, salt: &Salt, log2: u8) -> Result<Keys, Unsupported> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys(password, salt, log2)
     }
 
-    pub(crate) fn hash_key(&mut self, password: &Password, salt: &Salt, log2: u8) -> [u8; 32] {
-        memo(&mut self.hash, (log2, *salt), || {
-            hash_key(password, salt, log2)
-        })
+    pub(crate) fn aes_key(
+        &mut self,
+        password: &Password,
+        salt: &Salt,
+        log2: u8,
+    ) -> Result<[u8; 32], Unsupported> {
+        Ok(self.keys(password, salt, log2)?.aes)
     }
 
+    pub(crate) fn hash_key(
+        &mut self,
+        password: &Password,
+        salt: &Salt,
+        log2: u8,
+    ) -> Result<[u8; 32], Unsupported> {
+        Ok(self.keys(password, salt, log2)?.hash)
+    }
+
+    /// Compares the stored 12-byte check value with the password. `None` means the stored
+    /// value is itself inconsistent (its own 4-byte sum is wrong), so it says nothing about the
+    /// password, and nothing is derived for it.
     pub(crate) fn check_value(
         &mut self,
         password: &Password,
         salt: &Salt,
         log2: u8,
         stored: &[u8; 12],
-    ) -> Option<bool> {
-        memo(&mut self.checks, (log2, *salt, *stored), || {
-            check_value(password, salt, log2, stored)
-        })
+    ) -> Result<Option<bool>, Unsupported> {
+        let (check, sum) = stored.split_at(8);
+        if Sha256::digest(check)[..4] != *sum {
+            return Ok(None);
+        }
+        let derived = self.keys(password, salt, log2)?.check;
+        let mut folded = [0u8; 8];
+        for (i, byte) in derived.iter().enumerate() {
+            folded[i % 8] ^= byte;
+        }
+        Ok(Some(folded == check))
     }
 }
 
@@ -139,11 +253,11 @@ impl Decryptor {
 }
 
 fn hmac(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
-    let mut padded = [0u8; 64];
-    padded[..32].copy_from_slice(key);
-    let mut mac = <Hmac<Sha256> as KeyInit>::new(&padded.into());
-    mac.update(message);
-    mac.finalize().into_bytes().into()
+    mac(key)
+        .chain_update(message)
+        .finalize()
+        .into_bytes()
+        .into()
 }
 
 /// What an encrypted record stores in place of a CRC32 when it uses key-dependent checksums:
@@ -252,7 +366,12 @@ mod tests {
     #[test]
     fn check_value_with_inconsistent_sum_says_nothing() {
         let pw = Password::new("x");
-        assert_eq!(check_value(&pw, &[0; 16], 0, &[0; 12]), None);
+        let before = iterations_run();
+        assert_eq!(
+            KeyCache::default().check_value(&pw, &[0; 16], 0, &[0; 12]),
+            Ok(None)
+        );
+        assert_eq!(iterations_run(), before);
     }
 
     #[test]
@@ -260,29 +379,141 @@ mod tests {
         let pw = Password::new("secret");
         let salt = [9u8; 16];
         let log2 = 4;
-        let derived = pbkdf2(&pw, &salt, (1 << log2) + 32);
+        let check = stored_check(&reference(&pw, &salt, (1 << log2) + 32));
+        assert_eq!(
+            KeyCache::default().check_value(&pw, &salt, log2, &check),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            KeyCache::default().check_value(&Password::new("other"), &salt, log2, &check),
+            Ok(Some(false))
+        );
+    }
+
+    /// The output of PBKDF2-HMAC-SHA256 after `iterations`, from the `pbkdf2` crate.
+    fn reference(password: &Password, salt: &Salt, iterations: u32) -> [u8; 32] {
+        pbkdf2::pbkdf2_hmac_array::<pbkdf2::sha2::Sha256, 32>(&password.0, salt, iterations)
+    }
+
+    /// A stored check value for `derived`: its XOR-fold to 8 bytes, then the first 4 bytes of
+    /// the SHA-256 of that.
+    fn stored_check(derived: &[u8; 32]) -> [u8; 12] {
         let mut check = [0u8; 12];
         for (i, byte) in derived.iter().enumerate() {
             check[i % 8] ^= byte;
         }
         let sum = Sha256::digest(&check[..8]);
         check[8..].copy_from_slice(&sum[..4]);
-        assert_eq!(check_value(&pw, &salt, log2, &check), Some(true));
-        assert_eq!(
-            check_value(&Password::new("other"), &salt, log2, &check),
-            Some(false)
-        );
+        check
+    }
+
+    #[test]
+    fn the_three_values_are_pbkdf2_at_their_own_counts() {
+        // Passwords on both sides of the 64-byte HMAC block, which a longer key is hashed down to.
+        let passwords = [
+            String::new(),
+            "p".to_owned(),
+            "x".repeat(64),
+            "y".repeat(65),
+            "\u{e9}".repeat(100),
+        ];
+        for password in &passwords {
+            let pw = Password::new(password);
+            for log2 in 0..=6u8 {
+                let salt = [log2.wrapping_mul(37); 16];
+                let count = 1u32 << log2;
+                let mut cache = KeyCache::default();
+                assert_eq!(
+                    cache.aes_key(&pw, &salt, log2),
+                    Ok(reference(&pw, &salt, count)),
+                    "{password:?} 2^{log2}"
+                );
+                assert_eq!(
+                    cache.hash_key(&pw, &salt, log2),
+                    Ok(reference(&pw, &salt, count + 16)),
+                    "{password:?} 2^{log2}"
+                );
+                let right = stored_check(&reference(&pw, &salt, count + 32));
+                assert_eq!(cache.check_value(&pw, &salt, log2, &right), Ok(Some(true)));
+                let off_by_one = stored_check(&reference(&pw, &salt, count + 31));
+                assert_eq!(
+                    cache.check_value(&pw, &salt, log2, &off_by_one),
+                    Ok(Some(false))
+                );
+            }
+        }
+    }
+
+    /// The three values of a salt are one PBKDF2 chain read at three points, so a salt costs
+    /// `2^n + 32` iterations whichever of them a caller asks for, and only once.
+    #[test]
+    fn a_salt_costs_one_chain_of_two_to_the_n_plus_32_iterations() {
+        let pw = Password::new("p");
+        let log2 = 6;
+        let chain = (1u64 << log2) + 32;
+        let mut cache = KeyCache::default();
+        for i in 0..4u8 {
+            let salt = [i; 16];
+            let check = stored_check(&reference(&pw, &salt, (1 << log2) + 32));
+            let before = iterations_run();
+            cache.aes_key(&pw, &salt, log2).unwrap();
+            cache.hash_key(&pw, &salt, log2).unwrap();
+            assert_eq!(cache.check_value(&pw, &salt, log2, &check), Ok(Some(true)));
+            cache.aes_key(&pw, &salt, log2).unwrap();
+            assert_eq!(iterations_run() - before, chain, "salt {i}");
+        }
     }
 
     #[test]
     fn cache_returns_the_same_key_and_is_bounded() {
         let pw = Password::new("p");
         let mut cache = KeyCache::default();
-        let first = cache.aes_key(&pw, &[1; 16], 1);
-        assert_eq!(cache.aes_key(&pw, &[1; 16], 1), first);
+        let first = cache.aes_key(&pw, &[1; 16], 1).unwrap();
+        assert_eq!(cache.aes_key(&pw, &[1; 16], 1), Ok(first));
         for i in 0..20u8 {
-            cache.aes_key(&pw, &[i; 16], 1);
+            cache.aes_key(&pw, &[i; 16], 1).unwrap();
         }
-        assert!(cache.aes.len() <= CACHE_LIMIT);
+        assert!(cache.0.lock().unwrap().keys.len() <= CACHE_LIMIT);
+    }
+
+    /// What a set derived before it ran out of derivation work stays at hand, and the
+    /// derivation that would go past the budget is never run.
+    #[test]
+    fn derivation_stops_at_the_budget_and_keeps_what_it_derived() {
+        let pw = Password::new("p");
+        let log2 = 4;
+        let chain = (1u64 << log2) + 32;
+        let mut cache = KeyCache(Arc::new(Mutex::new(Derived {
+            work_left: 3 * chain + (1 << 3) + 32,
+            ..Derived::default()
+        })));
+        for i in 0..3u8 {
+            assert_eq!(
+                cache.aes_key(&pw, &[i; 16], log2),
+                Ok(reference(&pw, &[i; 16], 1 << log2)),
+                "salt {i}"
+            );
+        }
+        let before = iterations_run();
+        assert_eq!(
+            cache.aes_key(&pw, &[3; 16], log2),
+            Err(Unsupported::KdfBudget)
+        );
+        assert_eq!(
+            cache.hash_key(&pw, &[3; 16], log2),
+            Err(Unsupported::KdfBudget)
+        );
+        let check = stored_check(&reference(&pw, &[3; 16], (1 << log2) + 32));
+        assert_eq!(
+            cache.check_value(&pw, &[3; 16], log2, &check),
+            Err(Unsupported::KdfBudget)
+        );
+        assert_eq!(iterations_run(), before);
+        assert_eq!(
+            cache.hash_key(&pw, &[2; 16], log2),
+            Ok(reference(&pw, &[2; 16], (1 << log2) + 16))
+        );
+        // A shorter chain that still fits is derived.
+        assert!(cache.aes_key(&pw, &[4; 16], 3).is_ok());
     }
 }

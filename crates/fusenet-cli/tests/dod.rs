@@ -1584,13 +1584,13 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
     );
 }
 
-/// A publish that stops after some results reached the output directory, here because a
-/// directory sits where the last one goes, leaves the job as a kill in that moment would. Once
-/// the way is clear, the same command finishes the output without fetching the articles of the
-/// results that already went.
+/// A publish refused because the user put something in the output directory while the job
+/// downloaded leaves that directory the user's: the next run refuses it too and moves nothing
+/// into it. Once the way is clear, the same command finishes the output without fetching any
+/// article again. A publish that stops half way is the kill test's below.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn dod7_a_publish_that_stops_half_way_is_finished_by_the_rerun_without_fetching() {
+async fn dod7_an_output_the_user_filled_stays_theirs_and_the_rerun_finishes_without_fetching() {
     let case = "dod2-repair";
     let source = fixture_source(case, PART);
     let missing: HashSet<String> = [
@@ -1630,16 +1630,17 @@ async fn dod7_a_publish_that_stops_half_way_is_finished_by_the_rerun_without_fet
         "something moved into an output the job did not own"
     );
 
-    let half = run_binary(args.clone(), Vec::new()).await;
-    assert_eq!(half.code(), 7, "{}", half.stdout());
-    let placed: Vec<String> = std::fs::read_dir(rig.out_dir())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name != "gamma.txt")
-        .collect();
+    let again = run_binary(args.clone(), Vec::new()).await;
+    assert_eq!(again.code(), 2, "{}", again.stdout());
     assert!(
-        !placed.is_empty(),
-        "no result reached the output before the one in the way"
+        again.stdout().contains("\"error\":\"output_exists\""),
+        "{}",
+        again.stdout()
+    );
+    assert_eq!(
+        std::fs::read_dir(rig.out_dir()).unwrap().count(),
+        1,
+        "the rerun moved into an output the user had filled"
     );
 
     std::fs::remove_dir(&obstacle).unwrap();
@@ -1650,11 +1651,7 @@ async fn dod7_a_publish_that_stops_half_way_is_finished_by_the_rerun_without_fet
     for name in ["alpha.bin", "beta.bin", "gamma.txt", "post.par2"] {
         for id in ids_of_named(&source, name) {
             if !missing.contains(&id) {
-                assert_eq!(
-                    stats.body_count(&id),
-                    1,
-                    "{id} of {name} was fetched again; {placed:?} had reached the output"
-                );
+                assert_eq!(stats.body_count(&id), 1, "{id} of {name} was fetched again");
             }
         }
     }

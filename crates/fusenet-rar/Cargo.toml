@@ -11,7 +11,6 @@ aes.workspace = true
 cbc.workspace = true
 crc32fast.workspace = true
 hmac.workspace = true
-pbkdf2.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 
@@ -21,6 +20,7 @@ fuzzing = []
 
 [dev-dependencies]
 criterion.workspace = true
+pbkdf2.workspace = true
 
 [[bench]]
 name = "unpack5"

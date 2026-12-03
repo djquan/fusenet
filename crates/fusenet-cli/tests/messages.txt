@@ -32,6 +32,10 @@ fusenet: invalid config file $SCRATCH/config/password_env-names-an-unset-variabl
 exit 2 config
 fusenet: invalid config file $SCRATCH/config/a-username-without-a-password.toml: in [[server]] number 1: `username` is set but there is no `password` or `password_env`
 
+## a password that is not a quoted string
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/a-password-that-is-not-a-quoted-string.toml, line 4: `password` must be a quoted string
+
 ## a password without a username
 exit 2 config
 fusenet: invalid config file $SCRATCH/config/a-password-without-a-username.toml: in [[server]] number 1: a password is set but there is no `username`
@@ -168,6 +172,10 @@ fusenet: --rate: `0` is not a usable rate
 ## --rate 1e400
 exit 2 usage
 fusenet: --rate: `1e400` has an unknown unit `e400`; use B, KB, MB, GB, KiB, MiB or GiB
+
+## --rate 100Mbps
+exit 2 usage
+fusenet: --rate: `100Mbps` is megabits; rates are in bytes, so write 12.5MB/s
 
 ## the NZB file does not exist
 exit 2 usage
@@ -419,6 +427,11 @@ exit 6 unsupported_archive
 fusenet: unsupported archive: key derivation count 2^30
   run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
+## UnsupportedArchive: Rar(KdfBudget)
+exit 6 unsupported_archive
+fusenet: unsupported archive: more key derivation than the limit of 2^26 PBKDF2 iterations
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
+
 ## UnsupportedArchive: Rar(HashType(1))
 exit 6 unsupported_archive
 fusenet: unsupported archive: hash type 1
@@ -432,6 +445,11 @@ fusenet: unsupported archive: unknown unpacked size
 ## UnsupportedArchive: Rar(Rar4VolumeNumberMissing)
 exit 6 unsupported_archive
 fusenet: unsupported archive: RAR 4 volume without a volume number
+  run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
+
+## UnsupportedArchive: Rar(TooManyEntries)
+exit 6 unsupported_archive
+fusenet: unsupported archive: more than 1048576 entries
   run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
 ## ExtractFailed: MissingVolume { volume: 2 }
@@ -637,26 +655,91 @@ fusenet: 3 segments are missing, so the files in /out/post are damaged; --downlo
 ## inspect: FileWithoutSegments { file: 0 }
   <file> 1: no valid segments, file dropped
 
+# job warnings
+
 ## download: NzbRepaired { warnings: 1 }
 warning: the NZB was sloppy; 1 item was dropped or given an estimated size, `fusenet inspect` shows which
+json kind: nzb_repaired
 
 ## download: NzbRepaired { warnings: 3 }
 warning: the NZB was sloppy; 3 items were dropped or given an estimated size, `fusenet inspect` shows which
+json kind: nzb_repaired
 
-## download: ArchiveLeftPacked { name: "post.7z", format: SevenZip }
-warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted
+## download: UnsafeFileName { file: FileIndex(2) }
+warning: file 2 has a name that is not safe to use, so it got a generated one
+json kind: unsafe_file_name
 
-## download: ArchiveLeftPacked { name: "post.zip", format: Zip }
-warning: post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted
+## download: DisputedFileLayout { file: FileIndex(2), rejected_segments: 1 }
+warning: the articles of file 2 disagree about its name or size; 1 segment was outvoted and rejected
+json kind: disputed_file_layout
+
+## download: DisputedFileLayout { file: FileIndex(2), rejected_segments: 4 }
+warning: the articles of file 2 disagree about its name or size; 4 segments were outvoted and rejected
+json kind: disputed_file_layout
+
+## download: InconsistentFileLayout { file: FileIndex(2), overlapping: true, uncovered: true }
+warning: the articles of file 2 wrote some of the same bytes and left others unwritten, so the file is damaged
+json kind: inconsistent_file_layout
+
+## download: InconsistentFileLayout { file: FileIndex(2), overlapping: true, uncovered: false }
+warning: the articles of file 2 wrote some of the same bytes, so the file is damaged
+json kind: inconsistent_file_layout
+
+## download: InconsistentFileLayout { file: FileIndex(2), overlapping: false, uncovered: true }
+warning: the articles of file 2 left bytes unwritten that no missing segment explains, so the file is damaged
+json kind: inconsistent_file_layout
+
+## download: ArticleLargerThanListed { file: FileIndex(2), segment: SegmentIndex(6) }
+warning: article 6 of file 2 is larger than the NZB lists, so it was fetched again
+json kind: article_larger_than_listed
+
+## download: ConnectionLost { server: ServerId(1), failure: Unreachable("connection reset by peer") }
+warning: a connection to server 2 failed and will be retried: unreachable: connection reset by peer
+json kind: connection_lost
+
+## download: ServerPenalised { server: ServerId(1), duration: 60s }
+warning: server 2 keeps failing, so it gets no connections for 60 s
+json kind: server_penalised
+
+## download: ConnectionLimit { server: ServerId(1), connections: 1 }
+warning: server 2 has no room for more, so 1 connection is used
+json kind: connection_limit
+
+## download: ConnectionLimit { server: ServerId(1), connections: 8 }
+warning: server 2 has no room for more, so 8 connections are used
+json kind: connection_limit
+
+## download: JournalFailed { reason: "No space left on device (os error 28)" }
+warning: the resume journal cannot be written (No space left on device (os error 28)); the download goes on, but a rerun cannot resume from here
+json kind: journal_failed
+
+## download: NoUsableRecoveryData
+warning: the PAR2 files hold no usable recovery set, so the files could not be verified
+json kind: no_usable_recovery_data
 
 ## download: UncoveredSegmentsMissing(UncoveredMissing { files: 1, segments: 1, likely_index: true })
 warning: 1 file (1 segment) never arrived and its name gave no clue; every file the PAR2 set describes is complete, no PAR2 index arrived, and the lost file is no larger than the PAR2 files that did, so it was likely the PAR2 index
+json kind: uncovered_segments_missing
 
 ## download: UncoveredSegmentsMissing(UncoveredMissing { files: 1, segments: 3, likely_index: false })
 warning: 1 file (3 segments) never arrived and its name gave no clue; every file the PAR2 set describes is complete, so it was likely a PAR2 file, or payload the set does not cover
+json kind: uncovered_segments_missing
 
 ## download: UncoveredSegmentsMissing(UncoveredMissing { files: 2, segments: 5, likely_index: false })
 warning: 2 files (5 segments) never arrived and their names gave no clue; every file the PAR2 set describes is complete, so they were likely PAR2 files, or payload the set does not cover
+json kind: uncovered_segments_missing
+
+## download: ArchiveLeftPacked { name: "post.7z", format: SevenZip }
+warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted
+json kind: archive_left_packed
+
+## download: ArchiveLeftPacked { name: "post.zip", format: Zip }
+warning: post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted
+json kind: archive_left_packed
+
+## download: EventsDropped { count: 12 }
+warning: 12 events were dropped
+json kind: events_dropped
 
 # config check
 

@@ -17,6 +17,10 @@ const MAX_CHANNELS: u32 = 128;
 /// so a stream that piles up more than this is hostile, and the cap keeps its memory bounded.
 const MAX_PROGRAMS: usize = 1024;
 const MAX_PENDING: usize = 1024;
+/// rar writes one filter per block. The format lets more run in turn over the same block, but
+/// each is a pass over up to [`WORK_SIZE`] bytes bought with a few bytes of definition, so a
+/// long chain only multiplies the work per byte of output.
+const MAX_CHAIN: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Standard {
@@ -218,13 +222,16 @@ impl Filters {
             length,
             registers,
         };
-        if let Some(last) = self.pending.back() {
-            let chains = block.start == last.start && block.length == last.length;
-            if !chains && block.start < last.end() {
-                return Err(bad_filter());
-            }
-        }
-        if self.pending.len() >= MAX_PENDING {
+        let chain = self
+            .pending
+            .iter()
+            .rev()
+            .take_while(|b| b.start == start && b.length == length)
+            .count();
+        if chain >= MAX_CHAIN
+            || (chain == 0 && self.pending.back().is_some_and(|last| start < last.end()))
+            || self.pending.len() >= MAX_PENDING
+        {
             return Err(bad_filter());
         }
         self.pending.push_back(block);

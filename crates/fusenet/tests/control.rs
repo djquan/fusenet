@@ -371,6 +371,106 @@ async fn shutdown_stops_the_job_and_keeps_what_it_downloaded() {
     assert!(matches!(error, SubmitError::EngineShutDown));
 }
 
+/// How a test stops a job once post-processing has begun.
+#[derive(Clone, Copy, Debug)]
+enum Stopper {
+    Cancel,
+    Shutdown,
+}
+
+fn post_processing(state: JobState) -> bool {
+    matches!(
+        state,
+        JobState::Verifying | JobState::Repairing | JobState::Extracting
+    )
+}
+
+/// Runs a post that needs repair and stops it as soon as the job says it is verifying,
+/// repairing or extracting. Whatever the stop catches, the job ends in a final state that it
+/// both reports and announces. Returns whether the stop caught the job in post-processing:
+/// it can also come too late, or while the job fetches recovery volumes verifying asked for.
+async fn stop_during_post_processing(stopper: Stopper) -> bool {
+    let rig = Rig::plain(fixture("dod2-repair", &[])).await;
+    let nzb = without_segments_containing(&rig.nzb(), &rig.ids_of(0)[2]);
+    let handle = rig
+        .engine
+        .submit(nzb, rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let work = rig.scratch.work().join(handle.id().to_string());
+    let progress = handle.progress();
+    let mut events = handle.events();
+    let mut seen = Vec::new();
+    loop {
+        let event = patiently(events.recv())
+            .await
+            .expect("the job ended before post-processing");
+        let post = matches!(event, JobEvent::StateChanged { to, .. } if post_processing(to));
+        seen.push(event);
+        if post {
+            break;
+        }
+    }
+    match stopper {
+        Stopper::Cancel => handle.cancel().await,
+        Stopper::Shutdown => rig.engine.clone().shutdown().await,
+    }
+    let result = patiently(handle.wait()).await;
+    seen.extend(drain(events).await);
+    let last = states(&seen).last().copied().unwrap();
+    let landed = match (stopper, result) {
+        (_, Ok(_)) => {
+            assert_eq!(last.1, JobState::Completed);
+            false
+        }
+        (Stopper::Cancel, Err(JobError::Cancelled)) => {
+            assert!(!work.exists(), "a cancelled job keeps nothing");
+            true
+        }
+        (Stopper::Shutdown, Err(JobError::Interrupted { work_dir })) => {
+            assert_eq!(work_dir, work);
+            assert!(
+                work.join("journal").is_file(),
+                "an interrupted job keeps its work"
+            );
+            true
+        }
+        (stopper, Err(error)) => panic!("{stopper:?}: {error}"),
+    };
+    if landed {
+        assert_eq!(
+            last.1,
+            JobState::Cancelled,
+            "{stopper:?}: {:?}",
+            states(&seen)
+        );
+        assert!(!rig.scratch.out().join("job").exists());
+    }
+    assert_eq!(progress.borrow().state, last.1, "{stopper:?}");
+    landed && post_processing(last.0)
+}
+
+/// Post-processing a small post is quick, so a stop can miss it; a few tries catch it.
+async fn a_stop_during_post_processing_ends_the_job_cancelled(stopper: Stopper) {
+    let mut caught = 0;
+    for _ in 0..8 {
+        if stop_during_post_processing(stopper).await {
+            caught += 1;
+        }
+    }
+    assert!(caught > 0, "{stopper:?} never caught post-processing");
+}
+
+#[tokio::test]
+async fn a_cancel_during_post_processing_ends_the_job_cancelled() {
+    a_stop_during_post_processing_ends_the_job_cancelled(Stopper::Cancel).await;
+}
+
+#[tokio::test]
+async fn a_shutdown_during_post_processing_ends_the_job_cancelled_and_keeps_its_work() {
+    a_stop_during_post_processing_ends_the_job_cancelled(Stopper::Shutdown).await;
+}
+
 #[tokio::test]
 async fn two_engines_in_one_process_download_at_the_same_time_without_touching_each_other() {
     let first = Rig::plain(files_source(&[("one.bin", 900_000)], 100_000)).await;

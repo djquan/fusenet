@@ -10,17 +10,22 @@
 //!   early-N/    where the Nth RAR set is unpacked while the download runs; a set that is used
 //!               stays here until the job's results are published
 //!   publishing  the output directory the job has begun to fill, once it has
+//!   placed      the files a publish into that directory has put there, one by one
 //!   published   the output directory and what the job put in it, once it is all there
 //! ```
 
+use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::SubmitError;
 use crate::ids::{FileIndex, JobId};
 
 const PUBLISHING: &str = "publishing";
+
+/// `entry = path-len u32 | path`, one per file, appended as each is placed.
+const PLACED: &str = "placed";
 
 const PUBLISHED: &str = "published";
 
@@ -102,12 +107,48 @@ impl WorkDir {
     }
 
     /// Says that the job is about to put its results in `target`, so that a run that finds the
-    /// directory half full after a crash knows it is the job's own to finish.
+    /// directory half full after a crash knows it is the job's own to finish. What an earlier
+    /// publish recorded as placed is forgotten first.
     pub(crate) fn mark_publishing(&self, target: &Path) -> io::Result<()> {
+        match fs::remove_file(self.root.join(PLACED)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
         let marker = self.root.join(PUBLISHING);
         let partial = self.root.join("publishing.partial");
         fs::write(&partial, target.as_os_str().as_encoded_bytes())
             .and_then(|()| fs::rename(&partial, marker))
+    }
+
+    /// Records that the publish put a file at `relative` under its target, so a later run that
+    /// cancels knows the file is the job's to take back.
+    pub(crate) fn record_placed(&self, relative: &Path) -> io::Result<()> {
+        let path = relative.as_os_str().as_encoded_bytes();
+        let length = u32::try_from(path.len()).map_err(io::Error::other)?;
+        let mut entry = length.to_le_bytes().to_vec();
+        entry.extend_from_slice(path);
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.root.join(PLACED))?
+            .write_all(&entry)
+    }
+
+    /// The paths, as encoded bytes, that [`record_placed`](Self::record_placed) recorded since
+    /// the job was marked as publishing. An entry a crash cut short is left out.
+    pub(crate) fn placed(&self) -> HashSet<Vec<u8>> {
+        let record = fs::read(self.root.join(PLACED)).unwrap_or_default();
+        let mut placed = HashSet::new();
+        let mut rest = &record[..];
+        while let Some((length, tail)) = rest.split_first_chunk::<4>() {
+            let Some((path, tail)) = tail.split_at_checked(u32::from_le_bytes(*length) as usize)
+            else {
+                break;
+            };
+            placed.insert(path.to_vec());
+            rest = tail;
+        }
+        placed
     }
 
     /// Whether the job whose directory is `root` has begun to fill `target`.
@@ -299,6 +340,32 @@ mod tests {
         dir.remove().unwrap();
         assert!(!dir.root.exists());
         dir.remove().unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn placed_files_are_recorded_until_the_job_marks_another_publish() {
+        let base = scratch("placed");
+        let dir = WorkDir::open(&base, JobId::from_nzb_bytes(b"nzb"), b"nzb").unwrap();
+        assert!(dir.placed().is_empty());
+        dir.mark_publishing(&base.join("out")).unwrap();
+        for relative in ["a", "x/y/b", "line\nbreak"] {
+            dir.record_placed(Path::new(relative)).unwrap();
+        }
+        let want: HashSet<Vec<u8>> = [&b"a"[..], b"x/y/b", b"line\nbreak"]
+            .iter()
+            .map(|path| path.to_vec())
+            .collect();
+        assert_eq!(dir.placed(), want);
+
+        let mut record = fs::read(dir.root.join(PLACED)).unwrap();
+        record.extend_from_slice(&9u32.to_le_bytes());
+        record.extend_from_slice(b"cut");
+        fs::write(dir.root.join(PLACED), &record).unwrap();
+        assert_eq!(dir.placed(), want, "an entry a crash cut short is left out");
+
+        dir.mark_publishing(&base.join("elsewhere")).unwrap();
+        assert!(dir.placed().is_empty());
         fs::remove_dir_all(&base).unwrap();
     }
 

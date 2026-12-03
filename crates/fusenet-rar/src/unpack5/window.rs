@@ -39,9 +39,9 @@ impl Window {
         }
     }
 
-    /// Forgets all history. The allocation is kept.
+    /// Forgets all history and frees the ring.
     pub(super) fn reset(&mut self) {
-        self.buf.clear();
+        self.buf = Vec::new();
         self.pos = 0;
         self.total = 0;
     }
@@ -57,16 +57,24 @@ impl Window {
         self.buf.len()
     }
 
-    /// Makes room for `extra` more bytes.
+    /// Makes room for `extra` more bytes. The room comes zeroed from the allocator, which hands
+    /// out a large buffer as pages nothing has touched, so room the data never reaches holds
+    /// no memory: an entry that declares far more than it carries costs what it decodes. The
+    /// ring at least doubles when it grows, so a solid chain of many small entries copies its
+    /// history a few times rather than once per entry.
     pub(super) fn reserve(&mut self, extra: u64) -> Result<(), TryReserveError> {
         let full = self.dictionary.saturating_add(SLACK);
-        let wanted =
+        let needed =
             usize::try_from(self.total.saturating_add(extra)).map_or(full, |n| n.min(full));
         let len = self.buf.len();
         // Once the history has wrapped the buffer is already full size.
-        if wanted > len && self.total <= len as u64 {
-            self.buf.try_reserve_exact(wanted - len)?;
-            self.buf.resize(wanted, 0);
+        if needed > len && self.total <= len as u64 {
+            let wanted = needed.max(len.saturating_mul(2)).min(full);
+            // `vec!` aborts when the allocation fails; asking fallibly first makes that an error.
+            Vec::<u8>::new().try_reserve_exact(wanted)?;
+            let mut grown = vec![0u8; wanted];
+            grown[..len].copy_from_slice(&self.buf);
+            self.buf = grown;
             self.pos = self.total as usize;
         }
         Ok(())
@@ -306,6 +314,28 @@ mod tests {
         let want: Vec<u8> = (0..40).map(|i| (i % 10) as u8).collect();
         assert_eq!(out, want);
         assert_eq!(w.max_distance(), 40);
+    }
+
+    #[test]
+    fn a_solid_chain_of_small_entries_regrows_the_ring_a_few_times_not_once_per_entry() {
+        let mut w = Window::new(64 << 20);
+        let entry = [7u8; 4096];
+        let mut sizes = Vec::new();
+        for _ in 0..16_384 {
+            w.reserve(entry.len() as u64).unwrap();
+            for chunk in entry.chunks(SMALL_COPY) {
+                w.put(chunk, chunk.len());
+            }
+            if sizes.last() != Some(&w.allocated()) {
+                sizes.push(w.allocated());
+            }
+        }
+        assert!(
+            sizes.len() <= 16,
+            "the ring was regrown {} times",
+            sizes.len()
+        );
+        assert!(w.allocated() <= 2 * (64 << 20), "{}", w.allocated());
     }
 
     #[test]

@@ -1520,3 +1520,44 @@ fn a_stream_cannot_queue_unbounded_filters_or_programs() {
     let err = queue(1025, true).unwrap_err();
     assert!(corrupt(CorruptReason::Rar4Filter)(&err), "{err:?}");
 }
+
+#[test]
+fn one_block_runs_at_most_four_filters_in_turn_from_either_kind_of_block() {
+    // Each filter in a chain is a pass over the whole block, up to 240 KiB, bought with a few
+    // bytes of definition.
+    let delta = programs::bytes(programs::DELTA);
+    let coded = noise(29, 64);
+    let chain = |count: u32, ppmd: bool| {
+        let mut s = Stream::new();
+        if ppmd {
+            s.ppmd_block(Some(6), None);
+        } else {
+            s.table();
+        }
+        for i in 0..count {
+            let definition = delta_def((i == 0).then_some(&delta[..]), 0, 64, i + 1);
+            if ppmd {
+                s.ppmd_filter(&definition);
+            } else {
+                s.filter(&definition);
+            }
+        }
+        if ppmd {
+            s.ppmd_bytes(&coded);
+            s.ppmd_end(2);
+        } else {
+            s.literals(&coded);
+        }
+        let (packed, _) = s.finish();
+        decode_one(&packed, 64)
+    };
+    let expected = (1..=4).fold(coded.clone(), |data, channels| delta_undo(&data, channels));
+    for ppmd in [false, true] {
+        assert_eq!(chain(4, ppmd).unwrap(), expected, "ppmd {ppmd}");
+        let err = chain(5, ppmd).unwrap_err();
+        assert!(
+            corrupt(CorruptReason::Rar4Filter)(&err),
+            "ppmd {ppmd}: {err:?}"
+        );
+    }
+}

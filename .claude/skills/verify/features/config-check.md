@@ -8,7 +8,7 @@
 - `cc-json` with `--json`: a `server` event for each server (`server`, `address`, `status`, `millis`, and a `message` and a `hint` when it is not `ok`) and one `checked` event (`servers`, `failed`, `exit_code`).
 - `cc-auth` a server that answers the login with `481`: exit 3, status `auth_failed`, the line says `authentication failed` and an indented line under it says what to check, stderr says `fusenet: 1 of 1 servers cannot be used`. With a backup the other server is still reported, in config order.
 - `cc-unreachable` a port nobody listens on: exit 3, status `unreachable`.
-- `cc-config` a config file that is not there, or one with no `[[server]]`: exit 2, stderr names the file (`... has no [[server]] table`), and with `--json` one `failed` event with `error` `config`.
+- `cc-config` a config file that is not there, or one with no `[[server]]`: exit 2, stderr names the file (`... has no [[server]] table`), and with `--json` one `failed` event with `error` `config`. A `password` that is not a quoted string (`password = 90817263`, `true`, a float) exits 2 the same way with ``line N: `password` must be a quoted string``, and the value is in neither the text nor the event; `download` says the same (`crates/fusenet-cli/tests/config_check.rs` drives both commands).
 
 Not driven here: `connection_limit` and `protocol` (a TLS certificate the platform does not trust; `crates/fusenet-cli/tests/config_check.rs` does both).
 

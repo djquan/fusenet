@@ -74,10 +74,68 @@ pub(crate) struct Attempts {
     /// The servers that have been asked and are not to be asked again. While a connection has
     /// the segment, this includes that connection's server.
     pub(crate) tried: ServerSet,
-    /// Failures that may pass, on the server now being tried, since it was last asked.
-    pub(crate) strikes: u8,
+    pub(crate) strikes: Strikes,
     /// Why the last server that was asked did not deliver it.
     pub(crate) last: Option<MissingReason>,
+}
+
+/// How many failures that may pass a segment is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Retries {
+    /// Asks of one server after its first, while no other server fails it.
+    per_server: u8,
+    /// Failures on every server together: one ask and `per_server` more for each server of the
+    /// job, up to 255.
+    in_all: u8,
+}
+
+impl Retries {
+    pub(crate) fn new(per_server: u8, servers: usize) -> Self {
+        let in_all = (usize::from(per_server) + 1).saturating_mul(servers);
+        Self {
+            per_server,
+            in_all: u8::try_from(in_all).unwrap_or(u8::MAX),
+        }
+    }
+}
+
+/// Failures that may pass. The count on the last server to fail starts again on another
+/// server, so each server is asked
+/// [`Tuning::transient_retries`](crate::Tuning::transient_retries) more times of its own
+/// whoever failed before it. Servers that take turns failing would start again forever, so
+/// every failure is also counted in `total`, which [`Retries::in_all`] bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Strikes {
+    /// The position of the server `count` is on. A job has at most [`MAX_SERVERS`].
+    server: u8,
+    count: u8,
+    total: u8,
+}
+
+impl Strikes {
+    /// How many failures in a row were on `server`.
+    fn on(self, server: ServerId) -> u8 {
+        if u32::from(self.server) == server.get() {
+            self.count
+        } else {
+            0
+        }
+    }
+
+    /// Whether one more failure on `server` counts it as asked: it has had its retries, or the
+    /// segment has had every server's.
+    fn used_up(self, server: ServerId, retries: Retries) -> bool {
+        self.on(server) >= retries.per_server || self.total >= retries.in_all
+    }
+
+    /// The count after one more on `server`.
+    fn add(self, server: ServerId) -> Self {
+        Self {
+            server: u8::try_from(server.get()).unwrap_or(u8::MAX),
+            count: self.on(server).saturating_add(1),
+            total: self.total.saturating_add(1),
+        }
+    }
 }
 
 /// Where one segment is.
@@ -124,9 +182,8 @@ pub(crate) enum Setback {
     /// The server answered, and the answer is no: it lacks the article, or the article is
     /// damaged. The server has been asked and is not asked again.
     Answered(MissingReason),
-    /// The connection or the transfer failed in a way that may pass. After
-    /// [`Tuning::transient_retries`](crate::Tuning::transient_retries) such failures the server
-    /// counts as asked.
+    /// The connection or the transfer failed in a way that may pass. After [`Retries`] such
+    /// failures the server counts as asked.
     Transient,
     /// The connection never got as far as asking, so the server has not been asked.
     Abandoned,
@@ -272,7 +329,7 @@ impl SegmentTable {
         segment: SegRef,
         server: ServerId,
         setback: Setback,
-        retries: u8,
+        retries: Retries,
         usable: ServerSet,
     ) -> Result<Fate, BadMove> {
         let mut fate = Fate::Lost(MissingReason::ServerFailed);
@@ -283,17 +340,14 @@ impl SegmentTable {
             let mut next = attempts;
             match setback {
                 Setback::Abandoned => next.tried = attempts.tried.without(server),
-                Setback::Answered(reason) => {
-                    next.strikes = 0;
-                    next.last = Some(reason);
-                }
-                Setback::Transient if attempts.strikes >= retries => {
-                    next.strikes = 0;
-                    next.last = Some(MissingReason::ServerFailed);
-                }
+                Setback::Answered(reason) => next.last = Some(reason),
                 Setback::Transient => {
-                    next.tried = attempts.tried.without(server);
-                    next.strikes = attempts.strikes + 1;
+                    next.strikes = attempts.strikes.add(server);
+                    if attempts.strikes.used_up(server, retries) {
+                        next.last = Some(MissingReason::ServerFailed);
+                    } else {
+                        next.tried = attempts.tried.without(server);
+                    }
                 }
             }
             Some(settle(&mut fate, next, usable))
@@ -311,7 +365,7 @@ impl SegmentTable {
             };
             let attempts = Attempts {
                 tried,
-                strikes: 0,
+                strikes: Strikes::default(),
                 last: Some(MissingReason::Outlier),
             };
             Some(settle(&mut fate, attempts, usable))
@@ -541,6 +595,12 @@ mod tests {
 
     const NOT_FOUND: MissingReason = MissingReason::ArticleNotFound;
 
+    /// Three retries of each of the two servers.
+    const THREE: Retries = Retries {
+        per_server: 3,
+        in_all: 8,
+    };
+
     #[test]
     fn a_state_is_small_enough_for_a_table_of_hundreds_of_thousands() {
         assert!(std::mem::size_of::<SegmentState>() <= 8);
@@ -577,14 +637,14 @@ mod tests {
         let both = set(&[A, B]);
         table.start(s, A).unwrap();
         let fate = table
-            .setback(s, A, Setback::Answered(NOT_FOUND), 3, both)
+            .setback(s, A, Setback::Answered(NOT_FOUND), THREE, both)
             .unwrap();
         assert_eq!(fate, Fate::Requeued { tried: set(&[A]) });
         assert_eq!(attempts(&table, s).last, Some(NOT_FOUND));
         table.start(s, B).unwrap();
         let corrupt = MissingReason::Corrupt(CorruptReason::CrcMismatch);
         let fate = table
-            .setback(s, B, Setback::Answered(corrupt), 3, both)
+            .setback(s, B, Setback::Answered(corrupt), THREE, both)
             .unwrap();
         assert_eq!(fate, Fate::Lost(corrupt));
         assert_eq!(
@@ -602,7 +662,7 @@ mod tests {
         let s = seg(0, 0);
         table.start(s, A).unwrap();
         let fate = table
-            .setback(s, A, Setback::Answered(NOT_FOUND), 3, set(&[A]))
+            .setback(s, A, Setback::Answered(NOT_FOUND), THREE, set(&[A]))
             .unwrap();
         assert_eq!(fate, Fate::Lost(NOT_FOUND));
     }
@@ -614,7 +674,7 @@ mod tests {
         for strike in 1..=3 {
             table.start(s, A).unwrap();
             let fate = table
-                .setback(s, A, Setback::Transient, 3, set(&[A]))
+                .setback(s, A, Setback::Transient, THREE, set(&[A]))
                 .unwrap();
             assert_eq!(
                 fate,
@@ -623,11 +683,11 @@ mod tests {
                 },
                 "failure {strike}"
             );
-            assert_eq!(attempts(&table, s).strikes, strike);
+            assert_eq!(attempts(&table, s).strikes.on(A), strike);
         }
         table.start(s, A).unwrap();
         let fate = table
-            .setback(s, A, Setback::Transient, 3, set(&[A]))
+            .setback(s, A, Setback::Transient, THREE, set(&[A]))
             .unwrap();
         assert_eq!(fate, Fate::Lost(MissingReason::ServerFailed));
     }
@@ -639,15 +699,100 @@ mod tests {
         let both = set(&[A, B]);
         for _ in 0..4 {
             table.start(s, A).unwrap();
-            table.setback(s, A, Setback::Transient, 3, both).unwrap();
+            table
+                .setback(s, A, Setback::Transient, THREE, both)
+                .unwrap();
         }
         let waiting = attempts(&table, s);
         assert_eq!(waiting.tried, set(&[A]));
-        assert_eq!(waiting.strikes, 0);
+        assert_eq!(waiting.strikes.on(B), 0);
         assert_eq!(waiting.last, Some(MissingReason::ServerFailed));
         table.start(s, B).unwrap();
-        table.setback(s, B, Setback::Transient, 3, both).unwrap();
-        assert_eq!(attempts(&table, s).strikes, 1);
+        table
+            .setback(s, B, Setback::Transient, THREE, both)
+            .unwrap();
+        assert_eq!(attempts(&table, s).strikes.on(B), 1);
+    }
+
+    #[test]
+    fn each_server_gets_its_own_retries_whoever_failed_before_it() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        for _ in 0..3 {
+            table.start(s, A).unwrap();
+            table
+                .setback(s, A, Setback::Transient, THREE, both)
+                .unwrap();
+        }
+        for strike in 1..=3 {
+            table.start(s, B).unwrap();
+            let fate = table
+                .setback(s, B, Setback::Transient, THREE, both)
+                .unwrap();
+            assert_eq!(
+                fate,
+                Fate::Requeued {
+                    tried: ServerSet::default()
+                },
+                "the backup's failure {strike} after the primary's three"
+            );
+        }
+        table.start(s, B).unwrap();
+        let fate = table
+            .setback(s, B, Setback::Transient, THREE, both)
+            .unwrap();
+        assert_eq!(
+            fate,
+            Fate::Requeued { tried: set(&[B]) },
+            "the backup's fourth"
+        );
+    }
+
+    #[test]
+    fn servers_that_take_turns_failing_an_article_use_it_up_and_it_is_lost() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        let mut turns = [A, B].into_iter().cycle();
+        for asks in 1..=100 {
+            let tried = attempts(&table, s).tried;
+            let server = turns.find(|&server| !tried.contains(server)).unwrap();
+            table.start(s, server).unwrap();
+            let fate = table
+                .setback(s, server, Setback::Transient, THREE, both)
+                .unwrap();
+            if let Fate::Lost(reason) = fate {
+                assert_eq!(reason, MissingReason::ServerFailed);
+                assert!(
+                    asks <= 10,
+                    "four asks for each server and one more each once those are spent, not {asks}"
+                );
+                return;
+            }
+        }
+        panic!("still asked after 100 failures");
+    }
+
+    #[test]
+    fn the_failures_of_every_server_stop_at_255_and_a_lone_server_still_gets_each_retry() {
+        assert_eq!(Retries::new(3, 2), THREE);
+        assert_eq!(Retries::new(200, 16).in_all, u8::MAX);
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let retries = Retries::new(u8::MAX, 1);
+        for failure in 1..=255 {
+            table.start(s, A).unwrap();
+            let fate = table
+                .setback(s, A, Setback::Transient, retries, set(&[A]))
+                .unwrap();
+            assert!(matches!(fate, Fate::Requeued { .. }), "failure {failure}");
+        }
+        table.start(s, A).unwrap();
+        let fate = table
+            .setback(s, A, Setback::Transient, retries, set(&[A]))
+            .unwrap();
+        assert_eq!(fate, Fate::Lost(MissingReason::ServerFailed));
     }
 
     #[test]
@@ -656,12 +801,12 @@ mod tests {
         let s = seg(0, 0);
         table.start(s, A).unwrap();
         table
-            .setback(s, A, Setback::Transient, 3, set(&[A]))
+            .setback(s, A, Setback::Transient, THREE, set(&[A]))
             .unwrap();
         let before = attempts(&table, s);
         table.start(s, A).unwrap();
         let fate = table
-            .setback(s, A, Setback::Abandoned, 3, set(&[A]))
+            .setback(s, A, Setback::Abandoned, THREE, set(&[A]))
             .unwrap();
         assert_eq!(
             fate,
@@ -678,7 +823,7 @@ mod tests {
         let s = seg(0, 0);
         table.start(s, A).unwrap();
         let fate = table
-            .setback(s, A, Setback::Transient, 0, set(&[A]))
+            .setback(s, A, Setback::Transient, Retries::new(0, 1), set(&[A]))
             .unwrap();
         assert_eq!(fate, Fate::Lost(MissingReason::ServerFailed));
     }
@@ -689,7 +834,7 @@ mod tests {
         let (s, fresh) = (seg(0, 0), seg(0, 1));
         table.start(s, A).unwrap();
         table
-            .setback(s, A, Setback::Answered(NOT_FOUND), 3, set(&[A, B]))
+            .setback(s, A, Setback::Answered(NOT_FOUND), THREE, set(&[A, B]))
             .unwrap();
         assert_eq!(table.exhaust(s), Ok(NOT_FOUND));
         assert!(matches!(
@@ -728,7 +873,11 @@ mod tests {
         let mut table = fresh();
         assert!(table.decoded(s, FactsId(0)).is_err());
         assert!(table.written(s).is_err());
-        assert!(table.setback(s, A, Setback::Transient, 3, usable).is_err());
+        assert!(
+            table
+                .setback(s, A, Setback::Transient, THREE, usable)
+                .is_err()
+        );
         assert!(table.outlier(s, usable).is_err());
         assert_eq!(table.get(s), fresh().get(s));
 
@@ -741,7 +890,11 @@ mod tests {
 
         table.decoded(s, FactsId(0)).unwrap();
         assert!(table.decoded(s, FactsId(0)).is_err());
-        assert!(table.setback(s, A, Setback::Transient, 3, usable).is_err());
+        assert!(
+            table
+                .setback(s, A, Setback::Transient, THREE, usable)
+                .is_err()
+        );
 
         table.written(s).unwrap();
         assert!(table.written(s).is_err());
