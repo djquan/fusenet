@@ -77,17 +77,10 @@ impl DownloadArgs {
 
 /// Runs the command and returns the process's exit code.
 pub fn run(args: DownloadArgs) -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("fusenet: cannot start the async runtime: {error}");
-            return ExitCode::from(exit::INTERNAL);
-        }
-    };
-    ExitCode::from(runtime.block_on(download(args)))
+    match crate::runtime() {
+        Ok(runtime) => ExitCode::from(runtime.block_on(download(args))),
+        Err(code) => code,
+    }
 }
 
 /// Where output goes: JSON lines on stdout, or text on stderr and a summary on stdout.

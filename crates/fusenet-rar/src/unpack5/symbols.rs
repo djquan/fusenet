@@ -15,9 +15,10 @@ const SYMBOL_REPEAT_CACHED: std::ops::RangeInclusive<u16> = 258..=261;
 const SYMBOL_MATCH: u16 = 262;
 
 /// A batch ends after this many commands or literals, so the memory a block's commands take
-/// is bounded however long the block is.
-const MAX_OPS: usize = 8192;
-const MAX_LITERALS: usize = 32 * 1024;
+/// is bounded however long the block is. A batch is about 112 KiB, and a decoder keeps about
+/// seven; twice as large ones cost 0.8 MB more of a download's peak and saved no time.
+const MAX_OPS: usize = 4096;
+const MAX_LITERALS: usize = 16 * 1024;
 /// Zero bytes after a batch's literals, so a short run can be copied as one fixed block.
 pub(super) const LITERALS_PAD: usize = SMALL_COPY;
 

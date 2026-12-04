@@ -216,9 +216,9 @@ fn by_bytes(posted: &[u8], data: &[u8], slice_size: usize) -> FileStatus {
 #[test]
 fn files_of_many_batches_of_slices_are_judged_slice_by_slice_as_their_bytes_say() {
     let lanes = SliceBatch::lanes();
-    // Slices narrower and wider than a lane's share of the read buffer, and not multiples of
-    // 64, in files of a few batches of slices with a short last one.
-    for slice_size in [4usize, 1000, 5000, 70_004] {
+    // Slices narrower than, as wide as and wider than what one read takes of a lane, most not
+    // multiples of 64, in files of a few batches of slices with a short last one.
+    for slice_size in [4usize, 1000, 5000, 8192, 8196, 70_004] {
         let slices = 2 * lanes + 3;
         let length = (slices - 1) * slice_size + slice_size / 3 + 1;
         let posted = bytes(slice_size as u64, length);

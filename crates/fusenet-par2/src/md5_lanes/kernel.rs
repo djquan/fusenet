@@ -16,6 +16,11 @@
 //! Each iteration runs two lanes side by side, so the vector code has two chains to overlap. The
 //! lane index must stay a plain `i + x * L/2` for the compiler to see consecutive lanes: reading
 //! it from an array of lane numbers left the loop scalar.
+//!
+//! The compression wants word j of every lane in one vector, and each lane's block is 16 words
+//! in a row, so the blocks are transposed first. Done a word at a time that cost as much as the
+//! compression itself; AVX-512 transposes 16 lanes in 64 shuffles (`x86::transpose16`), and the
+//! word-at-a-time transpose (`load`) is its oracle.
 
 #![allow(unsafe_code)]
 
@@ -99,39 +104,112 @@ impl Kernel {
         }
     }
 
-    /// Runs one block of each of the first [`Self::lanes`] lanes through their state.
-    pub(crate) fn compress(self, state: &mut State, m: &Block) {
+    /// Runs `blocks[l]`, a 64-byte block of lane l, through each of the first [`Self::lanes`]
+    /// lanes' state.
+    pub(crate) fn compress(self, state: &mut State, blocks: &Blocks) {
         match self.0 {
-            Isa::Baseline => baseline(state, m),
+            Isa::Baseline => baseline(state, blocks),
             // SAFETY: a `Kernel` with this instruction set exists only if `detect` found it.
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx2 => unsafe { x86::avx2(state, m) },
+            Isa::Avx2 => unsafe { x86::avx2(state, blocks) },
             // SAFETY: as above.
             #[cfg(target_arch = "x86_64")]
-            Isa::Avx512 => unsafe { x86::avx512(state, m) },
+            Isa::Avx512 => unsafe { x86::avx512(state, blocks) },
+        }
+    }
+}
+
+/// One 64-byte block of each lane.
+pub(crate) type Blocks<'a> = [&'a [u8; 64]; MAX_LANES];
+
+/// Word j of lane l's block into `m[j][l]`, for lanes `0..L`, a word at a time.
+#[inline(always)]
+fn load<const L: usize>(m: &mut Block, blocks: &Blocks) {
+    for (lane, block) in blocks.iter().enumerate().take(L) {
+        for (j, word) in block.as_chunks::<4>().0.iter().enumerate() {
+            m[j][lane] = u32::from_le_bytes(*word);
         }
     }
 }
 
 #[inline(never)]
-fn baseline(state: &mut State, m: &Block) {
-    compress::<8>(state, m);
+fn baseline(state: &mut State, blocks: &Blocks) {
+    let mut m = [[0; MAX_LANES]; 16];
+    load::<8>(&mut m, blocks);
+    compress::<8>(state, &m);
 }
 
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Block, State, compress};
+    use std::arch::x86_64::{
+        __m512i, _mm512_loadu_si512, _mm512_shuffle_i32x4, _mm512_storeu_si512,
+        _mm512_unpackhi_epi32, _mm512_unpackhi_epi64, _mm512_unpacklo_epi32, _mm512_unpacklo_epi64,
+    };
+
+    use super::{Block, Blocks, MAX_LANES, State, compress, load};
 
     #[inline(never)]
     #[target_feature(enable = "avx2")]
-    pub(super) fn avx2(state: &mut State, m: &Block) {
-        compress::<16>(state, m);
+    pub(super) fn avx2(state: &mut State, blocks: &Blocks) {
+        let mut m = [[0; MAX_LANES]; 16];
+        load::<16>(&mut m, blocks);
+        compress::<16>(state, &m);
     }
 
     #[inline(never)]
     #[target_feature(enable = "avx512f,avx512vl")]
-    pub(super) fn avx512(state: &mut State, m: &Block) {
-        compress::<32>(state, m);
+    pub(super) fn avx512(state: &mut State, blocks: &Blocks) {
+        let mut m = [[0; MAX_LANES]; 16];
+        let (low, high) = blocks.split_at(16);
+        transpose16(&mut m, low, 0);
+        transpose16(&mut m, high, 16);
+        compress::<32>(state, &m);
+    }
+
+    /// Word j of `blocks[l]` into `m[j][first + l]`, for the 16 lanes of `blocks`: each block is
+    /// one vector, and three rounds of shuffles turn 16 rows of 16 words into 16 columns.
+    ///
+    /// ```text
+    ///   row l = blocks[l]; quarter k (128 bits) of a row holds its words 4k..4k+3
+    ///   unpack 32, then 64 bits, 4 rows at a time:  quarter k of q[g][o] = word 4k+o of rows 4g..4g+3
+    ///   shuffle quarters 4 by 4:                     m[4k+o] = quarter k of q[0][o], q[1][o], q[2][o], q[3][o]
+    /// ```
+    #[target_feature(enable = "avx512f,avx512vl")]
+    pub(super) fn transpose16(m: &mut Block, blocks: &[&[u8; 64]], first: usize) {
+        let row = |l: usize| -> __m512i {
+            // SAFETY: a block is 64 bytes, one unaligned vector.
+            unsafe { _mm512_loadu_si512(blocks[l].as_ptr().cast()) }
+        };
+        let mut q = [[row(0); 4]; 4];
+        for (g, q) in q.iter_mut().enumerate() {
+            let [r0, r1, r2, r3] = [row(4 * g), row(4 * g + 1), row(4 * g + 2), row(4 * g + 3)];
+            let (t0, t1) = (_mm512_unpacklo_epi32(r0, r1), _mm512_unpackhi_epi32(r0, r1));
+            let (t2, t3) = (_mm512_unpacklo_epi32(r2, r3), _mm512_unpackhi_epi32(r2, r3));
+            *q = [
+                _mm512_unpacklo_epi64(t0, t2),
+                _mm512_unpackhi_epi64(t0, t2),
+                _mm512_unpacklo_epi64(t1, t3),
+                _mm512_unpackhi_epi64(t1, t3),
+            ];
+        }
+        for o in 0..4 {
+            let s0 = _mm512_shuffle_i32x4::<0x88>(q[0][o], q[1][o]);
+            let s1 = _mm512_shuffle_i32x4::<0xdd>(q[0][o], q[1][o]);
+            let s2 = _mm512_shuffle_i32x4::<0x88>(q[2][o], q[3][o]);
+            let s3 = _mm512_shuffle_i32x4::<0xdd>(q[2][o], q[3][o]);
+            let columns = [
+                _mm512_shuffle_i32x4::<0x88>(s0, s2),
+                _mm512_shuffle_i32x4::<0x88>(s1, s3),
+                _mm512_shuffle_i32x4::<0xdd>(s0, s2),
+                _mm512_shuffle_i32x4::<0xdd>(s1, s3),
+            ];
+            for (k, column) in columns.into_iter().enumerate() {
+                if let Some(words) = m[4 * k + o].get_mut(first..first + 16) {
+                    // SAFETY: `words` is 16 u32s, one unaligned vector.
+                    unsafe { _mm512_storeu_si512(words.as_mut_ptr().cast(), column) };
+                }
+            }
+        }
     }
 }
 
@@ -207,6 +285,43 @@ fn compress<const L: usize>(state: &mut State, m: &Block) {
             for x in 0..CHAINS {
                 state[w][lane(x)] = state[w][lane(x)].wrapping_add(value[x]);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 32 blocks cut from `buffer` at `start`, each one byte further from its neighbour's
+    /// alignment than the last.
+    fn blocks_at(buffer: &[u8], start: usize) -> Blocks<'_> {
+        std::array::from_fn(|lane| {
+            let at = start + lane * 65;
+            buffer[at..at + 64].first_chunk::<64>().unwrap()
+        })
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn the_avx512_transpose_puts_every_word_where_the_word_at_a_time_one_does() {
+        if !(std::is_x86_feature_detected!("avx512f") && std::is_x86_feature_detected!("avx512vl"))
+        {
+            return;
+        }
+        let buffer: Vec<u8> = (0..64 + 32 * 65).map(|i| (i * 131 + i / 7) as u8).collect();
+        for start in 0..64 {
+            let blocks = blocks_at(&buffer, start);
+            let mut want = [[0; MAX_LANES]; 16];
+            load::<32>(&mut want, &blocks);
+            let mut got = [[0; MAX_LANES]; 16];
+            let (low, high) = blocks.split_at(16);
+            // SAFETY: the machine has AVX-512F and VL, checked above.
+            unsafe {
+                x86::transpose16(&mut got, low, 0);
+                x86::transpose16(&mut got, high, 16);
+            }
+            assert_eq!(got, want, "blocks from byte {start}");
         }
     }
 }
