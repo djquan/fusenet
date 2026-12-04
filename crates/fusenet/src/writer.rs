@@ -191,17 +191,24 @@ impl Writer {
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
         let from = partial_path(&self.partial_dir, file);
-        let (handle, hashing, growth, exactly, whole) = match self.open.remove(&file) {
+        let (handle, hashing, growth, whole) = match self.open.remove(&file) {
             Some(open) => {
-                let exactly = open.written.is_some_and(|written| written.is_exactly(size));
-                let whole = exactly && size == open.declared;
-                (Ok(open.file), open.hashing, open.growth, exactly, whole)
+                let whole = size == open.declared
+                    && open
+                        .written
+                        .as_ref()
+                        .is_some_and(|written| written.is_exactly(size));
+                (
+                    Ok(open.file),
+                    open.hashing.zip(open.written),
+                    open.growth,
+                    whole,
+                )
             }
             None => (
                 OpenOptions::new().write(true).open(&from).map(Arc::new),
                 None,
                 self.following.remove(&file),
-                false,
                 false,
             ),
         };
@@ -216,8 +223,8 @@ impl Writer {
         let result = match sized {
             Err(source) => Err((from.clone(), source)),
             Ok(()) => {
-                let hashes =
-                    hashing.and_then(|hashing| hashing.finish(size, exactly, &self.hasher));
+                let hashes = hashing
+                    .and_then(|(hashing, written)| hashing.finish(size, &written, &self.hasher));
                 self.move_into_place(&from, name).map(|path| {
                     let hashes = hashes
                         .and_then(|hashes| WrittenHashes::of(hashes, &path))
@@ -684,6 +691,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slices_with_bytes_no_article_brought_are_hashed_as_reading_the_finished_file_would() {
+        // Articles of 3000 bytes in slices of 4096: a lost article leaves a hole in one or two
+        // slices, which read as zeros once the file is finished.
+        const PIECE: usize = 3000;
+        let len = 9 * 4096 + 1000;
+        let bytes = data(len);
+        let articles = len.div_ceil(PIECE);
+        let mut zeros_lost = bytes.clone();
+        zeros_lost[3 * PIECE..4 * PIECE].fill(0);
+        let cases: [(&str, &[usize], &[u8]); 7] = [
+            ("the first article", &[0], &bytes),
+            ("one in the middle", &[5], &bytes),
+            ("the last, in the short slice", &[articles - 1], &bytes),
+            ("several", &[1, 2, 7, articles - 1], &bytes),
+            ("all but one", &(1..articles).collect::<Vec<_>>(), &bytes),
+            ("one whose bytes were zeros", &[3], &zeros_lost),
+            ("none", &[], &bytes),
+        ];
+        for (case, lost, posted) in cases {
+            for index_after in [0, 1, articles / 2, articles] {
+                let dir = scratch("holes");
+                let mut commands: Vec<WriterCommand> = pieces(0, posted, PIECE)
+                    .into_iter()
+                    .rev()
+                    .enumerate()
+                    .filter(|(n, _)| !lost.contains(n))
+                    .map(|(_, command)| command)
+                    .rev()
+                    .collect();
+                let at = index_after.min(commands.len());
+                commands.insert(at, WriterCommand::Index(index(&[len as u64])));
+                commands.push(finalize(len as u64));
+                let reports = run_commands(&dir, commands).await;
+                let file = final_file(&reports);
+                let on_disk = std::fs::read(&file.path).unwrap();
+                let mut expected = posted.to_vec();
+                for &n in lost {
+                    expected[n * PIECE..((n + 1) * PIECE).min(len)].fill(0);
+                }
+                assert_eq!(on_disk, expected, "{case}");
+                assert_eq!(
+                    file.hashes.as_ref().and_then(|written| written.hashes()),
+                    Some(&read_back(&on_disk)),
+                    "{case}, the index read after {at} writes"
+                );
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_file_shorter_than_one_slice_gets_no_hashes_and_is_left_to_be_read() {
         // Hashes of its only slice would cost the slice's padding, up to 256 MiB for a few bytes.
         let bytes = data(100);
@@ -702,7 +760,8 @@ mod tests {
     type Case<'a> = (&'a str, Option<&'a [u8]>, Vec<WriterCommand>);
 
     #[tokio::test]
-    async fn a_file_gets_hashes_only_when_this_run_wrote_each_of_its_bytes_once() {
+    async fn a_file_gets_hashes_only_when_this_run_wrote_no_byte_twice_and_no_byte_past_its_length()
+    {
         let bytes = data(3 * 4096 + 500);
         let len = bytes.len() as u64;
         let whole = || pieces(0, &bytes, 3000);
@@ -757,7 +816,8 @@ mod tests {
             }
             let reports = run_commands(&dir, commands).await;
             let file = final_file(&reports);
-            assert_eq!(file.hashes.is_some(), case == "every byte once", "{case}");
+            let hashed = ["every byte once", "a hole"].contains(&case);
+            assert_eq!(file.hashes.is_some(), hashed, "{case}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
