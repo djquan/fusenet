@@ -1076,6 +1076,7 @@ class Nzbget:
             "Server1.Encryption": "no", "Server1.Username": "", "Server1.Password": "",
             "Server1.Connections": str(connections), "UnrarCmd": str(kit.tools["unrar"]),
             "OutputMode": "log", "LogFile": str(main / "nzbget.log"),
+            "DestDir": str(main / "dst"),
         }
         lines, values = [], {}
         for line in kit.nzbget_template.read_text().splitlines():
