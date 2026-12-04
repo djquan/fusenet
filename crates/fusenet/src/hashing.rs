@@ -6,7 +6,9 @@
 //! order, so the writer keeps the ranges it has written, and the slices that a write makes whole
 //! are read back, from the page cache since they were just written, and hashed on the engine's
 //! pool. The writer thread only keeps the books; the hashing runs on whatever cores are free,
-//! and holds no buffer of the download's.
+//! and holds no buffer of the download's. Whole slices wait until there are
+//! [`SliceBatch::LANES`] of them and go to the pool together, since a batch hashes them side by
+//! side several times faster than one at a time; the rest go when the file is finished.
 //!
 //! ```text
 //!   slices:   |    0    |    1    |    2    |    3    |  4  |
@@ -35,21 +37,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::SystemTime;
 
-use fusenet_par2::{FileHashes, RecoverySet, SliceChecksum, SliceHasher};
+use fusenet_par2::{FileHashes, RecoverySet, SliceBatch, SliceChecksum};
 
 use crate::fsutil::read_exact_at;
 
-/// Bytes read back at a time.
-const CHUNK: u64 = 256 * 1024;
-
-/// Bytes of whole slices one job on the pool hashes at most, unless one slice is larger.
-const RUN: u64 = 1024 * 1024;
+/// Bytes of each slice of a batch read back at a time.
+const CHUNK: u64 = 64 * 1024;
 
 /// What the PAR2 index says the files of the set are, shared by the job's writers.
 #[derive(Debug)]
@@ -130,7 +130,8 @@ impl Hasher {
     }
 }
 
-type Hashed = (u64, io::Result<Vec<SliceChecksum>>);
+/// The slices of a batch, and their checksums in the same order.
+type Hashed = (Vec<u64>, io::Result<Vec<SliceChecksum>>);
 
 /// One file's slices being hashed as its bytes are written. The writer keeps the ranges written
 /// ([`Ranges`]) and says what each write made of them.
@@ -139,6 +140,8 @@ pub(crate) struct Hashing {
     /// The size the file's first article declared. Once the layout is known, the file has
     /// claimed a file of the set this long.
     length: u64,
+    /// Whole slices not yet sent to the pool: fewer than a batch.
+    waiting: Vec<u64>,
     /// Jobs sent to the pool whose result has not been taken.
     pending: u64,
     sender: Sender<Hashed>,
@@ -151,6 +154,7 @@ impl Hashing {
         Self {
             file,
             length,
+            waiting: Vec::new(),
             pending: 0,
             sender,
             results,
@@ -187,7 +191,7 @@ impl Hashing {
             last.checked_sub(1)
         };
         if let Some(last) = last.filter(|&last| last >= first) {
-            self.hash(first * size, (last + 1) * size, hasher);
+            self.hash(first..last + 1, hasher);
         }
         true
     }
@@ -203,14 +207,13 @@ impl Hashing {
             return false;
         }
         let size = layout.slice_size;
-        let whole: Vec<(u64, u64)> = written
+        let whole: Vec<Range<u64>> = written
             .0
             .iter()
-            .map(|(&low, &high)| (low.div_ceil(size) * size, high / size * size))
-            .filter(|(from, to)| from < to)
+            .map(|(&low, &high)| low.div_ceil(size)..high / size)
             .collect();
-        for (from, to) in whole {
-            self.hash(from, to, hasher);
+        for slices in whole {
+            self.hash(slices, hasher);
         }
         true
     }
@@ -232,86 +235,85 @@ impl Hashing {
         if let Some(layout) = wanted
             && !size.is_multiple_of(layout.slice_size)
         {
-            self.hash(size / layout.slice_size * layout.slice_size, size, hasher);
+            let tail = size / layout.slice_size;
+            self.hash(tail..tail + 1, hasher);
         }
-        let mut runs = BTreeMap::new();
+        self.send(hasher);
+        let mut hashed = Vec::new();
         let mut failed = false;
         for _ in 0..self.pending {
             match self.results.recv() {
-                Ok((first, Ok(sums))) => {
-                    runs.insert(first, sums);
-                }
+                Ok((slices, Ok(sums))) => hashed.extend(slices.into_iter().zip(sums)),
                 _ => failed = true,
             }
         }
         let layout = wanted.filter(|_| !failed)?;
-        let mut slices = Vec::new();
-        for (first, sums) in runs {
-            if first != slices.len() as u64 {
-                return None;
-            }
-            slices.extend(sums);
+        let mut slices = vec![None; usize::try_from(size.div_ceil(layout.slice_size)).ok()?];
+        for (slice, sum) in hashed {
+            *slices.get_mut(usize::try_from(slice).ok()?)? = Some(sum);
         }
-        (slices.len() as u64 == size.div_ceil(layout.slice_size)).then_some(FileHashes {
+        Some(FileHashes {
             slice_size: layout.slice_size,
             length: size,
-            slices,
+            slices: slices.into_iter().collect::<Option<_>>()?,
         })
     }
 
-    /// Sends the slices of the bytes `from..to` to the pool, a run at a time. `from` is the
-    /// start of a slice, and so is `to` unless it is the end of the file.
-    fn hash(&mut self, from: u64, to: u64, hasher: &Hasher) {
-        let Some(layout) = &hasher.layout else {
-            return;
-        };
-        let size = layout.slice_size;
-        let run = (RUN / size).max(1) * size;
-        let mut start = from;
-        while start < to {
-            let stop = start.saturating_add(run).min(to);
-            let file = Arc::clone(&self.file);
-            let sender = self.sender.clone();
-            self.pending += 1;
-            hasher.pool.spawn(move || {
-                let _ = sender.send((start / size, hash_slices(&file, start, stop, size)));
-            });
-            start = stop;
-        }
-    }
-}
-
-/// The checksums of the slices of the bytes `start..stop` of `file`. `start` is the start of a
-/// slice; the last slice may be short, and is hashed as if padded.
-fn hash_slices(
-    file: &File,
-    start: u64,
-    stop: u64,
-    slice_size: u64,
-) -> io::Result<Vec<SliceChecksum>> {
-    let mut buffer = vec![0; usize::try_from((stop - start).min(CHUNK)).unwrap_or(0)];
-    let mut sums = Vec::new();
-    let mut hasher = SliceHasher::default();
-    let mut at = start;
-    while at < stop {
-        let take = usize::try_from(stop - at).map_or(buffer.len(), |left| left.min(buffer.len()));
-        read_exact_at(file, &mut buffer[..take], at)?;
-        let mut chunk = &buffer[..take];
-        while !chunk.is_empty() {
-            let to_boundary = slice_size - at % slice_size;
-            let n = usize::try_from(to_boundary).map_or(chunk.len(), |n| n.min(chunk.len()));
-            hasher.update(&chunk[..n]);
-            chunk = &chunk[n..];
-            at += n as u64;
-            if at.is_multiple_of(slice_size) {
-                sums.push(std::mem::take(&mut hasher).finish(slice_size));
+    /// Queues the `slices`, and sends each batch they fill to the pool.
+    fn hash(&mut self, slices: Range<u64>, hasher: &Hasher) {
+        for slice in slices {
+            self.waiting.push(slice);
+            if self.waiting.len() == SliceBatch::LANES {
+                self.send(hasher);
             }
         }
     }
-    if !stop.is_multiple_of(slice_size) {
-        sums.push(hasher.finish(slice_size));
+
+    /// Sends the slices waiting to the pool as one batch.
+    fn send(&mut self, hasher: &Hasher) {
+        let Some(layout) = &hasher.layout else {
+            return;
+        };
+        if self.waiting.is_empty() {
+            return;
+        }
+        let slices = std::mem::take(&mut self.waiting);
+        let (file, sender) = (Arc::clone(&self.file), self.sender.clone());
+        let (size, length) = (layout.slice_size, self.length);
+        self.pending += 1;
+        hasher.pool.spawn(move || {
+            let sums = hash_slices(&file, &slices, size, length);
+            let _ = sender.send((slices, sums));
+        });
     }
-    Ok(sums)
+}
+
+/// The checksums of the `slices` of `file`, which is `length` bytes long. Each slice is hashed
+/// as if padded with zeros to `slice_size`, as the bytes past the end of the file read here.
+fn hash_slices(
+    file: &File,
+    slices: &[u64],
+    slice_size: u64,
+    length: u64,
+) -> io::Result<Vec<SliceChecksum>> {
+    let width = usize::try_from(slice_size.min(CHUNK)).unwrap_or(0);
+    let mut buffer = vec![0; slices.len() * width];
+    let mut batch = SliceBatch::new(slices.len());
+    let mut done = 0;
+    while done < slice_size {
+        let n = usize::try_from(slice_size - done).map_or(width, |left| left.min(width));
+        let lanes = &mut buffer[..slices.len() * n];
+        for (lane, &slice) in lanes.chunks_exact_mut(n).zip(slices) {
+            let at = slice * slice_size + done;
+            let here = usize::try_from(length.saturating_sub(at)).map_or(n, |left| left.min(n));
+            read_exact_at(file, &mut lane[..here], at)?;
+            lane[here..].fill(0);
+        }
+        let chunks: Vec<&[u8]> = lanes.chunks_exact(n).collect();
+        batch.update(&chunks);
+        done += n as u64;
+    }
+    Ok(batch.finish(slice_size))
 }
 
 /// The slice hashes of a finished file, with the length and modification time the file had

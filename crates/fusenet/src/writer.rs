@@ -370,11 +370,12 @@ mod tests {
 
     async fn run_commands(dir: &Path, commands: Vec<WriterCommand>) -> Vec<Inbound> {
         let (tx, rx) = mpsc::channel();
-        let (report_tx, mut report_rx) = tokio::sync::mpsc::channel(64);
         let count = commands
             .iter()
             .filter(|command| !matches!(command, WriterCommand::Index(_)))
             .count();
+        // The writer is awaited before any report is taken, so every report must fit.
+        let (report_tx, mut report_rx) = tokio::sync::mpsc::channel(count.max(1));
         for command in commands {
             tx.send(command).unwrap();
         }
@@ -659,7 +660,7 @@ mod tests {
 
     #[tokio::test]
     async fn slices_written_in_any_order_are_hashed_as_reading_the_finished_file_would() {
-        for len in [5 * 4096 + 1000, 3 * 4096, 4096] {
+        for len in [69 * 4096 + 1000, 5 * 4096 + 1000, 3 * 4096, 4096] {
             let bytes = data(len);
             for piece in [3000, 4096, len] {
                 let writes = pieces(0, &bytes, piece).len();

@@ -6,6 +6,7 @@ use rayon::prelude::*;
 
 use crate::error::Par2Error;
 use crate::ids::FileId;
+use crate::md5_lanes::{self, Md5Lanes};
 use crate::set::{FileDescription, RecoverySet, SliceChecksum};
 
 /// Bytes read at a time. Slices are hashed as they stream past, so memory does not depend on
@@ -54,6 +55,62 @@ impl SliceHasher {
         let pad = slice_size - self.len;
         <[u8; 16]>::from(self.md5.finalize()) == *hash
             && crc_with_zeros(self.crc, pad) == slice.crc32
+    }
+}
+
+/// Hashes up to [`SliceBatch::LANES`] slices at once, each the way [`SliceHasher`] hashes one,
+/// in a fraction of the time per byte: their MD5s, which cost the most, run side by side (see
+/// [`crate::md5_lanes`]).
+#[derive(Debug, Clone)]
+pub struct SliceBatch {
+    md5: Md5Lanes,
+    crcs: Vec<Crc32>,
+    len: u64,
+}
+
+impl SliceBatch {
+    /// Slices one batch hashes at most.
+    pub const LANES: usize = md5_lanes::LANES;
+
+    /// For `slices` slices, at most [`Self::LANES`].
+    #[must_use]
+    pub fn new(slices: usize) -> Self {
+        let slices = slices.min(Self::LANES);
+        Self {
+            md5: Md5Lanes::new(slices),
+            crcs: vec![Crc32::new(); slices],
+            len: 0,
+        }
+    }
+
+    /// Adds the next bytes of every slice: one chunk per slice in order, all of one length.
+    pub fn update(&mut self, chunks: &[&[u8]]) {
+        self.md5.update(chunks);
+        for (crc, chunk) in self.crcs.iter_mut().zip(chunks) {
+            crc.update(chunk);
+        }
+        self.len += chunks.first().map_or(0, |chunk| chunk.len() as u64);
+    }
+
+    /// The checksum of each slice, its bytes padded with zeros to `slice_size`.
+    #[must_use]
+    pub fn finish(mut self, slice_size: u64) -> Vec<SliceChecksum> {
+        let pad = slice_size.saturating_sub(self.len);
+        let mut left = pad;
+        while left > 0 {
+            let n = usize::try_from(left).map_or(ZEROS.len(), |p| p.min(ZEROS.len()));
+            self.md5.update(&[&ZEROS[..n]; Self::LANES]);
+            left -= n as u64;
+        }
+        self.md5
+            .finish()
+            .into_iter()
+            .zip(self.crcs)
+            .map(|(md5, crc)| SliceChecksum {
+                md5,
+                crc32: crc_with_zeros(crc, pad),
+            })
+            .collect()
     }
 }
 

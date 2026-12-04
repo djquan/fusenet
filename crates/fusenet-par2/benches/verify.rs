@@ -14,7 +14,9 @@ use std::hint::black_box;
 use std::io::Cursor;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use fusenet_par2::{FileId, FileState, FileStatus, RecoverySet, scan};
+use fusenet_par2::{
+    FileId, FileState, FileStatus, RecoverySet, SliceBatch, SliceChecksum, SliceHasher, scan,
+};
 use md5::{Digest, Md5};
 use support::{Built, bytes};
 
@@ -119,11 +121,58 @@ fn hash_ceiling(c: &mut Criterion) {
     group.finish();
 }
 
+/// The checksums of 64 slices of 1 MiB on one thread: one slice at a time, and a batch of
+/// slices at a time, each fed 64 KiB at a time.
+fn slice_checksums(c: &mut Criterion) {
+    const CHUNK: usize = 64 * 1024;
+    let data = bytes(4, 64 * MIB);
+    let one: Vec<SliceChecksum> = data
+        .chunks(MIB)
+        .map(|slice| {
+            let mut hasher = SliceHasher::default();
+            hasher.update(slice);
+            hasher.finish(MIB as u64)
+        })
+        .collect();
+    let batched = |data: &[u8]| -> Vec<SliceChecksum> {
+        let slices: Vec<&[u8]> = data.chunks(MIB).collect();
+        let mut sums = Vec::new();
+        for batch in slices.chunks(SliceBatch::LANES) {
+            let mut hasher = SliceBatch::new(batch.len());
+            for at in (0..MIB).step_by(CHUNK) {
+                let chunks: Vec<&[u8]> = batch.iter().map(|s| &s[at..at + CHUNK]).collect();
+                hasher.update(&chunks);
+            }
+            sums.extend(hasher.finish(MIB as u64));
+        }
+        sums
+    };
+    assert_eq!(batched(&data), one);
+
+    let mut group = c.benchmark_group("slice_checksums_64MiB_1MiB_slices_one_thread");
+    group.throughput(Throughput::Bytes(data.len() as u64));
+    group.sample_size(20);
+    group.bench_function("one_at_a_time", |b| {
+        b.iter(|| {
+            for slice in data.chunks(MIB) {
+                let mut hasher = SliceHasher::default();
+                for chunk in slice.chunks(CHUNK) {
+                    hasher.update(chunk);
+                }
+                black_box(hasher.finish(MIB as u64));
+            }
+        });
+    });
+    group.bench_function("batched", |b| b.iter(|| black_box(batched(&data))));
+    group.finish();
+}
+
 criterion_group!(
     benches,
     verify_single_file,
     verify_many_files,
     scan_recovery_volume,
-    hash_ceiling
+    hash_ceiling,
+    slice_checksums
 );
 criterion_main!(benches);
