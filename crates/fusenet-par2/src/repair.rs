@@ -25,6 +25,10 @@ const SOLVE_SOURCES: usize = 512 * 1024;
 /// Fewest bytes of every row in a stripe of the solve, however many rows there are.
 const SOLVE_STRIPE: usize = 1024;
 
+/// Bytes of a row one task of a batch's sum takes when there are few rows: a multiple of the
+/// layout's block.
+const ADD_PIECE: usize = 8 * 1024;
+
 /// Bytes of rows and batches a pass aims for. Every batch is added into every row, so the rows
 /// should stay in the last-level cache rather than go to memory and back once per batch;
 /// measured on the 724-slice repair of a 10 GB set, 6 MiB took a fifth less CPU than 16 MiB and
@@ -595,9 +599,12 @@ fn solve_width(lost: usize) -> usize {
 }
 
 /// `row[t] += constant[i] ^ exponent[t] * input[i]` for the inputs of the batch, a row at a time
-/// on each task, so the batch stays in the task's cache while its rows go by.
+/// on each task, so the batch stays in the task's cache while its rows go by. With fewer rows
+/// than twice the pool's threads, each row is cut into pieces the pool can share, so that 13
+/// rows on 12 threads do not take two rounds of a whole row.
 fn add_batch(kernel: Kernel, rows: &mut [u8], batch: &Batch, exponents: &[u64], len: usize) {
     let inputs: Vec<&[u8]> = batch.data.chunks(len).take(batch.count).collect();
+    let whole_rows = exponents.len() >= 2 * rayon::current_num_threads() || len <= ADD_PIECE;
     rows[..exponents.len() * len]
         .par_chunks_mut(len)
         .zip(exponents)
@@ -606,6 +613,17 @@ fn add_batch(kernel: Kernel, rows: &mut [u8], batch: &Batch, exponents: &[u64], 
             for (w, &c) in weights.iter_mut().zip(&batch.constants[..batch.count]) {
                 *w = gf::pow(c, exponent);
             }
-            kernel.mul_acc_many(row, &inputs, &weights[..batch.count]);
+            let weights = &weights[..batch.count];
+            if whole_rows {
+                kernel.mul_acc_many(row, &inputs, weights);
+                return;
+            }
+            row.par_chunks_mut(ADD_PIECE)
+                .enumerate()
+                .for_each(|(i, piece)| {
+                    let from = i * ADD_PIECE;
+                    let sources: Vec<&[u8]> = inputs.iter().map(|input| &input[from..]).collect();
+                    kernel.mul_acc_many(piece, &sources, weights);
+                });
         });
 }
