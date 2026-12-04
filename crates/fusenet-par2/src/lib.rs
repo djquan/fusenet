@@ -23,6 +23,7 @@ mod error;
 pub mod fuzzing;
 mod gf;
 mod ids;
+mod md5_lanes;
 mod plan;
 mod repair;
 mod scan;
@@ -39,4 +40,6 @@ pub use scan::{Scan, looks_like_par2, scan};
 pub use set::{
     FileDescription, MAX_SLICE_SIZE, RecoveryBlock, RecoverySet, SliceChecksum, first_16k_md5,
 };
-pub use verify::{DamageReport, FileHashes, FileState, FileStatus, SliceHasher, Source};
+pub use verify::{
+    DamageReport, FileHashes, FileState, FileStatus, SliceBatch, SliceHasher, Source,
+};

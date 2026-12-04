@@ -392,8 +392,11 @@ fn open_member<'m, 'h>(
     let hashes = match held.hashes.as_deref() {
         Some(written) => {
             let metadata = handle.metadata().map_err(|error| at(&held.path, error))?;
-            (written.still_describe(&metadata) && written.hashes.fit(slice_size, file))
-                .then_some(&written.hashes)
+            written
+                .still_describe(&metadata)
+                .then(|| written.hashes())
+                .flatten()
+                .filter(|hashes| hashes.fit(slice_size, file))
         }
         None => None,
     };
