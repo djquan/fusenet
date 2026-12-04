@@ -59,9 +59,6 @@ use fusenet_par2::{FileHashes, RecoverySet, SliceBatch, SliceChecksum};
 
 use crate::fsutil::read_exact_at;
 
-/// Bytes a batch reads back at a time, shared by its slices.
-const READ: u64 = 1024 * 1024;
-
 /// What the PAR2 index says the files of the set are, shared by the job's writers.
 #[derive(Debug)]
 pub(crate) struct Layout {
@@ -281,39 +278,12 @@ impl Hashing {
         let (size, length) = (layout.slice_size, self.length);
         self.pending += 1;
         hasher.pool.spawn(move || {
-            let sums = hash_slices(&file, &slices, size, length);
+            let sums = SliceBatch::read(&slices, size, length, |buf, at| {
+                read_exact_at(&file, buf, at)
+            });
             let _ = sender.send((slices, sums));
         });
     }
-}
-
-/// The checksums of the `slices` of `file`, which is `length` bytes long. Each slice is hashed
-/// as if padded with zeros to `slice_size`, as the bytes past the end of the file read here.
-fn hash_slices(
-    file: &File,
-    slices: &[u64],
-    slice_size: u64,
-    length: u64,
-) -> io::Result<Vec<SliceChecksum>> {
-    let share = (READ / slices.len().max(1) as u64 / 64 * 64).max(64);
-    let width = usize::try_from(slice_size.min(share)).unwrap_or(0);
-    let mut buffer = vec![0; slices.len() * width];
-    let mut batch = SliceBatch::new(slices.len());
-    let mut done = 0;
-    while done < slice_size {
-        let n = usize::try_from(slice_size - done).map_or(width, |left| left.min(width));
-        let lanes = &mut buffer[..slices.len() * n];
-        for (lane, &slice) in lanes.chunks_exact_mut(n).zip(slices) {
-            let at = slice * slice_size + done;
-            let here = usize::try_from(length.saturating_sub(at)).map_or(n, |left| left.min(n));
-            read_exact_at(file, &mut lane[..here], at)?;
-            lane[here..].fill(0);
-        }
-        let chunks: Vec<&[u8]> = lanes.chunks_exact(n).collect();
-        batch.update(&chunks);
-        done += n as u64;
-    }
-    Ok(batch.finish(slice_size))
 }
 
 /// A finished file's slice hashes: made, or batches the pool may still be hashing.
