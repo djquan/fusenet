@@ -353,6 +353,7 @@ impl Rig {
     /// the writer, in articles of `PIECE` bytes that arrive last first, after the PAR2 index
     /// `index` was read. The files keep their bytes and take the slice hashes the writer made.
     /// The ranges [`Self::drop_bytes`] zeroed are never written, as the download never got them.
+    /// Returns once the pool has made the hashes, as verification would wait for them.
     pub(super) fn written_by_the_download(&mut self, index: &str) {
         const PIECE: usize = 3000;
         let set = read_index(&self.path(index)).expect("a readable index");
@@ -443,6 +444,9 @@ impl Rig {
                 .find(|file| file.file == done.file)
                 .unwrap();
             assert_eq!(output.path, file.path, "the writer put the file back");
+            if let Some(written) = &output.hashes {
+                written.hashes();
+            }
             file.hashes = output.hashes;
         }
     }
