@@ -233,9 +233,10 @@ impl Scheduler {
         }
     }
 
-    /// Reads a message that arrives while the job is closing down. What the writers report
-    /// still reaches the journal, and the caller still gets its answers: a cancel is
-    /// remembered for the end of whatever is under way.
+    /// Reads a message that arrives while the job is closing down. An article a writer reports
+    /// whole still reaches the journal, and one that landed crowded does not, as while the job
+    /// runs. The caller still gets its answers: a cancel is remembered for the end of whatever
+    /// is under way.
     pub(super) fn note_while_closing(&mut self, message: Option<Inbound>) {
         match message {
             Some(Inbound::Control(Control::Cancel(ack))) => {
@@ -245,7 +246,7 @@ impl Scheduler {
             Some(Inbound::Control(Control::Pause(ack) | Control::Resume(ack))) => {
                 let _ = ack.send(());
             }
-            Some(Inbound::Written(report)) if report.result.is_ok() => {
+            Some(Inbound::Written(report)) if matches!(report.result, Ok(Landed::Whole)) => {
                 self.journal_done(report.segment, report.offset, report.len);
             }
             _ => {}
