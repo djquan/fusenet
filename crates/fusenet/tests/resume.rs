@@ -322,6 +322,117 @@ async fn a_process_that_died_between_linking_and_unlinking_a_moved_file_leaves_n
     assert_eq!(output, 2, "one file per name, no copies");
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// What a process killed the moment a file left `partial/` leaves: its work directory, and
+/// the files that were in `files/`.
+struct Killed {
+    work: PathBuf,
+    moved: Vec<usize>,
+}
+
+/// A process killed the moment a finished file has left `partial/`, before the job does
+/// anything else, fetches none of that file again. The job runs on this test's thread, so it
+/// stands still from the rename it announces just before each move until the test awaits
+/// again; meanwhile the writer moves the file, and the test copies the work directory as a kill
+/// would leave it. The journal is written only when it must be, so it holds no more than it is
+/// owed. The job may carry on past a move before the test holds it, so it is caught at each of
+/// eight files.
+#[tokio::test]
+async fn a_process_killed_just_after_a_file_moved_fetches_none_of_it_again() {
+    let names: Vec<String> = (0..8).map(|file| format!("f{file}.bin")).collect();
+    let sizes: Vec<(&str, usize)> = names.iter().map(|name| (name.as_str(), 200_000)).collect();
+    let rig = Rig::start(files_source(&sizes, 100_000), Faults::default(), false, 1).await;
+    let mut config = engine_config(&rig.server, false, rig.scratch.work(), 1);
+    config.tuning.journal_flush_interval = Duration::from_secs(3600);
+    config.tuning.journal_flush_records = 100_000;
+    let engine = Engine::new(config).unwrap();
+    let mut nzb = String::from_utf8(rig.nzb()).unwrap();
+    for name in &names {
+        nzb = nzb.replace(
+            &format!("&quot;{name}&quot;"),
+            &format!("&quot;posted-{name}&quot;"),
+        );
+    }
+    let options = rig.options(fusenet::PostProcess::DownloadOnly);
+    let handle = engine
+        .submit(nzb.clone().into_bytes(), options.clone())
+        .await
+        .unwrap();
+    let work = work_dir_of(&rig, handle.id());
+    let mut events = handle.events();
+    let mut kills = Vec::new();
+    while let Some(event) = patiently(events.recv()).await {
+        let JobEvent::FileRenamed { file, to, .. } = event else {
+            continue;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while work.join(format!("partial/file-{file}")).exists()
+            || !work.join("files").join(&to).exists()
+        {
+            assert!(std::time::Instant::now() < deadline, "{to} never moved");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let copy = rig.scratch.root.join(format!("killed-{file}"));
+        copy_dir(&work, &copy);
+        let moved = std::fs::read_dir(work.join("files"))
+            .unwrap()
+            .map(|entry| {
+                let name = entry.unwrap().file_name();
+                names
+                    .iter()
+                    .position(|known| name == known.as_str())
+                    .unwrap()
+            })
+            .collect();
+        kills.push(Killed { work: copy, moved });
+    }
+    patiently(handle.wait()).await.unwrap();
+    assert_eq!(kills.len(), names.len());
+
+    for killed in kills {
+        std::fs::remove_dir_all(rig.scratch.out().join("job")).unwrap();
+        std::fs::rename(&killed.work, &work).unwrap();
+        let before = rig.server.stats();
+        let handle = engine
+            .submit(nzb.clone().into_bytes(), options.clone())
+            .await
+            .unwrap();
+        patiently(handle.wait()).await.unwrap();
+        for (file, name) in names.iter().enumerate() {
+            assert_eq!(
+                sha256_file(&rig.output(name)),
+                rig.source.expected_sha256(file).unwrap(),
+                "{name}"
+            );
+        }
+        let fetched = fetched_since(&rig, &before);
+        for file in killed.moved {
+            let again: Vec<_> = rig
+                .ids_of(file)
+                .into_iter()
+                .filter(|id| fetched.contains(id))
+                .collect();
+            assert!(
+                again.is_empty(),
+                "{} was in files/ when the process died, and the rerun fetched {again:?}",
+                names[file]
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_journal_cut_in_the_middle_of_a_record_resumes_from_the_records_before_it() {
     let (rig, lost) = rig_with_a_hole().await;
