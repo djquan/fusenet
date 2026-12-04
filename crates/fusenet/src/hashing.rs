@@ -239,13 +239,13 @@ impl Hashing {
         hasher: &Hasher,
     ) -> Option<Finished> {
         let layout = hasher.layout.as_ref().filter(|_| size == self.length)?;
-        let size_of = layout.slice_size;
+        let slice_size = layout.slice_size;
         let mut next = 0;
         for (&low, &high) in &written.0 {
-            self.hash(next..low.div_ceil(size_of), hasher);
-            next = next.max(high / size_of);
+            self.hash(next..low.div_ceil(slice_size), hasher);
+            next = next.max(high / slice_size);
         }
-        self.hash(next..size.div_ceil(size_of), hasher);
+        self.hash(next..size.div_ceil(slice_size), hasher);
         self.send(hasher);
         Some(Finished::Making {
             slice_size: layout.slice_size,
