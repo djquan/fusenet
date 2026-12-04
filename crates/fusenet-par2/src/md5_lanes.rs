@@ -7,7 +7,7 @@
 
 mod kernel;
 
-use kernel::{Block, Kernel, MAX_LANES, State};
+use kernel::{Blocks, Kernel, MAX_LANES, State};
 
 const INIT: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
 
@@ -26,9 +26,10 @@ pub(crate) struct Md5Lanes {
     len: u64,
     /// The first `len % 64` bytes of each message's unfinished block.
     partial: [[u8; 64]; MAX_LANES],
-    /// Reused for every block, so lanes past `messages` stay zero.
-    words: Block,
 }
+
+/// What the lanes past the messages hash.
+static ZERO_BLOCK: [u8; 64] = [0; 64];
 
 impl Md5Lanes {
     /// For `messages` messages, at most [`lanes`].
@@ -43,7 +44,6 @@ impl Md5Lanes {
             state: INIT.map(|word| [word; MAX_LANES]),
             len: 0,
             partial: [[0; 64]; MAX_LANES],
-            words: [[0; MAX_LANES]; 16],
         }
     }
 
@@ -102,14 +102,16 @@ impl Md5Lanes {
             .collect()
     }
 
-    /// Runs one 64-byte block of each message through the state.
+    /// Runs one 64-byte block of each message through the state; lanes past the messages hash
+    /// zeros.
     fn compress<'a>(&mut self, blocks: impl Iterator<Item = &'a [u8]>) {
-        for (lane, block) in blocks.take(self.messages).enumerate() {
-            for (j, &word) in block.as_chunks::<4>().0.iter().enumerate() {
-                self.words[j][lane] = u32::from_le_bytes(word);
+        let mut lanes: Blocks = [&ZERO_BLOCK; MAX_LANES];
+        for (lane, block) in lanes.iter_mut().zip(blocks.take(self.messages)) {
+            if let Some(block) = block.first_chunk::<64>() {
+                *lane = block;
             }
         }
-        self.kernel.compress(&mut self.state, &self.words);
+        self.kernel.compress(&mut self.state, &lanes);
     }
 }
 
