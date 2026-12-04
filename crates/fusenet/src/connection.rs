@@ -33,7 +33,7 @@ use crate::messages::{
 };
 use crate::names::article_file_name;
 use crate::segments::SegRef;
-use crate::sink::{ArticleSink, Destination, Fate, SinkError};
+use crate::sink::{ArticleSink, Destination, Fate, SinkError, WriterWait};
 
 /// How long a polite goodbye may take.
 const QUIT_PATIENCE: Duration = Duration::from_secs(2);
@@ -343,14 +343,15 @@ impl Task {
             multi_segment: head.assignment.multi_segment,
             writer,
         };
-        let mut sink = ArticleSink::new(to, &mut self.chunks, &self.context.heard);
-        let result = tokio::time::timeout_at(due, link.read_body(&mut sink)).await;
+        let waited = WriterWait::default();
+        let mut sink = ArticleSink::new(to, &mut self.chunks, &self.context.heard, &waited);
+        let result = within(due, &waited, link.read_body(&mut sink)).await;
         let fate = sink.into_fate();
         let wire_bytes = fate.wire_bytes;
         let error = match result {
-            Ok(Ok(())) => return self.ended(fate),
-            Ok(Err(error)) => Some(error),
-            Err(_) => None,
+            Some(Ok(())) => return self.ended(fate),
+            Some(Err(error)) => Some(error),
+            None => None,
         };
         if fate.handed {
             self.abort();
@@ -575,6 +576,29 @@ impl Task {
             }),
         };
         self.tell(Inbound::Written(report)).await;
+    }
+}
+
+/// Runs `work` until `due`, moved later by however long the article has waited for its writer:
+/// a slow disk is not a slow server. `None` when it ran out of time.
+async fn within<T>(
+    due: tokio::time::Instant,
+    waited: &WriterWait,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    let mut until = due;
+    loop {
+        tokio::select! {
+            done = &mut work => return Some(done),
+            () = tokio::time::sleep_until(until) => {
+                let later = due + waited.by(tokio::time::Instant::now());
+                if later <= until {
+                    return None;
+                }
+                until = later;
+            }
+        }
     }
 }
 

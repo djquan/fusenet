@@ -9,9 +9,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use fusenet_nntp::{BodySink, Fed};
 use fusenet_yenc::{DecodeError, Decoder, Part, Placement, Status};
+use tokio::time::Instant;
 
 use crate::buffers::{CHUNK, Chunk, Chunks, MAX_ARTICLE};
 use crate::events::CorruptReason;
@@ -63,6 +66,44 @@ pub(crate) struct ArticleSink<'a> {
     part: Option<Part>,
     consumed: u64,
     heard: &'a AtomicU64,
+    waited: &'a WriterWait,
+}
+
+/// How long an article has waited for its connection's chunk to come back from the writer:
+/// the local disk's time, which the server's deadline does not count.
+#[derive(Debug, Default)]
+pub(crate) struct WriterWait(Mutex<Waiting>);
+
+#[derive(Debug, Default)]
+struct Waiting {
+    done: Duration,
+    since: Option<Instant>,
+}
+
+impl WriterWait {
+    /// How long the article has waited by `now`, the wait under way included.
+    pub(crate) fn by(&self, now: Instant) -> Duration {
+        let waiting = self.lock();
+        let under_way = waiting
+            .since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        waiting.done.saturating_add(under_way)
+    }
+
+    fn begin(&self) {
+        self.lock().since = Some(Instant::now());
+    }
+
+    fn end(&self) {
+        let mut waiting = self.lock();
+        if let Some(since) = waiting.since.take() {
+            waiting.done = waiting.done.saturating_add(since.elapsed());
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// What became of an article the sink was fed.
@@ -81,8 +122,14 @@ pub(crate) struct Fate {
 }
 
 impl<'a> ArticleSink<'a> {
-    /// Every byte the sink uses is added to `heard` as it arrives, before the article ends.
-    pub(crate) fn new(to: Destination<'a>, chunks: &'a mut Chunks, heard: &'a AtomicU64) -> Self {
+    /// Every byte the sink uses is added to `heard` as it arrives, before the article ends, and
+    /// every wait for a chunk to `waited`.
+    pub(crate) fn new(
+        to: Destination<'a>,
+        chunks: &'a mut Chunks,
+        heard: &'a AtomicU64,
+        waited: &'a WriterWait,
+    ) -> Self {
         Self {
             decoder: Decoder::new().with_window(MAX_ARTICLE),
             to,
@@ -93,6 +140,7 @@ impl<'a> ArticleSink<'a> {
             part: None,
             consumed: 0,
             heard,
+            waited,
         }
     }
 
@@ -196,7 +244,12 @@ impl BodySink for ArticleSink<'_> {
             }
             let chunk = match &mut self.chunk {
                 Some(chunk) => chunk,
-                None => self.chunk.insert(self.chunks.take().await),
+                None => {
+                    self.waited.begin();
+                    let chunk = self.chunks.take().await;
+                    self.waited.end();
+                    self.chunk.insert(chunk)
+                }
             };
             let out = chunk.as_mut_slice();
             let end = window.min(out.len());
@@ -318,6 +371,7 @@ mod tests {
         let written = stand_in_writer(received);
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -326,6 +380,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let mut result = Ok(());
         let mut at = 0;
@@ -496,6 +551,7 @@ mod tests {
         let (writer, _received) = std::sync::mpsc::channel();
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -504,6 +560,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let head = b"=ybegin line=128 size=900 name=x\r\n";
         assert!(!sink.feed(head).await.unwrap().done);
@@ -526,6 +583,7 @@ mod tests {
         let written = stand_in_writer(received);
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -534,6 +592,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let body = article(b"hi", 1, 2);
         let headers = body
@@ -564,6 +623,7 @@ mod tests {
         drop(received);
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -572,6 +632,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let body = article(&vec![0u8; 3 * CHUNK], 1, 3 * CHUNK as u64);
         assert_eq!(sink.feed(&body).await, Err(SinkError::WriterGone));

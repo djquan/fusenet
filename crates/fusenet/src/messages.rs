@@ -39,7 +39,8 @@ pub(crate) struct Assignment {
     /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
     pub(crate) multi_segment: bool,
     /// How long the article's answer may take in all, from the moment the connection starts
-    /// reading it, whatever the server sends meanwhile.
+    /// reading it, whatever the server sends meanwhile. Time the connection spends waiting for
+    /// the file's writer does not count.
     pub(crate) deadline: Duration,
     /// How many failures of the connection the scheduler had heard of when it sent this. A
     /// connection that has reported more takes it for one meant for its earlier life and
