@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crc32fast::Hasher as Crc32;
@@ -38,12 +39,13 @@ const MIN_CHUNK: usize = 4096;
 /// Where repair reads and writes. The engine implements this over its work directory; tests
 /// implement it over temporary files.
 ///
-/// Every method is called from the thread that called [`RecoverySet::repair`], one handle at a
-/// time and dropped before the next is opened, so repair never holds more than one descriptor
-/// however many files the set has.
+/// Every method is called from the thread that called [`RecoverySet::repair`]. Repair holds one
+/// writer or recovery volume at a time, dropped before the next is opened, and the readers of
+/// the input files one batch of slices comes from, at most 64; the pool's threads read those
+/// side by side.
 pub trait RepairStorage {
     /// A reader over a file or a recovery volume.
-    type Reader: Read + Seek;
+    type Reader: ReadAt + Sync;
     /// A writer over a file being repaired.
     type Writer: Write + Seek;
 
@@ -74,6 +76,40 @@ pub trait RepairStorage {
     ///
     /// Any I/O error; it ends the repair.
     fn open_recovery(&mut self, source: usize) -> io::Result<Self::Reader>;
+}
+
+/// A file read at any offset through a shared handle, so that several threads read it at once.
+pub trait ReadAt {
+    /// Fills `buf` with the bytes from `offset` on.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error, and [`io::ErrorKind::UnexpectedEof`] if the file ends first.
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
+}
+
+impl ReadAt for File {
+    #[cfg(unix)]
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        std::os::unix::fs::FileExt::read_exact_at(self, buf, offset)
+    }
+
+    #[cfg(windows)]
+    fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        while !buf.is_empty() {
+            match self.seek_read(buf, offset) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => {
+                    buf = &mut buf[read..];
+                    offset += read as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How much memory repair may use.
@@ -299,10 +335,12 @@ impl<'a> Job<'a> {
         len: usize,
     ) -> Result<(), RepairError> {
         for (source, blocks) in &self.sources {
-            let mut reader = storage.open_recovery(*source)?;
+            let reader = storage.open_recovery(*source)?;
             for &(row, block_offset) in blocks {
-                reader.seek(SeekFrom::Start(block_offset + offset))?;
-                reader.read_exact(&mut self.rows[row * len..(row + 1) * len])?;
+                reader.read_exact_at(
+                    &mut self.rows[row * len..(row + 1) * len],
+                    block_offset + offset,
+                )?;
             }
         }
         Ok(())
@@ -333,7 +371,7 @@ impl<'a> Job<'a> {
             kernel: self.kernel,
             survivors: &self.survivors,
             next: (0, 0),
-            reader: None,
+            readers: Vec::new(),
             offset,
             len,
         };
@@ -461,20 +499,28 @@ struct Feed<'a, R> {
     survivors: &'a [Survivors],
     /// The survivor entry and the slice within it to read next.
     next: (usize, usize),
-    /// The open file of `survivors[next.0]`, once something was read from it.
-    reader: Option<R>,
+    /// The open files of the batch being filled, by survivor entry. The last one stays open for
+    /// the next batch.
+    readers: Vec<(usize, R)>,
     offset: u64,
     len: usize,
 }
 
-impl<R: Read + Seek> Feed<'_, R> {
+impl<R: ReadAt + Sync> Feed<'_, R> {
     /// Fills `batch` with the next slices; `batch.count` is 0 once every slice was read.
+    ///
+    /// The files are opened on this thread and the slices read on the pool, each into its place
+    /// in the batch and put in the kernel's layout there.
     fn fill<S: RepairStorage<Reader = R>>(
         &mut self,
         storage: &mut S,
         batch: &mut Batch,
     ) -> Result<(), RepairError> {
         let (len, slice_size) = (self.len, self.set.slice_size);
+        let last = self.readers.pop();
+        self.readers.clear();
+        self.readers.extend(last);
+        let mut reads = [(0, 0, 0); BATCH];
         batch.count = 0;
         while batch.count < BATCH {
             let Some(survivors) = self.survivors.get(self.next.0) else {
@@ -482,9 +528,9 @@ impl<R: Read + Seek> Feed<'_, R> {
             };
             let Some(&(slice, constant)) = survivors.slices.get(self.next.1) else {
                 self.next = (self.next.0 + 1, 0);
-                self.reader = None;
                 continue;
             };
+            let entry = self.next.0;
             self.next.1 += 1;
             let file = &self.set.files[survivors.file];
             let start = u64::from(slice) * slice_size + self.offset;
@@ -493,22 +539,26 @@ impl<R: Read + Seek> Feed<'_, R> {
             if real == 0 {
                 continue;
             }
-            let reader = match &mut self.reader {
-                Some(reader) => reader,
-                empty => empty.insert(
-                    storage
-                        .open_input(file)?
-                        .ok_or(RepairError::InputMissing(file.id))?,
-                ),
-            };
-            let into = &mut batch.data[batch.count * len..(batch.count + 1) * len];
-            reader.seek(SeekFrom::Start(start))?;
-            reader.read_exact(&mut into[..real])?;
-            into[real..].fill(0);
-            self.kernel.split(into);
+            if self.readers.last().is_none_or(|(open, _)| *open != entry) {
+                let reader = storage
+                    .open_input(file)?
+                    .ok_or(RepairError::InputMissing(file.id))?;
+                self.readers.push((entry, reader));
+            }
+            reads[batch.count] = (self.readers.len() - 1, start, real);
             batch.constants[batch.count] = constant;
             batch.count += 1;
         }
+        let (readers, kernel) = (&self.readers, self.kernel);
+        batch.data[..batch.count * len]
+            .par_chunks_mut(len)
+            .zip(&reads[..batch.count])
+            .try_for_each(|(into, &(reader, start, real))| {
+                readers[reader].1.read_exact_at(&mut into[..real], start)?;
+                into[real..].fill(0);
+                kernel.split(into);
+                Ok::<_, io::Error>(())
+            })?;
         Ok(())
     }
 }

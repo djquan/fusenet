@@ -4,6 +4,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use fusenet_par2::ReadAt;
+
 use super::{Observe, Update};
 
 /// Counts the bytes a stage has handled and tells the observer when the fraction moves by a
@@ -96,6 +98,13 @@ impl<T: Read> Read for Counted<'_, T> {
         let read = self.inner.read(buf)?;
         self.meter.add(read as u64)?;
         Ok(read)
+    }
+}
+
+impl<T: ReadAt> ReadAt for Counted<'_, T> {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        self.inner.read_exact_at(buf, offset)?;
+        self.meter.add(buf.len() as u64)
     }
 }
 

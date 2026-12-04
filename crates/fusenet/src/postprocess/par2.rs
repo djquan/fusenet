@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use fusenet_par2::{
-    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Par2Error,
+    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Par2Error, ReadAt,
     RecoverySet, RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan,
     SliceHasher, Source, first_16k_md5, scan,
 };
@@ -611,10 +612,39 @@ struct Storage<'a> {
     names: NameRegistry,
     created: Vec<(FileId, PathBuf, String)>,
     touched: Option<PathBuf>,
+    /// The first file a read failed in: repair reads several at once on the pool, so the file
+    /// opened last is not always the one that failed.
+    failed: &'a Mutex<Option<PathBuf>>,
     meter: &'a Meter<'a>,
 }
 
-impl Storage<'_> {
+/// A file repair reads, which records its path in `failed` when a read fails.
+struct Input<'a> {
+    file: Counted<'a, File>,
+    path: PathBuf,
+    failed: &'a Mutex<Option<PathBuf>>,
+}
+
+impl ReadAt for Input<'_> {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        self.file.read_exact_at(buf, offset).inspect_err(|_| {
+            self.failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| self.path.clone());
+        })
+    }
+}
+
+impl<'a> Storage<'a> {
+    fn input(&self, file: File, path: &Path) -> Input<'a> {
+        Input {
+            file: Counted::new(file, self.meter),
+            path: path.to_path_buf(),
+            failed: self.failed,
+        }
+    }
+
     /// Where a file of the set lives, made on first use for a file the post never delivered.
     fn path_of(&mut self, file: &FileDescription) -> PathBuf {
         if let Some(path) = self.paths.get(&file.id) {
@@ -641,7 +671,7 @@ impl Storage<'_> {
 }
 
 impl<'a> RepairStorage for Storage<'a> {
-    type Reader = Counted<'a, File>;
+    type Reader = Input<'a>;
     type Writer = File;
 
     fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Self::Reader>> {
@@ -650,7 +680,7 @@ impl<'a> RepairStorage for Storage<'a> {
         };
         self.touched = Some(path.clone());
         match File::open(path) {
-            Ok(handle) => Ok(Some(Counted::new(handle, self.meter))),
+            Ok(handle) => Ok(Some(self.input(handle, path))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
@@ -673,7 +703,7 @@ impl<'a> RepairStorage for Storage<'a> {
             io::Error::new(io::ErrorKind::NotFound, "a recovery volume has no file")
         })?;
         self.touched = Some(path.clone());
-        Ok(Counted::new(File::open(path)?, self.meter))
+        Ok(self.input(File::open(path)?, path))
     }
 }
 
@@ -711,6 +741,7 @@ pub(super) fn repair(
         .fold(0u64, |sum, file| sum.saturating_add(file.length))
         .saturating_add((plan.blocks_used().len() as u64).saturating_mul(set.slice_size));
     let meter = Meter::new(observe, to_read);
+    let failed = Mutex::new(None);
     let mut storage = Storage {
         files_dir,
         set,
@@ -722,11 +753,15 @@ pub(super) fn repair(
         names,
         created: Vec::new(),
         touched: None,
+        failed: &failed,
         meter: &meter,
     };
     let stats = set
         .repair(plan, &mut storage, &RepairOptions::default())
-        .map_err(|error| repair_failure(error, storage.touched.take(), &paths, set));
+        .map_err(|error| {
+            let failed = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+            repair_failure(error, failed.or(storage.touched.take()), &paths, set)
+        });
     let created = std::mem::take(&mut storage.created);
     drop(storage);
     meter.finish();
@@ -824,6 +859,38 @@ mod tests {
                 "slices of {slice_size}: the file counted once, then the stage ends"
             );
         }
+    }
+
+    #[test]
+    fn a_failed_repair_read_names_its_own_file_not_the_one_opened_last() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/e2e/dod2-repair");
+        let observe = |_| true;
+        let meter = Meter::new(&observe, 1);
+        let failed = Mutex::new(None);
+        let open = |name: &str| {
+            let path = dir.join(name);
+            Input {
+                file: Counted::new(File::open(&path).unwrap(), &meter),
+                path,
+                failed: &failed,
+            }
+        };
+        let (alpha, beta) = (open("alpha.bin"), open("beta.bin"));
+        let past_the_end = fs::metadata(dir.join("alpha.bin")).unwrap().len();
+        let mut buf = [0u8; 16];
+        beta.read_exact_at(&mut buf, 0).unwrap();
+        assert_eq!(
+            *failed.lock().unwrap(),
+            None,
+            "a read that works names nothing"
+        );
+        alpha.read_exact_at(&mut buf, past_the_end).unwrap_err();
+        beta.read_exact_at(&mut buf, u64::MAX / 2).unwrap_err();
+        assert_eq!(
+            *failed.lock().unwrap(),
+            Some(dir.join("alpha.bin")),
+            "the first failure"
+        );
     }
 
     #[test]
