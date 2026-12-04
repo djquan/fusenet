@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use fusenet_nntp::{BodySink, Fed};
 use fusenet_yenc::{DecodeError, Decoder, Part, Placement, Status};
+use tokio::sync::{Notify, futures::Notified};
 use tokio::time::Instant;
 
 use crate::buffers::{CHUNK, Chunk, Chunks, MAX_ARTICLE};
@@ -72,7 +73,10 @@ pub(crate) struct ArticleSink<'a> {
 /// How long an article has waited for its connection's chunk to come back from the writer:
 /// the local disk's time, which the server's deadline does not count.
 #[derive(Debug, Default)]
-pub(crate) struct WriterWait(Mutex<Waiting>);
+pub(crate) struct WriterWait {
+    waiting: Mutex<Waiting>,
+    ended: Notify,
+}
 
 #[derive(Debug, Default)]
 struct Waiting {
@@ -81,28 +85,32 @@ struct Waiting {
 }
 
 impl WriterWait {
-    /// How long the article has waited by `now`, the wait under way included.
-    pub(crate) fn by(&self, now: Instant) -> Duration {
+    /// How long the article's waits took, or `None` while one is under way.
+    pub(crate) fn finished(&self) -> Option<Duration> {
         let waiting = self.lock();
-        let under_way = waiting
-            .since
-            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
-        waiting.done.saturating_add(under_way)
+        waiting.since.is_none().then_some(waiting.done)
     }
 
-    fn begin(&self) {
+    /// Completes when a wait ends after this was called, polled or not.
+    pub(crate) fn ended(&self) -> Notified<'_> {
+        self.ended.notified()
+    }
+
+    pub(crate) fn begin(&self) {
         self.lock().since = Some(Instant::now());
     }
 
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         let mut waiting = self.lock();
         if let Some(since) = waiting.since.take() {
             waiting.done = waiting.done.saturating_add(since.elapsed());
         }
+        drop(waiting);
+        self.ended.notify_waiters();
     }
 
     fn lock(&self) -> MutexGuard<'_, Waiting> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

@@ -580,23 +580,24 @@ impl Task {
 }
 
 /// Runs `work` until `due`, moved later by however long the article has waited for its writer:
-/// a slow disk is not a slow server. `None` when it ran out of time.
+/// a slow disk is not a slow server. The clock stops while a wait is under way, so no timer
+/// runs then. `None` when it ran out of time.
 async fn within<T>(
     due: tokio::time::Instant,
     waited: &WriterWait,
     work: impl Future<Output = T>,
 ) -> Option<T> {
     tokio::pin!(work);
-    let mut until = due;
     loop {
+        let ended = waited.ended();
+        let until = waited.finished().map(|done| due + done);
         tokio::select! {
             done = &mut work => return Some(done),
-            () = tokio::time::sleep_until(until) => {
-                let later = due + waited.by(tokio::time::Instant::now());
-                if later <= until {
+            () = ended, if until.is_none() => {}
+            () = tokio::time::sleep_until(until.unwrap_or(due)), if until.is_some() => {
+                if waited.finished().map(|done| due + done) == until {
                     return None;
                 }
-                until = later;
             }
         }
     }
@@ -755,5 +756,38 @@ mod tests {
         drop(mailbox);
         task.await.unwrap();
         assert_eq!(written.join().unwrap(), data);
+    }
+
+    /// A wait for the writer that begins just before the deadline puts the deadline off by as
+    /// long as it lasts, and the connection sleeps through it instead of waking over and over.
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_wait_that_begins_just_before_the_deadline_is_slept_through() {
+        let deadline = Duration::from_secs(1);
+        let stall = Duration::from_secs(1);
+        for before in [20, 5, 1].map(Duration::from_millis) {
+            let waited = WriterWait::default();
+            let start = tokio::time::Instant::now();
+            let due = start + deadline;
+            let polls = std::cell::Cell::new(0_u32);
+            let article = async {
+                tokio::time::sleep_until(due - before).await;
+                waited.begin();
+                tokio::time::sleep(stall).await;
+                waited.end();
+                std::future::pending::<()>().await;
+            };
+            tokio::pin!(article);
+            let counted = std::future::poll_fn(|cx| {
+                polls.set(polls.get() + 1);
+                article.as_mut().poll(cx)
+            });
+            assert!(within(due, &waited, counted).await.is_none(), "{before:?}");
+            assert_eq!(start.elapsed(), deadline + stall, "{before:?}");
+            assert!(
+                polls.get() <= 10,
+                "{before:?} before the deadline: woken {} times",
+                polls.get()
+            );
+        }
     }
 }
