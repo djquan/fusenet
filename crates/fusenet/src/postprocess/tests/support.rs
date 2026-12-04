@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
-use crate::buffers::Buffer;
+use crate::buffers::Chunk;
 use crate::error::JobError;
 use crate::events::JobEvent;
 use crate::hashing::Layout;
@@ -376,17 +376,17 @@ impl Rig {
                 let end = (start + PIECE).min(bytes.len());
                 for kept in outside(start..end, dropped) {
                     let piece = &bytes[kept.clone()];
-                    let mut buffer = Buffer::allocate(piece.len());
-                    buffer.as_mut_slice()[..piece.len()].copy_from_slice(piece);
+                    let offset = kept.start as u64;
                     let job = WriteJob {
                         segment: SegRef {
                             file: file.file,
                             segment: SegmentIndex::new(number as u32),
                         },
                         file_size: size,
-                        offset: kept.start as u64,
+                        offset,
                         len: piece.len(),
-                        buffer,
+                        chunk: Chunk::holding(piece),
+                        commits_from: Some(offset),
                     };
                     commands.send(WriterCommand::Write(job)).unwrap();
                 }

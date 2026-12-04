@@ -34,8 +34,8 @@ use crate::workdir::{Published, WorkDir};
 /// Events buffered for a receiver that has not read them yet.
 const EVENT_BACKLOG: usize = 4096;
 
-/// Messages buffered for a job's scheduler. Far more than can be outstanding: connections,
-/// buffers and writers each bound what they have in flight.
+/// Messages buffered for a job's scheduler. Far more than can be outstanding: each connection
+/// has a bounded number of articles in flight, and each article sends a few messages.
 const INBOX_BACKLOG: usize = 4096;
 
 /// The download engine. It is cheap to clone and every clone is the same engine. Engines share

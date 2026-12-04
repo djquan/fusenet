@@ -2,6 +2,13 @@
 //! books of what this run wrote of each file: the ranges, the slices it hashes as they are
 //! written (see [`crate::hashing`]), and how far from the start a file may be read while it is
 //! written (see [`crate::growth`]).
+//!
+//! An article arrives in pieces as its connection decodes it, and its bytes count as written
+//! only when its last piece commits it, after its CRC checked out. Until then they are on disk
+//! but not the file's: an article that fails is aborted and its bytes are zeroed, so a file
+//! holds zeros where an article never arrived, however far it got. Bytes of an aborted article
+//! that may lie under another article's spoil the file's books as two articles writing the
+//! same bytes do, so its hashes are dropped and no reader is told those bytes are written.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -23,9 +30,13 @@ use crate::messages::{
     FinalFile, FinalizeReport, Inbound, WriteFailure, WriteJob, WriteReport, WriterCommand,
 };
 use crate::names::numbered;
+use crate::segments::SegRef;
 
 /// How many names a finished file tries before the job fails.
 const MOVE_ATTEMPTS: u32 = 100;
+
+/// What an aborted article's bytes are overwritten with.
+static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 
 /// Where a file lives while articles are still arriving: a name no article can choose.
 pub(crate) fn partial_path(partial_dir: &Path, file: FileIndex) -> PathBuf {
@@ -47,6 +58,7 @@ pub(crate) fn spawn(
         Writer {
             open: HashMap::new(),
             following: HashMap::new(),
+            failed: HashMap::new(),
             partial_dir,
             files_dir,
             hasher: Hasher::new(pool),
@@ -60,6 +72,8 @@ struct Writer {
     open: HashMap<FileIndex, Open>,
     /// Files someone reads as they are written, which this writer has not opened yet.
     following: HashMap<FileIndex, Arc<Growth>>,
+    /// The first write that failed for each article not yet committed or aborted.
+    failed: HashMap<SegRef, WriteFailure>,
     partial_dir: PathBuf,
     files_dir: PathBuf,
     hasher: Hasher,
@@ -78,9 +92,67 @@ struct Open {
     hashing: Option<Hashing>,
     /// Whoever reads the file as it is written.
     growth: Option<Arc<Growth>>,
+    /// The bytes each article not yet committed or aborted has put in the file so far.
+    uncommitted: HashMap<SegRef, (u64, u64)>,
 }
 
 impl Open {
+    /// Every byte the download writes to the file passes here, a piece of an article at a time
+    /// and in the order its connection decoded them. They are the file's only once the
+    /// article commits ([`Open::commit`]), and an aborted article's never are.
+    fn put_piece(&mut self, segment: SegRef, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        write_all_at(&self.file, bytes, offset)?;
+        let end = offset.saturating_add(bytes.len() as u64);
+        let range = self.uncommitted.entry(segment).or_insert((offset, end));
+        *range = (range.0.min(offset), range.1.max(end));
+        Ok(())
+    }
+
+    /// The article's bytes, `start..end`, are all written.
+    fn commit(&mut self, segment: SegRef, start: u64, end: u64, hasher: &Hasher) {
+        self.uncommitted.remove(&segment);
+        self.wrote(start, end.saturating_sub(start), hasher);
+    }
+
+    /// The article failed after putting `start..end` in the file. Those bytes are no one's:
+    /// they are zeroed, as if the article had never come, and if they lie under bytes that are
+    /// the file's, or may be once their article commits, nothing this run wrote of the file
+    /// can be trusted.
+    fn abort(&mut self, segment: SegRef, start: u64, end: u64) -> io::Result<()> {
+        self.uncommitted.remove(&segment);
+        if start >= end {
+            return Ok(());
+        }
+        let under_committed = self
+            .written
+            .as_ref()
+            .is_some_and(|written| written.overlaps(start, end));
+        let under_uncommitted = self
+            .uncommitted
+            .values()
+            .any(|&(low, high)| low < end && start < high);
+        if under_committed || under_uncommitted {
+            self.spoil();
+        }
+        let mut at = start;
+        while at < end {
+            let len = usize::try_from(end - at).map_or(ZEROS.len(), |left| left.min(ZEROS.len()));
+            write_all_at(&self.file, &ZEROS[..len], at)?;
+            at += len as u64;
+        }
+        Ok(())
+    }
+
+    /// Two writes may have put different bytes in one place: neither the ranges, nor the
+    /// hashes, nor a reader can rely on what this run wrote.
+    fn spoil(&mut self) {
+        self.written = None;
+        self.hashing = None;
+        if let Some(growth) = self.growth.take() {
+            growth.spoil();
+        }
+    }
+
     /// `len` bytes were written at `start`.
     fn wrote(&mut self, start: u64, len: u64, hasher: &Hasher) {
         if len == 0 {
@@ -92,11 +164,7 @@ impl Open {
             .as_mut()
             .and_then(|written| written.add(start, end))
         else {
-            self.written = None;
-            self.hashing = None;
-            if let Some(growth) = self.growth.take() {
-                growth.spoil();
-            }
+            self.spoil();
             return;
         };
         if let Some(hashing) = &mut self.hashing
@@ -127,7 +195,24 @@ impl Writer {
     fn run(&mut self, commands: &Receiver<WriterCommand>, reports: &Sender<Inbound>) {
         while let Ok(command) = commands.recv() {
             let report = match command {
-                WriterCommand::Write(job) => Inbound::Written(self.write(job)),
+                WriterCommand::Write(job) => match self.write(job) {
+                    Some(report) => Inbound::Written(report),
+                    None => continue,
+                },
+                WriterCommand::Abort {
+                    segment,
+                    start,
+                    end,
+                } => {
+                    self.failed.remove(&segment);
+                    if let Some(open) = self.open.get_mut(&segment.file)
+                        && let Err(source) = open.abort(segment, start, end)
+                    {
+                        let path = partial_path(&self.partial_dir, segment.file);
+                        self.failed.insert(segment, WriteFailure { path, source });
+                    }
+                    continue;
+                }
                 WriterCommand::Finalize { file, name, size } => {
                     Inbound::Finalized(self.finalize(file, &name, size))
                 }
@@ -163,35 +248,48 @@ impl Writer {
         }
     }
 
-    fn write(&mut self, job: WriteJob) -> WriteReport {
-        let path = partial_path(&self.partial_dir, job.segment.file);
-        let result = self
-            .put(&job, &path)
-            .map_err(|source| WriteFailure { path, source });
-        WriteReport {
-            segment: job.segment,
-            offset: job.offset,
-            len: job.len,
-            buffer: job.buffer,
-            result,
+    /// Writes a piece, and reports the article if the piece commits it.
+    fn write(&mut self, job: WriteJob) -> Option<WriteReport> {
+        let segment = job.segment;
+        if let Err(source) = self.put(&job) {
+            let path = partial_path(&self.partial_dir, segment.file);
+            self.failed
+                .entry(segment)
+                .or_insert(WriteFailure { path, source });
         }
+        let start = job.commits_from?;
+        let end = job.offset.saturating_add(job.len as u64);
+        let result = match self.failed.remove(&segment) {
+            Some(failure) => Err(failure),
+            None => {
+                if let Some(open) = self.open.get_mut(&segment.file) {
+                    open.commit(segment, start, end, &self.hasher);
+                }
+                Ok(())
+            }
+        };
+        Some(WriteReport {
+            segment,
+            offset: start,
+            len: usize::try_from(end.saturating_sub(start)).unwrap_or(usize::MAX),
+            result,
+        })
     }
 
-    fn put(&mut self, job: &WriteJob, path: &Path) -> io::Result<()> {
-        let bytes = job.buffer.as_slice().get(..job.len).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "write longer than its buffer")
+    fn put(&mut self, job: &WriteJob) -> io::Result<()> {
+        let bytes = job.chunk.as_slice().get(..job.len).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "write longer than its chunk")
         })?;
+        let path = partial_path(&self.partial_dir, job.segment.file);
         let open = open_file(
             &mut self.open,
             &mut self.following,
             &self.hasher,
             job.segment.file,
             job.file_size,
-            path,
+            &path,
         )?;
-        write_all_at(&open.file, bytes, job.offset)?;
-        open.wrote(job.offset, bytes.len() as u64, &self.hasher);
-        Ok(())
+        open.put_piece(job.segment, job.offset, bytes)
     }
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
@@ -308,6 +406,7 @@ fn open_file<'a>(
                 hashing: None,
                 written: None,
                 growth: None,
+                uncommitted: HashMap::new(),
                 declared: size,
                 file: Arc::clone(&handle),
             };
@@ -351,10 +450,9 @@ mod tests {
     use fusenet_par2::{FileHashes, SliceHasher};
 
     use super::*;
-    use crate::buffers::Buffer;
+    use crate::buffers::Chunk;
     use crate::growth::GrowingReader;
     use crate::ids::SegmentIndex;
-    use crate::segments::SegRef;
 
     fn pool() -> Arc<rayon::ThreadPool> {
         Arc::new(
@@ -374,26 +472,46 @@ mod tests {
         dir
     }
 
-    fn job(file: u32, segment: u32, size: u64, offset: u64, bytes: &[u8]) -> WriteJob {
-        let mut buffer = Buffer::allocate(bytes.len());
-        buffer.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
+    fn segment(file: u32, segment: u32) -> SegRef {
+        SegRef {
+            file: FileIndex::new(file),
+            segment: SegmentIndex::new(segment),
+        }
+    }
+
+    /// A piece of an article; the last one commits it, from the article's first byte.
+    fn piece(
+        file: u32,
+        number: u32,
+        size: u64,
+        offset: u64,
+        bytes: &[u8],
+        commits_from: Option<u64>,
+    ) -> WriteJob {
         WriteJob {
-            segment: SegRef {
-                file: FileIndex::new(file),
-                segment: SegmentIndex::new(segment),
-            },
+            segment: segment(file, number),
             file_size: size,
             offset,
             len: bytes.len(),
-            buffer,
+            chunk: Chunk::holding(bytes),
+            commits_from,
         }
+    }
+
+    /// A whole article in one piece.
+    fn job(file: u32, number: u32, size: u64, offset: u64, bytes: &[u8]) -> WriteJob {
+        piece(file, number, size, offset, bytes, Some(offset))
     }
 
     async fn run_commands(dir: &Path, commands: Vec<WriterCommand>) -> Vec<Inbound> {
         let (tx, rx) = mpsc::channel();
         let count = commands
             .iter()
-            .filter(|command| !matches!(command, WriterCommand::Index(_)))
+            .filter(|command| match command {
+                WriterCommand::Write(job) => job.commits_from.is_some(),
+                WriterCommand::Finalize { .. } => true,
+                _ => false,
+            })
             .count();
         // The writer is awaited before any report is taken, so every report must fit.
         let (report_tx, mut report_rx) = tokio::sync::mpsc::channel(count.max(1));
@@ -607,7 +725,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_write_that_cannot_be_made_comes_back_with_its_buffer_and_the_path() {
+    async fn a_write_that_cannot_be_made_is_reported_with_the_path_when_its_article_commits() {
         let dir = scratch("failure");
         std::fs::remove_dir_all(dir.join("partial")).unwrap();
         let reports = run_commands(&dir, vec![WriterCommand::Write(job(0, 0, 1, 0, b"x"))]).await;
@@ -617,7 +735,6 @@ mod tests {
         let failure = report.result.as_ref().unwrap_err();
         assert_eq!(failure.path, dir.join("partial/file-0"));
         assert_eq!(failure.source.kind(), io::ErrorKind::NotFound);
-        assert_eq!(report.buffer.len(), 64 * 1024);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -769,6 +886,160 @@ mod tests {
         assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
         assert!(file.hashes.is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Article `number` of `bytes` at `offset`, in pieces of `step` bytes, the last one
+    /// committing it.
+    fn article(
+        number: u32,
+        size: u64,
+        offset: u64,
+        bytes: &[u8],
+        step: usize,
+    ) -> Vec<WriterCommand> {
+        let count = bytes.chunks(step).count();
+        bytes
+            .chunks(step)
+            .enumerate()
+            .map(|(n, chunk)| {
+                let at = offset + (n * step) as u64;
+                let commits = (n + 1 == count).then_some(offset);
+                WriterCommand::Write(piece(0, number, size, at, chunk, commits))
+            })
+            .collect()
+    }
+
+    fn written(report: &Inbound) -> (SegRef, u64, usize) {
+        let Inbound::Written(report) = report else {
+            panic!("not a write report");
+        };
+        assert!(report.result.is_ok());
+        (report.segment, report.offset, report.len)
+    }
+
+    #[tokio::test]
+    async fn an_article_in_pieces_is_reported_once_its_last_piece_commits_it() {
+        let bytes = data(3 * 4096 + 500);
+        let len = bytes.len() as u64;
+        let dir = scratch("pieces");
+        let mut commands = vec![WriterCommand::Index(index(&[len]))];
+        commands.extend(article(1, len, 6000, &bytes[6000..], 1000));
+        commands.extend(article(0, len, 0, &bytes[..6000], 700));
+        commands.push(finalize(len));
+        let reports = run_commands(&dir, commands).await;
+        assert_eq!(reports.len(), 3);
+        assert_eq!(
+            written(&reports[0]),
+            (segment(0, 1), 6000, bytes.len() - 6000)
+        );
+        assert_eq!(written(&reports[1]), (segment(0, 0), 0, 6000));
+        let file = final_file(&reports);
+        assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
+        assert_eq!(
+            file.hashes.as_ref().and_then(|written| written.hashes()),
+            Some(&read_back(&bytes))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_aborted_article_fetched_again_leaves_no_trace() {
+        let bytes = data(3 * 4096 + 500);
+        let len = bytes.len() as u64;
+        let dir = scratch("aborted");
+        let mut commands = vec![
+            WriterCommand::Index(index(&[len])),
+            WriterCommand::Write(piece(0, 0, len, 0, &[0xEE; 3000], None)),
+            WriterCommand::Abort {
+                segment: segment(0, 0),
+                start: 0,
+                end: 3000,
+            },
+        ];
+        commands.extend(article(1, len, 6000, &bytes[6000..], 1000));
+        commands.extend(article(0, len, 0, &bytes[..6000], 1000));
+        commands.push(finalize(len));
+        let reports = run_commands(&dir, commands).await;
+        assert_eq!(reports.len(), 3, "an aborted article is not reported");
+        let file = final_file(&reports);
+        assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
+        assert_eq!(
+            file.hashes.as_ref().and_then(|written| written.hashes()),
+            Some(&read_back(&bytes))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_article_aborted_and_never_fetched_again_leaves_zeros() {
+        let dir = scratch("aborted-lost");
+        let mut commands = vec![
+            WriterCommand::Write(piece(0, 1, 10, 3, b"junk", None)),
+            WriterCommand::Abort {
+                segment: segment(0, 1),
+                start: 3,
+                end: 7,
+            },
+        ];
+        commands.extend(article(0, 10, 0, b"abc", 2));
+        commands.extend(article(2, 10, 7, b"xyz", 2));
+        commands.push(finalize(10));
+        let reports = run_commands(&dir, commands).await;
+        let file = final_file(&reports);
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"abc\0\0\0\0xyz");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_aborted_article_whose_bytes_may_lie_under_another_articles_drops_the_hashes() {
+        let bytes = data(3 * 4096 + 500);
+        let len = bytes.len() as u64;
+        let garbage = [0xEE; 500];
+        let abort = |start: u64| WriterCommand::Abort {
+            segment: segment(0, 1),
+            start,
+            end: start + 500,
+        };
+        // Article 1's header claimed bytes of article 0, which had committed.
+        let mut under_committed = article(0, len, 0, &bytes[..6000], 1000);
+        under_committed.push(WriterCommand::Write(piece(0, 1, len, 1000, &garbage, None)));
+        under_committed.push(abort(1000));
+        // The same while article 0 was still arriving, after it wrote those bytes.
+        let mut under_uncommitted = vec![WriterCommand::Write(piece(
+            0,
+            0,
+            len,
+            0,
+            &bytes[..3000],
+            None,
+        ))];
+        under_uncommitted.push(WriterCommand::Write(piece(0, 1, len, 2000, &garbage, None)));
+        under_uncommitted.push(abort(2000));
+        under_uncommitted.push(WriterCommand::Write(piece(
+            0,
+            0,
+            len,
+            3000,
+            &bytes[3000..6000],
+            Some(0),
+        )));
+        for (name, mut commands) in [
+            ("committed", under_committed),
+            ("uncommitted", under_uncommitted),
+        ] {
+            let dir = scratch(&format!("aborted-under-{name}"));
+            commands.insert(0, WriterCommand::Index(index(&[len])));
+            commands.extend(article(1, len, 6000, &bytes[6000..], 1000));
+            commands.push(finalize(len));
+            let reports = run_commands(&dir, commands).await;
+            let file = final_file(&reports);
+            assert_ne!(std::fs::read(&file.path).unwrap(), bytes, "{name}");
+            assert!(
+                file.hashes.is_none(),
+                "{name}: hashes of bytes that are not the file's"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// What a case is called, what an earlier run left in its file, and what the writer is told.

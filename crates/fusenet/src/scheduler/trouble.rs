@@ -12,7 +12,6 @@ impl Scheduler {
             return Err(internal("a connection that is not in the table failed"));
         };
         let at = server_id.get() as usize;
-        self.pool.put(failed.buffer);
         self.servers[at].stats.bytes_fetched += failed.wire_bytes;
         let failure = failed.failure;
         let mut backs_off = true;

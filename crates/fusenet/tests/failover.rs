@@ -224,6 +224,38 @@ async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_the
     assert_eq!(missing_events(&events), 0);
 }
 
+/// Articles many times the size of the buffers they stream through fail on the primary after
+/// some of their bytes are on disk: one fails its CRC, one is cut off mid-body. The bytes they
+/// left are overwritten by the backup's copies.
+#[tokio::test]
+async fn articles_that_fail_halfway_to_disk_leave_nothing_once_fetched_again() {
+    let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 900_000)], 400_000);
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let ids = probe.every_id();
+    drop(probe);
+    let (damaged, cut) = (ids[1].clone(), ids[6].clone());
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                corrupt: set([damaged.clone()]),
+                disconnect_mid_body: set([cut.clone()]),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    assert_eq!(missing_events(&events), 0);
+    farm.assert_identical();
+    assert_eq!((farm.asked(1, &damaged), farm.asked(1, &cut)), (1, 1));
+}
+
 /// Every article fails on the primary until it is penalised; the backup drops each one once.
 /// The backup has its own retries, so its second ask serves what the primary never will.
 #[tokio::test(flavor = "multi_thread")]

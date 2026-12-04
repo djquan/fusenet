@@ -65,7 +65,7 @@ pub struct JobReport {
     pub servers: Vec<ServerReport>,
     /// How long each stage took.
     pub timings: StageTimings,
-    /// What the buffer pool allocated.
+    /// What the buffers the articles passed through cost.
     pub buffers: BufferStats,
 }
 
@@ -225,16 +225,15 @@ pub struct ServerCheck {
     pub elapsed: Duration,
 }
 
-/// What the buffer pool allocated, to show that the download reuses its memory.
+/// What the buffers articles pass through on their way to disk cost, to show that the download
+/// reuses its memory: each connection has a few small ones, whatever the size of its articles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub struct BufferStats {
-    /// Buffers the pool allocated over the whole job.
+    /// Buffers allocated over the whole job.
     pub allocated: u32,
     /// Their total size in bytes.
     pub allocated_bytes: u64,
-    /// The most buffers in use at once.
-    pub peak_in_use: u32,
-    /// The pool's limit on buffers in use.
+    /// The most the job's connections may allocate.
     pub limit: u32,
 }

@@ -608,51 +608,17 @@ async fn a_post_whose_articles_all_disagree_keeps_the_claim_of_its_first_segment
 }
 
 #[tokio::test]
-async fn a_nzb_that_lists_articles_smaller_than_they_are_costs_a_few_refetches_not_a_failure() {
+async fn a_nzb_that_lists_articles_smaller_than_they_are_fetches_each_once() {
     let source = files_source(&[("a.bin", 2_400_000), ("b.bin", 1_000)], 100_000);
     let rig = Rig::start(source.clone(), Faults::default(), false, 4).await;
     let nzb = with_listed_size(&rig.nzb(), 100);
-    let (result, events) = rig.run_nzb_observed(nzb, PostProcess::DownloadOnly).await;
+    let (result, _) = rig.run_nzb_observed(nzb, PostProcess::DownloadOnly).await;
     let report = result.unwrap();
     assert!(report.missing.is_empty());
     assert_all_files_identical(&rig);
-    let refetched: Vec<_> = warnings(&events)
-        .into_iter()
-        .filter_map(|w| match w {
-            JobWarning::ArticleLargerThanListed { file, segment } => {
-                Some((file.get(), segment.get()))
-            }
-            _ => None,
-        })
-        .collect();
-    // Buffers come in 64 KiB classes at the least, so b.bin's one article fits. Once an article
-    // of a.bin has outgrown its listed size, the file's later articles get the bigger buffer
-    // at once: only the four fetches already under way pay for the lie.
-    assert!((1..=4).contains(&refetched.len()), "{refetched:?}");
-    assert!(refetched.iter().all(|&(file, _)| file == 0));
-    for &(_, segment) in &refetched {
-        let id = source.message_id(0, segment + 1);
-        assert_eq!(rig.server.stats().body_count(&id), 2, "{id}");
-    }
-    assert_eq!(
-        rig.server.stats().total_bodies(),
-        24 + 1 + refetched.len() as u64
-    );
-    // The pool lends two classes here: 64 KiB buffers before the lie is found (one per
-    // refetched article, and one for b.bin) and 128 KiB ones after. Each class is recycled on
-    // its own, so neither allocates more than the pool lends at once. How many of each the job
-    // needs depends on how far the writers lag, so their sum is not bounded by the limit.
+    assert_eq!(rig.server.stats().total_bodies(), 24 + 1);
     let buffers = report.buffers;
-    let units = buffers.allocated_bytes / (64 * 1024);
-    let large = units - u64::from(buffers.allocated);
-    let small = u64::from(buffers.allocated) - large;
-    assert_eq!(
-        small * 64 * 1024 + large * 128 * 1024,
-        buffers.allocated_bytes
-    );
-    assert!(small <= refetched.len() as u64 + 1, "{buffers:?}");
-    assert!(large <= u64::from(buffers.limit), "{buffers:?}");
-    assert!(buffers.peak_in_use <= buffers.limit, "{buffers:?}");
+    assert!(buffers.allocated <= buffers.limit, "{buffers:?}");
 }
 
 /// The NZB with the `bytes` attribute of the segment `id` set to `bytes`, or removed for `None`.
@@ -705,16 +671,10 @@ async fn a_nzb_whose_sizes_are_broken_still_fetches_every_article() {
             assert_eq!(stats.body_count(&id), 1, "{id}");
         }
     }
-    assert_eq!(stats.total_bodies(), 10, "no article outgrew its estimate");
+    assert_eq!(stats.total_bodies(), 10, "every article was asked for once");
     let warnings = warnings(&events);
     assert!(
         warnings.contains(&JobWarning::NzbRepaired { warnings: 8 }),
-        "{warnings:?}"
-    );
-    assert!(
-        !warnings
-            .iter()
-            .any(|w| matches!(w, JobWarning::ArticleLargerThanListed { .. })),
         "{warnings:?}"
     );
 }
@@ -983,16 +943,15 @@ async fn progress_ends_complete_and_never_goes_backwards() {
 
 #[tokio::test]
 async fn buffers_are_reused_so_a_long_post_allocates_a_few() {
-    let rig = Rig::plain(files_source(&[("a.bin", 6_000_000)], 20_000)).await;
+    let rig = Rig::plain(files_source(&[("a.bin", 6_000_000)], 200_000)).await;
     let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
-    assert_eq!(report.servers[0].articles_fetched, 300);
+    assert_eq!(report.servers[0].articles_fetched, 30);
     let buffers = report.buffers;
-    assert_eq!(buffers.limit, 12);
+    assert_eq!(buffers.limit, 4, "one for each of four connections");
     assert!(buffers.allocated <= buffers.limit, "{buffers:?}");
-    assert!(buffers.peak_in_use <= buffers.limit);
     assert_eq!(
         buffers.allocated_bytes,
-        u64::from(buffers.allocated) * 64 * 1024
+        u64::from(buffers.allocated) * 256 * 1024
     );
 }
 

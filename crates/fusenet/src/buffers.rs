@@ -1,130 +1,116 @@
-//! Fixed-size buffers for decoded articles, recycled so a download allocates a few and no more.
+//! The small buffers an article passes through on its way to its file.
 //!
-//! The scheduler task owns the [`BufferPool`]. A buffer leaves it with an assignment, travels
-//! to a connection, then to a writer, and comes back in the writer's report. The pool hands out
-//! at most `limit` buffers at a time, which is how memory stays flat: when the disk is slower
-//! than the network the pool runs dry and the scheduler stops giving connections work.
+//! A connection decodes an article straight off the socket into a chunk and hands each full
+//! chunk to the file's writer. The writer drops a chunk once it is written, and that sends it
+//! back to its connection. A connection owns [`CHUNKS_PER_CONNECTION`] chunks and makes them
+//! only when it first needs them, so memory does not grow with article size: while its chunks
+//! are with the writer a connection reads nothing, and the server's sending waits on the
+//! socket. The writer is the one place a file's bytes are written, and keeps up with many
+//! connections because each piece is a large, aligned write.
+//!
+//! ```text
+//!   socket ──decode──▶ chunk ──▶ writer ──pwrite──▶ file
+//!                        ▲                  │
+//!                        └──── dropped ─────┘
+//! ```
 
-use crate::report::BufferStats;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
-/// The smallest buffer. Smaller articles share a class so the pool has few of them.
-pub(crate) const MIN_BUFFER: usize = 64 * 1024;
+use tokio::sync::mpsc;
 
 /// The largest decoded article the engine accepts (PLAN 7.4).
-pub(crate) const MAX_BUFFER: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_ARTICLE: usize = 16 * 1024 * 1024;
 
-const CLASSES: usize = (MAX_BUFFER / MIN_BUFFER).trailing_zeros() as usize + 1;
+/// Bytes of one chunk. Each chunk costs a hand-off to the writer and back, and over loopback
+/// at 2 GB/s 128 KiB chunks cost a quarter more CPU than whole articles did, 256 KiB ones
+/// 15 percent, 512 KiB ones no less; 64 KiB writes also slowed the writer by a fifth.
+pub(crate) const CHUNK: usize = 256 * 1024;
 
-/// The buffer size an article of up to `len` decoded bytes needs: the next power of two, within
-/// [`MIN_BUFFER`] and [`MAX_BUFFER`].
-pub(crate) fn class_size(len: usize) -> usize {
-    len.clamp(MIN_BUFFER, MAX_BUFFER).next_power_of_two()
-}
+/// Chunks one connection owns. A second one, for the connection to fill while the writer
+/// writes the first, bought neither speed nor CPU: the writer, not the connections, sets the
+/// pace, and 20 connections keep it busy.
+pub(crate) const CHUNKS_PER_CONNECTION: usize = 1;
 
-fn class_index(size: usize) -> usize {
-    (size / MIN_BUFFER).trailing_zeros() as usize
-}
-
-/// A zero-initialised buffer whose length is a class size.
+/// A buffer of [`CHUNK`] bytes. Dropping it sends it back to the connection that made it.
 #[derive(Debug)]
-pub(crate) struct Buffer(Box<[u8]>);
+pub(crate) struct Chunk {
+    bytes: Box<[u8]>,
+    home: mpsc::Sender<Box<[u8]>>,
+}
 
-impl Buffer {
-    /// Allocates a buffer for articles of up to `len` bytes. The zeroing is lazy, so pages
-    /// nothing writes to cost no memory.
-    pub(crate) fn allocate(len: usize) -> Self {
-        Self(vec![0; class_size(len)].into_boxed_slice())
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
+impl Chunk {
     pub(crate) fn as_mut_slice(&mut self) -> &mut [u8] {
-        &mut self.0
+        &mut self.bytes
     }
 
     pub(crate) fn as_slice(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct BufferPool {
-    free: [Vec<Buffer>; CLASSES],
-    limit: usize,
-    /// The largest buffer `take` has lent. A bigger one coming back was made by a connection
-    /// for an article that outgrew its buffer; keeping it would only fill the free lists with
-    /// buffers nobody asks for.
-    largest_lent: usize,
-    in_use: usize,
-    peak_in_use: usize,
-    allocated: u32,
-    allocated_bytes: u64,
-}
-
-impl BufferPool {
-    /// A pool that lends at most `limit` buffers at once.
-    pub(crate) fn new(limit: usize) -> Self {
-        Self {
-            free: std::array::from_fn(|_| Vec::new()),
-            limit,
-            largest_lent: 0,
-            in_use: 0,
-            peak_in_use: 0,
-            allocated: 0,
-            allocated_bytes: 0,
-        }
+        &self.bytes
     }
 
-    /// A buffer for articles of up to `len` bytes, or `None` while `limit` are out.
-    pub(crate) fn take(&mut self, len: usize) -> Option<Buffer> {
-        if self.in_use >= self.limit {
-            return None;
-        }
-        let size = class_size(len);
-        self.largest_lent = self.largest_lent.max(size);
-        let recycled = self.free.get_mut(class_index(size)).and_then(Vec::pop);
-        let buffer = recycled.unwrap_or_else(|| {
-            self.allocated += 1;
-            self.allocated_bytes += size as u64;
-            Buffer::allocate(size)
-        });
-        self.in_use += 1;
-        self.peak_in_use = self.peak_in_use.max(self.in_use);
-        Some(buffer)
-    }
-
-    /// Takes a buffer back. It may be larger than any lent: a connection swaps in a bigger one
-    /// for an article that outgrew its NZB size, and that one is freed instead of kept.
-    pub(crate) fn put(&mut self, buffer: Buffer) {
-        self.in_use = self.in_use.saturating_sub(1);
-        if buffer.len() > self.largest_lent {
-            return;
-        }
-        if let Some(list) = self.free.get_mut(class_index(buffer.len())) {
-            list.push(buffer);
-        }
-    }
-
-    /// Whether [`take`](Self::take) can lend another buffer.
-    pub(crate) fn has_room(&self) -> bool {
-        self.in_use < self.limit
-    }
-
-    /// Buffers lent and not yet returned.
+    /// A chunk that holds `bytes` and goes nowhere when dropped.
     #[cfg(test)]
-    pub(crate) fn in_use(&self) -> usize {
-        self.in_use
+    pub(crate) fn holding(bytes: &[u8]) -> Self {
+        let (home, _) = mpsc::channel(1);
+        Self {
+            bytes: bytes.into(),
+            home,
+        }
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        let bytes = std::mem::take(&mut self.bytes);
+        // The connection holds a receiver with room for every chunk it made, unless it has
+        // stopped, and then the chunk is freed instead.
+        let _ = self.home.try_send(bytes);
+    }
+}
+
+/// One connection's chunks.
+#[derive(Debug)]
+pub(crate) struct Chunks {
+    free: mpsc::Receiver<Box<[u8]>>,
+    home: mpsc::Sender<Box<[u8]>>,
+    made: usize,
+    /// Chunks every connection of the job made.
+    made_by_job: Arc<AtomicU32>,
+}
+
+impl Chunks {
+    pub(crate) fn new(made_by_job: Arc<AtomicU32>) -> Self {
+        let (home, free) = mpsc::channel(CHUNKS_PER_CONNECTION);
+        Self {
+            free,
+            home,
+            made: 0,
+            made_by_job,
+        }
     }
 
-    pub(crate) fn stats(&self) -> BufferStats {
-        BufferStats {
-            allocated: self.allocated,
-            allocated_bytes: self.allocated_bytes,
-            peak_in_use: u32::try_from(self.peak_in_use).unwrap_or(u32::MAX),
-            limit: u32::try_from(self.limit).unwrap_or(u32::MAX),
+    /// A free chunk, made if this connection has made fewer than it may, or else the next one
+    /// the writer gives back.
+    pub(crate) async fn take(&mut self) -> Chunk {
+        let bytes = match self.free.try_recv() {
+            Ok(bytes) => bytes,
+            Err(_) if self.made < CHUNKS_PER_CONNECTION => self.make(),
+            // `self.home` keeps the channel open, so `recv` waits rather than ends.
+            Err(_) => match self.free.recv().await {
+                Some(bytes) => bytes,
+                None => self.make(),
+            },
+        };
+        Chunk {
+            bytes,
+            home: self.home.clone(),
         }
+    }
+
+    fn make(&mut self) -> Box<[u8]> {
+        self.made += 1;
+        self.made_by_job.fetch_add(1, Ordering::Relaxed);
+        vec![0; CHUNK].into_boxed_slice()
     }
 }
 
@@ -132,103 +118,56 @@ impl BufferPool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn sizes_round_up_to_a_power_of_two_within_the_bounds() {
-        assert_eq!(class_size(0), MIN_BUFFER);
-        assert_eq!(class_size(1), MIN_BUFFER);
-        assert_eq!(class_size(MIN_BUFFER), MIN_BUFFER);
-        assert_eq!(class_size(MIN_BUFFER + 1), 2 * MIN_BUFFER);
-        assert_eq!(class_size(716_800), 1024 * 1024);
-        assert_eq!(class_size(1024 * 1024 + 1), 2 * 1024 * 1024);
-        assert_eq!(class_size(MAX_BUFFER), MAX_BUFFER);
-        assert_eq!(class_size(MAX_BUFFER + 1), MAX_BUFFER);
-        assert_eq!(class_size(usize::MAX), MAX_BUFFER);
-    }
-
-    #[test]
-    fn there_is_one_class_per_power_of_two() {
-        assert_eq!(CLASSES, 9);
-        assert_eq!(class_index(MIN_BUFFER), 0);
-        assert_eq!(class_index(MAX_BUFFER), CLASSES - 1);
-    }
-
-    #[test]
-    fn a_returned_buffer_is_lent_again_instead_of_allocating() {
-        let mut pool = BufferPool::new(4);
-        let first = pool.take(700_000).unwrap();
-        assert_eq!(first.len(), 1024 * 1024);
-        pool.put(first);
-        for _ in 0..100 {
-            let again = pool.take(600_000).unwrap();
-            pool.put(again);
+    /// Every chunk the connection may have, taken.
+    async fn all_of(chunks: &mut Chunks) -> Vec<Chunk> {
+        let mut out = Vec::new();
+        for _ in 0..CHUNKS_PER_CONNECTION {
+            out.push(chunks.take().await);
         }
-        assert_eq!(pool.stats().allocated, 1);
-        assert_eq!(pool.stats().allocated_bytes, 1024 * 1024);
+        out
     }
 
-    #[test]
-    fn classes_do_not_share_buffers() {
-        let mut pool = BufferPool::new(4);
-        let small = pool.take(100).unwrap();
-        pool.put(small);
-        let big = pool.take(2_000_000).unwrap();
-        assert_eq!(big.len(), 2 * 1024 * 1024);
-        assert_eq!(pool.stats().allocated, 2);
+    #[tokio::test]
+    async fn a_connection_makes_its_chunks_once_and_reuses_them() {
+        let made = Arc::new(AtomicU32::new(0));
+        let mut chunks = Chunks::new(Arc::clone(&made));
+        for _ in 0..100 {
+            let taken = all_of(&mut chunks).await;
+            assert!(taken.iter().all(|chunk| chunk.as_slice().len() == CHUNK));
+        }
+        assert_eq!(made.load(Ordering::Relaxed), CHUNKS_PER_CONNECTION as u32);
     }
 
-    #[test]
-    fn the_pool_lends_nothing_past_its_limit_until_one_comes_back() {
-        let mut pool = BufferPool::new(2);
-        let a = pool.take(1).unwrap();
-        let b = pool.take(1).unwrap();
-        assert!(pool.take(1).is_none());
-        assert_eq!(pool.in_use(), 2);
-        pool.put(a);
-        let c = pool.take(1).unwrap();
-        assert!(pool.take(1).is_none());
-        pool.put(b);
-        pool.put(c);
-        assert_eq!(pool.in_use(), 0);
-        let stats = pool.stats();
-        assert_eq!((stats.peak_in_use, stats.limit, stats.allocated), (2, 2, 2));
+    #[tokio::test]
+    async fn a_connection_whose_chunks_are_all_out_waits_for_one_to_come_back() {
+        let made = Arc::new(AtomicU32::new(0));
+        let mut chunks = Chunks::new(Arc::clone(&made));
+        let mut taken = all_of(&mut chunks).await;
+        let mut first = taken.remove(0);
+        first.as_mut_slice()[0] = 7;
+        let waiting = tokio::time::timeout(std::time::Duration::from_millis(50), chunks.take());
+        assert!(waiting.await.is_err(), "a chunk past the limit was made");
+        let writer = std::thread::spawn(move || drop(first));
+        let back = chunks.take().await;
+        writer.join().unwrap();
+        assert_eq!(back.as_slice()[0], 7, "the chunk that came back, as it was");
+        assert_eq!(made.load(Ordering::Relaxed), CHUNKS_PER_CONNECTION as u32);
     }
 
-    #[test]
-    fn a_larger_buffer_may_replace_the_one_lent_and_is_freed_not_kept() {
-        let mut pool = BufferPool::new(1);
-        let lent = pool.take(10).unwrap();
-        drop(lent);
-        pool.put(Buffer::allocate(4 * 1024 * 1024));
-        assert_eq!(pool.in_use(), 0);
-        let next = pool.take(10).unwrap();
-        assert_eq!(
-            next.len(),
-            MIN_BUFFER,
-            "the big buffer was not kept to be lent for a small article"
-        );
-        assert_eq!(pool.stats().allocated, 2);
-        pool.put(next);
-        let again = pool.take(10).unwrap();
-        assert_eq!(pool.stats().allocated, 2, "the small one is reused");
-        pool.put(again);
+    #[tokio::test]
+    async fn the_chunks_of_different_connections_are_counted_together() {
+        let made = Arc::new(AtomicU32::new(0));
+        let mut a = Chunks::new(Arc::clone(&made));
+        let mut b = Chunks::new(Arc::clone(&made));
+        let _held = (a.take().await, b.take().await);
+        assert_eq!(made.load(Ordering::Relaxed), 2);
     }
 
-    #[test]
-    fn a_buffer_of_a_class_that_was_lent_is_kept_even_if_a_smaller_one_was_lent_later() {
-        let mut pool = BufferPool::new(2);
-        let big = pool.take(2_000_000).unwrap();
-        let small = pool.take(10).unwrap();
-        pool.put(big);
-        pool.put(small);
-        let big_again = pool.take(2_000_000).unwrap();
-        assert_eq!(big_again.len(), 2 * 1024 * 1024);
-        assert_eq!(pool.stats().allocated, 2);
-    }
-
-    #[test]
-    fn new_buffers_are_zeroed() {
-        let mut pool = BufferPool::new(1);
-        let buffer = pool.take(10).unwrap();
-        assert!(buffer.as_slice().iter().all(|&b| b == 0));
+    #[tokio::test]
+    async fn a_chunk_outliving_its_connection_is_freed() {
+        let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
+        let chunk = chunks.take().await;
+        drop(chunks);
+        drop(chunk);
     }
 }
