@@ -1,6 +1,7 @@
 //! Single-thread throughput of each GF(2^16) multiply-accumulate kernel on this machine, in bytes
-//! of source per second, at sizes that sit in L1, in L2 and in memory. Repair calls the kernel on
-//! `BLOCK`-sized pieces, so the L1 figure is the one repair sees when it is compute-bound.
+//! of source per second: `mul_acc` at sizes that sit in L1, in L2 and in memory, and
+//! `mul_acc_many` adding a batch of sources into one destination, the call repair makes for every
+//! row and batch (a few KiB of each, all in L2).
 
 #![allow(clippy::unwrap_used)]
 

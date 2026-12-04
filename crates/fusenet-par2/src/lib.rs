@@ -9,8 +9,9 @@
 //! [`RecoverySet::plan_repair`] picks recovery blocks for a damage report and solves for the lost
 //! slices without touching a file. [`RecoverySet::repair`] then rebuilds them in memory-bounded
 //! passes through a [`RepairStorage`] and checks each rebuilt slice against its recorded
-//! checksum. Arithmetic is GF(2^16): log and exp tables for the scalar reference, and split-nibble
-//! table lookups on NEON, SSSE3 or AVX2 (detected at run time on x86_64) for the bulk of repair.
+//! checksum. Arithmetic is GF(2^16): log and exp tables for the scalar reference, split-nibble
+//! table lookups on NEON, SSSE3 or AVX2, and `gf2p8affineqb` matrix products on x86_64 with GFNI
+//! and AVX-512BW (the x86_64 kernels detected at run time) for the bulk of repair.
 //!
 //! Nothing here trusts its input. Packets are accepted only when their MD5 holds, lengths are
 //! checked against the real input size before anything is allocated, recovery slice data is
