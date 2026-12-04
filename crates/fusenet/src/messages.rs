@@ -165,12 +165,10 @@ pub(crate) struct WriteJob {
 #[derive(Debug)]
 pub(crate) enum WriterCommand {
     Write(WriteJob),
-    /// An article whose pieces went to the file failed before its last: the bytes it wrote at
-    /// `start..end` are not the file's.
+    /// An article whose pieces went to the file failed before its last: none of its bytes are
+    /// the file's.
     Abort {
         segment: SegRef,
-        start: u64,
-        end: u64,
     },
     /// All segments of the file are in: set its final size and give it its final name.
     Finalize {

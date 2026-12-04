@@ -58,8 +58,8 @@ pub(crate) struct ArticleSink<'a> {
     /// Where the part goes, once its headers are read, or why it cannot go there; then its
     /// bytes are decoded and dropped.
     place: Option<Result<Placement, CorruptReason>>,
-    /// Bytes of the part handed to the writer.
-    handed: u64,
+    /// Whether some of the part went to the writer.
+    handed: bool,
     part: Option<Part>,
     consumed: u64,
     heard: &'a AtomicU64,
@@ -73,8 +73,9 @@ pub(crate) struct Fate {
     pub(crate) unplaceable: Option<CorruptReason>,
     /// The piece that commits the article, once the article ended and its bytes go somewhere.
     pub(crate) last: Option<WriteJob>,
-    /// The bytes of the file the article wrote before its last piece.
-    pub(crate) handed: Option<(u64, u64)>,
+    /// Whether the article handed pieces to the writer before its last, so a failed one must be
+    /// aborted.
+    pub(crate) handed: bool,
     /// Bytes of the response the sink used.
     pub(crate) wire_bytes: u64,
 }
@@ -88,21 +89,20 @@ impl<'a> ArticleSink<'a> {
             chunks,
             chunk: None,
             place: None,
-            handed: 0,
+            handed: false,
             part: None,
             consumed: 0,
             heard,
         }
     }
 
-    /// What the article left: its part and its last piece if it ended, and where the bytes it
-    /// handed over lie, so a failed article can be aborted.
+    /// What the article left: its part and its last piece if it ended, and whether it handed
+    /// pieces over, so a failed article can be aborted.
     pub(crate) fn into_fate(mut self) -> Fate {
         let placed = match self.place {
             Some(Ok(place)) => Some(place),
             _ => None,
         };
-        let start = placed.map(|place| place.begin.saturating_sub(1));
         let last = match (&self.part, placed, self.chunk.take()) {
             (Some(_), Some(place), Some(chunk)) => Some(self.piece(place, chunk, true)),
             _ => None,
@@ -114,9 +114,7 @@ impl<'a> ArticleSink<'a> {
             },
             part: self.part,
             last,
-            handed: start
-                .filter(|_| self.handed > 0)
-                .map(|start| (start, start.saturating_add(self.handed))),
+            handed: self.handed,
             wire_bytes: self.consumed,
         }
     }
@@ -163,7 +161,7 @@ impl<'a> ArticleSink<'a> {
     fn hand_over(&mut self) -> Result<(), SinkError> {
         if let (Some(Ok(place)), Some(chunk)) = (self.place, self.chunk.take()) {
             let piece = self.piece(place, chunk, false);
-            self.handed += piece.len as u64;
+            self.handed = true;
             self.to
                 .writer
                 .send(WriterCommand::Write(piece))
@@ -397,8 +395,7 @@ mod tests {
             let (commits, rest) = sent.split_last().unwrap();
             assert_eq!(commits.2, Some(1_000_000));
             assert!(rest.iter().all(|(_, _, commit)| commit.is_none()));
-            let handed: u64 = rest.iter().map(|(_, bytes, _)| bytes.len() as u64).sum();
-            assert_eq!(fate.handed, Some((1_000_000, 1_000_000 + handed)));
+            assert!(fate.handed);
             for (offset, bytes, _) in rest {
                 let end = offset + bytes.len() as u64;
                 assert_eq!(end % CHUNK as u64, 0, "a piece ends on a chunk boundary");
@@ -415,7 +412,7 @@ mod tests {
         let data = vec![9u8; 1000];
         let (result, fate, sent) = sink_all(&article(&data, 1, 1000), usize::MAX, false).await;
         result.unwrap();
-        assert_eq!(fate.handed, None);
+        assert!(!fate.handed);
         assert_eq!(sent, [(0, data, Some(0))]);
     }
 
@@ -450,7 +447,7 @@ mod tests {
         assert!(fate.part.is_none() && fate.last.is_none());
         let handed: u64 = sent.iter().map(|(_, bytes, _)| bytes.len() as u64).sum();
         assert!(handed >= CHUNK as u64);
-        assert_eq!(fate.handed, Some((100, 100 + handed)));
+        assert!(fate.handed);
     }
 
     #[tokio::test]
@@ -469,7 +466,7 @@ mod tests {
         result.unwrap();
         assert!(fate.part.is_some());
         assert_eq!(fate.unplaceable, Some(CorruptReason::Unplaceable));
-        assert_eq!((fate.handed.is_none(), fate.last.is_none()), (true, true));
+        assert_eq!((fate.handed, fate.last.is_none()), (false, true));
         assert!(sent.is_empty());
 
         let huge = article(&data, 1, MAX_FILE_SIZE + 1);
@@ -491,7 +488,7 @@ mod tests {
                 capacity: MAX_ARTICLE
             }))
         );
-        assert!(fate.part.is_none() && fate.handed.is_none() && sent.is_empty());
+        assert!(fate.part.is_none() && !fate.handed && sent.is_empty());
     }
 
     #[tokio::test]

@@ -404,30 +404,55 @@ impl WrittenHashes {
     }
 }
 
-/// The byte ranges of a file that this run wrote, merged where they touch: start to end.
+/// Byte ranges of a file, merged where they touch or overlap: start to end.
 #[derive(Debug, Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);
 
 impl Ranges {
-    /// Adds `start..end` and returns the merged range that holds it, or `None`, adding nothing,
-    /// when it overlaps a range already there.
-    pub(crate) fn add(&mut self, start: u64, end: u64) -> Option<(u64, u64)> {
-        let before = self.0.range(..=start).next_back().map(|(&s, &e)| (s, e));
-        let after = self.0.range(start..).next().map(|(&s, &e)| (s, e));
-        if before.is_some_and(|(_, e)| e > start) || after.is_some_and(|(s, _)| s < end) {
-            return None;
-        }
-        let (mut low, mut high) = (start, end);
-        if let Some((s, _)) = before.filter(|&(_, e)| e == start) {
-            self.0.remove(&s);
-            low = s;
-        }
-        if let Some((s, e)) = after.filter(|&(s, _)| s == end) {
-            self.0.remove(&s);
-            high = e;
+    /// Adds `start..end` and returns the merged range that now holds it, and whether some of
+    /// its bytes were in a range already.
+    pub(crate) fn add(&mut self, start: u64, end: u64) -> ((u64, u64), bool) {
+        let touching: Vec<(u64, u64)> = self
+            .0
+            .range(..=end)
+            .rev()
+            .take_while(|&(_, &high)| high >= start)
+            .map(|(&low, &high)| (low, high))
+            .collect();
+        let (mut low, mut high, mut overlapped) = (start, end, false);
+        for (from, to) in touching {
+            overlapped |= from < end && start < to;
+            self.0.remove(&from);
+            low = low.min(from);
+            high = high.max(to);
         }
         self.0.insert(low, high);
-        Some((low, high))
+        ((low, high), overlapped)
+    }
+
+    /// The parts of `start..end` that no range holds, in order.
+    pub(crate) fn gaps(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        if start >= end {
+            return Vec::new();
+        }
+        let first = self
+            .0
+            .range(..=start)
+            .next_back()
+            .filter(|&(_, &high)| high > start);
+        let rest = self.0.range(start.saturating_add(1)..end);
+        let mut found = Vec::new();
+        let mut at = start;
+        for (&low, &high) in first.into_iter().chain(rest) {
+            if low > at {
+                found.push((at, low));
+            }
+            at = at.max(high);
+        }
+        if at < end {
+            found.push((at, end));
+        }
+        found
     }
 
     /// Whether any byte of `start..end` is in a range.
@@ -463,6 +488,44 @@ mod tests {
 
     use super::*;
 
+    fn ranges(of: &[(u64, u64)]) -> Ranges {
+        let mut ranges = Ranges::default();
+        for &(start, end) in of {
+            ranges.add(start, end);
+        }
+        ranges
+    }
+
+    #[test]
+    fn ranges_merge_where_they_touch_or_overlap_and_say_which() {
+        let mut held = ranges(&[(10, 20), (30, 40)]);
+        assert_eq!(held.add(20, 30), ((10, 40), false), "touching both");
+        assert_eq!(held.add(50, 60), ((50, 60), false));
+        assert_eq!(held.add(0, 5), ((0, 5), false));
+        assert_eq!(
+            held.add(35, 55),
+            ((10, 60), true),
+            "over the end of one and into the next"
+        );
+        assert_eq!(held.add(12, 13), ((10, 60), true), "inside one");
+        assert_eq!(held.add(5, 10), ((0, 60), false), "filling the gap exactly");
+        assert_eq!(held.0.len(), 1);
+        assert!(held.is_exactly(60));
+    }
+
+    #[test]
+    fn the_gaps_of_a_span_are_the_bytes_no_range_holds() {
+        let held = ranges(&[(10, 20), (30, 40)]);
+        assert_eq!(held.gaps(0, 50), [(0, 10), (20, 30), (40, 50)]);
+        assert_eq!(held.gaps(10, 40), [(20, 30)]);
+        assert_eq!(held.gaps(15, 35), [(20, 30)]);
+        assert_eq!(held.gaps(12, 18), []);
+        assert_eq!(held.gaps(20, 30), [(20, 30)]);
+        assert_eq!(held.gaps(5, 10), [(5, 10)]);
+        assert_eq!(Ranges::default().gaps(3, 9), [(3, 9)]);
+        assert_eq!(held.gaps(7, 7), []);
+    }
+
     #[test]
     fn hashes_asked_for_on_the_pools_only_thread_are_made_by_it_not_waited_for_forever() {
         const SLICE: u64 = 4096;
@@ -486,7 +549,7 @@ mod tests {
         let made = pool.install(|| {
             let mut hashing = hasher.start(file, length).unwrap();
             let mut written = Ranges::default();
-            let merged = written.add(0, length).unwrap();
+            let (merged, _) = written.add(0, length);
             assert!(hashing.wrote(0, length, merged, &hasher));
             let finished = hashing.finish(length, &written, &hasher).unwrap();
             WrittenHashes::of(finished, &path)

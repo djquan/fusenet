@@ -352,8 +352,8 @@ impl Task {
             Ok(Err(error)) => Some(error),
             Err(_) => None,
         };
-        if let Some((start, end)) = fate.handed {
-            self.abort(start, end);
+        if fate.handed {
+            self.abort();
         }
         let Some(error) = error else {
             return self.fail_asked(late(deadline), wire_bytes).await;
@@ -407,18 +407,14 @@ impl Task {
         }
     }
 
-    /// The oldest request's article failed after it put `start..end` in its file.
-    fn abort(&self, start: u64, end: u64) {
+    /// The oldest request's article failed after some of its pieces went to its file's writer.
+    fn abort(&self) {
         let Some(head) = self.asked.front() else {
             return;
         };
         let segment = head.assignment.segment;
         if let Some(writer) = self.writer_of(segment) {
-            let _ = writer.send(WriterCommand::Abort {
-                segment,
-                start,
-                end,
-            });
+            let _ = writer.send(WriterCommand::Abort { segment });
         }
     }
 
