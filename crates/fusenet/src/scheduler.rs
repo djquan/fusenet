@@ -533,6 +533,7 @@ impl Scheduler {
                 self.job.work.partial.clone(),
                 self.job.work.files.clone(),
                 Arc::clone(&self.resources.pool),
+                self.journal.moves(),
             ));
             self.writer_senders.push(sender);
         }

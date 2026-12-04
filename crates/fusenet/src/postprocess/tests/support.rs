@@ -15,6 +15,7 @@ use crate::error::JobError;
 use crate::events::JobEvent;
 use crate::hashing::Layout;
 use crate::ids::{FileIndex, JobId, SegmentIndex};
+use crate::journal::Moves;
 use crate::messages::{Inbound, WriteJob, WriterCommand};
 use crate::options::PostProcess;
 use crate::postprocess::{
@@ -412,7 +413,8 @@ impl Rig {
             .unwrap()
             .block_on(async move {
                 let (reports, mut inbox) = tokio::sync::mpsc::channel(1024);
-                let writer = writer::spawn(receiver, reports, partial, files, pool);
+                let writer =
+                    writer::spawn(receiver, reports, partial, files, pool, Moves::unrecorded());
                 let mut finals = Vec::new();
                 while finals.len() < finalizing {
                     match inbox.recv().await.unwrap() {

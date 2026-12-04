@@ -194,19 +194,10 @@ impl Scheduler {
         );
     }
 
-    /// A file is in `files/`: the journal says where.
-    pub(super) fn journal_finalized(&self, file: FileIndex, output: &FinalFile) {
-        if let Some(name) = output.path.file_name() {
-            self.journal
-                .finalized(file.get(), name.to_string_lossy().into_owned(), output.size);
-        }
-    }
-
     pub(super) fn finalized(&mut self, report: FinalizeReport) -> Result<(), Stop> {
         self.counters.finalizing = self.counters.finalizing.saturating_sub(1);
         match report.result {
             Ok(file) => {
-                self.journal_finalized(report.file, &file);
                 self.files[report.file.index()].output = Some(file);
                 self.index_look_at(report.file);
                 self.direct_arrived(report.file);

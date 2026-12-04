@@ -283,8 +283,10 @@ async fn rig_with_a_hole() -> (Rig, String) {
     (rig, lost)
 }
 
+/// A process records a move before it makes it, but the journal is not synced, so a power loss
+/// can keep the move and lose the record.
 #[tokio::test]
-async fn a_process_that_died_after_moving_a_file_and_before_writing_it_down_refetches_that_file() {
+async fn a_file_whose_move_the_journal_lost_is_fetched_again() {
     let (rig, lost) = rig_with_a_hole().await;
     let (resumed, fetched) = rerun_after(&rig, &lost, |work| {
         let path = work.join("journal");
