@@ -297,27 +297,21 @@ impl Kernel {
         match self.0 {
             #[cfg(target_arch = "x86_64")]
             Isa::Gfni => {
-                let mut done = 0;
-                let mut group = Group::default();
-                for (&src, &c) in srcs.iter().zip(coefficients) {
-                    if c == 0 {
-                        continue;
+                let mut matrices = [[0u64; 4]; GROUP];
+                for (srcs, coefficients) in srcs.chunks(GROUP).zip(coefficients.chunks(GROUP)) {
+                    let n = srcs.len().min(coefficients.len());
+                    for (m, &c) in matrices.iter_mut().zip(coefficients) {
+                        *m = affine(c);
                     }
-                    group.push(&src[..len], c);
-                    if group.is_full() {
-                        // SAFETY: `Kernel(Isa::Gfni)` is only made after `gfni` and `avx512bw`
-                        // were detected.
-                        done =
-                            unsafe { x86::mul_acc_many_gfni(dst, group.srcs(), group.matrices()) };
-                        group.clear();
+                    // SAFETY: `Kernel(Isa::Gfni)` is only made after `gfni` and `avx512bw` were
+                    // detected.
+                    unsafe { x86::mul_acc_many_gfni(dst, &srcs[..n], &matrices[..n]) };
+                }
+                let done = len / SPLIT_BLOCK * SPLIT_BLOCK;
+                if done < len {
+                    for (src, &c) in srcs.iter().zip(coefficients) {
+                        scalar_mul_acc(&mut dst[done..], &src[done..len], c);
                     }
-                }
-                if !group.is_empty() {
-                    // SAFETY: as above.
-                    done = unsafe { x86::mul_acc_many_gfni(dst, group.srcs(), group.matrices()) };
-                }
-                for (src, &c) in srcs.iter().zip(coefficients) {
-                    scalar_mul_acc(&mut dst[done..], &src[done..len], c);
                 }
             }
             _ => {
@@ -333,44 +327,6 @@ impl Kernel {
 /// many.
 #[cfg(target_arch = "x86_64")]
 const GROUP: usize = 32;
-
-/// Up to [`GROUP`] sources with their matrices.
-#[cfg(target_arch = "x86_64")]
-#[derive(Default)]
-struct Group<'a> {
-    srcs: [&'a [u8]; GROUP],
-    matrices: [[u64; 4]; GROUP],
-    len: usize,
-}
-
-#[cfg(target_arch = "x86_64")]
-impl<'a> Group<'a> {
-    fn push(&mut self, src: &'a [u8], c: u16) {
-        self.srcs[self.len] = src;
-        self.matrices[self.len] = affine(c);
-        self.len += 1;
-    }
-
-    fn is_full(&self) -> bool {
-        self.len == GROUP
-    }
-
-    fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    fn clear(&mut self) {
-        self.len = 0;
-    }
-
-    fn srcs(&self) -> &[&'a [u8]] {
-        &self.srcs[..self.len]
-    }
-
-    fn matrices(&self) -> &[[u64; 4]] {
-        &self.matrices[..self.len]
-    }
-}
 
 /// Runs every kernel this machine has on a copy of `dst` and panics, naming the kernel, if one
 /// leaves other bytes than the scalar oracle; the bytes past the used length are compared too.
@@ -725,11 +681,11 @@ mod x86 {
         }
     }
 
-    /// `dst ^= sum of affine[j] * srcs[j]` over split blocks, every source as long as `dst`.
-    /// A tile of `dst` stays in registers while every source is added into it. Returns the
-    /// bytes handled: every whole 128-byte block.
+    /// `dst ^= sum of affine[j] * srcs[j]` over the whole 128-byte split blocks of `dst`, every
+    /// source at least as long. A tile of `dst` stays in registers while every source is added
+    /// into it.
     #[target_feature(enable = "avx512bw,gfni")]
-    pub(super) fn mul_acc_many_gfni(dst: &mut [u8], srcs: &[&[u8]], affine: &[[u64; 4]]) -> usize {
+    pub(super) fn mul_acc_many_gfni(dst: &mut [u8], srcs: &[&[u8]], affine: &[[u64; 4]]) {
         let blocks = dst.len() / 128;
         let mut at = 0;
         while at + TILE <= blocks {
@@ -740,7 +696,6 @@ mod x86 {
             tile::<1>(dst, srcs, affine, at * 128);
             at += 1;
         }
-        blocks * 128
     }
 
     /// Blocks of the destination held in registers at once: two accumulators each.
