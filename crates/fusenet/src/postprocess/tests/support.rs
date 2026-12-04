@@ -443,6 +443,11 @@ impl Rig {
                 .find(|file| file.file == done.file)
                 .unwrap();
             assert_eq!(output.path, file.path, "the writer put the file back");
+            // The pool may still be hashing slices when the file is finished. A test that
+            // changes the file next must not have its change hashed.
+            if let Some(hashes) = &output.hashes {
+                hashes.hashes();
+            }
             file.hashes = output.hashes;
         }
     }
