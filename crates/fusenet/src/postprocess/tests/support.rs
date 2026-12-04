@@ -426,7 +426,9 @@ impl Rig {
                 while finals.len() < finalizing {
                     match inbox.recv().await.unwrap() {
                         Inbound::Finalized(done) => finals.push(done),
-                        Inbound::Written(done) => done.result.unwrap(),
+                        Inbound::Written(done) => {
+                            done.result.unwrap();
+                        }
                         _ => {}
                     }
                 }

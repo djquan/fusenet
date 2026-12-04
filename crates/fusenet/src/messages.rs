@@ -171,6 +171,14 @@ pub(crate) enum WriterCommand {
     Abort {
         segment: SegRef,
     },
+    /// The scheduler rejected an article that committed, the `len` bytes at `offset`: the
+    /// bytes it put in the file are no longer the file's, and the next article to claim them
+    /// may write them.
+    Disown {
+        segment: SegRef,
+        offset: u64,
+        len: u64,
+    },
     /// All segments of the file are in: set its final size and give it its final name.
     Finalize {
         file: FileIndex,
@@ -193,7 +201,17 @@ pub(crate) struct WriteReport {
     pub(crate) offset: u64,
     /// The article's bytes.
     pub(crate) len: usize,
-    pub(crate) result: Result<(), WriteFailure>,
+    pub(crate) result: Result<Landed, WriteFailure>,
+}
+
+/// How much of a committed article is in its file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Landed {
+    /// Every byte.
+    Whole,
+    /// Some of its bytes were another article's when it committed, and they still are: bytes
+    /// an article committed are never written again unless the scheduler disowns it.
+    Crowded,
 }
 
 #[derive(Debug)]

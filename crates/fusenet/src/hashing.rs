@@ -430,6 +430,26 @@ impl Ranges {
         ((low, high), overlapped)
     }
 
+    /// Takes `start..end` out of the ranges, splitting any that reach past either end.
+    pub(crate) fn remove(&mut self, start: u64, end: u64) {
+        let cut: Vec<(u64, u64)> = self
+            .0
+            .range(..end)
+            .rev()
+            .take_while(|&(_, &high)| high > start)
+            .map(|(&low, &high)| (low, high))
+            .collect();
+        for (low, high) in cut {
+            self.0.remove(&low);
+            if low < start {
+                self.0.insert(low, start);
+            }
+            if high > end {
+                self.0.insert(end, high);
+            }
+        }
+    }
+
     /// The parts of `start..end` that no range holds, in order.
     pub(crate) fn gaps(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
         if start >= end {
@@ -524,6 +544,30 @@ mod tests {
         assert_eq!(held.gaps(5, 10), [(5, 10)]);
         assert_eq!(Ranges::default().gaps(3, 9), [(3, 9)]);
         assert_eq!(held.gaps(7, 7), []);
+    }
+
+    #[test]
+    fn removing_a_span_leaves_the_bytes_on_either_side_of_it() {
+        let mut held = ranges(&[(10, 20), (30, 40), (50, 60)]);
+        held.remove(15, 35);
+        assert_eq!(held.gaps(0, 70), [(0, 10), (15, 35), (40, 50), (60, 70)]);
+        held.remove(42, 48);
+        assert_eq!(
+            held.gaps(0, 70),
+            [(0, 10), (15, 35), (40, 50), (60, 70)],
+            "nothing there"
+        );
+        held.remove(52, 55);
+        assert_eq!(held.gaps(50, 60), [(52, 55)], "inside one");
+        held.remove(0, 70);
+        assert_eq!(held.gaps(0, 70), [(0, 70)]);
+        let mut held = ranges(&[(10, 20)]);
+        held.remove(10, 20);
+        held.remove(5, 5);
+        assert!(held.is_exactly(0), "exactly one, and an empty span");
+        let mut held = ranges(&[(0, 100)]);
+        held.remove(0, 40);
+        assert_eq!((held.prefix(), held.gaps(0, 100)), (0, vec![(0, 40)]));
     }
 
     #[test]

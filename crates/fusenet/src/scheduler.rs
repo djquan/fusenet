@@ -33,8 +33,8 @@ use crate::journal::Journal;
 use crate::layout::{self, Placed};
 use crate::limiter::TokenBucket;
 use crate::messages::{
-    Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Phase,
-    WriteReport, WriterCommand,
+    Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Landed,
+    Phase, WriteReport, WriterCommand,
 };
 use crate::names::{NameRegistry, generated_file_name};
 use crate::options::PostProcess;
