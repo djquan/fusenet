@@ -997,6 +997,20 @@ async fn buffers_are_reused_so_a_long_post_allocates_a_few() {
 }
 
 #[tokio::test]
+async fn the_memory_articles_pass_through_does_not_grow_with_their_size() {
+    for part_size in [100_000, 2_000_000] {
+        let rig = Rig::plain(files_source(&[("a.bin", 8_000_000)], part_size)).await;
+        let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
+        assert_all_files_identical(&rig);
+        let buffers = report.buffers;
+        assert!(
+            buffers.allocated_bytes <= 4 * 256 * 1024,
+            "{part_size} byte articles through four connections: {buffers:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_job_name_follows_the_documented_precedence_and_titles_cannot_escape() {
     let source = files_source(&[("a.bin", 1_000)], 100_000);
     let rig = Rig::plain(source).await;
