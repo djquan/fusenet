@@ -633,3 +633,103 @@ pub(crate) fn failure_from(error: &NntpError) -> ServerFailure {
         ErrorKind::Fatal | ErrorKind::ArticleMissing => ServerFailure::Protocol(text),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use fusenet_nntp::{ArticleId, ServerAddr, Timeouts, TlsMode};
+    use fusenet_testserver::{ArticleSource, ServerConfig, TestServer};
+
+    use super::*;
+    use crate::buffers::CHUNK;
+    use crate::ids::{FileIndex, SegmentIndex};
+
+    /// A writer whose disk takes `stall` for every piece, and that keeps what it was given.
+    fn stalling_writer(
+        stall: Duration,
+    ) -> (
+        std::sync::mpsc::Sender<WriterCommand>,
+        std::thread::JoinHandle<Vec<u8>>,
+    ) {
+        let (sender, commands) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut file = Vec::new();
+            for command in commands {
+                if let WriterCommand::Write(job) = command {
+                    std::thread::sleep(stall);
+                    file.extend_from_slice(&job.chunk.as_slice()[..job.len]);
+                }
+            }
+            file
+        });
+        (sender, writer)
+    }
+
+    /// A disk that keeps an article's chunks for longer in all than the article may take is no
+    /// fault of the server, which sent everything long before.
+    #[tokio::test]
+    async fn time_spent_waiting_for_the_writer_does_not_count_against_the_server() {
+        let data: Vec<u8> = (0..4 * CHUNK as u32).map(|i| (i % 251) as u8).collect();
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), data.clone())],
+            part_size: data.len(),
+        };
+        let id = source.message_id(0, 1);
+        let server = TestServer::start(ServerConfig::new(source)).await.unwrap();
+        let address = ServerAddr::new("127.0.0.1", server.addr().port(), TlsMode::None);
+        let connector = Connector::new(address, None, Timeouts::default()).unwrap();
+        let stall = Duration::from_millis(250);
+        let deadline = Duration::from_millis(400);
+        let (writer, written) = stalling_writer(stall);
+        let (inbox, mut heard) = mpsc::channel(16);
+        let (mailbox, assignments) = mpsc::channel(1);
+        let context = Context {
+            id: 0,
+            connector: Arc::new(connector),
+            inbox,
+            writers: Arc::new([writer]),
+            idle_hangup: Duration::from_secs(5),
+            depth: 1,
+            heard: Arc::new(AtomicU64::new(0)),
+            chunks_made: Arc::new(AtomicU32::new(0)),
+        };
+        let task = tokio::spawn(run(context, assignments));
+        let segment = SegRef {
+            file: FileIndex::new(0),
+            segment: SegmentIndex::new(0),
+        };
+        let started = Instant::now();
+        mailbox
+            .send(Assignment {
+                segment,
+                article: ArticleId::parse(&id).unwrap(),
+                group: None,
+                multi_segment: false,
+                deadline,
+                generation: 0,
+            })
+            .await
+            .unwrap();
+        let finished = loop {
+            match heard.recv().await.unwrap() {
+                Inbound::Ready { finished, .. } => break finished,
+                Inbound::Failed { failed, .. } => {
+                    panic!("the article failed: {:?}", failed.failure)
+                }
+                _ => {}
+            }
+        };
+        assert!(
+            started.elapsed() > deadline,
+            "the writer held the article past its deadline"
+        );
+        let Finished::Decoded { offset, len, .. } = finished else {
+            panic!("not decoded: {finished:?}");
+        };
+        assert_eq!((offset, len), (0, data.len()));
+        drop(mailbox);
+        task.await.unwrap();
+        assert_eq!(written.join().unwrap(), data);
+    }
+}
