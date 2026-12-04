@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Seek};
 
 use md5::{Digest, Md5};
 
 use crate::error::Par2Error;
 use crate::ids::{FileId, SetId};
+use crate::md5_lanes::{self, Md5Lanes};
 use crate::set::SliceChecksum;
 use crate::source::Source;
 
@@ -56,7 +57,7 @@ pub(crate) struct RecoveryRef {
 ///
 /// Recovery slice data is not kept: only the exponent and where the data sits in the file.
 /// Packets that repeat byte for byte inside the file are kept once.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scan {
     pub(crate) mains: Vec<Main>,
     pub(crate) descriptions: Vec<Description>,
@@ -111,7 +112,9 @@ pub fn looks_like_par2(prefix: &[u8]) -> bool {
 /// A packet is accepted only when its MD5 checks out. After a packet that does not, the scanner
 /// resynchronises on the next packet magic, counts the failure in [`Scan::corrupt_packets`] and
 /// carries on. Unknown packet types are checked and skipped. Recovery slice data is hashed in
-/// bounded chunks and never held in memory.
+/// bounded chunks and never held in memory. The scanner looks ahead along the packet lengths for
+/// recovery packets of one size and hashes them side by side (see [`Ahead`]); a packet's result
+/// is the same whichever way it was hashed.
 ///
 /// Work on candidates that fail their checksum is capped at a small multiple of the input size,
 /// so a file stuffed with false packet headers costs time proportional to its length.
@@ -121,6 +124,10 @@ pub fn looks_like_par2(prefix: &[u8]) -> bool {
 /// Only when reading the input fails. Damaged content is reported through the result, not as an
 /// error.
 pub fn scan<R: Read + Seek>(reader: &mut R) -> Result<Scan, Par2Error> {
+    scan_from(reader, Ahead::default())
+}
+
+fn scan_from<R: Read + Seek>(reader: &mut R, mut ahead: Ahead) -> Result<Scan, Par2Error> {
     let mut src = Source::new(reader)?;
     let len = src.len();
     let mut out = Scan::default();
@@ -128,7 +135,14 @@ pub fn scan<R: Read + Seek>(reader: &mut R) -> Result<Scan, Par2Error> {
     let mut budget = len.saturating_mul(4).saturating_add(1 << 20);
     let mut pos = 0;
     while pos < len {
-        match read_packet(&mut src, pos, &mut budget)? {
+        if ahead.spent(pos) {
+            ahead.look(&mut src, pos, &mut budget)?;
+        }
+        let outcome = match ahead.take(pos) {
+            Some(hashed) => hashed.outcome(pos, &mut budget),
+            None => read_packet(&mut src, pos, &mut budget)?,
+        };
+        match outcome {
             Outcome::Packet { end, hash, parsed } => {
                 out.absorb(hash, parsed, &mut seen);
                 pos = end;
@@ -225,6 +239,173 @@ fn parse_header(bytes: &[u8; 64]) -> Option<Header> {
     })
 }
 
+impl Header {
+    /// Whether a packet with this header can be `remaining` bytes or fewer from where it starts.
+    fn fits(&self, remaining: u64) -> bool {
+        self.length >= HEADER_LEN
+            && self.length.is_multiple_of(4)
+            && self.length <= remaining
+            && !(self.kind.is_bounded() && self.length > MAX_PACKET_LEN)
+    }
+}
+
+/// Headers one look ahead reads at most, so a file of tiny packets costs a bounded walk per look.
+const LOOK_HEADERS: usize = 1024;
+/// Bytes a batch of recovery packets reads at a time, shared by its packets: under glibc's
+/// 128 KiB mmap threshold, as every buffer on the pool is.
+const BATCH_READ: usize = 120 * 1024;
+
+/// Recovery packets hashed ahead of the scan, side by side.
+///
+/// A recovery volume interleaves its recovery packets, all of one size, with small copies of the
+/// index's packets. One MD5 runs at a fraction of a core's width, so walking ahead along the
+/// packet lengths, finding the next recovery packets of one size and hashing [`md5_lanes::lanes`]
+/// of them at once is several times faster than hashing each in turn. The scan takes a result
+/// only when it reaches the very offset the packet was found at, so a walk that a damaged packet
+/// led astray costs work, never a different scan. Every batch is charged to the scan's budget
+/// before it is hashed, and a packet taken refunds what the scan would have refunded, so a file
+/// stuffed with false headers still costs work in proportion to its length.
+#[derive(Default)]
+struct Ahead {
+    packets: VecDeque<Hashed>,
+    /// Where the next look may start: no look starts inside a stretch the last one walked.
+    resume: u64,
+}
+
+/// A recovery packet found ahead, and whether its MD5 holds.
+struct Hashed {
+    pos: u64,
+    header: Header,
+    exponent: [u8; 4],
+    holds: bool,
+}
+
+impl Ahead {
+    /// Whether the scan at `pos` has nothing hashed ahead and may look again.
+    fn spent(&mut self, pos: u64) -> bool {
+        while self.packets.front().is_some_and(|hashed| hashed.pos < pos) {
+            self.packets.pop_front();
+        }
+        self.packets.is_empty() && pos >= self.resume
+    }
+
+    /// The packet hashed ahead that starts at `pos`, if any.
+    fn take(&mut self, pos: u64) -> Option<Hashed> {
+        if self.packets.front()?.pos == pos {
+            self.packets.pop_front()
+        } else {
+            None
+        }
+    }
+
+    /// Walks the packet lengths from `pos` and hashes the recovery packets of one size it finds,
+    /// when there are enough of them to be worth hashing side by side and the budget covers them.
+    fn look<R: Read + Seek>(
+        &mut self,
+        src: &mut Source<R>,
+        pos: u64,
+        budget: &mut u64,
+    ) -> io::Result<()> {
+        let lanes = md5_lanes::lanes();
+        let len = src.len();
+        let mut found: Vec<(u64, Header, [u8; 4])> = Vec::new();
+        let mut at = pos;
+        for _ in 0..LOOK_HEADERS {
+            if found.len() == lanes || len - at < HEADER_LEN {
+                break;
+            }
+            let mut raw = [0u8; HEADER_LEN as usize];
+            if !src.read_direct(at, &mut raw)? {
+                break;
+            }
+            let Some(header) = parse_header(&raw).filter(|header| header.fits(len - at)) else {
+                break;
+            };
+            let length = header.length;
+            let same = found
+                .first()
+                .is_none_or(|(_, first, _)| first.length == length);
+            if header.kind == Kind::Recovery && length >= HEADER_LEN + 4 && same {
+                let mut exponent = [0u8; 4];
+                if !src.read_direct(at + HEADER_LEN, &mut exponent)? {
+                    break;
+                }
+                found.push((at, header, exponent));
+            }
+            at += length;
+        }
+        self.resume = at.max(pos + 1);
+        let (Some((last, _, _)), Some((_, first, _))) = (found.last(), found.first()) else {
+            return Ok(());
+        };
+        let (last, length) = (*last, first.length);
+        let charge = (length - HEADER_LEN).saturating_mul(found.len() as u64);
+        if found.len() < (lanes / 2).max(2) || *budget < charge {
+            return Ok(());
+        }
+        *budget -= charge;
+        let Some(digests) = digests(src, &found, length)? else {
+            *budget += charge;
+            return Ok(());
+        };
+        self.resume = last + 1;
+        self.packets = found
+            .into_iter()
+            .zip(digests)
+            .map(|((pos, header, exponent), digest)| Hashed {
+                holds: digest == header.hash,
+                pos,
+                header,
+                exponent,
+            })
+            .collect();
+        Ok(())
+    }
+}
+
+/// The MD5 of each packet of `length` bytes at the offsets `found` gives, from its 33rd byte to
+/// its end as the spec defines it, or `None` if the input ends before one of them.
+fn digests<R: Read + Seek>(
+    src: &mut Source<R>,
+    found: &[(u64, Header, [u8; 4])],
+    length: u64,
+) -> io::Result<Option<Vec<[u8; 16]>>> {
+    let message = length - 32;
+    let share = (BATCH_READ / found.len() / 64 * 64).max(64);
+    let width = usize::try_from(message).map_or(share, |message| message.min(share));
+    let mut buffer = vec![0u8; found.len() * width];
+    let mut lanes = Md5Lanes::new(found.len());
+    let mut done = 0;
+    while done < message {
+        let n = usize::try_from(message - done).map_or(width, |left| left.min(width));
+        let chunks = &mut buffer[..found.len() * n];
+        for (chunk, (pos, _, _)) in chunks.chunks_exact_mut(n).zip(found) {
+            if !src.read_direct(pos + 32 + done, chunk)? {
+                return Ok(None);
+            }
+        }
+        lanes.update(&chunks.chunks_exact(n).collect::<Vec<_>>());
+        done += n as u64;
+    }
+    Ok(Some(lanes.finish()))
+}
+
+impl Hashed {
+    /// What reading the packet one chunk at a time would have found, with the budget as it
+    /// would have left it: refunded for a packet that holds, charged for one that does not.
+    fn outcome(self, pos: u64, budget: &mut u64) -> Outcome {
+        if !self.holds {
+            return Outcome::Bad;
+        }
+        *budget += self.header.length - HEADER_LEN;
+        Outcome::Packet {
+            end: pos + self.header.length,
+            hash: self.header.hash,
+            parsed: parse_body(&self.header, pos, &self.exponent),
+        }
+    }
+}
+
 fn read_packet<R: Read + Seek>(
     src: &mut Source<R>,
     pos: u64,
@@ -235,17 +416,10 @@ fn read_packet<R: Read + Seek>(
     if remaining < HEADER_LEN || !src.read_exact_at(pos, &mut raw)? {
         return Ok(Outcome::Bad);
     }
-    let Some(header) = parse_header(&raw) else {
+    let Some(header) = parse_header(&raw).filter(|header| header.fits(remaining)) else {
         return Ok(Outcome::Bad);
     };
     let length = header.length;
-    if length < HEADER_LEN
-        || !length.is_multiple_of(4)
-        || length > remaining
-        || (header.kind.is_bounded() && length > MAX_PACKET_LEN)
-    {
-        return Ok(Outcome::Bad);
-    }
     let body_len = length - HEADER_LEN;
     let keep = usize::try_from(header.kind.keep(body_len)).unwrap_or(usize::MAX);
 
@@ -406,5 +580,165 @@ impl Cur<'_> {
 
     fn u64(&mut self) -> Option<u64> {
         self.array().map(u64::from_le_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const SET: [u8; 16] = [7; 16];
+
+    fn packet(ty: &[u8; 16], body: &[u8]) -> Vec<u8> {
+        let mut tail = SET.to_vec();
+        tail.extend_from_slice(ty);
+        tail.extend_from_slice(body);
+        let mut out = MAGIC.to_vec();
+        out.extend_from_slice(&(32 + tail.len() as u64).to_le_bytes());
+        out.extend_from_slice(&Md5::digest(&tail));
+        out.extend_from_slice(&tail);
+        out
+    }
+
+    fn recovery(exponent: u32, size: usize) -> Vec<u8> {
+        let mut body = exponent.to_le_bytes().to_vec();
+        body.extend((0..size).map(|i| (i as u32 ^ exponent.wrapping_mul(2_654_435_761)) as u8));
+        packet(&TYPE_RECOVERY, &body)
+    }
+
+    /// A recovery volume laid out the way par2cmdline lays one out: recovery packets of one size
+    /// with copies of small packets between them, here enough of them for several batches, plus
+    /// a repeated packet and one of another size.
+    fn volume() -> Vec<u8> {
+        let mut main = 1000u64.to_le_bytes().to_vec();
+        main.extend_from_slice(&0u32.to_le_bytes());
+        let main = packet(&TYPE_MAIN, &main);
+        let creator = packet(&TYPE_CREATOR, b"test");
+        let mut out = main.clone();
+        let count = 3 * md5_lanes::lanes() as u32 + 5;
+        for exponent in 0..count {
+            out.extend(recovery(exponent, 1000));
+            if exponent % 3 == 0 {
+                out.extend_from_slice(&creator);
+            }
+            if exponent % 7 == 0 {
+                out.extend_from_slice(&main);
+            }
+            if exponent == 40 {
+                out.extend(recovery(5, 1000));
+                out.extend(recovery(1000, 996));
+            }
+        }
+        out
+    }
+
+    /// The scan with no look ahead: every packet read and hashed in turn.
+    fn one_at_a_time(data: &[u8]) -> Scan {
+        let off = Ahead {
+            packets: VecDeque::new(),
+            resume: u64::MAX,
+        };
+        scan_from(&mut Cursor::new(data), off).unwrap()
+    }
+
+    fn agrees(data: &[u8], case: &str) {
+        let batched = scan(&mut Cursor::new(data)).unwrap();
+        assert_eq!(batched, one_at_a_time(data), "{case}");
+    }
+
+    #[test]
+    fn a_volume_scanned_with_its_recovery_packets_hashed_side_by_side_scans_as_one_at_a_time() {
+        let clean = volume();
+        let scanned = scan(&mut Cursor::new(&clean)).unwrap();
+        let lanes = md5_lanes::lanes() as u32;
+        assert_eq!(scanned.corrupt_packets, 0);
+        assert_eq!(scanned.recovery.len() as u32, 3 * lanes + 5 + 1);
+        agrees(&clean, "clean");
+
+        let packet_len = 64 + 4 + 1000;
+        let starts: Vec<usize> = scanned
+            .recovery
+            .iter()
+            .map(|r| r.offset as usize - 68)
+            .collect();
+        let damage: Vec<(String, Vec<u8>)> = {
+            let mut cases = Vec::new();
+            for &k in &[0, 1, lanes - 1, lanes, 2 * lanes + 3, 3 * lanes + 4] {
+                let at = starts[k as usize];
+                for (part, offset) in [("body", 500), ("hash", 20), ("length", 9), ("magic", 0)] {
+                    let mut data = clean.clone();
+                    data[at + offset] ^= 0x40;
+                    cases.push((format!("{part} of recovery packet {k}"), data));
+                }
+            }
+            let mut data = clean.clone();
+            data[starts[3] + packet_len + 70] ^= 1;
+            cases.push(("a small packet between batched ones".into(), data));
+            for &at in &[
+                starts[2] + 30,
+                starts[lanes as usize] - 10,
+                starts[50] + 1000,
+            ] {
+                let mut data = clean.clone();
+                data[at..at + 3000].fill(0);
+                cases.push((format!("zeros at {at}"), data));
+                cases.push((format!("cut at {at}"), clean[..at].to_vec()));
+                let mut data = clean.clone();
+                data.splice(at..at, [0xAB; 13]);
+                cases.push((format!("junk at {at}"), data));
+            }
+            cases
+        };
+        for (case, data) in &damage {
+            agrees(data, case);
+            assert!(
+                one_at_a_time(data).corrupt_packets > 0,
+                "{case} damages something"
+            );
+        }
+    }
+
+    #[test]
+    fn a_false_header_that_claims_a_run_of_recovery_packets_is_found_out() {
+        // A packet whose length field was hit points the walk into the middle of the next
+        // packet; the scan then resyncs elsewhere and never takes what the walk hashed.
+        let clean = volume();
+        let scanned = scan(&mut Cursor::new(&clean)).unwrap();
+        let first = scanned.recovery[0].offset as usize - 68;
+        let mut data = clean.clone();
+        let length = u64::from_le_bytes(data[first + 8..first + 16].try_into().unwrap());
+        data[first + 8..first + 16].copy_from_slice(&(length + 64).to_le_bytes());
+        agrees(&data, "a length one header longer");
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn any_damage_scans_the_same_with_and_without_the_look_ahead(
+            flips in proptest::collection::vec((any::<prop::sample::Index>(), 1u8..), 0..6),
+            zeroed in proptest::option::of((any::<prop::sample::Index>(), 1usize..4000)),
+            cut in proptest::option::of(any::<prop::sample::Index>()),
+        ) {
+            let mut data = volume();
+            for (at, bits) in flips {
+                let at = at.index(data.len());
+                data[at] ^= bits;
+            }
+            if let Some((at, len)) = zeroed {
+                let at = at.index(data.len());
+                let end = (at + len).min(data.len());
+                data[at..end].fill(0);
+            }
+            if let Some(at) = cut {
+                let at = at.index(data.len());
+                data.truncate(at);
+            }
+            let batched = scan(&mut Cursor::new(&data)).unwrap();
+            prop_assert_eq!(batched, one_at_a_time(&data));
+        }
     }
 }

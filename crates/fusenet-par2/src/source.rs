@@ -1,6 +1,7 @@
 use std::io::{self, Read, Seek, SeekFrom};
 
-const WINDOW: u64 = 256 * 1024;
+/// Under glibc's 128 KiB mmap threshold, as every buffer on the pool is.
+const WINDOW: u64 = 64 * 1024;
 
 /// A seekable input read through one fixed window, so the scanner makes few syscalls on
 /// sequential input and its memory does not depend on the input.
@@ -68,6 +69,26 @@ impl<R: Read + Seek> Source<R> {
             done += n;
         }
         Ok(true)
+    }
+
+    /// Fills `out` from `off` straight from the input, past the window, or returns `Ok(false)`
+    /// if the input ends first.
+    pub(crate) fn read_direct(&mut self, off: u64, out: &mut [u8]) -> io::Result<bool> {
+        if self.inner_pos != off {
+            self.inner.seek(SeekFrom::Start(off))?;
+            self.inner_pos = off;
+        }
+        let mut filled = 0;
+        while filled < out.len() {
+            match self.inner.read(&mut out[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.inner_pos = off + filled as u64;
+        Ok(filled == out.len())
     }
 
     fn load(&mut self, off: u64) -> io::Result<()> {
