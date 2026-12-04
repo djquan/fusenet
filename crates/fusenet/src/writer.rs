@@ -673,7 +673,7 @@ mod tests {
                     let file = final_file(&reports);
                     assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
                     assert_eq!(
-                        file.hashes.as_ref().map(|written| &written.hashes),
+                        file.hashes.as_ref().and_then(|written| written.hashes()),
                         Some(&read_back(&bytes)),
                         "{len} bytes in pieces of {piece}, the index read after {at} writes"
                     );
@@ -839,7 +839,9 @@ mod tests {
                         finalized += 1;
                         if let Some(written) = &file.hashes {
                             hashed += 1;
-                            held += written.hashes.slices.len() as u64;
+                            held += written
+                                .hashes()
+                                .map_or(0, |hashes| hashes.slices.len() as u64);
                         }
                     }
                 }

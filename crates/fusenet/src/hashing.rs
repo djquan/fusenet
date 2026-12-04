@@ -8,7 +8,9 @@
 //! pool. The writer thread only keeps the books; the hashing runs on whatever cores are free,
 //! and holds no buffer of the download's. Whole slices wait until there are
 //! [`SliceBatch::lanes`] of them and go to the pool together, since a batch hashes them side by
-//! side several times faster than one at a time; the rest go when the file is finished.
+//! side several times faster than one at a time; the rest go when the file is finished. The
+//! writer never waits for a batch: verification puts a file's hashes together when it first
+//! asks for them.
 //!
 //! ```text
 //!   slices:   |    0    |    1    |    2    |    3    |  4  |
@@ -41,8 +43,9 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::SystemTime;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use fusenet_par2::{FileHashes, RecoverySet, SliceBatch, SliceChecksum};
 
@@ -219,43 +222,24 @@ impl Hashing {
     }
 
     /// The file is finished at `size` bytes, of which this run wrote each `exactly` once and
-    /// nothing else: its hashes, if they are the hashes of exactly those bytes and `size` is the
-    /// length it claimed. Waits for the slices still on the pool, so no read of the file
-    /// outlives the call.
-    pub(crate) fn finish(
-        mut self,
-        size: u64,
-        exactly: bool,
-        hasher: &Hasher,
-    ) -> Option<FileHashes> {
-        let wanted = hasher
+    /// nothing else: its hashes, if they will be the hashes of exactly those bytes and `size` is
+    /// the length it claimed. Sends the last slices to the pool and returns without waiting for
+    /// it, so the writer goes on with other files' writes while the batches finish.
+    pub(crate) fn finish(mut self, size: u64, exactly: bool, hasher: &Hasher) -> Option<Finished> {
+        let layout = hasher
             .layout
             .as_ref()
-            .filter(|_| size == self.length && exactly);
-        if let Some(layout) = wanted {
-            if !size.is_multiple_of(layout.slice_size) {
-                let tail = size / layout.slice_size;
-                self.hash(tail..tail + 1, hasher);
-            }
-            self.send(hasher);
+            .filter(|_| size == self.length && exactly)?;
+        if !size.is_multiple_of(layout.slice_size) {
+            let tail = size / layout.slice_size;
+            self.hash(tail..tail + 1, hasher);
         }
-        let mut hashed = Vec::new();
-        let mut failed = false;
-        for _ in 0..self.pending {
-            match self.results.recv() {
-                Ok((slices, Ok(sums))) => hashed.extend(slices.into_iter().zip(sums)),
-                _ => failed = true,
-            }
-        }
-        let layout = wanted.filter(|_| !failed)?;
-        let mut slices = vec![None; usize::try_from(size.div_ceil(layout.slice_size)).ok()?];
-        for (slice, sum) in hashed {
-            *slices.get_mut(usize::try_from(slice).ok()?)? = Some(sum);
-        }
-        Some(FileHashes {
+        self.send(hasher);
+        Some(Finished::Making {
             slice_size: layout.slice_size,
             length: size,
-            slices: slices.into_iter().collect::<Option<_>>()?,
+            batches: self.pending,
+            results: self.results,
         })
     }
 
@@ -317,30 +301,118 @@ fn hash_slices(
     Ok(batch.finish(slice_size))
 }
 
+/// A finished file's slice hashes: made, or batches the pool may still be hashing.
+#[derive(Debug)]
+pub(crate) enum Finished {
+    Made(FileHashes),
+    Making {
+        slice_size: u64,
+        length: u64,
+        /// Batches sent to the pool, each of which sends one result.
+        batches: u64,
+        results: Receiver<Hashed>,
+    },
+}
+
+impl From<FileHashes> for Finished {
+    fn from(hashes: FileHashes) -> Self {
+        Self::Made(hashes)
+    }
+}
+
+impl Finished {
+    fn length(&self) -> u64 {
+        match self {
+            Self::Made(hashes) => hashes.length,
+            Self::Making { length, .. } => *length,
+        }
+    }
+
+    /// The hashes, once every batch is back; `None` if one failed.
+    fn wait(self) -> Option<FileHashes> {
+        let (slice_size, length, batches, results) = match self {
+            Self::Made(hashes) => return Some(hashes),
+            Self::Making {
+                slice_size,
+                length,
+                batches,
+                results,
+            } => (slice_size, length, batches, results),
+        };
+        let mut slices = vec![None; usize::try_from(length.div_ceil(slice_size)).ok()?];
+        for _ in 0..batches {
+            let (batch, sums) = receive(&results)?;
+            for (slice, sum) in batch.into_iter().zip(sums.ok()?) {
+                *slices.get_mut(usize::try_from(slice).ok()?)? = Some(sum);
+            }
+        }
+        Some(FileHashes {
+            slice_size,
+            length,
+            slices: slices.into_iter().collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// The next batch back from the pool. Waiting on one of the pool's own threads runs the pool's
+/// other jobs meanwhile, so a batch queued behind the waiting threads is never waited for
+/// forever, however few threads the pool has.
+fn receive(results: &Receiver<Hashed>) -> Option<Hashed> {
+    loop {
+        match results.try_recv() {
+            Ok(hashed) => return Some(hashed),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {}
+        }
+        if rayon::yield_now() != Some(rayon::Yield::Executed) {
+            match results.recv_timeout(Duration::from_millis(1)) {
+                Ok(hashed) => return Some(hashed),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+}
+
 /// The slice hashes of a finished file, with the length and modification time the file had
-/// when they were made.
+/// when it was put in place. They are put together the first time they are asked for.
 #[derive(Debug)]
 pub(crate) struct WrittenHashes {
-    pub(crate) hashes: FileHashes,
+    finished: Mutex<Option<Finished>>,
+    hashes: OnceLock<Option<FileHashes>>,
+    length: u64,
     len: u64,
     modified: SystemTime,
 }
 
 impl WrittenHashes {
-    /// `hashes` of the file now at `path`.
-    pub(crate) fn of(hashes: FileHashes, path: &Path) -> Option<Self> {
+    /// The hashes `finished` is making of the file now at `path`.
+    pub(crate) fn of(finished: impl Into<Finished>, path: &Path) -> Option<Self> {
+        let finished = finished.into();
         let metadata = std::fs::metadata(path).ok()?;
         Some(Self {
+            length: finished.length(),
+            finished: Mutex::new(Some(finished)),
+            hashes: OnceLock::new(),
             len: metadata.len(),
             modified: metadata.modified().ok()?,
-            hashes,
         })
+    }
+
+    /// The hashes, waiting for the pool to finish them; `None` if a batch failed.
+    pub(crate) fn hashes(&self) -> Option<&FileHashes> {
+        self.hashes
+            .get_or_init(|| {
+                let finished = self.finished.lock().ok()?.take()?;
+                finished.wait()
+            })
+            .as_ref()
     }
 
     /// Whether a file with `metadata` is still the file the hashes were made of.
     pub(crate) fn still_describe(&self, metadata: &Metadata) -> bool {
         metadata.len() == self.len
-            && self.len == self.hashes.length
+            && self.len == self.length
             && metadata
                 .modified()
                 .is_ok_and(|modified| modified == self.modified)
@@ -389,5 +461,53 @@ impl Ranges {
             return self.0.is_empty();
         }
         self.0.len() == 1 && self.0.get(&0) == Some(&end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_par2::SliceHasher;
+
+    use super::*;
+
+    #[test]
+    fn hashes_asked_for_on_the_pools_only_thread_are_made_by_it_not_waited_for_forever() {
+        const SLICE: u64 = 4096;
+        let bytes: Vec<u8> = (0..100 * SLICE + 7)
+            .map(|i| (i * 31 + i / 997) as u8)
+            .collect();
+        let length = bytes.len() as u64;
+        let path = std::env::temp_dir().join(format!("fusenet-hashing-{}", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap(),
+        );
+        let mut hasher = Hasher::new(Arc::clone(&pool));
+        hasher.learn(Arc::new(Layout::new(SLICE, [length]).unwrap()));
+        let file = Arc::new(File::open(&path).unwrap());
+        // Everything runs on the pool's one thread, so every batch is still queued behind it
+        // when the hashes are asked for.
+        let made = pool.install(|| {
+            let mut hashing = hasher.start(file, length).unwrap();
+            assert!(hashing.wrote(0, length, (0, length), &hasher));
+            let finished = hashing.finish(length, true, &hasher).unwrap();
+            WrittenHashes::of(finished, &path)
+                .unwrap()
+                .hashes()
+                .cloned()
+        });
+        let read: Vec<SliceChecksum> = bytes
+            .chunks(SLICE as usize)
+            .map(|slice| {
+                let mut one = SliceHasher::default();
+                one.update(slice);
+                one.finish(SLICE)
+            })
+            .collect();
+        assert_eq!(made.map(|hashes| hashes.slices), Some(read));
+        std::fs::remove_file(&path).unwrap();
     }
 }
