@@ -5,8 +5,8 @@
 //! handlers, one message at a time, so there is no lock to take and no state to race on.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::collections::hash_map::RandomState;
+use std::collections::{BinaryHeap, HashMap};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +27,7 @@ use crate::connection;
 use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 use crate::finish::{self, PublishError};
+use crate::hashing::Ranges;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
 use crate::journal::Journal;
 use crate::layout::{self, Placed};
@@ -520,7 +521,19 @@ impl Scheduler {
     }
 
     fn start_writers(&mut self) {
-        for _ in 0..WRITERS {
+        // Until the first connection starts, every placement is one the journal restored.
+        let mut kept: Vec<HashMap<FileIndex, Ranges>> =
+            (0..WRITERS).map(|_| HashMap::new()).collect();
+        for (index, state) in self.files.iter().enumerate() {
+            for placed in state.placed.iter().filter(|placed| placed.len > 0) {
+                let end = placed.offset.saturating_add(u64::from(placed.len));
+                kept[index % WRITERS]
+                    .entry(FileIndex::new(index as u32))
+                    .or_default()
+                    .add(placed.offset, end);
+            }
+        }
+        for kept in kept {
             let (sender, receiver) = std::sync::mpsc::channel();
             self.writer_joins.push(writer::spawn(
                 receiver,
@@ -529,6 +542,7 @@ impl Scheduler {
                 self.job.work.files.clone(),
                 Arc::clone(&self.resources.pool),
                 self.journal.moves(),
+                kept,
             ));
             self.writer_senders.push(sender);
         }

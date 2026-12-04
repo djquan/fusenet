@@ -19,7 +19,8 @@ pub struct Tuning {
     pub read_idle_timeout: Duration,
     /// The shortest time an article may take in total, however slowly the server sends it. An
     /// article is given [`article_min_rate`](Self::article_min_rate) as well, and whichever
-    /// allows more time wins. Default 60 s.
+    /// allows more time wins. Time spent waiting for the local disk does not count. Default
+    /// 60 s.
     pub article_deadline_floor: Duration,
     /// The slowest speed, in bytes per second, at which a large article is still worth
     /// waiting for. Default 64 KiB/s.

@@ -34,6 +34,10 @@ pub struct Faults {
     pub stall: HashSet<String>,
     /// `BODY` and `STAT` for these ids answer with this status line instead of the article.
     pub respond_with: HashMap<String, (u16, String)>,
+    /// `BODY` and `STAT` for the first id answer as for the second, under the first id's
+    /// status line, as a server whose index points at the wrong article does. The first id's
+    /// other faults apply to what is sent.
+    pub serve_instead: HashMap<String, String>,
     /// Output is paced to about this many bytes per second.
     pub slow_bytes_per_sec: Option<u64>,
     /// Each command is answered no sooner than this long after it arrived, as over a link with

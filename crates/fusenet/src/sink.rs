@@ -9,9 +9,12 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use fusenet_nntp::{BodySink, Fed};
 use fusenet_yenc::{DecodeError, Decoder, Part, Placement, Status};
+use tokio::time::Instant;
 
 use crate::buffers::{CHUNK, Chunk, Chunks, MAX_ARTICLE};
 use crate::events::CorruptReason;
@@ -58,11 +61,49 @@ pub(crate) struct ArticleSink<'a> {
     /// Where the part goes, once its headers are read, or why it cannot go there; then its
     /// bytes are decoded and dropped.
     place: Option<Result<Placement, CorruptReason>>,
-    /// Bytes of the part handed to the writer.
-    handed: u64,
+    /// Whether some of the part went to the writer.
+    handed: bool,
     part: Option<Part>,
     consumed: u64,
     heard: &'a AtomicU64,
+    waited: &'a WriterWait,
+}
+
+/// How long an article has waited for its connection's chunk to come back from the writer:
+/// the local disk's time, which the server's deadline does not count.
+#[derive(Debug, Default)]
+pub(crate) struct WriterWait(Mutex<Waiting>);
+
+#[derive(Debug, Default)]
+struct Waiting {
+    done: Duration,
+    since: Option<Instant>,
+}
+
+impl WriterWait {
+    /// How long the article has waited by `now`, the wait under way included.
+    pub(crate) fn by(&self, now: Instant) -> Duration {
+        let waiting = self.lock();
+        let under_way = waiting
+            .since
+            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        waiting.done.saturating_add(under_way)
+    }
+
+    fn begin(&self) {
+        self.lock().since = Some(Instant::now());
+    }
+
+    fn end(&self) {
+        let mut waiting = self.lock();
+        if let Some(since) = waiting.since.take() {
+            waiting.done = waiting.done.saturating_add(since.elapsed());
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// What became of an article the sink was fed.
@@ -73,36 +114,43 @@ pub(crate) struct Fate {
     pub(crate) unplaceable: Option<CorruptReason>,
     /// The piece that commits the article, once the article ended and its bytes go somewhere.
     pub(crate) last: Option<WriteJob>,
-    /// The bytes of the file the article wrote before its last piece.
-    pub(crate) handed: Option<(u64, u64)>,
+    /// Whether the article handed pieces to the writer before its last, so a failed one must be
+    /// aborted.
+    pub(crate) handed: bool,
     /// Bytes of the response the sink used.
     pub(crate) wire_bytes: u64,
 }
 
 impl<'a> ArticleSink<'a> {
-    /// Every byte the sink uses is added to `heard` as it arrives, before the article ends.
-    pub(crate) fn new(to: Destination<'a>, chunks: &'a mut Chunks, heard: &'a AtomicU64) -> Self {
+    /// Every byte the sink uses is added to `heard` as it arrives, before the article ends, and
+    /// every wait for a chunk to `waited`.
+    pub(crate) fn new(
+        to: Destination<'a>,
+        chunks: &'a mut Chunks,
+        heard: &'a AtomicU64,
+        waited: &'a WriterWait,
+    ) -> Self {
         Self {
             decoder: Decoder::new().with_window(MAX_ARTICLE),
             to,
             chunks,
             chunk: None,
             place: None,
-            handed: 0,
+            handed: false,
             part: None,
             consumed: 0,
             heard,
+            waited,
         }
     }
 
-    /// What the article left: its part and its last piece if it ended, and where the bytes it
-    /// handed over lie, so a failed article can be aborted.
+    /// What the article left: its part and its last piece if it ended, and whether it handed
+    /// pieces over, so a failed article can be aborted.
     pub(crate) fn into_fate(mut self) -> Fate {
         let placed = match self.place {
             Some(Ok(place)) => Some(place),
             _ => None,
         };
-        let start = placed.map(|place| place.begin.saturating_sub(1));
         let last = match (&self.part, placed, self.chunk.take()) {
             (Some(_), Some(place), Some(chunk)) => Some(self.piece(place, chunk, true)),
             _ => None,
@@ -114,9 +162,7 @@ impl<'a> ArticleSink<'a> {
             },
             part: self.part,
             last,
-            handed: start
-                .filter(|_| self.handed > 0)
-                .map(|start| (start, start.saturating_add(self.handed))),
+            handed: self.handed,
             wire_bytes: self.consumed,
         }
     }
@@ -163,7 +209,7 @@ impl<'a> ArticleSink<'a> {
     fn hand_over(&mut self) -> Result<(), SinkError> {
         if let (Some(Ok(place)), Some(chunk)) = (self.place, self.chunk.take()) {
             let piece = self.piece(place, chunk, false);
-            self.handed += piece.len as u64;
+            self.handed = true;
             self.to
                 .writer
                 .send(WriterCommand::Write(piece))
@@ -180,10 +226,17 @@ impl BodySink for ArticleSink<'_> {
     async fn feed(&mut self, bytes: &[u8]) -> Result<Fed, SinkError> {
         let mut used = 0;
         loop {
-            let rest = bytes.get(used..).unwrap_or_default();
-            if self.consumed.saturating_add(rest.len() as u64) > self.limit() {
+            // The read may hold the next answer after this one's end, so the decoder is
+            // offered no more than the article may still take: it stops at the end, and an
+            // article that has not ended by its limit asks for more than it is offered.
+            let budget = self.limit().saturating_sub(self.consumed);
+            if budget == 0 {
                 return Err(SinkError::TooLong);
             }
+            let rest = bytes.get(used..).unwrap_or_default();
+            let rest = rest
+                .get(..usize::try_from(budget).unwrap_or(usize::MAX))
+                .unwrap_or(rest);
             let window = self.window();
             if self.decoder.window_len() >= window {
                 self.hand_over()?;
@@ -191,7 +244,12 @@ impl BodySink for ArticleSink<'_> {
             }
             let chunk = match &mut self.chunk {
                 Some(chunk) => chunk,
-                None => self.chunk.insert(self.chunks.take().await),
+                None => {
+                    self.waited.begin();
+                    let chunk = self.chunks.take().await;
+                    self.waited.end();
+                    self.chunk.insert(chunk)
+                }
             };
             let out = chunk.as_mut_slice();
             let end = window.min(out.len());
@@ -313,6 +371,7 @@ mod tests {
         let written = stand_in_writer(received);
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -321,6 +380,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let mut result = Ok(());
         let mut at = 0;
@@ -390,8 +450,7 @@ mod tests {
             let (commits, rest) = sent.split_last().unwrap();
             assert_eq!(commits.2, Some(1_000_000));
             assert!(rest.iter().all(|(_, _, commit)| commit.is_none()));
-            let handed: u64 = rest.iter().map(|(_, bytes, _)| bytes.len() as u64).sum();
-            assert_eq!(fate.handed, Some((1_000_000, 1_000_000 + handed)));
+            assert!(fate.handed);
             for (offset, bytes, _) in rest {
                 let end = offset + bytes.len() as u64;
                 assert_eq!(end % CHUNK as u64, 0, "a piece ends on a chunk boundary");
@@ -408,7 +467,7 @@ mod tests {
         let data = vec![9u8; 1000];
         let (result, fate, sent) = sink_all(&article(&data, 1, 1000), usize::MAX, false).await;
         result.unwrap();
-        assert_eq!(fate.handed, None);
+        assert!(!fate.handed);
         assert_eq!(sent, [(0, data, Some(0))]);
     }
 
@@ -443,7 +502,7 @@ mod tests {
         assert!(fate.part.is_none() && fate.last.is_none());
         let handed: u64 = sent.iter().map(|(_, bytes, _)| bytes.len() as u64).sum();
         assert!(handed >= CHUNK as u64);
-        assert_eq!(fate.handed, Some((100, 100 + handed)));
+        assert!(fate.handed);
     }
 
     #[tokio::test]
@@ -462,7 +521,7 @@ mod tests {
         result.unwrap();
         assert!(fate.part.is_some());
         assert_eq!(fate.unplaceable, Some(CorruptReason::Unplaceable));
-        assert_eq!((fate.handed.is_none(), fate.last.is_none()), (true, true));
+        assert_eq!((fate.handed, fate.last.is_none()), (false, true));
         assert!(sent.is_empty());
 
         let huge = article(&data, 1, MAX_FILE_SIZE + 1);
@@ -484,7 +543,7 @@ mod tests {
                 capacity: MAX_ARTICLE
             }))
         );
-        assert!(fate.part.is_none() && fate.handed.is_none() && sent.is_empty());
+        assert!(fate.part.is_none() && !fate.handed && sent.is_empty());
     }
 
     #[tokio::test]
@@ -492,6 +551,7 @@ mod tests {
         let (writer, _received) = std::sync::mpsc::channel();
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -500,6 +560,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let head = b"=ybegin line=128 size=900 name=x\r\n";
         assert!(!sink.feed(head).await.unwrap().done);
@@ -517,11 +578,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tiny_article_ends_whatever_the_read_that_ends_it_holds_of_the_next_answer() {
+        let (writer, received) = std::sync::mpsc::channel();
+        let written = stand_in_writer(received);
+        let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
+        let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
+        let mut sink = ArticleSink::new(
+            Destination {
+                segment: segment(),
+                multi_segment: true,
+                writer: &writer,
+            },
+            &mut chunks,
+            &heard,
+            &waited,
+        );
+        let body = article(b"hi", 1, 2);
+        let headers = body
+            .iter()
+            .enumerate()
+            .filter(|&(_, &byte)| byte == b'\n')
+            .nth(1)
+            .map(|(at, _)| at + 1)
+            .unwrap();
+        let fed = sink.feed(&body[..headers]).await.unwrap();
+        assert_eq!((fed.consumed, fed.done), (headers, false));
+        let mut read = body[headers..].to_vec();
+        read.extend_from_slice(b"222 0 <next@test> body follows\r\n");
+        read.resize(wire_limit(2) as usize + 1000, b'A');
+        let fed = sink.feed(&read).await.unwrap();
+        assert_eq!((fed.consumed, fed.done), (body.len() - headers, true));
+        let fate = sink.into_fate();
+        assert_eq!(fate.wire_bytes, body.len() as u64);
+        let last = fate.last.unwrap();
+        assert_eq!(&last.chunk.as_slice()[..last.len], b"hi");
+        drop(writer);
+        assert!(written.join().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_sink_whose_writer_is_gone_says_so() {
         let (writer, received) = std::sync::mpsc::channel();
         drop(received);
         let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
         let heard = AtomicU64::new(0);
+        let waited = WriterWait::default();
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
@@ -530,6 +632,7 @@ mod tests {
             },
             &mut chunks,
             &heard,
+            &waited,
         );
         let body = article(&vec![0u8; 3 * CHUNK], 1, 3 * CHUNK as u64);
         assert_eq!(sink.feed(&body).await, Err(SinkError::WriterGone));

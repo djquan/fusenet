@@ -39,7 +39,8 @@ pub(crate) struct Assignment {
     /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
     pub(crate) multi_segment: bool,
     /// How long the article's answer may take in all, from the moment the connection starts
-    /// reading it, whatever the server sends meanwhile.
+    /// reading it, whatever the server sends meanwhile. Time the connection spends waiting for
+    /// the file's writer does not count.
     pub(crate) deadline: Duration,
     /// How many failures of the connection the scheduler had heard of when it sent this. A
     /// connection that has reported more takes it for one meant for its earlier life and
@@ -165,12 +166,10 @@ pub(crate) struct WriteJob {
 #[derive(Debug)]
 pub(crate) enum WriterCommand {
     Write(WriteJob),
-    /// An article whose pieces went to the file failed before its last: the bytes it wrote at
-    /// `start..end` are not the file's.
+    /// An article whose pieces went to the file failed before its last: none of its bytes are
+    /// the file's.
     Abort {
         segment: SegRef,
-        start: u64,
-        end: u64,
     },
     /// All segments of the file are in: set its final size and give it its final name.
     Finalize {

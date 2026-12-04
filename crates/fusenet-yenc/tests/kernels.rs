@@ -140,7 +140,7 @@ fn assert_kernels_agree(stream: &[u8], chunks: &[usize], capacity: usize) {
     }
     let ending = oracle.ending();
     for kernel in Kernel::ALL.into_iter().filter(|k| k.is_supported()) {
-        for window in [1, 65] {
+        for window in [1, 65, 1000] {
             let (windowed, data) = run_windowed(kernel, stream, chunks, capacity, window);
             let through = format!("{kernel:?} through a {window} byte window");
             assert_eq!(windowed, ending, "{through}");

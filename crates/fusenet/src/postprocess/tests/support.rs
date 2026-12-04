@@ -413,8 +413,15 @@ impl Rig {
             .unwrap()
             .block_on(async move {
                 let (reports, mut inbox) = tokio::sync::mpsc::channel(1024);
-                let writer =
-                    writer::spawn(receiver, reports, partial, files, pool, Moves::unrecorded());
+                let writer = writer::spawn(
+                    receiver,
+                    reports,
+                    partial,
+                    files,
+                    pool,
+                    Moves::unrecorded(),
+                    Default::default(),
+                );
                 let mut finals = Vec::new();
                 while finals.len() < finalizing {
                     match inbox.recv().await.unwrap() {
