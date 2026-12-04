@@ -12,10 +12,12 @@
 //! no article has committed: bytes an article committed are its own until the scheduler, which
 //! knows which of two articles that claim them the file's other articles side with, disowns it
 //! ([`WriterCommand::Disown`]). An article that commits over another's bytes is reported
-//! [`Landed::Crowded`]. An article that fails is aborted: its held pieces are dropped, and the
-//! bytes it wrote that are still no one's are zeroed. A file therefore holds zeros where no
-//! article arrived, except where an article was under way when the run ended: those bytes stay,
-//! and the journal, which records only articles that landed whole, does not count them.
+//! [`Landed::Crowded`], and so is one still arriving when a commit writes over bytes it put on
+//! disk: whatever becomes of the bytes written over them, they are not its. An article that
+//! fails is aborted: its held pieces are dropped, and the bytes it wrote that are still no
+//! one's are zeroed. A file therefore holds zeros where no article arrived, except where an
+//! article was under way when the run ended: those bytes stay, and the journal, which records
+//! only articles that landed whole, does not count them.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -121,6 +123,8 @@ struct Arriving {
     /// Its pieces from the first that would have landed on another article's bytes, in order,
     /// with where each goes. They are written when it commits.
     held: Vec<(u64, Vec<u8>)>,
+    /// Another article's commit wrote over bytes it put on disk, so it cannot land whole.
+    written_over: bool,
 }
 
 impl Open {
@@ -152,8 +156,9 @@ impl Open {
         Ok(())
     }
 
-    /// The article's bytes, `start..end`, are the file's where no other article's are: what it
-    /// held is written there. A commit that fails leaves the article arriving, to be aborted.
+    /// The article's bytes, `start..end`, are the file's where no committed article's are: what
+    /// it held is written there, over any bytes of articles still arriving. A commit that fails
+    /// leaves the article arriving, to be aborted.
     fn commit(
         &mut self,
         segment: SegRef,
@@ -161,18 +166,19 @@ impl Open {
         end: u64,
         hasher: &Hasher,
     ) -> io::Result<Landed> {
-        let landed = if self.committed.overlaps(start, end) {
-            Landed::Crowded
-        } else {
-            Landed::Whole
-        };
-        if let Some(arriving) = self.arriving.get_mut(&segment) {
-            for (offset, bytes) in std::mem::take(&mut arriving.held) {
-                let end = offset.saturating_add(bytes.len() as u64);
-                for (low, high) in self.committed.gaps(offset, end) {
-                    let from = usize::try_from(low - offset).unwrap_or(usize::MAX);
-                    let to = usize::try_from(high - offset).unwrap_or(usize::MAX);
-                    write_all_at(&self.file, bytes.get(from..to).unwrap_or_default(), low)?;
+        let held = self
+            .arriving
+            .get_mut(&segment)
+            .map(|arriving| std::mem::take(&mut arriving.held))
+            .unwrap_or_default();
+        for (offset, bytes) in held {
+            let end = offset.saturating_add(bytes.len() as u64);
+            for (low, high) in self.committed.gaps(offset, end) {
+                self.write_over(segment, low, high);
+                let from = usize::try_from(low - offset).unwrap_or(usize::MAX);
+                let to = usize::try_from(high - offset).unwrap_or(usize::MAX);
+                write_all_at(&self.file, bytes.get(from..to).unwrap_or_default(), low)?;
+                if let Some(arriving) = self.arriving.get_mut(&segment) {
                     arriving.wrote = Some(match arriving.wrote {
                         Some((first, last)) => (first.min(low), last.max(high)),
                         None => (low, high),
@@ -180,13 +186,35 @@ impl Open {
                 }
             }
         }
-        self.arriving.remove(&segment);
+        let written_over = self
+            .arriving
+            .remove(&segment)
+            .is_some_and(|arriving| arriving.written_over);
+        let landed = if written_over || self.committed.overlaps(start, end) {
+            Landed::Crowded
+        } else {
+            Landed::Whole
+        };
         if landed == Landed::Crowded {
             let own = self.committed.gaps(start, end);
             self.crowded.insert(segment, own);
         }
         self.wrote(start, end.saturating_sub(start), hasher);
         Ok(landed)
+    }
+
+    /// `segment`'s commit is about to write `low..high`: the articles still arriving that put
+    /// bytes there lose them.
+    fn write_over(&mut self, segment: SegRef, low: u64, high: u64) {
+        for (other, arriving) in &mut self.arriving {
+            if *other != segment
+                && arriving
+                    .wrote
+                    .is_some_and(|(first, last)| first < high && low < last)
+            {
+                arriving.written_over = true;
+            }
+        }
     }
 
     /// The article that committed `start..end` is not the file's after all: the bytes it put
