@@ -340,7 +340,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             self.reply(faults, 412, "No newsgroup selected").await?;
             return Ok(Flow::Continue);
         }
-        let located = self.shared.source.locate(id);
+        let served = faults.serve_instead.get(id).map_or(id, String::as_str);
+        let located = self.shared.source.locate(served);
         let article = match located {
             Some((file, part)) if !faults.missing.contains(id) => self.shared.article(file, part),
             _ => None,
