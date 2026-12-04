@@ -1119,6 +1119,46 @@ mod tests {
         }
     }
 
+    /// No file takes a byte this far in, so a piece here fails as a full disk would.
+    const UNWRITABLE: u64 = u64::MAX - 100;
+
+    /// Article 9 claims bytes article 0 committed, and its commit fails on its last piece: the
+    /// bytes article 0 put there are still its own.
+    #[tokio::test]
+    async fn a_commit_that_fails_partway_leaves_the_bytes_of_committed_articles_as_they_were() {
+        let bytes = data(3 * 4096 + 500);
+        let len = bytes.len() as u64;
+        let dir = scratch("commit-fails");
+        let mut commands = article(0, len, 0, &bytes[..6000], 1000);
+        commands.push(WriterCommand::Write(piece(
+            0,
+            9,
+            len,
+            1000,
+            &[0xEE; 1500],
+            None,
+        )));
+        commands.push(WriterCommand::Write(piece(
+            0,
+            9,
+            len,
+            UNWRITABLE,
+            &[0xEE; 10],
+            Some(1000),
+        )));
+        commands.extend(article(1, len, 6000, &bytes[6000..], 1000));
+        commands.push(finalize(len));
+        let reports = run_commands(&dir, commands).await;
+        let Inbound::Written(failed) = &reports[1] else {
+            panic!("not a write report");
+        };
+        assert_eq!(failed.segment, segment(0, 9));
+        assert!(failed.result.is_err());
+        let file = final_file(&reports);
+        assert_eq!(std::fs::read(&file.path).unwrap(), bytes);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn bytes_the_journal_kept_from_an_earlier_run_are_kept_like_committed_ones() {
         let dir = scratch("kept");
