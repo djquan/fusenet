@@ -69,15 +69,18 @@ pub enum Kernel {
     Ssse3,
     /// x86_64 with AVX2.
     Avx2,
+    /// x86_64 with AVX-512 BW and VBMI2, whose byte compress packs a block in one instruction.
+    Avx512,
 }
 
 impl Kernel {
-    pub const ALL: [Kernel; 5] = [
+    pub const ALL: [Kernel; 6] = [
         Kernel::Scalar,
         Kernel::Neon,
         Kernel::Sse2,
         Kernel::Ssse3,
         Kernel::Avx2,
+        Kernel::Avx512,
     ];
 
     /// Whether this CPU can run the kernel.

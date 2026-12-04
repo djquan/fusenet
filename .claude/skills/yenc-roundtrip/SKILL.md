@@ -65,7 +65,7 @@ through the head and tail, which is why those are proved per size.
 
 - Scalar kernel only. Under `cfg(kani)` `Decoder::new` always picks `Kernel::Scalar`, and
   `assert_same_state` checks it. The vector kernels in `src/decode/simd/` (NEON, SSE2, SSSE3,
-  AVX2) are out of reach: CBMC does not model the intrinsics, and a 64-byte block is far past
+  AVX2, AVX-512) are out of reach: CBMC does not model the intrinsics, and a 64-byte block is far past
   the input bound Kani can afford. They are tied to this proved scalar decoder by differential
   tests instead: `cargo test -p fusenet-yenc --test kernels` (every kernel the CPU runs, feed
   by feed against scalar) and the `yenc_decode` fuzz target, which compares the same way. On
