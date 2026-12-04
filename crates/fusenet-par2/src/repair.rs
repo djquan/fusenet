@@ -17,8 +17,11 @@ use crate::set::{FileDescription, RecoverySet};
 /// multiply; fewer means a smaller buffer.
 const BATCH: usize = 64;
 
-/// Bytes of every row the solve handles at once. All rows' stripes are the sources of every
-/// rebuilt stripe, so they should fit in a core's L2.
+/// Bytes of all rows' stripes the solve reads at once. They are the sources of every rebuilt
+/// stripe, so they should fit in a core's L2.
+const SOLVE_SOURCES: usize = 512 * 1024;
+
+/// Fewest bytes of every row in a stripe of the solve, however many rows there are.
 const SOLVE_STRIPE: usize = 1024;
 
 /// Bytes of rows and batches a pass aims for. Every batch is added into every row, so the rows
@@ -261,7 +264,7 @@ impl<'a> Job<'a> {
             survivors,
             rows: vec![0; m * chunk],
             batches: [Batch::new(chunk), Batch::new(chunk)],
-            stripes: vec![0; m * SOLVE_STRIPE.min(chunk)],
+            stripes: vec![0; m * solve_width(m).min(chunk)],
             hashers: (0..m).map(|_| (Md5::new(), Crc32::new())).collect(),
         })
     }
@@ -355,7 +358,7 @@ impl<'a> Job<'a> {
     /// is in the kernel's layout on its own.
     fn solve(&mut self, len: usize) {
         let (m, kernel, inverse) = (self.m, self.kernel, &self.plan.inverse);
-        let width = SOLVE_STRIPE.min(len);
+        let width = solve_width(m).min(len);
         let mut from = 0;
         while from < len {
             let w = width.min(len - from);
@@ -515,14 +518,15 @@ impl<R: Read + Seek> Feed<'_, R> {
 /// split.
 ///
 /// A pass holds `lost` rows and `2 * BATCH` batch inputs of the chunk, and a solve stripe of up
-/// to `SOLVE_STRIPE` bytes of every row.
+/// to [`solve_width`] bytes of every row.
 fn chunk_len(slice_size: u64, lost: usize, options: &RepairOptions) -> usize {
     let buffers = lost + 2 * BATCH;
+    let stripe = solve_width(lost);
     let wanted = (WORKING_SET / buffers).max(MIN_CHUNK);
-    let fit = if options.memory_limit / (buffers + lost) <= SOLVE_STRIPE {
+    let fit = if options.memory_limit / (buffers + lost) <= stripe {
         options.memory_limit / (buffers + lost)
     } else {
-        (options.memory_limit - lost * SOLVE_STRIPE) / buffers
+        (options.memory_limit - lost * stripe) / buffers
     };
     let slice = usize::try_from(slice_size).unwrap_or(usize::MAX);
     let chunk = options.chunk_size.min(wanted).min(fit).min(slice);
@@ -531,6 +535,13 @@ fn chunk_len(slice_size: u64, lost: usize, options: &RepairOptions) -> usize {
     } else {
         (chunk & !3).max(4)
     }
+}
+
+/// Bytes of every row in one stripe of the solve: as many as keep the stripes of all `lost` rows
+/// within `SOLVE_SOURCES`, a multiple of the layout's block. Each stripe is a round of the pool,
+/// so a few rows are solved in a few wide stripes rather than in many narrow ones.
+fn solve_width(lost: usize) -> usize {
+    (SOLVE_SOURCES / lost.max(1) / SPLIT_BLOCK * SPLIT_BLOCK).max(SOLVE_STRIPE)
 }
 
 /// `row[t] += constant[i] ^ exponent[t] * input[i]` for the inputs of the batch, a row at a time
