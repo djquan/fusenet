@@ -12,19 +12,27 @@
 //! writer never waits for a batch: verification puts a file's hashes together when it first
 //! asks for them.
 //!
+//! The slices no write made whole are hashed when the file is finished, from the finished file:
+//! the short last slice, and any slice with a hole a lost article left. A hole reads as zeros
+//! then and to verification alike, so these hashes are of the very bytes verification would
+//! read, and a file with articles missing is not read again either.
+//!
 //! ```text
 //!   slices:   |    0    |    1    |    2    |    3    |  4  |
 //!   written:  [=========================)   [=======)        merged ranges this run wrote
 //!   hashed:        0         1                                slices wholly inside a range
+//!   finished:                          2         3       4   the rest, once the file is done
 //! ```
 //!
 //! The hashes stand for a file only when they are the hashes of its final bytes: this run
-//! created the file, wrote every byte of its final length exactly once, knew the slice size, and
-//! hashed every slice without an error. Anything else drops them and the file is verified by
-//! reading it, as before: a file an earlier run left bytes in, a file with a hole or with
-//! articles that overlap, a file finished before the PAR2 index was read, a final size that
-//! cuts into what was written. Once the file is in place its length and modification time are
-//! kept with the hashes, and verification uses them only while the file still has both.
+//! created the file, wrote no byte of it twice and none past its final length, knew the slice
+//! size, and hashed every slice without an error. A slice hashed as it was written is final
+//! because no later write may touch it, and one hashed when the file is finished is final
+//! because none comes after. Anything else drops them and the file is verified by reading it, as
+//! before: a file an earlier run left bytes in, a file with articles that overlap, a file
+//! finished before the PAR2 index was read, a final size other than its first article declared.
+//! Once the file is in place its length and modification time are kept with the hashes, and
+//! verification uses them only while the file still has both.
 //!
 //! The index bounds the work. Each file the set describes can stand behind one file being
 //! hashed: a file is hashed only if the size its first article declared is the length of a file
@@ -221,19 +229,26 @@ impl Hashing {
         true
     }
 
-    /// The file is finished at `size` bytes, of which this run wrote each `exactly` once and
-    /// nothing else: its hashes, if they will be the hashes of exactly those bytes and `size` is
-    /// the length it claimed. Sends the last slices to the pool and returns without waiting for
-    /// it, so the writer goes on with other files' writes while the batches finish.
-    pub(crate) fn finish(mut self, size: u64, exactly: bool, hasher: &Hasher) -> Option<Finished> {
-        let layout = hasher
-            .layout
-            .as_ref()
-            .filter(|_| size == self.length && exactly)?;
-        if !size.is_multiple_of(layout.slice_size) {
-            let tail = size / layout.slice_size;
-            self.hash(tail..tail + 1, hasher);
+    /// The file is finished at `size` bytes, of which this run wrote the `written` ranges: its
+    /// hashes, if `size` is the length it claimed. The slices the writes did not make whole, the
+    /// short last one and any with a hole, are hashed now from the finished file, holes reading
+    /// as zeros as they will to verification. Sends the last slices to the pool and returns
+    /// without waiting for it, so the writer goes on with other files' writes while the batches
+    /// finish.
+    pub(crate) fn finish(
+        mut self,
+        size: u64,
+        written: &Ranges,
+        hasher: &Hasher,
+    ) -> Option<Finished> {
+        let layout = hasher.layout.as_ref().filter(|_| size == self.length)?;
+        let size_of = layout.slice_size;
+        let mut next = 0;
+        for (&low, &high) in &written.0 {
+            self.hash(next..low.div_ceil(size_of), hasher);
+            next = next.max(high / size_of);
         }
+        self.hash(next..size.div_ceil(size_of), hasher);
         self.send(hasher);
         Some(Finished::Making {
             slice_size: layout.slice_size,
@@ -492,8 +507,10 @@ mod tests {
         // when the hashes are asked for.
         let made = pool.install(|| {
             let mut hashing = hasher.start(file, length).unwrap();
-            assert!(hashing.wrote(0, length, (0, length), &hasher));
-            let finished = hashing.finish(length, true, &hasher).unwrap();
+            let mut written = Ranges::default();
+            let merged = written.add(0, length).unwrap();
+            assert!(hashing.wrote(0, length, merged, &hasher));
+            let finished = hashing.finish(length, &written, &hasher).unwrap();
             WrittenHashes::of(finished, &path)
                 .unwrap()
                 .hashes()

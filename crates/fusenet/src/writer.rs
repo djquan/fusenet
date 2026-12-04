@@ -191,17 +191,24 @@ impl Writer {
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
         let from = partial_path(&self.partial_dir, file);
-        let (handle, hashing, growth, exactly, whole) = match self.open.remove(&file) {
+        let (handle, hashing, growth, whole) = match self.open.remove(&file) {
             Some(open) => {
-                let exactly = open.written.is_some_and(|written| written.is_exactly(size));
-                let whole = exactly && size == open.declared;
-                (Ok(open.file), open.hashing, open.growth, exactly, whole)
+                let whole = size == open.declared
+                    && open
+                        .written
+                        .as_ref()
+                        .is_some_and(|written| written.is_exactly(size));
+                (
+                    Ok(open.file),
+                    open.hashing.zip(open.written),
+                    open.growth,
+                    whole,
+                )
             }
             None => (
                 OpenOptions::new().write(true).open(&from).map(Arc::new),
                 None,
                 self.following.remove(&file),
-                false,
                 false,
             ),
         };
@@ -216,8 +223,8 @@ impl Writer {
         let result = match sized {
             Err(source) => Err((from.clone(), source)),
             Ok(()) => {
-                let hashes =
-                    hashing.and_then(|hashing| hashing.finish(size, exactly, &self.hasher));
+                let hashes = hashing
+                    .and_then(|(hashing, written)| hashing.finish(size, &written, &self.hasher));
                 self.move_into_place(&from, name).map(|path| {
                     let hashes = hashes
                         .and_then(|hashes| WrittenHashes::of(hashes, &path))
