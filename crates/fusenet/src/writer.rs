@@ -1299,6 +1299,40 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// An article one of whose writes failed is aborted, whether the write was of a piece or of
+    /// what it held when it committed: the bytes it did put in the file are zeroed.
+    #[tokio::test]
+    async fn an_article_whose_write_failed_leaves_zeros_where_it_wrote() {
+        let unwritable = |held: bool| {
+            vec![
+                WriterCommand::Write(piece(0, 1, 10, 2 + u64::from(!held), b"junk", None)),
+                WriterCommand::Write(piece(0, 1, 10, UNWRITABLE, b"x", Some(3))),
+            ]
+        };
+        for (case, failing) in [
+            ("a piece", unwritable(false)),
+            ("a held piece, when it commits", unwritable(true)),
+        ] {
+            let dir = scratch("article-fails");
+            let mut commands = vec![WriterCommand::Write(job(0, 0, 10, 0, b"abc"))];
+            commands.extend(failing);
+            commands.push(WriterCommand::Write(job(0, 2, 10, 8, b"yz")));
+            commands.push(finalize(10));
+            let reports = run_commands(&dir, commands).await;
+            let Inbound::Written(failed) = &reports[1] else {
+                panic!("not a write report");
+            };
+            assert!(failed.result.is_err(), "{case}");
+            let file = final_file(&reports);
+            assert_eq!(
+                std::fs::read(&file.path).unwrap(),
+                b"abc\0\0\0\0\0yz",
+                "{case}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn bytes_the_journal_kept_from_an_earlier_run_are_kept_like_committed_ones() {
         let dir = scratch("kept");
