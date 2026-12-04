@@ -170,6 +170,8 @@ pub(super) struct Rig {
     pub(super) keep_intermediates: bool,
     pub(super) dictionary_cap: u64,
     next: u32,
+    /// The byte ranges [`Self::drop_bytes`] zeroed, by file: what the download never wrote.
+    dropped: BTreeMap<PathBuf, Vec<Range<usize>>>,
 }
 
 impl Rig {
@@ -188,6 +190,7 @@ impl Rig {
             absent: Vec::new(),
             skipped: Vec::new(),
             sources: BTreeMap::new(),
+            dropped: BTreeMap::new(),
             passwords: Vec::new(),
             keep_intermediates: false,
             dictionary_cap: fusenet_rar::DEFAULT_DICTIONARY_CAP,
@@ -335,8 +338,9 @@ impl Rig {
     pub(super) fn drop_bytes(&mut self, name: &str, range: Range<usize>) {
         let path = self.path(name);
         let mut bytes = fs::read(&path).unwrap();
-        bytes[range].fill(0);
+        bytes[range.clone()].fill(0);
         fs::write(&path, bytes).unwrap();
+        self.dropped.entry(path.clone()).or_default().push(range);
         self.files
             .iter_mut()
             .find(|file| file.path == path)
@@ -347,7 +351,7 @@ impl Rig {
     /// Writes every file the download got whole again the way the download writes one: through
     /// the writer, in articles of `PIECE` bytes that arrive last first, after the PAR2 index
     /// `index` was read. The files keep their bytes and take the slice hashes the writer made.
-    /// A file the download lost articles of is left alone, as the writer makes no hashes of it.
+    /// The ranges [`Self::drop_bytes`] zeroed are never written, as the download never got them.
     pub(super) fn written_by_the_download(&mut self, index: &str) {
         const PIECE: usize = 3000;
         let set = read_index(&self.path(index)).expect("a readable index");
@@ -361,24 +365,30 @@ impl Rig {
         let (commands, receiver) = std::sync::mpsc::channel();
         commands.send(WriterCommand::Index(layout)).unwrap();
         let mut finalizing = 0;
-        for file in self.files.iter().filter(|file| file.missing_segments == 0) {
+        for file in &self.files {
             let bytes = fs::read(&file.path).unwrap();
             fs::remove_file(&file.path).unwrap();
             let size = bytes.len() as u64;
-            for (number, piece) in bytes.chunks(PIECE).enumerate().rev() {
-                let mut buffer = Buffer::allocate(piece.len());
-                buffer.as_mut_slice()[..piece.len()].copy_from_slice(piece);
-                let job = WriteJob {
-                    segment: SegRef {
-                        file: file.file,
-                        segment: SegmentIndex::new(number as u32),
-                    },
-                    file_size: size,
-                    offset: (number * PIECE) as u64,
-                    len: piece.len(),
-                    buffer,
-                };
-                commands.send(WriterCommand::Write(job)).unwrap();
+            let dropped = self.dropped.get(&file.path).map_or(&[][..], Vec::as_slice);
+            let starts = (0..bytes.len()).step_by(PIECE);
+            for (number, start) in starts.enumerate().rev() {
+                let end = (start + PIECE).min(bytes.len());
+                for kept in outside(start..end, dropped) {
+                    let piece = &bytes[kept.clone()];
+                    let mut buffer = Buffer::allocate(piece.len());
+                    buffer.as_mut_slice()[..piece.len()].copy_from_slice(piece);
+                    let job = WriteJob {
+                        segment: SegRef {
+                            file: file.file,
+                            segment: SegmentIndex::new(number as u32),
+                        },
+                        file_size: size,
+                        offset: kept.start as u64,
+                        len: piece.len(),
+                        buffer,
+                    };
+                    commands.send(WriterCommand::Write(job)).unwrap();
+                }
             }
             let name = file
                 .path
@@ -584,6 +594,24 @@ impl Rig {
         names.sort();
         names
     }
+}
+
+/// The parts of `range` that none of `holes` covers, in order.
+fn outside(range: Range<usize>, holes: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut parts = vec![range];
+    for hole in holes {
+        parts = parts
+            .into_iter()
+            .flat_map(|part| {
+                [
+                    part.start..part.end.min(hole.start),
+                    part.start.max(hole.end)..part.end,
+                ]
+            })
+            .filter(|part| part.start < part.end)
+            .collect();
+    }
+    parts
 }
 
 pub(super) fn finished(outcome: Result<PostOutcome, JobError>) -> Finished {
