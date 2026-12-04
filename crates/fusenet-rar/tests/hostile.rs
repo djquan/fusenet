@@ -633,6 +633,121 @@ fn rar5_split_entry_across_two_volumes_in_either_order() {
     }
 }
 
+/// A volume that hands out at most `most` bytes per read, as a file being written does.
+struct Trickle {
+    inner: Cursor<Vec<u8>>,
+    most: usize,
+}
+
+impl std::io::Read for Trickle {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.most);
+        self.inner.read(&mut buf[..n])
+    }
+}
+
+impl std::io::Seek for Trickle {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+/// A stored entry of several hundred KiB split over three volumes, each beside another entry,
+/// with the parts cut at odd places, the way large stored posts are made.
+fn three_volume_stored(data: &[u8]) -> Vec<Vec<u8>> {
+    let (a, b) = (100_003, 400_007);
+    let mut first = File5::new("f", &data[..a]);
+    first.unpacked = Some(data.len() as u64);
+    first.block_flags = 0x10;
+    let mut middle = File5::new("f", &data[a..b]);
+    middle.unpacked = Some(data.len() as u64);
+    middle.block_flags = 0x18;
+    let mut last = File5::new("f", &data[b..]);
+    last.unpacked = Some(data.len() as u64);
+    last.block_flags = 0x08;
+    last.crc = Some(crc32fast::hash(data));
+    vec![
+        part5(
+            None,
+            &[File5::new("before", b"0123").build(), first.build()],
+            true,
+        ),
+        part5(Some(1), &[middle.build()], true),
+        part5(
+            Some(2),
+            &[last.build(), File5::new("after", b"xyz").build()],
+            false,
+        ),
+    ]
+}
+
+fn pattern(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 + i / 251) as u8).collect()
+}
+
+#[test]
+fn a_large_stored_entry_split_over_volumes_comes_out_whole_however_the_volumes_are_read() {
+    let data = pattern(700_001);
+    for most in [1, 4095, 65_536, 65_537, 300_000, usize::MAX] {
+        let volumes = three_volume_stored(&data)
+            .into_iter()
+            .map(|bytes| Trickle {
+                inner: Cursor::new(bytes),
+                most,
+            })
+            .collect();
+        let mut archive = open_set(volumes, &OpenOptions::default()).unwrap();
+        let names: Vec<_> = archive.entries().iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(names, ["before", "f", "after"]);
+        for (index, expected) in [(0, &b"0123"[..]), (1, &data[..]), (2, &b"xyz"[..])] {
+            let mut out = Vec::new();
+            archive.extract(index, &mut out).unwrap();
+            assert!(
+                out == expected,
+                "entry {index}, reads of at most {most} bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_large_stored_entry_whose_last_volume_is_cut_short_is_truncated_there() {
+    let data = pattern(700_001);
+    let mut volumes = three_volume_stored(&data);
+    let last = &mut volumes[2];
+    last.truncate(1000);
+    // Handed over in order and opened without listing, so nothing reads the cut volume before
+    // the extraction does.
+    struct InOrder(Vec<Cursor<Vec<u8>>>);
+    impl fusenet_rar::VolumeSource for InOrder {
+        type Reader = Cursor<Vec<u8>>;
+        fn volume(&mut self, number: u32) -> std::io::Result<Option<&mut Self::Reader>> {
+            Ok(self.0.get_mut(number as usize))
+        }
+    }
+    let source = InOrder(volumes.into_iter().map(Cursor::new).collect());
+    let mut archive = Archive::open(source, &OpenOptions::default()).unwrap();
+    let error = archive.extract(1, &mut Vec::new()).unwrap_err();
+    assert!(
+        matches!(error, RarError::Truncated { volume: 2 }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_large_stored_entry_with_a_flipped_byte_fails_its_checksum() {
+    let data = pattern(700_001);
+    let mut volumes = three_volume_stored(&data);
+    let middle = &mut volumes[1];
+    let at = middle.len() / 2;
+    middle[at] ^= 1;
+    let mut archive = open(volumes).unwrap();
+    assert!(matches!(
+        extract_all(&mut archive, 1),
+        Err(RarError::ChecksumMismatch { entry: 1 })
+    ));
+}
+
 #[test]
 fn rar5_continuation_with_nothing_to_continue() {
     let (_, b) = split5("f", b"0123456789", 4);
