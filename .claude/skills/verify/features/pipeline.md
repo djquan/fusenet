@@ -1,6 +1,6 @@
 # Pipelining
 
-`pipeline_depth = N` on a server in the config file keeps up to N `BODY` requests outstanding on each of its connections (RFC 3977 section 3.5) instead of one. Over a link with a round trip, the connection no longer waits a round trip per article. The default is 1; the range is 1 to 64. Each connection holds N + 2 article buffers, so the depth costs memory.
+`pipeline_depth = N` on a server in the config file keeps up to N `BODY` requests outstanding on each of its connections (RFC 3977 section 3.5) instead of one. Over a link with a round trip, the connection no longer waits a round trip per article. The default is 1; the range is 1 to 64. The depth costs no memory: a connection reads one answer at a time, through the same small buffer.
 
 ## Sub-features
 

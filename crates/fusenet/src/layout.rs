@@ -16,6 +16,8 @@ pub(crate) struct Placed {
     pub(crate) len: u32,
     /// The claim about the file's name and size that the article voted for.
     pub(crate) claim: FactsId,
+    /// Some of its bytes were another article's when it committed, so they are not in the file.
+    pub(crate) crowded: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,25 @@ pub(crate) fn reaches_end(placed: &[Placed], winner: FactsId, size: u64) -> bool
     placed.iter().any(|article| {
         article.claim == winner && article.offset.saturating_add(u64::from(article.len)) == size
     })
+}
+
+/// The articles of the winning claim that landed crowded where an article of another claim
+/// lies: that article may have committed first, so its bytes, not theirs, may be in their place.
+pub(crate) fn displaced(placed: &[Placed], winner: FactsId) -> Vec<SegmentIndex> {
+    let end = |article: &Placed| article.offset.saturating_add(u64::from(article.len));
+    placed
+        .iter()
+        .filter(|article| {
+            article.crowded
+                && article.claim == winner
+                && placed.iter().any(|other| {
+                    other.claim != winner
+                        && other.offset < end(article)
+                        && article.offset < end(other)
+                })
+        })
+        .map(|article| article.segment)
+        .collect()
 }
 
 /// The byte ranges of a file of `size` bytes that the articles of the winning claim leave
@@ -94,6 +115,7 @@ mod tests {
                 offset,
                 len,
                 claim,
+                crowded: false,
             })
             .collect()
     }
@@ -205,6 +227,40 @@ mod tests {
     fn huge_offsets_do_not_overflow() {
         let layout = check_parts(&[(u64::MAX - 5, 100, WIN)], u64::MAX);
         assert!(layout.uncovered);
+    }
+
+    #[test]
+    fn only_a_crowded_winner_over_a_losers_bytes_is_displaced() {
+        let mut parts = placed(&[
+            (0, 100, WIN),
+            (100, 100, WIN),
+            (100, 50, LOSE),
+            (200, 100, WIN),
+            (200, 100, WIN),
+            (300, 100, WIN),
+            (400, 100, LOSE),
+        ]);
+        for at in [1, 4, 5] {
+            parts[at].crowded = true;
+        }
+        let found: Vec<u32> = displaced(&parts, WIN).iter().map(|s| s.get()).collect();
+        assert_eq!(
+            found,
+            [1],
+            "over a loser; over another winner only; next to a loser, touching it"
+        );
+        parts[2].crowded = true;
+        parts[6].crowded = true;
+        assert_eq!(
+            displaced(&parts, WIN),
+            [SegmentIndex::new(1)],
+            "a crowded loser is no winner"
+        );
+        assert_eq!(
+            displaced(&parts, LOSE),
+            [SegmentIndex::new(2)],
+            "whichever claim wins"
+        );
     }
 
     #[test]

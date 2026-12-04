@@ -24,6 +24,7 @@ impl Scheduler {
                     offset: kept.offset,
                     len: kept.len,
                     claim: vote,
+                    crowded: false,
                 });
                 state.created = true;
                 state.remaining = state.remaining.saturating_sub(1);

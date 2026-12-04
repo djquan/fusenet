@@ -1,5 +1,6 @@
 //! x86_64 kernels. SSE2 is part of the baseline; SSSE3 adds a byte shuffle for packing the
-//! kept bytes, and AVX2 classifies 32 bytes per instruction.
+//! kept bytes, AVX2 classifies 32 bytes per instruction, and AVX-512 classifies a whole block
+//! into mask registers and packs it with one byte compress (VBMI2).
 
 use core::arch::x86_64::{
     __m128i, __m256i, _mm_and_si128, _mm_cmpeq_epi8, _mm_cvtsi128_si64, _mm_loadu_si128,
@@ -7,7 +8,9 @@ use core::arch::x86_64::{
     _mm_slli_si128, _mm_srli_si128, _mm_sub_epi8, _mm_unpackhi_epi64, _mm256_alignr_epi8,
     _mm256_and_si256, _mm256_castsi256_si128, _mm256_cmpeq_epi8, _mm256_extracti128_si256,
     _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256, _mm256_permute2x128_si256,
-    _mm256_set1_epi8, _mm256_setzero_si256, _mm256_sub_epi8,
+    _mm256_set1_epi8, _mm256_setzero_si256, _mm256_sub_epi8, _mm512_cmpeq_epi8_mask,
+    _mm512_loadu_si512, _mm512_mask_sub_epi8, _mm512_maskz_compress_epi8, _mm512_set1_epi8,
+    _mm512_storeu_si512, _mm512_sub_epi8,
 };
 
 use super::{BLOCK, Carry, Classes, Run, Window, compact_indices, plan};
@@ -71,6 +74,46 @@ pub(super) fn decode_avx2(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
             );
         }
         at += window.len;
+        carry = next;
+        used += BLOCK;
+    }
+    Run {
+        used,
+        at,
+        mode: carry.mode(),
+    }
+}
+
+#[target_feature(enable = "avx512bw,avx512vbmi2")]
+pub(super) fn decode_avx512(input: &[u8], out: &mut [u8], mut at: usize) -> Run {
+    let mut carry = Carry::default();
+    let mut used = 0;
+    for block in input.as_chunks::<BLOCK>().0 {
+        let Some(window) = Window::at(out, at) else {
+            break;
+        };
+        // SAFETY: `block` is a `[u8; 64]`, the 64 bytes the load reads. It has no alignment
+        // requirement.
+        let v = unsafe { _mm512_loadu_si512(block.as_ptr().cast()) };
+        let eq = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(b'=' as i8));
+        let lf = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(b'\n' as i8));
+        let cr = _mm512_cmpeq_epi8_mask(v, _mm512_set1_epi8(b'\r' as i8));
+        let classes = Classes {
+            eq,
+            lf,
+            drop: eq | lf | cr,
+        };
+        let escaped = (eq << 1) | carry.escape;
+        let Some((keep, next)) = plan(block, classes, carry) else {
+            break;
+        };
+        let data = _mm512_sub_epi8(v, _mm512_set1_epi8(42));
+        let decoded = _mm512_mask_sub_epi8(data, escaped, data, _mm512_set1_epi8(64));
+        let packed = _mm512_maskz_compress_epi8(keep, decoded);
+        // SAFETY: `window.out` is a `[u8; 64]`, the 64 bytes the store writes. It has no
+        // alignment requirement.
+        unsafe { _mm512_storeu_si512(window.out.as_mut_ptr().cast(), packed) };
+        at += keep.count_ones() as usize;
         carry = next;
         used += BLOCK;
     }

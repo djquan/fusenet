@@ -20,7 +20,7 @@ powerprofilesctl launch -p performance -r fusenet-bench -- python3 -I bench/run.
 
 Run it from the repository root on an otherwise idle machine, on a power supply that covers the CPU's sustained draw. On a laptop that means a charger at least as strong as the CPU's sustained package power: the first baseline run here was on a 27 W charger, drained the battery, and lost half its comparison when the desktop switched to power-saver; the comparison was run again on a 60 W charger. The suite records the clock state at every section and stops a section whose boost, platform profile or highest frequency changes, so a run at mixed clock speeds fails instead of being reported.
 
-On the baseline machine the sections took: criterion 7 minutes, pipeline 4, cpu 15, memory 6, posts 4 when they are built (3 seconds when they are up to date), and the comparison 38 minutes with fusenet, SABnzbd and NZBGet 26.3 on all four posts, plus waits of up to a minute or two for the load to settle. In all, about 75 minutes.
+On fw13 the run after the performance pass, with `--base-rev`, took 104 minutes: criterion 10, pipeline 4, cpu 29, memory 5, posts 4 (they were rebuilt; 3 seconds when they are up to date), and the comparison 45 with fusenet, fusenet-base, SABnzbd and NZBGet 26.3 on all four posts, plus waits of up to three minutes for the load to settle. Without `--base-rev` the cpu section takes about 15 minutes and the comparison 38, about 75 minutes in all.
 
 Large files go under `~/fusenet-bench/` (`data/` for the posts, `scratch/` for the runs, `results/` for the JSON), never into the repository. Put them on a disk, not on a RAM-backed `/tmp`: the comparison writes 50 GB per run.
 
@@ -28,7 +28,7 @@ Large files go under `~/fusenet-bench/` (`data/` for the posts, `scratch/` for t
 
 | | Linux (Ubuntu 26.04 on the baseline machine) | macOS |
 |---|---|---|
-| Always | Rust 1.98, `python3` (standard library only), `openssl`, `findmnt` | Rust 1.98, `python3`, `openssl` |
+| Always | Rust 1.98, `python3` (standard library only), `openssl`, `findmnt`, GNU `time` at `/usr/bin/time` | Rust 1.98, `python3`, `openssl` |
 | The posts | `rar` and `par2` on `PATH` (rar 7.20 and par2cmdline-turbo 1.5.0 here) | `rar` on `PATH` or in `~/.local/opt/rar-7.23/`; `par2` on `PATH` or SABnzbd's own |
 | SABnzbd | `sabnzbdplus` on `PATH` (the Ubuntu package). Its systemd service can stay off: the harness runs it as a plain process. It finds `par2` and `unrar` on `PATH`; the harness puts the resolved ones first | `/Applications/SABnzbd.app`, which brings its own par2 |
 | NZBGet | A current release from nzbget.com (26.3 here, its self-contained Linux build under `~/fusenet-bench/tools/`), given with `FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` (`<dir>/webui/nzbget.conf.template`). Ubuntu 26.04's package (21.0) aborts after every job, see the baseline. Without the variables the harness takes `nzbget` on `PATH` and `<prefix>/share/nzbget/nzbget.conf` | `nzbget` from Homebrew |
@@ -61,7 +61,7 @@ How each downloader is set up, so each runs the way its users run it:
 - **SABnzbd**: a fresh `sabnzbd.ini` per run, server and folders set through its API, everything else its defaults except Direct Unpack. SABnzbd 4.5 ships with `direct_unpack = 0` and turns it on itself during its first job once a disk speed test passes 100 MB/s, so a user on an SSD runs with it on. A fresh ini per run would pay that disk test inside every timed job, so the harness sets `direct_unpack = 1` and `direct_unpack_tested = 1`. The results record `cache_limit`, `receive_threads` and the rest.
 - **NZBGet**: its shipped `nzbget.conf` template with the server, folders, control port and `UnrarCmd` changed. The results record `ArticleCache`, `DirectWrite`, `DirectUnpack` and the par settings.
 
-Wall time runs from handing the NZB over to the downloader reporting the job finished. CPU is the process's own and its reaped children's, from `wait4` when it exits, less what SABnzbd or NZBGet used idle before the job. Peak RSS of fusenet is `wait4`'s high-water mark; SABnzbd's and NZBGet's is the process tree (with par2 and unrar) sampled every 0.2 s, so a short peak between samples can be missed on their side only.
+Wall time runs from handing the NZB over to the downloader reporting the job finished. CPU is the process's own and its reaped children's, from `wait4` when it exits, less what SABnzbd or NZBGet used idle before the job. Peak RSS of fusenet is `wait4`'s high-water mark, read on Linux by GNU `time` rather than by the harness: a child of the harness starts as a copy of it, and Linux keeps the larger of that copy's high-water mark and the program's across `exec`, so the harness's own `wait4` reported at least the harness's peak (the baseline's 114 MB on the large post was the harness; fusenet peaked at 38 to 58 MB there). SABnzbd's and NZBGet's is the process tree (with par2 and unrar) sampled every 0.2 s, so a short peak between samples can be missed on their side only.
 
 ### Partial runs, a second build, and reading the results
 
@@ -80,11 +80,11 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
 
-## Baseline: fw13, main at 10c58bd (2026-12-03)
+## Baseline: fw13, after the performance pass (a8c3214, 2026-12-04)
 
-`suite` on main as merged at `10c58bd`. Full results: `~/fusenet-bench/results/baseline-10c58bd.json` on fw13, with the logs beside it. They are not in the repository. `python3 -I bench/run.py report` on that file prints every table below.
+`suite --base-rev 51d36e7` on `perf-pass` at `a8c3214`, the head the [performance pass](#the-performance-pass-2026-12-03-to-12-04) measured. `fusenet-base` is `51d36e7`, main before the pass, whose crates are those of the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03); it runs interleaved with `fusenet` in the cpu and compare sections. Full results: `~/fusenet-bench/results/perf-pass-final.json` on fw13, with `perf-pass-final.log` beside it. They are not in the repository. `python3 -I bench/run.py report` on that file prints every table below.
 
-**Two runs make it up.** The criterion, pipeline, cpu and memory sections come from the first run (recorded as `760d5c1`, which adds the harness on top of `10c58bd`). That run was on a 27 W USB-C charger (9 V at 3 A), less than this CPU draws under sustained all-core load: the battery fell from 42% to 20%, GNOME's power saver then capped every core at 2.0 GHz, and the comparison runs from that point were discarded. The sections above ran before the switch, at full clocks by their recorded state, with tight run-to-run ranges, but on a discharging battery, so short clock dips between samples cannot be ruled out. The comparison was run again in full on a 60 W charger (20 V at 3 A), recorded as `306b5a2`, which differs from `10c58bd` only in `bench/run.py`. Its clock state held from start to end.
+One run makes it up, every section on a 60 W charger. The battery fell from 60% before the criterion section to 56% before the comparison, so under load the charger did not quite cover the draw; the recorded clock state held in every section. fusenet's peak RSS is read through GNU time (exact), on both builds.
 
 ### Machine and versions
 
@@ -92,38 +92,319 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 |---|---|
 | Machine | Framework 13, AMD Ryzen AI 9 HX 370: 12 cores (4 Zen 5 and 8 Zen 5c, in two CCXs with their own L3), 24 threads, 91.3 GiB, WD_BLACK SN850X 4 TB NVMe (ext4) |
 | OS | Ubuntu 26.04.1 LTS, Linux 7.0.0-44 |
-| Clocks | amd-pstate-epp, every section under `powerprofilesctl launch -p performance` (governor performance, EPP performance, platform profile performance, boost on, 5.16 GHz highest). Components, pipelining, CPU and memory on a 27 W charger with the battery discharging; the comparison on a 60 W charger |
+| Clocks | amd-pstate-epp, every section under `powerprofilesctl launch -p performance` (governor performance, EPP performance, platform profile performance, boost on, 5.16 GHz highest), 60 W charger |
 | Rust | 1.98.0, release profile of the workspace |
-| fusenet | `10c58bd` (main), recorded as `760d5c1` and `306b5a2` (harness changes only) |
+| fusenet | `a8c3214` (`perf-pass`); `fusenet-base` `51d36e7` |
 | SABnzbd | 4.5.4 (Ubuntu package `sabnzbdplus`), SABCTools 8.2.6 using AVX512VL+VBMI2, par2cmdline-turbo 1.5.0 and unrar 7.20 from `PATH` |
 | NZBGet | 26.3, the self-contained Linux build from nzbget.com, its own shipped config template, unrar 7.20 |
 | rar, unrar | 7.20 |
 | par2cmdline-turbo | 1.5.0, for building the posts and for SABnzbd |
 
-The machine was otherwise idle: no other builds or benchmarks. Each table gives the one-minute load around its runs; in the comparison most of it is the downloaders and the test server themselves.
+Every section started at a one-minute load under 1.0, after the suite waited for it, and no other builds or benchmarks ran. Each table gives the one-minute load around its runs; in the comparison most of it is the downloaders and the test server themselves.
 
 **NZBGet 21.0, the Ubuntu 26.04 package, cannot finish a job.** After a job downloads, it aborts with glibc's `*** buffer overflow detected ***` (signal 6, from `__vsnprintf_chk` inside NZBGet, by gdb), during unpack or, on a post with no archive, after cleanup, and no file leaves its intermediate folder. The comparison uses 26.3, the version of the M4 Max runs in the history.
 
 ### Performance targets
 
-Re-judged against this baseline. Where the suite does not measure a target, the row says so; the M4 Max judgement stays in the history.
+Re-judged against this run. Where the suite does not measure a target, the row says so; the M4 Max judgement stays in the history.
 
 | Target | Measured on fw13 | Verdict |
 |---|---|---|
-| Saturate 1 Gbps (about 115 MB/s) with less than one core for network and decode | 0.098 to 0.101 cores (medians at 1, 20 and 50 connections) at 111.5 MB/s decoded; 0.878 to 0.910 CPU s per GB; 5 runs each, range 0.871 to 0.931 | Met, by a factor of ten. See [CPU at line rate](#cpu-at-line-rate). |
-| yEnc SIMD decode within 25% of rapidyenc | AVX2 decode with CRC: 6.49 GB/s on one 700 KB article (criterion). rapidyenc is not in the suite | Not re-judged. fusenet has no AVX-512 decoder; SABnzbd's SABCTools uses AVX512VL+VBMI2 on this CPU. |
-| PAR2 verify disk-bound on SSD | One 64 MiB file: 0.672 GB/s, 94% of one core's MD5 (0.716 GB/s). 8 files in parallel from memory: 3.79 GB/s. The SN850X reads about 7 GB/s | Not met as stated: one file is bound by MD5 on one core, 8 files by the cores, neither by the disk. Since M14b a clean download hashes while it writes, so verify reads nothing (0.002 s in the clean post). |
-| PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | Missing post, 724 of 13,962 slices lost: fusenet's whole job 66.2 s (66.0 to 67.8), its repair stage 60.0 s, against SABnzbd with turbo at 41.5 s (41.3 to 41.8) for the whole job; 5 runs each | Met at 1.6x by whole job, but **fusenet now loses to turbo**, where on the M4 Max it took 0.41x to 0.60x of turbo's time. The limiter is the GF kernel: see [the missing post](#2-missing-5-of-the-rar-articles-gone). |
-| Resident memory flat, under 200 MB at 50 connections, whatever the NZB size | 50 GB post: peak 63.4 MB (62.1 to 86.9), 62.7 MB over the second half of the run; 5 GB post: 52.9 MB (51.2 to 54.2); 5 runs each | Met. See [Memory](#memory). |
-| Unpack while the post downloads (M12) | Over loopback the download ends in 0.25 s (compressed) or 2.5 s (clean), so there is little to hide the unpack in: 6.6 s and 0.8 s after the last article. The paced-link runs are not in the suite's default recipe | Not re-judged on a paced link (`--slow` runs it). |
+| Saturate 1 Gbps (about 115 MB/s) with less than one core for network and decode | 0.078 to 0.081 cores (medians at 1, 20 and 50 connections) at 111.5 MB/s decoded; 0.697 to 0.730 CPU s per GB; 5 runs each, range 0.691 to 0.752. `fusenet-base`, interleaved: 0.109 to 0.116 cores | Met, by a factor of twelve. See [CPU at line rate](#cpu-at-line-rate). |
+| yEnc SIMD decode within 25% of rapidyenc | AVX-512 decode with CRC: 14.8 GB/s on one 700 KB article (criterion), twice the AVX2 kernel's 7.45 GB/s. rapidyenc is not in the suite | Not re-judged. fusenet now decodes with AVX-512 on this CPU, as SABnzbd's SABCTools does. |
+| PAR2 verify disk-bound on SSD | One 64 MiB file through the page cache: 5.4 GB/s on one thread. 8 files in parallel from memory: 13 GB/s. The SN850X reads about 7 GB/s | Met for many files; one file reaches 77% of the disk's rate on one thread. No row reads from the disk itself. A download now hashes what it writes even when articles are missing, so verify read nothing of the clean or the missing post (0.00 s and 0.10 s, the second being the scan of the PAR2 volumes). |
+| PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | Missing post, 724 of 13,962 slices lost: fusenet's whole job 17.9 s (17.7 to 18.8), its repair stage 13.8 s, against SABnzbd with turbo at 41.2 s (41.0 to 43.2) for the whole job; 5 runs each | Met: the whole job takes 0.43x of SABnzbd's, which repairs with turbo. At 10c58bd fusenet took 1.6x. See [the missing post](#2-missing-5-of-the-rar-articles-gone). |
+| Resident memory flat, under 200 MB at 50 connections, whatever the NZB size | 50 GB post: peak 32.2 MB (31.7 to 32.5); 5 GB post: 24.5 MB (24.3 to 24.7); 5 runs each | Met. See [Memory](#memory). |
+| Unpack while the post downloads (M12) | Over loopback the download ends in 0.26 s (compressed) or 2.46 s (clean): 6.3 s and 0.5 s after the last article. The paced-link runs are not in the suite's default recipe | Not re-judged on a paced link (`--slow` runs it). |
 | RAR decompression within 1.5x of unrar | criterion only (below); unrar is not in the suite | Not re-judged. |
 | Startup to first byte under 2 s for a 100k-segment NZB | Not in the suite | Not re-judged. |
 
 ### End-to-end comparison
 
-The recipe is in [What it runs](#what-it-runs). 20 connections, the server's cache filled by the warmup, every output checked by SHA-256 (all 60 runs right), runs interleaved with the first downloader rotating each round. Times are seconds, median and range of 5 runs. The stage columns are each downloader's own account from its median run and are not comparable across tools. Section run 2026-12-03 17:18 to 17:56 local time.
+The recipe is in [What it runs](#what-it-runs). 20 connections, the server's cache filled by the warmup, every output checked by SHA-256 (all 80 runs right), runs interleaved with the first downloader rotating each round. Times are seconds, median and range of 5 runs. The stage columns are each downloader's own account from its median run and are not comparable across tools. Section run 2026-12-04 12:19 to 13:04 local time.
 
 #### 1. clean (10 GB stored RAR)
+
+| | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
+|---|---|---|---|---|---|---|
+| fusenet | **3.0** (2.8 to 3.1) | 0.5 (0.4 to 0.6) | **12** (12 to 13) | **18** (18 to 19) | 13,963 | download 2.46, verify 0.00, extract 0.14, unpacked while downloading |
+| fusenet-base | 3.2 (2.9 to 3.4) | 0.8 (0.5 to 1.1) | 31 (30 to 31) | 64 (64 to 65) | 13,963 | download 2.45, verify 0.00, extract 0.36, unpacked while downloading |
+| SABnzbd | 6.9 (6.6 to 6.9) | | 16 (15 to 16) | 272 (215 to 340) | 13,974 | download 3, post-processing 2 (Quick Check, Direct Unpack) |
+| NZBGet | 12.7 (12.4 to 12.7) | | 112 (112 to 115) | 20 (20 to 20) | 13,963 | download 7, unpack 4 |
+
+Load 3.5 to 6.5. fusenet takes 44% of SABnzbd's time, 77% of its CPU and 7% of its memory. Against its base it uses 39% of the CPU and 29% of the memory; the wall times overlap. The download is 10 GB in 2.46 s, about 4.1 GB/s, on both builds: its limiter is the writer thread, 95% busy on one core in the profiles the streaming change took (`2753d44`). fusenet hashes every slice as it writes it, so verify reads nothing; SABnzbd's Quick Check does not hash the data. The 12 CPU s are not profiled at `a8c3214`. By arithmetic, the lane MD5 (7.12 GB/s a core) and the AVX-512 decode (14.8 GB/s) cost about 1.4 s and 0.7 s for 10 GB, so most of the rest is inferred to be kernel work that moves the 10 GB several times: socket reads, writes, the read-back of each slice from the page cache for its hash, and the extract's copy out of the stored volumes.
+
+#### 2. missing (5% of the RAR articles gone)
+
+| | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
+|---|---|---|---|---|---|---|
+| fusenet | **17.9** (17.7 to 18.8) | 15.9 (15.7 to 16.8) | **164** (161 to 175) | **28** (28 to 28) | 14,703 | download 2.10, verify 0.10, repair 13.80, extract 1.50 |
+| fusenet-base | 66.3 (65.9 to 66.4) | 64.2 (63.8 to 64.3) | 1115 (1105 to 1116) | 338 (337 to 338) | 14,703 | download 2.15, verify 1.74, repair 60.13, extract 1.91 |
+| SABnzbd | 41.2 (41.0 to 43.2) | | 473 (469 to 478) | 845 (755 to 956) | 15,110 | download 3, post-processing 37 |
+| NZBGet | 40.8 (40.5 to 41.1) | | 399 (390 to 399) | 47 (47 to 48) | 14,706 | download 5, par 28, repair 25, unpack 4 |
+
+Load 9.1 to 14.4, from the repairs themselves. fusenet takes 44% of NZBGet's time, 41% of its CPU and 60% of its memory. Against its base the job is 3.7 times faster at a seventh of the CPU and a twelfth of the memory. SABnzbd and NZBGet tie on time (their ranges overlap), as at 10c58bd.
+
+Repair is 77% of the job. Its arithmetic: 724 rebuilt slices, each a sum over 13,962 source slices of 716,800 bytes, is about 7.2 TB of multiply-add. In 13.8 s on 12 threads that is about 44 GB/s a thread, 38% of the GFNI kernel's 115 GB/s in criterion (32 sources of 16 KiB, in cache). The repair was not profiled after the change, so what takes the rest (reading the 10 GB of sources, the passes a 6 MiB working set implies) is not measured. fusenet's peak memory is now the download's: the repair's working set is about 6 MiB.
+
+#### 3. compressed (4 GB of text, RAR5 `-m3`)
+
+| | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
+|---|---|---|---|---|---|---|
+| fusenet | **6.6** (6.5 to 6.9) | 6.3 (6.3 to 6.7) | **14** (13 to 14) | **49** (49 to 49) | 1,529 | download 0.26, verify 0.01, extract 6.27, unpacked while downloading |
+| fusenet-base | 6.8 (6.6 to 6.8) | 6.5 (6.4 to 6.5) | 16 (15 to 16) | 95 (94 to 95) | 1,529 | download 0.25, extract 6.45, unpacked while downloading |
+| SABnzbd | 11.9 (11.9 to 11.9) | | 25 (25 to 25) | 650 (645 to 652) | 1,536 | download 0, post-processing 0 (Direct Unpack) |
+| NZBGet | 13.2 (13.2 to 13.4) | | 36 (35 to 36) | 53 (53 to 54) | 1,529 | download 1, unpack 11 |
+
+Load 1.5 to 5.4. fusenet takes 56% of SABnzbd's time, 54% of its CPU and 91% of NZBGet's memory. Against its base, CPU and memory are lower (ranges apart) and the wall times overlap. Over loopback the download ends in 0.26 s, so the job is the RAR5 decode of 4 GB: about 640 MB/s of output. Not profiled at full clocks here; the M4 Max analysis in the history puts the limit on the calling thread, which copies matches and writes while two helpers decode symbols (inferred to hold here).
+
+#### 4. large (50 GB, ten 5 GB files, no archive)
+
+| | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
+|---|---|---|---|---|---|---|
+| fusenet | **23.5** (23.4 to 23.5) | 0.0 (0.0 to 0.0) | **29** (29 to 29) | **21** (20 to 21) | 69,760 | download 23.43 |
+| fusenet-base | 23.6 (23.5 to 23.7) | 0.0 (0.0 to 0.0) | 32 (32 to 32) | 42 (39 to 50) | 69,760 | download 23.57 |
+| SABnzbd | 26.0 (25.9 to 26.2) | | 34 (34 to 36) | 258 (244 to 278) | 69,760 | download 24, post-processing 0 |
+| NZBGet | 41.4 (41.2 to 42.0) | | 251 (245 to 253) | 26 (26 to 26) | 69,760 | download 40 |
+
+Load 8.2 to 12.1. fusenet is 10% faster than SABnzbd (the ranges are apart), at 84% of its CPU and 80% of NZBGet's memory. Both fusenet builds run at about 2.1 GB/s and their wall times overlap, close to the rate the test server reaches when it generates and encodes every article on request ([Memory](#memory): 2.3 to 2.6 GB/s at 50 connections with nothing else to do), so the test server is the shared limiter (inferred). NZBGet spends 251 CPU s downloading at about 1.25 GB/s; why is inside a black box. The base's 42 MB is its real peak: the 114 MB of the 10c58bd baseline was the harness's own memory (see [What it runs](#what-it-runs)).
+
+#### Against the goal
+
+The pass's goal: fusenet better than both SABnzbd and NZBGet in wall time, CPU and peak memory on every post, every run of fusenet better than every run of both. Each cell gives fusenet's median against the better of the two. The project's older goal, at least as fast as SABnzbd with lower peak memory, is inside it.
+
+| Scenario | Wall time | CPU | Peak memory |
+|---|---|---|---|
+| clean | Met: 3.0 s against SABnzbd's 6.9 s | Met: 12.1 s against SABnzbd's 15.6 s | Met: 18.4 MB against NZBGet's 19.8 MB |
+| missing | Met: 17.9 s against NZBGet's 40.8 s | Met: 164 s against NZBGet's 399 s | Met: 28.3 MB against NZBGet's 47.1 MB |
+| compressed | Met: 6.6 s against SABnzbd's 11.9 s | Met: 13.5 s against SABnzbd's 25.3 s | Met: 48.7 MB against NZBGet's 53.4 MB |
+| large | Met: 23.5 s against SABnzbd's 26.0 s | Met: 28.8 s against SABnzbd's 34.5 s | Met: 20.9 MB against NZBGet's 26.1 MB |
+
+At 10c58bd seven of these twelve cells failed. Three margins are thin:
+
+- **Clean peak memory, 7%.** fusenet 18.4 MB (17.8 to 19.1) against NZBGet's 19.8 MB (19.7 to 20.4): 0.6 MB between fusenet's worst run and NZBGet's best. NZBGet's peak is sampled every 0.2 s and can miss a short peak, fusenet's is exact, so the error favours NZBGet. The limiter is fixed cost. A split at 18.8 MB (heaptrack, `smaps` at the peak, before the runtime's thread cap): 7.8 MB of file-backed pages (3.9 MB of fusenet's code, 1.9 MB libc, 0.7 MB libm), 5.2 MB for the 20 connections' 256 KiB chunks, 1.3 MB of NNTP read buffers, 0.7 MB for the NZB, and the rest arenas and thread stacks. The two cuts that would widen it each cost CPU on the large post: 128 KiB chunks saved 1.9 MB here and cost 2.2 CPU s there, and 32 KiB read buffers saved 0.5 MB and cost 0.8 CPU s, both with ranges apart.
+- **Clean CPU, 23%.** fusenet 12.1 s (11.8 to 12.6) against SABnzbd's 15.6 s (15.4 to 15.9): 2.9 s apart worst to best. fusenet computes the MD5 and CRC32 of all 10 GB and SABnzbd computes neither. The limiter, inferred from the arithmetic above and not profiled at this commit, is kernel work moving the 10 GB, not the hashing.
+- **Compressed peak memory, 9%.** fusenet 48.7 MB (48.7 to 49.1) against NZBGet's 53.4 MB (53.2 to 54.1): 4.1 MB apart. The limiter is the RAR5 dictionary window, 32 MiB of the 51 MB a split found before the thread cap and the shorter RAR5 batches; the rest is the fixed cost above and the RAR5 symbol batches (1.6 MB then, about half now). Anonymous memory reaches 45 MB by the end of the download (250 ms) and stays flat, so freeing the connections' memory after the download would not lower the peak.
+
+The other nine cells are apart by at least 10%: the next thinnest is large wall time, 23.5 s against SABnzbd's 26.0 s, where both are near the test server's rate.
+
+### Pipelining
+
+`pipeline_depth` keeps up to that many `BODY` requests outstanding on one connection (RFC 3977 section 3.5). The default stays 1. One connection, 150 articles of 716,800 bytes (107.5 MB) from `serve --latency-ms RTT`, depths interleaved within each of 5 rounds; load 0.99 at the start, 0.09 at the end. MB/s, median of 5 runs and the range:
+
+| RTT | depth 1 | depth 2 | depth 4 | depth 8 | depth 16 |
+|---|---|---|---|---|---|
+| 0 ms | 372 (337 to 387) | 415 (409 to 437) | 430 (403 to 439) | 422 (392 to 430) | 439 (409 to 441) |
+| 20 ms | 29.0 (28.9 to 29.2) | 55.6 (55.0 to 56.1) | 102 (99 to 105) | 163 (160 to 172) | 232 (230 to 239) |
+| 100 ms | 6.84 (6.80 to 6.85) | 13.6 (13.5 to 13.6) | 26.2 (26.1 to 26.5) | 49.9 (48.9 to 51.6) | 84.3 (83.3 to 99.9) |
+
+- Over a round trip the limiter is the round trip: one request in flight moves 716,800 bytes per 100 ms, 7.2 MB/s at most, and the table shows 6.84. Each doubling of the depth nearly doubles the rate until the fixed cost of the job (login and setup, two round trips at every depth) shows. At depth 16 over 100 ms the 150 articles take only 9.4 round trips of their own, so it reaches 73% of its ideal 115 MB/s.
+- At 0 ms the client is not the limiter. The test server encodes each article on request in one session on one core, which the M4 Max profile measured; not profiled again here (inferred).
+
+### CPU at line rate
+
+A 6 GB synthetic post at `--rate 115MB/s`, `--download-only`, 1, 20 and 50 connections, both builds interleaved, 5 runs each; load 0.09 at the start, 0.60 at the end. CPU is the process's own from `wait4`.
+
+| Connections | Build | Decoded MB/s | CPU s per GB, median (range) | Cores, median (range) | Peak RSS MB |
+|---|---|---|---|---|---|
+| 1 | fusenet | 111.5 | 0.697 (0.693 to 0.727) | 0.078 (0.077 to 0.081) | 9.4 (9.4 to 9.6) |
+| 1 | fusenet-base | 111.5 | 1.038 (0.976 to 1.074) | 0.116 (0.109 to 0.120) | 10.0 (9.6 to 10.3) |
+| 20 | fusenet | 111.5 | 0.730 (0.691 to 0.740) | 0.081 (0.077 to 0.082) | 9.8 (9.7 to 10.1) |
+| 20 | fusenet-base | 111.5 | 1.005 (0.981 to 1.029) | 0.112 (0.109 to 0.115) | 10.2 (10.0 to 10.3) |
+| 50 | fusenet | 111.5 | 0.719 (0.695 to 0.752) | 0.080 (0.077 to 0.084) | 9.7 (9.7 to 10.0) |
+| 50 | fusenet-base | 111.5 | 0.982 (0.878 to 1.011) | 0.109 (0.098 to 0.113) | 10.1 (9.6 to 10.7) |
+
+- The limiter is the rate limit, by design: the limit counts bytes on the wire, so 115 MB/s of yEnc is 111.5 MB/s of file. The CPU it costs does not change with the connection count; the ranges of each build's three rows overlap.
+- fusenet uses 27% to 33% less CPU per GB than its base, with the ranges apart at every connection count. Not profiled. A download-only job hashes nothing, so the changes on this path are the AVX-512 yEnc decoder, the 256 KiB chunks and the runtime's four threads.
+- The base read 0.98 to 1.04 CPU s per GB here and 0.88 to 0.91 in the 10c58bd baseline with the same crates; why the two days differ was not found. Within this run the two builds are interleaved, so the gap between them holds.
+- Peak RSS is about 10 MB on both builds, against 36.5 MB in the 10c58bd baseline: that was the harness's own peak, which its `wait4` reported. The level over the second half of a run is about 11 MB. It is the process tree sampled every 0.2 s, which now includes GNU time, which is why it reads above the exact peak (inferred).
+
+### Memory
+
+5 GB and 50 GB synthetic posts, 50 connections, unthrottled, `--download-only`, 5 runs each; load 0.60 at the start, 3.72 at the end. Peak RSS is fusenet's high-water mark through GNU time; the second-half level is the median of the 0.2 s samples over the second half of each run.
+
+| Post | Peak RSS MB | Second-half level MB | Decoded MB/s | CPU s per GB | Cores |
+|---|---|---|---|---|---|
+| 5 GB | 24.5 (24.3 to 24.7) | 26.1 (25.8 to 26.3) | 2,611 (2,521 to 2,645) | 0.510 | 1.33 |
+| 50 GB | 32.2 (31.7 to 32.5) | 32.6 (32.0 to 33.0) | 2,309 (2,297 to 2,382) | 0.551 | 1.27 |
+
+The target holds with room to spare: the level is close to flat from the 5 GB post to the 50 GB one, and the worst run of 10 peaked at 32.5 MB. An article no longer has a buffer of its own: each connection decodes into one 256 KiB chunk, so memory does not grow with article size or pipeline depth. The 10c58bd baseline read 52.9 and 63.4 MB here through the harness's `wait4`, whose floor was the harness's peak; this section has no `fusenet-base`, so how much of the drop is the code is shown only by the comparison, where the base was interleaved. The rate, 2.3 to 2.6 GB/s, is set by the test server, which generates and encodes every article on request on 8 threads, while fusenet used 1.3 cores (inferred from the CPU split, not profiled).
+
+### Component numbers
+
+`cargo bench` of the workspace's `[[bench]]` targets, one run of each (criterion's own sampling); load 0.93 at the start, 1.42 at the end. Median and criterion's 95% confidence interval of the median; throughput at the median. The last column is the same benchmark in the [10c58bd baseline](#10c58bd-component-numbers), where it existed.
+
+| Benchmark | Median | 95% CI | Throughput | At 10c58bd |
+|---|---|---|---|---|
+| yEnc decode with CRC, 700 KB article, AVX-512 | 50.0 µs | 49.99 to 50.02 µs | 14.8 GB/s | |
+| same, AVX2 | 99.3 µs | 99.3 to 99.4 µs | 7.45 GB/s | 114 µs |
+| same, SSSE3 | 107 µs | 106.5 to 106.6 µs | 6.94 GB/s | 122 µs |
+| same, SSE2 | 416 µs | 415.9 to 416.3 µs | 1.78 GB/s | 494 µs |
+| same, scalar | 643 µs | 642.9 to 646.0 µs | 1.15 GB/s | 790 µs |
+| NNTP BODY + yEnc, 32 articles, 1 connection | 4.88 ms | 4.795 to 4.927 ms | 4.85 GB/s | 7.27 ms |
+| same, 8 connections | 14.6 ms | 14.53 to 14.76 ms | 13.0 GB/s | 15.4 ms |
+| NNTP BODY into `DiscardBody`, 1 connection | 16.1 ms | 15.74 to 16.33 ms | 1.47 GB/s | 17.1 ms |
+| GF `mul_acc`, 256 KiB, GFNI | 4.03 µs | 4.030 to 4.034 µs | 65.0 GB/s | |
+| same, AVX2 | 7.97 µs | 7.973 to 7.977 µs | 32.9 GB/s | 9.15 µs |
+| same, SSSE3 | 16.2 µs | 16.17 to 16.18 µs | 16.2 GB/s | 18.6 µs |
+| same, scalar | 75.5 µs | 75.51 to 75.56 µs | 3.47 GB/s | 84.7 µs |
+| GF `mul_acc_many`, 32 sources of 16 KiB, GFNI | 4.57 µs | 4.567 to 4.573 µs | 115 GB/s | |
+| same, AVX2 | 17.0 µs | 16.97 to 16.99 µs | 30.9 GB/s | |
+| GF `mul_acc`, 64 MiB, GFNI | 3.62 ms | 3.613 to 3.626 ms | 18.5 GB/s | |
+| same, AVX2 | 3.87 ms | 3.864 to 3.871 ms | 17.4 GB/s | 3.34 ms |
+| PAR2 verify, one 64 MiB file, 1 MiB slices, through the page cache | 12.4 ms | 12.41 to 12.49 ms | 5.40 GB/s | 99.9 ms |
+| same, from memory | 10.1 ms | 10.04 to 10.08 ms | 6.67 GB/s | 98.8 ms |
+| PAR2 verify, 8 files of 64 MiB, in parallel, from memory | 5.15 ms | 5.066 to 5.197 ms | 13.0 GB/s | 17.7 ms |
+| Slice checksums, 64 slices of 1 MiB, one thread, in lanes | 9.42 ms | 9.408 to 9.442 ms | 7.12 GB/s | |
+| same, one slice at a time | 85.8 ms | 85.75 to 86.15 ms | 0.782 GB/s | |
+| MD5, 64 MiB, one thread, the `md-5` crate | 81.6 ms | 81.58 to 81.62 ms | 0.822 GB/s | 93.7 ms |
+| CRC32, 64 MiB, one thread | 1.21 ms | 1.199 to 1.221 ms | 55.3 GB/s | 1.28 ms |
+| PAR2 scan, 64 recovery packets of 1 MiB | 8.33 ms | 8.318 to 8.343 ms | 8.06 GB/s | 97.9 ms |
+| PAR2 plan + repair, 256 MiB, 13 of 256 slices | 83.4 ms | 82.68 to 84.71 ms | 3.22 GB/s | 56.9 ms |
+| same, verify + plan + repair + verify | 107 ms | 103.5 to 108.5 ms | 2.52 GB/s | 197 ms |
+| RAR 5.0 unpack, pages-64MiB | 12.2 ms | 12.17 to 12.34 ms | 5.49 GB/s | 12.7 ms |
+| RAR 5.0 unpack, text | 468 µs | 465.7 to 468.7 µs | 0.641 GB/s | 507 µs |
+| RAR 5.0 unpack, text-m1 | 528 µs | 526.1 to 530.5 µs | 0.568 GB/s | 591 µs |
+| RAR 5.0 unpack, x86-e8e9 | 681 µs | 680.1 to 684.3 µs | 0.294 GB/s | 763 µs |
+| RAR 5.0 unpack, audio-delta | 874 µs | 869.1 to 879.8 µs | 0.378 GB/s | 971 µs |
+| RAR 5.0 unpack, solid-mixed | 3.77 ms | 3.759 to 3.783 ms | 1.07 GB/s | 4.27 ms |
+| Engine download, 128 MiB over loopback, 1 connection | 39.2 ms | 37.58 to 40.30 ms | 3.42 GB/s | 46.6 ms |
+| same, 4 connections | 21.6 ms | 21.35 to 21.72 ms | 6.22 GB/s | 24.9 ms |
+| same, 16 connections | 25.1 ms | 24.65 to 25.81 ms | 5.36 GB/s | 30.8 ms |
+| same, 50 connections | 29.3 ms | 28.85 to 29.47 ms | 4.59 GB/s | 38.2 ms |
+
+`report` lists all 58, including the 16 KiB-chunk decode rows (within 6% of one chunk), the 16 KiB `mul_acc` rows and the other `mul_acc_many` shapes.
+
+- **Read the last column with care.** The MD5 and CRC32 rows run the same crates as at 10c58bd (`Cargo.lock` is unchanged) and are 13% and 5% faster here. That run was on a 27 W charger with the battery discharging, so its clocks were likely lower (inferred). A change of less than about 15% in that column is not shown to come from the code.
+- The GFNI kernel is twice the AVX2 one on one source (65.0 against 32.9 GB/s), and 3.7 times when it adds 32 sources into a tile held in registers (115 against 30.9 GB/s). From 64 MiB both are bound by memory and within 7% of each other.
+- One file's verify runs at 94% of the lane MD5's rate on one thread (6.67 against 7.12 GB/s, from memory), so the hashing in lanes is its limiter.
+- **PAR2 plan + repair of 13 slices is 47% slower than at 10c58bd** (83.4 against 56.9 ms). That bench called repair from outside the rayon pool, beside 24 pool threads, which the engine never does, and the code of `a8c3214` paid for it most. Run inside a pool, as the engine runs it, `a8c3214`'s code is not slower than 10c58bd's; see [Small repairs](#small-repairs-after-the-pass), which also makes small repairs a third faster. The whole repair of the missing post is 4.4 times faster.
+- `DiscardBody` is slower than decoding (1.47 against 4.85 GB/s). It finds the end of the article one byte at a time in scalar code, where the yEnc sink finds it with SIMD, so this row measures that test helper, not the cost of the NNTP framing as the bench's doc comment says. Only tests and this bench use `DiscardBody`.
+- The engine download peaks at 4 connections (6.22 GB/s) and falls by a quarter at 50 (4.59 GB/s). Not profiled; the server, the engine and the writes share 12 cores in one process.
+
+## The performance pass (2026-12-03 to 12-04)
+
+The goal was fusenet better than SABnzbd 4.5.4 and NZBGet 26.3 in every speed and resource metric of the comparison on fw13: wall time, CPU and peak memory on all four posts, with ranges apart. At the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03) seven of the twelve cells failed: clean CPU and memory; missing wall time, CPU and memory; compressed memory; and large memory. The [final run](#against-the-goal) meets all twelve.
+
+Workers took one area each (repair, hashing, verify, copies, memory, then margins), each on its own branch, and the lead merged them into `perf-pass`. `git log --first-parent 51d36e7..a8c3214` lists the merges, and each perf commit's body gives its measurement. Every attempt, kept or reverted, is a row of `~/fusenet-bench/perf-pass/decisions.tsv` on fw13, with the A/B result files beside it. Those A/B runs interleaved the branch with `51d36e7` or with the branch's base, usually 5 rounds, on a machine the workers shared at loads of 2 to 38. CPU and peak memory hold up under that load; wall times spread, so the per-change wall times below are weaker evidence than the final run.
+
+### Repair: GFNI, many sources at once, a 6 MiB working set
+
+At 10c58bd, 86% of the repair's samples were in the AVX2 GF kernel, while par2cmdline-turbo ran `vgf2p8affineqb` on 512-bit registers. Four commits changed that:
+
+- `071aa48` multiplies with `gf2p8affineqb` on 512-bit vectors where the CPU has GFNI and AVX-512BW. Buffers are kept in a split layout (each 128-byte block as its 64 low bytes, then its 64 high bytes), so no shuffle runs per multiply. `mul_acc_many` adds up to 32 sources into a 512-byte tile of the destination held in registers, so a row is loaded and stored once per batch of 64 source slices, not once per slice. The solve runs in place, and a pass aims for 6 MiB of rows and batches so the rows stay in L3. The kernel adds 32 sources of 16 KiB at 80.7 GiB/s against AVX2's 13.2 (criterion, load 3). The repair example on a copy of the damaged 10 GB set went from 99.9 s and 1,134 CPU s to 22.0 s and 263 CPU s, and its peak RSS from 276 MB to 28 MB. Working-set sizes in 3 interleaved rounds: 6 MiB 212.5 CPU s, 16 MiB 263.4, 48 MiB 305.4.
+- `6ef1413` hands sources to the GFNI kernel in place: 6% fewer instructions.
+- `c95e16c` checks repaired files again in parallel.
+- `f863491` gives the post-processing pool one thread per physical core, from Linux's CPU topology. On the missing post, 5 rounds: CPU 233 s (231 to 244) against 375 s (367 to 388), wall 24.3 s against 24.5 s (ranges overlap), peak RSS 77 MB against 88 MB.
+
+The whole missing post at the repair merge, 5 rounds at load 13 to 25: 25.1 s (23.5 to 28.2) against 76.5 s (76.4 to 78.0) for `51d36e7`, 222 CPU s against 1,209, 80 MB against 338 MB. In the final run the repair stage fell from 60.1 s to 13.8 s.
+
+### Hashing while writing: MD5 in SIMD lanes
+
+At 10c58bd, MD5 was about half the clean post's CPU samples. One MD5 is a serial chain, so the change hashes many slices side by side, one per vector lane:
+
+- `f8d0be6` sends slices to the pool eight at a time and runs their MD5s in SSE2 lanes. `b0fb377` adds 16 lanes with AVX2 and 32 with AVX-512, chosen at run time. Checksums of 64 slices of 1 MiB on one core: 0.70 GiB/s one at a time, 1.99 GiB/s in 8 lanes, 2.17 against 0.55 GiB/s in 32 lanes under load. The final criterion run gives 7.12 against 0.782 GB/s.
+- `efdc77e` stops the writer from waiting on a file's last batch: under load that wait drained every connection's buffers. The clean post, 5 rounds at load 14 to 25: 15.2 CPU s (14.8 to 27.0) against 36.8 s (34.8 to 43.4) for `51d36e7`.
+- `4e09684` builds the lanes' message words with an AVX-512 transpose of 16 blocks, which had taken as many samples as the compression: the batched checksums went from 16.57 ms to 12.64 ms, 24% less.
+- `57d7e73` reads 8 KiB of each lane's slice at a time into one of two kept 256 KiB buffers. It had been 2.8 million `pread` calls of 3.75 KiB on the clean post, about a tenth of its CPU in system calls alone. Clean CPU 14.0 s (12.8 to 14.3) against 14.7 s (13.8 to 15.2), 5 interleaved single runs. One kept buffer per concurrent batch cost 1.5 MB of peak, hence the cap at two.
+
+### Verify: holed files keep their hashes
+
+- `5e70f68` keeps a file's slice hashes when articles are missing: the few slices with holes are hashed from the finished file, where a hole reads as zeros, as it will to verification. Before, one hole made verification read the whole file. On the missing post, verify fell from 1.88 s (1.86 to 1.89) to 0.85 s (0.68 to 1.46).
+- `b3fb4af` makes verification read slices in lane batches at their offsets, through buffers under 128 KiB, and `50bd32e` scans the PAR2 files side by side: verify 0.49 s against 0.68 s, and the repair stage, which verifies the files it repaired, 59.9 s against 70.0 s at that base.
+- `97d0d7f` hashes a PAR2 volume's recovery packets up to 32 at a time while it is scanned. The largest volume, 370 MB, had bound the stage at half a second. Verify 0.11 s (0.11 to 0.12) against 0.50 s (0.48 to 0.52).
+
+The final run's verify stage on the missing post is 0.10 s, against 1.74 s for `51d36e7`. Every buffer on the pool stays under 128 KiB, or is kept rather than freed, because freeing one of 128 KiB or more raises glibc's mmap threshold, after which each thread's arena keeps the large buffers it frees.
+
+### yEnc: AVX-512 decode
+
+`879cac8` decodes with AVX-512 where the CPU has BW and VBMI2: the compares land in mask registers and `vpcompressb` packs a 64-byte block. It takes and refuses exactly the blocks the AVX2 kernel does, and the differential tests hold it to the scalar decoder. Criterion under load: 7.3 GiB/s against AVX2's 3.5 GiB/s; the final run gives 14.8 against 7.45 GB/s. On the 50 GB post, 4 interleaved pairs: user CPU 33.4 s to 19.8 s, and decode fell from about 40% of the samples to 21%; system CPU swung from 22 to 68 s with page-cache reclaim under other jobs, so the whole-job total was not resolved there. With the stored-entry change below, 5 rounds at load 6 to 12: clean CPU 36 s (35 to 37) to 33 s (33 to 34), large 38 s to 30 s (30 to 34).
+
+### Stored entries: 256 KiB reads
+
+`00a2259` copies a stored entry 256 KiB at a time straight from the volume into the output, with one seek per part. Each 64 KiB had cost a seek, a read and two copies. The rar crate alone extracting the 10 GB stored post, 5 interleaved runs at load 20 to 30: user CPU 0.49 s to 0.15 s, user plus system 3.34 s to 1.71 s, lower in every pair. In the clean job, `strace` counts 30,000 reads and no `lseek` calls, where there were 145,000 of each. The whole-job A/B at that load could not resolve it.
+
+### Memory: articles stream to disk through a 256 KiB chunk
+
+`2753d44`, on the windowed yEnc decoder of `ce95e00`, decodes each article off the socket into one 256 KiB chunk per connection. Each full chunk goes to the file's writer, which writes it and sends it back. The pool of 3 article buffers per connection (61 buffers of up to 1 MiB at 20 connections, 43 MB of the clean post's 65 MB peak in heaptrack) is gone. Against `73cbb72`, 5 rounds each: peak RSS 54 MB to 19 MB (clean), 86 MB to 50 MB (compressed), 39 MB to 21 MB (large). It cost CPU, a hand-off per 256 KiB instead of per article: clean 13 s to 15 s, large 29 s to 34 s. Wall times showed no measurable difference except large, 26.8 s to 27.1 s. Chunk shapes tried: 64 KiB times 2 and times 8, 128 KiB times 1 and times 2, 256 KiB times 1 and times 2, and 512 KiB. On an 8 GB post bound by the test server, one 256 KiB chunk cost the least CPU of the shapes with one 128 KiB, one 256 KiB, two 256 KiB or one 512 KiB chunk (5.34 CPU s against 5.38 to 5.86), and 64 KiB writes cost the writer about 20% more. Pieces end on 256 KiB boundaries of the file, so the page cache takes whole, aligned writes.
+
+### Threads and RAR5 batches
+
+- `5a0086a` runs the async runtime on at most four threads, not one per hardware thread (24 on fw13). Each idle thread had a stack and, once it allocated, a glibc arena. Clean peak RSS 18.1 MB (17.9 to 18.6) against 18.9 MB (18.0 to 19.1), compressed 49.7 MB against 50.1 MB, CPU and wall within noise; 5 interleaved single runs.
+- `b3a236a` halves the RAR5 symbol batches. A batch held up to 8,192 commands and 32 KiB of literals, about 226 KiB, and a decoder keeps about seven. Compressed peak RSS 49.3 MB (49.1 to 49.9) against 50.0 MB (49.7 to 50.3).
+
+These two, with the MD5 transpose and the 8 KiB lane reads, made the margins merge. Against `00826b8`, 5 rounds at load about 2: clean CPU 12.95 s (12.77 to 13.24) against 14.41 s (14.03 to 14.53), clean peak RSS 17.9 MB against 18.6 MB, compressed 48.7 MB against 50.1 MB.
+
+### Small repairs (after the pass)
+
+Branch `perf-small-repair` on `2db14ef`, after the criterion table above showed a 13-slice repair 47% slower than at 10c58bd. The repair bench now times three shapes on the same 256 MiB, and calls repair on a thread of its own pool, as the engine does (`9197efa`).
+
+**The regression was mostly the bench.** It called repair from the main thread beside the global pool's 24 threads: 25 threads on 24 CPUs, so each serial step of a repair (opening, reading, writing) ran while idle workers spun on its CPU. The pass's repair runs about 1,200 rounds of the pool for this repair (24 passes, 44 solve stripes each), where 10c58bd's ran about 20, so it lost most. 13 of 256 slices, 3 interleaved runs: `2db14ef` 86.2 ms called from outside a pool and 53.0 ms inside a pool of 12 threads (the engine's on fw13); 10c58bd 55.9 ms outside and 58.5 ms inside a pool of 24 (its engine's then).
+
+Phase timers then found three limits in small repairs, each fixed in its own commit:
+
+- `1f4be02`: the solve ran stripes of 1 KiB of every row, a round of the pool each, sized for the 724 rows of the missing post: 1,056 rounds and 24 of 86 ms for 13 rows. A stripe now holds up to 512 KiB of all rows, at least 1 KiB of each, so 512 rows or more solve as before.
+- `3d27f01`: one thread read every surviving slice, 256 MiB at 8 to 11 GB/s, 23 to 32 ms of a 13-slice repair. Readers now read at an offset through a shared handle (`ReadAt`), and the pool reads a batch's 64 slices side by side. Repair holds the readers of one batch's files, at most 64, where it held one; the engine's reader names itself when a read fails.
+- `0fedef7`: with 13 rows on 12 threads, each batch's sum took two rounds of a whole row. Below twice as many rows as threads, rows are cut into 8 KiB pieces; with more, nothing changes.
+
+criterion, inside a pool of the engine's size for each build (24 threads at 10c58bd, 12 after), median of 3 interleaved runs, the range in parentheses:
+
+| Benchmark | 10c58bd | 2db14ef | `0fedef7` |
+|---|---|---|---|
+| plan + repair, 13 of 256 slices of 1 MiB | 58.5 ms (52.6 to 58.6) | 53.8 ms (50.8 to 54.7) | **38.3 ms** (36.7 to 39.6) |
+| same, verify + plan + repair + verify | 195.8 ms (194.7 to 196.7) | 81.2 ms (80.9 to 82.9) | **64.9 ms** (64.7 to 65.9) |
+| plan + repair, 13 of 4096 slices of 64 KiB | 42.1 ms (40.6 to 42.4) | 36.8 ms (35.3 to 37.6) | **24.3 ms** (23.8 to 24.5) |
+| plan + repair, 64 of 1024 slices of 256 KiB | 126.8 ms (106.4 to 127.0) | 87.3 ms (81.0 to 91.5) | 89.1 ms (86.6 to 100.6) |
+
+The large repair is unchanged: the missing post against `2db14ef`, 5 interleaved rounds at load 7.5 to 10.2, took 19.2 s (17.8 to 23.3) against 19.1 s (18.0 to 23.3), 179 CPU s against 178, and 28 MB peak against 28 MB, all outputs right. What limits a small repair now is the sum of each batch into the rows (each row's task pulls the batch from L3, about 270 GB/s across 12 threads against 74 GB/s on one) and the serial writes of each pass, 5 to 15 ms on ext4.
+
+### Tried and reverted
+
+- **An AVX-512 transpose before the lane MD5, first version.** No gain: the stalls were cache misses on the first load of each lane, not instructions. The later version, which loads each slice's block as one vector, was kept (`4e09684`).
+- **Repair tiling and batch sizes.** Tiles of 8 rows by 32 sources: 202.9 and 203.8 CPU s against 201.9 untiled. Batches of 128 slices: 185.3 CPU s against 171.8 with 64; batches of 32: 194.2 against 181.0. Groups of 16 sources: 180.0 against 181.0, no gain. Working sets of 3 and 4 MiB: 201.9 and 207.9 CPU s against 171.8 at 6 MiB; 9 MiB: 176.4 against 179.0, no gain.
+- **Mixing `vpshufb` tables with `gf2p8affineqb` in one tile**, in the hope that they issue on other pipes: 97.7 GiB/s with all four blocks affine, 70.9 with three, 64.2 with two.
+- **A cheaper multiplication table for the non-GFNI fallback**, built by XOR of compile-time tables: the AVX2 repair took 102.7 s against 50.9 s.
+- **Connections writing their own chunks**, with no hand-off to the writer: on a 4 GB writer-bound post, 8.79 CPU s against 2.90, the kernel spinning on the ext4 inode lock (`rwsem_spin_on_owner`, `osq_lock`). Writing inline under the writer's lock: 13.2 CPU s against 14.3 on the clean post, but 3.82 s against 3.19 s of wall time, because the lock hand-offs left the disk idle. A `try_lock` hybrid: no better.
+- **Holding back new articles while the writers are behind**: no gain.
+- **128 KiB chunks.** Peak RSS fell by 1.9 to 2.7 MB on every post (clean 15.8 MB against 17.7 MB), but the large post's CPU rose to 34.75 s (34.64 to 35.18) from 32.51 s (32.35 to 32.66). That post is bound by the test server, so each chunk costs a writer wake and a task wake.
+- **NNTP read buffers of 32 KiB instead of 64 KiB**: 0.4 to 0.5 MB less peak RSS, and the large post's CPU rose to 39.1 s (38.8 to 39.1) from 38.3 s (37.9 to 38.6), with twice the `recv` calls.
+- **Fat LTO with one codegen unit**: 0.75 MB less RSS on the clean post, and the compressed post 7.33 s against 6.96 s because RAR5 decode ran slower. One codegen unit alone: 16.1 CPU s against 14.1. Thin LTO: no gain.
+- **Small repairs.** Splitting the input slices into the kernel's layout on the pool instead of the reading thread: the read took as long and the repair 7 ms longer. A batch's sum in tiles of every row over a range of columns, when there are fewer rows than threads: 166 against 164 us a batch of 13 rows. Tiles of 3 rows by 8 KiB: 80 to 91 against 97 to 152 us, too noisy to keep. Working sets of 12, 24 and 48 MiB for the 13-slice repair: 41.5, 50.8 and 60.8 ms against 40.0 ms at 6 MiB (2 runs each).
+- **glibc settings** (`MALLOC_ARENA_MAX`, a fixed mmap threshold, no trimming) were tried from the environment only, to find where memory went. They led to the rule on pool buffers above and to the runtime's thread cap, and were not adopted.
+
+### Correctness fixes found on the way
+
+Independent reviews of the streaming change, and the kill tests under load, found these. Each fix landed with a test that fails before it, and the A/B runs after each fix showed no CPU or memory change.
+
+- **A rerun after a kill fetched a finished file again** (`cc2945d`, test `ad227df`). The writer moved a finished file out of `partial/` and only then reported it to the journal, so a kill in between, which under load included the first milliseconds of verify, left a file the journal did not know. Main already had it: 1 failure in 32 runs of the kill test, 3 in 64 on `perf-pass` under parallel load. The move is now in the journal before the partial name goes.
+- **A wrong article could replace or zero bytes another article had committed** (`ef520db`, `603dd09`, `22d49e5`, `a12daee`, `d1a818b`). A server whose index points at another article's body sends a wrong article. Cut off halfway, its abort zeroed the right article's bytes, which came with streaming. Whole, it was written over them and rejected only when the file was finalized, which main already did. Without PAR2 both ended in a corrupt file and a successful job. Now the first article to commit bytes keeps them, and pieces that land on another article's bytes are held until their own commit. An abort zeroes only bytes that no article holds. The article the file's vote rejects is disowned, and the articles crowded over it are fetched again. A crowded article is not journaled, including while the job stops, and an article whose write failed is aborted like one that failed on the wire. A randomized checker drives the real writer through 2,000 seeded cases in the test suite; before the last fix, 866 articles in 20,000 cases landed whole over bytes that were not theirs, and none in 100,000 after.
+- **A timer spin during a disk stall** (`dc62b5b`). The fix that stops time spent waiting for the writer from counting against an article's deadline (`17a9c33`) re-armed the deadline timer just ahead of the current time, so it fired over and over until the wait ended: 69 wake-ups for a one-second wait that began 20 ms before the deadline, now 6.
+- Smaller ones: a tiny article whose last read also held the next answer failed as too long (`b805229`), and two test rigs raced the pool's hashing (`222d0d5`, `1c8d067`).
+
+## History: fw13, main at 10c58bd, 2026-12-03
+
+The baseline before the performance pass, kept as its tables. Results: `~/fusenet-bench/results/baseline-10c58bd.json` on fw13. The criterion, pipeline, cpu and memory sections ran on a 27 W charger with the battery discharging (recorded as `760d5c1`); the comparison ran again on a 60 W charger (recorded as `306b5a2`). Both differ from `10c58bd` only in `bench/run.py`. fusenet's peak RSS here was read through the harness's own `wait4`, which reports at least the harness's peak, so it is an upper bound: most runs of the cpu section read 36.5 MB, and the large post's 114 MB was the harness, where fusenet itself peaked at 38 to 58 MB.
+
+### 10c58bd: Performance targets
+
+| Target | Measured on fw13 | Verdict |
+|---|---|---|
+| Saturate 1 Gbps (about 115 MB/s) with less than one core for network and decode | 0.098 to 0.101 cores (medians at 1, 20 and 50 connections) at 111.5 MB/s decoded; 0.878 to 0.910 CPU s per GB; 5 runs each, range 0.871 to 0.931 | Met, by a factor of ten. |
+| yEnc SIMD decode within 25% of rapidyenc | AVX2 decode with CRC: 6.49 GB/s on one 700 KB article (criterion). rapidyenc is not in the suite | Not re-judged. fusenet had no AVX-512 decoder; SABnzbd's SABCTools uses AVX512VL+VBMI2 on this CPU. |
+| PAR2 verify disk-bound on SSD | One 64 MiB file: 0.672 GB/s, 94% of one core's MD5 (0.716 GB/s). 8 files in parallel from memory: 3.79 GB/s. The SN850X reads about 7 GB/s | Not met as stated: one file is bound by MD5 on one core, 8 files by the cores. |
+| PAR2 repair within 2x of par2cmdline-turbo, 10 GB set, 5% damage | Missing post, 724 of 13,962 slices lost: fusenet's whole job 66.2 s (66.0 to 67.8), its repair stage 60.0 s, against SABnzbd with turbo at 41.5 s (41.3 to 41.8) for the whole job; 5 runs each | Met at 1.6x by whole job, but fusenet lost to turbo, bound by its AVX2 GF kernel against turbo's GFNI one. |
+| Resident memory flat, under 200 MB at 50 connections, whatever the NZB size | 50 GB post: peak 63.4 MB (62.1 to 86.9), 62.7 MB over the second half of the run; 5 GB post: 52.9 MB (51.2 to 54.2); 5 runs each | Met. |
+| Unpack while the post downloads (M12) | Over loopback the download ends in 0.25 s (compressed) or 2.5 s (clean): 6.6 s and 0.8 s after the last article | Not re-judged on a paced link. |
+| RAR decompression within 1.5x of unrar | criterion only; unrar is not in the suite | Not re-judged. |
+| Startup to first byte under 2 s for a 100k-segment NZB | Not in the suite | Not re-judged. |
+
+### 10c58bd: End-to-end comparison
+
+20 connections, 5 interleaved runs after a warmup, all 60 outputs right by SHA-256. Run 2026-12-03 17:18 to 17:56 local time.
+
+#### 10c58bd: 1. clean (10 GB stored RAR)
+
+Load 2.0 to 7.1.
 
 | | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
 |---|---|---|---|---|---|---|
@@ -131,9 +412,9 @@ The recipe is in [What it runs](#what-it-runs). 20 connections, the server's cac
 | SABnzbd | 6.9 (6.6 to 8.4) | | **16** (16 to 16) | 387 (321 to 443) | 13,974 | download 3, post-processing 2 (Quick Check, Direct Unpack) |
 | NZBGet | 12.7 (12.7 to 12.9) | | 115 (114 to 118) | **21** (20 to 21) | 13,963 | download 7, unpack 4 |
 
-Load 2.0 to 7.1. fusenet takes half SABnzbd's time and a sixth of its memory, for twice its CPU; NZBGet takes the least memory and four times fusenet's time. The download is 10 GB in 2.44 s, about 4.1 GB/s. One unreported profile of a run (`perf record -a`, first run) puts about 45% of all samples in MD5 on the pool threads, which hash every slice as it is written so that verify reads nothing, 7% in yEnc decode (AVX2), and most of the rest in kernel copies. So the limiter of the download is the MD5 of 10 GB on the cores the decoders and the test server also use (about 14 CPU s at 0.716 GB/s per core). SABnzbd's Quick Check does not hash the data, which is the difference in CPU.
+#### 10c58bd: 2. missing (5% of the RAR articles gone)
 
-#### 2. missing (5% of the RAR articles gone)
+Load 8.2 to 14.6.
 
 | | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
 |---|---|---|---|---|---|---|
@@ -141,11 +422,9 @@ Load 2.0 to 7.1. fusenet takes half SABnzbd's time and a sixth of its memory, fo
 | SABnzbd | 41.5 (41.3 to 41.8) | | 474 (472 to 478) | 904 (866 to 1142) | 15,110 | download 3, post-processing 37 |
 | NZBGet | **41.1** (40.0 to 41.8) | | **401** (392 to 402) | **48** (48 to 48) | 14,706 | download 6, par 28, repair 26, unpack 4 |
 
-Load 8.2 to 14.6, from the repairs themselves. **fusenet loses by 60%** to both, at 2.3 to 2.8 times their CPU. The gap, about 25 s, is far outside every side's range. SABnzbd and NZBGet tie (their ranges overlap).
+#### 10c58bd: 3. compressed (4 GB of text, RAR5 `-m3`)
 
-The limiter is the GF(2^16) multiply-accumulate. Repair is 91% of fusenet's job, and an unreported `perf record -a` of fusenet's `repair` example on these damaged volumes (first run) puts 86% of all samples in `fusenet_par2::gf::kernel::x86::mul_acc_avx2` and 5% in MD5. fusenet's best x86 kernel is AVX2 (`pshufb` tables; 28.6 GB/s on one thread in criterion). par2cmdline-turbo picks a GFNI kernel on 512-bit registers on this CPU: its hot loop, disassembled from the profile's addresses, is `vgf2p8affineqb` on `zmm` registers combined with `vpternlogd`. NZBGet was not profiled. On the M4 Max, NEON against NEON, fusenet was the faster of the two. A GFNI or AVX-512 kernel in `crates/fusenet-par2/src/gf/kernel.rs` is what would close this; it is not attempted here. fusenet's peak memory is the repair's working set (`memory_limit` 256 MiB) plus the download pool.
-
-#### 3. compressed (4 GB of text, RAR5 `-m3`)
+Load 2.2 to 7.4.
 
 | | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
 |---|---|---|---|---|---|---|
@@ -153,9 +432,9 @@ The limiter is the GF(2^16) multiply-accumulate. Repair is 91% of fusenet's job,
 | SABnzbd | 11.9 (11.9 to 11.9) | | 25 (25 to 26) | 650 (644 to 654) | 1,536 | download 0, post-processing 0 (Direct Unpack) |
 | NZBGet | 13.2 (13.2 to 13.4) | | 36 (36 to 37) | **54** (53 to 54) | 1,529 | download 1, unpack 11 |
 
-Load 2.2 to 7.4. fusenet takes 57% of SABnzbd's time and a seventh of its memory, and the least CPU of the three. Over loopback the download ends in 0.25 s, so the job is the RAR5 decode of 4 GB: 615 MB/s of output. Not profiled at full clocks here; the M4 Max analysis in the history puts the limit on the calling thread, which copies matches and writes while two helpers decode symbols (inferred to hold here). The 3.90 s the M4 Max's extract stage took suggests the match copies run slower on this machine, as the criterion `pages-64MiB` row does (12.7 ms against 4.50 ms); not measured.
+#### 10c58bd: 4. large (50 GB, ten 5 GB files, no archive)
 
-#### 4. large (50 GB, ten 5 GB files, no archive)
+Load 6.6 to 10.4.
 
 | | total s | after the download s | CPU s | peak RSS MB | articles asked | stages (s) |
 |---|---|---|---|---|---|---|
@@ -163,24 +442,20 @@ Load 2.2 to 7.4. fusenet takes 57% of SABnzbd's time and a seventh of its memory
 | SABnzbd | 26.0 (25.9 to 26.0) | | 35 (34 to 36) | 262 (243 to 402) | 69,760 | download 23, post-processing 0 |
 | NZBGet | 41.8 (41.7 to 42.2) | | 250 (241 to 252) | **26** (26 to 26) | 69,760 | download 40 |
 
-Load 6.6 to 10.4. fusenet is 10% faster than SABnzbd (the ranges are apart) at less than half its memory. Both run at about 2.1 GB/s, close to the rate the test server reaches when it generates and encodes every article on request ([Memory](#memory): 2.3 to 2.5 GB/s at 50 connections with nothing else to do), so the test server is the shared limiter (inferred) and the gap is small. NZBGet spends 250 CPU s downloading at about 1.25 GB/s; why is inside a black box. fusenet's peak here, at 20 connections and with the published files hashed and moved, is 114 MB, against 63 MB at 50 connections in `--download-only` in [Memory](#memory); not investigated.
+#### 10c58bd: Against the goal
 
-#### Against the goal
-
-The project's goal is at least as fast as SABnzbd in total wall time on every scenario, with lower peak memory.
+The goal then: at least as fast as SABnzbd in total wall time on every scenario, with lower peak memory.
 
 | Scenario | Wall time | Peak memory |
 |---|---|---|
 | clean | Met: 3.3 s against 6.9 s | Met: 63 MB against 387 MB |
-| missing | **Not met**: 66.2 s against 41.5 s, bound by the AVX2 GF kernel against turbo's GFNI one | Met: 337 MB against 904 MB |
+| missing | Not met: 66.2 s against 41.5 s, bound by the AVX2 GF kernel against turbo's GFNI one | Met: 337 MB against 904 MB |
 | compressed | Met: 6.8 s against 11.9 s | Met: 95 MB against 650 MB |
 | large | Met: 23.5 s against 26.0 s, both near the test server's rate | Met: 114 MB against 262 MB |
 
-NZBGet uses the least memory on every post, ties SABnzbd on the missing post, and is the slowest on the other three.
+### 10c58bd: Pipelining
 
-### Pipelining
-
-`pipeline_depth` keeps up to that many `BODY` requests outstanding on one connection (RFC 3977 section 3.5). The default stays 1. One connection, 150 articles of 716,800 bytes (107.5 MB) from `serve --latency-ms RTT`, depths interleaved within each of 5 rounds; load 0.94 at the start, 0.19 at the end. MB/s, median of 5 runs and the range:
+One connection, 150 articles of 716,800 bytes, depths interleaved within each of 5 rounds; load 0.94 at the start, 0.19 at the end. MB/s, median of 5 runs and the range:
 
 | RTT | depth 1 | depth 2 | depth 4 | depth 8 | depth 16 |
 |---|---|---|---|---|---|
@@ -188,12 +463,9 @@ NZBGet uses the least memory on every post, ties SABnzbd on the missing post, an
 | 20 ms | 29.6 (29.4 to 29.7) | 55.5 (54.9 to 55.9) | 104 (101 to 107) | 154 (152 to 165) | 212 (206 to 217) |
 | 100 ms | 6.87 (6.86 to 6.87) | 13.5 (13.5 to 13.5) | 26.4 (26.0 to 26.6) | 48.9 (48.8 to 49.4) | 82.6 (81.6 to 94.3) |
 
-- Over a round trip the limiter is the round trip: one request in flight moves 716,800 bytes per 100 ms, 7.2 MB/s at most, and the table shows 6.87. Each doubling of the depth nearly doubles the rate until the fixed cost of the job (login and setup, two round trips at every depth) shows. At depth 16 over 100 ms the 150 articles take only 9.4 round trips of their own, so it reaches 72% of its ideal 115 MB/s.
-- At 0 ms the client is not the limiter. The test server encodes each article on request in one session on one core, which the M4 Max profile measured; not profiled again here (inferred). Depth 1 at 0 ms spreads widely (295 to 357), the deeper rows do not.
+### 10c58bd: CPU at line rate
 
-### CPU at line rate
-
-A 6 GB synthetic post at `--rate 115MB/s`, `--download-only`, 1, 20 and 50 connections, interleaved, 5 runs each; load 0.19 at the start, 0.69 at the end. CPU is fusenet's own from `wait4`.
+A 6 GB synthetic post at `--rate 115MB/s`, `--download-only`, 5 interleaved runs each; load 0.19 at the start, 0.69 at the end.
 
 | Connections | Decoded MB/s | CPU s per GB, median (range) | Cores, median (range) | Peak RSS MB |
 |---|---|---|---|---|
@@ -201,24 +473,18 @@ A 6 GB synthetic post at `--rate 115MB/s`, `--download-only`, 1, 20 and 50 conne
 | 20 | 111.5 | 0.878 (0.871 to 0.922) | 0.098 (0.097 to 0.103) | 36.5 (34.9 to 36.5) |
 | 50 | 111.5 | 0.893 (0.877 to 0.908) | 0.100 (0.098 to 0.101) | 36.5 (36.2 to 36.5) |
 
-- The limiter is the rate limit, by design: the limit counts bytes on the wire, so 115 MB/s of yEnc is 111.5 MB/s of file. The CPU it costs does not change with the connection count; the ranges of the three rows overlap.
-- An unthrottled download of the same kind costs 0.58 to 0.62 CPU s per GB ([Memory](#memory)), so holding the rate costs about 1.5 times the CPU per GB, presumably wake-ups and smaller reads; not profiled.
-- The level over the second half of a run is about 10 MB: at 111 MB/s few article buffers are ever in use at once.
+### 10c58bd: Memory
 
-### Memory
-
-5 GB and 50 GB synthetic posts, 50 connections, unthrottled, `--download-only`, 5 runs each; load 0.69 at the start, 4.09 at the end. Peak RSS is fusenet's high-water mark from `wait4`; the second-half level is the median of the 0.2 s samples over the second half of each run.
+50 connections, unthrottled, `--download-only`, 5 runs each; load 0.69 at the start, 4.09 at the end.
 
 | Post | Peak RSS MB | Second-half level MB | Decoded MB/s | CPU s per GB | Cores |
 |---|---|---|---|---|---|
 | 5 GB | 52.9 (51.2 to 54.2) | 52.7 (51.0 to 54.2) | 2,499 (2,453 to 2,509) | 0.578 | 1.42 |
 | 50 GB | 63.4 (62.1 to 86.9) | 62.7 (61.0 to 85.5) | 2,272 (2,271 to 2,335) | 0.624 | 1.42 |
 
-The target holds with room to spare: the level is flat from the 5 GB post to the 50 GB one, and the worst run of 5 peaked at 87 MB. The rate, 2.3 to 2.5 GB/s, is set by the test server, which generates and encodes every article on request on 8 threads, while fusenet used 1.42 cores (inferred from the CPU split, not profiled). The M4 Max reached 134 MB on the same post because the article pool filled up (150 buffers of 0.72 MB at 50 connections): there the writer fell behind. Here the level suggests fewer buffers were ever in use at once. The harness now records the engine's `buffers_allocated` so the next run can show it; this one did not.
+### 10c58bd: Component numbers
 
-### Component numbers
-
-`cargo bench` of the workspace's `[[bench]]` targets, one run of each (criterion's own sampling); load 0.83 at the start, 2.24 at the end. Median and criterion's 95% confidence interval of the median; throughput at the median.
+One criterion run of each; load 0.83 at the start, 2.24 at the end.
 
 | Benchmark | Median | 95% CI | Throughput |
 |---|---|---|---|
@@ -252,17 +518,9 @@ The target holds with room to spare: the level is flat from the 5 GB post to the
 | same, 16 connections | 30.8 ms | 30.38 to 31.07 ms | 4.35 GB/s |
 | same, 50 connections | 38.2 ms | 37.15 to 38.73 ms | 3.52 GB/s |
 
-`report` lists all 39, including the 16 KiB-chunk decode rows (within 3% of one chunk) and the 16 KiB `mul_acc` rows.
-
-- fusenet's fastest x86 kernels are AVX2 for both yEnc and GF, on a CPU with AVX-512 and GFNI. SABnzbd's yEnc (SABCTools) and its par2 (turbo) both use AVX-512 here. The repair gap above is what that costs at the whole-job level; the decode gap was not measured.
-- One file's verify runs at 94% of one core's MD5, so MD5 is its limiter.
-- `DiscardBody` is slower than decoding (1.38 against 3.25 GB/s). It finds the end of the article one byte at a time in scalar code, where the yEnc sink finds it with SIMD, so this row measures that test helper, not the cost of the NNTP framing as the bench's doc comment says. Only tests and this bench use `DiscardBody`.
-- The engine download peaks at 4 connections (5.40 GB/s) and falls by a third at 50 (3.52 GB/s). Not profiled; the server, the engine and the writes share 12 cores in one process.
-- RAR 5.0 on `pages-64MiB` takes 12.7 ms here against 4.50 ms on the M4 Max. It is a fixture that decodes to long matches, so memory copies dominate; not profiled on this machine.
-
 ## History: Apple M4 Max, 2026-12-01 to 2026-12-02
 
-The sections below are the measurements this document held before the fw13 baseline, kept as they were measured. They were taken on a shared Apple M4 Max with the harness as it was before `760d5c1`, which had separate `pipeline`, `cpu`, `build` and `compare` commands (the commands quoted below are those; `git show 10c58bd:bench/run.py` has that harness). Their links point within this history. Their numbers do not compare directly with the fw13 baseline: different CPU, OS, SABnzbd (5.1.3 there, 4.5.4 here) and NZBGet (26.3 there, 21.0 here).
+The sections below are the measurements this document held before the fw13 baseline, kept as they were measured. They were taken on a shared Apple M4 Max with the harness as it was before `760d5c1`, which had separate `pipeline`, `cpu`, `build` and `compare` commands (the commands quoted below are those; `git show 10c58bd:bench/run.py` has that harness). Their links point within this history. Their numbers do not compare directly with the fw13 runs: different CPU, OS and SABnzbd (5.1.3 there, 4.5.4 on fw13).
 
 ### M4 Max: Machine and versions
 

@@ -54,6 +54,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet_par2::RepairStats;
+use rayon::prelude::*;
 
 pub(crate) use self::absent::{AbsentFile, NameSays};
 use self::classify::Signature;
@@ -378,6 +379,7 @@ impl PostProcessor {
     /// are, reads the PAR2 ones, and adds recovery volumes to a loaded recovery set.
     fn absorb(&mut self, classify: bool) -> Result<(), JobError> {
         let mut par2_added = false;
+        let first = self.held.len();
         for file in std::mem::take(&mut self.pending) {
             let par2 = classify && {
                 let name = file
@@ -391,14 +393,18 @@ impl PostProcessor {
             let mut held = Held::new(Some(file.file), file.path, file.missing_segments, par2);
             held.hashes = file.hashes;
             self.held.push(held);
-            if par2 {
-                let held = self.held.len() - 1;
-                self.scans.push(Scanned {
-                    held,
-                    scan: par2::scan_file(&self.held[held].path)?,
-                });
-                par2_added = true;
-            }
+        }
+        // Scanning checks the MD5 of every packet, recovery blocks and all, so the files are
+        // scanned side by side.
+        let scans: Vec<Result<Scanned, JobError>> = (first..self.held.len())
+            .filter(|&held| self.held[held].par2)
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|held| par2::scan_file(&self.held[held].path).map(|scan| Scanned { held, scan }))
+            .collect();
+        for scanned in scans {
+            self.scans.push(scanned?);
+            par2_added = true;
         }
         if let (true, Par2State::Loaded(recovery)) = (par2_added, &mut self.par2) {
             recovery.set = par2::build_set(&self.scans)?.ok_or_else(|| {

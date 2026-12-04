@@ -224,6 +224,406 @@ async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_the
     assert_eq!(missing_events(&events), 0);
 }
 
+/// Articles many times the size of the buffers they stream through fail on the primary after
+/// some of their bytes are on disk: one fails its CRC, one is cut off mid-body. The bytes they
+/// left are overwritten by the backup's copies.
+#[tokio::test]
+async fn articles_that_fail_halfway_to_disk_leave_nothing_once_fetched_again() {
+    let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 900_000)], 400_000);
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let ids = probe.every_id();
+    drop(probe);
+    let (damaged, cut) = (ids[1].clone(), ids[6].clone());
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                corrupt: set([damaged.clone()]),
+                disconnect_mid_body: set([cut.clone()]),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        quick(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty());
+    assert_eq!(missing_events(&events), 0);
+    farm.assert_identical();
+    assert_eq!((farm.asked(1, &damaged), farm.asked(1, &cut)), (1, 1));
+}
+
+/// a.bin in three parts of 700 KB, and b.bin, whose first part is as long as a.bin's and holds
+/// other bytes. Returns a.bin's message-ids and then b.bin's first.
+fn three_parts() -> (ArticleSource, Vec<String>) {
+    let source = files_source(&[("a.bin", 2_100_000), ("b.bin", 1_000_000)], 700_000);
+    let ids = (1..=3)
+        .map(|part| source.message_id(0, part))
+        .chain([source.message_id(1, 1)])
+        .collect();
+    (source, ids)
+}
+
+/// The primary answers part 2 of a.bin with the article of `served`, which begins at the
+/// file's first byte, and is cut off after a few hundred KB of it: the server whose index
+/// points at the wrong article.
+fn misplaced_and_cut(ids: &[String], served: &str) -> Faults {
+    Faults {
+        serve_instead: [(ids[1].clone(), served.to_owned())].into(),
+        disconnect_mid_body: set([ids[1].clone()]),
+        ..Faults::default()
+    }
+}
+
+/// The wrong articles: a.bin's own part 1, the reviewer's case, and b.bin's, whose bytes would
+/// show if any of them reached the file.
+fn wrong_articles(ids: &[String]) -> [(&'static str, String); 2] {
+    [
+        ("its own part 1", ids[0].clone()),
+        ("another file's part 1", ids[3].clone()),
+    ]
+}
+
+/// Part 1 is in its file when the wrong article for part 2 starts to arrive over the same
+/// bytes. That article never ends, and the bytes part 1 put there stay part 1's.
+#[tokio::test]
+async fn a_wrong_article_cut_off_halfway_leaves_the_article_already_in_its_place_untouched() {
+    let (source, ids) = three_parts();
+    for (case, served) in wrong_articles(&ids) {
+        let farm = Farm::start(
+            source.clone(),
+            vec![misplaced_and_cut(&ids, &served), Faults::default()],
+            1,
+            quick(),
+        )
+        .await;
+        let (result, events) = farm.run().await;
+        let report = result.unwrap();
+        assert!(report.missing.is_empty(), "{case}");
+        assert_eq!(missing_events(&events), 0, "{case}");
+        let asked = farm.servers[0].stats().body_order;
+        assert_eq!(
+            asked[..2],
+            ids[..2],
+            "{case}: part 1 was in before part 2 was asked for"
+        );
+        assert_eq!(farm.asked(1, &ids[1]), 1, "{case}");
+        farm.assert_identical();
+    }
+}
+
+/// The same, after a restart: part 1 was written by the run before, so this run knows it only
+/// from the journal.
+#[tokio::test]
+async fn a_wrong_article_cut_off_halfway_leaves_an_article_an_earlier_run_wrote_untouched() {
+    let (source, ids) = three_parts();
+    for (case, served) in wrong_articles(&ids) {
+        let farm = Farm::start(
+            source.clone(),
+            vec![
+                Faults {
+                    stall: set([ids[1].clone()]),
+                    ..Faults::default()
+                },
+                Faults::default(),
+            ],
+            1,
+            quick(),
+        )
+        .await;
+        let handle = farm
+            .engine
+            .submit(farm.nzb(), farm.options())
+            .await
+            .unwrap();
+        let progress = handle.progress();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while progress.borrow().bytes_done < 700_000 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{case}: part 1 never arrived"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        farm.engine.clone().shutdown().await;
+        assert!(matches!(
+            patiently(handle.wait()).await,
+            Err(JobError::Interrupted { .. })
+        ));
+        assert_eq!(farm.asked(0, &ids[0]), 1, "{case}");
+
+        let stalled = farm.asked(0, &ids[1]);
+        farm.servers[0].set_faults(misplaced_and_cut(&ids, &served));
+        let engine = fusenet::Engine::new(farm.config.clone()).unwrap();
+        let handle = engine.submit(farm.nzb(), farm.options()).await.unwrap();
+        let events = handle.events();
+        let report = patiently(handle.wait()).await.unwrap();
+        let events = drain(events).await;
+        assert!(report.missing.is_empty(), "{case}");
+        assert_eq!(report.resumed_segments, 1, "{case}");
+        assert_eq!(missing_events(&events), 0, "{case}");
+        assert_eq!(
+            farm.asked(0, &ids[0]),
+            1,
+            "{case}: part 1 is not fetched again"
+        );
+        assert!(
+            farm.asked(0, &ids[1]) > stalled,
+            "{case}: the wrong article was sent"
+        );
+        farm.assert_identical();
+    }
+}
+
+/// The bytes of file `file` of `source`.
+fn posted(source: &ArticleSource, file: usize) -> Vec<u8> {
+    let ArticleSource::Files { files, .. } = source else {
+        panic!("not a post of files");
+    };
+    files[file].1.clone()
+}
+
+/// The primary answers part 2 of a.bin with b.bin's part 1, whole and intact, which claims
+/// a.bin's first 700 KB, the bytes part 1 already put there. A backup, if there is one, has
+/// the right article.
+fn wrong_and_whole(ids: &[String], backup: bool) -> Vec<Faults> {
+    let wrong = Faults {
+        serve_instead: [(ids[1].clone(), ids[3].clone())].into(),
+        ..Faults::default()
+    };
+    if backup {
+        vec![wrong, Faults::default()]
+    } else {
+        vec![wrong]
+    }
+}
+
+/// The scheduler rejects the wrong article once the file's other articles outvote it, after it
+/// arrived. Its bytes never get to part 1's: with a backup the file is whole, and without one
+/// part 2 is missing and part 1 is still a.bin's own.
+#[tokio::test]
+async fn a_wrong_article_that_arrives_whole_over_an_article_in_its_place_never_reaches_its_bytes() {
+    let (source, ids) = three_parts();
+    let a_bin = posted(&source, 0);
+    for backup in [true, false] {
+        let farm = Farm::start(source.clone(), wrong_and_whole(&ids, backup), 1, quick()).await;
+        let (result, events) = farm.run().await;
+        let report = result.unwrap();
+        let asked = farm.servers[0].stats().body_order;
+        assert_eq!(
+            asked[..2],
+            ids[..2],
+            "part 1 was in before part 2 was asked for"
+        );
+        if backup {
+            assert!(report.missing.is_empty(), "{:?}", report.missing);
+            assert_eq!(missing_events(&events), 0);
+            assert_eq!(farm.asked(1, &ids[1]), 1);
+            farm.assert_identical();
+            continue;
+        }
+        let missing: Vec<_> = report
+            .missing
+            .iter()
+            .map(|m| (m.segment.get(), m.reason))
+            .collect();
+        assert_eq!(missing, [(1, MissingReason::Outlier)]);
+        let output = std::fs::read(farm.output("a.bin")).unwrap();
+        assert_eq!(output.len(), a_bin.len());
+        assert!(output[..700_000] == a_bin[..700_000], "part 1 is a.bin's");
+        assert!(
+            output[1_400_000..] == a_bin[1_400_000..],
+            "part 3 is a.bin's"
+        );
+    }
+}
+
+/// The same, after a restart: part 1 was written by the run before, so this run knows it only
+/// from the journal.
+#[tokio::test]
+async fn a_wrong_article_that_arrives_whole_never_reaches_an_article_an_earlier_run_wrote() {
+    let (source, ids) = three_parts();
+    let farm = Farm::start(
+        source.clone(),
+        vec![
+            Faults {
+                stall: set([ids[1].clone()]),
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        1,
+        quick(),
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while progress.borrow().bytes_done < 700_000 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "part 1 never arrived"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    farm.engine.clone().shutdown().await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+    for (server, faults) in farm.servers.iter().zip(wrong_and_whole(&ids, true)) {
+        server.set_faults(faults);
+    }
+    let engine = fusenet::Engine::new(farm.config.clone()).unwrap();
+    let handle = engine.submit(farm.nzb(), farm.options()).await.unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.resumed_segments, 1);
+    assert_eq!(farm.asked(0, &ids[0]), 1, "part 1 is not fetched again");
+    assert_eq!(farm.asked(1, &ids[1]), 1);
+    farm.assert_identical();
+}
+
+/// The other order: the primary answers part 1 of a.bin with b.bin's part 2, which claims
+/// bytes of a.bin's part 2 and is in the file before part 2 arrives. Part 2 is fetched again
+/// once the wrong article is rejected, so its bytes are its own; only part 1 can be missing.
+#[tokio::test]
+async fn an_article_that_a_wrong_one_got_to_first_is_fetched_again_once_that_one_is_rejected() {
+    let (source, ids) = three_parts();
+    let a_bin = posted(&source, 0);
+    let wrong = Faults {
+        serve_instead: [(ids[0].clone(), source.message_id(1, 2))].into(),
+        ..Faults::default()
+    };
+    for backup in [true, false] {
+        let servers = if backup {
+            vec![wrong.clone(), Faults::default()]
+        } else {
+            vec![wrong.clone()]
+        };
+        let farm = Farm::start(source.clone(), servers, 1, quick()).await;
+        let (result, events) = farm.run().await;
+        let report = result.unwrap();
+        if backup {
+            assert!(report.missing.is_empty(), "{:?}", report.missing);
+            assert_eq!(missing_events(&events), 0);
+            assert_eq!(farm.asked(1, &ids[0]), 1);
+            farm.assert_identical();
+            continue;
+        }
+        let missing: Vec<_> = report
+            .missing
+            .iter()
+            .map(|m| (m.segment.get(), m.reason))
+            .collect();
+        assert_eq!(missing, [(0, MissingReason::Outlier)]);
+        let output = std::fs::read(farm.output("a.bin")).unwrap();
+        assert!(
+            output[700_000..] == a_bin[700_000..],
+            "parts 2 and 3 are a.bin's"
+        );
+    }
+}
+
+/// The other order again, stopped once part 2 is in its place for good and while the backup
+/// still holds the right part 1. The rerun asks the primary for part 1 first, which sends the
+/// wrong article again, over part 2's bytes: they stay part 2's, because nothing tells the rerun
+/// that the wrong article's bytes from before were ever the file's.
+#[tokio::test]
+async fn a_rerun_after_a_wrong_article_was_rejected_never_trusts_its_bytes() {
+    let (source, ids) = three_parts();
+    let wrong = Faults {
+        serve_instead: [(ids[0].clone(), source.message_id(1, 2))].into(),
+        ..Faults::default()
+    };
+    let farm = Farm::start(
+        source.clone(),
+        vec![
+            wrong,
+            Faults {
+                stall: set([ids[0].clone()]),
+                ..Faults::default()
+            },
+        ],
+        1,
+        quick(),
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while farm.asked(1, &ids[0]) == 0 || progress.borrow().bytes_done < 1_400_000 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "parts 2 and 3 never settled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    farm.engine.clone().shutdown().await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+    farm.servers[1].set_faults(Faults::default());
+    let engine = fusenet::Engine::new(farm.config.clone()).unwrap();
+    let handle = engine.submit(farm.nzb(), farm.options()).await.unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    farm.assert_identical();
+}
+
+/// The wrong article of the first test in a post with PAR2 files and no backup: repair
+/// rebuilds what a missing part 2 costs and nothing more, because part 1 was never damaged.
+#[tokio::test]
+async fn with_par2_a_wrong_article_that_arrives_whole_costs_only_the_part_it_stands_for() {
+    let source = fixture("dod2-repair", &[]);
+    let (part_2, others) = (source.message_id(0, 2), source.message_id(1, 1));
+    let mut rebuilt = Vec::new();
+    for faults in [
+        Faults {
+            missing: set([part_2.clone()]),
+            ..Faults::default()
+        },
+        Faults {
+            serve_instead: [(part_2.clone(), others)].into(),
+            ..Faults::default()
+        },
+    ] {
+        let farm = Farm::start(source.clone(), vec![faults], 1, quick()).await;
+        let options = fusenet::JobOptions {
+            post_process: fusenet::PostProcess::Repair,
+            ..farm.options()
+        };
+        let handle = farm.engine.submit(farm.nzb(), options).await.unwrap();
+        let report = patiently(handle.wait()).await.unwrap();
+        for name in ["alpha.bin", "beta.bin", "gamma.txt"] {
+            let expected = std::fs::read(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/e2e/dod2-repair")
+                    .join(name),
+            )
+            .unwrap();
+            assert_eq!(sha256_file(&farm.output(name)), sha256(&expected), "{name}");
+        }
+        rebuilt.push(report.repair.unwrap().slices_rebuilt);
+    }
+    assert_eq!(
+        rebuilt[1], rebuilt[0],
+        "slices rebuilt: missing, then wrong"
+    );
+}
+
 /// Every article fails on the primary until it is penalised; the backup drops each one once.
 /// The backup has its own retries, so its second ask serves what the primary never will.
 #[tokio::test(flavor = "multi_thread")]

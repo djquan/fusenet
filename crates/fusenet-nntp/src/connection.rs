@@ -241,6 +241,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             let offered = self.end - self.start;
             let fed = sink
                 .feed(&self.buf[self.start..self.end])
+                .await
                 .map_err(BodyError::Sink)?;
             if fed.consumed > offered {
                 return Err(

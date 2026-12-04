@@ -600,6 +600,51 @@ async fn a_lying_begin_line_changes_the_declared_size_and_name_of_its_article_on
 }
 
 #[tokio::test]
+async fn serve_instead_answers_an_id_with_another_ids_article_and_its_own_faults() {
+    let source = files();
+    let (asked, served, other) = (
+        source.message_id(0, 2),
+        source.message_id(0, 1),
+        source.message_id(0, 3),
+    );
+    let server = start(ServerConfig {
+        faults: Faults {
+            serve_instead: [
+                (asked.clone(), served.clone()),
+                (other.clone(), served.clone()),
+            ]
+            .into(),
+            disconnect_mid_body: [other.clone()].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(source.clone())
+    })
+    .await;
+    let mut client = Client::connect(&server).await;
+    client.status().await;
+    client.send(&format!("BODY <{asked}>")).await;
+    let (code, text) = client.status().await;
+    assert_eq!(code, 222);
+    assert!(text.contains(&asked), "{text}");
+    assert_eq!(client.block().await, source.article(0, 1).unwrap());
+    client.send(&format!("BODY <{served}>")).await;
+    assert_eq!(client.status().await.0, 222);
+    assert_eq!(client.block().await, source.article(0, 1).unwrap());
+    client.send(&format!("BODY <{other}>")).await;
+    assert_eq!(client.status().await.0, 222);
+    let mut received = Vec::new();
+    tokio::time::timeout(WAIT, client.reader.read_to_end(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, source.article(0, 1).unwrap()[..received.len()]);
+    assert_eq!(received.len(), source.article(0, 1).unwrap().len() / 2);
+    assert_eq!(server.stats().body_count(&asked), 1);
+    assert_eq!(server.stats().body_count(&served), 1);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn disconnect_mid_body_sends_half_then_closes() {
     let source = files();
     let id = source.message_id(0, 1);

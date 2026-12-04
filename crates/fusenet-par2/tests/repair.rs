@@ -239,6 +239,29 @@ fn many_surviving_slices_span_several_batches_and_blocks() {
 }
 
 #[test]
+fn many_lost_slices_are_rebuilt_in_stripes_narrower_than_a_pass() {
+    // 20 of 60 slices of 70000 bytes lost: a pass covers more of each slice than one stripe of
+    // the solve, so every pass has a whole stripe and a shorter last one.
+    let big: Vec<(&str, Vec<u8>)> = vec![
+        ("one.bin", bytes(12, 70_000 * 35 + 4321)),
+        ("two.bin", bytes(13, 70_000 * 24)),
+    ];
+    let exponents: Vec<u32> = (0..22).collect();
+    let w = World::new(70_000, &big, &exponents, 2);
+    for slice in (0..60).step_by(3) {
+        let (name, at) = if slice < 36 {
+            ("one.bin", slice * 70_000)
+        } else {
+            ("two.bin", (slice - 36) * 70_000)
+        };
+        flip(&w, name, at + 69_999.min(slice * 1000));
+    }
+    let stats = repair(&w, &RepairOptions::default()).unwrap();
+    assert_eq!(stats.slices_repaired, 20);
+    assert_restored(&w);
+}
+
+#[test]
 fn blocks_with_high_and_scattered_exponents_repair_too() {
     for exponents in [
         vec![100, 101, 102],

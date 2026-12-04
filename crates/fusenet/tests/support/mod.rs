@@ -276,6 +276,8 @@ pub struct Farm {
     pub source: ArticleSource,
     pub engine: Engine,
     pub scratch: Scratch,
+    /// What `engine` was made from, for an engine that takes over after it shut down.
+    pub config: Config,
 }
 
 impl Farm {
@@ -336,8 +338,9 @@ impl Farm {
         Self {
             servers: running,
             source,
-            engine: Engine::new(config).unwrap(),
+            engine: Engine::new(config.clone()).unwrap(),
             scratch,
+            config,
         }
     }
 

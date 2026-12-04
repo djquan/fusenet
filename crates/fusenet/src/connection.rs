@@ -1,12 +1,14 @@
 //! A connection task: it owns one socket and fetches the segments the scheduler gives it.
 //!
 //! The task takes assignments from its mailbox, opens a connection if it has none, asks for up
-//! to its server's pipeline depth of articles before reading the first answer, decodes each
-//! article straight off the socket into the buffer that came with its assignment, and passes
-//! the buffer to a writer thread. It never retries and never waits out a backoff: a failure
-//! goes back to the scheduler with the segment and the buffer, every other segment the task
-//! holds goes back with it unanswered, and the scheduler decides what the failure means and
-//! when this connection may try again.
+//! to its server's pipeline depth of articles before reading the first answer, and decodes each
+//! article straight off the socket into its chunks, which go to the writer of the article's
+//! file as they fill (see [`crate::sink`]). Once the article has ended and the scheduler has
+//! heard so, its last piece commits it; an article that fails after some of its bytes went to
+//! the writer is aborted before the scheduler hears of the failure. It never retries and never
+//! waits out a backoff: a failure goes back to the scheduler with the segment, every other
+//! segment the task holds goes back with it unanswered, and the scheduler decides what the
+//! failure means and when this connection may try again.
 //!
 //! ```text
 //!   mailbox ──▶ queued ──send BODY──▶ asked ──read answer──▶ Ready / Failed
@@ -16,28 +18,25 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::time::Duration;
 
 use fusenet_nntp::{BodyError, Connection, Connector, ErrorKind, NntpError, NntpStream};
-use fusenet_yenc::{DecodeError, Part};
+use fusenet_yenc::Part;
 use tokio::sync::mpsc;
 
-use crate::buffers::{Buffer, MAX_BUFFER};
+use crate::buffers::Chunks;
 use crate::events::{CorruptReason, MissingReason, ServerFailure};
 use crate::messages::{
     Assignment, ConnId, Failed, FileFacts, Finished, Inbound, Phase, WriteFailure, WriteJob,
     WriteReport, WriterCommand,
 };
 use crate::names::article_file_name;
-use crate::sink::{SinkError, YencSink};
+use crate::segments::SegRef;
+use crate::sink::{ArticleSink, Destination, Fate, SinkError, WriterWait};
 
 /// How long a polite goodbye may take.
 const QUIT_PATIENCE: Duration = Duration::from_secs(2);
-
-/// Larger files are not files. A server could otherwise make the writer create a sparse file of
-/// any size.
-const MAX_FILE_SIZE: u64 = 1 << 40;
 
 /// The status a server sends to a fetch by message-id when it wants a group selected first.
 const NO_GROUP_SELECTED: u16 = 412;
@@ -57,11 +56,14 @@ pub(crate) struct Context {
     /// Body bytes received by every connection of the job, counted as they arrive, so the
     /// scheduler can tell an article that is slow from a connection that is dead.
     pub(crate) heard: Arc<AtomicU64>,
+    /// Chunks every connection of the job made.
+    pub(crate) chunks_made: Arc<AtomicU32>,
 }
 
 /// Runs until the scheduler drops the mailbox and the task has answered what it holds.
 pub(crate) async fn run(context: Context, mut mailbox: mpsc::Receiver<Assignment>) {
     let mut task = Task {
+        chunks: Chunks::new(Arc::clone(&context.chunks_made)),
         context,
         link: None,
         asked: VecDeque::new(),
@@ -76,8 +78,6 @@ pub(crate) async fn run(context: Context, mut mailbox: mpsc::Receiver<Assignment
 /// An assignment as the task carries it between asking and answering.
 struct Request {
     assignment: Assignment,
-    /// Whether the article outgrew the buffer the NZB's size asked for and is asked again.
-    refetched: bool,
     /// The server answered 412 and the request waits for a `GROUP` on an otherwise idle
     /// connection.
     needs_group: bool,
@@ -89,7 +89,6 @@ impl Request {
     fn new(assignment: Assignment) -> Self {
         Self {
             assignment,
-            refetched: false,
             needs_group: false,
             grouped: false,
         }
@@ -98,6 +97,7 @@ impl Request {
 
 struct Task {
     context: Context,
+    chunks: Chunks,
     link: Option<Connection<NntpStream>>,
     /// Sent on `link`, oldest first: the answers come in this order.
     asked: VecDeque<Request>,
@@ -114,9 +114,10 @@ struct Task {
 
 /// How reading one answer ended.
 enum Outcome {
+    /// The article's bytes are with the writer but for its last piece, which commits it.
     Decoded {
         finished: Finished,
-        job: WriteJob,
+        last: WriteJob,
     },
     Missing(Finished),
     /// The request was put back to be asked again; nothing to report.
@@ -161,10 +162,10 @@ impl Task {
                 continue;
             }
             let sent = match self.answer(mailbox).await {
-                Outcome::Decoded { finished, job } => {
+                Outcome::Decoded { finished, last } => {
                     let sent = self.ready(finished).await;
                     if sent {
-                        self.hand_to_writer(job).await;
+                        self.hand_to_writer(last).await;
                     }
                     sent
                 }
@@ -194,7 +195,6 @@ impl Task {
         self.tell(Inbound::Returned {
             conn: self.context.id,
             segment: assignment.segment,
-            buffer: assignment.buffer,
         })
         .await
     }
@@ -330,40 +330,46 @@ impl Task {
             Waited::Failed(failure) => return self.fail_asked(failure, 0).await,
             Waited::Gone => return Outcome::Gone,
         }
-        let (Some(link), Some(head)) = (self.link.as_mut(), self.asked.front_mut()) else {
+        let (Some(link), Some(head)) = (self.link.as_mut(), self.asked.front()) else {
             return Outcome::Again;
         };
-        let mut sink = YencSink::new(head.assignment.buffer.as_mut_slice(), &self.context.heard);
-        let result = tokio::time::timeout_at(due, link.read_body(&mut sink)).await;
-        let wire_bytes = sink.consumed();
-        let part = sink.into_part();
-        let Ok(result) = result else {
+        let writers = &self.context.writers;
+        let shard = head.assignment.segment.file.index() % writers.len().max(1);
+        let Some(writer) = writers.get(shard) else {
+            return Outcome::Again;
+        };
+        let to = Destination {
+            segment: head.assignment.segment,
+            multi_segment: head.assignment.multi_segment,
+            writer,
+        };
+        let waited = WriterWait::default();
+        let mut sink = ArticleSink::new(to, &mut self.chunks, &self.context.heard, &waited);
+        let result = within(due, &waited, link.read_body(&mut sink)).await;
+        let fate = sink.into_fate();
+        let wire_bytes = fate.wire_bytes;
+        let error = match result {
+            Some(Ok(())) => return self.ended(fate),
+            Some(Err(error)) => Some(error),
+            None => None,
+        };
+        if fate.handed {
+            self.abort();
+        }
+        let Some(error) = error else {
             return self.fail_asked(late(deadline), wire_bytes).await;
         };
-        match result {
-            Ok(()) => {
-                let Some(request) = self.asked.pop_front() else {
-                    return Outcome::Again;
-                };
-                let checked = part
-                    .ok_or(CorruptReason::Truncated)
-                    .and_then(|part| validate(part, request.assignment.multi_segment));
-                match checked {
-                    Ok((part, facts)) => decoded(request, part, facts, wire_bytes),
-                    Err(reason) => Outcome::Missing(missing(
-                        request,
-                        MissingReason::Corrupt(reason),
-                        wire_bytes,
-                    )),
-                }
-            }
-            Err(BodyError::Nntp(error)) if error.kind == ErrorKind::ArticleMissing => {
+        let Some(head) = self.asked.front() else {
+            return Outcome::Again;
+        };
+        match error {
+            BodyError::Nntp(error) if error.kind == ErrorKind::ArticleMissing => {
                 let Some(request) = self.asked.pop_front() else {
                     return Outcome::Again;
                 };
                 Outcome::Missing(missing(request, MissingReason::ArticleNotFound, wire_bytes))
             }
-            Err(BodyError::Nntp(error))
+            BodyError::Nntp(error)
                 if error.code == Some(NO_GROUP_SELECTED)
                     && head.assignment.group.is_some()
                     && !head.grouped =>
@@ -374,30 +380,48 @@ impl Task {
                 }
                 Outcome::Again
             }
-            Err(BodyError::Nntp(error)) => self.fail_asked(failure_from(&error), wire_bytes).await,
-            Err(BodyError::Sink(SinkError::Decode(DecodeError::OutputTooSmall {
-                needed, ..
-            }))) => {
-                let fits = usize::try_from(needed)
-                    .ok()
-                    .filter(|&needed| needed <= MAX_BUFFER);
-                match fits {
-                    Some(needed) if !head.refetched => {
-                        head.assignment.buffer = Buffer::allocate(needed);
-                        head.refetched = true;
-                        self.discard_link().await;
-                        Outcome::Again
-                    }
-                    _ => self.corrupt(CorruptReason::TooLarge, wire_bytes).await,
-                }
-            }
-            Err(BodyError::Sink(SinkError::Decode(error))) => {
+            BodyError::Nntp(error) => self.fail_asked(failure_from(&error), wire_bytes).await,
+            BodyError::Sink(SinkError::Decode(error)) => {
                 self.corrupt(CorruptReason::from(&error), wire_bytes).await
             }
-            Err(BodyError::Sink(SinkError::TooLong)) => {
+            BodyError::Sink(SinkError::TooLong) => {
                 self.corrupt(CorruptReason::TooLarge, wire_bytes).await
             }
+            BodyError::Sink(SinkError::WriterGone) => {
+                self.writer_gone(head.assignment.segment).await;
+                self.discard_link().await;
+                Outcome::Failed
+            }
         }
+    }
+
+    /// The oldest request's article ended: it arrived, or it cannot be placed in its file.
+    fn ended(&mut self, fate: Fate) -> Outcome {
+        let Some(request) = self.asked.pop_front() else {
+            return Outcome::Again;
+        };
+        let wire_bytes = fate.wire_bytes;
+        let reason = fate.unplaceable.unwrap_or(CorruptReason::Truncated);
+        match (fate.part, fate.last) {
+            (Some(part), Some(last)) => decoded(request, part, last, wire_bytes),
+            _ => Outcome::Missing(missing(request, MissingReason::Corrupt(reason), wire_bytes)),
+        }
+    }
+
+    /// The oldest request's article failed after some of its pieces went to its file's writer.
+    fn abort(&self) {
+        let Some(head) = self.asked.front() else {
+            return;
+        };
+        let segment = head.assignment.segment;
+        if let Some(writer) = self.writer_of(segment) {
+            let _ = writer.send(WriterCommand::Abort { segment });
+        }
+    }
+
+    fn writer_of(&self, segment: SegRef) -> Option<&std::sync::mpsc::Sender<WriterCommand>> {
+        let writers = &self.context.writers;
+        writers.get(segment.file.index() % writers.len().max(1))
     }
 
     /// Waits for the oldest answer to start arriving, and meanwhile sends whatever the
@@ -479,15 +503,13 @@ impl Task {
         wire_bytes: u64,
     ) -> bool {
         self.discard_link().await;
-        let assignment = request.assignment;
         let reported = self
             .tell(Inbound::Failed {
                 conn: self.context.id,
                 failed: Failed {
                     failure,
                     phase,
-                    segment: assignment.segment,
-                    buffer: assignment.buffer,
+                    segment: request.assignment.segment,
                     wire_bytes,
                 },
             })
@@ -530,53 +552,70 @@ impl Task {
         }
     }
 
-    /// Queues the bytes for the file's writer. If the writer is gone the scheduler gets the
-    /// failure instead, with the buffer, so the job fails instead of waiting forever.
-    async fn hand_to_writer(&self, job: WriteJob) {
-        let writers = &self.context.writers;
-        let shard = job.segment.file.index() % writers.len().max(1);
-        let sent = match writers.get(shard) {
-            Some(writer) => writer
-                .send(WriterCommand::Write(job))
-                .map_err(|error| error.0),
-            None => Err(WriterCommand::Write(job)),
+    /// Sends the article's last piece, which commits it. If the writer is gone the scheduler
+    /// gets the failure instead, so the job fails instead of waiting forever.
+    async fn hand_to_writer(&self, last: WriteJob) {
+        let segment = last.segment;
+        let sent = self
+            .writer_of(segment)
+            .is_some_and(|writer| writer.send(WriterCommand::Write(last)).is_ok());
+        if !sent {
+            self.writer_gone(segment).await;
+        }
+    }
+
+    async fn writer_gone(&self, segment: SegRef) {
+        let source = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the writer stopped");
+        let report = WriteReport {
+            segment,
+            offset: 0,
+            len: 0,
+            result: Err(WriteFailure {
+                path: std::path::PathBuf::new(),
+                source,
+            }),
         };
-        if let Err(WriterCommand::Write(job)) = sent {
-            let source = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the writer stopped");
-            let report = WriteReport {
-                segment: job.segment,
-                offset: job.offset,
-                len: job.len,
-                buffer: job.buffer,
-                result: Err(WriteFailure {
-                    path: std::path::PathBuf::new(),
-                    source,
-                }),
-            };
-            self.tell(Inbound::Written(report)).await;
+        self.tell(Inbound::Written(report)).await;
+    }
+}
+
+/// Runs `work` until `due`, moved later by however long the article has waited for its writer:
+/// a slow disk is not a slow server. The clock stops while a wait is under way, so no timer
+/// runs then. `None` when it ran out of time.
+async fn within<T>(
+    due: tokio::time::Instant,
+    waited: &WriterWait,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(work);
+    loop {
+        let ended = waited.ended();
+        let until = waited.finished().map(|done| due + done);
+        tokio::select! {
+            done = &mut work => return Some(done),
+            () = ended, if until.is_none() => {}
+            () = tokio::time::sleep_until(until.unwrap_or(due)), if until.is_some() => {
+                if waited.finished().map(|done| due + done) == until {
+                    return None;
+                }
+            }
         }
     }
 }
 
-fn decoded(request: Request, part: Part, facts: FileFacts, wire_bytes: u64) -> Outcome {
-    let assignment = request.assignment;
-    let offset = part.begin.saturating_sub(1);
+fn decoded(request: Request, part: Part, last: WriteJob, wire_bytes: u64) -> Outcome {
     Outcome::Decoded {
         finished: Finished::Decoded {
-            segment: assignment.segment,
-            facts,
-            offset,
+            segment: request.assignment.segment,
+            facts: FileFacts {
+                name: article_file_name(&part.name),
+                size: part.file_size,
+            },
+            offset: part.begin.saturating_sub(1),
             len: part.len,
             wire_bytes,
-            refetched: request.refetched,
         },
-        job: WriteJob {
-            segment: assignment.segment,
-            file_size: part.file_size,
-            offset,
-            len: part.len,
-            buffer: assignment.buffer,
-        },
+        last,
     }
 }
 
@@ -584,28 +623,8 @@ fn missing(request: Request, reason: MissingReason, wire_bytes: u64) -> Finished
     Finished::Missing {
         segment: request.assignment.segment,
         reason,
-        buffer: request.assignment.buffer,
         wire_bytes,
     }
-}
-
-/// Checks that an article can be placed in its file.
-fn validate(part: Part, multi_segment: bool) -> Result<(Part, FileFacts), CorruptReason> {
-    if part.file_size > MAX_FILE_SIZE {
-        return Err(CorruptReason::TooLarge);
-    }
-    let empty_file = part.file_size == 0 && part.len == 0;
-    if !empty_file && (part.begin == 0 || part.end < part.begin || part.end > part.file_size) {
-        return Err(CorruptReason::BadRange);
-    }
-    if multi_segment && part.part.is_none() {
-        return Err(CorruptReason::Unplaceable);
-    }
-    let facts = FileFacts {
-        name: article_file_name(&part.name),
-        size: part.file_size,
-    };
-    Ok((part, facts))
 }
 
 /// What a failed NNTP call says about the server.
@@ -642,77 +661,133 @@ pub(crate) fn failure_from(error: &NntpError) -> ServerFailure {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Instant;
+
+    use fusenet_nntp::{ArticleId, ServerAddr, Timeouts, TlsMode};
+    use fusenet_testserver::{ArticleSource, ServerConfig, TestServer};
+
     use super::*;
-    use fusenet_yenc::Crc;
+    use crate::buffers::CHUNK;
+    use crate::ids::{FileIndex, SegmentIndex};
 
-    fn part(name: &[u8], size: u64, number: Option<u32>, begin: u64, end: u64) -> Part {
-        Part {
-            name: name.to_vec(),
-            file_size: size,
-            part: number,
-            total: number,
-            begin,
-            end,
-            len: end.saturating_sub(begin).saturating_add(1) as usize,
-            crc: Crc::NotProvided,
-        }
-    }
-
-    #[test]
-    fn a_well_formed_part_yields_the_facts_it_votes_for() {
-        let (_, facts) = validate(part(b"a.bin", 100, Some(1), 1, 50), true).unwrap();
-        assert_eq!(
-            facts,
-            FileFacts {
-                name: Some("a.bin".into()),
-                size: 100
+    /// A writer whose disk takes `stall` for every piece, and that keeps what it was given.
+    fn stalling_writer(
+        stall: Duration,
+    ) -> (
+        std::sync::mpsc::Sender<WriterCommand>,
+        std::thread::JoinHandle<Vec<u8>>,
+    ) {
+        let (sender, commands) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let mut file = Vec::new();
+            for command in commands {
+                if let WriterCommand::Write(job) = command {
+                    std::thread::sleep(stall);
+                    file.extend_from_slice(&job.chunk.as_slice()[..job.len]);
+                }
             }
-        );
+            file
+        });
+        (sender, writer)
     }
 
-    #[test]
-    fn a_hostile_name_votes_with_no_name_instead_of_failing_the_part() {
-        let (_, facts) = validate(part(b"../x", 10, None, 1, 10), false).unwrap();
-        assert_eq!(facts.name, None);
-        assert_eq!(facts.size, 10);
+    /// A disk that keeps an article's chunks for longer in all than the article may take is no
+    /// fault of the server, which sent everything long before.
+    #[tokio::test]
+    async fn time_spent_waiting_for_the_writer_does_not_count_against_the_server() {
+        let data: Vec<u8> = (0..4 * CHUNK as u32).map(|i| (i % 251) as u8).collect();
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), data.clone())],
+            part_size: data.len(),
+        };
+        let id = source.message_id(0, 1);
+        let server = TestServer::start(ServerConfig::new(source)).await.unwrap();
+        let address = ServerAddr::new("127.0.0.1", server.addr().port(), TlsMode::None);
+        let connector = Connector::new(address, None, Timeouts::default()).unwrap();
+        let stall = Duration::from_millis(250);
+        let deadline = Duration::from_millis(400);
+        let (writer, written) = stalling_writer(stall);
+        let (inbox, mut heard) = mpsc::channel(16);
+        let (mailbox, assignments) = mpsc::channel(1);
+        let context = Context {
+            id: 0,
+            connector: Arc::new(connector),
+            inbox,
+            writers: Arc::new([writer]),
+            idle_hangup: Duration::from_secs(5),
+            depth: 1,
+            heard: Arc::new(AtomicU64::new(0)),
+            chunks_made: Arc::new(AtomicU32::new(0)),
+        };
+        let task = tokio::spawn(run(context, assignments));
+        let segment = SegRef {
+            file: FileIndex::new(0),
+            segment: SegmentIndex::new(0),
+        };
+        let started = Instant::now();
+        mailbox
+            .send(Assignment {
+                segment,
+                article: ArticleId::parse(&id).unwrap(),
+                group: None,
+                multi_segment: false,
+                deadline,
+                generation: 0,
+            })
+            .await
+            .unwrap();
+        let finished = loop {
+            match heard.recv().await.unwrap() {
+                Inbound::Ready { finished, .. } => break finished,
+                Inbound::Failed { failed, .. } => {
+                    panic!("the article failed: {:?}", failed.failure)
+                }
+                _ => {}
+            }
+        };
+        assert!(
+            started.elapsed() > deadline,
+            "the writer held the article past its deadline"
+        );
+        let Finished::Decoded { offset, len, .. } = finished else {
+            panic!("not decoded: {finished:?}");
+        };
+        assert_eq!((offset, len), (0, data.len()));
+        drop(mailbox);
+        task.await.unwrap();
+        assert_eq!(written.join().unwrap(), data);
     }
 
-    #[test]
-    fn parts_that_cannot_be_placed_are_corrupt_for_a_stated_reason() {
-        let bad = |part, multi| validate(part, multi).unwrap_err();
-        assert_eq!(
-            bad(part(b"a", 100, Some(1), 40, 120), true),
-            CorruptReason::BadRange
-        );
-        assert_eq!(
-            bad(part(b"a", 100, Some(1), 0, 10), true),
-            CorruptReason::BadRange
-        );
-        assert_eq!(
-            bad(part(b"a", 100, Some(1), 60, 50), true),
-            CorruptReason::BadRange
-        );
-        assert_eq!(
-            bad(part(b"a", MAX_FILE_SIZE + 1, Some(1), 1, 10), true),
-            CorruptReason::TooLarge
-        );
-        assert_eq!(
-            bad(part(b"a", 100, None, 1, 100), true),
-            CorruptReason::Unplaceable
-        );
-        assert!(validate(part(b"a", 100, None, 1, 100), false).is_ok());
-    }
-
-    #[test]
-    fn an_empty_file_is_a_part_with_no_bytes_not_a_bad_range() {
-        let empty = part(b"empty.bin", 0, None, 1, 0);
-        assert_eq!(empty.len, 1, "the helper counts one byte for end 0");
-        let mut empty = empty;
-        empty.len = 0;
-        let (kept, facts) = validate(empty, false).unwrap();
-        assert_eq!((kept.len, facts.size), (0, 0));
-        let mut lies = part(b"a", 0, None, 1, 5);
-        lies.len = 5;
-        assert_eq!(validate(lies, false).unwrap_err(), CorruptReason::BadRange);
+    /// A wait for the writer that begins just before the deadline puts the deadline off by as
+    /// long as it lasts, and the connection sleeps through it instead of waking over and over.
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_wait_that_begins_just_before_the_deadline_is_slept_through() {
+        let deadline = Duration::from_secs(1);
+        let stall = Duration::from_secs(1);
+        for before in [20, 5, 1].map(Duration::from_millis) {
+            let waited = WriterWait::default();
+            let start = tokio::time::Instant::now();
+            let due = start + deadline;
+            let polls = std::cell::Cell::new(0_u32);
+            let article = async {
+                tokio::time::sleep_until(due - before).await;
+                waited.begin();
+                tokio::time::sleep(stall).await;
+                waited.end();
+                std::future::pending::<()>().await;
+            };
+            tokio::pin!(article);
+            let counted = std::future::poll_fn(|cx| {
+                polls.set(polls.get() + 1);
+                article.as_mut().poll(cx)
+            });
+            assert!(within(due, &waited, counted).await.is_none(), "{before:?}");
+            assert_eq!(start.elapsed(), deadline + stall, "{before:?}");
+            assert!(
+                polls.get() <= 10,
+                "{before:?} before the deadline: woken {} times",
+                polls.get()
+            );
+        }
     }
 }

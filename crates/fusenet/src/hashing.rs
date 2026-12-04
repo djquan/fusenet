@@ -6,21 +6,33 @@
 //! order, so the writer keeps the ranges it has written, and the slices that a write makes whole
 //! are read back, from the page cache since they were just written, and hashed on the engine's
 //! pool. The writer thread only keeps the books; the hashing runs on whatever cores are free,
-//! and holds no buffer of the download's.
+//! and holds no buffer of the download's. Whole slices wait until there are
+//! [`SliceBatch::lanes`] of them and go to the pool together, since a batch hashes them side by
+//! side several times faster than one at a time; the rest go when the file is finished. The
+//! writer never waits for a batch: verification puts a file's hashes together when it first
+//! asks for them.
+//!
+//! The slices no write made whole are hashed when the file is finished, from the finished file:
+//! the short last slice, and any slice with a hole a lost article left. A hole reads as zeros
+//! then and to verification alike, so these hashes are of the very bytes verification would
+//! read, and a file with articles missing is not read again either.
 //!
 //! ```text
 //!   slices:   |    0    |    1    |    2    |    3    |  4  |
 //!   written:  [=========================)   [=======)        merged ranges this run wrote
 //!   hashed:        0         1                                slices wholly inside a range
+//!   finished:                          2         3       4   the rest, once the file is done
 //! ```
 //!
 //! The hashes stand for a file only when they are the hashes of its final bytes: this run
-//! created the file, wrote every byte of its final length exactly once, knew the slice size, and
-//! hashed every slice without an error. Anything else drops them and the file is verified by
-//! reading it, as before: a file an earlier run left bytes in, a file with a hole or with
-//! articles that overlap, a file finished before the PAR2 index was read, a final size that
-//! cuts into what was written. Once the file is in place its length and modification time are
-//! kept with the hashes, and verification uses them only while the file still has both.
+//! created the file, wrote no byte of it twice and none past its final length, knew the slice
+//! size, and hashed every slice without an error. A slice hashed as it was written is final
+//! because no later write may touch it, and one hashed when the file is finished is final
+//! because none comes after. Anything else drops them and the file is verified by reading it, as
+//! before: a file an earlier run left bytes in, a file with articles that overlap, a file
+//! finished before the PAR2 index was read, a final size other than its first article declared.
+//! Once the file is in place its length and modification time are kept with the hashes, and
+//! verification uses them only while the file still has both.
 //!
 //! The index bounds the work. Each file the set describes can stand behind one file being
 //! hashed: a file is hashed only if the size its first article declared is the length of a file
@@ -35,21 +47,17 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::SystemTime;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
-use fusenet_par2::{FileHashes, RecoverySet, SliceChecksum, SliceHasher};
+use fusenet_par2::{FileHashes, RecoverySet, SliceBatch, SliceChecksum};
 
 use crate::fsutil::read_exact_at;
-
-/// Bytes read back at a time.
-const CHUNK: u64 = 256 * 1024;
-
-/// Bytes of whole slices one job on the pool hashes at most, unless one slice is larger.
-const RUN: u64 = 1024 * 1024;
 
 /// What the PAR2 index says the files of the set are, shared by the job's writers.
 #[derive(Debug)]
@@ -130,7 +138,8 @@ impl Hasher {
     }
 }
 
-type Hashed = (u64, io::Result<Vec<SliceChecksum>>);
+/// The slices of a batch, and their checksums in the same order.
+type Hashed = (Vec<u64>, io::Result<Vec<SliceChecksum>>);
 
 /// One file's slices being hashed as its bytes are written. The writer keeps the ranges written
 /// ([`Ranges`]) and says what each write made of them.
@@ -139,6 +148,8 @@ pub(crate) struct Hashing {
     /// The size the file's first article declared. Once the layout is known, the file has
     /// claimed a file of the set this long.
     length: u64,
+    /// Whole slices not yet sent to the pool: fewer than a batch.
+    waiting: Vec<u64>,
     /// Jobs sent to the pool whose result has not been taken.
     pending: u64,
     sender: Sender<Hashed>,
@@ -151,6 +162,7 @@ impl Hashing {
         Self {
             file,
             length,
+            waiting: Vec::new(),
             pending: 0,
             sender,
             results,
@@ -187,7 +199,7 @@ impl Hashing {
             last.checked_sub(1)
         };
         if let Some(last) = last.filter(|&last| last >= first) {
-            self.hash(first * size, (last + 1) * size, hasher);
+            self.hash(first..last + 1, hasher);
         }
         true
     }
@@ -203,171 +215,272 @@ impl Hashing {
             return false;
         }
         let size = layout.slice_size;
-        let whole: Vec<(u64, u64)> = written
+        let whole: Vec<Range<u64>> = written
             .0
             .iter()
-            .map(|(&low, &high)| (low.div_ceil(size) * size, high / size * size))
-            .filter(|(from, to)| from < to)
+            .map(|(&low, &high)| low.div_ceil(size)..high / size)
             .collect();
-        for (from, to) in whole {
-            self.hash(from, to, hasher);
+        for slices in whole {
+            self.hash(slices, hasher);
         }
         true
     }
 
-    /// The file is finished at `size` bytes, of which this run wrote each `exactly` once and
-    /// nothing else: its hashes, if they are the hashes of exactly those bytes and `size` is the
-    /// length it claimed. Waits for the slices still on the pool, so no read of the file
-    /// outlives the call.
+    /// The file is finished at `size` bytes, of which this run wrote the `written` ranges: its
+    /// hashes, if `size` is the length it claimed. The slices the writes did not make whole, the
+    /// short last one and any with a hole, are hashed now from the finished file, holes reading
+    /// as zeros as they will to verification. Sends the last slices to the pool and returns
+    /// without waiting for it, so the writer goes on with other files' writes while the batches
+    /// finish.
     pub(crate) fn finish(
         mut self,
         size: u64,
-        exactly: bool,
+        written: &Ranges,
         hasher: &Hasher,
-    ) -> Option<FileHashes> {
-        let wanted = hasher
-            .layout
-            .as_ref()
-            .filter(|_| size == self.length && exactly);
-        if let Some(layout) = wanted
-            && !size.is_multiple_of(layout.slice_size)
-        {
-            self.hash(size / layout.slice_size * layout.slice_size, size, hasher);
+    ) -> Option<Finished> {
+        let layout = hasher.layout.as_ref().filter(|_| size == self.length)?;
+        let slice_size = layout.slice_size;
+        let mut next = 0;
+        for (&low, &high) in &written.0 {
+            self.hash(next..low.div_ceil(slice_size), hasher);
+            next = next.max(high / slice_size);
         }
-        let mut runs = BTreeMap::new();
-        let mut failed = false;
-        for _ in 0..self.pending {
-            match self.results.recv() {
-                Ok((first, Ok(sums))) => {
-                    runs.insert(first, sums);
-                }
-                _ => failed = true,
-            }
-        }
-        let layout = wanted.filter(|_| !failed)?;
-        let mut slices = Vec::new();
-        for (first, sums) in runs {
-            if first != slices.len() as u64 {
-                return None;
-            }
-            slices.extend(sums);
-        }
-        (slices.len() as u64 == size.div_ceil(layout.slice_size)).then_some(FileHashes {
+        self.hash(next..size.div_ceil(slice_size), hasher);
+        self.send(hasher);
+        Some(Finished::Making {
             slice_size: layout.slice_size,
             length: size,
-            slices,
+            batches: self.pending,
+            results: self.results,
         })
     }
 
-    /// Sends the slices of the bytes `from..to` to the pool, a run at a time. `from` is the
-    /// start of a slice, and so is `to` unless it is the end of the file.
-    fn hash(&mut self, from: u64, to: u64, hasher: &Hasher) {
-        let Some(layout) = &hasher.layout else {
-            return;
-        };
-        let size = layout.slice_size;
-        let run = (RUN / size).max(1) * size;
-        let mut start = from;
-        while start < to {
-            let stop = start.saturating_add(run).min(to);
-            let file = Arc::clone(&self.file);
-            let sender = self.sender.clone();
-            self.pending += 1;
-            hasher.pool.spawn(move || {
-                let _ = sender.send((start / size, hash_slices(&file, start, stop, size)));
-            });
-            start = stop;
-        }
-    }
-}
-
-/// The checksums of the slices of the bytes `start..stop` of `file`. `start` is the start of a
-/// slice; the last slice may be short, and is hashed as if padded.
-fn hash_slices(
-    file: &File,
-    start: u64,
-    stop: u64,
-    slice_size: u64,
-) -> io::Result<Vec<SliceChecksum>> {
-    let mut buffer = vec![0; usize::try_from((stop - start).min(CHUNK)).unwrap_or(0)];
-    let mut sums = Vec::new();
-    let mut hasher = SliceHasher::default();
-    let mut at = start;
-    while at < stop {
-        let take = usize::try_from(stop - at).map_or(buffer.len(), |left| left.min(buffer.len()));
-        read_exact_at(file, &mut buffer[..take], at)?;
-        let mut chunk = &buffer[..take];
-        while !chunk.is_empty() {
-            let to_boundary = slice_size - at % slice_size;
-            let n = usize::try_from(to_boundary).map_or(chunk.len(), |n| n.min(chunk.len()));
-            hasher.update(&chunk[..n]);
-            chunk = &chunk[n..];
-            at += n as u64;
-            if at.is_multiple_of(slice_size) {
-                sums.push(std::mem::take(&mut hasher).finish(slice_size));
+    /// Queues the `slices`, and sends each batch they fill to the pool.
+    fn hash(&mut self, slices: Range<u64>, hasher: &Hasher) {
+        for slice in slices {
+            self.waiting.push(slice);
+            if self.waiting.len() == SliceBatch::lanes() {
+                self.send(hasher);
             }
         }
     }
-    if !stop.is_multiple_of(slice_size) {
-        sums.push(hasher.finish(slice_size));
+
+    /// Sends the slices waiting to the pool as one batch.
+    fn send(&mut self, hasher: &Hasher) {
+        let Some(layout) = &hasher.layout else {
+            return;
+        };
+        if self.waiting.is_empty() {
+            return;
+        }
+        let slices = std::mem::take(&mut self.waiting);
+        let (file, sender) = (Arc::clone(&self.file), self.sender.clone());
+        let (size, length) = (layout.slice_size, self.length);
+        self.pending += 1;
+        hasher.pool.spawn(move || {
+            let sums = SliceBatch::read(&slices, size, length, |buf, at| {
+                read_exact_at(&file, buf, at)
+            });
+            let _ = sender.send((slices, sums));
+        });
     }
-    Ok(sums)
+}
+
+/// A finished file's slice hashes: made, or batches the pool may still be hashing.
+#[derive(Debug)]
+pub(crate) enum Finished {
+    Made(FileHashes),
+    Making {
+        slice_size: u64,
+        length: u64,
+        /// Batches sent to the pool, each of which sends one result.
+        batches: u64,
+        results: Receiver<Hashed>,
+    },
+}
+
+impl From<FileHashes> for Finished {
+    fn from(hashes: FileHashes) -> Self {
+        Self::Made(hashes)
+    }
+}
+
+impl Finished {
+    fn length(&self) -> u64 {
+        match self {
+            Self::Made(hashes) => hashes.length,
+            Self::Making { length, .. } => *length,
+        }
+    }
+
+    /// The hashes, once every batch is back; `None` if one failed.
+    fn wait(self) -> Option<FileHashes> {
+        let (slice_size, length, batches, results) = match self {
+            Self::Made(hashes) => return Some(hashes),
+            Self::Making {
+                slice_size,
+                length,
+                batches,
+                results,
+            } => (slice_size, length, batches, results),
+        };
+        let mut slices = vec![None; usize::try_from(length.div_ceil(slice_size)).ok()?];
+        for _ in 0..batches {
+            let (batch, sums) = receive(&results)?;
+            for (slice, sum) in batch.into_iter().zip(sums.ok()?) {
+                *slices.get_mut(usize::try_from(slice).ok()?)? = Some(sum);
+            }
+        }
+        Some(FileHashes {
+            slice_size,
+            length,
+            slices: slices.into_iter().collect::<Option<_>>()?,
+        })
+    }
+}
+
+/// The next batch back from the pool. Waiting on one of the pool's own threads runs the pool's
+/// other jobs meanwhile, so a batch queued behind the waiting threads is never waited for
+/// forever, however few threads the pool has.
+fn receive(results: &Receiver<Hashed>) -> Option<Hashed> {
+    loop {
+        match results.try_recv() {
+            Ok(hashed) => return Some(hashed),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {}
+        }
+        if rayon::yield_now() != Some(rayon::Yield::Executed) {
+            match results.recv_timeout(Duration::from_millis(1)) {
+                Ok(hashed) => return Some(hashed),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
 }
 
 /// The slice hashes of a finished file, with the length and modification time the file had
-/// when they were made.
+/// when it was put in place. They are put together the first time they are asked for.
 #[derive(Debug)]
 pub(crate) struct WrittenHashes {
-    pub(crate) hashes: FileHashes,
+    finished: Mutex<Option<Finished>>,
+    hashes: OnceLock<Option<FileHashes>>,
+    length: u64,
     len: u64,
     modified: SystemTime,
 }
 
 impl WrittenHashes {
-    /// `hashes` of the file now at `path`.
-    pub(crate) fn of(hashes: FileHashes, path: &Path) -> Option<Self> {
+    /// The hashes `finished` is making of the file now at `path`.
+    pub(crate) fn of(finished: impl Into<Finished>, path: &Path) -> Option<Self> {
+        let finished = finished.into();
         let metadata = std::fs::metadata(path).ok()?;
         Some(Self {
+            length: finished.length(),
+            finished: Mutex::new(Some(finished)),
+            hashes: OnceLock::new(),
             len: metadata.len(),
             modified: metadata.modified().ok()?,
-            hashes,
         })
+    }
+
+    /// The hashes, waiting for the pool to finish them; `None` if a batch failed.
+    pub(crate) fn hashes(&self) -> Option<&FileHashes> {
+        self.hashes
+            .get_or_init(|| {
+                let finished = self.finished.lock().ok()?.take()?;
+                finished.wait()
+            })
+            .as_ref()
     }
 
     /// Whether a file with `metadata` is still the file the hashes were made of.
     pub(crate) fn still_describe(&self, metadata: &Metadata) -> bool {
         metadata.len() == self.len
-            && self.len == self.hashes.length
+            && self.len == self.length
             && metadata
                 .modified()
                 .is_ok_and(|modified| modified == self.modified)
     }
 }
 
-/// The byte ranges of a file that this run wrote, merged where they touch: start to end.
+/// Byte ranges of a file, merged where they touch or overlap: start to end.
 #[derive(Debug, Default)]
 pub(crate) struct Ranges(BTreeMap<u64, u64>);
 
 impl Ranges {
-    /// Adds `start..end` and returns the merged range that holds it, or `None`, adding nothing,
-    /// when it overlaps a range already there.
-    pub(crate) fn add(&mut self, start: u64, end: u64) -> Option<(u64, u64)> {
-        let before = self.0.range(..=start).next_back().map(|(&s, &e)| (s, e));
-        let after = self.0.range(start..).next().map(|(&s, &e)| (s, e));
-        if before.is_some_and(|(_, e)| e > start) || after.is_some_and(|(s, _)| s < end) {
-            return None;
-        }
-        let (mut low, mut high) = (start, end);
-        if let Some((s, _)) = before.filter(|&(_, e)| e == start) {
-            self.0.remove(&s);
-            low = s;
-        }
-        if let Some((s, e)) = after.filter(|&(s, _)| s == end) {
-            self.0.remove(&s);
-            high = e;
+    /// Adds `start..end` and returns the merged range that now holds it, and whether some of
+    /// its bytes were in a range already.
+    pub(crate) fn add(&mut self, start: u64, end: u64) -> ((u64, u64), bool) {
+        let touching: Vec<(u64, u64)> = self
+            .0
+            .range(..=end)
+            .rev()
+            .take_while(|&(_, &high)| high >= start)
+            .map(|(&low, &high)| (low, high))
+            .collect();
+        let (mut low, mut high, mut overlapped) = (start, end, false);
+        for (from, to) in touching {
+            overlapped |= from < end && start < to;
+            self.0.remove(&from);
+            low = low.min(from);
+            high = high.max(to);
         }
         self.0.insert(low, high);
-        Some((low, high))
+        ((low, high), overlapped)
+    }
+
+    /// Takes `start..end` out of the ranges, splitting any that reach past either end.
+    pub(crate) fn remove(&mut self, start: u64, end: u64) {
+        let cut: Vec<(u64, u64)> = self
+            .0
+            .range(..end)
+            .rev()
+            .take_while(|&(_, &high)| high > start)
+            .map(|(&low, &high)| (low, high))
+            .collect();
+        for (low, high) in cut {
+            self.0.remove(&low);
+            if low < start {
+                self.0.insert(low, start);
+            }
+            if high > end {
+                self.0.insert(end, high);
+            }
+        }
+    }
+
+    /// The parts of `start..end` that no range holds, in order.
+    pub(crate) fn gaps(&self, start: u64, end: u64) -> Vec<(u64, u64)> {
+        if start >= end {
+            return Vec::new();
+        }
+        let first = self
+            .0
+            .range(..=start)
+            .next_back()
+            .filter(|&(_, &high)| high > start);
+        let rest = self.0.range(start.saturating_add(1)..end);
+        let mut found = Vec::new();
+        let mut at = start;
+        for (&low, &high) in first.into_iter().chain(rest) {
+            if low > at {
+                found.push((at, low));
+            }
+            at = at.max(high);
+        }
+        if at < end {
+            found.push((at, end));
+        }
+        found
+    }
+
+    /// Whether any byte of `start..end` is in a range.
+    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.0
+            .range(..end)
+            .next_back()
+            .is_some_and(|(_, &high)| high > start)
     }
 
     /// Where the last range ends.
@@ -386,5 +499,117 @@ impl Ranges {
             return self.0.is_empty();
         }
         self.0.len() == 1 && self.0.get(&0) == Some(&end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_par2::SliceHasher;
+
+    use super::*;
+
+    fn ranges(of: &[(u64, u64)]) -> Ranges {
+        let mut ranges = Ranges::default();
+        for &(start, end) in of {
+            ranges.add(start, end);
+        }
+        ranges
+    }
+
+    #[test]
+    fn ranges_merge_where_they_touch_or_overlap_and_say_which() {
+        let mut held = ranges(&[(10, 20), (30, 40)]);
+        assert_eq!(held.add(20, 30), ((10, 40), false), "touching both");
+        assert_eq!(held.add(50, 60), ((50, 60), false));
+        assert_eq!(held.add(0, 5), ((0, 5), false));
+        assert_eq!(
+            held.add(35, 55),
+            ((10, 60), true),
+            "over the end of one and into the next"
+        );
+        assert_eq!(held.add(12, 13), ((10, 60), true), "inside one");
+        assert_eq!(held.add(5, 10), ((0, 60), false), "filling the gap exactly");
+        assert_eq!(held.0.len(), 1);
+        assert!(held.is_exactly(60));
+    }
+
+    #[test]
+    fn the_gaps_of_a_span_are_the_bytes_no_range_holds() {
+        let held = ranges(&[(10, 20), (30, 40)]);
+        assert_eq!(held.gaps(0, 50), [(0, 10), (20, 30), (40, 50)]);
+        assert_eq!(held.gaps(10, 40), [(20, 30)]);
+        assert_eq!(held.gaps(15, 35), [(20, 30)]);
+        assert_eq!(held.gaps(12, 18), []);
+        assert_eq!(held.gaps(20, 30), [(20, 30)]);
+        assert_eq!(held.gaps(5, 10), [(5, 10)]);
+        assert_eq!(Ranges::default().gaps(3, 9), [(3, 9)]);
+        assert_eq!(held.gaps(7, 7), []);
+    }
+
+    #[test]
+    fn removing_a_span_leaves_the_bytes_on_either_side_of_it() {
+        let mut held = ranges(&[(10, 20), (30, 40), (50, 60)]);
+        held.remove(15, 35);
+        assert_eq!(held.gaps(0, 70), [(0, 10), (15, 35), (40, 50), (60, 70)]);
+        held.remove(42, 48);
+        assert_eq!(
+            held.gaps(0, 70),
+            [(0, 10), (15, 35), (40, 50), (60, 70)],
+            "nothing there"
+        );
+        held.remove(52, 55);
+        assert_eq!(held.gaps(50, 60), [(52, 55)], "inside one");
+        held.remove(0, 70);
+        assert_eq!(held.gaps(0, 70), [(0, 70)]);
+        let mut held = ranges(&[(10, 20)]);
+        held.remove(10, 20);
+        held.remove(5, 5);
+        assert!(held.is_exactly(0), "exactly one, and an empty span");
+        let mut held = ranges(&[(0, 100)]);
+        held.remove(0, 40);
+        assert_eq!((held.prefix(), held.gaps(0, 100)), (0, vec![(0, 40)]));
+    }
+
+    #[test]
+    fn hashes_asked_for_on_the_pools_only_thread_are_made_by_it_not_waited_for_forever() {
+        const SLICE: u64 = 4096;
+        let bytes: Vec<u8> = (0..100 * SLICE + 7)
+            .map(|i| (i * 31 + i / 997) as u8)
+            .collect();
+        let length = bytes.len() as u64;
+        let path = std::env::temp_dir().join(format!("fusenet-hashing-{}", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let pool = Arc::new(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .unwrap(),
+        );
+        let mut hasher = Hasher::new(Arc::clone(&pool));
+        hasher.learn(Arc::new(Layout::new(SLICE, [length]).unwrap()));
+        let file = Arc::new(File::open(&path).unwrap());
+        // Everything runs on the pool's one thread, so every batch is still queued behind it
+        // when the hashes are asked for.
+        let made = pool.install(|| {
+            let mut hashing = hasher.start(file, length).unwrap();
+            let mut written = Ranges::default();
+            let (merged, _) = written.add(0, length);
+            assert!(hashing.wrote(0, length, merged, &hasher));
+            let finished = hashing.finish(length, &written, &hasher).unwrap();
+            WrittenHashes::of(finished, &path)
+                .unwrap()
+                .hashes()
+                .cloned()
+        });
+        let read: Vec<SliceChecksum> = bytes
+            .chunks(SLICE as usize)
+            .map(|slice| {
+                let mut one = SliceHasher::default();
+                one.update(slice);
+                one.finish(SLICE)
+            })
+            .collect();
+        assert_eq!(made.map(|hashes| hashes.slices), Some(read));
+        std::fs::remove_file(&path).unwrap();
     }
 }

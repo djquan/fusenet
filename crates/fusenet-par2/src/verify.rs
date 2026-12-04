@@ -1,4 +1,5 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::Mutex;
 
 use crc32fast::Hasher as Crc32;
 use md5::{Digest, Md5};
@@ -6,11 +7,64 @@ use rayon::prelude::*;
 
 use crate::error::Par2Error;
 use crate::ids::FileId;
+use crate::md5_lanes::{self, Md5Lanes};
 use crate::set::{FileDescription, RecoverySet, SliceChecksum};
 
-/// Bytes read at a time. Slices are hashed as they stream past, so memory does not depend on
-/// the slice size.
-const CHUNK: usize = 1 << 20;
+/// Bytes read at a time by a file hashed as one stream.
+const CHUNK: usize = 120 * 1024;
+
+/// Bytes of each slice that [`SliceBatch::read`] reads at a time into a kept buffer. Each read
+/// is a system call, and at a few KiB a call the calls alone cost a tenth of a 10 GB download's
+/// CPU.
+const LANE_READ: usize = 8 * 1024;
+
+/// Read buffers of [`LANE_READ`] bytes a lane kept at most. A buffer of 128 KiB or more is
+/// mapped on its own, and glibc raises its mmap threshold when one is freed, after which every
+/// thread's arena keeps the buffers it frees; so these are made once and never freed, and a
+/// batch that finds them all in use reads through a buffer of less than 128 KiB. Two cover
+/// what a download hashes at once nearly always; one more for every batch that ever ran at
+/// the same time cost 1.5 MB of the clean post's peak.
+const KEPT: usize = 2;
+
+/// The kept read buffers: how many were made, and those no batch is using.
+static KEPT_BUFFERS: Mutex<(usize, Vec<Vec<u8>>)> = Mutex::new((0, Vec::new()));
+
+/// A buffer a batch reads into: a kept one, given back when dropped, or a small one.
+struct ReadBuffer {
+    bytes: Vec<u8>,
+    kept: bool,
+}
+
+impl ReadBuffer {
+    fn take() -> Self {
+        let kept = KEPT_BUFFERS.lock().ok().and_then(|mut kept| {
+            let (made, free) = &mut *kept;
+            free.pop().or_else(|| {
+                (*made < KEPT).then(|| {
+                    *made += 1;
+                    vec![0; md5_lanes::lanes() * LANE_READ]
+                })
+            })
+        });
+        match kept {
+            Some(bytes) => Self { bytes, kept: true },
+            None => Self {
+                bytes: vec![0; CHUNK],
+                kept: false,
+            },
+        }
+    }
+}
+
+impl Drop for ReadBuffer {
+    fn drop(&mut self) {
+        if self.kept
+            && let Ok(mut kept) = KEPT_BUFFERS.lock()
+        {
+            kept.1.push(std::mem::take(&mut self.bytes));
+        }
+    }
+}
 static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 
 /// Hashes one slice as its bytes go by, the way a set's checksums are made: the slice's bytes,
@@ -54,6 +108,112 @@ impl SliceHasher {
         let pad = slice_size - self.len;
         <[u8; 16]>::from(self.md5.finalize()) == *hash
             && crc_with_zeros(self.crc, pad) == slice.crc32
+    }
+}
+
+/// Hashes up to [`SliceBatch::lanes`] slices at once, each the way [`SliceHasher`] hashes one,
+/// in a fraction of the time per byte: their MD5s, which cost the most, run side by side (see
+/// [`crate::md5_lanes`]).
+#[derive(Debug, Clone)]
+pub struct SliceBatch {
+    md5: Md5Lanes,
+    crcs: Vec<Crc32>,
+    len: u64,
+}
+
+impl SliceBatch {
+    /// Slices one batch hashes at most on this machine: 8, or more with wider vectors.
+    #[must_use]
+    pub fn lanes() -> usize {
+        md5_lanes::lanes()
+    }
+
+    /// For `slices` slices, at most [`Self::lanes`].
+    #[must_use]
+    pub fn new(slices: usize) -> Self {
+        let slices = slices.min(Self::lanes());
+        Self {
+            md5: Md5Lanes::new(slices),
+            crcs: vec![Crc32::new(); slices],
+            len: 0,
+        }
+    }
+
+    /// Adds the next bytes of every slice: one chunk per slice in order, all of one length.
+    pub fn update(&mut self, chunks: &[&[u8]]) {
+        self.md5.update(chunks);
+        for (crc, chunk) in self.crcs.iter_mut().zip(chunks) {
+            crc.update(chunk);
+        }
+        self.len += chunks.first().map_or(0, |chunk| chunk.len() as u64);
+    }
+
+    /// The checksum of each of the `slices` of a file `length` bytes long, at most
+    /// [`Self::lanes`] of them, its bytes past `length` zeros as a short slice's padding is.
+    /// `read_exact_at(buf, offset)` fills `buf` with the file's bytes at `offset`. The slices are
+    /// read side by side, each its share of the read buffer at a time.
+    ///
+    /// # Errors
+    ///
+    /// The first error of `read_exact_at`.
+    pub fn read(
+        slices: &[u64],
+        slice_size: u64,
+        length: u64,
+        read_exact_at: impl FnMut(&mut [u8], u64) -> io::Result<()>,
+    ) -> io::Result<Vec<SliceChecksum>> {
+        let mut buffer = ReadBuffer::take();
+        Self::read_through(&mut buffer.bytes, slices, slice_size, length, read_exact_at)
+    }
+
+    /// [`Self::read`] through `buffer`, which holds at least 64 bytes of each slice.
+    fn read_through(
+        buffer: &mut [u8],
+        slices: &[u64],
+        slice_size: u64,
+        length: u64,
+        mut read_exact_at: impl FnMut(&mut [u8], u64) -> io::Result<()>,
+    ) -> io::Result<Vec<SliceChecksum>> {
+        let slices = &slices[..slices.len().min(Self::lanes())];
+        let share = (buffer.len() / slices.len().max(1) / 64 * 64).max(64);
+        let width = usize::try_from(slice_size).map_or(share, |size| size.min(share));
+        let mut batch = Self::new(slices.len());
+        let mut done = 0;
+        while done < slice_size {
+            let n = usize::try_from(slice_size - done).map_or(width, |left| left.min(width));
+            let lanes = &mut buffer[..slices.len() * n];
+            for (lane, &slice) in lanes.chunks_exact_mut(n).zip(slices) {
+                let at = slice * slice_size + done;
+                let here = usize::try_from(length.saturating_sub(at)).map_or(n, |left| left.min(n));
+                read_exact_at(&mut lane[..here], at)?;
+                lane[here..].fill(0);
+            }
+            let chunks: Vec<&[u8]> = lanes.chunks_exact(n).collect();
+            batch.update(&chunks);
+            done += n as u64;
+        }
+        Ok(batch.finish(slice_size))
+    }
+
+    /// The checksum of each slice, its bytes padded with zeros to `slice_size`.
+    #[must_use]
+    pub fn finish(mut self, slice_size: u64) -> Vec<SliceChecksum> {
+        let pad = slice_size.saturating_sub(self.len);
+        let mut left = pad;
+        while left > 0 {
+            let n = usize::try_from(left).map_or(ZEROS.len(), |p| p.min(ZEROS.len()));
+            self.md5.update(&vec![&ZEROS[..n]; self.crcs.len()]);
+            left -= n as u64;
+        }
+        self.md5
+            .finish()
+            .into_iter()
+            .zip(self.crcs)
+            .map(|(md5, crc)| SliceChecksum {
+                md5,
+                crc32: crc_with_zeros(crc, pad),
+            })
+            .collect()
     }
 }
 
@@ -221,13 +381,17 @@ impl RecoverySet {
     /// costs the files' bytes, not a slice of padding each. The padding of any other file is
     /// at most the slice it has already read.
     ///
-    /// The reader is consumed through its end of the expected length, plus one read to find
-    /// out whether anything follows. It is never held in memory beyond a 1 MiB buffer.
+    /// The reader's end is found by seeking, and each slice it holds whole is read at its offset,
+    /// [`SliceBatch::lanes`] slices side by side through one buffer of less than 128 KiB.
     ///
     /// # Errors
     ///
     /// [`Par2Error::UnknownFile`] if `id` is not in the set, [`Par2Error::Io`] if reading fails.
-    pub fn verify_file<R: Read>(&self, id: FileId, reader: R) -> Result<FileStatus, Par2Error> {
+    pub fn verify_file<R: Read + Seek>(
+        &self,
+        id: FileId,
+        reader: R,
+    ) -> Result<FileStatus, Par2Error> {
         let index = *self.by_id.get(&id).ok_or(Par2Error::UnknownFile(id))?;
         Ok(check_file(self.slice_size, &self.files[index], reader)?)
     }
@@ -242,7 +406,7 @@ impl RecoverySet {
     ///
     /// [`Par2Error::UnknownFile`] or [`Par2Error::DuplicateFile`] for a bad `files` list;
     /// [`Par2Error::Io`] if reading any file fails (the first failing file in Main order).
-    pub fn verify<R: Read + Send>(
+    pub fn verify<R: Read + Seek + Send>(
         &self,
         files: Vec<(FileId, Option<R>)>,
     ) -> Result<DamageReport, Par2Error> {
@@ -282,7 +446,7 @@ impl RecoverySet {
     /// order).
     pub fn verify_with<'h, R, F>(&self, open: F) -> Result<DamageReport, Par2Error>
     where
-        R: Read,
+        R: Read + Seek,
         F: Fn(&FileDescription) -> io::Result<Source<'h, R>> + Sync,
     {
         let slice_size = self.slice_size;
@@ -321,57 +485,42 @@ impl RecoverySet {
     }
 }
 
-fn check_file<R: Read>(
+fn check_file<R: Read + Seek>(
     slice_size: u64,
     file: &FileDescription,
     mut reader: R,
 ) -> io::Result<FileStatus> {
-    let capacity = file.length.clamp(1, CHUNK as u64);
-    let mut buf = vec![0u8; usize::try_from(capacity).unwrap_or(CHUNK)];
-    let (mut pos, mut filled, mut eof) = (0, 0, false);
-    let mut remaining = file.length;
+    let actual = reader.seek(SeekFrom::End(0))?;
+    let count = file.slices.len();
+    // Slices whose bytes all exist. A file that ends early loses the slice it ends in and every
+    // slice after it, however their hashes would come out.
+    let present = if actual >= file.length {
+        count
+    } else {
+        usize::try_from(actual / slice_size).map_or(count, |whole| whole.min(count))
+    };
     let mut bad = Vec::new();
-    let mut truncated = false;
-    let short = file.length < slice_size;
-
-    for (index, expected) in file.slices.iter().enumerate() {
-        let real = remaining.min(slice_size);
-        remaining -= real;
-        let mut hasher = SliceHasher::default();
-        let mut need = real;
-        while need > 0 {
-            if pos == filled {
-                if eof {
-                    break;
-                }
-                filled = fill(&mut reader, &mut buf)?;
-                pos = 0;
-                eof = filled < buf.len();
-                if filled == 0 {
-                    break;
+    if file.length < slice_size {
+        if present == 1 && !short_file_matches(slice_size, file, &mut reader)? {
+            bad.push(0);
+        }
+    } else {
+        let indexes: Vec<u64> = (0..present as u64).collect();
+        for slices in indexes.chunks(SliceBatch::lanes()) {
+            let sums = SliceBatch::read(slices, slice_size, file.length, |buf, at| {
+                reader.seek(SeekFrom::Start(at))?;
+                reader.read_exact(buf)
+            })?;
+            for (&slice, sum) in slices.iter().zip(sums) {
+                let index = usize::try_from(slice).unwrap_or(usize::MAX);
+                if file.slices.get(index) != Some(&sum) {
+                    bad.push(slice_index(index));
                 }
             }
-            let take = usize::try_from(need).map_or(filled - pos, |n| n.min(filled - pos));
-            hasher.update(&buf[pos..pos + take]);
-            pos += take;
-            need -= take as u64;
-        }
-        if need > 0 {
-            truncated = true;
-            bad.extend((index..file.slices.len()).map(slice_index));
-            break;
-        }
-        let good = if short {
-            hasher.matches_short_file(slice_size, &file.hash, expected)
-        } else {
-            hasher.finish(slice_size) == *expected
-        };
-        if !good {
-            bad.push(slice_index(index));
         }
     }
-
-    let oversize = !truncated && has_more(&mut reader, &mut buf, pos < filled, eof)?;
+    bad.extend((present..count).map(slice_index));
+    let oversize = actual > file.length;
     if bad.is_empty() && !oversize {
         Ok(FileStatus::Complete)
     } else {
@@ -382,42 +531,79 @@ fn check_file<R: Read>(
     }
 }
 
+/// Whether the first `file.length` bytes of `reader`, all there, are the file shorter than one
+/// slice that `file` describes.
+fn short_file_matches<R: Read + Seek>(
+    slice_size: u64,
+    file: &FileDescription,
+    reader: &mut R,
+) -> io::Result<bool> {
+    reader.seek(SeekFrom::Start(0))?;
+    let mut buf = vec![0u8; usize::try_from(file.length).map_or(CHUNK, |len| len.min(CHUNK))];
+    let mut hasher = SliceHasher::default();
+    let mut left = file.length;
+    while left > 0 {
+        let n = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
+        reader.read_exact(&mut buf[..n])?;
+        hasher.update(&buf[..n]);
+        left -= n as u64;
+    }
+    Ok(file
+        .slices
+        .first()
+        .is_some_and(|slice| hasher.matches_short_file(slice_size, &file.hash, slice)))
+}
+
 fn slice_index(index: usize) -> u32 {
     u32::try_from(index).unwrap_or(u32::MAX)
-}
-
-fn has_more<R: Read>(
-    reader: &mut R,
-    buf: &mut [u8],
-    buffered: bool,
-    eof: bool,
-) -> io::Result<bool> {
-    if buffered {
-        return Ok(true);
-    }
-    if eof {
-        return Ok(false);
-    }
-    Ok(fill(reader, buf)? > 0)
-}
-
-/// Reads until `buf` is full or the reader ends.
-fn fill<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buf.len() {
-        match reader.read(&mut buf[filled..]) {
-            Ok(0) => break,
-            Ok(n) => filled += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(filled)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_hashes_the_same_through_a_kept_buffer_a_small_one_and_one_slice_at_a_time() {
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        let length = data.len() as u64;
+        let read = |buf: &mut [u8], at: u64| {
+            let at = usize::try_from(at).unwrap();
+            if !buf.is_empty() {
+                buf.copy_from_slice(&data[at..at + buf.len()]);
+            }
+            Ok(())
+        };
+        for slice_size in [4u64, 1000, 8192, 8196, 70_004] {
+            let count = length
+                .div_ceil(slice_size)
+                .min(SliceBatch::lanes() as u64 + 3);
+            let all: Vec<u64> = (0..count).collect();
+            for slices in all.chunks(SliceBatch::lanes()) {
+                let want: Vec<SliceChecksum> = slices
+                    .iter()
+                    .map(|&slice| {
+                        let start = usize::try_from(slice * slice_size).unwrap();
+                        let end = (start + usize::try_from(slice_size).unwrap()).min(data.len());
+                        let mut hasher = SliceHasher::default();
+                        hasher.update(&data[start..end]);
+                        hasher.finish(slice_size)
+                    })
+                    .collect();
+                for buffer in [SliceBatch::lanes() * LANE_READ, CHUNK, 64 * slices.len()] {
+                    let mut buffer = vec![0; buffer];
+                    let got =
+                        SliceBatch::read_through(&mut buffer, slices, slice_size, length, read)
+                            .unwrap();
+                    assert_eq!(
+                        got,
+                        want,
+                        "slices {slices:?} of {slice_size}, {} buffer",
+                        buffer.len()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn zeros_appended_by_combining_give_the_crc_of_hashing_them() {

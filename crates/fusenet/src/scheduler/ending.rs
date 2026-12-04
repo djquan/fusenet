@@ -78,7 +78,7 @@ impl Scheduler {
                 repair: report.repair,
                 extract: report.extract,
             },
-            buffers: self.pool.stats(),
+            buffers: self.chunk_stats(),
         })
     }
 
@@ -233,9 +233,10 @@ impl Scheduler {
         }
     }
 
-    /// Reads a message that arrives while the job is closing down. What the writers report
-    /// still reaches the journal, and the caller still gets its answers: a cancel is
-    /// remembered for the end of whatever is under way.
+    /// Reads a message that arrives while the job is closing down. An article a writer reports
+    /// whole still reaches the journal, and one that landed crowded does not, as while the job
+    /// runs. The caller still gets its answers: a cancel is remembered for the end of whatever
+    /// is under way.
     pub(super) fn note_while_closing(&mut self, message: Option<Inbound>) {
         match message {
             Some(Inbound::Control(Control::Cancel(ack))) => {
@@ -245,14 +246,131 @@ impl Scheduler {
             Some(Inbound::Control(Control::Pause(ack) | Control::Resume(ack))) => {
                 let _ = ack.send(());
             }
-            Some(Inbound::Written(report)) if report.result.is_ok() => {
+            Some(Inbound::Written(report)) if matches!(report.result, Ok(Landed::Whole)) => {
                 self.journal_done(report.segment, report.offset, report.len);
             }
-            Some(Inbound::Finalized(FinalizeReport {
-                file,
-                result: Ok(output),
-            })) => self.journal_finalized(file, &output),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
+
+    use crate::writer::slow_disk;
+    use crate::{Config, Engine, JobOptions, PostProcess, ServerConfig, TlsMode};
+
+    use super::*;
+
+    /// Bytes that do not compress, different for each `seed`.
+    fn noise(seed: u64, len: u64) -> Vec<u8> {
+        (0..len)
+            .map(|i| crate::tuning::mix(seed << 32 | i) as u8)
+            .collect()
+    }
+
+    /// Fails the test instead of hanging it.
+    async fn patiently<T>(work: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(60), work)
+            .await
+            .expect("the engine hung")
+    }
+
+    /// The server answers a.bin's part 1 with b.bin's part 2, whose bytes claim a.bin's part
+    /// 2's first 30 KB and commit first. Part 2, the right article, lands crowded around them,
+    /// and its report reaches the scheduler only once the job is stopping: the run is shut down
+    /// while the disk still holds part 2's commit. The rerun must not take part 2 as whole: once
+    /// it rejects the wrong article, part 2 is fetched again and a.bin is a.bin.
+    #[tokio::test]
+    async fn an_article_that_lands_crowded_while_the_job_stops_is_fetched_again_by_the_rerun() {
+        const PART: u64 = 70_000;
+        let a_bin = noise(1, 3 * PART);
+        let b_bin = noise(2, PART + 30_000);
+        let source = ArticleSource::Files {
+            files: vec![
+                ("a.bin".into(), a_bin.clone()),
+                ("b.bin".into(), b_bin.clone()),
+            ],
+            part_size: PART as usize,
+        };
+        let root =
+            std::env::temp_dir().join(format!("fusenet-closing-crowded-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup {
+            faults: Faults {
+                serve_instead: [(source.message_id(0, 1), source.message_id(1, 2))].into(),
+                ..Faults::default()
+            },
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let config = Config::new(vec![setup], root.join("work"));
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let nzb = source.nzb("news.test").into_bytes();
+
+        let part_2 = SegRef {
+            file: FileIndex::new(0),
+            segment: SegmentIndex::new(1),
+        };
+        let (arrived, mut at_disk) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let slow = slow_disk::before_commits(root.join("work"), move |segment| {
+            if segment == part_2 {
+                let _ = arrived.send(());
+                if let Ok(released) = released.lock() {
+                    let _ = released.recv();
+                }
+            }
+        });
+        let engine = Engine::new(config.clone()).unwrap();
+        let handle = engine.submit(nzb.clone(), options.clone()).await.unwrap();
+        patiently(at_disk.recv()).await.unwrap();
+        // Part 3 is asked for once the scheduler has heard that part 2 arrived.
+        let part_3 = source.message_id(0, 3);
+        patiently(async {
+            while server.stats().body_count(&part_3) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        let shutting = tokio::spawn(engine.clone().shutdown());
+        // Time for the scheduler to stop for the shutdown before the disk gives it part 2.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        release.send(()).unwrap();
+        assert!(matches!(
+            patiently(handle.wait()).await,
+            Err(JobError::Interrupted { .. })
+        ));
+        patiently(shutting).await.unwrap();
+        drop(slow);
+
+        server.set_faults(Faults::default());
+        let engine = Engine::new(config).unwrap();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        let report = patiently(handle.wait()).await.unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        let output = std::fs::read(root.join("out/job/a.bin")).unwrap();
+        assert!(
+            output[PART as usize..][..30_000] != b_bin[PART as usize..],
+            "b.bin's part 2 stayed in a.bin"
+        );
+        assert!(output == a_bin, "a.bin is a.bin");
+        assert_eq!(
+            report.resumed_segments, 1,
+            "only the wrong article, which landed whole, is taken from the first run"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

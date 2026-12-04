@@ -34,8 +34,8 @@ use crate::workdir::{Published, WorkDir};
 /// Events buffered for a receiver that has not read them yet.
 const EVENT_BACKLOG: usize = 4096;
 
-/// Messages buffered for a job's scheduler. Far more than can be outstanding: connections,
-/// buffers and writers each bound what they have in flight.
+/// Messages buffered for a job's scheduler. Far more than can be outstanding: each connection
+/// has a bounded number of articles in flight, and each article sends a few messages.
 const INBOX_BACKLOG: usize = 4096;
 
 /// The download engine. It is cheap to clone and every clone is the same engine. Engines share
@@ -126,6 +126,7 @@ impl Engine {
             });
         }
         let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(post_threads())
             .thread_name(|number| format!("fusenet-post-{number}"))
             .build()
             .map_err(|error| ConfigError::Threads {
@@ -557,5 +558,60 @@ fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
             path: target.to_owned(),
             source,
         }),
+    }
+}
+
+/// Threads of the post-processing pool: one per physical core this process may run on. PAR2
+/// repair keeps a core's vector unit busy from one thread, so a core's second hardware thread
+/// only adds CPU time; on a 12-core, 24-thread laptop it took repair from 263 to 360 CPU
+/// seconds for the same wall time. `RAYON_NUM_THREADS`, when set, wins.
+fn post_threads() -> usize {
+    if let Some(threads) = std::env::var("RAYON_NUM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+    {
+        return threads;
+    }
+    let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    physical_cores().map_or(logical, |cores| cores.min(logical))
+}
+
+/// The number of physical cores, from Linux's CPU topology: logical CPUs that list the same
+/// siblings share a core. `None` where the system does not say.
+fn physical_cores() -> Option<usize> {
+    let mut cores = HashSet::new();
+    for entry in fs::read_dir("/sys/devices/system/cpu").ok()? {
+        let name = entry.ok()?.file_name();
+        let is_cpu = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("cpu"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !is_cpu {
+            continue;
+        }
+        let siblings = Path::new("/sys/devices/system/cpu")
+            .join(&name)
+            .join("topology/core_cpus_list");
+        if let Ok(list) = fs::read_to_string(siblings) {
+            cores.insert(list.trim().to_owned());
+        }
+    }
+    (!cores.is_empty()).then_some(cores.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_post_pool_has_a_thread_per_core_and_no_more_than_the_logical_cpus() {
+        let logical = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+            let threads = post_threads();
+            assert!((1..=logical).contains(&threads), "{threads} of {logical}");
+        }
+        #[cfg(target_os = "linux")]
+        assert!(physical_cores().is_some_and(|cores| cores >= 1));
     }
 }

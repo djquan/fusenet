@@ -358,13 +358,29 @@ impl SegmentTable {
     /// A segment that was written is outvoted by the rest of its file. It is asked for again
     /// from a server that has not delivered it, if there is one.
     pub(crate) fn outlier(&mut self, segment: SegRef, usable: ServerSet) -> Result<Fate, BadMove> {
+        self.undo(segment, usable, true)
+    }
+
+    /// A segment that was written is the file's, but an outvoted article's bytes kept some of
+    /// its place. It is asked for again from any server, the one that delivered it included.
+    pub(crate) fn displaced(
+        &mut self,
+        segment: SegRef,
+        usable: ServerSet,
+    ) -> Result<Fate, BadMove> {
+        self.undo(segment, usable, false)
+    }
+
+    /// A written segment is not in its file after all. `blamed` keeps the servers that
+    /// delivered it from being asked again.
+    fn undo(&mut self, segment: SegRef, usable: ServerSet, blamed: bool) -> Result<Fate, BadMove> {
         let mut fate = Fate::Lost(MissingReason::Outlier);
         self.step(segment, "be rejected as an outlier", |from| {
             let SegmentState::Done { tried, .. } = from else {
                 return None;
             };
             let attempts = Attempts {
-                tried,
+                tried: if blamed { tried } else { ServerSet::default() },
                 strikes: Strikes::default(),
                 last: Some(MissingReason::Outlier),
             };
@@ -862,6 +878,23 @@ mod tests {
                 assert_eq!(fate, Fate::Requeued { tried: set(&[A]) });
                 assert_eq!(attempts(&table, s).last, Some(MissingReason::Outlier));
             }
+        }
+    }
+
+    #[test]
+    fn a_displaced_segment_may_be_asked_of_the_server_that_delivered_it_and_only_while_any_is() {
+        let mut table = SegmentTable::new(&[2]);
+        for (s, usable) in [(seg(0, 0), set(&[A])), (seg(0, 1), ServerSet::default())] {
+            table.start(s, A).unwrap();
+            table.decoded(s, FactsId(0)).unwrap();
+            table.written(s).unwrap();
+            let fate = table.displaced(s, usable).unwrap();
+            if usable.is_empty() {
+                assert_eq!(fate, Fate::Lost(MissingReason::Outlier));
+            } else {
+                assert_eq!(fate, Fate::Requeued { tried: set(&[]) });
+            }
+            assert!(table.displaced(s, usable).is_err(), "only a done segment");
         }
     }
 

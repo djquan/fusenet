@@ -97,8 +97,8 @@ impl Collect {
 impl BodySink for Collect {
     type Error = Infallible;
 
-    fn feed(&mut self, bytes: &[u8]) -> Result<Fed, Infallible> {
-        let fed = self.ends.feed(bytes)?;
+    async fn feed(&mut self, bytes: &[u8]) -> Result<Fed, Infallible> {
+        let fed = self.ends.scan(bytes);
         self.bytes.extend_from_slice(&bytes[..fed.consumed]);
         Ok(fed)
     }
@@ -394,7 +394,7 @@ struct Stuck;
 impl BodySink for Stuck {
     type Error = Infallible;
 
-    fn feed(&mut self, _bytes: &[u8]) -> Result<Fed, Infallible> {
+    async fn feed(&mut self, _bytes: &[u8]) -> Result<Fed, Infallible> {
         Ok(Fed {
             consumed: 0,
             done: false,
@@ -407,7 +407,7 @@ struct Greedy;
 impl BodySink for Greedy {
     type Error = Infallible;
 
-    fn feed(&mut self, bytes: &[u8]) -> Result<Fed, Infallible> {
+    async fn feed(&mut self, bytes: &[u8]) -> Result<Fed, Infallible> {
         Ok(Fed {
             consumed: bytes.len() + 1,
             done: false,

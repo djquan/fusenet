@@ -77,17 +77,10 @@ impl DownloadArgs {
 
 /// Runs the command and returns the process's exit code.
 pub fn run(args: DownloadArgs) -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("fusenet: cannot start the async runtime: {error}");
-            return ExitCode::from(exit::INTERNAL);
-        }
-    };
-    ExitCode::from(runtime.block_on(download(args)))
+    match crate::runtime() {
+        Ok(runtime) => ExitCode::from(runtime.block_on(download(args))),
+        Err(code) => code,
+    }
 }
 
 /// Where output goes: JSON lines on stdout, or text on stderr and a summary on stdout.
@@ -637,7 +630,6 @@ pub fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::UnsafeFileName { .. } => "unsafe_file_name",
         JobWarning::DisputedFileLayout { .. } => "disputed_file_layout",
         JobWarning::InconsistentFileLayout { .. } => "inconsistent_file_layout",
-        JobWarning::ArticleLargerThanListed { .. } => "article_larger_than_listed",
         JobWarning::ConnectionLost { .. } => "connection_lost",
         JobWarning::ServerPenalised { .. } => "server_penalised",
         JobWarning::ConnectionLimit { .. } => "connection_limit",
@@ -680,9 +672,6 @@ pub fn warning_text(warning: &JobWarning) -> String {
             };
             format!("the articles of file {file} {what}, so the file is damaged")
         }
-        JobWarning::ArticleLargerThanListed { file, segment } => format!(
-            "article {segment} of file {file} is larger than the NZB lists, so it was fetched again"
-        ),
         JobWarning::ConnectionLost { server, failure } => {
             format!("a connection to server {server} failed and will be retried: {failure}")
         }

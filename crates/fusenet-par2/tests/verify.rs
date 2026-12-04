@@ -1,15 +1,15 @@
-//! Verification: exact damage maps for synthetic damage, through the same `Read` interface the
-//! engine will use.
+//! Verification: exact damage maps for synthetic damage, through the same `Read` and `Seek`
+//! interface the engine uses.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod support;
 
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use fusenet_par2::{
     DamageReport, FileHashes, FileId, FileState, FileStatus, Par2Error, RecoverySet, Scan,
-    SliceHasher, Source, scan,
+    SliceBatch, SliceHasher, Source, scan,
 };
 use support::{Built, bytes};
 
@@ -190,8 +190,108 @@ fn an_empty_described_file_is_complete_only_when_empty() {
     );
 }
 
+/// What reading `data` must find, from the bytes alone: a slice is bad when `data` ends before
+/// its last byte or any of its bytes differ from `posted`'s.
+fn by_bytes(posted: &[u8], data: &[u8], slice_size: usize) -> FileStatus {
+    let bad: Vec<u32> = posted
+        .chunks(slice_size)
+        .enumerate()
+        .filter(|(index, slice)| {
+            let start = index * slice_size;
+            data.get(start..start + slice.len()) != Some(*slice)
+        })
+        .map(|(index, _)| index as u32)
+        .collect();
+    let oversize = data.len() > posted.len();
+    if bad.is_empty() && !oversize {
+        FileStatus::Complete
+    } else {
+        FileStatus::Damaged {
+            bad_slices: bad,
+            oversize,
+        }
+    }
+}
+
+#[test]
+fn files_of_many_batches_of_slices_are_judged_slice_by_slice_as_their_bytes_say() {
+    let lanes = SliceBatch::lanes();
+    // Slices narrower than, as wide as and wider than what one read takes of a lane, most not
+    // multiples of 64, in files of a few batches of slices with a short last one.
+    for slice_size in [4usize, 1000, 5000, 8192, 8196, 70_004] {
+        let slices = 2 * lanes + 3;
+        let length = (slices - 1) * slice_size + slice_size / 3 + 1;
+        let posted = bytes(slice_size as u64, length);
+        let built = Built::new(slice_size as u64, &[("m.bin", posted.clone())]);
+        let set = set_of(&built, 0);
+        assert_eq!(set.files[0].slices.len(), slices);
+        let at = |slice: usize, within: usize| slice * slice_size + within;
+        let flipped = |offsets: &[usize]| {
+            let mut data = posted.clone();
+            for &offset in offsets {
+                data[offset] ^= 0x10;
+            }
+            data
+        };
+        let mut longer = posted.clone();
+        longer.extend_from_slice(&[0; 3]);
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("intact", posted.clone()),
+            (
+                "the first and last slice of each batch",
+                flipped(&[
+                    at(0, 0),
+                    at(lanes - 1, slice_size - 1),
+                    at(lanes, 0),
+                    at(2 * lanes - 1, slice_size / 2),
+                    at(2 * lanes, 1),
+                    length - 1,
+                ]),
+            ),
+            ("the last byte", flipped(&[length - 1])),
+            (
+                "cut inside the second batch",
+                posted[..at(lanes + 2, 1)].to_vec(),
+            ),
+            ("cut at a slice's start", posted[..at(lanes, 0)].to_vec()),
+            ("cut a byte short", posted[..length - 1].to_vec()),
+            ("empty", Vec::new()),
+            ("longer", longer),
+            ("zeros", vec![0; length]),
+        ];
+        let id = built.file("m.bin").file_id();
+        for (case, data) in &cases {
+            let want = by_bytes(&posted, data, slice_size);
+            assert_ne!(
+                (case != &"intact", want == FileStatus::Complete),
+                (true, true),
+                "{case} damages something"
+            );
+            assert_eq!(
+                set.verify_file(id, Cursor::new(data)).unwrap(),
+                want,
+                "{case}, slices of {slice_size}"
+            );
+            if slice_size <= 1000 {
+                assert_eq!(
+                    set.verify_file(id, Dribble(Cursor::new(data), false))
+                        .unwrap(),
+                    want,
+                    "{case} read a byte at a time, slices of {slice_size}"
+                );
+            }
+        }
+    }
+}
+
 /// Hands out one byte per call, and an `Interrupted` error before each.
 struct Dribble<R>(R, bool);
+
+impl<R: Seek> Seek for Dribble<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
+}
 
 impl<R: Read> Read for Dribble<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -260,16 +360,31 @@ fn the_smallest_slice_size_works() {
 
 #[test]
 fn read_errors_are_reported_not_swallowed() {
-    struct Broken;
+    /// Seeks over the file's bytes, and fails every read.
+    struct Broken(Cursor<Vec<u8>>);
     impl Read for Broken {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::other("disk gone"))
         }
     }
+    impl Seek for Broken {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
     let built = sample();
     let set = set_of(&built, 0);
-    let id = built.file("a.bin").file_id();
-    assert!(matches!(set.verify_file(id, Broken), Err(Par2Error::Io(_))));
+    for name in ["a.bin", "b.txt"] {
+        let file = built.file(name);
+        let broken = Broken(Cursor::new(file.data.clone()));
+        assert!(
+            matches!(
+                set.verify_file(file.file_id(), broken),
+                Err(Par2Error::Io(_))
+            ),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -451,6 +566,11 @@ fn an_unreadable_file_fails_the_whole_verification() {
             self.0.read(buf)
         }
     }
+    impl Seek for Flaky {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
     let built = sample();
     let set = set_of(&built, 0);
     let list: Vec<_> = built
@@ -539,7 +659,7 @@ fn hashes_of(data: &[u8], slice_size: u64, step: usize) -> FileHashes {
     }
 }
 
-/// A file whose content must not be needed: reading it fails the test.
+/// A file whose content must not be needed: reading it, or seeking in it, fails the test.
 struct Unread;
 
 impl Read for Unread {
@@ -547,6 +667,17 @@ impl Read for Unread {
         panic!("a file with hashes that fit was read");
     }
 }
+
+impl Seek for Unread {
+    fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        panic!("a file with hashes that fit was sought in");
+    }
+}
+
+/// What a test gives verification to read, of one type whatever it is.
+trait Input: Read + Seek {}
+
+impl<T: Read + Seek> Input for T {}
 
 #[test]
 fn hashes_made_as_a_file_was_written_give_exactly_what_reading_it_gives() {
@@ -575,7 +706,7 @@ fn hashes_made_as_a_file_was_written_give_exactly_what_reading_it_gives() {
             let shortcut = set
                 .verify_with(|f| {
                     Ok(match f.name.as_str() {
-                        "a.bin" => Source::Hashed(&hashes, Box::new(Unread) as Box<dyn Read>),
+                        "a.bin" => Source::Hashed(&hashes, Box::new(Unread) as Box<dyn Input>),
                         name => Source::Read(Box::new(Cursor::new(built.file(name).data.clone()))),
                     })
                 })

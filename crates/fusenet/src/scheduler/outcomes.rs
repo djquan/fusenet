@@ -40,7 +40,6 @@ impl Scheduler {
                 offset,
                 len,
                 wire_bytes,
-                refetched,
             } => {
                 let file = &mut self.files[segment.file.index()];
                 let vote = file.tally.vote(facts, segment.segment);
@@ -49,30 +48,20 @@ impl Scheduler {
                     offset,
                     len: u32::try_from(len).unwrap_or(u32::MAX),
                     claim: vote,
+                    crowded: false,
                 });
-                if refetched {
-                    file.size_floor = file.size_floor.max(len);
-                }
                 self.table.decoded(segment, vote)?;
                 self.counters.writing += 1;
                 let stats = &mut self.state_mut(server).stats;
                 stats.articles_fetched += 1;
                 stats.bytes_fetched += wire_bytes;
-                if refetched {
-                    self.warn(JobWarning::ArticleLargerThanListed {
-                        file: segment.file,
-                        segment: segment.segment,
-                    });
-                }
                 self.recount_bytes(segment.file);
             }
             Finished::Missing {
                 segment,
                 reason,
-                buffer,
                 wire_bytes,
             } => {
-                self.pool.put(buffer);
                 let stats = &mut self.state_mut(server).stats;
                 stats.articles_missing += 1;
                 stats.bytes_fetched += wire_bytes;
@@ -147,13 +136,15 @@ impl Scheduler {
     }
 
     pub(super) fn written(&mut self, report: WriteReport) -> Result<(), Stop> {
-        self.pool.put(report.buffer);
-        if let Err(failure) = report.result {
-            return Err(Stop::Failed(JobError::from_io(
-                failure.path,
-                failure.source,
-            )));
-        }
+        let landed = match report.result {
+            Ok(landed) => landed,
+            Err(failure) => {
+                return Err(Stop::Failed(JobError::from_io(
+                    failure.path,
+                    failure.source,
+                )));
+            }
+        };
         self.counters.writing = self.counters.writing.saturating_sub(1);
         self.last_progress = Instant::now();
         let facts = self.table.written(report.segment)?;
@@ -162,16 +153,71 @@ impl Scheduler {
             self.direct_first_bytes(file);
         }
         if facts == OVERFLOW {
+            self.disown(report.segment, report.offset, report.len as u64)?;
             self.table.outlier(report.segment, ServerSet::default())?;
             self.resolve_missing(report.segment, MissingReason::Outlier)?;
         } else {
-            self.journal_done(report.segment, report.offset, report.len);
+            match landed {
+                Landed::Whole => self.journal_done(report.segment, report.offset, report.len),
+                Landed::Crowded => self.crowded(report.segment),
+            }
             self.counters.segments_done += 1;
             self.counters.bytes_done += report.len as u64;
             self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
             self.segment_resolved(report.segment.file)?;
         }
         self.assign()
+    }
+
+    /// The segment's article committed over bytes another had committed first, which stayed:
+    /// its file's finalize decides whose they should be, and the journal does not vouch for it.
+    fn crowded(&mut self, segment: SegRef) {
+        if let Some(placed) = self.files[segment.file.index()]
+            .placed
+            .iter_mut()
+            .rev()
+            .find(|placed| placed.segment == segment.segment)
+        {
+            placed.crowded = true;
+        }
+    }
+
+    /// The bytes the segment's article put at `offset` are not its file's: the next article
+    /// that claims them may write them.
+    fn disown(&self, segment: SegRef, offset: u64, len: u64) -> Result<(), Stop> {
+        let sent = self.writer_of(segment.file).map(|writer| {
+            writer.send(WriterCommand::Disown {
+                segment,
+                offset,
+                len,
+            })
+        });
+        match sent {
+            Some(Ok(())) => Ok(()),
+            _ => Err(internal("a writer stopped before its files were finalized")),
+        }
+    }
+
+    /// The journal forgets what it recorded of the file and is told again what is in it now, so
+    /// a rerun never trusts bytes an article the file disowned put there, which the next
+    /// article to claim them may already have written.
+    fn rejournal(&mut self, file: FileIndex, winner: FactsId) {
+        self.journal.reset(file.get());
+        let state = &self.files[file.index()];
+        let Some(claim) = state.tally.claim(winner) else {
+            return;
+        };
+        for article in &state.placed {
+            if article.claim == winner && !article.crowded {
+                self.journal.done(
+                    file.get(),
+                    article.segment.get(),
+                    &claim.facts,
+                    article.offset,
+                    article.len,
+                );
+            }
+        }
     }
 
     /// The bytes of a segment are in its file: the journal says so.
@@ -194,19 +240,10 @@ impl Scheduler {
         );
     }
 
-    /// A file is in `files/`: the journal says where.
-    pub(super) fn journal_finalized(&self, file: FileIndex, output: &FinalFile) {
-        if let Some(name) = output.path.file_name() {
-            self.journal
-                .finalized(file.get(), name.to_string_lossy().into_owned(), output.size);
-        }
-    }
-
     pub(super) fn finalized(&mut self, report: FinalizeReport) -> Result<(), Stop> {
         self.counters.finalizing = self.counters.finalizing.saturating_sub(1);
         match report.result {
             Ok(file) => {
-                self.journal_finalized(report.file, &file);
                 self.files[report.file.index()].output = Some(file);
                 self.index_look_at(report.file);
                 self.direct_arrived(report.file);
@@ -240,19 +277,31 @@ impl Scheduler {
                 _ => None,
             })
             .collect();
+        let displaced = layout::displaced(&self.files[file.index()].placed, leader);
+        // An article the tally refused was disowned when it landed; once the articles it may
+        // have displaced are found, it is no longer in the file in any way.
+        self.files[file.index()]
+            .placed
+            .retain(|article| article.claim != OVERFLOW);
         let mut asked_again = false;
         for &position in &outliers {
             let segment = SegRef {
                 file,
                 segment: SegmentIndex::new(position as u32),
             };
-            asked_again |= self.reject_outlier(segment, refetch)?;
+            asked_again |= self.reject_outlier(segment, refetch, true)?;
+        }
+        for &segment in &displaced {
+            asked_again |= self.reject_outlier(SegRef { file, segment }, refetch, false)?;
         }
         if !outliers.is_empty() {
             self.warn(JobWarning::DisputedFileLayout {
                 file,
                 rejected_segments: outliers.len() as u32,
             });
+        }
+        if !outliers.is_empty() || !displaced.is_empty() {
+            self.rejournal(file, leader);
         }
         if asked_again {
             return Ok(());
@@ -305,10 +354,16 @@ impl Scheduler {
         }
     }
 
-    /// The article of a segment disagrees with the rest of its file. Another server gets to
-    /// try if there is one that has not delivered it; else it is missing. Returns whether it
-    /// was asked for again.
-    pub(super) fn reject_outlier(&mut self, segment: SegRef, refetch: bool) -> Result<bool, Stop> {
+    /// The article of a segment is not to stay in its file: it disagrees with the rest of it
+    /// (`blamed`), or such an article's bytes kept some of its place. Its bytes are disowned.
+    /// A server gets to try again if there is one that may, which for a blamed article is one
+    /// that has not delivered it; else it is missing. Returns whether it was asked for again.
+    pub(super) fn reject_outlier(
+        &mut self,
+        segment: SegRef,
+        refetch: bool,
+        blamed: bool,
+    ) -> Result<bool, Stop> {
         let usable = if refetch {
             self.usable
         } else {
@@ -317,13 +372,22 @@ impl Scheduler {
         let Some(SegmentState::Done { facts, .. }) = self.table.get(segment) else {
             return Err(internal("an outlier is not in its file"));
         };
-        let fate = self.table.outlier(segment, usable)?;
+        let fate = if blamed {
+            self.table.outlier(segment, usable)?
+        } else {
+            self.table.displaced(segment, usable)?
+        };
         let state = &mut self.files[segment.file.index()];
         let at = state
             .placed
             .iter()
             .position(|placed| placed.segment == segment.segment);
-        let len = at.map_or(0, |at| u64::from(state.placed.swap_remove(at).len));
+        let placed = at.map(|at| state.placed.swap_remove(at));
+        let len = placed.map_or(0, |placed| u64::from(placed.len));
+        if let Some(placed) = placed {
+            self.disown(segment, placed.offset, len)?;
+        }
+        let state = &mut self.files[segment.file.index()];
         self.counters.segments_done = self.counters.segments_done.saturating_sub(1);
         match fate {
             Fate::Requeued { tried } => {

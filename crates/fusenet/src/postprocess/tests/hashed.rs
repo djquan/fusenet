@@ -140,12 +140,24 @@ fn the_hashes_the_download_made_find_exactly_what_reading_the_files_finds() {
 }
 
 #[test]
-fn a_file_with_a_missing_article_has_no_hashes_and_the_others_do() {
+fn a_file_with_a_missing_article_is_hashed_and_not_read_again_to_verify_it() {
     let mut rig = Rig::new("holed");
     rig.add_case(DOD2);
     rig.drop_bytes("beta.bin", 20_000..30_000);
     rig.written_by_the_download("post.par2");
-    assert!(rig.hashed("alpha.bin"));
-    assert!(!rig.hashed("beta.bin"));
-    assert!(rig.hashed("gamma.txt"));
+    for name in PAYLOAD {
+        assert!(rig.hashed(name), "{name}");
+    }
+    rig.flip_byte_unseen("beta.bin", 69_999);
+    assert!(
+        matches!(
+            failure(rig.run(PostProcess::Verify).0),
+            JobError::Damaged {
+                files: 1,
+                blocks_needed: 2,
+                ..
+            }
+        ),
+        "the hole's two slices are found, the byte flipped behind the processor's back in another slice is not"
+    );
 }

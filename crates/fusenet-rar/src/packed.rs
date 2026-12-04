@@ -16,16 +16,10 @@ pub(crate) const CHUNK: usize = 64 * 1024;
 /// part are read here, which may mean waiting for them.
 ///
 /// Encrypted data is one CBC stream across all parts, and a part can end in the middle of an
-/// AES block, so up to 15 bytes carry from one read to the next.
+/// AES block, so up to 15 bytes carry from one read to the next. Plain data is read straight
+/// into the caller's buffer when that is at least [`CHUNK`] long.
 pub(crate) struct PackedReader<'a, S: VolumeSource> {
-    set: &'a mut Set<S>,
-    index: usize,
-    next_part: usize,
-    /// The volume of the part being read, where the next byte of it is, and how many bytes of
-    /// it are still unread.
-    volume: u32,
-    position: u64,
-    left: u64,
+    parts: Parts<'a, S>,
     decryptor: Option<Decryptor>,
     buf: Vec<u8>,
     /// `buf[ready..end]` is plaintext not yet handed out; `buf[end..end + carry]` is
@@ -35,15 +29,75 @@ pub(crate) struct PackedReader<'a, S: VolumeSource> {
     carry: usize,
 }
 
+/// Where in the entry's parts the next packed byte is.
+struct Parts<'a, S: VolumeSource> {
+    set: &'a mut Set<S>,
+    index: usize,
+    next_part: usize,
+    /// The volume of the part being read, where the next byte of it is, and how many bytes of
+    /// it are still unread.
+    volume: u32,
+    position: u64,
+    left: u64,
+    /// Whether the volume's reader is at `position`. Nothing else moves it while a part is
+    /// read, so each part needs one seek.
+    placed: bool,
+}
+
+impl<S: VolumeSource> Parts<'_, S> {
+    /// Moves on to the next part once the one being read is used up. False when every part has
+    /// been read.
+    fn advance(&mut self) -> Result<bool, RarError> {
+        while self.left == 0 {
+            let part = loop {
+                if let Some(part) = self.set.part(self.index, self.next_part) {
+                    break part;
+                }
+                if !self.set.is_open(self.index) {
+                    return Ok(false);
+                }
+                self.set.step()?;
+            };
+            self.next_part += 1;
+            self.volume = part.volume;
+            self.position = part.data_offset;
+            self.left = part.packed_size;
+            self.placed = false;
+        }
+        Ok(true)
+    }
+
+    /// Reads the next bytes of the entry into `buf`: as many as the volume gives at once, at
+    /// least one, and none past the part. `Ok(0)` once every part has been read.
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, RarError> {
+        if !self.advance()? {
+            return Ok(0);
+        }
+        let want = usize::try_from(self.left).map_or(buf.len(), |l| l.min(buf.len()));
+        let reader = self.set.reader(self.volume)?;
+        if !self.placed {
+            reader.seek(SeekFrom::Start(self.position))?;
+            self.placed = true;
+        }
+        let got = read_part(reader, &mut buf[..want], self.volume)?;
+        self.position += got as u64;
+        self.left -= got as u64;
+        Ok(got)
+    }
+}
+
 impl<'a, S: VolumeSource> PackedReader<'a, S> {
     pub(crate) fn new(set: &'a mut Set<S>, index: usize, decryptor: Option<Decryptor>) -> Self {
         Self {
-            set,
-            index,
-            next_part: 0,
-            volume: 0,
-            position: 0,
-            left: 0,
+            parts: Parts {
+                set,
+                index,
+                next_part: 0,
+                volume: 0,
+                position: 0,
+                left: 0,
+                placed: false,
+            },
             decryptor,
             buf: vec![0u8; CHUNK + 16],
             ready: 0,
@@ -60,28 +114,10 @@ impl<'a, S: VolumeSource> PackedReader<'a, S> {
         self.ready = 0;
         self.end = 0;
         loop {
-            if self.left == 0 {
-                let part = loop {
-                    if let Some(part) = self.set.part(self.index, self.next_part) {
-                        break part;
-                    }
-                    if !self.set.is_open(self.index) {
-                        return Ok(false);
-                    }
-                    self.set.step()?;
-                };
-                self.next_part += 1;
-                self.volume = part.volume;
-                self.position = part.data_offset;
-                self.left = part.packed_size;
-                continue;
+            let got = self.parts.read(&mut self.buf[have..have + CHUNK])?;
+            if got == 0 {
+                return Ok(false);
             }
-            let want = usize::try_from(self.left).map_or(CHUNK, |l| l.min(CHUNK));
-            let reader = self.set.reader(self.volume)?;
-            reader.seek(SeekFrom::Start(self.position))?;
-            let got = read_part(reader, &mut self.buf[have..have + want], self.volume)?;
-            self.position += got as u64;
-            self.left -= got as u64;
             have += got;
             let Some(decryptor) = &mut self.decryptor else {
                 self.end = have;
@@ -93,7 +129,7 @@ impl<'a, S: VolumeSource> PackedReader<'a, S> {
             }
             if !decryptor.decrypt(&mut self.buf[..whole]) {
                 return Err(RarError::Corrupt {
-                    volume: self.volume as usize,
+                    volume: self.parts.volume as usize,
                     reason: CorruptReason::EncryptedBlockSize,
                 });
             }
@@ -109,11 +145,14 @@ impl<S: VolumeSource> Read for PackedReader<'_, S> {
         if out.is_empty() {
             return Ok(0);
         }
+        // The `RarError` rides in the `io::Error`; see [`read_failure`].
+        if self.ready == self.end && self.decryptor.is_none() && out.len() >= CHUNK {
+            return self.parts.read(out).map_err(io::Error::other);
+        }
         if self.ready == self.end {
             match self.refill() {
                 Ok(true) => {}
                 Ok(false) => return Ok(0),
-                // The `RarError` rides in the `io::Error`; see [`read_failure`].
                 Err(e) => return Err(io::Error::other(e)),
             }
         }

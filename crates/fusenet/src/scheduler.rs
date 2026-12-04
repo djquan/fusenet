@@ -5,12 +5,12 @@
 //! handlers, one message at a time, so there is no lock to take and no state to race on.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::collections::hash_map::RandomState;
+use std::collections::{BinaryHeap, HashMap};
 use std::hash::BuildHasher;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use fusenet_nntp::ArticleId;
@@ -21,24 +21,26 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use self::direct::Direct;
-use crate::buffers::BufferPool;
+use crate::buffers::{CHUNK, CHUNKS_PER_CONNECTION};
 use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
 use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
 use crate::finish::{self, PublishError};
+use crate::hashing::Ranges;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
 use crate::journal::Journal;
 use crate::layout::{self, Placed};
 use crate::limiter::TokenBucket;
 use crate::messages::{
-    Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Phase,
-    WriteReport, WriterCommand,
+    Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Landed,
+    Phase, WriteReport, WriterCommand,
 };
 use crate::names::{NameRegistry, generated_file_name};
 use crate::options::PostProcess;
 use crate::plan::Plan;
 use crate::postprocess::ResultFile;
+use crate::report::BufferStats;
 use crate::report::{JobReport, MissingSegment, OutputFile, RepairReport, StageTimings};
 use crate::resume::Resume;
 use crate::segments::{
@@ -69,10 +71,6 @@ const GOODBYE: Duration = Duration::from_secs(2);
 
 /// Writer threads per job. Files are sharded across them, so one file's handle has one owner.
 const WRITERS: usize = 2;
-
-/// Buffers per connection beyond one per request in flight: two queued for or being written
-/// (the write queue bound of PLAN 7.4).
-const WRITE_QUEUE_PER_CONNECTION: usize = 2;
 
 /// What the engine lends a job for its whole life.
 pub(crate) struct Resources {
@@ -169,9 +167,6 @@ struct FileState {
     counted_bytes: u64,
     /// Where every decoded article of the file was written, to check the file is whole.
     placed: Vec<Placed>,
-    /// The smallest buffer class worth giving this file's articles: what an article of it
-    /// outgrew its NZB size for.
-    size_floor: usize,
     output: Option<FinalFile>,
 }
 
@@ -239,7 +234,8 @@ pub(crate) struct Scheduler {
     queue: WorkQueue,
     files: Vec<FileState>,
     names: NameRegistry,
-    pool: BufferPool,
+    /// Chunks the connections made.
+    chunks_made: Arc<AtomicU32>,
 
     /// By server id.
     servers: Vec<ServerState>,
@@ -371,7 +367,7 @@ impl Scheduler {
             queue,
             files,
             names: NameRegistry::default(),
-            pool: BufferPool::new(0),
+            chunks_made: Arc::new(AtomicU32::new(0)),
             outranking: vec![ServerSet::default(); servers.len()],
             servers,
             order,
@@ -525,7 +521,19 @@ impl Scheduler {
     }
 
     fn start_writers(&mut self) {
-        for _ in 0..WRITERS {
+        // Until the first connection starts, every placement is one the journal restored.
+        let mut kept: Vec<HashMap<FileIndex, Ranges>> =
+            (0..WRITERS).map(|_| HashMap::new()).collect();
+        for (index, state) in self.files.iter().enumerate() {
+            for placed in state.placed.iter().filter(|placed| placed.len > 0) {
+                let end = placed.offset.saturating_add(u64::from(placed.len));
+                kept[index % WRITERS]
+                    .entry(FileIndex::new(index as u32))
+                    .or_default()
+                    .add(placed.offset, end);
+            }
+        }
+        for kept in kept {
             let (sender, receiver) = std::sync::mpsc::channel();
             self.writer_joins.push(writer::spawn(
                 receiver,
@@ -533,6 +541,8 @@ impl Scheduler {
                 self.job.work.partial.clone(),
                 self.job.work.files.clone(),
                 Arc::clone(&self.resources.pool),
+                self.journal.moves(),
+                kept,
             ));
             self.writer_senders.push(sender);
         }
@@ -567,6 +577,7 @@ impl Scheduler {
                     idle_hangup,
                     depth,
                     heard: Arc::clone(&self.heard),
+                    chunks_made: Arc::clone(&self.chunks_made),
                 };
                 self.tasks.spawn(connection::run(context, mailbox_rx));
                 self.slots.push(Slot {
@@ -584,12 +595,17 @@ impl Scheduler {
                 self.offer(conn);
             }
         }
-        let buffers = self
-            .slots
-            .iter()
-            .map(|slot| slot.depth + WRITE_QUEUE_PER_CONNECTION)
-            .sum();
-        self.pool = BufferPool::new(buffers);
+    }
+
+    /// What the connections' chunks cost: each connection makes its own, the first time it
+    /// needs them, and keeps them for the job.
+    fn chunk_stats(&self) -> BufferStats {
+        let allocated = self.chunks_made.load(Ordering::Relaxed);
+        BufferStats {
+            allocated,
+            allocated_bytes: u64::from(allocated) * CHUNK as u64,
+            limit: u32::try_from(self.slots.len() * CHUNKS_PER_CONNECTION).unwrap_or(u32::MAX),
+        }
     }
 
     fn handle(&mut self, message: Inbound) -> Result<(), Stop> {
@@ -626,14 +642,9 @@ impl Scheduler {
                 self.failed(conn, failed)?;
                 self.assign()?;
             }
-            Inbound::Returned {
-                conn,
-                segment,
-                buffer,
-            } => {
+            Inbound::Returned { conn, segment } => {
                 self.came_back(conn);
                 self.settle_rate(segment, 0);
-                self.pool.put(buffer);
                 let server = self.server_of(conn).unwrap_or(ServerId::new(0));
                 self.setback(segment, server, Setback::Abandoned)?;
                 self.offer(conn);
@@ -774,7 +785,7 @@ impl Scheduler {
         }
     }
 
-    /// Hands segments to free connections while there is work, a free buffer and the job is
+    /// Hands segments to free connections while there is work and the job is
     /// running. A paused job hands out nothing; the fetches under way finish.
     fn assign(&mut self) -> Result<(), Stop> {
         let now = Instant::now();
@@ -787,9 +798,6 @@ impl Scheduler {
             let server = self.order[position];
             let at = server.get() as usize;
             while self.servers[at].available(now) && self.servers[at].has_idle() {
-                if !self.pool.has_room() {
-                    return Ok(());
-                }
                 if let Some(wait) = self.limiter.as_mut().and_then(|bucket| bucket.wait(now)) {
                     self.rate_wait = Some(now + wait);
                     return Ok(());
@@ -818,12 +826,6 @@ impl Scheduler {
         if !matches!(self.table.get(segment), Some(SegmentState::Pending(_))) {
             return Err(internal("a queued segment is not pending"));
         }
-        let wanted = usize::try_from(listed.1)
-            .unwrap_or(usize::MAX)
-            .max(self.files[segment.file.index()].size_floor);
-        let Some(buffer) = self.pool.take(wanted) else {
-            return Err(internal("the buffer pool has no room after saying it has"));
-        };
         self.table.start(segment, server)?;
         if let Some(bucket) = &mut self.limiter {
             bucket.take(listed.1);
@@ -836,7 +838,6 @@ impl Scheduler {
             article: listed.0,
             group: file.group.clone(),
             multi_segment: file.is_multi_segment(),
-            buffer,
             deadline: self.tuning.article_deadline(listed.1),
         };
         let sent = self

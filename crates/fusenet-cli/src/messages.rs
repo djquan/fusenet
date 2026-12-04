@@ -15,8 +15,8 @@ use clap::Parser;
 use fusenet::nzb::{InvalidSegment, ParseError, SegmentNumber, Warning};
 use fusenet::{
     ArchiveFormat, ConfigError, ExtractFailure, FileIndex, JobError, JobId, JobWarning,
-    RarCorruption, RarUnsupported, RepairFailure, SegmentIndex, ServerFailure, ServerId,
-    SubmitError, UncoveredMissing,
+    RarCorruption, RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError,
+    UncoveredMissing,
 };
 
 use crate::config::{Env, load, parse_rate, start};
@@ -586,10 +586,6 @@ fn every_job_warning() -> Vec<JobWarning> {
         }),
     );
     all.extend([
-        JobWarning::ArticleLargerThanListed {
-            file,
-            segment: SegmentIndex::new(6),
-        },
         JobWarning::ConnectionLost {
             server,
             failure: ServerFailure::Unreachable("connection reset by peer".into()),
