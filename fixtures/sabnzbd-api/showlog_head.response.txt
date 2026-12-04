@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Content-Type: application/x-download;charset=utf-8
+Access-Control-Allow-Origin: *
+X-Frame-Options: SameOrigin
+Content-Disposition: attachment;filename="sabnzbd.log"
+Vary: Accept-Encoding
+Content-Length: 8370
+

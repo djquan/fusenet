@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<status><uptime>4m</uptime>
+<color_scheme>Auto</color_scheme>
+<confighelpuri>https://sabnzbd.org/wiki/configuration/4.5/</confighelpuri>
+<pid>228314</pid>
+<active_lang>en</active_lang>
+<rtl>False</rtl>
+<my_lcldata>/tmp/sabrun/home</my_lcldata>
+<my_home>/tmp/sabrun/home</my_home>
+<webdir>/usr/share/sabnzbdplus/interfaces/Glitter/templates</webdir>
+<url_base></url_base>
+<windows>False</windows>
+<macos>False</macos>
+<power_options>True</power_options>
+<pp_pause_event>False</pp_pause_event>
+<apikey>f9eae1f8e65743b9902492e3000457e8</apikey>
+<new_release></new_release>
+<new_rel_url></new_rel_url>
+<version>4.5.4</version>
+<paused>False</paused>
+<pause_int>0</pause_int>
+<paused_all>False</paused_all>
+<diskspace1>44.49</diskspace1>
+<diskspace2>44.49</diskspace2>
+<diskspace1_norm>44.5 G</diskspace1_norm>
+<diskspace2_norm>44.5 G</diskspace2_norm>
+<diskspacetotal1>45.67</diskspacetotal1>
+<diskspacetotal2>45.67</diskspacetotal2>
+<speedlimit>100</speedlimit>
+<speedlimit_abs>0</speedlimit_abs>
+<have_warnings>11</have_warnings>
+<finishaction></finishaction>
+<quota>0 B</quota>
+<have_quota>False</have_quota>
+<left_quota>0 B</left_quota>
+<cache_art>0</cache_art>
+<cache_size>0 B</cache_size>
+<logfile></logfile>
+<weblogfile></weblogfile>
+<loglevel>1</loglevel>
+<folders><item>Dup.Test.3</item>
+<item>Dup.Test.2</item>
+<item>Dup.Test.1</item>
+<item>NzbKey.Url</item>
+<item>From.Url.Get</item>
+<item>Xml.Add</item>
+</folders>
+<configfn>/tmp/sabrun/home/sabnzbd.ini</configfn>
+<warnings><warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424384</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key missing, please enter the API key from Config-&gt;General into your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424384</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424384</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424384</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>You must set a maximum bandwidth before you can set a bandwidth limit
+To prevent all helpful warnings, disable Special setting 'helpful_warnings'.</text>
+<time>1796424445</time>
+<origin>misc.py96</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424445</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>Invalid NZB file junk.nzb, skipping (error: syntax error: line 1, column 0)</text>
+<time>1796424445</time>
+<origin>nzbstuff.py802</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>Refused connection with hostname "sabnzbd.example.com" from: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424627</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424627</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424627</time>
+<origin>interface.py414</origin>
+</warning>
+<warning><type>WARNING</type>
+<text>API key incorrect, Use the API key from Config-&gt;General in your 3rd party program: 127.0.0.1 [curl/8.18.0]</text>
+<time>1796424627</time>
+<origin>interface.py414</origin>
+</warning>
+</warnings>
+<delayed_assembler>0</delayed_assembler>
+<loadavg>1.55 | 4.65 | 6.92 | V=3965M R=115M</loadavg>
+<pystone>0</pystone>
+<downloaddir>/tmp/sabrun/dl/incomplete</downloaddir>
+<downloaddirspeed>0</downloaddirspeed>
+<completedir>/tmp/sabrun/dl/complete</completedir>
+<completedirspeed>0</completedirspeed>
+<internetbandwidth>0</internetbandwidth>
+<servers><server><servername>unreachable</servername>
+<serveractive>True</serveractive>
+<serveractiveconn>0</serveractiveconn>
+<servertotalconn>1</servertotalconn>
+<serverconnections></serverconnections>
+<serverssl>0</serverssl>
+<serversslinfo></serversslinfo>
+<serveripaddress></serveripaddress>
+<servercanonname></servercanonname>
+<serverwarning></serverwarning>
+<servererror></servererror>
+<serverpriority>0</serverpriority>
+<serveroptional>0</serveroptional>
+<serverbps>0</serverbps>
+</server>
+</servers>
+</status>
+

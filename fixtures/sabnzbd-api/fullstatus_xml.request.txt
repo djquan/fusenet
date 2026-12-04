@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=fullstatus&skip_dashboard=1&apikey=f9eae1f8e65743b9902492e3000457e8&output=xml'

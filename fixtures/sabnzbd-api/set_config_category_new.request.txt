@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=set_config&section=categories&name=movies&dir=movies&priority=-100&pp=3&apikey=0123456789abcdef0123456789abcdef&output=json'

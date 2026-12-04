@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=queue&name=delete&value=SABnzbd_nzo_iyb3p50y,SABnzbd_nzo_4xrtlhab,SABnzbd_nzo_yayctsxv&del_files=1&apikey=0123456789abcdef0123456789abcdef&output=json'

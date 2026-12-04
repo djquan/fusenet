@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=history&nzo_ids=SABnzbd_nzo_vjooqceu&apikey=0123456789abcdef0123456789abcdef&output=json'
