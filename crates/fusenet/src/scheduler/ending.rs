@@ -78,7 +78,7 @@ impl Scheduler {
                 repair: report.repair,
                 extract: report.extract,
             },
-            buffers: self.pool.stats(),
+            buffers: self.chunk_stats(),
         })
     }
 

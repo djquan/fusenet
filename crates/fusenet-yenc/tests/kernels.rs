@@ -1,6 +1,8 @@
 //! Differential tests: every kernel this CPU supports must behave exactly like the scalar
 //! decoder on the same bytes, chunk splits and output capacity. Each feed result is compared,
-//! along with every output byte the decoder is known to have written.
+//! along with every output byte the decoder is known to have written. Every kernel must also
+//! end the same way, with the same bytes, when it writes through a window: one of a single
+//! byte, and one that ends inside a 64-byte block.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -8,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use fusenet_yenc::{
-    DecodeError, Decoder, EncodeOptions, Feed, Kernel, PartInfo, Status, encode_article,
+    DecodeError, Decoder, EncodeOptions, Feed, Kernel, Part, PartInfo, Status, encode_article,
 };
 use proptest::prelude::*;
 
@@ -73,11 +75,85 @@ fn simd_kernels() -> Vec<Kernel> {
         .collect()
 }
 
+/// How a decode ended: the part, an error, or (with `Ok(None)`) input that ran out first.
+type Ending = Result<Option<Part>, DecodeError>;
+
+impl Trace {
+    fn ending(&self) -> Ending {
+        match (self.feeds.last(), &self.finish) {
+            (
+                Some(Ok(Feed {
+                    status: Status::Done(part),
+                    ..
+                })),
+                _,
+            ) => Ok(Some(part.clone())),
+            (Some(Err(error)), _) | (_, Some(Err(error))) => Err(error.clone()),
+            _ => Ok(None),
+        }
+    }
+}
+
+/// The same stream through a decoder that accepts parts of up to `capacity` bytes and writes
+/// them through a window of `window` bytes, drained after every feed: how it ended, and every
+/// byte it decoded into place.
+fn run_windowed(
+    kernel: Kernel,
+    stream: &[u8],
+    chunks: &[usize],
+    capacity: usize,
+    window: usize,
+) -> (Ending, Vec<u8>) {
+    let mut decoder = Decoder::with_kernel(kernel).unwrap().with_window(capacity);
+    let mut out = vec![0u8; window];
+    let mut data = Vec::new();
+    let mut rest = stream;
+    let mut sizes = chunks.iter().cycle();
+    while !rest.is_empty() {
+        let size = sizes.next().copied().unwrap_or(usize::MAX).max(1);
+        let (mut piece, tail) = rest.split_at(size.min(rest.len()));
+        rest = tail;
+        while !piece.is_empty() {
+            assert_eq!(decoder.window_start(), data.len() as u64);
+            let feed = decoder.feed(piece, &mut out);
+            data.extend_from_slice(&out[..decoder.window_len()]);
+            decoder.drain();
+            assert_eq!(decoder.window_len(), 0);
+            match feed {
+                Ok(Feed {
+                    status: Status::Done(part),
+                    ..
+                }) => return (Ok(Some(part)), data),
+                Ok(Feed { consumed, .. }) => piece = &piece[consumed..],
+                Err(error) => return (Err(error), data),
+            }
+        }
+    }
+    (decoder.finish().map(|()| None), data)
+}
+
 fn assert_kernels_agree(stream: &[u8], chunks: &[usize], capacity: usize) {
     let oracle = run(Kernel::Scalar, stream, chunks, capacity);
     for kernel in simd_kernels() {
         let trace = run(kernel, stream, chunks, capacity);
         assert_eq!(trace, oracle, "{kernel:?} disagrees with scalar");
+    }
+    let ending = oracle.ending();
+    for kernel in Kernel::ALL.into_iter().filter(|k| k.is_supported()) {
+        for window in [1, 65] {
+            let (windowed, data) = run_windowed(kernel, stream, chunks, capacity, window);
+            let through = format!("{kernel:?} through a {window} byte window");
+            assert_eq!(windowed, ending, "{through}");
+            match &ending {
+                Ok(Some(_)) => assert_eq!(data, oracle.data, "{through}"),
+                // The oracle's defined bytes come from the error, whose `actual` may be the
+                // size `=yend` declared rather than the bytes decoded.
+                Err(DecodeError::SizeMismatch { .. }) => {
+                    assert!(data.starts_with(&oracle.data), "{through}");
+                }
+                _ => {}
+            }
+        }
     }
 }
 

@@ -637,7 +637,6 @@ pub fn warning_kind(warning: &JobWarning) -> &'static str {
         JobWarning::UnsafeFileName { .. } => "unsafe_file_name",
         JobWarning::DisputedFileLayout { .. } => "disputed_file_layout",
         JobWarning::InconsistentFileLayout { .. } => "inconsistent_file_layout",
-        JobWarning::ArticleLargerThanListed { .. } => "article_larger_than_listed",
         JobWarning::ConnectionLost { .. } => "connection_lost",
         JobWarning::ServerPenalised { .. } => "server_penalised",
         JobWarning::ConnectionLimit { .. } => "connection_limit",
@@ -680,9 +679,6 @@ pub fn warning_text(warning: &JobWarning) -> String {
             };
             format!("the articles of file {file} {what}, so the file is damaged")
         }
-        JobWarning::ArticleLargerThanListed { file, segment } => format!(
-            "article {segment} of file {file} is larger than the NZB lists, so it was fetched again"
-        ),
         JobWarning::ConnectionLost { server, failure } => {
             format!("a connection to server {server} failed and will be retried: {failure}")
         }

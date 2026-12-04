@@ -30,7 +30,7 @@ impl YencSink {
 impl BodySink for YencSink {
     type Error = DecodeError;
 
-    fn feed(&mut self, bytes: &[u8]) -> Result<Fed, DecodeError> {
+    async fn feed(&mut self, bytes: &[u8]) -> Result<Fed, DecodeError> {
         let fed = self.decoder.feed(bytes, &mut self.out)?;
         let done = match fed.status {
             Status::NeedMore => false,

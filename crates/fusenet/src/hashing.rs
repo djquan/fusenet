@@ -430,6 +430,14 @@ impl Ranges {
         Some((low, high))
     }
 
+    /// Whether any byte of `start..end` is in a range.
+    pub(crate) fn overlaps(&self, start: u64, end: u64) -> bool {
+        self.0
+            .range(..end)
+            .next_back()
+            .is_some_and(|(_, &high)| high > start)
+    }
+
     /// Where the last range ends.
     fn end(&self) -> u64 {
         self.0.values().next_back().copied().unwrap_or(0)

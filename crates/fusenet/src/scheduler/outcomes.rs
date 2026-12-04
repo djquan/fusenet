@@ -40,7 +40,6 @@ impl Scheduler {
                 offset,
                 len,
                 wire_bytes,
-                refetched,
             } => {
                 let file = &mut self.files[segment.file.index()];
                 let vote = file.tally.vote(facts, segment.segment);
@@ -50,29 +49,18 @@ impl Scheduler {
                     len: u32::try_from(len).unwrap_or(u32::MAX),
                     claim: vote,
                 });
-                if refetched {
-                    file.size_floor = file.size_floor.max(len);
-                }
                 self.table.decoded(segment, vote)?;
                 self.counters.writing += 1;
                 let stats = &mut self.state_mut(server).stats;
                 stats.articles_fetched += 1;
                 stats.bytes_fetched += wire_bytes;
-                if refetched {
-                    self.warn(JobWarning::ArticleLargerThanListed {
-                        file: segment.file,
-                        segment: segment.segment,
-                    });
-                }
                 self.recount_bytes(segment.file);
             }
             Finished::Missing {
                 segment,
                 reason,
-                buffer,
                 wire_bytes,
             } => {
-                self.pool.put(buffer);
                 let stats = &mut self.state_mut(server).stats;
                 stats.articles_missing += 1;
                 stats.bytes_fetched += wire_bytes;
@@ -147,7 +135,6 @@ impl Scheduler {
     }
 
     pub(super) fn written(&mut self, report: WriteReport) -> Result<(), Stop> {
-        self.pool.put(report.buffer);
         if let Err(failure) = report.result {
             return Err(Stop::Failed(JobError::from_io(
                 failure.path,

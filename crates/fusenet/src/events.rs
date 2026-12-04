@@ -182,14 +182,6 @@ pub enum JobWarning {
         /// Bytes of the file were written by no article.
         uncovered: bool,
     },
-    /// An article decoded to more bytes than the NZB's size for it implied, so it was fetched
-    /// again into a larger buffer.
-    ArticleLargerThanListed {
-        /// The file.
-        file: FileIndex,
-        /// The segment.
-        segment: SegmentIndex,
-    },
     /// A connection failed, or could not be made. The engine reconnects after a wait that
     /// grows with every failure in a row. Reported once for each run of failures.
     ConnectionLost {

@@ -38,6 +38,7 @@ BENCH_DIR = HOME / "fusenet-bench"
 
 PART_SIZE = 716_800
 SAMPLE_EVERY = 0.2
+GNU_TIME = Path("/usr/bin/time")
 CRITERION_BENCHES = ("decode", "body", "gf", "verify", "repair", "unpack5", "download")
 SECTIONS = ("criterion", "pipeline", "cpu", "memory", "posts", "compare")
 
@@ -505,7 +506,8 @@ def ended(process):
 def reap(process, timeout=None):
     """Waits for `process` (killing it after `timeout` s) and returns the CPU seconds it and
     the children it reaped used, and the peak resident MB of the largest of them, from
-    wait4: exact, where sampling can miss a peak between samples."""
+    wait4, where sampling can miss a peak between samples. On Linux that peak is at least this
+    harness's own (see `peak_probe`)."""
     deadline = None if timeout is None else time.monotonic() + timeout
     while True:
         pid, status, usage = os.wait4(process.pid, 0 if deadline is None else os.WNOHANG)
@@ -579,15 +581,37 @@ def fusenet_config(path, work, port, connections, depth=1):
     path.chmod(0o600)
 
 
+def peak_probe():
+    """A command prefix that reports the peak RSS of the program it runs, in KB, to a file,
+    and that file; or (None, None) off Linux.
+
+    On Linux a child of this harness starts as a copy of it, and the kernel keeps the larger of
+    that copy's high-water mark and the new program's across exec, so `wait4` would report
+    at least this harness's own peak (114 MB by the large post). GNU time forks the program
+    from its own small image and reads its `wait4`."""
+    if sys.platform != "linux":
+        return None, None
+    if not GNU_TIME.is_file():
+        raise RunFailed(f"no {GNU_TIME}: install GNU time to measure fusenet's peak RSS")
+    report = tempfile.NamedTemporaryFile(prefix="fusenet-peak-", suffix=".txt")
+    return [str(GNU_TIME), "-f", "%M", "-o", report.name], report
+
+
+def probed_peak_mb(report):
+    report.seek(0)
+    return int(report.read().split()[-1]) / 1024
+
+
 def run_fusenet(binary, nzb, config, out, extra=()):
     """Runs one download; returns wall seconds, CPU seconds, peak RSS and the completed event,
     with when (on this harness's clock, from the start) the download ended and unpacking while
     downloading began: `download_end` is when the `downloading` state was left."""
     started = time.monotonic()
     stderr = tempfile.TemporaryFile()
+    probe, report = peak_probe()
     process = subprocess.Popen(
-        [str(binary), "download", "--json", "--config", str(config), "-o", str(out),
-         *extra, str(nzb)], stdout=subprocess.PIPE, stderr=stderr, text=True)
+        [*(probe or []), str(binary), "download", "--json", "--config", str(config),
+         "-o", str(out), *extra, str(nzb)], stdout=subprocess.PIPE, stderr=stderr, text=True)
     sampler = Sampler(process.pid)
     sampler.start()
     completed = None
@@ -607,6 +631,8 @@ def run_fusenet(binary, nzb, config, out, extra=()):
     sampler.stop()
     if process.returncode != 0 or completed is None:
         raise RunFailed(f"fusenet exited {process.returncode}: {tail_of(stderr)}")
+    if report:
+        peak_mb = probed_peak_mb(report)
     return {"wall": wall, "cpu": cpu, "peak_rss_mb": peak_mb,
             "sampled_peak_rss_mb": sampler.peak_kb / 1024,
             "completed": completed, "rss_samples": sampler.samples,

@@ -5,7 +5,9 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use fusenet_yenc::{Crc, DecodeError, Decoder, HeaderLine, MAX_KEYWORD_LINE, Part, Status};
+use fusenet_yenc::{
+    Crc, DecodeError, Decoder, HeaderLine, MAX_KEYWORD_LINE, Part, Placement, Status,
+};
 
 const CHUNK_SIZES: &[usize] = &[usize::MAX, 1, 2, 3, 5, 7, 64];
 
@@ -24,6 +26,27 @@ fn decode_with(article: &[u8], chunk: usize, capacity: usize) -> Outcome {
     panic!("finish accepted an article with no terminator");
 }
 
+/// The same through a decoder that accepts parts of up to `capacity` bytes through a window of
+/// `window` bytes, drained after every feed.
+fn decode_windowed(article: &[u8], chunk: usize, capacity: usize, window: usize) -> Outcome {
+    let mut decoder = Decoder::new().with_window(capacity);
+    let mut out = vec![0u8; window];
+    let mut data = Vec::new();
+    for mut piece in article.chunks(chunk) {
+        while !piece.is_empty() {
+            let feed = decoder.feed(piece, &mut out)?;
+            data.extend_from_slice(&out[..decoder.window_len()]);
+            decoder.drain();
+            if let Status::Done(part) = feed.status {
+                return Ok((part, data));
+            }
+            piece = &piece[feed.consumed..];
+        }
+    }
+    decoder.finish()?;
+    panic!("finish accepted an article with no terminator");
+}
+
 fn decode_cap(article: &[u8], capacity: usize) -> Outcome {
     let first = decode_with(article, CHUNK_SIZES[0], capacity);
     for &chunk in &CHUNK_SIZES[1..] {
@@ -32,6 +55,15 @@ fn decode_cap(article: &[u8], capacity: usize) -> Outcome {
             first,
             "chunk size {chunk} disagrees with whole-article feed"
         );
+    }
+    for &chunk in CHUNK_SIZES {
+        for window in [1, 2, 7, 64] {
+            assert_eq!(
+                decode_windowed(article, chunk, capacity, window),
+                first,
+                "a {window} byte window fed {chunk} bytes at a time disagrees"
+            );
+        }
     }
     first
 }
@@ -604,4 +636,79 @@ fn all_byte_values_survive_in_both_directions() {
     let (part, decoded) = decode_cap(&article, 1024).unwrap();
     assert_eq!(decoded, data);
     assert_eq!(part.crc, Crc::Verified(crc32fast::hash(&data)));
+}
+
+#[test]
+fn a_windowed_decoder_says_where_the_part_goes_before_its_first_data_byte() {
+    let article = b"=ybegin part=2 total=3 line=128 size=900 name=a\r\n=ypart begin=101 end=105\r\n*+,-.\r\n=yend size=5 part=2 pcrc32=515ad3cc\r\n.\r\n";
+    let head = article.iter().position(|&b| b == b'*').unwrap();
+    let mut decoder = Decoder::new().with_window(5);
+    let mut out = [0u8; 128];
+    assert_eq!(decoder.placement(), None);
+    let feed = decoder.feed(&article[..head], &mut out).unwrap();
+    assert_eq!((feed.consumed, feed.status), (head, Status::NeedMore));
+    assert_eq!(decoder.window_len(), 0);
+    assert_eq!(
+        decoder.placement(),
+        Some(Placement {
+            file_size: 900,
+            part: Some(2),
+            begin: 101,
+            end: 105
+        })
+    );
+    let Status::Done(part) = decoder.feed(&article[head..], &mut out).unwrap().status else {
+        panic!("the article did not end");
+    };
+    assert_eq!((part.begin, part.len), (101, 5));
+    assert_eq!(&out[..decoder.window_len()], [0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn a_windowed_decoder_bounds_the_part_by_its_limit_not_by_its_window() {
+    let mut decoder = Decoder::new().with_window(4);
+    let mut out = [0u8; 64];
+    assert_eq!(
+        decoder.feed(SINGLE, &mut out),
+        Err(DecodeError::OutputTooSmall {
+            needed: 5,
+            capacity: 4
+        })
+    );
+    let (part, data) = decode_windowed(SINGLE, usize::MAX, 5, 2).unwrap();
+    assert_eq!((part.len, data), (5, vec![0, 1, 2, 3, 4]));
+}
+
+#[test]
+fn a_full_window_takes_no_input_until_it_is_drained() {
+    let mut decoder = Decoder::new().with_window(5);
+    let mut out = [0u8; 3];
+    let first = decoder.feed(SINGLE, &mut out).unwrap();
+    assert_eq!(first.status, Status::NeedMore);
+    assert_eq!(decoder.window_len(), 3, "filled to its last byte");
+    assert_eq!(out, [0, 1, 2]);
+    assert_eq!(&SINGLE[first.consumed..first.consumed + 2], b"-.");
+    let stuck = decoder.feed(&SINGLE[first.consumed..], &mut out).unwrap();
+    assert_eq!((stuck.consumed, decoder.window_len()), (0, 3));
+    decoder.drain();
+    assert_eq!((decoder.window_start(), decoder.window_len()), (3, 0));
+    let rest = &SINGLE[first.consumed..];
+    let last = decoder.feed(rest, &mut out).unwrap();
+    assert_eq!(last.consumed, rest.len());
+    assert!(matches!(last.status, Status::Done(_)));
+    assert_eq!(&out[..decoder.window_len()], [3, 4]);
+}
+
+#[test]
+fn draining_a_decoder_without_a_window_changes_nothing() {
+    let mut decoder = Decoder::new();
+    let mut out = [0u8; 8];
+    decoder.feed(&SINGLE[..44], &mut out).unwrap();
+    let before = (decoder.window_start(), decoder.window_len());
+    decoder.drain();
+    assert_eq!((decoder.window_start(), decoder.window_len()), before);
+    let Status::Done(part) = decoder.feed(&SINGLE[44..], &mut out).unwrap().status else {
+        panic!("the article did not end");
+    };
+    assert_eq!(&out[..part.len], [0, 1, 2, 3, 4]);
 }

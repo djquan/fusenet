@@ -11,7 +11,7 @@ use std::time::Duration;
 use fusenet_nntp::ArticleId;
 use tokio::sync::oneshot;
 
-use crate::buffers::Buffer;
+use crate::buffers::Chunk;
 use crate::events::{MissingReason, ServerFailure};
 use crate::growth::Growth;
 use crate::hashing::{Layout, WrittenHashes};
@@ -30,7 +30,7 @@ pub(crate) struct FileFacts {
     pub(crate) size: u64,
 }
 
-/// A segment for a connection to fetch, with the buffer to decode it into.
+/// A segment for a connection to fetch.
 #[derive(Debug)]
 pub(crate) struct Assignment {
     pub(crate) segment: SegRef,
@@ -38,7 +38,6 @@ pub(crate) struct Assignment {
     pub(crate) group: Option<Arc<str>>,
     /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
     pub(crate) multi_segment: bool,
-    pub(crate) buffer: Buffer,
     /// How long the article's answer may take in all, from the moment the connection starts
     /// reading it, whatever the server sends meanwhile.
     pub(crate) deadline: Duration,
@@ -51,7 +50,8 @@ pub(crate) struct Assignment {
 /// How a connection finished the segment it had.
 #[derive(Debug)]
 pub(crate) enum Finished {
-    /// Decoded; the buffer is on its way to a writer.
+    /// Decoded, and every byte handed to the file's writer, which reports when they are
+    /// written.
     Decoded {
         segment: SegRef,
         facts: FileFacts,
@@ -61,14 +61,11 @@ pub(crate) enum Finished {
         len: usize,
         /// Bytes read from the socket.
         wire_bytes: u64,
-        /// Whether the article outgrew the buffer the NZB's size asked for.
-        refetched: bool,
     },
-    /// No bytes for the file; the buffer comes back unused.
+    /// No bytes for the file.
     Missing {
         segment: SegRef,
         reason: MissingReason,
-        buffer: Buffer,
         wire_bytes: u64,
     },
 }
@@ -91,7 +88,6 @@ pub(crate) struct Failed {
     pub(crate) failure: ServerFailure,
     pub(crate) phase: Phase,
     pub(crate) segment: SegRef,
-    pub(crate) buffer: Buffer,
     /// Bytes of the reply that were read before it failed.
     pub(crate) wire_bytes: u64,
 }
@@ -131,7 +127,6 @@ pub(crate) enum Inbound {
     Returned {
         conn: ConnId,
         segment: SegRef,
-        buffer: Buffer,
     },
     Written(WriteReport),
     Finalized(FinalizeReport),
@@ -150,7 +145,8 @@ pub(crate) struct WriteFailure {
     pub(crate) source: io::Error,
 }
 
-/// Bytes for a writer to put in a file.
+/// A piece of an article for a writer to put in a file. An article's pieces reach its file's
+/// writer in order, and the last one commits the article.
 #[derive(Debug)]
 pub(crate) struct WriteJob {
     pub(crate) segment: SegRef,
@@ -158,14 +154,24 @@ pub(crate) struct WriteJob {
     pub(crate) file_size: u64,
     /// Where in the file the bytes go.
     pub(crate) offset: u64,
-    /// How many bytes of the buffer to write.
+    /// How many bytes of the chunk to write.
     pub(crate) len: usize,
-    pub(crate) buffer: Buffer,
+    pub(crate) chunk: Chunk,
+    /// Set on the article's last piece, which may hold no bytes: the offset of the article's
+    /// first byte. Its bytes then count as written, and the writer reports the article.
+    pub(crate) commits_from: Option<u64>,
 }
 
 #[derive(Debug)]
 pub(crate) enum WriterCommand {
     Write(WriteJob),
+    /// An article whose pieces went to the file failed before its last: the bytes it wrote at
+    /// `start..end` are not the file's.
+    Abort {
+        segment: SegRef,
+        start: u64,
+        end: u64,
+    },
     /// All segments of the file are in: set its final size and give it its final name.
     Finalize {
         file: FileIndex,
@@ -184,11 +190,10 @@ pub(crate) enum WriterCommand {
 #[derive(Debug)]
 pub(crate) struct WriteReport {
     pub(crate) segment: SegRef,
-    /// Where in the file the bytes went.
+    /// Where in the file the article's bytes went.
     pub(crate) offset: u64,
-    /// Bytes the writer was asked to write.
+    /// The article's bytes.
     pub(crate) len: usize,
-    pub(crate) buffer: Buffer,
     pub(crate) result: Result<(), WriteFailure>,
 }
 
