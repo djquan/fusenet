@@ -386,18 +386,16 @@ async fn a_process_killed_just_after_a_file_moved_fetches_none_of_it_again() {
             assert!(std::time::Instant::now() < deadline, "{to} never moved");
             std::thread::sleep(Duration::from_millis(1));
         }
-        let copy = rig.scratch.root.join(format!("killed-{file}"));
-        copy_dir(&work, &copy);
-        let moved = std::fs::read_dir(work.join("files"))
-            .unwrap()
-            .map(|entry| {
-                let name = entry.unwrap().file_name();
-                names
-                    .iter()
-                    .position(|known| name == known.as_str())
-                    .unwrap()
+        // Other writers may still be moving files while the copy runs, so only a file that had
+        // left partial/ before the copy began is sure to be in it as a kill would leave it.
+        let moved = (0..names.len())
+            .filter(|index| {
+                !work.join(format!("partial/file-{index}")).exists()
+                    && work.join("files").join(&names[*index]).exists()
             })
             .collect();
+        let copy = rig.scratch.root.join(format!("killed-{file}"));
+        copy_dir(&work, &copy);
         kills.push(Killed { work: copy, moved });
     }
     patiently(handle.wait()).await.unwrap();

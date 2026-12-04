@@ -14,8 +14,10 @@ const COPY_CHUNK: usize = 1 << 20;
 /// hard links do not work, as on vfat and exFAT, the file is renamed into place, so a move never
 /// needs room for a second copy. Only between filesystems is it copied.
 ///
-/// `taken` runs once `to` is the file's, and before `from` is gone: a record of the move made
-/// there is never ahead of `to` nor behind the loss of `from`.
+/// `taken` runs once `to` is held for the file, by a link to it or by an empty placeholder the
+/// rename or copy will replace, and before `from` is gone. A record of the move made there may
+/// be ahead of `to` holding the bytes, which is safe because resume prefers a partial file that
+/// is still whole, and is never behind the loss of `from`.
 pub(crate) fn move_file(from: &Path, to: &Path, taken: &dyn Fn()) -> io::Result<()> {
     match fs::hard_link(from, to) {
         Ok(()) => {
