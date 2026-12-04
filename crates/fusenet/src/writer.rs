@@ -360,6 +360,8 @@ impl Writer {
         ) {
             (Some(failure), _) => Err(failure),
             (None, Some(open)) => {
+                #[cfg(test)]
+                slow_disk::before_commit(&self.partial_dir, segment);
                 open.commit(segment, start, end, &self.hasher)
                     .map_err(|source| WriteFailure {
                         path: partial_path(&self.partial_dir, segment.file),
@@ -544,6 +546,53 @@ fn write_all_at(file: &File, mut bytes: &[u8], mut offset: u64) -> io::Result<()
         offset += written as u64;
     }
     Ok(())
+}
+
+/// A disk that takes its time, for tests: the writer of a job whose partial files are under a
+/// directory a test names calls the test before each article commits there, and the commit
+/// waits for it.
+#[cfg(test)]
+pub(crate) mod slow_disk {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::segments::SegRef;
+
+    type Hook = Arc<dyn Fn(SegRef) + Send + Sync>;
+
+    static HOOKS: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    /// Calls `hook` before each commit under `dir` until the returned guard is dropped.
+    pub(crate) fn before_commits(
+        dir: PathBuf,
+        hook: impl Fn(SegRef) + Send + Sync + 'static,
+    ) -> Slow {
+        hooks().push((dir.clone(), Arc::new(hook)));
+        Slow(dir)
+    }
+
+    pub(super) fn before_commit(partial: &Path, segment: SegRef) {
+        let found: Vec<Hook> = hooks()
+            .iter()
+            .filter(|(dir, _)| partial.starts_with(dir))
+            .map(|(_, hook)| Arc::clone(hook))
+            .collect();
+        for hook in found {
+            hook(segment);
+        }
+    }
+
+    fn hooks() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Hook)>> {
+        HOOKS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) struct Slow(PathBuf);
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            hooks().retain(|(dir, _)| *dir != self.0);
+        }
+    }
 }
 
 #[cfg(test)]
