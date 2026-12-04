@@ -17,7 +17,10 @@
 //! adds a verification before and after, which is the work `par2 repair` does in one command.
 //!
 //! The arithmetic runs on the fastest GF(2^16) kernel this machine has (`benches/gf.rs` times
-//! each one alone). Run it again with `RAYON_NUM_THREADS=1` for the single-core figure.
+//! each one alone). Repair runs on a thread of its own pool, as the engine runs it on its
+//! post-processing pool; the pool has a thread per logical CPU, or `RAYON_NUM_THREADS` (the
+//! engine has one per physical core: 12 on fw13). Run it again with `RAYON_NUM_THREADS=1` for the
+//! single-core figure.
 //! `par2_repair_time.py` times `par2 repair` on the same shape, and `par2_turbo_compare.py`
 //! compares a whole verify and repair with par2cmdline-turbo on a 10 GiB set.
 
@@ -130,6 +133,7 @@ fn repair(c: &mut Criterion, shape: &Shape, whole_command: bool) {
         "the bench must repair the damage it names"
     );
     let options = RepairOptions::default();
+    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
 
     let mut group = c.benchmark_group(shape.name());
     group.throughput(Throughput::Bytes((FILES * FILE_SIZE) as u64));
@@ -140,7 +144,7 @@ fn repair(c: &mut Criterion, shape: &Shape, whole_command: bool) {
             |()| {
                 let plan = world.set.plan_repair(&report).unwrap();
                 let mut storage = world.storage();
-                black_box(world.set.repair(&plan, &mut storage, &options).unwrap())
+                black_box(pool.install(|| world.set.repair(&plan, &mut storage, &options).unwrap()))
             },
             BatchSize::PerIteration,
         );
@@ -154,7 +158,7 @@ fn repair(c: &mut Criterion, shape: &Shape, whole_command: bool) {
                     let before = world.report();
                     let plan = world.set.plan_repair(&before).unwrap();
                     let mut storage = world.storage();
-                    world.set.repair(&plan, &mut storage, &options).unwrap();
+                    pool.install(|| world.set.repair(&plan, &mut storage, &options).unwrap());
                     black_box((before, world.report()))
                 },
                 BatchSize::PerIteration,
@@ -167,6 +171,13 @@ fn repair(c: &mut Criterion, shape: &Shape, whole_command: bool) {
     }
     group.finish();
 
+    // Once more outside the timing, which a filter may have skipped, to check what it writes.
+    shape.damage(&world);
+    let plan = world.set.plan_repair(&report).unwrap();
+    world
+        .set
+        .repair(&plan, &mut world.storage(), &options)
+        .unwrap();
     let after = world.report();
     assert_eq!(after.blocks_needed, 0, "the last repair left damage");
     for f in &world.built.files {
