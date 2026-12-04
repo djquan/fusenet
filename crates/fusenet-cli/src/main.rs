@@ -96,6 +96,25 @@ fn run(command: Command) -> ExitCode {
     }
 }
 
+/// The most threads the async runtime runs. Its work is the connections', mostly decoding what
+/// the link brings, and a core decodes several GB/s; more threads would sit idle, each with a
+/// stack and an allocator arena that count against the process's memory.
+const RUNTIME_THREADS: usize = 4;
+
+/// The async runtime a command runs on, or the exit code once the reason it cannot start is
+/// said.
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, ExitCode> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(RUNTIME_THREADS));
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(threads)
+        .enable_all()
+        .build()
+        .map_err(|error| {
+            eprintln!("fusenet: cannot start the async runtime: {error}");
+            ExitCode::from(exit::INTERNAL)
+        })
+}
+
 /// Writes a line to stdout. A closed pipe ends the process with the IO exit code: output nobody
 /// reads is not worth finishing, and `println!` would panic instead.
 pub(crate) fn print_line(text: &str) {

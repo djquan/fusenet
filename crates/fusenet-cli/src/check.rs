@@ -96,17 +96,10 @@ fn address(config: &Config, check: &ServerCheck) -> String {
 }
 
 pub fn run(args: &CheckArgs) -> ExitCode {
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(error) => {
-            eprintln!("fusenet: cannot start the async runtime: {error}");
-            return ExitCode::from(exit::INTERNAL);
-        }
-    };
-    ExitCode::from(runtime.block_on(check(args)))
+    match crate::runtime() {
+        Ok(runtime) => ExitCode::from(runtime.block_on(check(args))),
+        Err(code) => code,
+    }
 }
 
 async fn check(args: &CheckArgs) -> u8 {
