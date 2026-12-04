@@ -532,6 +532,57 @@ async fn an_article_that_a_wrong_one_got_to_first_is_fetched_again_once_that_one
     }
 }
 
+/// The other order again, stopped once part 2 is in its place for good and while the backup
+/// still holds the right part 1. The rerun asks the primary for part 1 first, which sends the
+/// wrong article again, over part 2's bytes: they stay part 2's, because nothing tells the rerun
+/// that the wrong article's bytes from before were ever the file's.
+#[tokio::test]
+async fn a_rerun_after_a_wrong_article_was_rejected_never_trusts_its_bytes() {
+    let (source, ids) = three_parts();
+    let wrong = Faults {
+        serve_instead: [(ids[0].clone(), source.message_id(1, 2))].into(),
+        ..Faults::default()
+    };
+    let farm = Farm::start(
+        source.clone(),
+        vec![
+            wrong,
+            Faults {
+                stall: set([ids[0].clone()]),
+                ..Faults::default()
+            },
+        ],
+        1,
+        quick(),
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while farm.asked(1, &ids[0]) == 0 || progress.borrow().bytes_done < 1_400_000 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "parts 2 and 3 never settled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    farm.engine.clone().shutdown().await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+    farm.servers[1].set_faults(Faults::default());
+    let engine = fusenet::Engine::new(farm.config.clone()).unwrap();
+    let handle = engine.submit(farm.nzb(), farm.options()).await.unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    farm.assert_identical();
+}
+
 /// The wrong article of the first test in a post with PAR2 files and no backup: repair
 /// rebuilds what a missing part 2 costs and nothing more, because part 1 was never damaged.
 #[tokio::test]
