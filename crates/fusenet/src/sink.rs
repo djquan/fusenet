@@ -180,10 +180,17 @@ impl BodySink for ArticleSink<'_> {
     async fn feed(&mut self, bytes: &[u8]) -> Result<Fed, SinkError> {
         let mut used = 0;
         loop {
-            let rest = bytes.get(used..).unwrap_or_default();
-            if self.consumed.saturating_add(rest.len() as u64) > self.limit() {
+            // The read may hold the next answer after this one's end, so the decoder is
+            // offered no more than the article may still take: it stops at the end, and an
+            // article that has not ended by its limit asks for more than it is offered.
+            let budget = self.limit().saturating_sub(self.consumed);
+            if budget == 0 {
                 return Err(SinkError::TooLong);
             }
+            let rest = bytes.get(used..).unwrap_or_default();
+            let rest = rest
+                .get(..usize::try_from(budget).unwrap_or(usize::MAX))
+                .unwrap_or(rest);
             let window = self.window();
             if self.decoder.window_len() >= window {
                 self.hand_over()?;
