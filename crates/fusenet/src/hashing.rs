@@ -232,13 +232,13 @@ impl Hashing {
             .layout
             .as_ref()
             .filter(|_| size == self.length && exactly);
-        if let Some(layout) = wanted
-            && !size.is_multiple_of(layout.slice_size)
-        {
-            let tail = size / layout.slice_size;
-            self.hash(tail..tail + 1, hasher);
+        if let Some(layout) = wanted {
+            if !size.is_multiple_of(layout.slice_size) {
+                let tail = size / layout.slice_size;
+                self.hash(tail..tail + 1, hasher);
+            }
+            self.send(hasher);
         }
-        self.send(hasher);
         let mut hashed = Vec::new();
         let mut failed = false;
         for _ in 0..self.pending {
