@@ -5,7 +5,7 @@ use crate::blake2sp::Blake2sp;
 use crate::crypto::{Decryptor, KeyCache, convert_blake2sp, convert_crc32};
 use crate::error::{CorruptReason, RarError, Unsupported};
 use crate::model::{Checksum, Entry, EntryKind, Format, Method};
-use crate::packed::{CHUNK, PackedReader, read_failure};
+use crate::packed::{PackedReader, read_failure};
 use crate::set::Set;
 use crate::source::VolumeSource;
 use crate::unpack3::{self, Unpack3};
@@ -574,12 +574,16 @@ impl Write for Sink<'_> {
     }
 }
 
+/// Bytes of a stored entry copied at a time: the packed data is read straight into a buffer
+/// this large, and a writer that buffers less passes it on whole.
+const STORED_CHUNK: usize = 256 * 1024;
+
 /// Copies up to `size` bytes of a stored entry. A short entry is the caller's to detect.
 fn copy_stored(packed: &mut impl io::Read, size: u64, out: &mut dyn Write) -> Result<(), RarError> {
-    let mut buf = vec![0u8; CHUNK];
+    let mut buf = vec![0u8; STORED_CHUNK];
     let mut left = size;
     while left > 0 {
-        let want = usize::try_from(left).map_or(CHUNK, |l| l.min(CHUNK));
+        let want = usize::try_from(left).map_or(STORED_CHUNK, |l| l.min(STORED_CHUNK));
         let n = packed.read(&mut buf[..want])?;
         if n == 0 {
             break;

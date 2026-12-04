@@ -54,6 +54,8 @@ enum Tier {
     Ssse3,
     #[cfg(target_arch = "x86_64")]
     Avx2,
+    #[cfg(target_arch = "x86_64")]
+    Avx512,
 }
 
 impl Engine {
@@ -68,6 +70,13 @@ impl Engine {
             Kernel::Ssse3 if std::is_x86_feature_detected!("ssse3") => Tier::Ssse3,
             #[cfg(all(target_arch = "x86_64", not(kani)))]
             Kernel::Avx2 if std::is_x86_feature_detected!("avx2") => Tier::Avx2,
+            #[cfg(all(target_arch = "x86_64", not(kani)))]
+            Kernel::Avx512
+                if std::is_x86_feature_detected!("avx512bw")
+                    && std::is_x86_feature_detected!("avx512vbmi2") =>
+            {
+                Tier::Avx512
+            }
             _ => return None,
         };
         Some(Self(tier))
@@ -76,10 +85,16 @@ impl Engine {
     /// The fastest kernel this CPU supports. Under Kani it is always scalar: the proofs are
     /// about the scalar decoder, and the kernels are tied to it by differential tests.
     pub(super) fn best() -> Self {
-        [Kernel::Avx2, Kernel::Ssse3, Kernel::Sse2, Kernel::Neon]
-            .into_iter()
-            .find_map(Self::new)
-            .unwrap_or(Self(Tier::Scalar))
+        [
+            Kernel::Avx512,
+            Kernel::Avx2,
+            Kernel::Ssse3,
+            Kernel::Sse2,
+            Kernel::Neon,
+        ]
+        .into_iter()
+        .find_map(Self::new)
+        .unwrap_or(Self(Tier::Scalar))
     }
 
     pub(super) fn kernel(self) -> Kernel {
@@ -93,6 +108,8 @@ impl Engine {
             Tier::Ssse3 => Kernel::Ssse3,
             #[cfg(target_arch = "x86_64")]
             Tier::Avx2 => Kernel::Avx2,
+            #[cfg(target_arch = "x86_64")]
+            Tier::Avx512 => Kernel::Avx512,
         }
     }
 
@@ -128,6 +145,10 @@ impl Engine {
             // reported AVX2.
             #[cfg(target_arch = "x86_64")]
             Tier::Avx2 => Some(unsafe { x86::decode_avx2(input, out, at) }),
+            // SAFETY: `Engine::new` made this tier only after `is_x86_feature_detected!`
+            // reported AVX-512 BW and VBMI2.
+            #[cfg(target_arch = "x86_64")]
+            Tier::Avx512 => Some(unsafe { x86::decode_avx512(input, out, at) }),
         }
     }
 }
