@@ -7,7 +7,7 @@
 //! are read back, from the page cache since they were just written, and hashed on the engine's
 //! pool. The writer thread only keeps the books; the hashing runs on whatever cores are free,
 //! and holds no buffer of the download's. Whole slices wait until there are
-//! [`SliceBatch::LANES`] of them and go to the pool together, since a batch hashes them side by
+//! [`SliceBatch::lanes`] of them and go to the pool together, since a batch hashes them side by
 //! side several times faster than one at a time; the rest go when the file is finished.
 //!
 //! ```text
@@ -48,8 +48,8 @@ use fusenet_par2::{FileHashes, RecoverySet, SliceBatch, SliceChecksum};
 
 use crate::fsutil::read_exact_at;
 
-/// Bytes of each slice of a batch read back at a time.
-const CHUNK: u64 = 64 * 1024;
+/// Bytes a batch reads back at a time, shared by its slices.
+const READ: u64 = 1024 * 1024;
 
 /// What the PAR2 index says the files of the set are, shared by the job's writers.
 #[derive(Debug)]
@@ -263,7 +263,7 @@ impl Hashing {
     fn hash(&mut self, slices: Range<u64>, hasher: &Hasher) {
         for slice in slices {
             self.waiting.push(slice);
-            if self.waiting.len() == SliceBatch::LANES {
+            if self.waiting.len() == SliceBatch::lanes() {
                 self.send(hasher);
             }
         }
@@ -296,7 +296,8 @@ fn hash_slices(
     slice_size: u64,
     length: u64,
 ) -> io::Result<Vec<SliceChecksum>> {
-    let width = usize::try_from(slice_size.min(CHUNK)).unwrap_or(0);
+    let share = (READ / slices.len().max(1) as u64 / 64 * 64).max(64);
+    let width = usize::try_from(slice_size.min(share)).unwrap_or(0);
     let mut buffer = vec![0; slices.len() * width];
     let mut batch = SliceBatch::new(slices.len());
     let mut done = 0;

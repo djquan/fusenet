@@ -58,7 +58,7 @@ impl SliceHasher {
     }
 }
 
-/// Hashes up to [`SliceBatch::LANES`] slices at once, each the way [`SliceHasher`] hashes one,
+/// Hashes up to [`SliceBatch::lanes`] slices at once, each the way [`SliceHasher`] hashes one,
 /// in a fraction of the time per byte: their MD5s, which cost the most, run side by side (see
 /// [`crate::md5_lanes`]).
 #[derive(Debug, Clone)]
@@ -69,13 +69,16 @@ pub struct SliceBatch {
 }
 
 impl SliceBatch {
-    /// Slices one batch hashes at most.
-    pub const LANES: usize = md5_lanes::LANES;
+    /// Slices one batch hashes at most on this machine: 8, or more with wider vectors.
+    #[must_use]
+    pub fn lanes() -> usize {
+        md5_lanes::lanes()
+    }
 
-    /// For `slices` slices, at most [`Self::LANES`].
+    /// For `slices` slices, at most [`Self::lanes`].
     #[must_use]
     pub fn new(slices: usize) -> Self {
-        let slices = slices.min(Self::LANES);
+        let slices = slices.min(Self::lanes());
         Self {
             md5: Md5Lanes::new(slices),
             crcs: vec![Crc32::new(); slices],
@@ -99,7 +102,7 @@ impl SliceBatch {
         let mut left = pad;
         while left > 0 {
             let n = usize::try_from(left).map_or(ZEROS.len(), |p| p.min(ZEROS.len()));
-            self.md5.update(&[&ZEROS[..n]; Self::LANES]);
+            self.md5.update(&vec![&ZEROS[..n]; self.crcs.len()]);
             left -= n as u64;
         }
         self.md5

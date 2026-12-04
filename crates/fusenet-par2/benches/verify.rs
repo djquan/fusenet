@@ -121,48 +121,49 @@ fn hash_ceiling(c: &mut Criterion) {
     group.finish();
 }
 
-/// The checksums of 64 slices of 1 MiB on one thread: one slice at a time, and a batch of
-/// slices at a time, each fed 64 KiB at a time.
+/// The checksums of 64 slices of 1 MiB on one thread, the way the download's hashing reads them
+/// back: one slice at a time through a 256 KiB buffer, and a batch at a time through a 1 MiB
+/// buffer shared by the batch's slices. The copy into the buffer stands in for the read.
 fn slice_checksums(c: &mut Criterion) {
-    const CHUNK: usize = 64 * 1024;
     let data = bytes(4, 64 * MIB);
-    let one: Vec<SliceChecksum> = data
-        .chunks(MIB)
-        .map(|slice| {
-            let mut hasher = SliceHasher::default();
-            hasher.update(slice);
-            hasher.finish(MIB as u64)
-        })
-        .collect();
+    let one = |data: &[u8]| -> Vec<SliceChecksum> {
+        let mut buffer = vec![0u8; MIB / 4];
+        data.chunks(MIB)
+            .map(|slice| {
+                let mut hasher = SliceHasher::default();
+                for chunk in slice.chunks(buffer.len()) {
+                    buffer[..chunk.len()].copy_from_slice(chunk);
+                    hasher.update(&buffer[..chunk.len()]);
+                }
+                hasher.finish(MIB as u64)
+            })
+            .collect()
+    };
     let batched = |data: &[u8]| -> Vec<SliceChecksum> {
         let slices: Vec<&[u8]> = data.chunks(MIB).collect();
+        let mut buffer = vec![0u8; MIB];
         let mut sums = Vec::new();
-        for batch in slices.chunks(SliceBatch::LANES) {
+        for batch in slices.chunks(SliceBatch::lanes()) {
+            let width = MIB / batch.len();
             let mut hasher = SliceBatch::new(batch.len());
-            for at in (0..MIB).step_by(CHUNK) {
-                let chunks: Vec<&[u8]> = batch.iter().map(|s| &s[at..at + CHUNK]).collect();
+            for at in (0..MIB).step_by(width) {
+                let lanes = &mut buffer[..batch.len() * width];
+                for (lane, slice) in lanes.chunks_exact_mut(width).zip(batch) {
+                    lane.copy_from_slice(&slice[at..at + width]);
+                }
+                let chunks: Vec<&[u8]> = lanes.chunks_exact(width).collect();
                 hasher.update(&chunks);
             }
             sums.extend(hasher.finish(MIB as u64));
         }
         sums
     };
-    assert_eq!(batched(&data), one);
+    assert_eq!(batched(&data), one(&data));
 
     let mut group = c.benchmark_group("slice_checksums_64MiB_1MiB_slices_one_thread");
     group.throughput(Throughput::Bytes(data.len() as u64));
     group.sample_size(20);
-    group.bench_function("one_at_a_time", |b| {
-        b.iter(|| {
-            for slice in data.chunks(MIB) {
-                let mut hasher = SliceHasher::default();
-                for chunk in slice.chunks(CHUNK) {
-                    hasher.update(chunk);
-                }
-                black_box(hasher.finish(MIB as u64));
-            }
-        });
-    });
+    group.bench_function("one_at_a_time", |b| b.iter(|| black_box(one(&data))));
     group.bench_function("batched", |b| b.iter(|| black_box(batched(&data))));
     group.finish();
 }
