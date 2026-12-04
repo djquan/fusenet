@@ -278,7 +278,7 @@ The target holds with room to spare: the level is close to flat from the 5 GB po
 - **Read the last column with care.** The MD5 and CRC32 rows run the same crates as at 10c58bd (`Cargo.lock` is unchanged) and are 13% and 5% faster here. That run was on a 27 W charger with the battery discharging, so its clocks were likely lower (inferred). A change of less than about 15% in that column is not shown to come from the code.
 - The GFNI kernel is twice the AVX2 one on one source (65.0 against 32.9 GB/s), and 3.7 times when it adds 32 sources into a tile held in registers (115 against 30.9 GB/s). From 64 MiB both are bound by memory and within 7% of each other.
 - One file's verify runs at 94% of the lane MD5's rate on one thread (6.67 against 7.12 GB/s, from memory), so the hashing in lanes is its limiter.
-- **PAR2 plan + repair of 13 slices is 47% slower than at 10c58bd** (83.4 against 56.9 ms), beyond the clock difference. Not investigated. Repair now runs on a thread per physical core (12, not 24) and in passes sized for a 6 MiB working set; which of the two costs this small repair was not measured. The whole repair of the missing post is 4.4 times faster.
+- **PAR2 plan + repair of 13 slices is 47% slower than at 10c58bd** (83.4 against 56.9 ms). That bench called repair from outside the rayon pool, beside 24 pool threads, which the engine never does, and the code of `a8c3214` paid for it most. Run inside a pool, as the engine runs it, `a8c3214`'s code is not slower than 10c58bd's; see [Small repairs](#small-repairs-after-the-pass), which also makes small repairs a third faster. The whole repair of the missing post is 4.4 times faster.
 - `DiscardBody` is slower than decoding (1.47 against 4.85 GB/s). It finds the end of the article one byte at a time in scalar code, where the yEnc sink finds it with SIMD, so this row measures that test helper, not the cost of the NNTP framing as the bench's doc comment says. Only tests and this bench use `DiscardBody`.
 - The engine download peaks at 4 connections (6.22 GB/s) and falls by a quarter at 50 (4.59 GB/s). Not profiled; the server, the engine and the writes share 12 cores in one process.
 
@@ -335,6 +335,29 @@ The final run's verify stage on the missing post is 0.10 s, against 1.74 s for `
 
 These two, with the MD5 transpose and the 8 KiB lane reads, made the margins merge. Against `00826b8`, 5 rounds at load about 2: clean CPU 12.95 s (12.77 to 13.24) against 14.41 s (14.03 to 14.53), clean peak RSS 17.9 MB against 18.6 MB, compressed 48.7 MB against 50.1 MB.
 
+### Small repairs (after the pass)
+
+Branch `perf-small-repair` on `2db14ef`, after the criterion table above showed a 13-slice repair 47% slower than at 10c58bd. The repair bench now times three shapes on the same 256 MiB, and calls repair on a thread of its own pool, as the engine does (`9197efa`).
+
+**The regression was mostly the bench.** It called repair from the main thread beside the global pool's 24 threads: 25 threads on 24 CPUs, so each serial step of a repair (opening, reading, writing) ran while idle workers spun on its CPU. The pass's repair runs about 1,200 rounds of the pool for this repair (24 passes, 44 solve stripes each), where 10c58bd's ran about 20, so it lost most. 13 of 256 slices, 3 interleaved runs: `2db14ef` 86.2 ms called from outside a pool and 53.0 ms inside a pool of 12 threads (the engine's on fw13); 10c58bd 55.9 ms outside and 58.5 ms inside a pool of 24 (its engine's then).
+
+Phase timers then found three limits in small repairs, each fixed in its own commit:
+
+- `1f4be02`: the solve ran stripes of 1 KiB of every row, a round of the pool each, sized for the 724 rows of the missing post: 1,056 rounds and 24 of 86 ms for 13 rows. A stripe now holds up to 512 KiB of all rows, at least 1 KiB of each, so 512 rows or more solve as before.
+- `3d27f01`: one thread read every surviving slice, 256 MiB at 8 to 11 GB/s, 23 to 32 ms of a 13-slice repair. Readers now read at an offset through a shared handle (`ReadAt`), and the pool reads a batch's 64 slices side by side. Repair holds the readers of one batch's files, at most 64, where it held one; the engine's reader names itself when a read fails.
+- `0fedef7`: with 13 rows on 12 threads, each batch's sum took two rounds of a whole row. Below twice as many rows as threads, rows are cut into 8 KiB pieces; with more, nothing changes.
+
+criterion, inside a pool of the engine's size for each build (24 threads at 10c58bd, 12 after), median of 3 interleaved runs, the range in parentheses:
+
+| Benchmark | 10c58bd | 2db14ef | `0fedef7` |
+|---|---|---|---|
+| plan + repair, 13 of 256 slices of 1 MiB | 58.5 ms (52.6 to 58.6) | 53.8 ms (50.8 to 54.7) | **38.3 ms** (36.7 to 39.6) |
+| same, verify + plan + repair + verify | 195.8 ms (194.7 to 196.7) | 81.2 ms (80.9 to 82.9) | **64.9 ms** (64.7 to 65.9) |
+| plan + repair, 13 of 4096 slices of 64 KiB | 42.1 ms (40.6 to 42.4) | 36.8 ms (35.3 to 37.6) | **24.3 ms** (23.8 to 24.5) |
+| plan + repair, 64 of 1024 slices of 256 KiB | 126.8 ms (106.4 to 127.0) | 87.3 ms (81.0 to 91.5) | 89.1 ms (86.6 to 100.6) |
+
+The large repair is unchanged: the missing post against `2db14ef`, 5 interleaved rounds at load 7.5 to 10.2, took 19.2 s (17.8 to 23.3) against 19.1 s (18.0 to 23.3), 179 CPU s against 178, and 28 MB peak against 28 MB, all outputs right. What limits a small repair now is the sum of each batch into the rows (each row's task pulls the batch from L3, about 270 GB/s across 12 threads against 74 GB/s on one) and the serial writes of each pass, 5 to 15 ms on ext4.
+
 ### Tried and reverted
 
 - **An AVX-512 transpose before the lane MD5, first version.** No gain: the stalls were cache misses on the first load of each lane, not instructions. The later version, which loads each slice's block as one vector, was kept (`4e09684`).
@@ -346,6 +369,7 @@ These two, with the MD5 transpose and the 8 KiB lane reads, made the margins mer
 - **128 KiB chunks.** Peak RSS fell by 1.9 to 2.7 MB on every post (clean 15.8 MB against 17.7 MB), but the large post's CPU rose to 34.75 s (34.64 to 35.18) from 32.51 s (32.35 to 32.66). That post is bound by the test server, so each chunk costs a writer wake and a task wake.
 - **NNTP read buffers of 32 KiB instead of 64 KiB**: 0.4 to 0.5 MB less peak RSS, and the large post's CPU rose to 39.1 s (38.8 to 39.1) from 38.3 s (37.9 to 38.6), with twice the `recv` calls.
 - **Fat LTO with one codegen unit**: 0.75 MB less RSS on the clean post, and the compressed post 7.33 s against 6.96 s because RAR5 decode ran slower. One codegen unit alone: 16.1 CPU s against 14.1. Thin LTO: no gain.
+- **Small repairs.** Splitting the input slices into the kernel's layout on the pool instead of the reading thread: the read took as long and the repair 7 ms longer. A batch's sum in tiles of every row over a range of columns, when there are fewer rows than threads: 166 against 164 us a batch of 13 rows. Tiles of 3 rows by 8 KiB: 80 to 91 against 97 to 152 us, too noisy to keep. Working sets of 12, 24 and 48 MiB for the 13-slice repair: 41.5, 50.8 and 60.8 ms against 40.0 ms at 6 MiB (2 runs each).
 - **glibc settings** (`MALLOC_ARENA_MAX`, a fixed mmap threshold, no trimming) were tried from the environment only, to find where memory went. They led to the rule on pool buffers above and to the runtime's thread cap, and were not adopted.
 
 ### Correctness fixes found on the way

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::File;
+use std::io::{self, Seek, SeekFrom, Write};
 use std::ops::Range;
 
 use crc32fast::Hasher as Crc32;
@@ -17,9 +18,16 @@ use crate::set::{FileDescription, RecoverySet};
 /// multiply; fewer means a smaller buffer.
 const BATCH: usize = 64;
 
-/// Bytes of every row the solve handles at once. All rows' stripes are the sources of every
-/// rebuilt stripe, so they should fit in a core's L2.
+/// Bytes of all rows' stripes the solve reads at once. They are the sources of every rebuilt
+/// stripe, so they should fit in a core's L2.
+const SOLVE_SOURCES: usize = 512 * 1024;
+
+/// Fewest bytes of every row in a stripe of the solve, however many rows there are.
 const SOLVE_STRIPE: usize = 1024;
+
+/// Bytes of a row one task of a batch's sum takes when there are few rows: a multiple of the
+/// layout's block.
+const ADD_PIECE: usize = 8 * 1024;
 
 /// Bytes of rows and batches a pass aims for. Every batch is added into every row, so the rows
 /// should stay in the last-level cache rather than go to memory and back once per batch;
@@ -35,12 +43,13 @@ const MIN_CHUNK: usize = 4096;
 /// Where repair reads and writes. The engine implements this over its work directory; tests
 /// implement it over temporary files.
 ///
-/// Every method is called from the thread that called [`RecoverySet::repair`], one handle at a
-/// time and dropped before the next is opened, so repair never holds more than one descriptor
-/// however many files the set has.
+/// Every method is called from the thread that called [`RecoverySet::repair`]. Repair holds one
+/// writer or recovery volume at a time, dropped before the next is opened, and the readers of
+/// the input files one batch of slices comes from, at most 64; the pool's threads read those
+/// side by side.
 pub trait RepairStorage {
     /// A reader over a file or a recovery volume.
-    type Reader: Read + Seek;
+    type Reader: ReadAt + Sync;
     /// A writer over a file being repaired.
     type Writer: Write + Seek;
 
@@ -71,6 +80,40 @@ pub trait RepairStorage {
     ///
     /// Any I/O error; it ends the repair.
     fn open_recovery(&mut self, source: usize) -> io::Result<Self::Reader>;
+}
+
+/// A file read at any offset through a shared handle, so that several threads read it at once.
+pub trait ReadAt {
+    /// Fills `buf` with the bytes from `offset` on.
+    ///
+    /// # Errors
+    ///
+    /// Any I/O error, and [`io::ErrorKind::UnexpectedEof`] if the file ends first.
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
+}
+
+impl ReadAt for File {
+    #[cfg(unix)]
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        std::os::unix::fs::FileExt::read_exact_at(self, buf, offset)
+    }
+
+    #[cfg(windows)]
+    fn read_exact_at(&self, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+        use std::os::windows::fs::FileExt;
+        while !buf.is_empty() {
+            match self.seek_read(buf, offset) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => {
+                    buf = &mut buf[read..];
+                    offset += read as u64;
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// How much memory repair may use.
@@ -261,7 +304,7 @@ impl<'a> Job<'a> {
             survivors,
             rows: vec![0; m * chunk],
             batches: [Batch::new(chunk), Batch::new(chunk)],
-            stripes: vec![0; m * SOLVE_STRIPE.min(chunk)],
+            stripes: vec![0; m * solve_width(m).min(chunk)],
             hashers: (0..m).map(|_| (Md5::new(), Crc32::new())).collect(),
         })
     }
@@ -296,10 +339,12 @@ impl<'a> Job<'a> {
         len: usize,
     ) -> Result<(), RepairError> {
         for (source, blocks) in &self.sources {
-            let mut reader = storage.open_recovery(*source)?;
+            let reader = storage.open_recovery(*source)?;
             for &(row, block_offset) in blocks {
-                reader.seek(SeekFrom::Start(block_offset + offset))?;
-                reader.read_exact(&mut self.rows[row * len..(row + 1) * len])?;
+                reader.read_exact_at(
+                    &mut self.rows[row * len..(row + 1) * len],
+                    block_offset + offset,
+                )?;
             }
         }
         Ok(())
@@ -330,7 +375,7 @@ impl<'a> Job<'a> {
             kernel: self.kernel,
             survivors: &self.survivors,
             next: (0, 0),
-            reader: None,
+            readers: Vec::new(),
             offset,
             len,
         };
@@ -355,7 +400,7 @@ impl<'a> Job<'a> {
     /// is in the kernel's layout on its own.
     fn solve(&mut self, len: usize) {
         let (m, kernel, inverse) = (self.m, self.kernel, &self.plan.inverse);
-        let width = SOLVE_STRIPE.min(len);
+        let width = solve_width(m).min(len);
         let mut from = 0;
         while from < len {
             let w = width.min(len - from);
@@ -458,20 +503,28 @@ struct Feed<'a, R> {
     survivors: &'a [Survivors],
     /// The survivor entry and the slice within it to read next.
     next: (usize, usize),
-    /// The open file of `survivors[next.0]`, once something was read from it.
-    reader: Option<R>,
+    /// The open files of the batch being filled, by survivor entry. The last one stays open for
+    /// the next batch.
+    readers: Vec<(usize, R)>,
     offset: u64,
     len: usize,
 }
 
-impl<R: Read + Seek> Feed<'_, R> {
+impl<R: ReadAt + Sync> Feed<'_, R> {
     /// Fills `batch` with the next slices; `batch.count` is 0 once every slice was read.
+    ///
+    /// The files are opened on this thread and the slices read on the pool, each into its place
+    /// in the batch and put in the kernel's layout there.
     fn fill<S: RepairStorage<Reader = R>>(
         &mut self,
         storage: &mut S,
         batch: &mut Batch,
     ) -> Result<(), RepairError> {
         let (len, slice_size) = (self.len, self.set.slice_size);
+        let last = self.readers.pop();
+        self.readers.clear();
+        self.readers.extend(last);
+        let mut reads = [(0, 0, 0); BATCH];
         batch.count = 0;
         while batch.count < BATCH {
             let Some(survivors) = self.survivors.get(self.next.0) else {
@@ -479,9 +532,9 @@ impl<R: Read + Seek> Feed<'_, R> {
             };
             let Some(&(slice, constant)) = survivors.slices.get(self.next.1) else {
                 self.next = (self.next.0 + 1, 0);
-                self.reader = None;
                 continue;
             };
+            let entry = self.next.0;
             self.next.1 += 1;
             let file = &self.set.files[survivors.file];
             let start = u64::from(slice) * slice_size + self.offset;
@@ -490,22 +543,26 @@ impl<R: Read + Seek> Feed<'_, R> {
             if real == 0 {
                 continue;
             }
-            let reader = match &mut self.reader {
-                Some(reader) => reader,
-                empty => empty.insert(
-                    storage
-                        .open_input(file)?
-                        .ok_or(RepairError::InputMissing(file.id))?,
-                ),
-            };
-            let into = &mut batch.data[batch.count * len..(batch.count + 1) * len];
-            reader.seek(SeekFrom::Start(start))?;
-            reader.read_exact(&mut into[..real])?;
-            into[real..].fill(0);
-            self.kernel.split(into);
+            if self.readers.last().is_none_or(|(open, _)| *open != entry) {
+                let reader = storage
+                    .open_input(file)?
+                    .ok_or(RepairError::InputMissing(file.id))?;
+                self.readers.push((entry, reader));
+            }
+            reads[batch.count] = (self.readers.len() - 1, start, real);
             batch.constants[batch.count] = constant;
             batch.count += 1;
         }
+        let (readers, kernel) = (&self.readers, self.kernel);
+        batch.data[..batch.count * len]
+            .par_chunks_mut(len)
+            .zip(&reads[..batch.count])
+            .try_for_each(|(into, &(reader, start, real))| {
+                readers[reader].1.read_exact_at(&mut into[..real], start)?;
+                into[real..].fill(0);
+                kernel.split(into);
+                Ok::<_, io::Error>(())
+            })?;
         Ok(())
     }
 }
@@ -515,14 +572,15 @@ impl<R: Read + Seek> Feed<'_, R> {
 /// split.
 ///
 /// A pass holds `lost` rows and `2 * BATCH` batch inputs of the chunk, and a solve stripe of up
-/// to `SOLVE_STRIPE` bytes of every row.
+/// to [`solve_width`] bytes of every row.
 fn chunk_len(slice_size: u64, lost: usize, options: &RepairOptions) -> usize {
     let buffers = lost + 2 * BATCH;
+    let stripe = solve_width(lost);
     let wanted = (WORKING_SET / buffers).max(MIN_CHUNK);
-    let fit = if options.memory_limit / (buffers + lost) <= SOLVE_STRIPE {
+    let fit = if options.memory_limit / (buffers + lost) <= stripe {
         options.memory_limit / (buffers + lost)
     } else {
-        (options.memory_limit - lost * SOLVE_STRIPE) / buffers
+        (options.memory_limit - lost * stripe) / buffers
     };
     let slice = usize::try_from(slice_size).unwrap_or(usize::MAX);
     let chunk = options.chunk_size.min(wanted).min(fit).min(slice);
@@ -533,10 +591,20 @@ fn chunk_len(slice_size: u64, lost: usize, options: &RepairOptions) -> usize {
     }
 }
 
+/// Bytes of every row in one stripe of the solve: as many as keep the stripes of all `lost` rows
+/// within `SOLVE_SOURCES`, a multiple of the layout's block. Each stripe is a round of the pool,
+/// so a few rows are solved in a few wide stripes rather than in many narrow ones.
+fn solve_width(lost: usize) -> usize {
+    (SOLVE_SOURCES / lost.max(1) / SPLIT_BLOCK * SPLIT_BLOCK).max(SOLVE_STRIPE)
+}
+
 /// `row[t] += constant[i] ^ exponent[t] * input[i]` for the inputs of the batch, a row at a time
-/// on each task, so the batch stays in the task's cache while its rows go by.
+/// on each task, so the batch stays in the task's cache while its rows go by. With fewer rows
+/// than twice the pool's threads, each row is cut into pieces the pool can share, so that 13
+/// rows on 12 threads do not take two rounds of a whole row.
 fn add_batch(kernel: Kernel, rows: &mut [u8], batch: &Batch, exponents: &[u64], len: usize) {
     let inputs: Vec<&[u8]> = batch.data.chunks(len).take(batch.count).collect();
+    let whole_rows = exponents.len() >= 2 * rayon::current_num_threads() || len <= ADD_PIECE;
     rows[..exponents.len() * len]
         .par_chunks_mut(len)
         .zip(exponents)
@@ -545,6 +613,17 @@ fn add_batch(kernel: Kernel, rows: &mut [u8], batch: &Batch, exponents: &[u64], 
             for (w, &c) in weights.iter_mut().zip(&batch.constants[..batch.count]) {
                 *w = gf::pow(c, exponent);
             }
-            kernel.mul_acc_many(row, &inputs, &weights[..batch.count]);
+            let weights = &weights[..batch.count];
+            if whole_rows {
+                kernel.mul_acc_many(row, &inputs, weights);
+                return;
+            }
+            row.par_chunks_mut(ADD_PIECE)
+                .enumerate()
+                .for_each(|(i, piece)| {
+                    let from = i * ADD_PIECE;
+                    let sources: Vec<&[u8]> = inputs.iter().map(|input| &input[from..]).collect();
+                    kernel.mul_acc_many(piece, &sources, weights);
+                });
         });
 }
