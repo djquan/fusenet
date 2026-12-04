@@ -62,6 +62,23 @@ fn verify(set: &RecoverySet, root: &Path) -> Result<DamageReport, Box<dyn Error>
     })?)
 }
 
+/// CPU seconds this process has used, user and system, where `/proc` tells; 0 elsewhere.
+fn cpu_seconds() -> f64 {
+    let Ok(stat) = fs::read_to_string("/proc/self/stat") else {
+        return 0.0;
+    };
+    // Fields after the command name, which is in parentheses and may hold spaces: utime and
+    // stime are the 12th and 13th, in clock ticks of 1/100 s on Linux.
+    let after = stat.rsplit_once(") ").map_or("", |(_, rest)| rest);
+    let ticks: u64 = after
+        .split(' ')
+        .skip(11)
+        .take(2)
+        .filter_map(|f| f.parse::<u64>().ok())
+        .sum();
+    ticks as f64 / 100.0
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let root = PathBuf::from(args.next().ok_or("usage: repair <dir> [options]")?);
@@ -124,15 +141,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("plan    {:8.3} s", started.elapsed().as_secs_f64());
 
     let started = Instant::now();
+    let cpu = cpu_seconds();
     let mut storage = Dir {
         root: root.clone(),
         volumes,
     };
     let stats = set.repair(&plan, &mut storage, &options)?;
     println!(
-        "repair  {:8.3} s  {} slices rebuilt",
+        "repair  {:8.3} s  {} slices rebuilt, {:.1} CPU s",
         started.elapsed().as_secs_f64(),
-        stats.slices_repaired
+        stats.slices_repaired,
+        cpu_seconds() - cpu
     );
 
     let started = Instant::now();
