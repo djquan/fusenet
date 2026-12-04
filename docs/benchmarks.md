@@ -28,7 +28,7 @@ Large files go under `~/fusenet-bench/` (`data/` for the posts, `scratch/` for t
 
 | | Linux (Ubuntu 26.04 on the baseline machine) | macOS |
 |---|---|---|
-| Always | Rust 1.98, `python3` (standard library only), `openssl`, `findmnt` | Rust 1.98, `python3`, `openssl` |
+| Always | Rust 1.98, `python3` (standard library only), `openssl`, `findmnt`, GNU `time` at `/usr/bin/time` | Rust 1.98, `python3`, `openssl` |
 | The posts | `rar` and `par2` on `PATH` (rar 7.20 and par2cmdline-turbo 1.5.0 here) | `rar` on `PATH` or in `~/.local/opt/rar-7.23/`; `par2` on `PATH` or SABnzbd's own |
 | SABnzbd | `sabnzbdplus` on `PATH` (the Ubuntu package). Its systemd service can stay off: the harness runs it as a plain process. It finds `par2` and `unrar` on `PATH`; the harness puts the resolved ones first | `/Applications/SABnzbd.app`, which brings its own par2 |
 | NZBGet | A current release from nzbget.com (26.3 here, its self-contained Linux build under `~/fusenet-bench/tools/`), given with `FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` (`<dir>/webui/nzbget.conf.template`). Ubuntu 26.04's package (21.0) aborts after every job, see the baseline. Without the variables the harness takes `nzbget` on `PATH` and `<prefix>/share/nzbget/nzbget.conf` | `nzbget` from Homebrew |
@@ -61,7 +61,7 @@ How each downloader is set up, so each runs the way its users run it:
 - **SABnzbd**: a fresh `sabnzbd.ini` per run, server and folders set through its API, everything else its defaults except Direct Unpack. SABnzbd 4.5 ships with `direct_unpack = 0` and turns it on itself during its first job once a disk speed test passes 100 MB/s, so a user on an SSD runs with it on. A fresh ini per run would pay that disk test inside every timed job, so the harness sets `direct_unpack = 1` and `direct_unpack_tested = 1`. The results record `cache_limit`, `receive_threads` and the rest.
 - **NZBGet**: its shipped `nzbget.conf` template with the server, folders, control port and `UnrarCmd` changed. The results record `ArticleCache`, `DirectWrite`, `DirectUnpack` and the par settings.
 
-Wall time runs from handing the NZB over to the downloader reporting the job finished. CPU is the process's own and its reaped children's, from `wait4` when it exits, less what SABnzbd or NZBGet used idle before the job. Peak RSS of fusenet is `wait4`'s high-water mark; SABnzbd's and NZBGet's is the process tree (with par2 and unrar) sampled every 0.2 s, so a short peak between samples can be missed on their side only.
+Wall time runs from handing the NZB over to the downloader reporting the job finished. CPU is the process's own and its reaped children's, from `wait4` when it exits, less what SABnzbd or NZBGet used idle before the job. Peak RSS of fusenet is `wait4`'s high-water mark, read on Linux by GNU `time` rather than by the harness: a child of the harness starts as a copy of it, and Linux keeps the larger of that copy's high-water mark and the program's across `exec`, so the harness's own `wait4` reported at least the harness's peak (the baseline's 114 MB on the large post was the harness; fusenet peaked at 38 to 58 MB there). SABnzbd's and NZBGet's is the process tree (with par2 and unrar) sampled every 0.2 s, so a short peak between samples can be missed on their side only.
 
 ### Partial runs, a second build, and reading the results
 
