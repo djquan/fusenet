@@ -580,23 +580,24 @@ impl Task {
 }
 
 /// Runs `work` until `due`, moved later by however long the article has waited for its writer:
-/// a slow disk is not a slow server. `None` when it ran out of time.
+/// a slow disk is not a slow server. The clock stops while a wait is under way, so no timer
+/// runs then. `None` when it ran out of time.
 async fn within<T>(
     due: tokio::time::Instant,
     waited: &WriterWait,
     work: impl Future<Output = T>,
 ) -> Option<T> {
     tokio::pin!(work);
-    let mut until = due;
     loop {
+        let ended = waited.ended();
+        let until = waited.finished().map(|done| due + done);
         tokio::select! {
             done = &mut work => return Some(done),
-            () = tokio::time::sleep_until(until) => {
-                let later = due + waited.by(tokio::time::Instant::now());
-                if later <= until {
+            () = ended, if until.is_none() => {}
+            () = tokio::time::sleep_until(until.unwrap_or(due)), if until.is_some() => {
+                if waited.finished().map(|done| due + done) == until {
                     return None;
                 }
-                until = later;
             }
         }
     }
