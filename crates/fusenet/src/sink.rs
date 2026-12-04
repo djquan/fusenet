@@ -517,6 +517,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_tiny_article_ends_whatever_the_read_that_ends_it_holds_of_the_next_answer() {
+        let (writer, received) = std::sync::mpsc::channel();
+        let written = stand_in_writer(received);
+        let mut chunks = Chunks::new(Arc::new(AtomicU32::new(0)));
+        let heard = AtomicU64::new(0);
+        let mut sink = ArticleSink::new(
+            Destination {
+                segment: segment(),
+                multi_segment: true,
+                writer: &writer,
+            },
+            &mut chunks,
+            &heard,
+        );
+        let body = article(b"hi", 1, 2);
+        let headers = body
+            .iter()
+            .enumerate()
+            .filter(|&(_, &byte)| byte == b'\n')
+            .nth(1)
+            .map(|(at, _)| at + 1)
+            .unwrap();
+        let fed = sink.feed(&body[..headers]).await.unwrap();
+        assert_eq!((fed.consumed, fed.done), (headers, false));
+        let mut read = body[headers..].to_vec();
+        read.extend_from_slice(b"222 0 <next@test> body follows\r\n");
+        read.resize(wire_limit(2) as usize + 1000, b'A');
+        let fed = sink.feed(&read).await.unwrap();
+        assert_eq!((fed.consumed, fed.done), (body.len() - headers, true));
+        let fate = sink.into_fate();
+        assert_eq!(fate.wire_bytes, body.len() as u64);
+        let last = fate.last.unwrap();
+        assert_eq!(&last.chunk.as_slice()[..last.len], b"hi");
+        drop(writer);
+        assert!(written.join().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_sink_whose_writer_is_gone_says_so() {
         let (writer, received) = std::sync::mpsc::channel();
         drop(received);
