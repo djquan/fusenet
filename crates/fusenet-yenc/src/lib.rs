@@ -12,6 +12,6 @@ mod encode;
 mod error;
 mod header;
 
-pub use decode::{Crc, Decoder, Feed, Kernel, MAX_KEYWORD_LINE, Part, Status};
+pub use decode::{Crc, Decoder, Feed, Kernel, MAX_KEYWORD_LINE, Part, Placement, Status};
 pub use encode::{DEFAULT_LINE_LEN, EncodeOptions, PartInfo, encode_article};
 pub use error::{DecodeError, HeaderLine};
