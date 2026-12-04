@@ -398,7 +398,7 @@ impl<'a> Extraction<'a> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|source| JobError::from_io(parent, source))?;
         }
-        move_file(&temporary, &path).map_err(|source| JobError::from_io(&path, source))?;
+        move_file(&temporary, &path, &|| {}).map_err(|source| JobError::from_io(&path, source))?;
         self.unpacked.files += 1;
         self.unpacked.bytes += entry.unpacked_size;
         self.unpacked.results.push(ResultFile {

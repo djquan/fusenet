@@ -7,15 +7,17 @@
 //!
 //! The first record names the job and the NZB layout it was written for. After it come
 //! `Facts` (a file's name and size as its articles claimed them, numbered per file), `Done` (a
-//! segment's bytes are at an offset of a partial file), `Finalized` (a partial file was moved
-//! to `files/` under a name), `Reset` (everything recorded for a file is void) and `Scheduled`
+//! segment's bytes are at an offset of a partial file), `Finalized` (a partial file is in
+//! `files/` under a name), `Reset` (everything recorded for a file is void) and `Scheduled`
 //! (the job fetches a file it had planned to skip, a PAR2 recovery volume that repair needs;
 //! a `Reset` leaves this standing). Replay stops
 //! at the first record that is short or fails its CRC, and the file is cut there before
 //! anything is appended: a record torn by `kill -9` costs only itself.
 //!
 //! A `Done` record is appended only after the positional write of its bytes returned, so a
-//! process that dies leaves either both or only the bytes. No record is fsynced: the
+//! process that dies leaves either both or only the bytes. A `Finalized` record goes the other
+//! way: it is written, with every record before it, while the file still has its partial name,
+//! because the move takes away the file those records point at. No record is fsynced: the
 //! guarantee is against process death, where the page cache survives, and not against power
 //! loss. Segments that ended up missing are not recorded; a rerun asks for them again, because
 //! the servers may have changed.
@@ -159,10 +161,9 @@ pub(crate) enum Record {
 }
 
 impl Record {
-    /// Records the writer flushes at once: after a file moves, the journal must say so before
-    /// anything else can go wrong.
+    /// Records the thread writes at once.
     fn is_commit(&self) -> bool {
-        matches!(self, Self::Finalized { .. } | Self::Reset { .. })
+        matches!(self, Self::Reset { .. })
     }
 }
 
@@ -418,6 +419,37 @@ pub(crate) enum OpenError {
 enum Command {
     Record(Record),
     Flush,
+    /// Write the record and everything before it, then answer.
+    Commit(Record, mpsc::Sender<()>),
+}
+
+/// The writers' side of the journal: they record where a finished file goes before it loses
+/// its partial name. Every `Done` record of the file is already queued then, since the scheduler
+/// queues them before it asks for the move, so the move is written after them.
+#[derive(Clone)]
+pub(crate) struct Moves {
+    commands: Option<mpsc::Sender<Command>>,
+}
+
+impl Moves {
+    /// Moves recorded nowhere, for writers run without a job.
+    #[cfg(test)]
+    pub(crate) fn unrecorded() -> Self {
+        Self { commands: None }
+    }
+
+    /// The file is in `files/` under `name`. Returns once the journal has written that, or
+    /// cannot.
+    pub(crate) fn moved(&self, file: u32, name: String, size: u64) {
+        let Some(commands) = &self.commands else {
+            return;
+        };
+        let (written, answer) = mpsc::channel();
+        let record = Record::Finalized { file, name, size };
+        if commands.send(Command::Commit(record, written)).is_ok() {
+            let _ = answer.recv();
+        }
+    }
 }
 
 /// The scheduler's side of the journal: it numbers file facts, hands records to the thread
@@ -506,9 +538,11 @@ impl Journal {
         })));
     }
 
-    /// The file is in `files/` under `name`.
-    pub(crate) fn finalized(&self, file: u32, name: String, size: u64) {
-        self.send(Command::Record(Record::Finalized { file, name, size }));
+    /// What the writers record moves with.
+    pub(crate) fn moves(&self) -> Moves {
+        Moves {
+            commands: self.commands.clone(),
+        }
     }
 
     /// Everything recorded for the file is void.
@@ -547,7 +581,8 @@ impl Journal {
         Some(id)
     }
 
-    /// Writes what is pending, stops the thread and waits for it, which releases the lock.
+    /// Writes what is pending, stops the thread and waits for it, which releases the lock. The
+    /// thread stops once the writers' [`Moves`] are gone as well.
     pub(crate) async fn close(&mut self) {
         drop(self.commands.take());
         if let Some(thread) = self.thread.take() {
@@ -557,7 +592,7 @@ impl Journal {
 }
 
 /// The journal thread: it owns the file, batches records, and writes the batch when the
-/// interval runs out, the record count is reached, a file moved, or it is told to.
+/// interval runs out, the record count is reached, a file moves, or it is told to.
 fn append(
     mut file: File,
     commands: &mpsc::Receiver<Command>,
@@ -573,14 +608,18 @@ fn append(
             Some(due) => commands.recv_timeout(due.saturating_duration_since(Instant::now())),
             None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let write_now = match received {
+        let (write_now, written) = match received {
             Ok(Command::Record(record)) => {
                 encode(&mut buffer, &record);
                 pending += 1;
                 due.get_or_insert_with(|| Instant::now() + policy.interval);
-                record.is_commit() || pending >= policy.records
+                (record.is_commit() || pending >= policy.records, None)
             }
-            Ok(Command::Flush) | Err(RecvTimeoutError::Timeout) => true,
+            Ok(Command::Commit(record, written)) => {
+                encode(&mut buffer, &record);
+                (true, Some(written))
+            }
+            Ok(Command::Flush) | Err(RecvTimeoutError::Timeout) => (true, None),
             Err(RecvTimeoutError::Disconnected) => {
                 write_out(&mut file, &mut buffer, &mut broken, reports);
                 return;
@@ -590,6 +629,9 @@ fn append(
             write_out(&mut file, &mut buffer, &mut broken, reports);
             pending = 0;
             due = None;
+        }
+        if let Some(written) = written {
+            let _ = written.send(());
         }
     }
 }
@@ -969,7 +1011,7 @@ mod tests {
         assert_eq!(replay.valid_len, 0);
         journal.done(0, 1, &facts("a.bin", 300), 100, 100);
         journal.done(0, 0, &facts("a.bin", 300), 0, 100);
-        journal.finalized(1, "b.bin".into(), 5);
+        journal.moves().moved(1, "b.bin".into(), 5);
         journal.close().await;
         let (reopened, _inbox) = open(&path, SLOW);
         let (mut journal, replay) = reopened.unwrap();
@@ -1097,7 +1139,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_flush_command_and_a_moved_file_write_at_once() {
+    async fn a_flush_writes_at_once_and_a_move_is_written_with_what_came_before_it_when_it_returns()
+    {
         let dir = scratch("now");
         let path = dir.join("journal");
         let (opened, _inbox) = open(&path, SLOW);
@@ -1110,10 +1153,13 @@ mod tests {
         journal.flush();
         until("the flush", || size() > header).await;
         let flushed = size();
-        journal.finalized(0, "a.bin".into(), 300);
-        until("the commit record", || size() > flushed).await;
+        journal.done(0, 1, &facts("a.bin", 300), 100, 100);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(size(), flushed);
+        journal.moves().moved(0, "a.bin".into(), 300);
         let replay = decode(&std::fs::read(&path).unwrap(), &identity(), &COUNTS).unwrap();
         assert_eq!(replay.files[0].finalized.as_ref().unwrap().name, "a.bin");
+        assert_eq!(replay.done_total(), 2);
         journal.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }

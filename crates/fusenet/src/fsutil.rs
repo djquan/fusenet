@@ -13,18 +13,27 @@ const COPY_CHUNK: usize = 1 << 20;
 /// A hard link puts the file in place atomically, and the source name is then removed. Where
 /// hard links do not work, as on vfat and exFAT, the file is renamed into place, so a move never
 /// needs room for a second copy. Only between filesystems is it copied.
-pub(crate) fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+///
+/// `taken` runs once `to` is held for the file, by a link to it or by an empty placeholder the
+/// rename or copy will replace, and before `from` is gone. A record of the move made there may
+/// be ahead of `to` holding the bytes, which is safe because resume prefers a partial file that
+/// is still whole, and is never behind the loss of `from`.
+pub(crate) fn move_file(from: &Path, to: &Path, taken: &dyn Fn()) -> io::Result<()> {
     match fs::hard_link(from, to) {
-        Ok(()) => fs::remove_file(from),
+        Ok(()) => {
+            taken();
+            fs::remove_file(from)
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        Err(_) => rename_into_place(from, to),
+        Err(_) => rename_into_place(from, to, taken),
     }
 }
 
 /// Takes `to` with an empty file, which fails if the name is taken, and renames `from` over it.
 /// Creating the file is atomic, so no one can take the name between the check and the rename.
-fn rename_into_place(from: &Path, to: &Path) -> io::Result<()> {
+fn rename_into_place(from: &Path, to: &Path, taken: &dyn Fn()) -> io::Result<()> {
     OpenOptions::new().write(true).create_new(true).open(to)?;
+    taken();
     let renamed = fs::rename(from, to);
     let Err(error) = renamed else {
         return Ok(());
@@ -149,9 +158,19 @@ mod tests {
     fn a_free_name_gets_the_file_and_the_source_is_gone() {
         let dir = scratch("free");
         fs::write(dir.join("a"), b"data").unwrap();
-        move_file(&dir.join("a"), &dir.join("b")).unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let taken = || {
+            seen.borrow_mut()
+                .push((dir.join("a").exists(), dir.join("b").exists()))
+        };
+        move_file(&dir.join("a"), &dir.join("b"), &taken).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert!(!dir.join("a").exists());
+        assert_eq!(
+            *seen.borrow(),
+            [(true, true)],
+            "taken runs once, with both names there"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -160,7 +179,7 @@ mod tests {
         let dir = scratch("taken");
         fs::write(dir.join("a"), b"new").unwrap();
         fs::write(dir.join("b"), b"old").unwrap();
-        let error = move_file(&dir.join("a"), &dir.join("b")).unwrap_err();
+        let error = move_file(&dir.join("a"), &dir.join("b"), &|| panic!("not taken")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("a")).unwrap(), b"new");
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"old");
@@ -170,7 +189,7 @@ mod tests {
     #[test]
     fn a_missing_source_is_an_error_and_creates_nothing() {
         let dir = scratch("missing");
-        let error = move_file(&dir.join("nope"), &dir.join("b")).unwrap_err();
+        let error = move_file(&dir.join("nope"), &dir.join("b"), &|| {}).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(!dir.join("b").exists());
         fs::remove_dir_all(&dir).unwrap();
@@ -202,12 +221,12 @@ mod tests {
         }
         drop(big);
 
-        move_file(&dir.join("a"), &dir.join("b")).unwrap();
+        move_file(&dir.join("a"), &dir.join("b"), &|| {}).unwrap();
         assert_eq!(fs::metadata(dir.join("b")).unwrap().len(), size);
         assert!(!dir.join("a").exists());
 
         fs::write(dir.join("c"), b"new").unwrap();
-        let error = move_file(&dir.join("c"), &dir.join("b")).unwrap_err();
+        let error = move_file(&dir.join("c"), &dir.join("b"), &|| {}).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"new");
         assert_eq!(fs::metadata(dir.join("b")).unwrap().len(), size);
@@ -218,17 +237,28 @@ mod tests {
     fn the_rename_path_moves_to_a_free_name_and_refuses_a_taken_one() {
         let dir = scratch("rename");
         fs::write(dir.join("a"), b"data").unwrap();
-        rename_into_place(&dir.join("a"), &dir.join("b")).unwrap();
+        let seen = std::cell::RefCell::new(Vec::new());
+        let taken = || {
+            seen.borrow_mut()
+                .push((dir.join("a").exists(), dir.join("b").exists()))
+        };
+        rename_into_place(&dir.join("a"), &dir.join("b"), &taken).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert!(!dir.join("a").exists());
+        assert_eq!(
+            *seen.borrow(),
+            [(true, true)],
+            "taken runs once the name is held"
+        );
 
         fs::write(dir.join("c"), b"new").unwrap();
-        let error = rename_into_place(&dir.join("c"), &dir.join("b")).unwrap_err();
+        let error =
+            rename_into_place(&dir.join("c"), &dir.join("b"), &|| panic!("not taken")).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"new");
 
-        let error = rename_into_place(&dir.join("nope"), &dir.join("d")).unwrap_err();
+        let error = rename_into_place(&dir.join("nope"), &dir.join("d"), &|| {}).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(!dir.join("d").exists(), "the name it took is given back");
         fs::remove_dir_all(&dir).unwrap();
@@ -249,7 +279,7 @@ mod tests {
         }
         let from = shm.join(format!("fusenet-fsutil-{}-across", std::process::id()));
         fs::write(&from, b"data").unwrap();
-        move_file(&from, &dir.join("b")).unwrap();
+        move_file(&from, &dir.join("b"), &|| {}).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert!(!from.exists());
         let names: Vec<_> = fs::read_dir(&dir)

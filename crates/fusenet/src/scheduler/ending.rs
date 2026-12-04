@@ -248,10 +248,6 @@ impl Scheduler {
             Some(Inbound::Written(report)) if report.result.is_ok() => {
                 self.journal_done(report.segment, report.offset, report.len);
             }
-            Some(Inbound::Finalized(FinalizeReport {
-                file,
-                result: Ok(output),
-            })) => self.journal_finalized(file, &output),
             _ => {}
         }
     }

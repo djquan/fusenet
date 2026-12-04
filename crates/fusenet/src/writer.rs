@@ -18,6 +18,7 @@ use crate::fsutil::move_file;
 use crate::growth::Growth;
 use crate::hashing::{Hasher, Hashing, Layout, Ranges, WrittenHashes};
 use crate::ids::FileIndex;
+use crate::journal::Moves;
 use crate::messages::{
     FinalFile, FinalizeReport, Inbound, WriteFailure, WriteJob, WriteReport, WriterCommand,
 };
@@ -32,13 +33,15 @@ pub(crate) fn partial_path(partial_dir: &Path, file: FileIndex) -> PathBuf {
 }
 
 /// Starts a writer on a blocking thread. It runs until every sender of `commands` is dropped,
-/// and stops early if the scheduler stops listening. Slices are hashed on `pool`.
+/// and stops early if the scheduler stops listening. Slices are hashed on `pool`, and the
+/// files it finishes are recorded in `moves`.
 pub(crate) fn spawn(
     commands: Receiver<WriterCommand>,
     reports: Sender<Inbound>,
     partial_dir: PathBuf,
     files_dir: PathBuf,
     pool: Arc<rayon::ThreadPool>,
+    moves: Moves,
 ) -> JoinHandle<()> {
     tokio::task::spawn_blocking(move || {
         Writer {
@@ -47,6 +50,7 @@ pub(crate) fn spawn(
             partial_dir,
             files_dir,
             hasher: Hasher::new(pool),
+            moves,
         }
         .run(&commands, &reports);
     })
@@ -59,6 +63,7 @@ struct Writer {
     partial_dir: PathBuf,
     files_dir: PathBuf,
     hasher: Hasher,
+    moves: Moves,
 }
 
 /// A file being written.
@@ -225,7 +230,7 @@ impl Writer {
             Ok(()) => {
                 let hashes = hashing
                     .and_then(|(hashing, written)| hashing.finish(size, &written, &self.hasher));
-                self.move_into_place(&from, name).map(|path| {
+                self.move_into_place(file, &from, name, size).map(|path| {
                     let hashes = hashes
                         .and_then(|hashes| WrittenHashes::of(hashes, &path))
                         .map(Arc::new);
@@ -239,14 +244,23 @@ impl Writer {
         }
     }
 
-    /// Moves a finished file to `name`. The scheduler's names do not collide, but a filesystem
-    /// may think two of them are the same name (it folds case or Unicode differently), so a
-    /// taken name gets a number instead of failing a job whose download is done.
-    fn move_into_place(&self, from: &Path, name: &str) -> Result<PathBuf, (PathBuf, io::Error)> {
+    /// Moves a finished file to `name`, and has the journal record the move before the file
+    /// loses its partial name, which the journal's records of its segments point at. The
+    /// scheduler's names do not collide, but a filesystem may think two of them are the same
+    /// name (it folds case or Unicode differently), so a taken name gets a number instead of
+    /// failing a job whose download is done.
+    fn move_into_place(
+        &self,
+        file: FileIndex,
+        from: &Path,
+        name: &str,
+        size: u64,
+    ) -> Result<PathBuf, (PathBuf, io::Error)> {
         let mut candidate = name.to_owned();
         for attempt in 1..=MOVE_ATTEMPTS {
             let to = self.files_dir.join(&candidate);
-            match move_file(from, &to) {
+            let taken = || self.moves.moved(file.get(), candidate.clone(), size);
+            match move_file(from, &to, &taken) {
                 Ok(()) => return Ok(to),
                 Err(error)
                     if error.kind() == io::ErrorKind::AlreadyExists && attempt < MOVE_ATTEMPTS =>
@@ -393,6 +407,7 @@ mod tests {
             dir.join("partial"),
             dir.join("files"),
             pool(),
+            Moves::unrecorded(),
         )
         .await
         .unwrap();
@@ -850,6 +865,7 @@ mod tests {
                         dir.join("partial"),
                         dir.join("files"),
                         pool(),
+                        Moves::unrecorded(),
                     ));
                     writers.push(commands);
                 }
@@ -960,6 +976,7 @@ mod tests {
                 dir.join("partial"),
                 dir.join("files"),
                 pool(),
+                Moves::unrecorded(),
             ));
             Self {
                 commands,
