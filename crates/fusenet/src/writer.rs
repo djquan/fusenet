@@ -153,7 +153,7 @@ impl Open {
     }
 
     /// The article's bytes, `start..end`, are the file's where no other article's are: what it
-    /// held is written there.
+    /// held is written there. A commit that fails leaves the article arriving, to be aborted.
     fn commit(
         &mut self,
         segment: SegRef,
@@ -166,16 +166,21 @@ impl Open {
         } else {
             Landed::Whole
         };
-        if let Some(arriving) = self.arriving.remove(&segment) {
-            for (offset, bytes) in &arriving.held {
+        if let Some(arriving) = self.arriving.get_mut(&segment) {
+            for (offset, bytes) in std::mem::take(&mut arriving.held) {
                 let end = offset.saturating_add(bytes.len() as u64);
-                for (low, high) in self.committed.gaps(*offset, end) {
+                for (low, high) in self.committed.gaps(offset, end) {
                     let from = usize::try_from(low - offset).unwrap_or(usize::MAX);
                     let to = usize::try_from(high - offset).unwrap_or(usize::MAX);
                     write_all_at(&self.file, bytes.get(from..to).unwrap_or_default(), low)?;
+                    arriving.wrote = Some(match arriving.wrote {
+                        Some((first, last)) => (first.min(low), last.max(high)),
+                        None => (low, high),
+                    });
                 }
             }
         }
+        self.arriving.remove(&segment);
         if landed == Landed::Crowded {
             let own = self.committed.gaps(start, end);
             self.crowded.insert(segment, own);
@@ -353,12 +358,7 @@ impl Writer {
             self.failed.remove(&segment),
             self.open.get_mut(&segment.file),
         ) {
-            (Some(failure), open) => {
-                if let Some(open) = open {
-                    open.arriving.remove(&segment);
-                }
-                Err(failure)
-            }
+            (Some(failure), _) => Err(failure),
             (None, Some(open)) => {
                 open.commit(segment, start, end, &self.hasher)
                     .map_err(|source| WriteFailure {
@@ -368,6 +368,13 @@ impl Writer {
             }
             (None, None) => Ok(Landed::Whole),
         };
+        if result.is_err()
+            && let Some(open) = self.open.get_mut(&segment.file)
+        {
+            // The failure that counts is the one reported; zeros that cannot be written are
+            // bytes no article owns either way.
+            let _ = open.abort(segment);
+        }
         Some(WriteReport {
             segment,
             offset: start,
