@@ -756,4 +756,37 @@ mod tests {
         task.await.unwrap();
         assert_eq!(written.join().unwrap(), data);
     }
+
+    /// A wait for the writer that begins just before the deadline puts the deadline off by as
+    /// long as it lasts, and the connection sleeps through it instead of waking over and over.
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_wait_that_begins_just_before_the_deadline_is_slept_through() {
+        let deadline = Duration::from_secs(1);
+        let stall = Duration::from_secs(1);
+        for before in [20, 5, 1].map(Duration::from_millis) {
+            let waited = WriterWait::default();
+            let start = tokio::time::Instant::now();
+            let due = start + deadline;
+            let polls = std::cell::Cell::new(0_u32);
+            let article = async {
+                tokio::time::sleep_until(due - before).await;
+                waited.begin();
+                tokio::time::sleep(stall).await;
+                waited.end();
+                std::future::pending::<()>().await;
+            };
+            tokio::pin!(article);
+            let counted = std::future::poll_fn(|cx| {
+                polls.set(polls.get() + 1);
+                article.as_mut().poll(cx)
+            });
+            assert!(within(due, &waited, counted).await.is_none(), "{before:?}");
+            assert_eq!(start.elapsed(), deadline + stall, "{before:?}");
+            assert!(
+                polls.get() <= 10,
+                "{before:?} before the deadline: woken {} times",
+                polls.get()
+            );
+        }
+    }
 }

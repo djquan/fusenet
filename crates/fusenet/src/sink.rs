@@ -90,11 +90,11 @@ impl WriterWait {
         waiting.done.saturating_add(under_way)
     }
 
-    fn begin(&self) {
+    pub(crate) fn begin(&self) {
         self.lock().since = Some(Instant::now());
     }
 
-    fn end(&self) {
+    pub(crate) fn end(&self) {
         let mut waiting = self.lock();
         if let Some(since) = waiting.since.take() {
             waiting.done = waiting.done.saturating_add(since.elapsed());
