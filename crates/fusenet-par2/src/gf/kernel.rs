@@ -23,6 +23,21 @@
 //!
 //! Only the bulk of a slice goes through a vector kernel; the tail that does not fill a vector
 //! goes through the scalar function.
+//!
+//! The GFNI kernel multiplies by matrix instead. `c * w` is a 16x16 bit matrix times `w`, which
+//! is four 8x8 blocks, and `gf2p8affineqb` multiplies every byte of a vector by one 8x8 matrix:
+//!
+//! ```text
+//!   product lo = A * lo ^ B * hi        A, B, C, D: the blocks of c's matrix
+//!   product hi = C * lo ^ D * hi
+//! ```
+//!
+//! A word's two bytes must sit in two vectors for that, at the same position. Repair keeps its
+//! buffers in that order, the split layout ([`Kernel::split`]): every 128-byte block of 64 words
+//! becomes 64 low bytes then 64 high bytes. Splitting a buffer once lets every multiply that
+//! reads it skip the shuffles, and [`Kernel::mul_acc_many`] adds many sources into one
+//! destination while it is in registers, so the destination is loaded and stored once for all
+//! of them. Kernels without a split layout leave buffers as they are.
 
 #![allow(unsafe_code)]
 
@@ -30,12 +45,70 @@ use std::sync::LazyLock;
 
 use super::{POLY, mul_acc as scalar_mul_acc};
 
-/// A coefficient prepared for split-nibble lookup.
+/// A coefficient prepared for split-nibble lookup and for the affine kernel.
 pub(crate) struct MulTable {
     c: u16,
     /// `lo[k][n]` and `hi[k][n]` are the low and high byte of `c * (n << 4k)`.
     lo: [[u8; 16]; 4],
     hi: [[u8; 16]; 4],
+    /// The blocks of `c`'s matrix, as [`affine`] gives them.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    affine: [u64; 4],
+}
+
+/// The four 8x8 blocks of the bit matrix that multiplies a word by `c`, in the form
+/// `gf2p8affineqb` reads: `[A, B, C, D]` with the product's low byte `A * lo ^ B * hi` and its
+/// high byte `C * lo ^ D * hi`. Row `i` of a block is byte `7 - i` of its `u64`, and bit `j` of
+/// that byte is the input bit it takes.
+///
+/// The blocks are linear in `c`, so they are the XOR of the blocks of `c`'s four nibbles, looked
+/// up in a table built at compile time.
+pub(crate) fn affine(c: u16) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    for (k, table) in AFFINE_NIBBLES.iter().enumerate() {
+        let entry = &table[usize::from((c >> (4 * k)) & 0xF)];
+        for (o, e) in out.iter_mut().zip(entry) {
+            *o ^= e;
+        }
+    }
+    out
+}
+
+/// `AFFINE_NIBBLES[k][n]` is `affine(n << 4k)`.
+static AFFINE_NIBBLES: [[[u64; 4]; 16]; 4] = {
+    let mut tables = [[[0u64; 4]; 16]; 4];
+    let mut k = 0;
+    while k < 4 {
+        let mut n = 0;
+        while n < 16 {
+            tables[k][n] = affine_by_columns((n as u16) << (4 * k));
+            n += 1;
+        }
+        k += 1;
+    }
+    tables
+};
+
+/// [`affine`] from its definition: column `j` of the matrix is `c * x^j`.
+const fn affine_by_columns(c: u16) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    let mut column = c as u32;
+    let mut j = 0;
+    while j < 16 {
+        let mut i = 0;
+        while i < 16 {
+            if (column >> i) & 1 != 0 {
+                out[(i / 8) * 2 + j / 8] |= 1 << (8 * (7 - i % 8) + j % 8);
+            }
+            i += 1;
+        }
+        column <<= 1;
+        if column & 0x1_0000 != 0 {
+            column ^= POLY;
+        }
+        j += 1;
+    }
+    out
 }
 
 impl MulTable {
@@ -61,7 +134,12 @@ impl MulTable {
                 [lo[k][n], hi[k][n]] = e.to_le_bytes();
             }
         }
-        Self { c, lo, hi }
+        Self {
+            c,
+            lo,
+            hi,
+            affine: affine(c),
+        }
     }
 }
 
@@ -79,6 +157,9 @@ enum Isa {
     Ssse3,
     #[cfg(target_arch = "x86_64")]
     Avx2,
+    /// `gf2p8affineqb` on 512-bit vectors, with the split layout.
+    #[cfg(target_arch = "x86_64")]
+    Gfni,
 }
 
 static AVAILABLE: LazyLock<Vec<Kernel>> = LazyLock::new(Kernel::detect);
@@ -137,6 +218,9 @@ impl Kernel {
             if std::is_x86_feature_detected!("avx2") {
                 kernels.push(Self(Isa::Avx2));
             }
+            if std::is_x86_feature_detected!("gfni") && std::is_x86_feature_detected!("avx512bw") {
+                kernels.push(Self(Isa::Gfni));
+            }
         }
         kernels
     }
@@ -151,6 +235,8 @@ impl Kernel {
             Isa::Ssse3 => "ssse3",
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => "avx2",
+            #[cfg(target_arch = "x86_64")]
+            Isa::Gfni => "gfni",
         }
     }
 
@@ -173,10 +259,74 @@ impl Kernel {
             // SAFETY: `Kernel(Isa::Avx2)` is only made after `avx2` was detected.
             #[cfg(target_arch = "x86_64")]
             Isa::Avx2 => unsafe { x86::mul_acc_avx2(dst, src, table) },
+            // SAFETY: `Kernel(Isa::Gfni)` is only made after `gfni` and `avx512bw` were detected.
+            #[cfg(target_arch = "x86_64")]
+            Isa::Gfni => unsafe { x86::mul_acc_gfni(dst, src, &table.affine) },
         };
         scalar_mul_acc(&mut dst[done..], &src[done..], table.c);
     }
+
+    /// Puts `data`, little-endian words, in the layout [`Self::mul_acc_many`] reads: each whole
+    /// 128-byte block becomes its 64 low bytes then its 64 high bytes, and a shorter tail stays
+    /// as it is. Kernels without a split layout change nothing. [`Self::join`] undoes it.
+    pub(crate) fn split(self, data: &mut [u8]) {
+        match self.0 {
+            // SAFETY: `Kernel(Isa::Gfni)` is only made after `avx512bw` was detected.
+            #[cfg(target_arch = "x86_64")]
+            Isa::Gfni => unsafe { x86::split(data) },
+            _ => {}
+        }
+    }
+
+    /// Undoes [`Self::split`].
+    pub(crate) fn join(self, data: &mut [u8]) {
+        match self.0 {
+            // SAFETY: `Kernel(Isa::Gfni)` is only made after `avx512bw` was detected.
+            #[cfg(target_arch = "x86_64")]
+            Isa::Gfni => unsafe { x86::join(data) },
+            _ => {}
+        }
+    }
+
+    /// `dst ^= coefficients[j] * srcs[j]` summed over `j`, with `dst` and every source in this
+    /// kernel's layout ([`Self::split`]) and all of one length. Only whole words of the shortest
+    /// are used.
+    pub(crate) fn mul_acc_many(self, dst: &mut [u8], srcs: &[&[u8]], coefficients: &[u16]) {
+        let len = srcs.iter().map(|s| s.len()).fold(dst.len(), usize::min) & !1;
+        let dst = &mut dst[..len];
+        match self.0 {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Gfni => {
+                let mut matrices = [[0u64; 4]; GROUP];
+                for (srcs, coefficients) in srcs.chunks(GROUP).zip(coefficients.chunks(GROUP)) {
+                    let n = srcs.len().min(coefficients.len());
+                    for (m, &c) in matrices.iter_mut().zip(coefficients) {
+                        *m = affine(c);
+                    }
+                    // SAFETY: `Kernel(Isa::Gfni)` is only made after `gfni` and `avx512bw` were
+                    // detected.
+                    unsafe { x86::mul_acc_many_gfni(dst, &srcs[..n], &matrices[..n]) };
+                }
+                let done = len / SPLIT_BLOCK * SPLIT_BLOCK;
+                if done < len {
+                    for (src, &c) in srcs.iter().zip(coefficients) {
+                        scalar_mul_acc(&mut dst[done..], &src[done..len], c);
+                    }
+                }
+            }
+            _ => {
+                for (src, &c) in srcs.iter().zip(coefficients) {
+                    self.mul_acc(dst, src, &MulTable::new(c));
+                }
+            }
+        }
+    }
 }
+
+/// Sources handed to the affine kernel at once: each pass of it over the destination adds this
+/// many.
+#[cfg(target_arch = "x86_64")]
+const GROUP: usize = 32;
 
 /// Runs every kernel this machine has on a copy of `dst` and panics, naming the kernel, if one
 /// leaves other bytes than the scalar oracle; the bytes past the used length are compared too.
@@ -196,7 +346,45 @@ pub(crate) fn assert_kernels_agree(dst: &[u8], src: &[u8], c: u16) {
             src.len()
         );
     }
+    assert_many_agree(dst, &[src], &[c]);
 }
+
+/// Runs [`Kernel::mul_acc_many`] of every kernel on copies in its layout, split at the length it
+/// uses (whole words of the shortest), and panics, naming the kernel, if joining the result
+/// gives other bytes than adding each source with the scalar oracle in turn.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn assert_many_agree(dst: &[u8], srcs: &[&[u8]], coefficients: &[u16]) {
+    let len = srcs.iter().map(|s| s.len()).fold(dst.len(), usize::min) & !1;
+    let mut want = dst.to_vec();
+    for (src, &c) in srcs.iter().zip(coefficients) {
+        scalar_mul_acc(&mut want[..len], &src[..len], c);
+    }
+    for &kernel in Kernel::available() {
+        let mut got = dst.to_vec();
+        kernel.split(&mut got[..len]);
+        let split: Vec<Vec<u8>> = srcs
+            .iter()
+            .map(|s| {
+                let mut s = s[..len].to_vec();
+                kernel.split(&mut s);
+                s
+            })
+            .collect();
+        let views: Vec<&[u8]> = split.iter().map(Vec::as_slice).collect();
+        kernel.mul_acc_many(&mut got, &views, coefficients);
+        kernel.join(&mut got[..len]);
+        assert!(
+            got == want,
+            "{} mul_acc_many differs from scalar: {} sources, {len} bytes, coefficients {:x?}",
+            kernel.name(),
+            srcs.len(),
+            &coefficients[..coefficients.len().min(8)]
+        );
+    }
+}
+
+/// Bytes of a block of the split layout; repair keeps its passes a multiple of it.
+pub(crate) const SPLIT_BLOCK: usize = 128;
 
 /// `dst ^= c * src` with the fastest kernel this machine has.
 pub(crate) fn mul_acc(dst: &mut [u8], src: &[u8], table: &MulTable) {
@@ -257,12 +445,15 @@ mod neon {
 #[cfg(target_arch = "x86_64")]
 mod x86 {
     use std::arch::x86_64::{
-        __m128i, __m256i, _mm_and_si128, _mm_loadu_si128, _mm_packus_epi16, _mm_set1_epi8,
+        __m128i, __m256i, __m512i, _mm_and_si128, _mm_loadu_si128, _mm_packus_epi16, _mm_set1_epi8,
         _mm_set1_epi16, _mm_shuffle_epi8, _mm_srli_epi16, _mm_storeu_si128, _mm_unpackhi_epi8,
         _mm_unpacklo_epi8, _mm_xor_si128, _mm256_and_si256, _mm256_broadcastsi128_si256,
         _mm256_loadu_si256, _mm256_packus_epi16, _mm256_set1_epi8, _mm256_set1_epi16,
         _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_storeu_si256, _mm256_unpackhi_epi8,
-        _mm256_unpacklo_epi8, _mm256_xor_si256,
+        _mm256_unpacklo_epi8, _mm256_xor_si256, _mm512_and_si512, _mm512_gf2p8affine_epi64_epi8,
+        _mm512_loadu_si512, _mm512_packus_epi16, _mm512_set1_epi16, _mm512_set1_epi64,
+        _mm512_srli_epi16, _mm512_storeu_si512, _mm512_ternarylogic_epi64, _mm512_unpackhi_epi8,
+        _mm512_unpacklo_epi8, _mm512_xor_si512,
     };
 
     use super::MulTable;
@@ -394,6 +585,154 @@ mod x86 {
         }
         dst_blocks.len().min(src_blocks.len()) * 64
     }
+
+    #[target_feature(enable = "avx512f")]
+    fn load512(bytes: &[u8; 64]) -> __m512i {
+        // SAFETY: `bytes` is 64 readable bytes; the load has no alignment requirement.
+        unsafe { _mm512_loadu_si512(bytes.as_ptr().cast()) }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    fn store512(bytes: &mut [u8; 64], v: __m512i) {
+        // SAFETY: `bytes` is 64 writable bytes; the store has no alignment requirement.
+        unsafe { _mm512_storeu_si512(bytes.as_mut_ptr().cast(), v) }
+    }
+
+    /// Two vectors of 32 words as one vector of their low bytes and one of their high bytes, in
+    /// matching positions. `packus` works within each 128-bit lane, so the order is lane by lane,
+    /// and [`join_words`] is its inverse.
+    #[target_feature(enable = "avx512bw")]
+    fn split_words(a: __m512i, b: __m512i) -> (__m512i, __m512i) {
+        let low_byte = _mm512_set1_epi16(0x00FF);
+        (
+            _mm512_packus_epi16(_mm512_and_si512(a, low_byte), _mm512_and_si512(b, low_byte)),
+            _mm512_packus_epi16(_mm512_srli_epi16::<8>(a), _mm512_srli_epi16::<8>(b)),
+        )
+    }
+
+    #[target_feature(enable = "avx512bw")]
+    fn join_words(lo: __m512i, hi: __m512i) -> (__m512i, __m512i) {
+        (_mm512_unpacklo_epi8(lo, hi), _mm512_unpackhi_epi8(lo, hi))
+    }
+
+    /// The blocks of a coefficient's matrix, each repeated in every 64-bit lane.
+    #[target_feature(enable = "avx512f")]
+    fn matrices(affine: &[u64; 4]) -> [__m512i; 4] {
+        affine.map(|m| _mm512_set1_epi64(m.cast_signed()))
+    }
+
+    /// The product of one split block (low bytes, high bytes) by the matrices `m`.
+    #[target_feature(enable = "avx512bw,gfni")]
+    fn product(lo: __m512i, hi: __m512i, m: &[__m512i; 4]) -> (__m512i, __m512i) {
+        (
+            _mm512_xor_si512(
+                _mm512_gf2p8affine_epi64_epi8::<0>(lo, m[0]),
+                _mm512_gf2p8affine_epi64_epi8::<0>(hi, m[1]),
+            ),
+            _mm512_xor_si512(
+                _mm512_gf2p8affine_epi64_epi8::<0>(lo, m[2]),
+                _mm512_gf2p8affine_epi64_epi8::<0>(hi, m[3]),
+            ),
+        )
+    }
+
+    /// `dst ^= c * src` on plain words, for the callers that multiply one source: each 128-byte
+    /// block is split, multiplied and joined in registers. Returns the bytes handled.
+    #[target_feature(enable = "avx512bw,gfni")]
+    pub(super) fn mul_acc_gfni(dst: &mut [u8], src: &[u8], affine: &[u64; 4]) -> usize {
+        let m = matrices(affine);
+        let (dst_blocks, _) = dst.as_chunks_mut::<128>();
+        let (src_blocks, _) = src.as_chunks::<128>();
+        for (d, s) in dst_blocks.iter_mut().zip(src_blocks) {
+            let (s, _) = s.as_chunks::<64>();
+            let (lo, hi) = split_words(load512(&s[0]), load512(&s[1]));
+            let (lo, hi) = product(lo, hi, &m);
+            let (a, b) = join_words(lo, hi);
+            let (d, _) = d.as_chunks_mut::<64>();
+            let (r0, r1) = (
+                _mm512_xor_si512(load512(&d[0]), a),
+                _mm512_xor_si512(load512(&d[1]), b),
+            );
+            store512(&mut d[0], r0);
+            store512(&mut d[1], r1);
+        }
+        dst_blocks.len().min(src_blocks.len()) * 128
+    }
+
+    /// Splits every whole 128-byte block of `data` into its low bytes then its high bytes.
+    #[target_feature(enable = "avx512bw")]
+    pub(super) fn split(data: &mut [u8]) {
+        for block in data.as_chunks_mut::<128>().0 {
+            let (halves, _) = block.as_chunks_mut::<64>();
+            let (lo, hi) = split_words(load512(&halves[0]), load512(&halves[1]));
+            store512(&mut halves[0], lo);
+            store512(&mut halves[1], hi);
+        }
+    }
+
+    /// Undoes [`split`].
+    #[target_feature(enable = "avx512bw")]
+    pub(super) fn join(data: &mut [u8]) {
+        for block in data.as_chunks_mut::<128>().0 {
+            let (halves, _) = block.as_chunks_mut::<64>();
+            let (a, b) = join_words(load512(&halves[0]), load512(&halves[1]));
+            store512(&mut halves[0], a);
+            store512(&mut halves[1], b);
+        }
+    }
+
+    /// `dst ^= sum of affine[j] * srcs[j]` over the whole 128-byte split blocks of `dst`, every
+    /// source at least as long. A tile of `dst` stays in registers while every source is added
+    /// into it.
+    #[target_feature(enable = "avx512bw,gfni")]
+    pub(super) fn mul_acc_many_gfni(dst: &mut [u8], srcs: &[&[u8]], affine: &[[u64; 4]]) {
+        let blocks = dst.len() / 128;
+        let mut at = 0;
+        while at + TILE <= blocks {
+            tile::<TILE>(dst, srcs, affine, at * 128);
+            at += TILE;
+        }
+        while at < blocks {
+            tile::<1>(dst, srcs, affine, at * 128);
+            at += 1;
+        }
+    }
+
+    /// Blocks of the destination held in registers at once: two accumulators each.
+    const TILE: usize = 4;
+
+    #[target_feature(enable = "avx512bw,gfni")]
+    fn tile<const N: usize>(dst: &mut [u8], srcs: &[&[u8]], affine: &[[u64; 4]], at: usize) {
+        let (out, _) = dst[at..at + 128 * N].as_chunks_mut::<128>();
+        let mut acc = [[_mm512_set1_epi64(0); 2]; N];
+        for (a, block) in acc.iter_mut().zip(out.iter()) {
+            let (halves, _) = block.as_chunks::<64>();
+            *a = [load512(&halves[0]), load512(&halves[1])];
+        }
+        for (src, affine) in srcs.iter().zip(affine) {
+            let m = matrices(affine);
+            let (blocks, _) = src[at..at + 128 * N].as_chunks::<128>();
+            for (a, block) in acc.iter_mut().zip(blocks) {
+                let (halves, _) = block.as_chunks::<64>();
+                let (lo, hi) = (load512(&halves[0]), load512(&halves[1]));
+                a[0] = _mm512_ternarylogic_epi64::<0x96>(
+                    a[0],
+                    _mm512_gf2p8affine_epi64_epi8::<0>(lo, m[0]),
+                    _mm512_gf2p8affine_epi64_epi8::<0>(hi, m[1]),
+                );
+                a[1] = _mm512_ternarylogic_epi64::<0x96>(
+                    a[1],
+                    _mm512_gf2p8affine_epi64_epi8::<0>(lo, m[2]),
+                    _mm512_gf2p8affine_epi64_epi8::<0>(hi, m[3]),
+                );
+            }
+        }
+        for (a, block) in acc.iter().zip(out.iter_mut()) {
+            let (halves, _) = block.as_chunks_mut::<64>();
+            store512(&mut halves[0], a[0]);
+            store512(&mut halves[1], a[1]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -480,6 +819,95 @@ mod tests {
         let dst = Rng(0xD00D).bytes(src.len());
         for c in [1u16, 2, 0x10, 0x100, 0x1000, 0x8001, 0xFFFF, 0xBEEF] {
             assert_kernels_agree(&dst, &src, c);
+        }
+    }
+
+    /// What `gf2p8affineqb` does to one byte, written out from Intel's definition.
+    fn affine_byte(matrix: u64, x: u8) -> u8 {
+        (0..8).fold(0, |out, i| {
+            let row = (matrix >> (8 * (7 - i))) as u8;
+            out | (((row & x).count_ones() & 1) as u8) << i
+        })
+    }
+
+    #[test]
+    fn the_affine_blocks_multiply_every_word_by_their_coefficient() {
+        let mut rng = Rng(0xAFF1);
+        for c in (0..=u16::MAX)
+            .step_by(13)
+            .chain([0, 1, 2, 0x8000, u16::MAX])
+        {
+            let [a, b, cc, d] = affine(c);
+            for w in (0..64)
+                .map(|_| rng.next() as u16)
+                .chain([0, 1, 0xFF, 0x100, u16::MAX])
+            {
+                let [lo, hi] = w.to_le_bytes();
+                let product = u16::from_le_bytes([
+                    affine_byte(a, lo) ^ affine_byte(b, hi),
+                    affine_byte(cc, lo) ^ affine_byte(d, hi),
+                ]);
+                assert_eq!(product, super::super::mul(c, w), "c = {c:#x}, w = {w:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_affine_table_gives_every_coefficients_blocks() {
+        for c in 0..=u16::MAX {
+            assert_eq!(affine(c), affine_by_columns(c), "c = {c:#x}");
+        }
+    }
+
+    #[test]
+    fn split_then_join_gives_the_bytes_back_in_every_kernel() {
+        let mut rng = Rng(0x5911);
+        for len in [0, 1, 2, 64, 127, 128, 129, 256, 300, 4096, 4097] {
+            let data = rng.bytes(len);
+            for &kernel in Kernel::available() {
+                let mut copy = data.clone();
+                kernel.split(&mut copy);
+                kernel.join(&mut copy);
+                assert_eq!(copy, data, "{} at {len} bytes", kernel.name());
+            }
+        }
+    }
+
+    #[test]
+    fn every_kernel_adds_many_sources_like_scalar() {
+        let mut rng = Rng(0x3A11);
+        // Lengths around the 128-byte block and the four-block tile, odd ones included; source
+        // counts past the 32 that one pass of the affine kernel adds.
+        for len in [
+            0, 1, 2, 30, 127, 128, 130, 384, 511, 512, 513, 640, 1000, 4102,
+        ] {
+            for count in [0, 1, 2, 3, 16, 31, 32, 33, 65] {
+                let extra = rng.below(3);
+                let dst = rng.bytes(len + extra);
+                let srcs: Vec<Vec<u8>> = (0..count).map(|_| rng.bytes(len)).collect();
+                let views: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+                let coefficients: Vec<u16> = (0..count)
+                    .map(|i| match i % 7 {
+                        0 => 0,
+                        1 => 1,
+                        _ => rng.next() as u16,
+                    })
+                    .collect();
+                assert_many_agree(&dst, &views, &coefficients);
+            }
+        }
+    }
+
+    #[test]
+    fn every_kernel_adds_many_sources_for_every_coefficient() {
+        let mut rng = Rng(0xC0EF);
+        let coefficients: Vec<u16> = (0..=u16::MAX).collect();
+        for group in coefficients.chunks(24) {
+            let len = 128 * (1 + rng.below(5)) + 2 * rng.below(64);
+            let dst = rng.bytes(len);
+            let srcs: Vec<Vec<u8>> = group.iter().map(|_| rng.bytes(len)).collect();
+            let views: Vec<&[u8]> = srcs.iter().map(Vec::as_slice).collect();
+            assert_many_agree(&dst, &views, group);
         }
     }
 

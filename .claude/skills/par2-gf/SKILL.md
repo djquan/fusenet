@@ -1,6 +1,6 @@
 ---
 name: par2-gf
-description: Formal check that the GF(2^16) arithmetic behind PAR2 repair is the field the spec defines, and the differential tests that tie the SIMD kernels to it. Use when a change touches crates/fusenet-par2/src/gf.rs (the tables, mul, inv, div, pow, mul_acc) or gf/kernel.rs (the NEON, SSSE3 and AVX2 kernels), or after anyone edits the Kani harnesses in gf/proofs.rs.
+description: Formal check that the GF(2^16) arithmetic behind PAR2 repair is the field the spec defines, and the differential tests that tie the SIMD kernels to it. Use when a change touches crates/fusenet-par2/src/gf.rs (the tables, mul, inv, div, pow, mul_acc) or gf/kernel.rs (the NEON, SSSE3, AVX2 and GFNI kernels, the split layout, mul_acc_many), or after anyone edits the Kani harnesses in gf/proofs.rs.
 ---
 
 # PAR2 GF(2^16) arithmetic (Kani)
@@ -128,12 +128,16 @@ Each scratch break below was applied to the real code, caught (every failure cam
    changed. Run the native checks above.
 3. If you add an operation, add a harness that compares it with `definition` over every byte,
    and extend `every_product_and_quotient_matches_the_definition`.
-4. The SIMD kernels in `gf/kernel.rs` (NEON, SSSE3, AVX2) are not covered by these harnesses.
-   They are tied to the proved scalar `mul_acc` by differential tests, never by a second
-   reference: `assert_kernels_agree` runs every kernel the machine has against `mul_acc` on the
-   same bytes, for all 65536 coefficients over random lengths and offsets, on every 16-bit word,
-   and on long and mismatched slices; the par2 fixtures are repaired with each kernel forced in
-   turn; and the `gf_kernels` fuzz target feeds them arbitrary inputs. A changed or new kernel
+4. The SIMD kernels in `gf/kernel.rs` (NEON, SSSE3, AVX2, GFNI) are not covered by these
+   harnesses. They are tied to the proved scalar `mul_acc` by differential tests, never by a
+   second reference: `assert_kernels_agree` runs every kernel the machine has against `mul_acc`
+   on the same bytes, through `mul_acc` and through the split layout and `mul_acc_many`
+   (`assert_many_agree`), for all 65536 coefficients over random lengths and offsets, on every
+   16-bit word, and on long and mismatched slices; `mul_acc_many` is also checked for source
+   counts past one pass of the GFNI kernel; the GFNI matrices are checked against `mul` bit by
+   bit and the split-nibble and affine tables entry by entry for every coefficient; the par2
+   fixtures are repaired with each kernel forced in turn; and the `gf_kernels` fuzz target feeds
+   them arbitrary inputs. A changed or new kernel
    must pass all three on every architecture it targets. On an Apple Silicon Mac the x86 kernels
    run under Rosetta 2 (`ROSETTA_ADVERTISE_AVX=1` is needed for AVX2 to be detected):
 

@@ -12,6 +12,7 @@ use fusenet_par2::{
     SliceHasher, Source, first_16k_md5, scan,
 };
 use md5::{Digest, Md5};
+use rayon::prelude::*;
 
 use super::classify::Signature;
 use super::meter::{Counted, Meter};
@@ -737,21 +738,33 @@ pub(super) fn repair(
     }
     let stats = stats?;
 
+    // The damaged files are checked again in parallel: a repair often touches every volume of a
+    // set, and checking them one after another left every thread but one idle.
+    let damaged: Vec<(FileId, Option<&PathBuf>)> = recovery
+        .report
+        .files
+        .iter()
+        .filter(|(_, state)| *state != FileState::Complete)
+        .map(|(id, _)| (*id, recovery.members.get(id).map(|&p| &held[p].path)))
+        .collect();
+    let checks: Vec<Result<bool, JobError>> = damaged
+        .par_iter()
+        .map(|&(id, path)| {
+            let Some(path) = path else {
+                return Ok(false);
+            };
+            let file = File::open(path).map_err(|source| JobError::from_io(path, source))?;
+            match recovery.set.verify_file(id, file) {
+                Ok(FileStatus::Complete) => Ok(true),
+                Ok(FileStatus::Damaged { .. }) => Ok(false),
+                Err(error) => Err(par2_error(path, "verifying a repaired file", error)),
+            }
+        })
+        .collect();
     let mut still_damaged = 0u32;
-    for (id, state) in &recovery.report.files {
-        if *state == FileState::Complete {
-            continue;
-        }
-        let Some(&position) = recovery.members.get(id) else {
+    for check in checks {
+        if !check? {
             still_damaged += 1;
-            continue;
-        };
-        let path = &held[position].path;
-        let file = File::open(path).map_err(|source| JobError::from_io(path, source))?;
-        match recovery.set.verify_file(*id, file) {
-            Ok(FileStatus::Complete) => {}
-            Ok(FileStatus::Damaged { .. }) => still_damaged += 1,
-            Err(error) => return Err(par2_error(path, "verifying a repaired file", error)),
         }
     }
     if still_damaged > 0 {

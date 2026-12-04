@@ -8,17 +8,29 @@ use rayon::prelude::*;
 
 use crate::error::RepairError;
 use crate::gf;
-use crate::gf::kernel::{self, MulTable};
+use crate::gf::kernel::{Kernel, SPLIT_BLOCK};
 use crate::plan::RepairPlan;
 use crate::set::{FileDescription, RecoverySet};
 
-/// Input slices read before their contribution is added to every recovery row. More inputs per
-/// round means fewer rounds of parallel work; fewer means a smaller buffer.
-const BATCH: usize = 16;
+/// Input slices read before their contribution is added to every recovery row. Each row is
+/// loaded and stored once per batch, so more inputs per batch means less memory traffic per
+/// multiply; fewer means a smaller buffer.
+const BATCH: usize = 64;
 
-/// Bytes of a row one parallel task owns. The task's slice of the row stays in cache while it
-/// runs through the whole batch.
-const BLOCK: usize = 32 * 1024;
+/// Bytes of every row the solve handles at once. All rows' stripes are the sources of every
+/// rebuilt stripe, so they should fit in a core's L2.
+const SOLVE_STRIPE: usize = 1024;
+
+/// Bytes of rows and batches a pass aims for. Every batch is added into every row, so the rows
+/// should stay in the last-level cache rather than go to memory and back once per batch;
+/// measured on the 724-slice repair of a 10 GB set, 6 MiB took a fifth less CPU than 16 MiB and
+/// a third less than 48 MiB.
+const WORKING_SET: usize = 6 * 1024 * 1024;
+
+/// Bytes of each slice a pass handles at least, unless the memory limit or the slice is smaller.
+/// Every pass works out every row's weights again, so very short passes spend more on that than
+/// on the arithmetic.
+const MIN_CHUNK: usize = 4096;
 
 /// Where repair reads and writes. The engine implements this over its work directory; tests
 /// implement it over temporary files.
@@ -64,8 +76,10 @@ pub trait RepairStorage {
 /// How much memory repair may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepairOptions {
-    /// Bytes of each slice handled per pass. A pass reads this much of every input slice and of
-    /// every recovery block used, and writes this much of every rebuilt slice.
+    /// Most bytes of each slice handled per pass. A pass reads this much of every input slice
+    /// and of every recovery block used, and writes this much of every rebuilt slice. Repair
+    /// takes less when the buffers for this much would outgrow a cache, which costs more time
+    /// than the extra passes.
     pub chunk_size: usize,
     /// Upper bound on the bytes of working buffers. When rebuilding many slices at once, the
     /// pass shrinks below `chunk_size` to fit; it never goes below 4 bytes.
@@ -170,6 +184,8 @@ struct Survivors {
 struct Job<'a> {
     set: &'a RecoverySet,
     plan: &'a RepairPlan,
+    /// The kernel of the whole job: the rows and batches are in its layout.
+    kernel: Kernel,
     /// Slices to rebuild, and so recovery blocks in use.
     m: usize,
     /// Bytes per slice handled in one pass, at most.
@@ -179,12 +195,13 @@ struct Job<'a> {
     /// The exponent of each row.
     exponents: Vec<u64>,
     survivors: Vec<Survivors>,
-    /// Row `t`: recovery block `t`, then with every surviving slice taken out.
+    /// Row `t`: recovery block `t`, then with every surviving slice taken out; after the solve,
+    /// lost slice `t`. In the kernel's layout until the solve is done.
     rows: Vec<u8>,
-    /// Row `k`: lost slice `k` as rebuilt from the rows.
-    rebuilt: Vec<u8>,
     /// Two batches: the pool adds one into the rows while the next is read into the other.
     batches: [Batch; 2],
+    /// One stripe of every rebuilt row, while the solve still reads the rows it replaces.
+    stripes: Vec<u8>,
     hashers: Vec<(Md5, Crc32)>,
 }
 
@@ -236,14 +253,15 @@ impl<'a> Job<'a> {
         Ok(Self {
             set,
             plan,
+            kernel: Kernel::selected(),
             m,
             chunk,
             sources: sources.into_iter().collect(),
             exponents: plan.blocks.iter().map(|b| u64::from(b.exponent)).collect(),
             survivors,
             rows: vec![0; m * chunk],
-            rebuilt: vec![0; m * chunk],
             batches: [Batch::new(chunk), Batch::new(chunk)],
+            stripes: vec![0; m * SOLVE_STRIPE.min(chunk)],
             hashers: (0..m).map(|_| (Md5::new(), Crc32::new())).collect(),
         })
     }
@@ -259,8 +277,10 @@ impl<'a> Job<'a> {
             let len =
                 usize::try_from(slice_size - offset).map_or(self.chunk, |l| l.min(self.chunk));
             self.read_recovery(storage, offset, len)?;
+            self.layout(len, Kernel::split);
             self.take_out_survivors(storage, offset, len)?;
             self.solve(len);
+            self.layout(len, Kernel::join);
             self.hash(len);
             self.write(storage, offset, len, stats)?;
             offset += len as u64;
@@ -285,6 +305,14 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
+    /// Puts every row in or out of the kernel's layout.
+    fn layout(&mut self, len: usize, change: fn(Kernel, &mut [u8])) {
+        let kernel = self.kernel;
+        self.rows[..self.m * len]
+            .par_chunks_mut(len)
+            .for_each(|row| change(kernel, row));
+    }
+
     /// Adds to every row the contribution of every surviving slice, which leaves the rows with
     /// only the lost slices in them: a block is the sum over all slices of `constant^exponent`
     /// times the slice, and adding a term a second time cancels it.
@@ -299,6 +327,7 @@ impl<'a> Job<'a> {
     ) -> Result<(), RepairError> {
         let mut feed = Feed {
             set: self.set,
+            kernel: self.kernel,
             survivors: &self.survivors,
             next: (0, 0),
             reader: None,
@@ -309,10 +338,10 @@ impl<'a> Job<'a> {
         let (mut current, mut next) = (first, second);
         feed.fill(storage, current)?;
         while current.count > 0 {
-            let (rows, exponents) = (&mut self.rows, &self.exponents);
+            let (rows, exponents, kernel) = (&mut self.rows, &self.exponents, self.kernel);
             let adding = &*current;
             rayon::in_place_scope(|scope| {
-                scope.spawn(|_| add_batch(rows, adding, exponents, len));
+                scope.spawn(|_| add_batch(kernel, rows, adding, exponents, len));
                 feed.fill(storage, next)
             })?;
             std::mem::swap(&mut current, &mut next);
@@ -320,33 +349,42 @@ impl<'a> Job<'a> {
         Ok(())
     }
 
-    /// Rebuilt row `k` is the sum over the rows of `inverse[k][t]` times row `t`.
+    /// Rebuilt row `k` is the sum over the rows of `inverse[k][t]` times row `t`. Every rebuilt
+    /// stripe needs every row's stripe, so a stripe of all rebuilt rows is made in `stripes`
+    /// and then copied over the rows. Stripes start at multiples of the layout's block, so each
+    /// is in the kernel's layout on its own.
     fn solve(&mut self, len: usize) {
-        let (m, inverse, rows) = (self.m, &self.plan.inverse, &self.rows);
-        self.rebuilt[..m * len]
-            .par_chunks_mut(len)
-            .enumerate()
-            .for_each(|(k, row)| {
-                let weights: Vec<MulTable> = inverse[k * m..(k + 1) * m]
-                    .iter()
-                    .map(|&w| MulTable::new(w))
-                    .collect();
-                row.par_chunks_mut(BLOCK).enumerate().for_each(|(b, dst)| {
-                    dst.fill(0);
-                    let from = b * BLOCK;
-                    for (t, weight) in weights.iter().enumerate() {
-                        let src = &rows[t * len + from..t * len + from + dst.len()];
-                        kernel::mul_acc(dst, src, weight);
-                    }
+        let (m, kernel, inverse) = (self.m, self.kernel, &self.plan.inverse);
+        let width = SOLVE_STRIPE.min(len);
+        let mut from = 0;
+        while from < len {
+            let w = width.min(len - from);
+            let sources: Vec<&[u8]> = self.rows[..m * len]
+                .chunks(len)
+                .map(|row| &row[from..from + w])
+                .collect();
+            self.stripes[..m * w]
+                .par_chunks_mut(w)
+                .zip(inverse.par_chunks(m))
+                .for_each(|(out, weights)| {
+                    out.fill(0);
+                    kernel.mul_acc_many(out, &sources, weights);
                 });
-            });
+            for (row, stripe) in self.rows[..m * len]
+                .chunks_mut(len)
+                .zip(self.stripes.chunks(w))
+            {
+                row[from..from + w].copy_from_slice(stripe);
+            }
+            from += w;
+        }
     }
 
     /// Feeds the rebuilt bytes, padding included, to the slices' checksums.
     fn hash(&mut self, len: usize) {
         self.hashers
             .par_iter_mut()
-            .zip(self.rebuilt[..self.m * len].par_chunks(len))
+            .zip(self.rows[..self.m * len].par_chunks(len))
             .for_each(|((md5, crc), row)| {
                 md5.update(row);
                 crc.update(row);
@@ -372,7 +410,7 @@ impl<'a> Job<'a> {
                     continue;
                 }
                 writer.seek(SeekFrom::Start(start))?;
-                writer.write_all(&self.rebuilt[k * len..k * len + real])?;
+                writer.write_all(&self.rows[k * len..k * len + real])?;
                 stats.bytes_written += real as u64;
             }
         }
@@ -416,6 +454,7 @@ impl Batch {
 /// Reads the surviving slices of one pass in order, a batch at a time.
 struct Feed<'a, R> {
     set: &'a RecoverySet,
+    kernel: Kernel,
     survivors: &'a [Survivors],
     /// The survivor entry and the slice within it to read next.
     next: (usize, usize),
@@ -463,6 +502,7 @@ impl<R: Read + Seek> Feed<'_, R> {
             reader.seek(SeekFrom::Start(start))?;
             reader.read_exact(&mut into[..real])?;
             into[real..].fill(0);
+            self.kernel.split(into);
             batch.constants[batch.count] = constant;
             batch.count += 1;
         }
@@ -470,31 +510,41 @@ impl<R: Read + Seek> Feed<'_, R> {
     }
 }
 
-/// How many bytes of each slice one pass handles, a multiple of 4 so that no word is split.
+/// How many bytes of each slice one pass handles: a multiple of the layout's block, so that
+/// only the last pass has a tail outside it, or a multiple of 4 below that so that no word is
+/// split.
+///
+/// A pass holds `lost` rows and `2 * BATCH` batch inputs of the chunk, and a solve stripe of up
+/// to `SOLVE_STRIPE` bytes of every row.
 fn chunk_len(slice_size: u64, lost: usize, options: &RepairOptions) -> usize {
-    let buffers = 2 * lost + 2 * BATCH;
-    let fit = options.memory_limit / buffers;
+    let buffers = lost + 2 * BATCH;
+    let wanted = (WORKING_SET / buffers).max(MIN_CHUNK);
+    let fit = if options.memory_limit / (buffers + lost) <= SOLVE_STRIPE {
+        options.memory_limit / (buffers + lost)
+    } else {
+        (options.memory_limit - lost * SOLVE_STRIPE) / buffers
+    };
     let slice = usize::try_from(slice_size).unwrap_or(usize::MAX);
-    (options.chunk_size.min(fit).min(slice) & !3).max(4)
+    let chunk = options.chunk_size.min(wanted).min(fit).min(slice);
+    if chunk >= SPLIT_BLOCK {
+        chunk / SPLIT_BLOCK * SPLIT_BLOCK
+    } else {
+        (chunk & !3).max(4)
+    }
 }
 
-/// `row[t] += constant[i] ^ exponent[t] * input[i]` for the inputs of the batch, every row on its
-/// own tasks.
-fn add_batch(rows: &mut [u8], batch: &Batch, exponents: &[u64], len: usize) {
+/// `row[t] += constant[i] ^ exponent[t] * input[i]` for the inputs of the batch, a row at a time
+/// on each task, so the batch stays in the task's cache while its rows go by.
+fn add_batch(kernel: Kernel, rows: &mut [u8], batch: &Batch, exponents: &[u64], len: usize) {
+    let inputs: Vec<&[u8]> = batch.data.chunks(len).take(batch.count).collect();
     rows[..exponents.len() * len]
         .par_chunks_mut(len)
         .zip(exponents)
         .for_each(|(row, &exponent)| {
-            let weights: Vec<MulTable> = batch.constants[..batch.count]
-                .iter()
-                .map(|&c| MulTable::new(gf::pow(c, exponent)))
-                .collect();
-            row.par_chunks_mut(BLOCK).enumerate().for_each(|(b, dst)| {
-                let from = b * BLOCK;
-                for (input, weight) in weights.iter().enumerate() {
-                    let src = &batch.data[input * len + from..input * len + from + dst.len()];
-                    kernel::mul_acc(dst, src, weight);
-                }
-            });
+            let mut weights = [0u16; BATCH];
+            for (w, &c) in weights.iter_mut().zip(&batch.constants[..batch.count]) {
+                *w = gf::pow(c, exponent);
+            }
+            kernel.mul_acc_many(row, &inputs, &weights[..batch.count]);
         });
 }

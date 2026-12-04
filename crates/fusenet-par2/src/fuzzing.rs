@@ -37,3 +37,13 @@ pub fn mul_acc_with(name: &str, dst: &mut [u8], src: &[u8], c: u16) -> bool {
     kernel.mul_acc(dst, src, &kernel::MulTable::new(c));
     true
 }
+
+/// `dst ^= sum of coefficients[j] * srcs[j]` with the kernel called `name`, on buffers already in
+/// its layout. Returns false, doing nothing, if this machine does not have it.
+pub fn mul_acc_many_with(name: &str, dst: &mut [u8], srcs: &[&[u8]], coefficients: &[u16]) -> bool {
+    let Some(kernel) = Kernel::available().iter().find(|k| k.name() == name) else {
+        return false;
+    };
+    kernel.mul_acc_many(dst, srcs, coefficients);
+    true
+}
