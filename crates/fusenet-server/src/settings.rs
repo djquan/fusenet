@@ -161,6 +161,10 @@ pub struct Snapshot {
     /// Each indexer's key by its id, wherever its source puts it. An indexer whose key cannot
     /// be read has none here, and is asked without one.
     pub indexer_keys: BTreeMap<u16, Secret>,
+    /// Each news server's password by the server's name, wherever its source puts it. A server
+    /// whose password cannot be read, or has none, is not here. A test of a server with a masked
+    /// password reads it.
+    server_passwords: BTreeMap<String, Secret>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
 }
@@ -196,6 +200,15 @@ impl Snapshot {
                 Some((indexer.id.get(), key))
             })
             .collect();
+        let server_passwords = settings
+            .servers
+            .iter()
+            .filter_map(|server| {
+                let source = server.password.as_ref()?;
+                let password = file.secret("[[server]]", "password", source).ok()?;
+                Some((server.name.clone(), password))
+            })
+            .collect();
         let mut digest = Sha256::new();
         for secret in keys.secrets().chain(password_hash.as_ref()) {
             digest.update(secret.expose().len().to_le_bytes());
@@ -208,6 +221,7 @@ impl Snapshot {
             hosts,
             dirs,
             indexer_keys,
+            server_passwords,
             credentials: digest.finalize().into(),
         })
     }
@@ -216,6 +230,11 @@ impl Snapshot {
     pub fn indexer(&self, id: u16) -> Option<(&fusenet_config::Indexer, Option<&str>)> {
         let indexer = self.settings.indexers.iter().find(|i| i.id.get() == id)?;
         Some((indexer, self.indexer_keys.get(&id).map(Secret::expose)))
+    }
+
+    /// The password stored for the news server named `name`, if it has one.
+    pub fn server_password(&self, name: &str) -> Option<&str> {
+        self.server_passwords.get(name).map(Secret::expose)
     }
 
     /// Whether the first password has been set. Until then the setup token is the only way in
@@ -299,6 +318,37 @@ impl EngineSlot {
     }
 }
 
+/// Which of the keys that apps and clients hold changed between two settings.
+///
+/// The full key and the feed key are what the apps of `[[app]]` hold (HP15: a change of either
+/// re-syncs every app), and the NZB key is what a SABnzbd client may hold. `prowlarr_api_key` is
+/// not here: fusenet gives it to nobody, so a change of it ends sessions and nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeysChanged {
+    /// `api_key`.
+    pub full: bool,
+    /// `nzb_key`.
+    pub nzb: bool,
+    /// `feed_key`.
+    pub feed: bool,
+}
+
+impl KeysChanged {
+    /// What `next` has that `previous` did not.
+    pub fn between(previous: &Keys, next: &Keys) -> Self {
+        Self {
+            full: previous.api_key() != next.api_key(),
+            nzb: previous.nzb_key() != next.nzb_key(),
+            feed: previous.feed_key() != next.feed_key(),
+        }
+    }
+
+    /// Whether any of the three changed.
+    pub fn any(self) -> bool {
+        self.full || self.nzb || self.feed
+    }
+}
+
 /// What applying a file changed that the caller must follow up on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -306,6 +356,9 @@ pub struct Applied {
     pub credentials_changed: bool,
     /// This apply built the engine.
     pub engine_started: bool,
+    /// Which of the keys that apps and clients hold changed with this apply, and no other apply
+    /// says so again.
+    pub keys: KeysChanged,
 }
 
 /// The live settings: the snapshot, the redactor it feeds, and the engine slot.
@@ -386,6 +439,7 @@ impl Live {
         Ok(Applied {
             credentials_changed: previous.credentials != next.credentials,
             engine_started,
+            keys: KeysChanged::between(&previous.keys, &next.keys),
         })
     }
 

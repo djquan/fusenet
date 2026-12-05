@@ -7,6 +7,7 @@ use fusenet::JobId;
 use fusenet_config::{FileMode, HistoryRetention};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use super::surface::Surface;
 use super::{Actor, Files, JobChange, Timing, reconcile};
 use crate::domain::{NzoId, PauseState, Timestamp};
 use crate::live::Board;
@@ -108,6 +109,7 @@ pub(super) enum Command {
     Orphans {
         reply: Reply<Vec<JobId>>,
     },
+    Surface(Surface),
     Stop {
         reply: oneshot::Sender<()>,
     },
@@ -201,7 +203,10 @@ impl Dispatcher {
         &self.shared.board
     }
 
-    async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, DispatchError> {
+    pub(super) async fn ask<T>(
+        &self,
+        command: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T, DispatchError> {
         let (reply, answer) = oneshot::channel();
         self.shared
             .commands

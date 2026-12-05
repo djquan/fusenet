@@ -62,6 +62,9 @@ pub struct Limits {
     pub total: usize,
     /// The most hyper buffers while it reads a request head. A longer head is refused.
     pub max_head: usize,
+    /// How long a stop waits for the requests in flight to be answered. Past it the loop returns
+    /// and leaves them behind.
+    pub drain: Duration,
 }
 
 impl Default for Limits {
@@ -72,6 +75,7 @@ impl Default for Limits {
             per_address: 32,
             total: 256,
             max_head: 64 * 1024,
+            drain: Duration::from_secs(3),
         }
     }
 }
@@ -105,8 +109,10 @@ pub trait Serve: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Response<Body>> + Send;
 }
 
-/// Accepts connections until `shutdown` resolves, then stops listening. Requests already in
-/// flight finish: their connections run on their own tasks.
+/// Accepts connections until `shutdown` resolves, then stops listening and drains: a connection
+/// with no request in flight closes at once, a request in flight is answered whole and its
+/// connection closes after it, and the function returns when none is left or after
+/// `Limits::drain`, whichever comes first. A request that is still in flight then is left behind.
 pub async fn serve<A, S>(
     mut acceptor: A,
     service: S,
@@ -121,7 +127,7 @@ pub async fn serve<A, S>(
     let mut shutdown = pin!(shutdown);
     loop {
         let accepted = tokio::select! {
-            () = &mut shutdown => return,
+            () = &mut shutdown => break,
             accepted = acceptor.accept() => accepted,
         };
         let (io, peer) = match accepted {
@@ -129,7 +135,7 @@ pub async fn serve<A, S>(
             Err(error) => {
                 tracing::warn!(%error, "accept failed");
                 tokio::select! {
-                    () = &mut shutdown => return,
+                    () = &mut shutdown => break,
                     () = tokio::time::sleep(ACCEPT_BACKOFF) => {}
                 }
                 continue;
@@ -143,6 +149,8 @@ pub async fn serve<A, S>(
         };
         tokio::spawn(drive(io, peer, admitted, service.clone(), limits));
     }
+    drop(acceptor);
+    registry.drain(limits.drain).await;
 }
 
 /// One connection, until hyper is done with it, it is evicted, or its clock runs out. Leaving
@@ -175,6 +183,7 @@ where
     http.half_close(true);
     let connection = http.serve_connection(io, service_fn(on_request));
     let mut connection = pin!(connection);
+    let mut draining = false;
     loop {
         tokio::select! {
             result = connection.as_mut() => {
@@ -184,6 +193,10 @@ where
                 return;
             }
             () = conn.evicted.notified() => return,
+            () = conn.drain.notified(), if !draining => {
+                draining = true;
+                connection.as_mut().graceful_shutdown();
+            }
             () = conn.expiry(&limits) => {
                 if conn.expired(&limits) {
                     return;
@@ -200,6 +213,8 @@ struct Conn {
     state: Mutex<State>,
     /// Set by the registry when it closes this connection to make room.
     evicted: Notify,
+    /// Set by the registry at a stop: finish the request being answered, if any, and close.
+    drain: Notify,
     /// Set when `state` changes, so the task looks at its clock again.
     wake: Notify,
 }
@@ -223,6 +238,7 @@ impl Conn {
                 head_started: None,
             }),
             evicted: Notify::new(),
+            drain: Notify::new(),
             wake: Notify::new(),
         })
     }
@@ -381,6 +397,8 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for Watched<I> {
 struct Registry {
     conns: Mutex<HashMap<u64, Arc<Conn>>>,
     next_id: AtomicU64,
+    /// Woken when the last connection leaves.
+    emptied: Notify,
 }
 
 /// A connection the registry let in. Dropping the slot removes it from the registry.
@@ -396,13 +414,37 @@ struct Slot {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.registry.lock().remove(&self.id);
+        let mut conns = self.registry.lock();
+        conns.remove(&self.id);
+        if conns.is_empty() {
+            self.registry.emptied.notify_waiters();
+        }
     }
 }
 
 impl Registry {
     fn lock(&self) -> MutexGuard<'_, HashMap<u64, Arc<Conn>>> {
         self.conns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tells every connection to finish what it is answering and close, and waits until none is
+    /// left, or until `grace` is over.
+    async fn drain(&self, grace: Duration) {
+        let open: Vec<Arc<Conn>> = self.lock().values().cloned().collect();
+        for conn in &open {
+            conn.drain.notify_one();
+        }
+        let deadline = Instant::now() + grace;
+        loop {
+            // Made before the look, so the last connection leaving between the two wakes it.
+            let emptied = self.emptied.notified();
+            if self.lock().is_empty() {
+                return;
+            }
+            if tokio::time::timeout_at(deadline, emptied).await.is_err() {
+                return;
+            }
+        }
     }
 
     /// Lets a connection in, or says no: its address is at the cap, or the registry is full of

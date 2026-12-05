@@ -7,10 +7,10 @@ use std::time::Duration;
 use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
-use super::{Dispatcher, DownloadRules, Inputs, Rules, Timing, begin_run};
+use super::{Dispatcher, DownloadRules, Inputs, PostCancel, Rules, Timing, begin_run};
 use crate::domain::{
-    CategoryName, FailKind, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source, Target,
-    Timestamp,
+    CategoryName, FailKind, LiveStage, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source,
+    Target, Timestamp,
 };
 use crate::http::read::tests::history_of;
 use crate::http::sab::{JobProgress, LiveProgress};
@@ -180,6 +180,202 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             })
         ),
         "the engine failed the job for the missing article: {row:?}"
+    );
+
+    dispatcher.stop().await;
+    engine.shutdown().await;
+    dispatcher.stopped().await;
+    store.shutdown().await.unwrap();
+    server.shutdown().await;
+}
+
+/// `cancel_pp` stops a job the engine verifies, repairs or unpacks, and ends it as failed, with
+/// its work directory kept so that a retry resumes it. No stage of a job in these rigs lasts long
+/// enough to be caught (a fixture's PAR2 verify and RAR unpack take milliseconds), so the job is a
+/// real one that downloads slowly and the board is told, a moment before the engine would say
+/// it, that the job is verifying. What follows is the engine's: the suspend of a job at whatever
+/// stage it is in, the row the dispatcher writes, the directory the engine keeps, and the retry
+/// that resumes what the directory holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retry_resumes_it() {
+    const PART: usize = 20_000;
+    const ARTICLES: u64 = 30;
+    let data = TempDir::new("dispatch-cancel-pp");
+    let places = TempDir::new("dispatch-cancel-pp-places");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    begin_run(&store, Some("boot-1")).await.unwrap();
+    let source = ArticleSource::Files {
+        files: vec![("a.bin".into(), vec![0x5a; PART * ARTICLES as usize])],
+        part_size: PART,
+    };
+    let text = source.nzb("news.test");
+    let server = TestServer::start(NewsConfig {
+        faults: Faults {
+            slow_bytes_per_sec: Some(40_000),
+            ..Faults::default()
+        },
+        ..NewsConfig::new(source.clone())
+    })
+    .await
+    .unwrap();
+    let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
+    news.tls = TlsMode::None;
+    news.max_connections = 4;
+    let mut config = Config::new(vec![news], places.path().join("work"));
+    config.tuning = Tuning::quick();
+    let engine = Engine::new(config).unwrap();
+    let slot = EngineSlot::default();
+    assert!(slot.fill(engine.clone()));
+    let complete = places.path().join("complete");
+    let rules: Rules = {
+        let complete = complete.clone();
+        Arc::new(move || DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: None,
+            download_free: None,
+            servers: Vec::new(),
+            history_retention: fusenet_config::HistoryRetention::All,
+        })
+    };
+    let dispatcher = Dispatcher::start(Inputs {
+        store: store.clone(),
+        engine: slot,
+        rules,
+        timing: Timing::quick(),
+    })
+    .await
+    .unwrap();
+    let id = NzoId::parse("SABnzbd_nzo_cancelp1").unwrap();
+    let nzb = store.stage(text.into_bytes()).await.unwrap();
+    store
+        .add_job(NewJob {
+            nzo_id: id.clone(),
+            name: "Some.Show.S01E01".into(),
+            category: CategoryName::new("tv").unwrap(),
+            priority: Priority::Normal,
+            pp: Pp::UnpackDelete,
+            paused: false,
+            passwords: Vec::new(),
+            source: Source::Upload {
+                file_name: "Some.Show.S01E01.nzb".into(),
+            },
+            target: Target {
+                output_dir: complete.join("tv"),
+                folder: "Some.Show.S01E01".into(),
+            },
+            bytes_total: (PART as u64) * ARTICLES,
+            files_total: 1,
+            added: Timestamp::now(),
+            nzb,
+            dupes: fusenet_config::NoDupes::Off,
+        })
+        .await
+        .unwrap();
+    dispatcher.wake();
+    let content = store
+        .job(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .nzb()
+        .unwrap()
+        .content;
+
+    // Some articles are fetched, so there is something for a retry to keep.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while dispatcher
+            .board()
+            .view()
+            .job(&id)
+            .is_none_or(|job| job.bytes_done < 6 * PART as u64)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job fetches");
+
+    // The engine's own word for the stage is a moment away, and the follower overwrites the
+    // board's each time the engine says anything, so the board is told again until the cancel
+    // finds it told.
+    let mut said = PostCancel::NotPostProcessing;
+    for _ in 0..400 {
+        dispatcher.board().stage(&id, LiveStage::Verifying);
+        said = dispatcher.cancel_post(vec![id.clone()]).await.unwrap()[0].1;
+        if said != PostCancel::NotPostProcessing {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(said, PostCancel::Cancelled);
+
+    let row = store.job(&id).await.unwrap().unwrap();
+    let work = places.path().join("work").join(content.to_string());
+    let Phase::Finished(Outcome::Failed {
+        kind,
+        message,
+        storage,
+        journal_untrusted,
+        ..
+    }) = &row.phase
+    else {
+        panic!("{row:?}");
+    };
+    assert_eq!(*kind, FailKind::Cancelled);
+    assert_eq!(message, "post-processing was cancelled");
+    assert!(
+        !journal_untrusted,
+        "what the directory holds is to be trusted"
+    );
+    assert_eq!(
+        storage.as_deref(),
+        Some(work.as_path()),
+        "history says where the files are"
+    );
+    assert!(work.is_dir(), "the work directory is kept for a retry");
+    assert!(
+        dispatcher.board().view().job(&id).is_none(),
+        "the board lets the job go"
+    );
+    assert!(
+        dispatcher.orphans().await.unwrap().is_empty(),
+        "a failed job's directory is its row's"
+    );
+    let fetched = server.stats().bodies.values().sum::<u64>();
+    assert!(
+        fetched < ARTICLES,
+        "{fetched} articles of {ARTICLES} when it was cancelled"
+    );
+
+    // The slot is free, and a retry resumes the directory.
+    let again = NzoId::parse("SABnzbd_nzo_cancelp2").unwrap();
+    store
+        .retry(&id, again.clone(), Timestamp::now(), None)
+        .await
+        .unwrap();
+    dispatcher.wake();
+    let done = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let row = store.job(&again).await.unwrap().unwrap();
+            if row.kind() == PhaseKind::Finished {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the retried job ends");
+    assert!(
+        matches!(&done.phase, Phase::Finished(Outcome::Completed { .. })),
+        "{done:?}"
+    );
+    let delivered = std::fs::read(complete.join("tv/Some.Show.S01E01/a.bin")).unwrap();
+    assert_eq!(delivered, vec![0x5a; PART * ARTICLES as usize]);
+    let total = server.stats().bodies.values().sum::<u64>();
+    assert!(
+        total <= ARTICLES + 4,
+        "{total} articles for a post of {ARTICLES}, {fetched} of them fetched before the cancel: \
+         the retry did not resume the directory"
     );
 
     dispatcher.stop().await;

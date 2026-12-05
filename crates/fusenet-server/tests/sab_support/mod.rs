@@ -9,7 +9,7 @@ use fusenet_server::domain::Timestamp;
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::{Credentials, KeyLevel, KeySource, Presented};
 use fusenet_server::http::sab::{
-    self, DiskSpace, Facts, Need, Plan, SabAnswer, StatusInput, Warning, WarningKind,
+    self, DiskSpace, Facts, Need, Plan, SabAnswer, SabParams, StatusInput, Warning, WarningKind,
 };
 
 pub const FULL: &str = "0123456789abcdef0123456789abcdef";
@@ -103,12 +103,14 @@ pub fn settings(text: &str) -> Settings {
 pub struct World {
     pub settings: Settings,
     pub status: StatusInput,
+    pub password_set: bool,
 }
 
 impl World {
     pub fn new(config: &str) -> Self {
         Self {
             settings: settings(config),
+            password_set: false,
             status: StatusInput {
                 uptime: Duration::from_secs(4 * 60 + 9),
                 pid: 4242,
@@ -136,6 +138,7 @@ impl World {
                         origin: "disk".to_owned(),
                     },
                 ],
+                ..StatusInput::default()
             },
         }
     }
@@ -145,6 +148,7 @@ impl World {
             settings: &self.settings,
             api_key: FULL,
             nzb_key: NZB,
+            password_set: self.password_set,
             work_dir: Path::new("/data/incomplete"),
             complete_dir: Path::new("/data/complete"),
             data_dir: Path::new("/data"),
@@ -161,15 +165,16 @@ impl Default for World {
 }
 
 /// The answer of a request that needs nothing of the store: what `http/api.rs` does for
-/// `fullstatus`, with the numbers the test chose. A request that needs the store panics here,
-/// because it is answered by the function of its own mode, which its own test calls.
+/// `fullstatus`, with the numbers the test chose, written in the output the request asked for as
+/// the handler writes it. A request that needs the store panics here, because it is answered by
+/// the function of its own mode, which its own test calls.
 pub fn answer(
     params: &Params,
     presented: Presented,
     credentials: &dyn Credentials,
     facts: &Facts<'_>,
 ) -> SabAnswer {
-    match sab::plan(params, presented, credentials, facts) {
+    let answer = match sab::plan(params, presented, credentials, facts) {
         Plan::Answer(answer) => answer,
         Plan::Needs {
             need: Need::FullStatus { skip_dashboard },
@@ -188,5 +193,6 @@ pub fn answer(
             },
         ),
         Plan::Needs { need, .. } => panic!("{need:?} needs the store"),
-    }
+    };
+    answer.formatted(&SabParams::new(params))
 }

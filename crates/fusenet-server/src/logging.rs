@@ -2,10 +2,11 @@
 //! through the [`Redactor`] (HP21).
 //!
 //! The one line that must not be redacted, the setup token's, goes through [`Logs::announce`]:
-//! straight to stdout and the file, never through the subscriber.
+//! straight to stdout and the file, never through the subscriber. It starts with
+//! [`SETUP_TOKEN_LINE`], which is how `showlog` finds it to leave it out.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -18,6 +19,8 @@ use crate::redact::Redactor;
 pub const LOG_FILE: &str = "fusenet.log";
 /// A log file this big is moved to `fusenet.log.1` when the server starts.
 const ROTATE_AT: u64 = 10 * 1024 * 1024;
+/// What the line that shows the setup token starts with, and the token follows.
+pub const SETUP_TOKEN_LINE: &str = "fusenet: setup token: ";
 
 /// The log's destinations. Cloning shares them.
 #[derive(Debug, Clone)]
@@ -28,7 +31,14 @@ pub struct Logs {
 #[derive(Debug)]
 struct Inner {
     redactor: Redactor,
-    file: Mutex<Option<File>>,
+    file: Mutex<Option<Attached>>,
+}
+
+/// The log file the server appends to, and where it is.
+#[derive(Debug)]
+struct Attached {
+    file: File,
+    path: PathBuf,
 }
 
 impl Logs {
@@ -53,7 +63,7 @@ impl Logs {
             .try_init();
     }
 
-    fn file(&self) -> MutexGuard<'_, Option<File>> {
+    fn file(&self) -> MutexGuard<'_, Option<Attached>> {
         self.inner
             .file
             .lock()
@@ -79,8 +89,66 @@ impl Logs {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         }
-        *self.file() = Some(file);
+        *self.file() = Some(Attached {
+            file,
+            path: path.clone(),
+        });
         Ok(path)
+    }
+
+    /// Where the log file is, once it is attached.
+    pub fn path(&self) -> Option<PathBuf> {
+        self.file().as_ref().map(|attached| attached.path.clone())
+    }
+
+    /// The end of the log file, at most `max` bytes of it, starting at the beginning of a line:
+    /// the whole file when it is no longer than that. A file is never read from its start to
+    /// find its end. `None` when no file is attached or it is gone.
+    pub fn tail(&self, max: usize) -> io::Result<Option<String>> {
+        let Some(path) = self.path() else {
+            return Ok(None);
+        };
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let max = u64::try_from(max).unwrap_or(u64::MAX);
+        let start = file.metadata()?.len().saturating_sub(max);
+        // The byte before the start says whether the start is the start of a line.
+        let from = start.saturating_sub(1);
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+        let begin = match (start, bytes.first()) {
+            (0, _) | (_, Some(b'\n')) => usize::from(start > 0),
+            _ => bytes
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(bytes.len(), |newline| newline + 1),
+        };
+        Ok(Some(String::from_utf8_lossy(&bytes[begin..]).into_owned()))
+    }
+
+    /// Empties the log file and removes every `fusenet.log.<n>` beside it, which is what 4.5.4's
+    /// `purge_log_files` comes to for a log that rolls over once, at the start. The file is emptied
+    /// through the handle the server writes to, which appends: a line written meanwhile goes after
+    /// the last byte, which is the first, and not after a hole. A link in the directory is removed
+    /// and never followed, and nothing but those files is touched. With no file attached it does
+    /// nothing.
+    pub fn purge(&self) -> io::Result<()> {
+        let dir = {
+            let mut attached = self.file();
+            let Some(attached) = attached.as_mut() else {
+                return Ok(());
+            };
+            attached.file.set_len(0)?;
+            attached.path.parent().map(Path::to_owned)
+        };
+        match dir {
+            Some(dir) => remove_rolled_over(&dir),
+            None => Ok(()),
+        }
     }
 
     /// Writes `line` to stdout and to the log file exactly as it is: no redaction, no
@@ -91,10 +159,33 @@ impl Logs {
         let mut stdout = io::stdout().lock();
         let _ = stdout.write_all(text.as_bytes());
         let _ = stdout.flush();
-        if let Some(file) = self.file().as_mut() {
-            let _ = file.write_all(text.as_bytes());
+        if let Some(attached) = self.file().as_mut() {
+            let _ = attached.file.write_all(text.as_bytes());
         }
     }
+}
+
+/// Removes `fusenet.log.<digits>` files and links in `dir`, whatever else is there, and says the
+/// first thing that went wrong after trying them all.
+fn remove_rolled_over(dir: &Path) -> io::Result<()> {
+    let mut first = Ok(());
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let rolled = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(LOG_FILE))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+        let kind = entry.file_type()?;
+        if rolled && (kind.is_file() || kind.is_symlink()) {
+            // `remove_file` unlinks a link and leaves what it points at.
+            if let Err(error) = fs::remove_file(entry.path()) {
+                first = first.and(Err(error));
+            }
+        }
+    }
+    first
 }
 
 fn create_private_dir(dir: &Path) -> io::Result<()> {
@@ -121,8 +212,8 @@ impl Write for LineWriter {
         let text = String::from_utf8_lossy(buf);
         let text = self.logs.inner.redactor.redact(&text);
         let _ = io::stderr().lock().write_all(text.as_bytes());
-        if let Some(file) = self.logs.file().as_mut() {
-            let _ = file.write_all(text.as_bytes());
+        if let Some(attached) = self.logs.file().as_mut() {
+            let _ = attached.file.write_all(text.as_bytes());
         }
         Ok(buf.len())
     }

@@ -43,7 +43,7 @@ fn is_active(row: &JobRow) -> bool {
     )
 }
 
-fn in_server_step(row: &JobRow) -> bool {
+pub(super) fn in_server_step(row: &JobRow) -> bool {
     matches!(
         row.phase,
         Phase::Queued {
@@ -120,7 +120,7 @@ impl Actor {
     }
 
     /// Whether the engine is verifying, repairing or unpacking the row, which history lists.
-    fn after_download(&self, row: &JobRow) -> bool {
+    pub(super) fn after_download(&self, row: &JobRow) -> bool {
         is_active(row)
             && self.board.view().job(&row.nzo_id).is_some_and(|job| {
                 matches!(
@@ -259,7 +259,7 @@ impl Actor {
 
     /// Does what removing the job leaves to do on the disk. A failure is logged and goes no
     /// further: the row is gone, and a folder nothing points at is the safe way to be wrong.
-    async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
+    pub(super) async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
         let complete_dir = (self.rules)().complete_dir;
         let shared = Shared {
             target: removed.target_shared,

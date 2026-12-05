@@ -231,6 +231,17 @@ impl Store {
             .await
     }
 
+    /// The finished jobs among `ids`, archived or not, each as [`delete_history`](Self::delete_history)
+    /// would give it back, with every row left as it is. What a caller that only removes files
+    /// asks for.
+    pub async fn finished(&self, ids: &[NzoId]) -> Result<Vec<Removed>, StoreError> {
+        let ids = ids.to_vec();
+        self.inner
+            .readers
+            .read(move |conn| moves::finished(conn, &ids))
+            .await
+    }
+
     /// The power-loss rule: marks the journal of every failed job that has an NZB untrusted, so a
     /// retry discards its work directory first. Says how many it marked.
     pub async fn distrust_journals(&self) -> Result<u64, StoreError> {

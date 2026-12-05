@@ -14,7 +14,7 @@ use super::sab::{
     self, Facts, HistoryRequest, JobProgress, LiveProgress, Need, QueueQuery, SabAnswer, SabError,
     StatusInput,
 };
-use super::{edit, measure, read};
+use super::{backup, edit, measure, process, read, rotate, server_test, surface};
 use crate::add::{Credential, LocalError, Wanted};
 use crate::app::AppState;
 use crate::config_edit::{self, ConfigChange, NoCount};
@@ -57,6 +57,7 @@ pub(super) fn facts<'a>(call: &Call<'a>, status: &'a StatusInput) -> Facts<'a> {
         settings: &call.snap.settings,
         api_key: call.snap.keys.api_key(),
         nzb_key: call.snap.keys.nzb_key(),
+        password_set: call.snap.password_set(),
         work_dir: &call.snap.dirs.work,
         complete_dir: &call.snap.dirs.complete,
         data_dir: &startup.data_dir,
@@ -69,7 +70,8 @@ pub(super) fn facts<'a>(call: &Call<'a>, status: &'a StatusInput) -> Facts<'a> {
 pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) -> SabAnswer {
     match need {
         Need::FullStatus { skip_dashboard } => {
-            let status = measure::status(call.app, &call.snap.dirs).await;
+            let mut status = measure::status(call.app, &call.snap.dirs).await;
+            status.folders = measure::folders(call.app).await;
             sab::status::full_status(&facts(call, &status), level, skip_dashboard)
         }
         Need::Queue(query) => queue(call, &query).await,
@@ -78,11 +80,19 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
         Need::AddLocal { path, wanted } => add_local(call, &path, &wanted).await,
         Need::Act(action) => self::act(call, action).await,
+        Need::Surface(mode) => surface::run(call, mode).await,
         Need::Edit(job_edit) => edit::run(call, job_edit).await,
         Need::ServerStats => server_stats(call).await,
         Need::EditConfig(change) => edit_config(call, change, level).await,
         Need::Warnings { clear } => warnings(call, clear).await,
         Need::Files { value } => get_files(call, &value).await,
+        Need::RotateKey(which) => rotate::run(call, which).await,
+        Need::TestServer(test) => server_test::run(call, test).await,
+        Need::CreateBackup => backup::run(call).await,
+        Need::Stop(stop) => process::stop(call, stop),
+        Need::ShowLog => process::show_log(call).await,
+        Need::PurgeLogs => process::purge_logs(call).await,
+        Need::Browse(request) => process::browse(&request).await,
     }
 }
 
@@ -112,7 +122,7 @@ pub(super) fn failed(error: &StoreError) -> SabAnswer {
     SabAnswer::internal_error()
 }
 
-/// `set_config` and `del_config`: the change goes through the config writer, which edits the file as
+/// `set_config`, `del_config` and `set_config_default`: the change goes through the config writer, which edits the file as
 /// it is now, checks the result and applies it before it answers. The answer is read from the
 /// settings that are live after that, as `get_config` reads them. A value the file's own checks
 /// refuse, or a retention count with no kind to go with it, is an invalid value, and nothing is

@@ -13,7 +13,10 @@
 //!   client sent, or the setup token a user mistyped. In a line that carries `mode=set_config`,
 //!   `value` is a name too: SABnzbd's `keyword=password&value=x` names the secret in one
 //!   parameter and gives it in the next, and the keywords the server refuses are the ones that
-//!   hold secrets, so no list of them can be complete.
+//!   hold secrets, so no list of them can be complete. In a line that carries a `mode=test_*`
+//!   request, every parameter of a notification service is a name too (`pushover_token`,
+//!   `prowl_apikey`, `apprise_urls`, `email_pwd`, `nscript_parameters` and the rest), since a test
+//!   of a service is given its tokens, URLs and passwords in the request.
 //!
 //! The setup token is the one secret a log must show. It is not in the value set, and its line
 //! never passes through here (see `logging::Logs::announce`).
@@ -33,6 +36,21 @@ const SET_CONFIG_NAME: &str = "value";
 
 /// The request that gives a setting's value in a parameter of its own.
 const SET_CONFIG: &str = "mode=set_config";
+
+/// The requests that test a notification service, which carry the service's settings: `test_email`,
+/// `test_prowl`, `test_pushover` and the others.
+const TEST_REQUEST: &str = "mode=test_";
+
+/// What every parameter of a notification service starts with: the e-mail, Prowl, Pushover,
+/// Pushbullet, Apprise and notification-script settings that a `test_*` request carries.
+const SERVICE_PREFIXES: [&str; 6] = [
+    "email_",
+    "prowl_",
+    "pushover_",
+    "pushbullet_",
+    "apprise_",
+    "nscript_",
+];
 
 /// The names whose values are blanked wherever they appear as `name=value` or `"name":"value"`,
 /// compared without regard to case. The plan's list for log lines, plus `key`, which is what
@@ -129,8 +147,9 @@ fn ends_value(byte: u8) -> bool {
         || matches!(byte, b'&' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';')
 }
 
-/// `text` with the value of every [`NAMES`] entry replaced by [`MASK`], and the `value` of a
-/// `mode=set_config` request.
+/// `text` with the value of every [`NAMES`] entry replaced by [`MASK`], the `value` of a
+/// `mode=set_config` request, and every parameter of a notification service in a `mode=test_*`
+/// request.
 ///
 /// A value follows `name=` or `name":`. It is quoted (up to the closing quote, with `\"` skipped)
 /// or bare (up to a space, `&`, quote, bracket, comma or semicolon). The name must stand alone:
@@ -141,6 +160,7 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
     let mut copied = 0;
     let mut i = 0;
     let mut set_config = None;
+    let mut test_request = None;
     while i < bytes.len() {
         let separator = bytes[i] == b'=' || bytes[i] == b':';
         if !separator {
@@ -166,7 +186,9 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
             .iter()
             .any(|known| known.as_bytes().eq_ignore_ascii_case(name))
             || (SET_CONFIG_NAME.as_bytes().eq_ignore_ascii_case(name)
-                && *set_config.get_or_insert_with(|| is_set_config(bytes)));
+                && *set_config.get_or_insert_with(|| is_set_config(bytes)))
+            || (is_service_parameter(name)
+                && *test_request.get_or_insert_with(|| carries(bytes, TEST_REQUEST)));
         if !secret {
             i += 1;
             continue;
@@ -200,9 +222,21 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
 /// Whether the line carries a `mode=set_config` request, in any case, in any order of its
 /// parameters.
 fn is_set_config(bytes: &[u8]) -> bool {
+    carries(bytes, SET_CONFIG)
+}
+
+/// Whether `needle` is in the line, in any case.
+fn carries(bytes: &[u8], needle: &str) -> bool {
     bytes
-        .windows(SET_CONFIG.len())
-        .any(|window| window.eq_ignore_ascii_case(SET_CONFIG.as_bytes()))
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// Whether `name` is a parameter of a notification service: one of the prefixes and something after.
+fn is_service_parameter(name: &[u8]) -> bool {
+    SERVICE_PREFIXES.iter().any(|prefix| {
+        name.len() > prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    })
 }
 
 /// The name that ends just before the separator at `at`: for `name=` it is the run of name bytes
@@ -370,6 +404,99 @@ mod tests {
             ),
         ] {
             assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn set_config_default_is_a_set_config_request_so_a_value_it_was_given_is_blanked_and_its_keyword_is_not()
+     {
+        for (line, expected) in [
+            (
+                "GET /api?mode=set_config_default&keyword=no_dupes&value=hunter22x",
+                "GET /api?mode=set_config_default&keyword=no_dupes&value=***",
+            ),
+            (
+                "GET /api?value=newsecret&keyword=api_key&keyword=no_dupes&mode=set_config_default",
+                "GET /api?value=***&keyword=api_key&keyword=no_dupes&mode=set_config_default",
+            ),
+            (
+                "GET /api?mode=set_config_default&keyword=password&keyword=default_pp",
+                "GET /api?mode=set_config_default&keyword=password&keyword=default_pp",
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn every_parameter_of_a_notification_service_in_a_test_request_is_blanked() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=test_pushover&pushover_token=azGDORePK8&pushover_userkey=uQiRzpo4DX&pushover_device=phone&apikey=k",
+                "GET /api?mode=test_pushover&pushover_token=***&pushover_userkey=***&pushover_device=***&apikey=***",
+            ),
+            (
+                "GET /api?prowl_apikey=0123abcd&mode=test_prowl",
+                "GET /api?prowl_apikey=***&mode=test_prowl",
+            ),
+            (
+                "GET /api?mode=test_pushbullet&pushbullet_apikey=o.abcdef&pushbullet_device=d",
+                "GET /api?mode=test_pushbullet&pushbullet_apikey=***&pushbullet_device=***",
+            ),
+            (
+                "GET /api?mode=test_apprise&apprise_urls=pover%3A%2F%2Fuser%40token",
+                "GET /api?mode=test_apprise&apprise_urls=***",
+            ),
+            (
+                "GET /api?mode=test_nscript&nscript_script=notify.sh&nscript_parameters=a%20b",
+                "GET /api?mode=test_nscript&nscript_script=***&nscript_parameters=***",
+            ),
+            (
+                "GET /api?mode=test_email&email_server=smtp.x:587&email_to=a%40b&email_from=c%40d&email_account=me&email_pwd=hunter22",
+                "GET /api?mode=test_email&email_server=***&email_to=***&email_from=***&email_account=***&email_pwd=***",
+            ),
+            (
+                "GET /sabnzbd/api?MODE=TEST_PROWL&Prowl_ApiKey=abc",
+                "GET /sabnzbd/api?MODE=TEST_PROWL&Prowl_ApiKey=***",
+            ),
+            (
+                r#"uri="/api?mode=test_pushover&pushover_token=abc&x=1" status=200"#,
+                r#"uri="/api?mode=test_pushover&pushover_token=***&x=1" status=200"#,
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn what_a_test_request_carries_that_is_not_a_notification_setting_stays() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=test_email&email_to=&host=smtp.x&output=json",
+                "GET /api?mode=test_email&email_to=&host=smtp.x&output=json",
+            ),
+            (
+                "GET /api?mode=test_pushover&xpushover_token=abc&my_email_pwd=abc&pushover=abc",
+                "GET /api?mode=test_pushover&xpushover_token=abc&my_email_pwd=abc&pushover=abc",
+            ),
+            (
+                "GET /api?mode=config&name=test_server&host=news.example.com&username=me&password=hunter22&connections=2",
+                "GET /api?mode=config&name=test_server&host=news.example.com&username=me&password=***&connections=2",
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_notification_parameter_of_any_other_request_is_not_blanked() {
+        for line in [
+            "GET /api?mode=queue&email_pwd=abc&pushover_token=abc",
+            "GET /api?mode=get_config&section=pushover&keyword=pushover_token",
+            "GET /api?mode=test&prowl_apikey=abc",
+            "GET /api?name=test_prowl&prowl_apikey=abc",
+        ] {
+            assert_eq!(blank_named(line), line, "{line}");
         }
     }
 

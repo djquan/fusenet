@@ -207,10 +207,6 @@ mod answers {
                 SabError::ExpectsTwoParameters,
                 r#"{"status":false,"error":"expects two parameters"}"#,
             ),
-            (
-                SabError::FormatNotSupported,
-                r#"{"status":false,"error":"Format not supported"}"#,
-            ),
         ] {
             let answer = SabAnswer::error(error);
             assert_eq!(answer.status(), StatusCode::OK, "{error:?}");
@@ -392,23 +388,6 @@ mod parameters {
     }
 
     #[test]
-    fn the_actions_of_status_that_are_not_built_are_not_implemented() {
-        for name in [
-            "unblock_server",
-            "delete_orphan",
-            "delete_all_orphan",
-            "add_orphan",
-            "add_all_orphan",
-        ] {
-            assert_eq!(
-                request(&format!("mode=status&name={name}")),
-                SabRequest::Error(SabError::NotImplemented),
-                "name={name}"
-            );
-        }
-    }
-
-    #[test]
     fn a_missing_a_blank_an_unknown_and_a_not_yet_built_mode_is_not_implemented() {
         for query in [
             "apikey=x",
@@ -416,10 +395,6 @@ mod parameters {
             "mode=bogus",
             "mode=Version",
             "mode=qstatus",
-            "mode=queue&name=delete&value=all",
-            "mode=history&name=delete&value=all",
-            "mode=config&name=set_apikey",
-            "mode=config&name=regenerate_certs",
             "mode=config",
         ] {
             assert_eq!(
@@ -530,6 +505,8 @@ mod needs_the_measured_numbers {
         for query in [
             "mode=fullstatus",
             "mode=fullstatus&skip_dashboard=1",
+            "mode=fullstatus&output=xml",
+            "mode=queue&output=xml",
             "mode=status",
             "mode=status&name=other",
             "mode=queue",
@@ -546,7 +523,6 @@ mod needs_the_measured_numbers {
             "mode=queue&name=delete&value=all",
             "",
             "output=json",
-            "mode=fullstatus&output=xml",
         ] {
             assert!(!measured(query, full), "{query}");
         }

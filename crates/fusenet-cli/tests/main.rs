@@ -5,7 +5,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod conformance;
 mod support;
+
+/// The harness of `fusenet-server/tests/support`, which the server's own tests use.
+#[path = "../../fusenet-server/tests/support/kit.rs"]
+mod kit;
 
 mod config_check;
 mod direct;
