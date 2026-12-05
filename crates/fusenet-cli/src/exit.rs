@@ -247,4 +247,107 @@ mod tests {
             assert_eq!((failure.code, failure.kind), (code, kind), "{error}");
         }
     }
+
+    #[test]
+    fn the_other_failures_of_a_job_keep_their_codes_and_names() {
+        let path = || std::path::PathBuf::from("/work/job");
+        let cases = [
+            (
+                JobError::Incomplete {
+                    missing_segments: 1,
+                    total_segments: 2,
+                    work_dir: path(),
+                },
+                INCOMPLETE,
+                "incomplete",
+            ),
+            (
+                JobError::AllServersFailed {
+                    failures: Vec::new(),
+                },
+                SERVER,
+                "server_failure",
+            ),
+            (JobError::DiskFull { path: path() }, IO, "disk_full"),
+            (
+                JobError::Io {
+                    path: path(),
+                    source: io::Error::other("boom"),
+                },
+                IO,
+                "io",
+            ),
+            (
+                JobError::Interrupted { work_dir: path() },
+                INTERRUPTED,
+                "interrupted",
+            ),
+            (JobError::Cancelled, INTERRUPTED, "interrupted"),
+            (JobError::Internal("bug".into()), INTERNAL, "internal"),
+        ];
+        for (error, code, kind) in cases {
+            let failure = Failure::job(&error);
+            assert_eq!((failure.code, failure.kind), (code, kind), "{error}");
+        }
+    }
+
+    #[test]
+    fn every_refused_submit_keeps_its_code_and_name() {
+        let path = || std::path::PathBuf::from("/out");
+        let cases = [
+            (
+                SubmitError::InvalidNzb(ParseError::NoFiles),
+                USAGE,
+                "invalid_nzb",
+            ),
+            (SubmitError::NothingToDownload, USAGE, "nothing_to_download"),
+            (
+                SubmitError::OutputExists { path: path() },
+                USAGE,
+                "output_exists",
+            ),
+            (
+                SubmitError::WorkDirMismatch {
+                    path: path(),
+                    reason: "another NZB".into(),
+                },
+                USAGE,
+                "work_dir_mismatch",
+            ),
+            (
+                SubmitError::WorkDirInUse { path: path() },
+                USAGE,
+                "work_dir_in_use",
+            ),
+            (
+                SubmitError::DiskFull {
+                    path: path(),
+                    needed: 2,
+                    available: 1,
+                },
+                IO,
+                "disk_full",
+            ),
+            (
+                SubmitError::Io {
+                    path: path(),
+                    source: io::Error::other("boom"),
+                },
+                IO,
+                "io",
+            ),
+            (
+                SubmitError::AlreadyRunning {
+                    job: fusenet::JobId::from_nzb_bytes(b"job"),
+                },
+                INTERNAL,
+                "internal",
+            ),
+            (SubmitError::EngineShutDown, INTERNAL, "internal"),
+        ];
+        for (error, code, kind) in cases {
+            let failure = Failure::submit(&error);
+            assert_eq!((failure.code, failure.kind), (code, kind), "{error}");
+        }
+    }
 }

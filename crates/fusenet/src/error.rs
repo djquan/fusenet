@@ -478,6 +478,205 @@ mod tests {
         assert_eq!(JobError::WrongPassword.to_string(), "the password is wrong");
     }
 
+    /// One of each variant of `JobError`, with the kind and the name it must have.
+    fn every_job_error() -> Vec<(JobError, FailureKind, &'static str)> {
+        let path = PathBuf::from("/work/job");
+        vec![
+            (
+                JobError::Incomplete {
+                    missing_segments: 1,
+                    total_segments: 2,
+                    work_dir: path.clone(),
+                },
+                FailureKind::Incomplete,
+                "incomplete",
+            ),
+            (
+                JobError::AllServersFailed {
+                    failures: Vec::new(),
+                },
+                FailureKind::ServerFailure,
+                "server_failure",
+            ),
+            (
+                JobError::DiskFull { path: path.clone() },
+                FailureKind::DiskFull,
+                "disk_full",
+            ),
+            (
+                JobError::Io {
+                    path: path.clone(),
+                    source: io::Error::other("boom"),
+                },
+                FailureKind::Io,
+                "io",
+            ),
+            (
+                JobError::Damaged {
+                    files: 1,
+                    blocks_needed: 2,
+                    blocks_available: 3,
+                },
+                FailureKind::Damaged,
+                "damaged",
+            ),
+            (
+                JobError::Unrepairable {
+                    needed: 2,
+                    available: 1,
+                },
+                FailureKind::Unrepairable,
+                "unrepairable",
+            ),
+            (
+                JobError::RepairFailed {
+                    reason: RepairFailure::InconsistentRecoveryData,
+                },
+                FailureKind::RepairFailed,
+                "repair_failed",
+            ),
+            (
+                JobError::PasswordRequired,
+                FailureKind::PasswordRequired,
+                "password_required",
+            ),
+            (
+                JobError::WrongPassword,
+                FailureKind::WrongPassword,
+                "wrong_password",
+            ),
+            (
+                JobError::UnsupportedArchive {
+                    reason: RarUnsupported::Symlink,
+                },
+                FailureKind::UnsupportedArchive,
+                "unsupported_archive",
+            ),
+            (
+                JobError::ExtractFailed {
+                    archive: "a.rar".into(),
+                    reason: ExtractFailure::Truncated,
+                },
+                FailureKind::ExtractFailed,
+                "extract_failed",
+            ),
+            (JobError::Cancelled, FailureKind::Cancelled, "cancelled"),
+            (
+                JobError::Interrupted { work_dir: path },
+                FailureKind::Interrupted,
+                "interrupted",
+            ),
+            (
+                JobError::Internal("bug".into()),
+                FailureKind::Internal,
+                "internal",
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_job_error_has_a_kind_with_a_name_of_its_own() {
+        let mut names = Vec::new();
+        for (error, kind, name) in every_job_error() {
+            assert_eq!(error.kind(), kind, "{error}");
+            assert_eq!(kind.as_str(), name, "{error}");
+            names.push(name);
+        }
+        assert!(
+            names
+                .iter()
+                .all(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        );
+        let count = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), count, "two kinds share a name");
+    }
+
+    #[test]
+    fn only_a_failure_that_a_second_try_can_cure_is_transient() {
+        for (error, kind, _) in every_job_error() {
+            let transient = matches!(
+                kind,
+                FailureKind::ServerFailure | FailureKind::DiskFull | FailureKind::Interrupted
+            );
+            assert_eq!(error.is_transient(), transient, "{error}");
+        }
+    }
+
+    #[test]
+    fn every_refused_submit_has_a_kind_with_a_name_of_its_own() {
+        let path = PathBuf::from("/out");
+        let cases = [
+            (
+                SubmitError::InvalidNzb(ParseError::NoFiles),
+                SubmitKind::InvalidNzb,
+                "invalid_nzb",
+            ),
+            (
+                SubmitError::NothingToDownload,
+                SubmitKind::NothingToDownload,
+                "nothing_to_download",
+            ),
+            (
+                SubmitError::OutputExists { path: path.clone() },
+                SubmitKind::OutputExists,
+                "output_exists",
+            ),
+            (
+                SubmitError::WorkDirMismatch {
+                    path: path.clone(),
+                    reason: "another NZB".into(),
+                },
+                SubmitKind::WorkDirMismatch,
+                "work_dir_mismatch",
+            ),
+            (
+                SubmitError::WorkDirInUse { path: path.clone() },
+                SubmitKind::WorkDirInUse,
+                "work_dir_in_use",
+            ),
+            (
+                SubmitError::DiskFull {
+                    path: path.clone(),
+                    needed: 2,
+                    available: 1,
+                },
+                SubmitKind::DiskFull,
+                "disk_full",
+            ),
+            (
+                SubmitError::AlreadyRunning {
+                    job: JobId::from_nzb_bytes(b"job"),
+                },
+                SubmitKind::AlreadyRunning,
+                "already_running",
+            ),
+            (
+                SubmitError::EngineShutDown,
+                SubmitKind::EngineShutDown,
+                "engine_shut_down",
+            ),
+            (
+                SubmitError::Io {
+                    path,
+                    source: io::Error::other("boom"),
+                },
+                SubmitKind::Io,
+                "io",
+            ),
+        ];
+        let mut names = Vec::new();
+        for (error, kind, name) in cases {
+            assert_eq!(error.kind(), kind, "{error}");
+            assert_eq!(kind.as_str(), name, "{error}");
+            names.push(name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 9);
+    }
+
     #[test]
     fn server_failures_are_listed_by_server() {
         let error = JobError::AllServersFailed {
