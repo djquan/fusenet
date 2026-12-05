@@ -241,7 +241,7 @@ flowchart TB
 | One process, one runtime, and one engine slot in `AppState`. The slot is empty until the settings hold an enabled `[[server]]`. Once the slot holds an `Engine`, that `Engine` lives for the process life. | `Engine::new` refuses an empty server list (`ConfigError::NoServers`, `crates/fusenet/src/config.rs:170`), and the first server is added after start ([V1](reviews/v2-verify.md)). Dropping the last `Engine` clone aborts jobs ([engine-survey §4](research/engine-survey.md), `engine.rs:47-48`). |
 | Runtime capped at 4 workers, as `fusenet download` (`crates/fusenet-cli/src/main.rs:109`). | Decode saturates long before that; the web layer adds little load. |
 | Handlers never block a runtime thread. NZB parse, password hashing, file deletes, syncs, directory scans and statvfs go to `spawn_blocking`. Password hashing also waits on a semaphore of 1. | Keeps API latency flat while a job runs, and four logins cannot stall Sonarr's polls ([S-B8](reviews/build-security.md)). |
-| Only the writer thread writes SQLite. It drains its channel into one transaction per wake (group commit). Reads use a pool of 4 connections. | One writer removes write contention. Group commit keeps one fsync per wake on a slow NAS disk ([E-F23](reviews/engine-state.md)). |
+| Only the writer thread writes SQLite. It drains its channel into one transaction per wake (group commit). Reads use a pool of 4 connections. | One writer removes write contention. Group commit keeps one fsync per wake on a slow NAS disk ([E-F23](reviews/engine-state.md)). An add costs three fsyncs: the staged NZB file, the `nzb/` directory after its rename, and the WAL. Only the WAL fsync is grouped. S4 measured add-ack p99 at 5.1 ms on NVMe with `synchronous=FULL` everywhere ([S4](spikes.md#s4-store)). |
 | Only the dispatcher calls `Engine::submit`. Only the dispatcher sends `pause`, `resume`, `cancel` and `suspend` through a job's `JobControl`. Handlers send it commands. | One owner of "what runs now" ([HP1](#hp1-a-one-job-engine-under-a-live-queue)). |
 | A row is engine-owned from `submit` until its follower sees `wait()` resolve. The dispatcher submits nothing for that content meanwhile. | A resubmit while the engine still owns the job id fails with `AlreadyRunning` or `WorkDirInUse` ([E-F4](reviews/engine-state.md)). |
 | Only the config writer task writes `config.toml` ([HP22](#hp22-the-config-writer)). | Concurrent edits from the UI, app sync and `set_config` would clobber each other. |
@@ -676,7 +676,7 @@ One table, matched in order: the first row that matches wins. Every route below 
 | --- | --- | --- | --- | --- |
 | 1 | `GET, POST /api`, `/api/`, `/sabnzbd/api`, `/sabnzbd/api/` | `mode` present | SABnzbd API | by mode level ([HP8](#hp8-auth-first-run-and-exposure)) |
 | 2 | same paths | no `mode`, `t` present | Aggregate Newznab (alias of row 5) | feed key or full key |
-| 3 | same paths | no `mode`, no `t`, and either an `X-Api-Key` header or an empty query | Prowlarr `{"current":"v1","deprecated":[]}` | full key |
+| 3 | same paths | no `mode`, no `t`, and either an `X-Api-Key` header or no parameters in the merged set | Prowlarr `{"current":"v1","deprecated":[]}` | full key |
 | 4 | same paths | no `mode`, no `t`, otherwise | SABnzbd `{"status":false,"error":"not implemented"}` (200), as 4.5.4 does (`err_no_mode`) | none |
 | 5 | `GET /newznab/api` | | Aggregate Newznab | feed key or full key |
 | 6 | `GET /{id}/download`, `GET /api/v1/indexer/{id}/download` | `id` is 1 to 999 | NZB download proxy | feed key or full key, and the signed `link` token ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)) |
@@ -697,12 +697,17 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
 ```text
 1. Parse the query. Read X-Api-Key and Authorization headers.
 2. Read the body whatever the Content-Type says. No extractor that checks the type runs on /api.
+   - Before a valid key has been seen (query, header, or an earlier field), everything read
+     from the body, framing included, is capped at 64 KiB in total. The cap lifts when a
+     valid key is seen. Without it a body of many small fields, or one multipart header with
+     no end, is read whole and held (S3).
    - no body, or a missing or unknown Content-Type: no body parameters.
    - application/x-www-form-urlencoded: read at most 64 KiB, parse with serde_urlencoded.
    - multipart/form-data: parse field by field with multer, in order.
-       Before a valid key has been seen (query, header, or an earlier field):
-         each non-file field is capped at 64 KiB, and a file part is refused with 403.
+       Each non-file field is capped at 64 KiB, before and after the key.
+       Before a valid key: a file part is refused with 403.
        After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap.
+   - A field, urlencoded body, file part or pre-key total over its cap is refused with 413.
 3. Merge: query first, then urlencoded body, then multipart fields. For repeated keys the first value wins.
 4. Route on the merged set:
      "mode" present          -> SABnzbd
@@ -712,6 +717,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
      else                    -> SABnzbd "not implemented"
 5. At most 4 bodies from callers with no valid key are read at once. A fifth waits, then gets 503.
 ```
+
+- **Methods and trailing slashes.** A method a row does not list answers 405 (`PUT /api`, `POST /newznab/api`). `{base}/`, `/api/v1/` and `/native/v1/` are routes of their own, because a nested root and a `{*rest}` capture do not match them. Other trailing slashes (`/queue/`) are 404 ([S3](spikes.md#s3-dispatch-table)).
 
 - **Why the split is safe.** No SABnzbd client sends `t`, and no Newznab client sends `mode` ([sabnzbd-api §2.1](research/sabnzbd-api.md), [prowlarr-api §2.1](research/prowlarr-api.md)). Homarr's Prowlarr test sends `GET /api` with `X-Api-Key` ([prowlarr-api §3.3](research/prowlarr-api.md)). The only SABnzbd fixture with no mode carries `apikey` and `output` in the query, and still gets 4.5.4's answer.
 - **Proof against real request shapes.** `crates/fusenet-server/tests/client-requests/` holds request shapes written from client source, one file per entry with a citation, and `routes.rs` routes every entry ([Testing strategy](#client-request-corpus)). Fixtures recorded with curl are not enough, because curl adds a `Content-Type` that Prowlarr does not send.
@@ -724,7 +731,7 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
 | --- | --- |
 | `url_base = ""` | Routes at the root. |
 | `url_base = "/fusenet"` | Routes match with the prefix. A request without the prefix is accepted too, so a proxy that strips the prefix still works. A path matches the prefixed form first. |
-| Reserved bases | `url_base` cannot be `/api`, `/sabnzbd`, `/newznab`, `/native`, `/static`, `/ping`, `/metrics`, `/setup`, or a number. Validation refuses them. |
+| Reserved bases | `url_base` cannot be the first segment of any row of the table (`/api`, `/sabnzbd`, `/newznab`, `/native`, `/static`, `/ping`, `/metrics`, `/setup`, `/login`, `/logout`, `/queue`, `/history`, `/search`, `/indexers`, `/settings`, `/system`) or a number. Validation derives the list from the table in `routes.rs`, so a new row cannot be forgotten; seven of these make axum panic while it builds the router ([S3](spikes.md#s3-dispatch-table)). |
 | Links fusenet writes (RSS download links, redirects, cookie `Path`) | `public_url` when set. Otherwise the request's scheme and `Host`, plus `url_base`. `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-Prefix` count only when the TCP peer is in `trusted_proxies`. |
 | Forwarded headers from a peer not in `trusted_proxies` | Ignored for links. The request is never local. A health warning on System says "requests arrive with X-Forwarded-* from <peer>, which is not a trusted proxy; set `trusted_proxies` or `public_url`" ([C-m11](reviews/compat.md)). |
 
@@ -999,7 +1006,7 @@ Power loss adds three cases ([E-F7](reviews/engine-state.md)):
 
 - `crates/fusenet-server/tests/crash.rs` builds `fusenet serve` with `crash-points`, and for every named point runs a job against `fusenet-testserver` with `FUSENET_CRASH_AT=<point>`. The process aborts at the point. The test restarts it and asserts the end state in the table: the job ends `Completed` with output matching `expected.sha256` under the same `nzo_id`, or the row is absent and the client never got an id.
 - A second test adds 200 NZBs while killing the process at random times, and asserts every acknowledged `nzo_id` is still there and the database passes `PRAGMA integrity_check`.
-- A sync-order test runs one job under `strace -f -e trace=fsync,fdatasync,rename,renameat,syncfs` and asserts that each acknowledged state is preceded by its sync, the fsync of `output_dir` before the `Completed` commit included. It needs no root. It is skipped, with a message, where `strace` is missing.
+- A sync-order test runs one job under `strace -f -e trace=fsync,fdatasync,rename,renameat,syncfs` and asserts that each acknowledged state is preceded by its sync, the fsync of `output_dir` before the `Completed` commit included. It needs no root. It is skipped, with a message, where `strace` is missing. Kill tests alone cannot replace it: a store at `synchronous=OFF` passes every SIGKILL test, because the page cache survives the kill ([S4](spikes.md#s4-store)).
 - A power-loss test starts the server with a different boot id (the `crash-points` override `FUSENET_BOOT_ID`) after an unclean stop. It asserts that the work dirs of an active row and a held row were discarded and both jobs refetched and completed, and that a retryable Failed row keeps its files and is discarded at its retry. From M4 the same test adds a row a user pause suspended.
 
 ### HP3. Mapping job states onto SABnzbd statuses and JSON types
@@ -1103,7 +1110,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 
 **Why.** `mode` and `t` never appear together in any client's requests, so the split is unambiguous ([prowlarr-api §8, problem 1](research/prowlarr-api.md)). Reading the body whatever its type means Prowlarr's empty `addurl` POST and Mylar's form-body `addurl` route the same way ([C-M5](reviews/compat.md)).
 
-**Proof.** `crates/fusenet-server/tests/routes.rs` pins every row of the table and its order, with and without `url_base`. It routes every entry of the [client request corpus](#client-request-corpus) and every fixture's request to the expected handler family. An unauthenticated 50 MiB multipart body gets 403 after the server read at most 64 KiB.
+**Proof.** `crates/fusenet-server/tests/routes.rs` pins every row of the table and its order, with and without `url_base`. It routes every entry of the [client request corpus](#client-request-corpus) and every fixture's request to the expected handler family, with no base, with a base, and with a base a proxy strips. A 50 MiB body with no valid key is refused (403 for a file part, 413 otherwise) after at most 64 KiB reached a parser and at most 128 KiB was read from the socket, in every shape S3 tried: a file part first, one large field, many small fields, a multipart header with no end, and urlencoded with and without a length. With 4 key-less bodies stalled, a request with its key in the query still passes ([S3](spikes.md#s3-dispatch-table)).
 
 ### HP7. Grab links that last days without leaking keys
 
@@ -1966,7 +1973,7 @@ Entry: the gate. Each spike is throwaway code on its own branch; only its number
 | --- | --- | --- | --- |
 | S2 shape comparator | The comparator over all 150 fixtures: each fixture against itself, and against a mutated copy (one type flipped per run) | Self-compare passes 150 of 150; every mutation is caught; a response with an empty list where the fixture's list is non-empty fails | Fix the comparator before any API work |
 | S3 dispatch table | An axum router with the 15 rows, the body rule and `url_base` handling, routing every fixture request and every entry of the client request corpus | Every request reaches the expected handler family, with and without a base. Prowlarr's empty POST and Mylar's form body reach SABnzbd. A 50 MiB unauthenticated multipart body is refused after 64 KiB | Change the table, then the plan |
-| S4 store | The writer thread, WAL, `synchronous=FULL`, group commit. On this machine's NVMe, and on a spinning disk or an Unraid user share where one is reachable (else `spikes.md` says it was not run). Load: 1,000 adds with random SIGKILLs, mixed with three pollers at 1 Hz and RSS upsert bursts of 100 rows. Includes the `strace` sync-order check | No acknowledged row lost; `integrity_check` ok; add-ack p99 under 10 ms on NVMe and under 100 ms on a spinning disk | Run bulk writes (release upserts, events, `server_day`) at `synchronous=NORMAL` and keep `FULL` for job rows. If adds still miss, keep `FULL`, record the number, and keep G8 ([S-A10](reviews/build-security.md)) |
+| S4 store | The writer thread, WAL, `synchronous=FULL`, group commit. On this machine's NVMe, and on a spinning disk or an Unraid user share where one is reachable (else `spikes.md` says it was not run). Load: 1,000 adds with random SIGKILLs, mixed with three pollers at 1 Hz and RSS upsert bursts of 100 rows. Includes the `strace` sync-order check | No acknowledged row lost; `integrity_check` ok; add-ack p99 under 10 ms on NVMe and under 100 ms on a spinning disk | Keep `FULL`, record the number, and keep G8 ([S-A10](reviews/build-security.md)). S4 passed on NVMe; bulk writes at `NORMAL` bought nothing there, so the store runs `FULL` everywhere. The spinning-disk run is repeated at M3 on the real target |
 | S5 footprint | `fusenet serve` with the stack linked and `/ping`, `mode=version`, one SSE client, no UI assets and empty caches | Idle RSS under 16 MB, which leaves 4 MB of the 20 MB budget for assets and caches; stripped binary growth under 6 MB over today's `fusenet` | Find the heavy crate before M2, cut features |
 
 S6, the UI bake-off, moved to the entry of [M8](#m8-ui), where its result is used.
@@ -2169,16 +2176,16 @@ Each new crate needs the operator's approval, and no milestone that links one st
 
 | Crate | Features | Needed from | Why this one | Evidence | Cost (measured in the sample) | Alternative |
 | --- | --- | --- | --- | --- | --- | --- |
-| axum 0.8 | `http1`, `json`, `form`, `query`, `tokio`, `multipart` | M1 | Runs on the tokio runtime fusenet owns; `Send` handlers hold engine channels directly | 647 M downloads, 191 M in 90 days, 11,461 dependents, tokio project | +0.83 MB binary, about 1.3 MB RSS | actix-web (own runtime model, +1.31 MB) |
+| axum 0.8 | `http1`, `tokio`; `json` once a handler returns `axum::Json` (S3 needed no more) | M1 | Runs on the tokio runtime fusenet owns; `Send` handlers hold engine channels directly | 647 M downloads, 191 M in 90 days, 11,461 dependents, tokio project | +0.83 MB binary, about 1.3 MB RSS | actix-web (own runtime model, +1.31 MB) |
 | hyper 1 | `http1`, `server` | M2 | The accept loop with a header timeout and a connection cap; `axum::serve` sets no timer | Pulled in by axum and reqwest; check at sign-off | none extra | `axum::serve` with no header timeout, and Slowloris exposure |
 | hyper-util | `tokio`, `server`, `http1`, `service` | M2 | `TokioTimer` and the connection builder for the same loop | Pulled in by axum and reqwest; check at sign-off | none extra | as above |
 | futures-util | default | M1 (S5's SSE client; the server's SSE streams from M8) | axum's `Sse` takes a `Stream`, and the workspace has neither `futures-util` nor `tokio-stream` ([V15](reviews/v2-verify.md)) | Pulled in by axum; check at sign-off | none extra | `tokio-stream`, which adds a crate axum does not pull in |
 | serde_json | default | M1 | The JSON of both APIs, and the comparator | Universal; already in `Cargo.lock` through dev dependencies | small | hand-written JSON (the CLI's), too error-prone for two APIs |
-| serde_urlencoded | default | M1 | Parse a buffered urlencoded body whatever its `Content-Type` | Pulled in by axum's `form`; check at sign-off | none extra | hand-written percent-decoding |
-| multer | default | M1 | Parse multipart field by field with per-field caps before auth | Pulled in by axum's `multipart`; check at sign-off | none extra | axum's `Multipart` extractor, which cannot cap fields before the key is known |
+| serde_urlencoded | default | M1 | Parse a buffered urlencoded body whatever its `Content-Type` | A direct dependency; axum's `form` is not enabled | none extra | hand-written percent-decoding |
+| multer | default | M1 | Parse multipart field by field with per-field caps before auth | A direct dependency; axum's `multipart` is not enabled | none extra | axum's `Multipart` extractor, which cannot cap fields before the key is known |
 | rusqlite (`bundled`) | `bundled` | M1 | History is a query workload; the Prowlarr importer reads SQLite anyway | 0.43.0, 9 releases in 12 months, 75 M in 90 days, 6,637 dependents | +2.08 MB binary, +1.9 MB RSS | redb (every query a hand-built index) |
 | reqwest 0.13 | `rustls`, `gzip`; no default features; no `socks` | M1 (S5 links it; first used in M3) | Shares hyper with axum and aws-lc-rs with fusenet's rustls; has the redirect policy and resolver hooks HP12 needs | 303 M in 90 days, 34,202 dependents | +2.30 MB binary | ureq (blocking, brings ring) |
-| askama 0.16 | default | M2 (`/setup`) | Compile-time, type-checked, escaping templates | 9 releases in 12 months, 20 M in 90 days | not measured; S5 measures it | minijinja (runtime templates) |
+| askama 0.16 | default | M2 (`/setup`) | Compile-time, type-checked, escaping templates | 9 releases in 12 months, 20 M in 90 days | 0.4 KB for a one-line template (S5) | minijinja (runtime templates) |
 | toml_edit | default | M2 | Edits `config.toml` keeping comments; same project as `toml` | 0.25.21, 26 releases in 12 months, 329 M in 90 days | small | rewrite the file and lose comments |
 | flate2 | `rust_backend` | M3 | Gunzip `.nzb.gz` uploads with a cap | reqwest's `gzip` already pulls it in (inferred) | none extra | `fusenet-nzb` learns gzip ([Q19](#open-questions-for-the-operator)) |
 | getrandom 0.4 | default | M2 | `nzo_id`, keys, the setup token, session tokens, salts, `link_secret` | Already in `Cargo.lock` (0.4.3) | none extra | aws-lc-rs's `SystemRandom` |
@@ -2187,7 +2194,7 @@ Each new crate needs the operator's approval, and no milestone that links one st
 
 Already in the workspace and reused: tokio (adds the `net`, `signal`, `fs` features; `process` at M11), rustls, quick-xml, serde, toml, hmac, sha2, pbkdf2, fs4, thiserror, tracing, tracing-subscriber.
 
-All together, the sample measured +4.84 MB binary and 8.8 MB RSS after 200 requests for axum, rusqlite and reqwest, against a 3.82 MB, 4.4 MB base ([web-stack summary](research/web-stack-and-features.md)).
+All together, the sample measured +4.84 MB binary and 8.8 MB RSS after 200 requests for axum, rusqlite and reqwest, against a 3.82 MB, 4.4 MB base ([web-stack summary](research/web-stack-and-features.md)). S5 measured the stack inside the real `fusenet` binary, so shared crates count once: +3.59 MB stripped (rusqlite 2.11 MB, reqwest 0.86 MB, the rest 0.62 MB), and 10.1 MiB idle RSS after 200 requests with an `Engine` held and one SSE client ([S5](spikes.md#s5-footprint)).
 
 ### Crates the plan avoids
 

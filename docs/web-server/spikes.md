@@ -1,6 +1,6 @@
-# Engine spikes S1 (suspend) and S7 (outage hold)
+# Spikes S1 (suspend), S7 (outage hold), S2 (shape comparator), S3 (dispatch table), S4 (store) and S5 (footprint)
 
-This file records the two engine spikes that [the web server plan](plan.md) ran in M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use its results.
+This file records the spikes that [the web server plan](plan.md) ran before building. S1 and S7 are the two engine spikes of M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use their results. S2 to S5 are the four spikes of [M1](plan.md#m1-spikes-that-need-the-new-crates), which links the crates the operator signed off; S2 and S3 are correctness spikes, S4 and S5 measure. [HP2](plan.md#hp2-queue-ownership-and-crash-safety), [Process model](plan.md#process-model) and [Performance and footprint budgets](plan.md#performance-and-footprint-budgets) use S4 and S5. [HP6](plan.md#hp6-the-api-path-collision), [HP8](plan.md#hp8-auth-first-run-and-exposure), [URL dispatch](plan.md#url-dispatch) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) use theirs.
 
 Spike code is throwaway, on the local branch `spike-engine` (commits `0fabcd4`, `7899724` and `cc102f3` on base `b4dd295`, never pushed). Every number below was measured on the development machine (Ryzen, 24 threads, NVMe, `/tmp` on tmpfs) against `fusenet-testserver` in the same process, with `nice -n 10`. Labels: **measured** (printed by a run cited here), **read** (seen in code), **inferred**.
 
@@ -291,3 +291,338 @@ Tests the real change needs (`crates/fusenet/tests/failover.rs` or a new `outage
 - `every_outage_resumes_without_refetching_once_the_server_is_back`.
 - `check_article_tells_delivered_missing_and_failing_apart` (healthy, `430`, auth refused, mid-body drop, blackhole with a short read-idle).
 - Server side (M3): three queued jobs against an auth-refusing server, then against a mid-body-dropping one: all stay queued with their `nzo_id`s, history stays empty, and all complete once the faults clear (review F1 change 4, extended to the second shape).
+
+## S2. Shape comparator
+
+The spike code for S2 and S3 is in `spikes/m1/` on the local branch `spike-m1` (commit `12acee5` on base `8e2fa79`, never pushed). It is its own Cargo project, excluded from the workspace like `fuzz/`. Numbers below are **measured** on the development machine (Ryzen AI 9 HX 370, 24 threads, loopback sockets, `CARGO_BUILD_JOBS=4`, dev profile at `opt-level = 2`) unless labelled **read** or **inferred**. Crates: axum 0.8.9, hyper 1.13.0, hyper-util 0.1.21, multer 3.1.0, serde_urlencoded 0.7.1, futures-util 0.3.34, with quick-xml 0.42.0, serde_json and toml from the workspace.
+
+```sh
+cd spikes/m1
+export CARGO_BUILD_JOBS=4
+cargo test --test s2_shape -- --nocapture
+cargo test --test s3_routes --test s3_body --test s3_memory -- --nocapture --test-threads=1
+```
+
+### Question
+
+Does a comparator that reads the status, the `Content-Type` and a type tree of the body tell fusenet's answers from SABnzbd 4.5.4's well enough for the fixture replay to mean something? It must raise no false alarm on a recorded answer, and miss no type flip, no dropped key and no emptied list.
+
+### What was built (`shape.rs`, `mutate.rs`, `fixtures.rs`, about 950 lines with their unit tests)
+
+- A response is a status, a `Content-Type` and a body. The content type is compared after lower-casing and trimming around `;` and `=`, so `application/json;charset=UTF-8` and `application/json; charset=utf-8` match.
+- The body is compared by the media type of the expected side: `application/json` as a type tree, `text/xml` as an element-name tree, `text/html` and `text/plain` as exact text (trimmed), anything else not at all. Clients match on the text bodies: Medusa looks for `API Key Required`.
+- The JSON type tree is a union type. A node holds the set of JSON types seen there, the members of every object merged into it, and for arrays the union of every element. Values are never read. An empty expected list says nothing about its elements, so a fuller actual list passes; an empty actual list against an expected list with elements fails (`EmptyList`).
+- `Mode::Exact` wants every key on both sides. `Mode::Subset` is `get_config*`: every key of the actual response must be in the fixture, and the fixture may have more.
+- The XML tree is the element names, with repeated siblings of one name merged. Strict both ways.
+- `shutdown.body` is a note, not a body ([fixtures README](../../fixtures/sabnzbd-api/README.md)), so only its status and content type are compared.
+- `mutate.rs` makes every single mutation of a JSON document: at each node, a flip to each of the five other JSON types; at each non-empty list, an emptied list; at each object, each member removed, and one member added. Each mutant is serialised and compared through the same path a live response takes.
+- `facts()` describes a document a second way: the set of (path, type) pairs, with list elements collapsed. A mutant whose facts equal the original's does not change the shape, so no comparator can see it. The test asserts that the comparator and `facts()` agree on every mutant.
+
+### Numbers
+
+| Check | Result |
+| --- | --- |
+| Fixtures | 150: 133 JSON, 8 XML, 8 `text/html`, 1 `application/x-download` (`showlog_head`, compared by status and type only) |
+| Self-compare | **150 of 150** pass |
+| JSON fixtures mutated | 132 (not `shutdown`), 3,995 nodes |
+| Single type flips generated | 19,975 (five per node) |
+| Flips that change the shape, and were caught | **19,953 of 19,953** |
+| Flips that do not change the shape | 22 (below) |
+| Member removed | 1,982 of 1,982 that change the shape caught; 1,560 more leave the shape alone because a sibling list element still has the member |
+| Member added | 373 of 373 caught |
+| List emptied | 102 of 102 that change the shape caught; 78 more leave the shape alone because another list at the same path still has elements |
+| Comparator against the `facts()` oracle | no disagreement over all 24,070 mutants, the 1,660 that change nothing included (the comparator raises no mismatch on them) |
+| Sabotage check | with the comparator edited to ignore a type mismatch, `every_single_type_flip_is_caught` fails |
+| `queue_empty` against `queue_with_jobs` | fails with `EmptyList` at `$.queue.slots[]`, as the plan asks |
+| Pairs of different fixtures with equal shapes | 1,903 of 22,350 ordered pairs (many endpoints answer `{"status":true}`); a report, not a criterion |
+| Run time | the whole of `s2_shape` takes 4 s |
+
+The 22 flips that change nothing are on fields that already hold two types in the fixture: `queue_with_jobs` `queue.slots[].priority` is a string in ten slots and an int in the Grabbing slot (10 flips of a string slot to a number), and `history_after_retry`, `history_after_run` and `history_last_update_unchanged` have `slots[].url` and `slots[].duplicate_key` as `string|null` across slots (12). Flipping one slot to a type another slot already has leaves the union as it was.
+
+### Verdict against the plan's S2 criteria
+
+| Criterion as written | Result | Corrected criterion |
+| --- | --- | --- |
+| Self-compare passes 150 of 150 | **Passes**, 150 of 150 | Same |
+| Every mutation is caught | **Passes**: 19,953 of 19,953 that change the shape tree. 22 flips (0.11 %) cannot be seen by a union type tree | Every mutation that changes the type tree is caught. A field that holds two types in a fixture is compared as that union: fusenet must send both, or list a deviation. The Grabbing slot's int `priority` is one |
+| A response with an empty list where the fixture's list is non-empty fails | **Passes** per path (102 of 102) | Per path, not per instance: the plan's "an empty list cannot pass for any list" ([S-A10](reviews/build-security.md)) holds for the union at a path. A scenario that fills one of three slots' `labels` passes when the other two stay empty. Say so in [SABnzbd fixture replay](plan.md#sabnzbd-fixture-replay), and make the scenarios fill every slot |
+
+**S2 passes. Fix nothing before API work.**
+
+### What the comparator does not see
+
+- **Int against float.** JSON has one number type and the comparator follows it. 4 values in the fixtures have a fraction (`get_config` and `get_config_full`: `100.2` and `0.005`, 872 integers elsewhere). A Go client that decodes into `int` rejects `1.0`. Contract tests cover the fields that matter.
+- **Format.** `timeleft`, `percentage` and the size strings are strings of the right type with any text. The plan already puts them in contract tests ([SABnzbd fixture replay](plan.md#sabnzbd-fixture-replay)).
+- **Lists of mixed types.** None of the 252 lists in the fixtures holds elements of more than one JSON type, so the union rule is exact for them. Mixed fields exist only as object members (above).
+- **XML.** Strict in both directions, so an empty `<nzo_ids></nzo_ids>` fixture rejects a response with items. The plan lists the XML fixtures as deviations until M11.
+
+## S3. Dispatch table
+
+### Question
+
+Does an axum router built from the 15-row table, the `/api` body rule and `url_base` send every real request to the right family? Does the body rule keep an unauthenticated caller from making the server read much? The plan's M1 asks for three things: every fixture request and every client request corpus entry reaches the expected handler family with and without a base; Prowlarr's empty POST and Mylar's form body reach SABnzbd; and a 50 MiB unauthenticated multipart body is refused after 64 KiB.
+
+### What was built (`routes.rs`, `body.rs`, `serve.rs`, `curl.rs`, `corpus.rs`, `rawhttp.rs`, about 1,500 lines with unit tests, and about 1,500 lines of tests under `tests/`)
+
+- **Router.** All 15 rows from `routes.rs`, one handler per family, answering `x-route` and `x-row`. `url_base` is `merge(table)` plus `nest(base, table)`, so a prefixed path matches its own route first (a static segment beats `/{id}`) and an unprefixed path is accepted. `validate_url_base` refuses the plan's reserved names and numbers.
+- **Body rule.** `body.rs` follows the plan's five steps. A urlencoded body is read to 64 KiB. A multipart body is parsed with multer field by field. Before a valid key, a file part is refused with 403 (`API Key Required`, or `API Key Incorrect` if a key was seen and was wrong), and each non-file field is capped at 64 KiB. Query parameters come first, then the urlencoded body, then multipart fields, and the first value wins. A body with no `Content-Type`, an unknown one, or `multipart/form-data` with no boundary has no parameters, and the handler never reads it. At most 4 bodies from callers with no valid key are read at once; a fifth waits (300 ms in the test) and gets 503. A valid key can be a query `apikey`, `X-Api-Key`, `Authorization: Bearer`, or an earlier body field.
+- **Server.** `serve.rs` is a hyper `http1` accept loop with a socket wrapper that counts the bytes the process reads. Every test uses a real TCP connection and sends exact bytes (`rawhttp.rs`). No mock.
+- **Requests.** `curl.rs` reads a fixture's `*.request.txt` and writes the HTTP request curl sent: method, path and query, `-F` fields and file parts (an NZB stand-in for the files the capture host had), `--data` and `--data-urlencode` bodies, `-H` and `-r`. All 150 lines parse. The recorded lines lost their shell quoting, so the parser reads the last quoted word as the URL and lets a `-F` value run over spaces to the next option.
+- **Corpus.** `client-requests/<entry>.toml`: method, path, headers in order, body bytes, the expected family and row, and a citation with the client, repository, commit, file, line range, the research doc line it came from, and a `read` or `inferred` label. 19 entries: the 8 rows of the plan's table (10 entries, because the Newznab caps row is three paths: Sonarr `addfile`, Prowlarr `addurl`, Mylar `addurl`, Homarr's Prowlarr test, Homepage, caps against `/3/api`, `/newznab/api` and `/api`, the RSS sync, the download link) and 9 more (the same shapes under `/sabnzbd`, the NZB key, the download link with no key, NZBHydra2 `addfile` and `addurl`, Headphones `nzbfile`, and two more Prowlarr API calls from Homarr and Homepage). The sources were fetched on 2026-12-04 and the lines read in the file at the commit each entry names. 16 are `read`; 3 are `inferred` because the wire format comes from a library (OkHttp, Spring, requests) and not from the client's repository. A test checks that every `research` reference names a real line of a file in this repository.
+
+### Numbers: routing
+
+| Check | Result |
+| --- | --- |
+| Rows pinned in order | 59 requests (every row, the order-sensitive neighbours, and 8 that match no row) times 3 setups = **177 of 177** as expected |
+| Fixture requests | **450 of 450** (150 fixtures x 3 setups) reach the SABnzbd family: 447 row 1, and `err_no_mode` three times at row 4 |
+| Fixture requests with a file part | 15 fixtures upload; each is read, 1 file part, bytes counted |
+| Corpus entries | **57 of 57** (19 entries x 3 setups) reach the expected family and row |
+| Prowlarr's empty POST | POST, query only, `Content-Length: 0`, no `Content-Type`: row 1 SABnzbd, `mode=addurl` read |
+| Mylar's form body | POST `/api`, key and `mode` only in a urlencoded body: row 1, `mode=addurl`, key read |
+| Row 4 answer | the router's `{"status":false,"error":"not implemented"}` passes the S2 comparator against `err_no_mode` |
+
+The three setups are: no base; base `/fusenet` with the prefix on the path; base `/fusenet` with the prefix stripped, as behind a proxy. A base of two segments (`/a/b`) also routes.
+
+### Numbers: the body rule
+
+All cases below send 50 MiB (a loopback socket takes about 2.5 MiB into its buffers before the server refuses, so "client pushed" is not a measure of the server). "To a parser" is body bytes a parser saw. "Read from socket" is bytes the process read, request head included. Rule under test: the plan's, plus a 64 KiB total before a valid key (see Findings).
+
+| 50 MiB body | Answer | To a parser | Read from socket (default hyper) | Read from socket (`max_buf_size` 16 KiB) |
+| --- | --- | --- | --- | --- |
+| Multipart, file part first, no key | 403 | 8,026 | 24,576 | 24,576 |
+| Multipart, file part after a wrong key | 403 | 8,013 | 24,576 | 24,576 |
+| Multipart, one 50 MiB text field | 413 | 57,178 | 98,470 | 90,112 |
+| Multipart, 100-byte fields | 413 | 57,178 | 98,470 | 90,112 |
+| Multipart, a part header with no end | 413 | 57,178 | 112,806 | 90,112 |
+| Urlencoded, `Content-Length` 50 MiB | 413 | 0 | 24,576 | n/a |
+| Urlencoded, chunked, no length | 413 | 65,536 | 112,790 | n/a |
+| Unknown `Content-Type` | handler answers | 0 | 24,576 | n/a |
+| Control: multipart, file part, valid key in the query | 200 | 52,428,800 | 52,429,006 | n/a |
+
+- The worst case read from a socket is 112,806 bytes, 0.2 % of the body. hyper stops reading after the refusal whether or not the answer says `Connection: close` (a 413 without it reads 98,470).
+- The control proves the counters see a long read: a keyed 50 MiB file part streams through whole, and the process's peak resident set rises from 4,268 KiB to 5,796 KiB, so multer does not buffer a file part.
+- A file part over its cap is refused: a 2 MiB part against a 1 MiB cap gets 413.
+
+**The plan's rule as written is not bounded.** It caps each non-file field and the key-less file part, and nothing caps the whole:
+
+| 20 MiB body, key-less, per-field caps only | Read |
+| --- | --- |
+| 100-byte fields | 20,971,686 bytes: all of it |
+| A part header with no end (50 MiB) | read to the end, and multer holds it: peak RSS 56,700 KiB, against 5,800 KiB with the total cap |
+
+Four such callers at once (the plan's slot count) would hold about 4 x 50 MiB (**inferred**: four times the measured peak). A 64 KiB total on everything read before a valid key, framing included, stops all four shapes at 8 KiB to 113 KiB read (table above). The cost to a legitimate caller is none: a key that arrives in a field arrives in the first bytes, and the budget lifts when it is valid.
+
+### Numbers: the slots and the key
+
+| Case | Result |
+| --- | --- |
+| 4 callers stall mid urlencoded body; a fifth sends a key-less form body | waits 302 ms (limit set to 300) then **503** |
+| A request with the key in the query, while the 4 are stalled | 200, takes no slot |
+| A body-less `GET /api?mode=version` while the 4 are stalled | 200, takes no slot |
+| One of the 4 finishes | the next key-less body is read |
+| 4 callers whose key arrived in a first field, stalled inside a file part | hold no slot: a fifth key-less body gets 200 |
+| File part after `apikey` field, `X-Api-Key`, `Authorization: Bearer`, query key | read (200) |
+| File part before the `apikey` field | 403 `API Key Required` |
+| Query `apikey=wrong` and a right key in a later field | 403: the first value wins |
+| Wrong `X-Api-Key` and a right query key | 200: any valid credential opens the body |
+| `mode` in query, urlencoded body and multipart, repeated | the query's wins; then the body's; then the first field's |
+| `POST /api`, `Content-Type: application/json`, `{"mode":"queue"}` | no parameters: row 3 (Prowlarr meta) |
+| `POST /api`, urlencoded `output=json`, no query | row 4 (SABnzbd "not implemented") |
+
+### Verdict against the plan's S3 criteria
+
+| Criterion as written | Result | Corrected criterion |
+| --- | --- | --- |
+| Every request reaches the expected handler family, with and without a base | **Passes**: 450 of 450 fixture requests and 57 of 57 corpus requests, in three setups; 177 of 177 table requests | Same, with the three setups named |
+| Prowlarr's empty POST and Mylar's form body reach SABnzbd | **Passes** | Same |
+| A 50 MiB unauthenticated multipart body is refused after 64 KiB | **Passes with the total cap, fails without it.** With the cap: 8 KiB to 57 KiB of body reaches a parser and at most 113 KiB is read from the socket, in every shape. Without it: a body of small fields or one endless part header is read whole, and the header case is held in memory | A body with no valid key is refused after at most 64 KiB reaches a parser, whatever its shape (file part first, one field, many fields, an endless header, urlencoded with or without a length). The process reads at most 128 KiB from the socket, because hyper reads ahead |
+
+**S3 passes once the plan adds a total cap before the key.** The changes the plan needs follow.
+
+### Findings: what the plan got wrong, and the change
+
+1. **The body rule needs a total cap before the key.** [URL dispatch](plan.md#url-dispatch) step 2 caps each non-file field at 64 KiB and refuses a file part. It does not cap the sum, and multer buffers a part header without limit. Change step 2 to say: before a valid key has been seen, the whole body read is capped at 64 KiB in total, framing included, and the cap is lifted when a valid key is seen; each non-file field stays capped at 64 KiB after the key too, and file parts share the 100 MiB cap. The spike's meter is a stream wrapper whose limit the key check raises (`metered` in `body.rs`, 18 lines). Replace the proof sentence in [HP6](plan.md#hp6-the-api-path-collision) with the shapes above.
+2. **Name the refusal statuses.** The plan gives 403 for a file part and 503 for the fifth body, and nothing for a cap. The spike answers 413. The plan should say 413 for a field, urlencoded body, file part or total over its cap.
+3. **Row 3 and step 4 disagree.** The row says "either an `X-Api-Key` header or an empty query"; step 4 says "elif nothing at all" over the merged set. They differ for a urlencoded body with a parameter and no query. The spike follows step 4, so that request is row 4. Change the row to "no parameters in the merged set". No client sends this, so nothing in the corpus depends on it.
+4. **The reserved bases miss every first segment of a UI row.** The plan lists `/api`, `/sabnzbd`, `/newznab`, `/native`, `/static`, `/ping`, `/metrics`, `/setup` and numbers. A base of `/login`, `/queue`, `/history`, `/search`, `/indexers`, `/settings` or `/system` passes that list, and then axum **panics building the router** ("Overlapping method route" or a route conflict). `/logout` builds but would make `GET /logout` the base root. Of the plan's own names, six also refuse to build (`/api`, `/sabnzbd`, `/newznab`, `/ping`, `/metrics`, `/setup`), and `/native` and `/static` build. Add `login`, `logout`, `queue`, `history`, `search`, `indexers`, `settings` and `system` to the reserved list, and derive the list from the table in `routes.rs` so a new row cannot forget it.
+5. **Three routes need their trailing-slash form written down.** `nest` serves the base root as `/fusenet` only, so `GET /fusenet/` is a 404 unless the router adds `{base}/` (the URL people type). `/api/v1/{*rest}` needs at least one character, so `/api/v1/` is a 404 unless it has its own route; so does `/native/v1/`. The spike adds all three. Add them to `routes.rs`'s pinned rows. Other trailing slashes (`/queue/`) stay 404, as the plan lists.
+6. **A wrong method is a 405, not another row.** `PUT /api`, `POST /newznab/api` and `POST /3/api` answer 405. The plan lists GET for rows 5 to 7 and says nothing more. Keep 405 and say so.
+7. **A slot holder can starve form-body clients (inferred).** Mylar's `addurl` has no key in the query, so it needs one of the 4 slots, and 4 slow key-less bodies make it wait and then 503 for as long as they last. The per-address connection cap and the idle timeout in [HP8](plan.md#hp8-auth-first-run-and-exposure) bound how long, and the slots never block a request that has its key in the query. Add a test that holds 4 slots and checks Sonarr's `addfile` still passes. The spike's test does this with a keyed urlencoded request.
+8. **Dependency sign-off: axum's `form`, `query` and `multipart` features are not used.** S3 built with axum features `http1` and `tokio` only. The body rule parses urlencoded with `serde_urlencoded` and multipart with `multer`, both direct dependencies. The sign-off row can drop `form`, `query` and `multipart` (and `json`, until a handler returns `axum::Json`), and say that `serde_urlencoded` and `multer` are direct dependencies.
+9. **`url_base` and the `/sabnzbd` prefix compose.** `/fusenet/sabnzbd/api` reaches row 1 in all three setups (fixture `version_sabnzbd_prefix` and two corpus entries). Nothing to change.
+
+### What M2 can lift
+
+`shape.rs`, `mutate.rs`, `fixtures.rs`, `curl.rs`, `rawhttp.rs`, `corpus.rs` and `client-requests/*.toml` lift as they are into `crates/fusenet-server/tests/` (`corpus_dir()` points at `tests/client-requests`; the fixtures path `../../fixtures/sabnzbd-api` is the same depth). `body.rs` is the body rule to build on. `routes.rs` is the table skeleton, `pick_row` and `validate_url_base`; its handlers return a family and are not the real ones. `tests/s2_shape.rs`, `s3_routes.rs`, `s3_body.rs` and `s3_memory.rs` adapt to the real router.
+
+## S4. Store
+
+### Question
+
+Does a store with one SQLite writer thread, WAL, `synchronous=FULL` and group commit keep every acknowledged add through a SIGKILL at any point, acknowledge an add only after the disk has the row, and acknowledge it within 10 ms at the 99th percentile on this machine's NVMe? The criteria are the plan's M1 row for S4: no acknowledged row lost, `integrity_check` ok, add-ack p99 under 10 ms on NVMe (under 100 ms on a spinning disk).
+
+### What was built (`src/store.rs`, `src/bin/s4.rs`, `scripts/s4_*`, about 1,550 lines with tests, commits `b0a8c5d` and `71dd0c6` on branch `spike-m1`)
+
+- **Store.** One thread owns the only writing connection (rusqlite 0.43 `bundled`, SQLite 3.54.1; `journal_mode=WAL`, `synchronous=FULL`, `cache_size=-512`, foreign keys on). It blocks on a channel, drains what is queued (up to 256 commands) and runs them in one `BEGIN IMMEDIATE` transaction, then answers every command after `COMMIT` returns. The schema is the plan's `job` and `release` tables, copied. Four read-only connections serve reads. The schema goes to `user_version` 1 in one transaction.
+- **Add.** The HP2 order. The client writes the NZB (50,000 random bytes) to `nzb/tmp/<name>` and fsyncs it. The writer renames the staged files of the whole batch to `nzb/<sha256 of content>.nzb`, fsyncs `nzb/` once, inserts the rows, commits, and only then answers. An NZB whose content is already published is removed instead of renamed.
+- **Policies.** `full`: every transaction at `FULL`. `bulk-normal`, the plan's fallback: a transaction with a job row in it runs at `FULL`, a transaction of release upserts only runs at `NORMAL`. `PRAGMA synchronous` is switched between transactions on the one connection.
+- **Load.** `s4 child` runs 2 add clients (each: stage, add, wait for the ack, sleep 10 to 30 ms), 3 pollers at 1 Hz (`SELECT ... FROM job WHERE phase != 'finished' ORDER BY priority DESC, position LIMIT 1000` on a reader), and one upsert of 100 `release` rows each second (5,000 guids, so inserts and updates mix). After each acknowledged add it appends `nzo_id`, content hash and latencies to `acks.log` with one `write`, which survives a SIGKILL.
+- **Crash driver.** `s4 drive` starts a child, kills it with SIGKILL after a random 20 to 600 ms (from process start, so kills also land in startup and recovery), and after every kill opens the database and checks: `PRAGMA integrity_check` is `ok`, `foreign_key_check` is empty, every `nzo_id` in `acks.log` is a row, and every acknowledged job's NZB file exists. It starts the next child, which recovers the WAL and carries on, until 1,000 adds are acknowledged.
+- **Sync order.** `s4 child --marker` makes the client call `openat("/fusenet-ack-marker/<nzo_id>/<staged name>")` (it fails with `ENOENT`) right after it sees an ack, so the ack is a system call. `scripts/s4_sync_order.py` reads an `strace -f -tt -e trace=fsync,fdatasync,rename,openat,close,pwrite64` of the child and requires, for each marker, in the order the tracer saw the calls return: fsync of the staged file, rename, fsync of `nzb/`, `pwrite64` to the WAL, fsync of the WAL, marker. The rename, the directory fsync and the WAL calls must come from the one writer thread.
+
+Tests (`tests/s4_store.rs`, `store::tests`): a kill run of 150 adds, the same under `bulk-normal`, a 16-client run that must share transactions, the `strace` order check (skips without `strace`), a duplicate that fails alone inside a batch, and the policy's `FULL` and `NORMAL` choice. All use real child processes, a real database and a real disk.
+
+### Setup
+
+Every run below is the release build at `b0a8c5d`, on `~/fusenet-spike-s45` (ext4, `relatime`, on the WD_BLACK SN850X 4 TB NVMe; `/tmp` is tmpfs here and was not used). Each configuration ran 5 times with seeds 1 to 5, each on a fresh directory. Rust 1.100.1, Linux 7.0.0-44, Ryzen with 24 threads. State recorded beside each run by `scripts/s4_runs.sh`: governor `powersave` (`amd-pstate-epp`, preference `balance_performance`), AC online (`ACAD` 1, USB-C port 4 charging; the battery read "Not charging" at 59 to 60 %), 1 minute load average 0.8 to 3.3. The load was other agents' builds and runs on the same machine, so it was not quiet; the runs were `nice -n 5`. The raw lines are on the machine, in `~/fusenet-spike-s45/results/`. Latencies are in milliseconds, as median (range) over the 5 runs of each run's own percentile.
+
+### Numbers: no acknowledged row lost
+
+| Configuration (5 runs each) | Adds acknowledged | SIGKILLs | Checks after a kill | Rows lost | NZB files missing | `integrity_check` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `full`, 2 clients, think 10 to 30 ms | 5 x 1,000 | 180 (34 to 38 per run) | 185 | **0** | **0** | ok every time |
+| `full`, 16 clients, think 0 to 2 ms, upsert burst every 100 ms, kills after 10 to 80 ms | 5 x 1,000 | 44 (7 to 11 per run) | 47 | **0** | **0** | ok every time |
+| `bulk-normal`, 2 clients, think 10 to 30 ms | 5 x 1,000 | 179 (34 to 37 per run) | 184 | **0** | **0** | ok every time |
+
+403 kills in all. What a kill leaves that is not a loss, **measured**:
+
+| Left behind | 2 clients (`full`) | 16 clients (`full`) | Meaning in the plan |
+| --- | --- | --- | --- |
+| Rows committed whose ack the client never wrote down, at the end of a run | 1 (0 to 3) | 12 (8 to 32) | `after_add_commit`: row `waiting`, no reply. The client retries and gets a second row |
+| NZB files published with no row | 1 (0 to 3) | 21 (12 to 38) | `after_nzb_rename`: the hourly prune deletes it |
+
+`SIGKILL` leaves the page cache intact, so this table proves recovery and the commit-then-ack order only against a process crash. It cannot see a missing `fsync`: a store at `synchronous=OFF` would pass it. The next section is the check for that.
+
+### Numbers: the sync order
+
+`s4_sync_order.py` on a trace of 60 adds from 8 clients, so transactions of 1 to 8 adds: **60 of 60 acknowledgements have the order**, and `tests/s4_store.rs` runs the same on 40. One add, from the trace (thread ids dropped; the WAL took 12 `pwrite64` calls, a frame header and a 4,096-byte page for each of 6 pages, because `job` has an `AUTOINCREMENT` counter and four indexes):
+
+```text
+openat(nzb/tmp/<staged>) -> fsync(<staged>)                    client, blocking pool
+rename(nzb/tmp/<staged>, nzb/<sha256>.nzb)                     writer thread
+openat(nzb/) -> fsync(nzb/)                                    writer, once per batch
+pwrite64(fusenet.db-wal, 24) + pwrite64(.., 4096)  x 6         writer, the transaction
+fsync(fusenet.db-wal)                                          writer, COMMIT at synchronous=FULL
+openat("/fusenet-ack-marker/<nzo_id>/<staged>") = ENOENT       client sees the ack
+```
+
+An add costs 3 fsyncs, one of them the client's own before the writer sees the add. The check can fail: with each of the three fsyncs removed from the trace in turn (the staged file, `nzb/`, the WAL) it reports all 60 acknowledgements broken, **measured**. SQLite calls `fsync`, not `fdatasync`, here.
+
+### Numbers: add latency
+
+"Stage to ack" is what a handler sees: write and fsync the NZB, send, wait for the answer. "Send to ack" is the writer's share: queue wait, rename, `nzb/` fsync, transaction. The criterion is judged on the longer, stage to ack.
+
+| Configuration | Add, stage to ack p50 | **p99** | max | Add, send to ack p99 | Adds per transaction |
+| --- | --- | --- | --- | --- | --- |
+| `full`, kills, 1,000 adds | 2.16 (2.12 to 2.26) | **5.13 (4.87 to 5.31)** | 7.05 (5.85 to 19.06) | 3.56 (3.44 to 4.28) | 1.05 |
+| `full`, no kills, 1,000 adds | 2.03 (1.99 to 2.04) | **4.56 (4.26 to 4.68)** | 6.29 (6.00 to 7.61) | 3.05 (2.91 to 3.48) | 1.02 |
+| `full`, no kills, 10,000 adds | 2.16 (2.10 to 2.20) | **5.02 (4.87 to 5.25)** | 9.24 (7.70 to 82.20) | 3.97 (3.76 to 4.07) | 1.03 |
+| `full`, 16 clients, kills | 3.18 (3.10 to 3.73) | **6.48 (5.70 to 6.95)** | 6.69 (5.94 to 7.35) | 5.50 (4.82 to 6.20) | 5.25 |
+| `full`, 16 clients, no kills | 2.88 (2.85 to 2.96) | **5.73 (4.57 to 7.23)** | 6.75 (5.35 to 7.81) | 4.31 (3.60 to 6.24) | 5.00 |
+| `bulk-normal`, kills | 2.17 (2.07 to 2.26) | **5.14 (4.95 to 5.55)** | 6.69 (6.29 to 9.31) | 3.97 (3.67 to 4.25) | 1.05 |
+| `bulk-normal`, no kills | 2.03 (1.95 to 2.05) | **4.53 (4.22 to 5.05)** | 6.64 (5.49 to 9.24) | 3.11 (2.97 to 3.64) | 1.01 |
+
+Beside the adds, same runs: the add transaction's commit (rename to end of `COMMIT`) is 1.25 (1.22 to 1.29) at p50 and 3.08 (3.04 to 3.29) at p99 in the kill run. A poll of the queue (3 pollers at 1 Hz) is 0.57 (0.51 to 0.60) at p50 and 1.25 (1.21 to 1.49) at p99 with up to 1,000 rows, and 2.20 (2.08 to 2.52) at p99 when the table grows to 10,000 rows (the query returns 1,000). A 100-row upsert is 1.24 (1.16 to 1.50) at p50 and 2.56 (2.22 to 3.23) at p99 without kills; with kills its p50 reads 3.00 because most bursts are a new child's first, on a cold cache (the burst timer fires at start), **inferred**.
+
+### What limits the number
+
+- **Three fsyncs, measured around.** A 4 KiB overwrite plus `fsync` on this disk takes 0.16 ms at p50 and 0.42 ms at p99; a new 50 KB file plus `fsync` takes 0.42 ms at p50 and 1.51 ms at p99 (a 2,000-sample and a 500-sample probe, `fsync` max 32 ms). An add does a new-file fsync, a directory fsync and a WAL fsync, so about 1 to 1.5 ms of waiting at p50 and 2 to 3 ms at p99, plus the rename, 6 WAL pages and two thread hops. That fits the 2.0 to 2.2 ms p50 and 4.5 to 5.1 ms p99 (**inferred**: the sum of the probes; the spike did not time the fsyncs inside the run).
+- **Group commit works, and costs nothing at one client.** With 2 clients and 10 to 30 ms of think time, adds almost never overlap (1.02 to 1.05 per transaction). With 16 clients adds share transactions (5.0 to 5.25 per transaction, **measured**), and a transaction costs the same 1.3 to 1.5 ms at p50, so 3,000 adds a second still acknowledge in about 3 ms at p50.
+- **The fallback buys nothing here.** `bulk-normal` leaves the add p99 where it was (5.14 against 5.13 with kills, 4.53 against 4.56 without). It saves about 0.3 ms on a 100-row upsert (0.94 against 1.24 at p50, no kills). Adds do not wait behind upserts often: a burst each second occupies the writer for about 1.5 ms, 0.15 % of the time.
+- **Rare long stalls are not at p99.** The largest single add over 50,000 acknowledgements was 82 ms, once, **inferred** to be an fsync stall (the probe saw 32 ms) or a WAL checkpoint, which runs on the writer after 1,000 pages of WAL (4 MB). With 1 in 10,000 it does not move p99.
+
+### Not run
+
+The spinning disk or Unraid user share: **not run**. The brief said not to touch the Unraid box, and there is no spinning disk on this machine. The plan's 100 ms budget there is untested. The count matters: every add does 3 fsyncs, and a spinning disk's fsync is typically 5 to 20 ms (**guess**, not measured here), so an add would take about 15 to 60 ms (**inferred** from 3 fsyncs, not measured), and the client's own staging fsync and the `nzb/` fsync are not helped by group commit. Run S4 again on the real target at M3, before the add path is called done.
+
+### Verdict against the plan's S4 criteria
+
+| Criterion | Result |
+| --- | --- |
+| No acknowledged row lost | **Passes.** 0 lost in 403 SIGKILLs over 15 runs of 1,000 adds, in 3 configurations, with every acknowledged NZB file present |
+| `integrity_check` ok | **Passes.** `ok` after every one of 416 checks, and `foreign_key_check` empty |
+| An add is acknowledged only after the WAL fsync | **Passes.** 60 of 60 acknowledgements in the trace, after the staged-file fsync, the rename, the `nzb/` fsync and the WAL fsync; the check fails when any of the three is removed |
+| Add-ack p99 under 10 ms on NVMe | **Passes.** Every run's p99 is 4.2 to 5.6 ms at 2 clients and 4.6 to 7.2 ms at 16 clients, measured from the start of the NZB write |
+| Under 100 ms on a spinning disk | **Not run** |
+| Fallback | Tried: `bulk-normal` is as safe in 179 kills and changes no add latency. **Keep `FULL` everywhere**; the fallback is not needed on NVMe |
+
+**S4 passes on NVMe**, with one criterion not run.
+
+### Findings: what the plan needs
+
+1. **The crash suite must check sync order, not only kills.** [HP2](plan.md#hp2-queue-ownership-and-crash-safety) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) test crashes with kills from outside. A SIGKILL cannot catch a missing `fsync`, as above. Add the `strace` order check (`s4_sync_order.py` and its marker) to the crash suite for the add and for the `Moving` step's syncs, and keep its negative control (a trace with one fsync removed must fail).
+2. **Say that an add is 3 fsyncs and the first is the handler's.** The plan's group commit keeps "one fsync per wake" for the WAL. The staged file's fsync happens in the handler, before the writer sees the add, and is not grouped. On a slow disk this is the cost to watch.
+3. **Keep one policy, `FULL`.** The M1 row's fallback (bulk writes at `NORMAL`) is not needed. Keep the switch as a design note only: `PRAGMA synchronous` can change between transactions on one connection, and a bulk-only transaction at `NORMAL` becomes durable with the next `FULL` commit.
+4. **The `after_add_commit` and `after_nzb_rename` windows are real and frequent.** A kill left committed-but-unacknowledged rows in 13 of the 15 kill runs and published NZB files with no row in 12 of them. Both are in the plan's crash-point table with the right startup action; a test should assert them (a retry after `after_add_commit` adds a second row).
+5. **A duplicate NZB must still be acknowledged after its content is durable.** Identical content shares one file; the writer removes the second staged copy. The spike's first run hid renames behind this (two clients drew the same random bytes), so the trace check counts renames per marker. Keep the case in the crash suite: an add whose content was published in the same batch.
+
+### What M2 can lift
+
+The writer loop in `store.rs` (drain, publish, one transaction, answer after commit), `Readers`, `check` and `verify` in `s4.rs` for the crash suite, and `s4_sync_order.py`. The schema file is a copy of the plan's tables and should be replaced by the real migrations.
+
+## S5. Footprint
+
+### Question
+
+Does a process shaped like `fusenet serve` stay under 16 MB resident when idle after 200 requests, with an SSE client connected, and does its stripped binary grow by under 6 MB over today's `fusenet`? The criteria are the plan's M1 row for S5. The spike also measures what the plan's dependency table marks "not measured": askama.
+
+### What was built (`spikes/m1/footprint/`, `fusenet-cli.patch`, `scripts/s5_measure.py`, about 130 lines of server)
+
+- **The stack, linked and running.** tokio with 4 worker threads; axum 0.8 with `http1` and `tokio` only, behind a hyper-util accept loop (`TokioTimer`, a header-read timeout, `TowerToHyperService`); rusqlite `bundled` with a database opened in WAL and a row written; reqwest 0.13 with `rustls` and `gzip` and no default features, with a client built; askama 0.16 with one template of one line; serde_json; getrandom 0.4 for a key; futures-util for the SSE stream.
+- **Served.** `/ping` answers `pong`. `/api?mode=version` answers `{"version":"4.5.0","fusenet_version":...}`. `/hello` renders the template. `/events` is one SSE stream of a `tick` event each second with the default keep-alive. No handler does more.
+- **Two binaries from the one `web.rs`.** `footprint/` is a standalone project (its own `[workspace]`, `Cargo.lock` copied from the workspace's so shared crates keep their versions): the stack alone, no engine. `fusenet-cli.patch` adds the same stack to the real `fusenet-cli` behind a feature `serve-spike` and a hidden `serve-spike` subcommand that also builds and holds a `fusenet::Engine`, as `fusenet serve` will. It is applied to a scratch copy of the repository, never to this tree. Built with and without the feature, it gives the growth over today's binary with every shared crate (tokio, rustls, aws-lc-rs, the platform verifier, serde) linked once. A first attempt that linked the engine into the standalone project understated the engine, because the linker drops code nothing calls; the patch route avoids that.
+- **The measurement.** `s5_measure.py` starts a fresh process on a fresh data directory, opens the SSE stream and waits for a tick, sends 200 requests (100 `/ping`, 50 `mode=version`, 50 `/hello`, each on its own connection, each answer checked), waits 2 s, checks the SSE client still gets ticks, and reads `VmRSS`, `RssAnon`, `RssFile`, `VmHWM` and `Threads` from `/proc`.
+
+### Numbers
+
+All builds are `cargo build --release` with the workspace's profile (the defaults: `opt-level` 3, no LTO, 16 codegen units, `panic = unwind`), stripped with GNU `strip` 2.46. `fusenet` is the `fusenet-cli` binary built in this tree at `8e2fa79`'s crates; an identical build of it in the scratch copy has the same size, 8,786,856 bytes.
+
+| Binary (stripped) | Bytes | Over today's `fusenet` |
+| --- | --- | --- |
+| `fusenet`, today (`cargo build --release -p fusenet-cli`) | 8,786,856 | |
+| `fusenet` plus the stack and a held `Engine` (`serve-spike`) | 12,380,984 | **+3,594,128 (+3.59 MB)** |
+| The standalone spike, stack only, no engine | 7,888,168 | not comparable (no engine, no CLI) |
+
+Where the 3.59 MB goes, from builds of the `serve-spike` binary with one part's code removed, in the real binary where TLS is shared (**measured**, one build each; parts are not exactly additive):
+
+| Removed | Binary | Part's cost |
+| --- | --- | --- |
+| rusqlite (bundled SQLite) | 10,266,600 | **2.11 MB** |
+| reqwest (rustls, gzip) | 11,525,432 | **0.86 MB** (the TLS stack is the engine's) |
+| askama (one template) | 12,380,600 | **0.4 KB** (a template is code in the handler; each real one will cost its own) |
+| the rest: axum, hyper, hyper-util, futures-util, serde_json, getrandom, the handlers | | **0.62 MB** |
+
+In the standalone project, where nothing else links TLS, reqwest alone is 4.49 MB (7,888,168 against 3,399,248), SQLite is 2.14 MB (against 5,749,648) and askama 1.4 KB. The research's sample measured the same three crates at +4.84 MB over a base that had TLS, with reqwest alone at +2.30 MB (Rust 1.98, thin LTO, reqwest's `socks` feature on). Here reqwest is +0.86 MB in the real binary. The difference is not traced (**guess**: the LTO setting and `socks`).
+
+Idle memory, after 200 requests, one SSE client connected, 5 runs each, 1 minute load 1.0 to 2.0, governor `powersave`, AC online, battery "Not charging" at 59 % (**measured**, `VmRSS`, KiB):
+
+| Process | `VmRSS` median (range) | `RssAnon` | `RssFile` | Threads |
+| --- | --- | --- | --- | --- |
+| Standalone stack, no engine | **8,284 (8,244 to 8,328)** = 8.1 MiB | 948 | 7,344 | 5 |
+| `fusenet serve-spike` without the engine | 9,404 (9,240 to 9,476) | 1,036 | 8,368 | 5 |
+| `fusenet serve-spike`, `Engine` held and idle | **10,380 (10,248 to 10,520)** = 10.1 MiB | 1,392 | 8,980 | 17 |
+
+`VmHWM` equals `VmRSS` in every run, so memory did not peak during the 200 requests.
+
+### What limits the number
+
+- **Code pages, not heap.** `RssAnon` is 0.9 to 1.4 MB. The other 7.3 to 9.0 MB is file-backed pages of the binary and shared libraries that the process touched (the proportional size is 5.4 to 7.6 MB). So idle RSS follows the binary's size and how much of it the first requests touch, not what the handlers allocate (**inferred** from the split, not tested by shrinking the binary).
+- **The engine adds 1.0 MB and 12 threads.** `Engine::new` starts a rayon post-processing pool of one thread per physical core (`post_threads`, `engine.rs:568`; 12 here), whose stacks are mapped but mostly untouched. The cost in RSS is about 0.4 MB of anonymous memory and 0.6 MB of file pages (`RssAnon` 1,036 to 1,392, `RssFile` 8,368 to 8,980, against the same binary without the engine). The thread count depends on the machine.
+- **The spike is a floor.** It has no real handlers, no templates beyond one line, no tracing, no config, no caches, no indexers and no jobs. The plan's own budget (20 MB idle with 5 indexers and 1 SSE client) is for the finished server; this measures the fixed cost of the stack.
+
+### Verdict against the plan's S5 criteria
+
+| Criterion | Result |
+| --- | --- |
+| Idle RSS under 16 MB after 200 requests with one SSE client | **Passes.** 8.1 MiB without the engine, 10.1 MiB with it. That leaves 5.9 MiB of the 16 MB, which holds the plan's 4 MB for assets and caches |
+| Stripped growth under 6 MB over today's `fusenet` | **Passes.** +3.59 MB, 2.41 MB under the limit |
+
+**S5 passes.** No crate needs cutting. The cut to make first, if later code uses the room, is not a crate: SQLite is 59 % of the growth and is signed off.
+
+### Findings: what the plan needs
+
+1. **Fill the sign-off table's cost column** with the figures above: rusqlite +2.11 MB, reqwest +0.86 MB (TLS shared with the engine), askama 0.4 KB for a one-line template (re-measure at M2 with `/setup`'s real template), and the rest of the stack 0.62 MB, +3.59 MB in all, against the +4.84 MB the research's sample measured (reqwest +2.30 MB there, +0.86 MB here, not traced).
+2. **The axum features are `http1` and `tokio`, and no more.** SSE (`axum::response::sse`), `RawQuery`, `State` and routing built with those two. This repeats S3's finding. `json` is not needed while handlers build their JSON with `serde_json`. The sign-off row for axum can say `http1`, `tokio`.
+3. **The 16 MB idle bound leaves room.** Keep the plan's 16 MB bound for the spike and 20 MB for the finished server; the measured 10.1 MiB with the engine means the server's own state, 5 indexers' caches and the UI assets have about 9.9 MiB of the 20 MB. The M12 `serve-idle` bench re-measures it.
+4. **Say which profile the 6 MB is under.** The figures use the default release profile. `lto = "thin"` or `codegen-units = 1` would shrink both binaries and was not tried.
