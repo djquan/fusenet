@@ -1,7 +1,9 @@
 //! What a running job tells its observers: a progress snapshot and a stream of events.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use fusenet_nzb::FileKind;
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
@@ -33,10 +35,24 @@ pub struct Progress {
     /// How far verification, repair or extraction has come, from 0 to 1. `None` outside those
     /// stages.
     pub stage_fraction: Option<f32>,
+    /// True while the job is queued, downloading or paused in its first download, and false from
+    /// the moment that download is over: through post-processing and any recovery volumes it
+    /// fetches, which also show as [`Downloading`](JobState::Downloading).
+    pub first_pass: bool,
+    /// Bytes read from each server in this run, by the position of the server in
+    /// [`JobHandle::servers`](crate::JobHandle::servers): every answer to a `BODY` request after
+    /// its status line, whether the article arrived, was rejected, or broke off. A resumed job
+    /// starts again at zero, so a caller that keeps totals adds each run's counts.
+    pub server_bytes: Arc<[u64]>,
 }
 
 impl Progress {
-    pub(crate) fn new(state: JobState, bytes_total: u64, segments_total: u32) -> Self {
+    pub(crate) fn new(
+        state: JobState,
+        bytes_total: u64,
+        segments_total: u32,
+        servers: usize,
+    ) -> Self {
         Self {
             state,
             bytes_total,
@@ -47,8 +63,52 @@ impl Progress {
             segments_missing: 0,
             connections_active: 0,
             stage_fraction: None,
+            first_pass: true,
+            server_bytes: vec![0; servers].into(),
         }
     }
+}
+
+/// One file of a job as it stands: what [`JobControl::files`](crate::JobControl::files) lists,
+/// one entry for each file of the NZB, in its order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FileStatus {
+    /// The file's place in the NZB.
+    pub file: FileIndex,
+    /// The name it has, or will have, in the job's directory: what its articles say, else what
+    /// the NZB's subject suggests. PAR2 data may rename it once it is verified.
+    pub name: String,
+    /// What the NZB's name for it suggests it is.
+    pub kind: FileKind,
+    /// Its size in decoded bytes: what its articles declare, else the NZB's estimate.
+    pub bytes: u64,
+    /// Decoded bytes of it on disk.
+    pub bytes_done: u64,
+    /// Its segments: the ones the NZB lists and the numbers it leaves out.
+    pub segments: u32,
+    /// Segments of it on disk.
+    pub segments_done: u32,
+    /// Segments that will not be in it: not fetched, rejected, or left out of the NZB.
+    pub segments_missing: u32,
+    /// Where it is.
+    pub stage: FileStage,
+}
+
+/// Where a file of a job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FileStage {
+    /// The job does not fetch it: a PAR2 recovery volume no repair has asked for yet.
+    Skipped,
+    /// Nothing of it has been asked for.
+    Queued,
+    /// Its segments are being fetched and written.
+    Downloading,
+    /// Every segment of it is settled and the file is in the work directory, holes and all.
+    Done,
+    /// Every segment of it is settled and none arrived, so there is no file.
+    Missing,
 }
 
 /// Something that happened to a job. The events of one job arrive in the order they happened.
@@ -353,9 +413,11 @@ mod tests {
 
     #[test]
     fn a_new_progress_has_done_nothing() {
-        let progress = Progress::new(JobState::Queued, 10, 2);
+        let progress = Progress::new(JobState::Queued, 10, 2, 3);
         assert_eq!((progress.bytes_total, progress.segments_total), (10, 2));
         assert_eq!(progress.bytes_done + u64::from(progress.segments_done), 0);
         assert_eq!(progress.stage_fraction, None);
+        assert_eq!(*progress.server_bytes, [0, 0, 0]);
+        assert!(progress.first_pass);
     }
 }

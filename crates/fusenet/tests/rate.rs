@@ -110,3 +110,70 @@ async fn cancelling_during_the_wait_for_the_limit_returns_at_once() {
         started.elapsed()
     );
 }
+
+/// Decoded bytes per second over the next `window`.
+async fn rate_over(
+    progress: &tokio::sync::watch::Receiver<fusenet::Progress>,
+    window: Duration,
+) -> f64 {
+    let (started, before) = (Instant::now(), progress.borrow().bytes_done);
+    tokio::time::sleep(window).await;
+    (progress.borrow().bytes_done - before) as f64 / started.elapsed().as_secs_f64()
+}
+
+fn near(measured: f64, limit: u64, slack: f64) -> bool {
+    let limit = limit as f64;
+    measured >= limit * (1.0 - slack) && measured <= limit * (1.0 + slack)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_limit_changed_mid_job_holds_within_two_seconds_and_later_jobs_take_it() {
+    let farm = limited(post(32), MIB, 8).await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let first = rate_over(&progress, Duration::from_secs(2)).await;
+    assert!(near(first, MIB, 0.2), "{first} B/s under 1 MiB/s");
+
+    for limit in [4 * MIB, MIB / 2] {
+        farm.engine.set_rate_limit(ByteRate::new(limit));
+        assert_eq!(farm.engine.rate_limit(), ByteRate::new(limit));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let measured = rate_over(&progress, Duration::from_secs(2)).await;
+        println!("rate change test: {measured:.0} B/s two seconds after the limit became {limit}");
+        assert!(
+            near(measured, limit, 0.2),
+            "{measured} B/s under {limit} B/s"
+        );
+    }
+
+    farm.engine.set_rate_limit(None);
+    assert_eq!(farm.engine.rate_limit(), None);
+    let started = Instant::now();
+    patiently(handle.wait()).await.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the rest of the job ran at {:?} with no limit",
+        started.elapsed()
+    );
+    farm.assert_identical();
+
+    farm.engine.set_rate_limit(ByteRate::new(2 * MIB));
+    let options = JobOptions {
+        name: Some("second".into()),
+        ..farm.options()
+    };
+    let mut nzb = farm.nzb();
+    nzb.extend_from_slice(b"\n<!-- second -->\n");
+    let handle = farm.engine.submit(nzb, options).await.unwrap();
+    let progress = handle.progress();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let second = rate_over(&progress, Duration::from_secs(2)).await;
+    assert!(near(second, 2 * MIB, 0.2), "{second} B/s under 2 MiB/s");
+    handle.cancel().await;
+    let _ = patiently(handle.wait()).await;
+}

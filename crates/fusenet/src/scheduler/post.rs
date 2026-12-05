@@ -36,9 +36,8 @@ impl Scheduler {
         }
     }
 
-    /// Runs the processor once on the pool and follows it. The job's caller can still pause and
-    /// cancel meanwhile, but the processor cannot be interrupted: a cancel or a shutdown takes
-    /// effect when it stops.
+    /// Runs the processor once on the pool and follows it. A cancel, a suspend or a shutdown
+    /// meanwhile halts it at its next checkpoint, and takes effect when it stops.
     async fn run_processor(
         &mut self,
         mut processor: PostProcessor,
@@ -64,7 +63,7 @@ impl Scheduler {
                 Some(update) = updates.recv() => self.take_update(update)?,
                 message = self.inbox.recv() => {
                     self.note_while_closing(message);
-                    if self.cancel_requested {
+                    if self.cancel_requested || self.suspend_requested {
                         halted.store(true, Ordering::Relaxed);
                     }
                 }
@@ -83,6 +82,9 @@ impl Scheduler {
             ended.map_err(|error| internal(&format!("post-processing panicked: {error}")))?;
         if self.cancel_requested {
             return Err(Stop::Cancelled);
+        }
+        if self.suspend_requested {
+            return Err(Stop::Suspended);
         }
         if *self.resources.shutdown.borrow() {
             return Err(Stop::Interrupted);

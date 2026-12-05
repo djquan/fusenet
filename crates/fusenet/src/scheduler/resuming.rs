@@ -28,6 +28,7 @@ impl Scheduler {
                 });
                 state.created = true;
                 state.remaining = state.remaining.saturating_sub(1);
+                state.bytes_done += u64::from(kept.len);
                 self.counters.segments_done += 1;
                 self.counters.bytes_done += u64::from(kept.len);
                 self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
