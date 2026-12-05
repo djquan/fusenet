@@ -378,3 +378,81 @@ async fn retry_all_takes_a_failed_fetch_back_to_its_link_and_skips_a_job_whose_n
         "the other stays a failure"
     );
 }
+
+mod mark_as_completed {
+    use std::path::PathBuf;
+
+    use support::sab::nzb as bogus_nzb;
+
+    use super::*;
+
+    fn marked(answer: &Json) {
+        assert_eq!(answer, &Json::parse(r#"{"status":true}"#));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn takes_a_failed_job_out_of_history_and_removes_what_it_kept() {
+        let stack = start("mark-failed", "").await;
+        let id = stack
+            .add_nzb("Never.On.The.Server", &bogus_nzb("never", None), "")
+            .await;
+        let slot = stack.failed(&id).await;
+        let work = PathBuf::from(slot.get("storage").str());
+        assert!(work.is_dir(), "a failed job keeps its files until then");
+
+        let answer = stack
+            .call(&format!("mode=history&name=mark_as_completed&value={id}"))
+            .await;
+        marked(&answer);
+        assert!(
+            !work.exists(),
+            "the incomplete folder is removed, as 4.5.4 does"
+        );
+        assert!(
+            stack.find(&id).await.is_none(),
+            "the default history no longer lists it"
+        );
+        let archive = stack.call("mode=history&archive=1&limit=0").await;
+        let slots = archive.get("history").get("slots").arr();
+        assert_eq!(slots.len(), 1, "{archive:?}");
+        assert_eq!(slots[0].get("nzo_id").str(), id.as_str());
+        assert_eq!(
+            slots[0].get("status").str(),
+            "Failed",
+            "it is still the record of a failure, in the archive"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leaves_a_completed_job_its_folder_and_an_unknown_id_alone_and_says_true() {
+        let stack = start("mark-completed", "").await;
+        mend(&stack);
+        let done = stack.add("Finished.Job").await;
+        stack.completed(&done).await;
+
+        for value in [done.as_str(), "SABnzbd_nzo_nonexistent", "nope", "a,b"] {
+            let answer = stack
+                .call(&format!(
+                    "mode=history&name=mark_as_completed&value={value}"
+                ))
+                .await;
+            marked(&answer);
+        }
+        let kept = stack.completed(&done).await;
+        assert_eq!(kept.get("nzo_id").str(), done.as_str());
+        assert_eq!(tree_hashes(&stack.folder("Finished.Job")), expected(&stack));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_an_id_expects_one_parameter() {
+        let stack = start("mark-no-id", "").await;
+        for query in [
+            "mode=history&name=mark_as_completed",
+            "mode=history&name=mark_as_completed&value=",
+        ] {
+            let answer = stack.call(query).await;
+            assert!(!answer.get("status").bool(), "{answer:?}");
+            assert_eq!(answer.get("error").str(), "expects one parameter");
+        }
+    }
+}

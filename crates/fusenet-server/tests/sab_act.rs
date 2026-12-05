@@ -137,9 +137,12 @@ fn a_history_delete_archives_unless_the_client_says_archive_zero() {
         request("mode=history&name=delete"),
         SabRequest::Error(SabError::NoValue)
     );
-    assert_eq!(
-        request("mode=history&name=mark_as_completed&value=a"),
-        SabRequest::Error(SabError::NotImplemented)
+    assert!(
+        matches!(
+            request("mode=history&name=mark_as_completed&value=a"),
+            SabRequest::Act(_)
+        ),
+        "mark_as_completed is built"
     );
 }
 
