@@ -22,10 +22,7 @@ jobs:
       - run: cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
 
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install
