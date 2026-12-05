@@ -656,6 +656,30 @@ async fn thirty_failures_in_all_refuse_every_address() {
 }
 
 #[tokio::test]
+async fn six_logins_at_once_from_one_address_are_five_tries_and_a_refusal() {
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle-at-once",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let logins: Vec<_> = (0..6)
+        .map(|n| login(&serve, &format!("wrong {n}")))
+        .collect();
+    let source = Some("127.0.4.1".parse().unwrap());
+    let mut statuses: Vec<_> = support::serve::send_together(serve.addr, source, &logins)
+        .await
+        .iter()
+        .map(|response| response.status)
+        .collect();
+    statuses.sort();
+    assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
+}
+
+#[tokio::test]
 async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
     let serve = Serve::start("hash-vs-poll", with_password("")).await;
     let key = serve.key("api_key");
