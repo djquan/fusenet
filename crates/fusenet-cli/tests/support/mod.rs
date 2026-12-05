@@ -11,6 +11,7 @@ pub mod json;
 pub mod origin;
 pub mod sab;
 pub mod serve;
+pub mod sse;
 pub mod stack;
 
 use std::collections::BTreeMap;
