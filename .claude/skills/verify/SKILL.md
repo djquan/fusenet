@@ -105,6 +105,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-newznab-aggregate.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` (the journey starts two more indexers) | [serve-newznab-aggregate](features/serve-newznab-aggregate.md) |
 | `scripts/serve-api-search.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-api-search](features/serve-api-search.md) |
 | `scripts/serve-ui.sh [run]` | `PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" launch.sh --part-size 100000 --serve --serve-news --slow 100000` | [serve-ui](features/serve-ui.md) |
+| `scripts/serve-search-grab.sh [run]` | `PAYLOAD="a.bin:2000000" launch.sh --part-size 100000 --serve --serve-news --serve-indexer --slow 100000` (the journey starts two more indexers) | [serve-search-grab](features/serve-search-grab.md) |
 | `scripts/serve-tier2.sh [run]` | `launch.sh --serve --serve-news` | [serve-tier2](features/serve-tier2.md) |
 | `scripts/serve-prowlarr-reads.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-prowlarr-reads](features/serve-prowlarr-reads.md) |
 

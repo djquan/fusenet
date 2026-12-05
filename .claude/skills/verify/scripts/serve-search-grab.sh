@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Journey: the Search and Indexers pages in a real browser, against the real binary, three fake
+# Newznab indexers and a news server (feature: serve-search-grab, plan M8). Headless Chrome, driven
+# over the DevTools protocol by crates/fusenet-cli/tests/browser/drive.mjs (Node 22, no packages):
+#   - the Search page asks no indexer until a search is made;
+#   - a search over three indexers lists the releases the aggregate API lists, in its order, once
+#     each (one post that two indexers list is the better priority's copy), each with where a grab
+#     would put it;
+#   - an indexer that is rate limited is named above the results with its error, and the others
+#     are still listed;
+#   - one click on Grab adds the job (with the release linked, in the category its number picks),
+#     the row says Queued while the queue is paused, Downloading with a percent once it runs, and
+#     Completed when it is done, and a search afterwards marks the release as Completed;
+#   - the Indexers page lists the three with their health (the held one says until when and why),
+#     and its Test lifts the hold;
+#   - both pages in desktop and phone width, light and dark, are saved as PNGs;
+#   - no CSP violation or script error on either page.
+# A machine with no Chrome or no Node 22 says SKIP. Needs:
+#   PAYLOAD="a.bin:2000000" scripts/launch.sh --part-size 100000 --serve --serve-news --serve-indexer --slow 100000
+# (four connections of 100 kB/s each: the file is 5 s of downloading, so the row is seen to run).
+# Writes evidence/serve-search-grab/ in the run directory: result.txt, the screenshots
+# search-<desktop|phone>-<light|dark>.png and indexers-<desktop|phone>-<light|dark>.png, browser.txt.
+#
+# usage: scripts/serve-search-grab.sh [run-dir]
+set -uo pipefail
+here=$(dirname "$0")
+. "$here/common.sh"
+. "$here/browser.sh"
+use_run "${1:-}"
+begin serve-search-grab
+
+"$here/doctor.sh" "$RUN" > "$RUN/evidence/doctor-before-serve-search-grab.txt" 2>&1
+expect "doctor passes before driving" test $? -eq 0
+[ "$WEB_PORT" != 0 ] && [ "${INDEXER_PORT:-0}" != 0 ] || { echo "launch with --serve --serve-news --serve-indexer" >&2; exit 2; }
+
+d=$RUN/evidence/serve-search-grab
+mkdir -p "$d"
+if ! browser_start 1280 800 light 2> "$d/browser-start.txt"; then
+  echo "SKIP  there is no browser to drive: $(cat "$d/browser-start.txt")" | tee -a "$RESULT"
+  finish
+fi
+extra=()
+trap 'browser_stop; kill "${extra[@]}" 2> /dev/null' EXIT
+echo "browser: $BROWSER_VERSION" > "$d/browser.txt"
+
+full=$(web_key)
+password=journey-password-2
+printf '%s\n' "$password" | "$FUSENET" auth set-password --config "$WEB_DIR/config.toml" > "$d/set-password.txt" 2>&1
+expect "auth set-password sets the password of the running server" grep -q 'running server reloaded' "$d/set-password.txt"
+
+# --- two more indexers, started here and listed in the config the server rereads
+add_indexer() { # ID NAME SHOW TVDB RELEASES NEWEST PRIORITY
+  local id=$1 name=$2 show=$3 tvdb=$4 releases=$5 newest=$6 priority=$7 port
+  : > "$RUN/indexer-$id.faults"
+  : > "$RUN/indexer-$id.requests"
+  nohup "$INDEXER" --nzb "$RUN/post.nzb" --api-key "verify-ui-$id-key-0123456789abcdef0123" \
+    --show "$show" --tvdb "$tvdb" --releases "$releases" --newest "$newest" \
+    --faults-file "$RUN/indexer-$id.faults" --requests-file "$RUN/indexer-$id.requests" \
+    > "$RUN/indexer-$id.out" 2> "$RUN/indexer-$id.err" &
+  extra+=($!)
+  disown
+  for _ in $(seq 100); do grep -q '^listening ' "$RUN/indexer-$id.out" && break; sleep 0.1; done
+  port=$(sed -n 's/^listening .*:\([0-9]*\)$/\1/p' "$RUN/indexer-$id.out")
+  echo "http://127.0.0.1:$port" > "$RUN/indexer-$id.url"
+  {
+    echo
+    echo "[[indexer]]"
+    echo "id = $id"
+    echo "name = \"$name\""
+    echo "url = \"http://127.0.0.1:$port\""
+    echo "api_key = \"verify-ui-$id-key-0123456789abcdef0123\""
+    echo "allow_private = true"
+    echo "priority = $priority"
+  } >> "$WEB_DIR/config.toml"
+}
+add_indexer 4 Other Other 5555 6 1699998200 25
+add_indexer 5 Dup Show 81189 3 1700000000 10
+reload=$(curl -s -m 20 -X POST -H "X-Api-Key: $full" "$WEB_URL/native/v1/reload")
+expect "the server rereads its config with the two new indexers" test "$reload" = '{"reloaded":true}'
+
+requests_of() { echo "$RUN/indexer-$1.requests"; }
+all_synced() {
+  indexer_synced
+  for id in 4 5; do indexer_synced "$(cat "$RUN/indexer-$id.url")" "$(requests_of "$id")"; done
+}
+searches() { all_synced; grep -c '^search ' "${1:-$INDEXER_REQUESTS}"; }
+row_of() { # SELECTOR-OF-TITLE: the row whose title contains the text, as an expression
+  echo "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('[data-f=title]').textContent.includes('$1'))"
+}
+mark_of() { b_eval "$(row_of "$1")?.querySelector('[data-f=mark]')?.textContent ?? ''"; }
+dom_titles() { b_eval "Array.from(document.querySelectorAll('#results [data-f=title]')).map((e) => e.textContent).join('\n')"; }
+
+# --- the login form
+expect "the login page loads" b_goto "$WEB_URL/login"
+b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
+expect "the right password lands on the Queue page" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Queue'" 15
+
+# --- the empty Search page asks nobody
+expect "the Search page loads" b_goto "$WEB_URL/search"
+expect "it has the form, and its title is Search - fusenet" test "$(b_eval "document.title + ' ' + (document.querySelector('#search-form [name=q]') !== null)")" = 'Search - fusenet true'
+expect "it says that a grab into tv shows in Sonarr's queue" \
+  test "$(b_eval "document.querySelector('.category-note').textContent.includes(\"Sonarr's queue\")")" = true
+expect "it has no result, and no indexer was asked anything" \
+  test "$(b_eval "document.querySelectorAll('#results li.result').length")|$(searches)|$(searches "$(requests_of 4)")|$(searches "$(requests_of 5)")" = '0|0|0|0'
+
+# --- a search over three indexers
+b_eval "document.querySelector('#search-form [name=q]').value = ''; document.querySelector('#search-form').requestSubmit(); true" > /dev/null
+expect "the newest releases of three indexers are listed: 8 of Show (3 of them folded) and 6 of Other" \
+  b_wait "document.querySelectorAll('#results li.result').length === 14" 30
+curl -s -m 30 -H "X-Api-Key: $full" "$WEB_URL/api/v1/search?type=search" | jq -r '.[].title' > "$d/api-titles.txt"
+dom_titles > "$d/page-titles.txt"
+expect "they are the releases of the API's search, in its order, each once" cmp -s "$d/api-titles.txt" "$d/page-titles.txt"
+expect "the 3 posts that two indexers list are the copies of Dup, the better priority" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('[data-f=indexer]').textContent === 'Dup').length")" = 3
+expect "each row says where a grab would put it: tv" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#results [data-f=lands]')).every((e) => e.textContent === 'tv')")" = true
+expect "each has a size, an age and a Grab button, and no mark" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).every((li) => li.querySelector('[data-f=size]').textContent.endsWith('B') && li.querySelector('[data-f=age]').textContent !== '' && li.querySelector('button[data-grab]') !== null && li.querySelector('[data-f=mark]') === null)")" = true
+expect "no link of the page carries an indexer key" \
+  test "$(b_eval "Array.from(document.querySelectorAll('a')).filter((a) => a.href.includes('verify-')).length")" = 0
+
+# --- an indexer that is rate limited is named, and the others are still listed
+echo '--rate-limit 30' > "$RUN/indexer-4.faults"
+all_synced
+b_goto "$WEB_URL/search?type=search&q=S01E02" > /dev/null
+expect "with Other rate limited the page lists the Show release of episode 2" b_wait "document.querySelectorAll('#results li.result').length === 1" 30
+expect "and a note names Other and its error" \
+  test "$(b_eval "(document.querySelector('#search-notes p[data-indexer=\"4\"]')?.textContent ?? '').startsWith('Other:') && document.querySelector('#search-notes p[data-indexer=\"4\"]').textContent.toLowerCase().includes('limit')")" = true
+
+# --- one click: Queued while the queue is paused, Downloading, Completed
+sab 'mode=pause' > /dev/null
+b_eval "$(row_of 'Show.S01E02').querySelector('button[data-grab]').click(); true" > /dev/null
+expect "the row says Queued after one click (the queue is paused)" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Queued'" 20
+expect "and the Grab button is gone from it" test "$(b_eval "$(row_of 'Show.S01E02').querySelector('button[data-grab]') === null")" = true
+title=$(b_eval "$(row_of 'Show.S01E02').querySelector('[data-f=title]').textContent")
+id=$(sab 'mode=queue' | jq -r --arg title "$title" '.queue.slots[] | select(.filename == $title) | .nzo_id')
+expect "the API's queue has the job, named for the release, in the category tv" \
+  test "$(sab 'mode=queue' | jq -r --arg id "$id" '.queue.slots[] | select(.nzo_id == $id) | .cat + " " + .status')" = 'tv Queued'
+expect "the job names its release and its door: the UI" \
+  test "$(db "SELECT release_indexer || '|' || release_title || '|' || grab_origin || '|' || source FROM job WHERE nzo_id = '$id'")" = "Dup|$title|ui|grab"
+
+# --- the screenshots, with a job queued and an indexer held
+shots=$d
+shoot() { # PAGE: the page's four screenshots
+  b_viewport 1280 800 > /dev/null
+  b_scheme light > /dev/null
+  b_shot "$shots/$1-desktop-light.png" > /dev/null
+  b_scheme dark > /dev/null
+  b_shot "$shots/$1-desktop-dark.png" > /dev/null
+  b_viewport 390 844 true > /dev/null
+  b_shot "$shots/$1-phone-dark.png" > /dev/null
+  b_scheme light > /dev/null
+  b_shot "$shots/$1-phone-light.png" > /dev/null
+  b_viewport 1280 800 > /dev/null
+}
+shoot search
+expect "the four screenshots of the Search page were written" test "$(ls "$shots"/search-*.png | wc -l)" = 4
+
+sab 'mode=resume' > /dev/null
+expect "the row says Downloading once the queue runs" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Downloading'" 30
+expect "with a percent beside it" b_wait "($(row_of 'Show.S01E02')?.querySelector('[data-f=pct]')?.textContent ?? '').endsWith('%')" 30
+expect "the row says Completed when the job is done" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Completed'" 90
+expect "and the API's history agrees" test "$(sab 'mode=history&limit=5' | jq -r --arg id "$id" '.history.slots[] | select(.nzo_id == $id) | .status')" = Completed
+expect "a row that is done no longer asks the server" test "$(b_eval "document.querySelector('#state-' + $(row_of 'Show.S01E02').id.slice(8)).hasAttribute('hx-trigger')")" = false
+
+# --- the same search again marks it
+: > "$RUN/indexer-4.faults"
+all_synced
+b_goto "$WEB_URL/search?type=search&q=Show" > /dev/null
+expect "a later search lists Show again, and the release is marked Completed with no Grab button" \
+  b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Completed' && $(row_of 'Show.S01E02').querySelector('button[data-grab]') === null" 30
+expect "every other release of Show still offers its Grab" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('button[data-grab]') !== null).length")" = 7
+
+# --- the Indexers page
+echo '--rate-limit 30' > "$RUN/indexer-4.faults"
+all_synced
+b_goto "$WEB_URL/search?type=search&q=S01E03" > /dev/null
+b_wait "document.querySelectorAll('#search-notes p').length === 1" 30 > /dev/null
+b_goto "$WEB_URL/indexers" > /dev/null
+expect "the Indexers page lists the three indexers in the order of the file" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#indexers li.indexer')).map((li) => li.id).join(' ')")" = 'indexer-3 indexer-4 indexer-5'
+expect "Fake and Dup are Working" \
+  test "$(b_eval "['3', '5'].map((id) => document.querySelector('#indexer-' + id + ' [data-f=status]').textContent).join(' ')")" = 'Working Working'
+expect "Other is Held, with the error that held it" \
+  test "$(b_eval "document.querySelector('#indexer-4 [data-f=status]').textContent.startsWith('Held') && document.querySelector('#indexer-4 [data-f=error]').textContent.length > 0")" = true
+expect "no key is on the page, and each key field holds the mask" \
+  test "$(b_eval "document.body.innerHTML.includes('verify-') + ' ' + Array.from(document.querySelectorAll('input[name=api_key]')).filter((e) => e.value === '**********').length")" = 'false 3'
+expect "Allow private address comes with its warning" \
+  test "$(b_eval "document.querySelector('.indexer-warning').textContent.includes('your own network')")" = true
+shoot indexers
+expect "the four screenshots of the Indexers page were written" test "$(ls "$shots"/indexers-*.png | wc -l)" = 4
+
+: > "$RUN/indexer-4.faults"
+all_synced
+b_click "#indexer-4 button[data-act=test]" > /dev/null
+expect "Test lifts the hold: Other is Working, and the row says what it offers" \
+  b_wait "document.querySelector('#indexer-4 [data-f=status]').textContent === 'Working' && document.querySelector('#indexer-4 [data-f=result]').textContent.includes('offers')" 30
+
+# --- nothing went wrong in the page
+b_problems > "$d/problems.json"
+expect "no CSP violation in either page" test "$(jq -c .csp "$d/problems.json")" = '[]'
+expect "no script error in either page" test "$(jq -c .errors "$d/problems.json")" = '[]'
+expect "no indexer key is in a log, an output or a database page of the server" \
+  sh -c "! grep -rqF -e 'verify-ui-' -e '$INDEXER_KEY' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"
+finish
