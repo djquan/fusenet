@@ -395,6 +395,78 @@ mod tests {
     }
 
     #[test]
+    fn every_parameter_of_a_notification_service_in_a_test_request_is_blanked() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=test_pushover&pushover_token=azGDORePK8&pushover_userkey=uQiRzpo4DX&pushover_device=phone&apikey=k",
+                "GET /api?mode=test_pushover&pushover_token=***&pushover_userkey=***&pushover_device=***&apikey=***",
+            ),
+            (
+                "GET /api?prowl_apikey=0123abcd&mode=test_prowl",
+                "GET /api?prowl_apikey=***&mode=test_prowl",
+            ),
+            (
+                "GET /api?mode=test_pushbullet&pushbullet_apikey=o.abcdef&pushbullet_device=d",
+                "GET /api?mode=test_pushbullet&pushbullet_apikey=***&pushbullet_device=***",
+            ),
+            (
+                "GET /api?mode=test_apprise&apprise_urls=pover%3A%2F%2Fuser%40token",
+                "GET /api?mode=test_apprise&apprise_urls=***",
+            ),
+            (
+                "GET /api?mode=test_nscript&nscript_script=notify.sh&nscript_parameters=a%20b",
+                "GET /api?mode=test_nscript&nscript_script=***&nscript_parameters=***",
+            ),
+            (
+                "GET /api?mode=test_email&email_server=smtp.x:587&email_to=a%40b&email_from=c%40d&email_account=me&email_pwd=hunter22",
+                "GET /api?mode=test_email&email_server=***&email_to=***&email_from=***&email_account=***&email_pwd=***",
+            ),
+            (
+                "GET /sabnzbd/api?MODE=TEST_PROWL&Prowl_ApiKey=abc",
+                "GET /sabnzbd/api?MODE=TEST_PROWL&Prowl_ApiKey=***",
+            ),
+            (
+                r#"uri="/api?mode=test_pushover&pushover_token=abc&x=1" status=200"#,
+                r#"uri="/api?mode=test_pushover&pushover_token=***&x=1" status=200"#,
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn what_a_test_request_carries_that_is_not_a_notification_setting_stays() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=test_email&email_to=&host=smtp.x&output=json",
+                "GET /api?mode=test_email&email_to=&host=smtp.x&output=json",
+            ),
+            (
+                "GET /api?mode=test_pushover&xpushover_token=abc&my_email_pwd=abc&pushover=abc",
+                "GET /api?mode=test_pushover&xpushover_token=abc&my_email_pwd=abc&pushover=abc",
+            ),
+            (
+                "GET /api?mode=config&name=test_server&host=news.example.com&username=me&password=hunter22&connections=2",
+                "GET /api?mode=config&name=test_server&host=news.example.com&username=me&password=***&connections=2",
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_notification_parameter_of_any_other_request_is_not_blanked() {
+        for line in [
+            "GET /api?mode=queue&email_pwd=abc&pushover_token=abc",
+            "GET /api?mode=get_config&section=pushover&keyword=pushover_token",
+            "GET /api?mode=test&prowl_apikey=abc",
+            "GET /api?name=test_prowl&prowl_apikey=abc",
+        ] {
+            assert_eq!(blank_named(line), line, "{line}");
+        }
+    }
+
+    #[test]
     fn a_value_parameter_of_any_other_request_is_not_blanked() {
         for line in [
             "GET /api?mode=queue&value=3",

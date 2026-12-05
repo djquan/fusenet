@@ -1,0 +1,355 @@
+//! `config&name=create_backup` against the running binary: one directory under
+//! `<data_dir>/backups/` with a copy of the database, the settings file and `secrets.toml` when
+//! there is one, the modes of a thing that holds secrets, the answer 4.5.4 gives (the path, or
+//! `false` when it failed), and several at once.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use fusenet_server::store::{DataDirLock, Store};
+use support::config_edit::{call, call_with};
+use support::sab::{nzb, upload};
+use support::serve::{Opts, Serve, config_text, is_root};
+
+const KEYS_IN_SECRETS: &str = "api_key_env = \"FUSENET_TEST_API_KEY\"\n";
+const FAILED: &str = r#"{"value":{"result":false,"message":false}}"#;
+
+/// A server whose full key is kept in `secrets.toml` (its variable is not set), with a job added.
+async fn start(name: &str) -> Serve {
+    let serve = Serve::start(
+        name,
+        Opts {
+            config: Some(config_text(&format!("# my notes\n{KEYS_IN_SECRETS}"))),
+            verbose: 1,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let added = upload(
+        &serve,
+        "mode=addfile&nzbname=Show.One",
+        &serve.key("nzb_key"),
+        &[("name", "Show.One.nzb", &nzb("backup-one", None))],
+    )
+    .await;
+    assert!(added.get("status").bool(), "{added:?}");
+    serve
+}
+
+fn backups(serve: &Serve) -> PathBuf {
+    serve.data_dir().join("backups")
+}
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The directory a successful answer names.
+fn made(answer: &str) -> PathBuf {
+    let json = support::json::Json::parse(answer);
+    assert!(json.get("value").get("result").bool(), "{answer}");
+    PathBuf::from(json.get("value").get("message").str())
+}
+
+/// The seconds after the epoch that a backup's name says: `fusenet-<version>-YYYY.MM.DD_HH.MM.SS`
+/// with an optional `-<n>`.
+fn stamped(name: &str) -> (String, i64) {
+    let rest = name.strip_prefix("fusenet-").unwrap();
+    let (version, stamp) = rest.split_once('-').unwrap();
+    let stamp = stamp.split('-').next().unwrap();
+    let (date, time) = stamp.split_once('_').unwrap();
+    let number = |text: &str| -> Vec<i64> { text.split('.').map(|n| n.parse().unwrap()).collect() };
+    let (d, t) = (number(date), number(time));
+    // Days from 1970-01-01 of a civil date (Howard Hinnant's algorithm).
+    let (y, m, day) = (d[0] - i64::from(d[1] <= 2), d[1], d[2]);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    (
+        version.to_owned(),
+        days * 86_400 + t[0] * 3600 + t[1] * 60 + t[2],
+    )
+}
+
+fn now() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_backup_is_a_directory_with_the_database_the_settings_and_the_secrets_and_its_path_is_the_answer()
+ {
+    let serve = start("backup-one").await;
+    let before = now();
+    let answer = call(&serve, "mode=config&name=create_backup").await;
+    let after = now();
+    assert_eq!(answer.status, 200);
+    assert_eq!(
+        answer.header("content-type"),
+        Some("application/json;charset=UTF-8")
+    );
+    let dir = made(&answer.text());
+    assert_eq!(
+        answer.text(),
+        format!(
+            r#"{{"value":{{"result":true,"message":{:?}}}}}"#,
+            dir.to_str().unwrap()
+        ),
+        "the answer holds the path and nothing else"
+    );
+    assert!(dir.is_absolute());
+    assert_eq!(dir.parent().unwrap(), backups(&serve));
+    let (version, at) = stamped(dir.file_name().unwrap().to_str().unwrap());
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert!(
+        (before..=after + 1).contains(&at),
+        "{at} not in {before}..{after}"
+    );
+    assert_eq!(names(&dir), ["config.toml", "fusenet.db", "secrets.toml"]);
+    assert_eq!(
+        names(&backups(&serve)),
+        [dir.file_name().unwrap().to_str().unwrap()]
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        std::fs::read_to_string(&serve.config).unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("secrets.toml")).unwrap(),
+        std::fs::read_to_string(serve.data_dir().join("secrets.toml")).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn the_directories_are_0700_and_the_files_0600() {
+    let serve = start("backup-modes").await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    assert_eq!(mode(&backups(&serve)), 0o700);
+    assert_eq!(mode(&dir), 0o700);
+    for file in ["config.toml", "fusenet.db", "secrets.toml"] {
+        assert_eq!(mode(&dir.join(file)), 0o600, "{file}");
+    }
+}
+
+#[tokio::test]
+async fn the_database_copy_opens_with_the_store_and_holds_the_job() {
+    let serve = start("backup-db").await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let restored = serve.scratch.root.join("restored");
+    std::fs::create_dir_all(&restored).unwrap();
+    std::fs::copy(dir.join("fusenet.db"), restored.join("fusenet.db")).unwrap();
+    let store = Store::open(DataDirLock::acquire(&restored).unwrap()).unwrap();
+    let queue = store.queue(0, 10).await.unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].name, "Show.One");
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn in_xml_the_answer_is_a_value_with_a_result_and_a_message() {
+    let serve = start("backup-xml").await;
+    let key = serve.key("api_key");
+    let answer = serve
+        .get(&format!(
+            "/api?mode=config&name=create_backup&apikey={key}&output=xml"
+        ))
+        .await;
+    assert_eq!(answer.status, 200);
+    let text = answer.text();
+    let dir = names(&backups(&serve));
+    assert_eq!(dir.len(), 1);
+    assert_eq!(
+        text,
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<value><result>True</result>\n<message>{}</message>\n</value>\n\n",
+            backups(&serve).join(&dir[0]).display()
+        )
+    );
+}
+
+#[tokio::test]
+async fn only_the_full_key_may_ask_and_a_refusal_makes_no_backup() {
+    let serve = start("backup-keys").await;
+    for key in [
+        serve.key("nzb_key"),
+        serve.key("feed_key"),
+        "wrong".to_owned(),
+    ] {
+        let response = call_with(&serve, "mode=config&name=create_backup", &key).await;
+        assert_eq!(
+            (response.status, response.text().as_str()),
+            (403, "API Key Incorrect")
+        );
+    }
+    let none = serve
+        .get("/api?mode=config&name=create_backup&output=json")
+        .await;
+    assert_eq!(
+        (none.status, none.text().as_str()),
+        (403, "API Key Required")
+    );
+    assert!(!backups(&serve).exists(), "nothing was made");
+}
+
+#[tokio::test]
+async fn a_request_cannot_say_where_the_backup_goes() {
+    let serve = start("backup-where").await;
+    let elsewhere = serve.scratch.root.join("elsewhere");
+    let answer = call(
+        &serve,
+        &format!(
+            "mode=config&name=create_backup&value={0}&dir={0}&backup_dir={0}",
+            elsewhere.display()
+        ),
+    )
+    .await;
+    let dir = made(&answer.text());
+    assert_eq!(dir.parent().unwrap(), backups(&serve));
+    assert!(!elsewhere.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn several_at_once_are_several_complete_directories() {
+    let serve = start("backup-many").await;
+    let serve = std::sync::Arc::new(serve);
+    let mut tasks = Vec::new();
+    for _ in 0..6 {
+        let serve = std::sync::Arc::clone(&serve);
+        tasks.push(tokio::spawn(async move {
+            call(&serve, "mode=config&name=create_backup").await.text()
+        }));
+    }
+    let mut dirs = Vec::new();
+    for task in tasks {
+        dirs.push(made(&task.await.unwrap()));
+    }
+    dirs.sort();
+    dirs.dedup();
+    assert_eq!(dirs.len(), 6, "{dirs:?}");
+    let stems: Vec<(String, i64)> = dirs
+        .iter()
+        .map(|dir| stamped(dir.file_name().unwrap().to_str().unwrap()))
+        .collect();
+    let first = stems[0].1;
+    assert!(
+        stems.iter().filter(|(_, at)| *at == first).count() >= 2
+            || stems.iter().filter(|(_, at)| *at == first + 1).count() >= 2,
+        "six requests in a few milliseconds share a second: {dirs:?}"
+    );
+    for dir in &dirs {
+        assert_eq!(
+            names(dir),
+            ["config.toml", "fusenet.db", "secrets.toml"],
+            "{dir:?}"
+        );
+        assert_eq!(mode(dir), 0o700);
+    }
+    assert_eq!(names(&backups(&serve)).len(), 6);
+}
+
+#[tokio::test]
+async fn a_backup_that_cannot_be_made_answers_false_and_leaves_no_directory_and_the_server_goes_on()
+{
+    if is_root() {
+        eprintln!("skipped: root can write a read-only directory");
+        return;
+    }
+    let serve = start("backup-fails").await;
+    let first = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let dir = backups(&serve);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+    let failed = call(&serve, "mode=config&name=create_backup").await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((failed.status, failed.text().as_str()), (200, FAILED));
+    assert_eq!(names(&dir), [first.file_name().unwrap().to_str().unwrap()]);
+
+    let queue = call(&serve, "mode=queue").await;
+    assert_eq!(queue.status, 200);
+    assert_eq!(
+        queue.json().get("queue").get("noofslots").uint(),
+        1,
+        "the server is as it was"
+    );
+    assert!(
+        serve.log().contains("the backup could not be made"),
+        "the log says it: {}",
+        serve.log()
+    );
+    let again = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    assert!(
+        again.join("fusenet.db").exists(),
+        "and it can be asked again"
+    );
+}
+
+#[tokio::test]
+async fn in_xml_a_failed_backup_is_false_twice() {
+    if is_root() {
+        eprintln!("skipped: root can write a read-only directory");
+        return;
+    }
+    let serve = start("backup-fails-xml").await;
+    call(&serve, "mode=config&name=create_backup").await;
+    let dir = backups(&serve);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let key = serve.key("api_key");
+    let failed = serve
+        .get(&format!(
+            "/api?mode=config&name=create_backup&apikey={key}&output=xml"
+        ))
+        .await;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        failed.text(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<value><result>False</result>\n<message>False</message>\n</value>\n\n"
+    );
+}
+
+#[tokio::test]
+async fn neither_the_answer_nor_the_log_holds_a_key_and_the_backup_is_where_they_are() {
+    let serve = start("backup-secrets").await;
+    let keys = ["api_key", "nzb_key", "feed_key"].map(|name| serve.key(name));
+    let answer = call(&serve, "mode=config&name=create_backup").await;
+    let dir = made(&answer.text());
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let everything = format!(
+        "{}\n{}\n{}",
+        answer.text(),
+        serve.log(),
+        serve.stderr_text()
+    );
+    for key in &keys {
+        assert!(!everything.contains(key.as_str()), "{key}");
+    }
+    let secrets = std::fs::read_to_string(dir.join("secrets.toml")).unwrap();
+    let config = std::fs::read_to_string(dir.join("config.toml")).unwrap();
+    for key in &keys {
+        assert!(
+            secrets.contains(key.as_str()) || config.contains(key.as_str()),
+            "the backup holds {key}"
+        );
+    }
+}

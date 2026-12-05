@@ -195,18 +195,12 @@ pub const REPLAYED_M9: &[&str] = &[
 ];
 
 /// The recorded requests that M11 builds so far, the Tier 3 modes of the plan's table, which no
-/// surveyed client uses: `set_config_default`. They need a dispatcher and a settings file, so only
-/// the running binary replays them (`fusenet-cli/tests/sab_conformance_m11.rs`). A lane that
-/// builds the answer of a recording in [`NOT_YET`] moves its name here, in the same commit as its
-/// scenario in that file.
-pub const REPLAYED_M11: &[&str] = &["set_config_default"];
-
-/// The recordings that M11 owns and no lane has built: `browse`, the two refusals and the
-/// rotation of `config&name=set_apikey` and the old key after it, `eval_sort`, `gc_stats`,
-/// `qstatus`, `rss_now`, `showlog`, `shutdown` and `watched_now`. The list says what is left, and
-/// it is empty when M11 is done. A name is in this list or in a `REPLAYED*` one, never in both.
-pub const NOT_YET: &[&str] = &[
-    "browse",
+/// surveyed client uses: `set_config_default`, the refusal and the rotation of
+/// `config&name=set_apikey` and the old key after it, `eval_sort`, `gc_stats`, `qstatus` and
+/// `rss_now`. They need a dispatcher and a settings file, so only the running binary replays them
+/// (`fusenet-cli/tests/sab_conformance_m11.rs`). A lane that builds the answer of a recording in
+/// [`NOT_YET`] moves its name here, in the same commit as its scenario in that file.
+pub const REPLAYED_M11: &[&str] = &[
     "config_set_apikey_refused",
     "config_set_apikey_rotates",
     "eval_sort",
@@ -214,10 +208,13 @@ pub const NOT_YET: &[&str] = &[
     "old_key_after_rotation",
     "qstatus",
     "rss_now",
-    "showlog_head",
-    "shutdown",
-    "watched_now",
+    "set_config_default",
 ];
+
+/// The recordings that M11 owns and no lane has built: `browse`, `showlog`, `shutdown` and
+/// `watched_now`. The list says what is left, and it is empty when M11 is done. A name is in this
+/// list or in a `REPLAYED*` one, never in both.
+pub const NOT_YET: &[&str] = &["browse", "showlog_head", "shutdown", "watched_now"];
 
 /// Every list of recordings: each fixture is in exactly one, with the name of the list.
 pub const LISTS: [(&str, &[&str]); 7] = [

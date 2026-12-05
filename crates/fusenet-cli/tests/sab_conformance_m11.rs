@@ -34,6 +34,13 @@ use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use kit::replay;
 use support::{PASSWORD, USER, files_source};
 
+/// The recordings that change the key, in the order the recording made them.
+const ROTATION: [&str; 3] = [
+    "config_set_apikey_refused",
+    "config_set_apikey_rotates",
+    "old_key_after_rotation",
+];
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_purpose_through_the_binary()
  {
@@ -46,14 +53,32 @@ async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_pu
     .unwrap();
     let serve = start(&news, "").await;
 
+    // The rotation changes the key every other request is sent with, so it goes last: the NZB key
+    // is refused first, the key is rotated, and the recorded old key, which the replay swaps for
+    // the key the server started with, is refused after it. The swap reads the key the server had
+    // at its start, so no other recording is affected by where the rotation is.
+    let (rotation, rest): (Vec<_>, Vec<_>) = replay::selected_m11()
+        .into_iter()
+        .partition(|(fixture, _)| ROTATION.contains(&fixture.name.as_str()));
     let mut answers = BTreeMap::new();
-    for (fixture, request) in replay::selected_m11() {
+    for (fixture, request) in rest {
         // The state a recording needs goes here, from its name, before its request is sent.
-        // `set_config_default` asks for a key that 4.5.4 does not have, so it needs none.
+        // `set_config_default` asks for a key that 4.5.4 does not have, so it needs none, and the
+        // others need nothing of the server's.
         let swaps = Swaps::default();
         answers.insert(
             fixture.name.clone(),
             answer_with(&serve, &swaps, &request).await,
+        );
+    }
+    for name in ROTATION {
+        let (fixture, request) = rotation
+            .iter()
+            .find(|(fixture, _)| fixture.name == name)
+            .unwrap();
+        answers.insert(
+            fixture.name.clone(),
+            answer_with(&serve, &Swaps::default(), request).await,
         );
     }
     replay::judge_m11(&answers).assert_clean("through the binary, M11");
