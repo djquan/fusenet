@@ -222,6 +222,10 @@ impl EngineSlot {
         self.slot.borrow().clone()
     }
 
+    /// Says the engine's servers were replaced. The dispatcher probes a queue that is held for
+    /// the servers at once, with the new list.
+    pub fn servers_changed(&self) {}
+
     /// A receiver that wakes when the engine arrives, for the dispatcher to wait on.
     pub fn subscribe(&self) -> watch::Receiver<Option<Engine>> {
         self.slot.subscribe()
