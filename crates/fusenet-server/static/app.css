@@ -1332,6 +1332,8 @@ textarea:focus-visible {
   .entry-name {
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+}
 
 /* Settings and System: forms and facts in the same rules-not-cards vocabulary as the Queue. A
    section is a rule with a heading over it; the lit fuse is reused for how full a disk is. */
