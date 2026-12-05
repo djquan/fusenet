@@ -26,6 +26,8 @@ mod handle;
 mod hold;
 mod reconcile;
 mod remove;
+#[cfg(test)]
+mod tests;
 mod timing;
 
 use std::path::PathBuf;

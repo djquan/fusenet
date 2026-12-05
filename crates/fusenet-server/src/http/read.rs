@@ -91,7 +91,7 @@ pub async fn history(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -137,7 +137,8 @@ mod tests {
         id
     }
 
-    async fn history_of(store: &Store) -> Value {
+    /// The history answer to `query`, as JSON.
+    pub(crate) async fn history_of(store: &Store, query: &str, live: &LiveProgress) -> Value {
         let settings = Settings::parse("").unwrap();
         let status = StatusInput {
             uptime: Duration::ZERO,
@@ -158,12 +159,9 @@ mod tests {
             config_file: Path::new("/data/config.toml"),
             status: &status,
         };
-        // What Sonarr, Radarr and Lidarr ask for (`Sabnzbd.GetItems`).
-        let params = Params::from_query(Some("start=0&limit=60&category=movies"));
+        let params = Params::from_query(Some(query));
         let request = HistoryRequest::parse(&SabParams::new(&params));
-        let answer = history(store, &facts, &request, &LiveProgress::default())
-            .await
-            .unwrap();
+        let answer = history(store, &facts, &request, live).await.unwrap();
         serde_json::from_slice(answer.body()).unwrap()
     }
 
@@ -186,7 +184,9 @@ mod tests {
             });
             let mut reading = tokio::spawn({
                 let store = store.clone();
-                async move { history_of(&store).await }
+                // What Sonarr, Radarr and Lidarr ask for (`Sabnzbd.GetItems`).
+                let query = "start=0&limit=60&category=movies";
+                async move { history_of(&store, query, &LiveProgress::default()).await }
             });
             let (mut read, mut completed) = (0, false);
             let answer = loop {
