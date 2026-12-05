@@ -116,6 +116,7 @@ pub(crate) fn publish_results(
                 if let Err(error) = work.record_placed(&result.relative) {
                     tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
                 }
+                crash_point!("mid_publish");
             }
             ours.push(to.clone());
             Ok(())

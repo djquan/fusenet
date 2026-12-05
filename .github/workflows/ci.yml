@@ -27,6 +27,7 @@ jobs:
       - run: rustup toolchain install
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
+      - run: cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -36,6 +37,7 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - run: cargo test --workspace
+      - run: cargo test -p fusenet --features crash-points --test crash
 
   bench:
     runs-on: ubuntu-latest

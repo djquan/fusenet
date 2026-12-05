@@ -95,8 +95,9 @@ impl std::fmt::Debug for Engine {
 
 impl Engine {
     /// Checks the configuration and prepares the servers. Nothing connects yet.
-    pub fn new(config: Config) -> Result<Engine, ConfigError> {
+    pub fn new(mut config: Config) -> Result<Engine, ConfigError> {
         config.validate()?;
+        config.tuning = crate::crash::tuned(config.tuning);
         let mut servers = Vec::with_capacity(config.servers.len());
         for (position, server) in config.servers.iter().enumerate() {
             let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
@@ -481,6 +482,9 @@ impl Engine {
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
+    ///
+    /// Connections are closed at once, without waiting for the articles in flight, so a rerun
+    /// fetches those again and nothing else that was written.
     pub async fn shutdown(self) {
         self.inner.shutdown.send_replace(true);
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));

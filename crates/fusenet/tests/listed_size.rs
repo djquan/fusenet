@@ -8,7 +8,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use fusenet::{ByteRate, Config, Engine, MissingReason};
+use fusenet::{ByteRate, Config, Engine, MissingReason, Tuning};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -45,14 +45,14 @@ async fn an_absurd_listed_size_does_not_hold_up_a_rate_limited_job() {
         slow_bytes_per_sec: Some(256 * 1024),
         ..Faults::default()
     };
-    let mut farm = Farm::start(source, vec![paced], 8, quick()).await;
+    let mut farm = Farm::start(source, vec![paced], 8, Tuning::quick()).await;
     let mut server = fusenet::ServerConfig::new("127.0.0.1", farm.servers[0].addr().port());
     server.tls = fusenet::TlsMode::None;
     server.credentials = Some(fusenet::Credentials::new(USER, PASSWORD));
     server.max_connections = 8;
     let mut config = Config::new(vec![server], farm.scratch.work());
     config.rate_limit = ByteRate::new(4 * MIB as u64);
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     farm.engine = Engine::new(config).unwrap();
 
     let first = farm.ids_of(0)[0].clone();
@@ -81,7 +81,7 @@ async fn an_article_listed_absurdly_large_is_still_cut_off_at_an_ordinary_deadli
         slow_bytes_per_sec: Some(500),
         ..Faults::default()
     };
-    let mut strict = quick();
+    let mut strict = Tuning::quick();
     strict.backoff_initial = Duration::from_millis(10);
     strict.backoff_max = Duration::from_millis(40);
     strict.penalty_after = 1000;
@@ -120,7 +120,7 @@ async fn the_progress_total_is_never_inflated_by_an_absurd_listed_size() {
         slow_bytes_per_sec: Some(400_000),
         ..Faults::default()
     };
-    let farm = Farm::start(source, vec![slow], 1, quick()).await;
+    let farm = Farm::start(source, vec![slow], 1, Tuning::quick()).await;
     let late = farm.ids_of(1)[0].clone();
     let real = 480_000u64;
 

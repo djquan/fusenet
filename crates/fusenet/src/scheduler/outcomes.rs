@@ -109,6 +109,9 @@ impl Scheduler {
         reason: MissingReason,
     ) -> Result<(), Stop> {
         self.counters.segments_missing += 1;
+        if reason == MissingReason::ServerFailed {
+            self.counters.lost_to_servers += 1;
+        }
         self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
         self.event(JobEvent::SegmentMissing {
             file: segment.file,

@@ -7,7 +7,7 @@ mod support;
 
 use std::time::Duration;
 
-use fusenet::{ArticleCheck, ServerFailure, ServerId};
+use fusenet::{ArticleCheck, ServerFailure, ServerId, Tuning};
 use fusenet_testserver::Faults;
 use support::*;
 
@@ -43,14 +43,14 @@ async fn farm_of_every_shape() -> (Farm, String) {
             ..Faults::default()
         },
     ];
-    let farm = Farm::start(source, faults, 2, quick()).await;
+    let farm = Farm::start(source, faults, 2, Tuning::quick()).await;
     (farm, id)
 }
 
 #[tokio::test]
 async fn check_article_tells_delivered_missing_and_failing_apart() {
     let (farm, id) = farm_of_every_shape().await;
-    let read_idle = quick().read_idle_timeout;
+    let read_idle = Tuning::quick().read_idle_timeout;
 
     let checks = farm.engine.check_article(&id).await;
     assert_eq!(
@@ -108,7 +108,7 @@ async fn logging_in_says_nothing_about_a_server_that_cannot_deliver() {
 
 #[tokio::test]
 async fn an_id_that_cannot_be_asked_for_is_asked_of_no_server() {
-    let farm = Farm::start(source(), vec![Faults::default()], 2, quick()).await;
+    let farm = Farm::start(source(), vec![Faults::default()], 2, Tuning::quick()).await;
     let long = "a".repeat(249);
     for id in [
         "",
@@ -126,7 +126,7 @@ async fn an_id_that_cannot_be_asked_for_is_asked_of_no_server() {
 async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadline() {
     let source = source();
     let id = source.message_id(0, 1);
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.article_deadline_floor = Duration::from_millis(800);
     let slow = Faults {
         slow_bytes_per_sec: Some(20_000),
