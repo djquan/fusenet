@@ -13,7 +13,7 @@ use crate::dispatch::Dispatcher;
 use crate::domain::Timestamp;
 use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
-use crate::http::auth::throttle::{FailureLog, LoginThrottle};
+use crate::http::auth::throttle::{FailureLog, LoginThrottle, Try};
 use crate::http::key::{Credentials, KeyLevel, KeySource};
 use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
@@ -131,15 +131,15 @@ impl AppState {
         &self.inner.startup
     }
 
-    /// `Ok` if `ip` may try a login or the setup token, or how long until it may.
-    pub fn login_allowed(&self, ip: IpAddr) -> Result<(), Duration> {
-        locked(&self.inner.logins).check(ip, Instant::now())
+    /// Lets `ip` try a login or the setup token, counted as a failure unless it is passed to
+    /// [`Self::login_succeeded`], or says how long until it may.
+    pub fn login_try(&self, ip: IpAddr) -> Result<Try, Duration> {
+        locked(&self.inner.logins).begin(ip, Instant::now())
     }
 
-    /// Counts a failed login or setup-token try, and writes the failure down.
-    pub fn login_failed(&self, ip: IpAddr, what: &str) {
-        locked(&self.inner.logins).record_failure(ip, Instant::now());
-        self.refused(ip, what);
+    /// Takes back a try that logged in or gave the right setup token.
+    pub fn login_succeeded(&self, attempt: Try) {
+        locked(&self.inner.logins).forgive(attempt);
     }
 
     /// Writes a refused request down: at most one `warning` row per source address per minute,
