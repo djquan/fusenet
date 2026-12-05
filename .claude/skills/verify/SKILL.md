@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the queue and history, holds, restarts after a crash, the Newznab feeds and downloads of an indexer) needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the watched folder, passwords, duplicates, the queue and history, holds, restarts after a crash, the Newznab feeds and downloads of an indexer) needs evidence from the real binary.
 ---
 
 # Verify fusenet
@@ -9,7 +9,7 @@ The surface is a CLI: `fusenet download <nzb>` (config file, `--json` line event
 
 Features that exist today are in [features/](features/README.md); what has no journey is listed at its end. Do not call anything verified through this skill that the map does not list.
 
-Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `curl` (the `serve` journeys), `python3` (the link server of `serve-add`: `python3 -I -m http.server`, started and stopped by the script; and the XML and SQLite reads of `serve-newznab-feed` and `serve-newznab-grab`, which use its standard library), `fallocate` and a writable `/dev/shm` (the disk hold of `serve-hold`, which says SKIP without them), `openssl` (TLS doctor check only), run from inside the repo or a worktree of it. No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
+Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `curl` (the `serve` journeys), `python3` (the link server of `serve-add` and `serve-passwords`: `python3 -I -m http.server`, started and stopped by the script; and the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords` and `serve-dupes`, which use its standard library), `fallocate` and a writable `/dev/shm` (the disk hold of `serve-hold`, which says SKIP without them), `openssl` (TLS doctor check only), run from inside the repo or a worktree of it. No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
 
 ## Launch
 
@@ -82,6 +82,9 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/pipeline.sh [run]` | `PAYLOAD="big.bin:8000000" launch.sh --latency-ms 100 --part-size 100000` | [pipeline](features/pipeline.md) |
 | `scripts/serve-auth.sh [run]` | `launch.sh --serve` | [serve-auth](features/serve-auth.md) |
 | `scripts/serve-add.sh [run]` | `launch.sh --serve --serve-news` | [serve-add](features/serve-add.md) |
+| `scripts/serve-watch.sh [run]` | `launch.sh --serve --serve-news` | [serve-watch](features/serve-watch.md) |
+| `scripts/serve-passwords.sh [run]` | `FIXTURE=dod5-password-data launch.sh --serve --serve-news`, then again with `FIXTURE=dod5-password-headers` | [serve-passwords](features/serve-passwords.md) |
+| `scripts/serve-dupes.sh [run]` | `launch.sh --serve --serve-news` | [serve-dupes](features/serve-dupes.md) |
 | `scripts/serve-history-handoff.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --serve --serve-news --slow 40000` | [serve-history-handoff](features/serve-history-handoff.md) |
 | `scripts/serve-restart.sh [run]` | `PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" launch.sh --serve --serve-news --serve-crash-points --slow 300000` | [serve-restart](features/serve-restart.md) |
 | `scripts/serve-hold.sh [run]` | `launch.sh --serve --serve-news --serve-crash-points` | [serve-hold](features/serve-hold.md) |
