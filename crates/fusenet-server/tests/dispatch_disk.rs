@@ -37,12 +37,13 @@ async fn warned_about_the_disk(rig: &Rig) -> Option<String> {
 async fn a_disk_with_less_room_than_download_free_holds_a_new_job_back_with_a_warning_until_room_returns()
  {
     let rig = Rig::start(&[("a.bin", 100_000)]).await;
+    let _steady = rig.steady_disk().await;
     rig.set_download_free(Some(rig.free_bytes() + 10 * GIB));
-    let id = rig.add(1, 0).await;
     rig.eventually("the watchdog pauses downloading", async || {
         disk_paused(&rig).await
     })
     .await;
+    let id = rig.add(1, 0).await;
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(is_waiting(&rig.row(&id).await), "{:?}", rig.row(&id).await);
     assert_eq!(
@@ -82,18 +83,19 @@ async fn a_disk_with_less_room_than_download_free_holds_a_new_job_back_with_a_wa
 #[tokio::test]
 async fn the_pause_is_lifted_only_when_the_room_is_a_tenth_over_the_setting() {
     let rig = Rig::start(&[("a.bin", 100_000)]).await;
+    let _steady = rig.steady_disk().await;
     let free = rig.free_bytes();
     rig.set_download_free(Some(free + GIB));
-    let id = rig.add(1, 0).await;
     rig.eventually("paused", async || disk_paused(&rig).await)
         .await;
+    let id = rig.add(1, 0).await;
 
     // The room is above the setting but not a tenth above it: the queue stays paused through
     // several looks at the disk.
     rig.set_download_free(Some(free / 100 * 95));
     tokio::time::sleep(Duration::from_millis(1_200)).await;
     assert!(disk_paused(&rig).await, "still paused");
-    assert!(is_waiting(&rig.row(&id).await));
+    assert!(is_waiting(&rig.row(&id).await), "{:?}", rig.row(&id).await);
 
     rig.set_download_free(Some(free / 100 * 80));
     rig.eventually("lifted", async || !disk_paused(&rig).await)
@@ -154,9 +156,9 @@ async fn a_job_that_downloads_is_paused_in_place_when_the_disk_runs_short_and_go
 async fn a_setting_that_is_removed_lifts_the_pause_it_made() {
     let rig = Rig::start(&[("a.bin", 100_000)]).await;
     rig.set_download_free(Some(rig.free_bytes() + 10 * GIB));
-    let id = rig.add(1, 0).await;
     rig.eventually("paused", async || disk_paused(&rig).await)
         .await;
+    let id = rig.add(1, 0).await;
     rig.set_download_free(None);
     rig.eventually("lifted", async || !disk_paused(&rig).await)
         .await;
@@ -168,9 +170,9 @@ async fn a_force_job_runs_under_the_disk_pause_as_it_does_under_the_users() {
     use fusenet_server::domain::Priority;
     let rig = Rig::start(&[("a.bin", 100_000), ("b.bin", 100_000)]).await;
     rig.set_download_free(Some(rig.free_bytes() + 10 * GIB));
-    let waiting = rig.add(1, 0).await;
     rig.eventually("paused", async || disk_paused(&rig).await)
         .await;
+    let waiting = rig.add(1, 0).await;
     let forced = rig
         .add_with(2, 1, |job| job.priority = Priority::Force)
         .await;

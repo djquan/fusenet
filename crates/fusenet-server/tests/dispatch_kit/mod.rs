@@ -16,7 +16,9 @@ use fusenet_server::dispatch::{
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{DataDirLock, NewJob, Store};
-use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
+use fusenet_testserver::{
+    ArticleSource, DiskFiller, Faults, ServerConfig as ServerSetup, TestServer,
+};
 use sha2::{Digest, Sha256};
 
 use crate::common::{TempDir, new_job, nzo};
@@ -329,6 +331,21 @@ impl Rig {
     /// Bytes free on the disk the rig's folders are on, as the watchdog reads them.
     pub fn free_bytes(&self) -> u64 {
         fs4::available_space(self.places.path()).unwrap()
+    }
+
+    /// Takes the lock of the disk fillers and gives their space back at once, so that no other
+    /// test of the machine fills the disk the rig is on while the guard lives. A test that
+    /// compares the free space of that disk with a setting needs it to hold still.
+    pub async fn steady_disk(&self) -> DiskFiller {
+        let dir = self.places.path().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let filler = DiskFiller::fill(&scratch_root(), &dir)?;
+            filler.release()?;
+            Ok::<_, std::io::Error>(filler)
+        })
+        .await
+        .unwrap()
+        .unwrap()
     }
 
     pub async fn row(&self, id: &NzoId) -> JobRow {
