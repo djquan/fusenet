@@ -941,3 +941,95 @@ async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_se
     support::serve::set_mode(&conf, 0o700);
     serve.stop().await;
 }
+
+#[tokio::test]
+async fn a_url_base_nests_every_page_and_cookie_and_a_proxy_that_strips_it_works_too() {
+    let serve = Serve::start(
+        "url-base",
+        Opts {
+            config: Some(config_text("url_base = \"/fusenet\"\n")),
+            ..Opts::default()
+        },
+    )
+    .await;
+    // First run: the printed URL, the redirects and the form all carry the base.
+    let printed = serve.stdout_text();
+    assert!(
+        printed.contains(&format!("{}/fusenet/setup", serve.addr)),
+        "{printed}"
+    );
+    assert!(is_redirect_to(
+        &serve.get("/fusenet/").await,
+        "/fusenet/setup"
+    ));
+    assert!(is_redirect_to(
+        &serve.get("/fusenet/queue").await,
+        "/fusenet/setup"
+    ));
+    let stripped = serve.get("/").await;
+    assert!(
+        is_redirect_to(&stripped, "/setup"),
+        "a proxy that strips the base keeps its own addressing"
+    );
+    let page = serve.get("/fusenet/setup").await;
+    assert!(
+        page.text().contains("action=\"/fusenet/setup\""),
+        "{}",
+        page.text()
+    );
+    assert_eq!(serve.get("/fusenet/ping").await.status, 200);
+    let version = serve.get("/fusenet/api?mode=version").await;
+    assert_eq!(version.text(), "{\"version\":\"4.5.4\"}");
+
+    // Set a password the way a user would from the shell, then log in under the base.
+    let output = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("a good password 42\n"),
+        &serve.scratch.root,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("the running server reloaded"));
+    assert!(is_redirect_to(
+        &serve.get("/fusenet/").await,
+        "/fusenet/login"
+    ));
+    let attempt = Req::post("/fusenet/login").form(&[("password", "a good password 42")]);
+    let response = serve.send(&attempt).await;
+    assert!(
+        is_redirect_to(&response, "/fusenet/"),
+        "{}",
+        response.text()
+    );
+    let cookie = response.headers_named("set-cookie")[0].to_owned();
+    assert!(cookie.contains("Path=/fusenet;"), "{cookie}");
+    let session = response.session_cookie().unwrap();
+    assert_eq!(
+        serve
+            .send(&Req::get("/fusenet/").cookie(&session))
+            .await
+            .status,
+        200
+    );
+    let native = serve
+        .send(&Req::get("/fusenet/native/v1/status").header("X-Api-Key", &serve.key("api_key")))
+        .await;
+    assert_eq!(native.status, 200);
+
+    // Without the base, as a proxy that strips it sends the request.
+    let attempt = Req::post("/login").form(&[("password", "a good password 42")]);
+    let response = serve.send(&attempt).await;
+    assert!(is_redirect_to(&response, "/"), "{}", response.text());
+    assert_eq!(
+        serve.send(&Req::get("/").cookie(&session)).await.status,
+        200
+    );
+}
