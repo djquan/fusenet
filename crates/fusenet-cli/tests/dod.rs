@@ -1681,23 +1681,32 @@ fn kill_when_the_output_holds(
             std::time::Instant::now() < deadline,
             "the output never filled"
         );
+        std::thread::sleep(Duration::from_micros(50));
     }
     let _ = child.kill();
     child.wait().unwrap().code()
 }
 
-/// Kills the binary after a random number of a post's 200 results are in the output, many
-/// times over. Publishing 200 files lasts long enough that the kill lands before the last one
-/// is placed, on any machine. However many were placed, the rerun finishes with the right bytes
-/// and fetches no article twice.
+/// Kills the binary after a random number of a post's 200 results are in the output, until 20
+/// kills have fallen while the results move. However many were placed, the rerun finishes with
+/// the right bytes and fetches no article twice.
+///
+/// Publishing 200 files takes a few milliseconds. With cores to spare the kill lands inside
+/// them nearly every time; on a 4-CPU runner the watching thread is sometimes not scheduled
+/// until the last file is placed, so attempts are counted until enough land, not fixed.
 #[tokio::test(flavor = "multi_thread")]
 async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cannot_finish() {
     const RESULTS: usize = 200;
+    const WANTED: usize = 20;
+    const ATTEMPTS: usize = 100;
     let names: Vec<String> = (0..RESULTS).map(|n| format!("photo{n:03}.jpg")).collect();
     let files: Vec<(&str, usize)> = names.iter().map(|name| (name.as_str(), 3_000)).collect();
     let mut random = Seeded(20_261_204);
-    let (mut landed, mut partial, mut complete_already, mut finished_earlier) = (0, 0, 0, 0);
-    for attempt in 0..24 {
+    let (mut attempts, mut landed, mut partial, mut complete_already, mut finished_earlier) =
+        (0, 0, 0, 0, 0);
+    while partial < WANTED && attempts < ATTEMPTS {
+        let attempt = attempts;
+        attempts += 1;
         let rig = Rig::plain(files_source(&files, 100_000)).await;
         let expected: BTreeMap<String, String> = names
             .iter()
@@ -1757,12 +1766,11 @@ async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cann
         );
     }
     println!(
-        "publish: {landed} kills landed; {partial} left a target that was not whole, {complete_already} a whole one, {finished_earlier} reruns found the job finished"
+        "publish: {landed} of {attempts} kills landed; {partial} left a target that was not whole, {complete_already} a whole one, {finished_earlier} reruns found the job finished"
     );
-    assert!(landed >= 20, "only {landed} of 24 kills landed");
     assert!(
-        partial >= 20,
-        "only {partial} of {landed} kills fell while the results were moving"
+        partial >= WANTED,
+        "only {partial} of {landed} kills in {attempts} attempts fell while the results were moving"
     );
 }
 
