@@ -323,7 +323,8 @@ async fn wait_for(serve: &Serve) {
 #[tokio::test]
 async fn the_config_path_rule_finds_the_file_by_the_environment_when_no_flag_is_given() {
     let scratch = support::Scratch::new("path-rule");
-    let addr = support::serve::free_addr();
+    let port = support::serve::reserve();
+    let addr = port.addr;
     let xdg = scratch.root.join("xdg");
     let opts = Opts {
         no_config_flag: true,
@@ -339,7 +340,8 @@ async fn the_config_path_rule_finds_the_file_by_the_environment_when_no_flag_is_
     assert!(serve.stop().await.success());
 
     let scratch = support::Scratch::new("path-env");
-    let addr = support::serve::free_addr();
+    let port = support::serve::reserve();
+    let addr = port.addr;
     let named = scratch.root.join("elsewhere/mine.toml");
     let opts = Opts {
         no_config_flag: true,
@@ -356,14 +358,14 @@ async fn the_config_path_rule_finds_the_file_by_the_environment_when_no_flag_is_
 async fn a_second_server_on_the_same_data_dir_exits_with_the_lock_message_and_the_first_serves_on()
 {
     let first = Serve::start("lock", Opts::default()).await;
-    let other = support::serve::free_addr();
+    let other = support::serve::reserve();
     let output = fusenet(
         &[
             "serve",
             "--config",
             first.config.to_str().unwrap(),
             "--listen",
-            &other.to_string(),
+            &other.addr.to_string(),
         ],
         None,
         &first.scratch.root,
@@ -436,7 +438,8 @@ async fn a_config_file_that_cannot_be_made_names_the_path_and_the_ways_to_choose
 #[tokio::test]
 async fn auth_external_with_no_trusted_proxy_does_not_start() {
     let scratch = support::Scratch::new("external-empty");
-    let addr = support::serve::free_addr();
+    let port = support::serve::reserve();
+    let addr = port.addr;
     let config = scratch.root.join("config.toml");
     std::fs::write(
         &config,

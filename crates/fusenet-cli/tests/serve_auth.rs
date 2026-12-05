@@ -915,7 +915,8 @@ async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_se
     let conf = scratch.root.join("conf");
     let data = scratch.root.join("data");
     std::fs::create_dir_all(&conf).unwrap();
-    let addr = support::serve::free_addr();
+    let port = support::serve::reserve();
+    let addr = port.addr;
     let config = conf.join("config.toml");
     std::fs::write(
         &config,

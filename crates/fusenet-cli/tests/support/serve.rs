@@ -217,10 +217,30 @@ pub fn parse(raw: &[u8]) -> Resp {
     }
 }
 
-/// An address on the loopback that nothing listens on yet.
-pub fn free_addr() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+/// A loopback port held for a server from before it starts to the end of the test.
+///
+/// The socket is bound with `SO_REUSEADDR` and never listens. When the system picks a port, for a
+/// bind to port 0 or for a connect, it passes over one in use, so no other socket of any process
+/// is given this one; the server's listener sets `SO_REUSEADDR` too, so it can still bind the port
+/// and listen. A port found by binding port 0 and closing the socket again was free for anyone
+/// until the server bound it, and two servers could end up on one port: one exited with "cannot
+/// listen", and its test talked to the other's server.
+#[must_use]
+pub struct Port {
+    pub addr: SocketAddr,
+    _held: TcpSocket,
+}
+
+pub fn reserve() -> Port {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket
+        .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .unwrap();
+    Port {
+        addr: socket.local_addr().unwrap(),
+        _held: socket,
+    }
 }
 
 /// What to start `fusenet serve` with.
@@ -246,6 +266,8 @@ pub struct Opts {
 pub struct Serve {
     child: Option<Child>,
     pub addr: SocketAddr,
+    /// The reservation of `addr`, for a server [`Self::start`] made. Restarts use it too.
+    _port: Option<Port>,
     pub scratch: Scratch,
     pub config: PathBuf,
     stdout: Lines,
@@ -258,10 +280,11 @@ pub struct Serve {
 }
 
 impl Serve {
-    /// Starts a server on a free loopback port and waits until it answers `/ping`.
+    /// Starts a server on a [`reserve`]d loopback port and waits until it answers `/ping`.
     pub async fn start(name: &str, opts: Opts) -> Self {
         let scratch = Scratch::new(name);
-        let addr = free_addr();
+        let port = reserve();
+        let addr = port.addr;
         let config = scratch
             .root
             .join(opts.config_at.unwrap_or("conf/config.toml"));
@@ -283,17 +306,20 @@ impl Serve {
             );
         }
         let mut serve = Self::spawn(scratch, addr, config, opts);
+        serve._port = Some(port);
         serve.wait_ready().await;
         serve.remember_keys();
         serve
     }
 
-    /// Starts a server and returns without waiting for it, for a start that is meant to fail.
+    /// Starts a server and returns without waiting for it, for a start that is meant to fail. The
+    /// caller holds the [`Port`] of `addr`, if it has one.
     pub fn spawn(scratch: Scratch, addr: SocketAddr, config: PathBuf, opts: Opts) -> Self {
         let (child, stdout, stderr, readers) = launch(&scratch, addr, &config, &opts);
         Self {
             child: Some(child),
             addr,
+            _port: None,
             scratch,
             config,
             stdout,
