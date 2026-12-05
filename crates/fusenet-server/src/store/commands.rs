@@ -1,0 +1,225 @@
+//! What the rest of the server asks of the store about jobs and the global pause. Each write is
+//! one command on the writer thread, answered after its transaction committed. A move names the
+//! stage it needs, and a job that is not in it, because another task moved it first, is
+//! [`StoreError::JobMoved`] with nothing written.
+
+use super::moves::{self, Place, Removal, Removed};
+use super::writer::{Command, Sql};
+use super::{Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause};
+use crate::domain::{
+    Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PauseState, PhaseKind,
+    PostInput, Priority, Progress, Target, Timestamp,
+};
+
+impl Store {
+    /// Adds an `addurl` job, which waits in the queue as grabbing until its NZB is fetched.
+    pub async fn add_grab(&self, grab: NewGrab) -> Result<(), StoreError> {
+        self.sql(move |conn| job::add_grab(conn, &grab)).await
+    }
+
+    /// A grabbing job fetched its NZB: the writer publishes the file, syncs `nzb/`, and turns the
+    /// row into a waiting one with the NZB's name, sizes and target.
+    pub async fn fetched(&self, id: &NzoId, fetch: Fetch) -> Result<(), StoreError> {
+        let id = id.clone();
+        let Fetch {
+            nzb,
+            name,
+            target,
+            bytes_total,
+            files_total,
+        } = fetch;
+        let stored = Fetched {
+            content: nzb.content(),
+            target,
+        };
+        let facts = NzbFacts {
+            name,
+            bytes_total,
+            files_total,
+        };
+        self.write(|reply| {
+            Command::Sql(Sql::new(Some(nzb), reply, move |conn| {
+                job::apply(conn, &id, |row| row.fetched(stored, facts))
+            }))
+        })
+        .await
+    }
+
+    /// A try to fetch a grabbing job's NZB failed. Counts it and sets when the next is due.
+    pub async fn fetch_again(&self, id: &NzoId, next_try: Timestamp) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.fetch_again(next_try)))
+            .await
+    }
+
+    /// Waiting to active, committed before the dispatcher calls the engine. The first submit is
+    /// recorded once. A job that is paused, or no longer waiting, is not submitted.
+    pub async fn submit(&self, id: &NzoId, now: Timestamp) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.submit(now)))
+            .await
+    }
+
+    /// A waiting, active or held job is held for a cause outside it, and keeps what it fetched
+    /// and its strikes. Holding a held job again changes its cause's facts, such as the next
+    /// probe.
+    pub async fn hold(&self, id: &NzoId, hold: Hold, progress: Progress) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.hold(hold, progress)))
+            .await
+    }
+
+    /// Held to waiting, in the same position.
+    pub async fn release(&self, id: &NzoId) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, JobRow::release))
+            .await
+    }
+
+    /// Takes every job held for `cause` back to waiting in one transaction, and says which.
+    pub async fn release_holds(&self, cause: HoldKind) -> Result<Vec<NzoId>, StoreError> {
+        self.sql(move |conn| moves::release_holds(conn, cause))
+            .await
+    }
+
+    /// Records how much a queued job fetched and how many strikes it has, with no change of stage.
+    pub async fn record_progress(&self, id: &NzoId, progress: Progress) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.record_progress(progress)))
+            .await
+    }
+
+    /// The engine finished an active job: commits the server step and the input a restart needs
+    /// to redo it. The engine is acknowledged after this returns.
+    pub async fn begin_moving(&self, id: &NzoId, input: PostInput) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.begin_moving(input)))
+            .await
+    }
+
+    /// Active, in a server step, to completed. The caller synced the files, the folder and its
+    /// parent before it asked.
+    pub async fn complete(&self, id: &NzoId, done: Completion) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.complete(done)))
+            .await
+    }
+
+    /// Ends a job that has not finished as failed. A fetching job keeps its URL for a retry, and a
+    /// queued one its NZB and target.
+    pub async fn fail(&self, id: &NzoId, failure: Failure) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.fail(failure)))
+            .await
+    }
+
+    /// Changes where a queued job's folder goes. The caller knows the engine has no work
+    /// directory for the job's content yet: after that the target is frozen.
+    pub async fn retarget(&self, id: &NzoId, target: Target) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.retarget(target)))
+            .await
+    }
+
+    /// Makes the failed job `old` into a new job `new`, last in the queue, in one transaction.
+    /// The new job has the same NZB and target and waits, or fetches again if the old one failed
+    /// to fetch. When the old job's journal is untrusted, discard its work directory before the
+    /// new job is submitted. A taken `new` is [`StoreError::DuplicateNzoId`] and the old row stays.
+    pub async fn retry(&self, old: &NzoId, new: NzoId, now: Timestamp) -> Result<(), StoreError> {
+        let old = old.clone();
+        self.sql(move |conn| moves::retry(conn, &old, new, now))
+            .await
+    }
+
+    /// Pauses or resumes one job.
+    pub async fn set_paused(&self, id: &NzoId, paused: bool) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.set_paused(paused)))
+            .await
+    }
+
+    /// Gives a job a priority, and says how many jobs now run before it. A job that changes
+    /// priority goes first among the jobs of a `Force` priority and last among the others.
+    pub async fn set_priority(&self, id: &NzoId, priority: Priority) -> Result<u64, StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| moves::set_priority(conn, &id, priority))
+            .await
+    }
+
+    /// Puts a job first or last within its priority.
+    pub async fn move_job(&self, id: &NzoId, place: Place) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| moves::move_job(conn, &id, place))
+            .await
+    }
+
+    /// Deletes jobs that are not finished, and gives back what it deleted. An id with no such job
+    /// is skipped. Removing the folders and the engine's work directories is the caller's.
+    pub async fn delete_queued(&self, ids: &[NzoId]) -> Result<Vec<Removed>, StoreError> {
+        let ids = ids.to_vec();
+        self.sql(move |conn| moves::delete_queued(conn, &ids)).await
+    }
+
+    /// Deletes or archives finished jobs, and gives back what it removed from the list. An id
+    /// with no finished job, or one already archived by `Removal::Archive`, is skipped.
+    pub async fn delete_history(
+        &self,
+        ids: &[NzoId],
+        how: Removal,
+    ) -> Result<Vec<Removed>, StoreError> {
+        let ids = ids.to_vec();
+        self.sql(move |conn| moves::delete_history(conn, &ids, how))
+            .await
+    }
+
+    /// The power-loss rule: marks the journal of every failed job that has an NZB untrusted, so a
+    /// retry discards its work directory first. Says how many it marked.
+    pub async fn distrust_journals(&self) -> Result<u64, StoreError> {
+        self.sql(moves::distrust_journals).await
+    }
+
+    /// The jobs in any of `phases`, in dispatch order.
+    pub async fn jobs_in(&self, phases: &[PhaseKind]) -> Result<Vec<JobRow>, StoreError> {
+        let phases = phases.to_vec();
+        self.inner
+            .readers
+            .read(move |conn| job::in_phases(conn, &phases))
+            .await
+    }
+
+    /// A page of history, newest first, and how many rows match its filters.
+    pub async fn history(&self, query: HistoryQuery) -> Result<HistoryPage, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| history::page(conn, &query))
+            .await
+    }
+
+    /// SABnzbd's `last_history_update`: how many times history changed.
+    pub async fn history_counter(&self) -> Result<u64, StoreError> {
+        self.inner.readers.read(history::counter).await
+    }
+
+    /// The global pause.
+    pub async fn pause_state(&self) -> Result<PauseState, StoreError> {
+        self.inner.readers.read(pause::read).await
+    }
+
+    /// The user pauses the queue, for good or until `until`, and says the new state.
+    pub async fn pause_user(&self, until: Option<Timestamp>) -> Result<PauseState, StoreError> {
+        self.sql(move |conn| pause::change(conn, |state| state.pause_user(until)))
+            .await
+    }
+
+    /// The user resumes the queue, which ends a timed pause, and says the new state.
+    pub async fn resume_user(&self) -> Result<PauseState, StoreError> {
+        self.sql(|conn| pause::change(conn, PauseState::resume_user))
+            .await
+    }
+
+    /// The disk watchdog pauses downloading or lifts its pause, and says the new state.
+    pub async fn set_disk_pause(&self, on: bool) -> Result<PauseState, StoreError> {
+        self.sql(move |conn| pause::change(conn, |state| state.set_disk(on)))
+            .await
+    }
+}

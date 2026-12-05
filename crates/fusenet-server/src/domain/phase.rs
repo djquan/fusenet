@@ -1,0 +1,304 @@
+//! The stages of a job's life, as a tree. Each stage holds exactly the facts that belong to it, so
+//! a finished job with no outcome, a grabbing job with a content hash, or a server step on a job
+//! that is not active cannot be written down.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use fusenet::JobId;
+use serde::{Deserialize, Serialize};
+
+use super::{FailKind, Target, Timestamp};
+
+/// What a job has once its NZB is stored: the id of the NZB, which names its file in `nzb/` and
+/// its work directory, and where the job's folder goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fetched {
+    /// The SHA-256 of the decompressed NZB.
+    pub content: JobId,
+    /// Where the job's folder goes.
+    pub target: Target,
+}
+
+/// The real URL of an `addurl` job, key values and all. [`Source::Url`](super::Source) holds the
+/// copy with them blanked, which is the only one a log, a page or an API answer may show. This
+/// one lives on the row only while the job is fetching, or after the fetch failed and a retry
+/// needs it, and its `Debug` prints nothing of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FetchUrl(String);
+
+impl FetchUrl {
+    /// The URL as the client gave it.
+    pub fn new(url: impl Into<String>) -> Self {
+        Self(url.into())
+    }
+
+    /// The URL, secrets included.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for FetchUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FetchUrl(..)")
+    }
+}
+
+/// The release a job was grabbed as. The indexer's name and the title are copies, so history
+/// never shows a wrong release after the `release` row is pruned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseLink {
+    /// The `release` row, while it lives.
+    pub id: Option<i64>,
+    /// The indexer's name when the job was linked.
+    pub indexer: String,
+    /// The release's title when the job was linked.
+    pub title: String,
+}
+
+/// Where a job is in its life. The stored `phase` column is [`PhaseKind`](super::PhaseKind).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// An `addurl` job whose NZB is not fetched yet, so it has no content and no target.
+    Grabbing {
+        /// Where to fetch the NZB from.
+        url: FetchUrl,
+        /// The fetches tried so far.
+        attempts: u32,
+        /// When to try next.
+        next_try: Timestamp,
+    },
+    /// A job with its NZB stored, in the queue.
+    Queued {
+        /// The NZB and the target.
+        nzb: Fetched,
+        /// Whether it waits, is held, or is with the engine.
+        state: QueueState,
+    },
+    /// A job in history.
+    Finished(Outcome),
+}
+
+/// What a queued job is doing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueueState {
+    /// Queued, not submitted.
+    Waiting,
+    /// Waiting for a cause outside the job to clear.
+    Held(Hold),
+    /// Submitted to the engine. The live stage is in memory, never stored.
+    Active {
+        /// The step the server does after the engine finished, once it has begun.
+        post: Option<PostStep>,
+    },
+}
+
+/// Why a job is held, with what the cause needs to be released.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// No server delivers an article.
+    Servers {
+        /// When the hold began.
+        since: Timestamp,
+        /// When to probe the servers again.
+        next_probe: Timestamp,
+    },
+    /// This job does not fit on the disk of `path`.
+    Disk {
+        /// The bytes the job needs free.
+        needed: u64,
+        /// A directory on the short disk.
+        path: PathBuf,
+        /// When the hold began.
+        since: Timestamp,
+    },
+    /// The work directory is in use elsewhere, or an I/O error stopped the job.
+    Busy {
+        /// When the hold began.
+        since: Timestamp,
+        /// When to try again.
+        next_try: Timestamp,
+    },
+}
+
+/// The cause of a hold, without its facts: the `hold` column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HoldKind {
+    /// No server delivers an article.
+    Servers,
+    /// A job does not fit on its disk.
+    Disk,
+    /// The work directory is in use, or an I/O error.
+    Busy,
+}
+
+impl HoldKind {
+    /// The text the `hold` column holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Servers => "servers",
+            Self::Disk => "disk",
+            Self::Busy => "busy",
+        }
+    }
+
+    /// The cause the column text names.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "servers" => Some(Self::Servers),
+            "disk" => Some(Self::Disk),
+            "busy" => Some(Self::Busy),
+            _ => None,
+        }
+    }
+}
+
+impl Hold {
+    /// Which cause this is.
+    pub const fn kind(&self) -> HoldKind {
+        match self {
+            Self::Servers { .. } => HoldKind::Servers,
+            Self::Disk { .. } => HoldKind::Disk,
+            Self::Busy { .. } => HoldKind::Busy,
+        }
+    }
+
+    /// When the hold began.
+    pub const fn since(&self) -> Timestamp {
+        match self {
+            Self::Servers { since, .. } | Self::Disk { since, .. } | Self::Busy { since, .. } => {
+                *since
+            }
+        }
+    }
+}
+
+/// A rename the server plans in the `Moving` step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rename {
+    /// The file's path now.
+    pub from: PathBuf,
+    /// The path it gets.
+    pub to: PathBuf,
+}
+
+/// What the server stores before the first step it does after the engine finished, so a restart
+/// can redo the step: the published files and the planned renames. A rename is skipped when its
+/// `from` is gone and its `to` exists.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostInput {
+    /// The files the engine published.
+    pub files: Vec<PathBuf>,
+    /// The renames to make.
+    pub renames: Vec<Rename>,
+}
+
+/// A step the server does after the engine finished a job, with the input it stored first. The
+/// row is `active` until the step is done and the outcome is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PostStep {
+    /// Renames, permissions, and the syncs that make the folder durable.
+    Moving(PostInput),
+    /// The job's script. Nothing writes it before M11.
+    Running(PostInput),
+}
+
+impl PostStep {
+    /// The input the step stored.
+    pub const fn input(&self) -> &PostInput {
+        match self {
+            Self::Moving(input) | Self::Running(input) => input,
+        }
+    }
+
+    /// The text the `post_step` column holds.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Moving(_) => "moving",
+            Self::Running(_) => "running",
+        }
+    }
+}
+
+/// How one stage went, for the history's stage log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageEntry {
+    /// The stage: `Source`, `Download`, `Servers`, `Repair`, and so on.
+    pub name: String,
+    /// What happened in it, one line each.
+    pub actions: Vec<String>,
+}
+
+/// What a job that ran reports to history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Seconds from the first submit to the engine's end.
+    pub download_secs: u64,
+    /// Seconds the server's steps and the engine's after-download stages took.
+    pub postproc_secs: u64,
+    /// The bytes fetched from the servers, repeats included.
+    pub bytes_fetched: u64,
+    /// The stages, in order.
+    pub stage_log: Vec<StageEntry>,
+}
+
+/// How a finished job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Every file is in `storage`, and the folder and its parent are synced.
+    Completed {
+        /// The NZB and the target.
+        nzb: Fetched,
+        /// The finished folder.
+        storage: PathBuf,
+        /// When the outcome was committed.
+        finished: Timestamp,
+        /// How it went.
+        report: Report,
+    },
+    /// The job ended in an error.
+    Failed {
+        /// The NZB and the target. `None` only for a failed fetch.
+        nzb: Option<Fetched>,
+        /// The URL a retry fetches again. Set exactly when `nzb` is `None`.
+        fetch_url: Option<FetchUrl>,
+        /// What kind of failure.
+        kind: FailKind,
+        /// What history shows as the fail message.
+        message: String,
+        /// Where the files are: the engine's work directory. `None` for a failed fetch.
+        storage: Option<PathBuf>,
+        /// Set by the power-loss rule: the engine's journal may trust data pages that never
+        /// reached the disk, so a retry discards the work directory first.
+        journal_untrusted: bool,
+        /// When the outcome was committed.
+        finished: Timestamp,
+        /// How it went, if the job ran.
+        report: Option<Report>,
+    },
+}
+
+/// What the live snapshot says about an active job. Never stored, so none outlives a restart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LiveStage {
+    /// Handed to the engine, with nothing fetched yet.
+    Submitted,
+    /// Fetching the first pass.
+    Downloading,
+    /// Fetching recovery volumes after a verify.
+    Fetching,
+    /// Paused in place, keeping the engine's slot.
+    PausedInPlace,
+    /// Verifying.
+    Verifying,
+    /// Repairing.
+    Repairing,
+    /// Extracting, the engine's publish included.
+    Extracting,
+    /// The server's step after the engine, renames and syncs.
+    Moving,
+    /// The job's script.
+    Running,
+}
