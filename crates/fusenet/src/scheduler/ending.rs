@@ -396,8 +396,14 @@ mod tests {
         })
         .await;
         let shutting = tokio::spawn(engine.clone().shutdown());
-        // Time for the scheduler to stop for the shutdown before the disk gives it part 2.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The scheduler stops for the shutdown before the disk gives it part 2: it closes the
+        // connections first, and only then waits for the writer that part 2 holds up.
+        patiently(async {
+            while server.open_sessions() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
         release.send(()).unwrap();
         assert!(matches!(
             patiently(handle.wait()).await,
