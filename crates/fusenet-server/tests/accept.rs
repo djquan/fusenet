@@ -237,6 +237,25 @@ async fn an_answer_that_streams_keeps_its_connection_in_flight_until_the_body_en
 }
 
 #[tokio::test]
+async fn a_client_that_shuts_down_its_writing_half_after_its_request_still_gets_the_answer() {
+    let server = start_with(Limits::default(), nobody(), ms(300)).await;
+    let mut stream = dial("127.0.0.2", server.addr).await;
+    stream
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    assert!(
+        raw.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&raw)
+    );
+    assert!(raw.ends_with(b"slow"));
+}
+
+#[tokio::test]
 async fn a_source_address_holds_at_most_the_cap_and_a_closed_connection_frees_a_slot() {
     let server = start(caps(3, 100)).await;
     let mut held = Vec::new();
