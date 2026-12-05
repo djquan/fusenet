@@ -1,14 +1,15 @@
-//! What the dispatcher decides, as pure functions: which job runs next ([`next`]), whether the
-//! engine's job is paused in place ([`paused_in_place`]), what a refusal at submit
-//! ([`on_refused`]) or the end of a job ([`on_ended`]) does to its row, and what a strike costs
-//! ([`settle`]). `dispatch.rs` reads the world, asks these, and does what they say.
+//! What the dispatcher decides, as pure functions: which job runs next, or whether the active one
+//! is suspended ([`next`]), whether the engine's job is paused in place ([`paused_in_place`]),
+//! what a refusal at submit ([`on_refused`]) or the end of a job ([`on_ended`]) does to its row,
+//! and what a strike costs ([`settle`]). `dispatch.rs` reads the world, asks these, and does what
+//! they say.
 //!
-//! They are the M3 column of HP1's table, HP1's `SubmitError` table and HP20's outcome table in
-//! `docs/web-server/plan.md`. Each branch of a `match` here is one row of those tables, and
-//! `tests/dispatch_rule.rs` has a case for every row.
+//! They are the "From M4" column of HP1's table, HP1's `SubmitError` table and HP20's outcome
+//! table in `docs/web-server/plan.md`. Each branch of a `match` here is one row of those tables,
+//! and `tests/dispatch_rule.rs` has a case for every row.
 //!
 //! ```text
-//!   rows + pause + engine ──next──▶ Submit(id) | Wait(why)
+//!   rows + pause + engine + the job's progress ──next──▶ Submit(id) | Suspend(why) | Wait(why)
 //!   SubmitError ──on_refused──▶ Leave | Repick | Stop(cause) | Fail
 //!   JobError    ──on_ended────▶ Leave | Stop(cause) | AskServers(cause) | Fail
 //!   Stopped + progress ──settle──▶ Keep(progress) | Fail      (the third strike fails)

@@ -190,15 +190,20 @@ impl Actor {
     }
 
     /// How long until something the dispatcher watches is due: the end of a timed pause, the next
-    /// probe, the next try of a busy job, the next look at the disk.
+    /// probe, the next try of a busy job, the next look at the disk, and when the rule says to
+    /// look again at a job a higher priority waits for (`look_again`).
     pub(super) fn nap_for(
         &self,
         rows: &[JobRow],
         pause: &PauseState,
         now: Timestamp,
+        look_again: Option<Duration>,
     ) -> Option<Duration> {
         let mut least: Option<Duration> = None;
         let mut soon = |wait: Duration| least = Some(least.map_or(wait, |least| least.min(wait)));
+        if let Some(wait) = look_again {
+            soon(wait);
+        }
         if let Some(until) = pause.until() {
             soon(seconds(until, now));
         }

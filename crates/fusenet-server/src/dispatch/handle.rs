@@ -167,7 +167,11 @@ impl Dispatcher {
         answer.await.map_err(|_| DispatchError::Stopped)?
     }
 
-    /// Pauses one job. The active job stops handing out articles and keeps the engine's slot.
+    /// Pauses one job. The active job in its first download pass is suspended: its row is waiting
+    /// and paused before this answers, the engine's slot is free, and the next job runs. Past its
+    /// first pass (verifying, repairing, extracting, a recovery fetch, publishing) the job is not
+    /// stopped, because that would throw away the stage's work: the pause is only committed, and
+    /// the job finishes and reaches history.
     pub async fn pause_job(&self, id: &NzoId) -> Result<(), DispatchError> {
         self.ask(|reply| Command::PauseJob {
             id: id.clone(),
@@ -177,7 +181,8 @@ impl Dispatcher {
         .await
     }
 
-    /// Resumes one job. The active job goes on unless the whole queue is paused.
+    /// Resumes one job. A suspended job is waiting again and runs when it is the head; one that
+    /// kept the slot just loses the flag.
     pub async fn resume_job(&self, id: &NzoId) -> Result<(), DispatchError> {
         self.ask(|reply| Command::PauseJob {
             id: id.clone(),
