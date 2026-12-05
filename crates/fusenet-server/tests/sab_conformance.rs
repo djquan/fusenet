@@ -9,7 +9,7 @@
 mod sab_support;
 mod support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::HeaderMap;
 use fusenet_server::http::body::Params;
@@ -72,6 +72,63 @@ fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose() {
         .map(|(fixture, request)| (fixture.name.clone(), answer(&world, &request)))
         .collect();
     replay::judge(&answers).assert_clean("through the mapping");
+}
+
+/// The recordings M11 owns, whichever lane has built them: the plan's Tier 3 row.
+const M11: [&str; 12] = [
+    "browse",
+    "config_set_apikey_refused",
+    "config_set_apikey_rotates",
+    "eval_sort",
+    "gc_stats",
+    "old_key_after_rotation",
+    "qstatus",
+    "rss_now",
+    "set_config_default",
+    "showlog_head",
+    "shutdown",
+    "watched_now",
+];
+
+#[test]
+fn every_recording_is_in_one_list_and_the_ones_no_lane_has_built_are_named() {
+    let recorded: BTreeSet<String> = fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .map(|fixture| fixture.name)
+        .collect();
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for (list, names) in replay::LISTS {
+        for name in names {
+            if let Some(first) = seen.insert(name, list) {
+                panic!("{name} is in {first} and in {list}");
+            }
+            assert!(
+                recorded.contains(*name),
+                "{list} names {name}, which has no recording"
+            );
+        }
+    }
+    let unlisted: Vec<&String> = recorded
+        .iter()
+        .filter(|name| !seen.contains_key(name.as_str()))
+        .collect();
+    assert!(unlisted.is_empty(), "in no list: {unlisted:?}");
+}
+
+#[test]
+fn what_m11_owns_is_built_or_waiting_and_nothing_else_waits() {
+    let ours: BTreeSet<&str> = replay::REPLAYED_M11
+        .iter()
+        .chain(replay::NOT_YET)
+        .copied()
+        .collect();
+    assert_eq!(ours, BTreeSet::from(M11));
+    assert_eq!(
+        replay::REPLAYED_M11.len() + replay::NOT_YET.len(),
+        M11.len(),
+        "a recording of M11 is in both lists"
+    );
 }
 
 #[test]

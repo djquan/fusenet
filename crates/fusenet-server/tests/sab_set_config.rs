@@ -2,15 +2,19 @@
 //! keywords the allowlist lets through (plan "SABnzbd API tiers", S-B12), and what a refusal says.
 //! A request the allowlist takes is a `Need` the caller runs on the config writer; every other
 //! one is answered here, with `{"status":false,"error":...}` and nothing of what it was given.
+//! `set_config_default` is held to the same list: it resets only what `set_config` may write.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod sab_support;
 
 use axum::http::StatusCode;
+use fusenet_config::toml_edit::DocumentMut;
+use fusenet_config::{HistoryRetention, Settings};
+use fusenet_server::config_edit::apply;
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::{KeyLevel, Presented};
-use fusenet_server::http::sab::{Plan, plan};
+use fusenet_server::http::sab::{Need, Plan, plan};
 use sab_support::{Keys, World};
 
 const NOT_ALLOWED: &str = r#"{"status":false,"error":"not allowed"}"#;
@@ -56,9 +60,11 @@ fn allowed(query: &str) {
 mod who_may_change_the_settings {
     use super::*;
 
-    const REQUESTS: [&str; 2] = [
+    const REQUESTS: [&str; 4] = [
         "mode=set_config&section=categories&name=tv&pp=1",
         "mode=del_config&section=categories&keyword=tv",
+        "mode=set_config_default&keyword=no_dupes",
+        "mode=set_config_default",
     ];
 
     #[test]
@@ -624,6 +630,247 @@ mod misc {
             set("hunter2", "hunter2"),
         ] {
             let body = answered(&query);
+            assert!(!body.contains("hunter2"), "{query}: {body}");
+        }
+    }
+}
+
+mod set_config_default {
+    use super::*;
+
+    /// A file with a comment of every kind and every setting that the API may write, and some
+    /// that it may not.
+    const FILE: &str = "\
+# my notes
+work_dir = \"/data/incomplete\"
+
+[web]
+url_base = \"/fusenet\"
+
+# where finished jobs go
+[downloads]
+complete_dir = \"/data/complete\"   # the big disk
+# how long
+history_retention = \"days:30\"   # a month
+no_dupes = \"pause\"   # the arrs
+download_free = \"1073741824\"
+bandwidth_max = \"100000000\"
+default_pp = 1
+watch_dir = \"/watch\"
+scripts_dir = \"/scripts\"
+local_roots = [\"/in\"]
+";
+
+    /// What the mapping makes of a request.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Taken {
+        /// A change for the config writer, and the file it makes of [`FILE`].
+        Written(String),
+        /// An answer at once, and nothing for the writer to do.
+        Answered(String),
+    }
+
+    fn taken(query: &str) -> Taken {
+        match full(query) {
+            Plan::Needs {
+                need: Need::EditConfig(change),
+                level,
+            } => {
+                assert_eq!(level, Some(KeyLevel::Full), "{query}");
+                let mut document: DocumentMut = FILE.parse().unwrap();
+                apply(&mut document, HistoryRetention::Days(30), &change).unwrap();
+                let after = document.to_string();
+                Settings::parse(&after).unwrap_or_else(|error| panic!("{query}: {error}\n{after}"));
+                Taken::Written(after)
+            }
+            Plan::Needs { need, .. } => panic!("{query}: needs {need:?}"),
+            Plan::Answer(answer) => {
+                assert_eq!(answer.status(), StatusCode::OK, "{query}");
+                Taken::Answered(String::from_utf8(answer.body().to_vec()).unwrap())
+            }
+        }
+    }
+
+    fn reset(keywords: &[&str]) -> String {
+        let keywords: Vec<String> = keywords.iter().map(|k| format!("&keyword={k}")).collect();
+        format!("mode=set_config_default{}", keywords.concat())
+    }
+
+    #[test]
+    fn each_keyword_the_allowlist_has_takes_its_own_key_out_of_the_file_and_nothing_else() {
+        let retention = "# how long\nhistory_retention = \"days:30\"   # a month\n";
+        for (keyword, gone) in [
+            ("no_dupes", "no_dupes = \"pause\"   # the arrs\n"),
+            ("history_retention", retention),
+            ("history_retention_option", retention),
+            ("history_retention_number", retention),
+            ("download_free", "download_free = \"1073741824\"\n"),
+            ("bandwidth_max", "bandwidth_max = \"100000000\"\n"),
+            ("default_pp", "default_pp = 1\n"),
+        ] {
+            assert!(FILE.contains(gone), "{keyword}");
+            assert_eq!(
+                taken(&reset(&[keyword])),
+                Taken::Written(FILE.replacen(gone, "", 1)),
+                "{keyword}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_keyword_is_a_list_and_each_of_them_is_reset_once() {
+        let both = taken(&reset(&["no_dupes", "default_pp"]));
+        let want = FILE
+            .replacen("no_dupes = \"pause\"   # the arrs\n", "", 1)
+            .replacen("default_pp = 1\n", "", 1);
+        assert_eq!(both, Taken::Written(want));
+        let kinds = taken(&reset(&[
+            "history_retention",
+            "history_retention_option",
+            "history_retention_number",
+            "history_retention",
+        ]));
+        let want = FILE.replacen(
+            "# how long\nhistory_retention = \"days:30\"   # a month\n",
+            "",
+            1,
+        );
+        assert_eq!(kinds, Taken::Written(want));
+    }
+
+    #[test]
+    fn a_comma_is_part_of_a_name_so_a_list_in_one_value_names_nothing() {
+        for query in [
+            "mode=set_config_default&keyword=no_dupes,default_pp",
+            "mode=set_config_default&keyword=no_dupes%2Cdefault_pp",
+            "mode=set_config_default&keyword=no_dupes%20default_pp",
+        ] {
+            assert_eq!(taken(query), Taken::Written(FILE.to_owned()), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_keyword_that_is_no_setting_of_this_server_is_taken_and_changes_nothing() {
+        for keyword in [
+            "enable_tv_sorting",
+            "no_such_key",
+            "username",
+            "tv_categories",
+            "log_level",
+            "max_art_tries",
+            "email_server",
+            "rss_rate",
+            "quota_size",
+            "schedlines",
+            "ncenter_enable",
+            "req_completion_rate",
+            "watch_dir",
+            "scripts_dir",
+            "local_roots",
+            "addurl_allowed_hosts",
+            "feed_key",
+            "work_dir",
+            "",
+            "No_Dupes",
+            "NO_DUPES",
+            "%20no_dupes",
+            "no_dupes%20",
+            "history_retention_foo",
+        ] {
+            assert_eq!(
+                taken(&reset(&[keyword])),
+                Taken::Written(FILE.to_owned()),
+                "{keyword:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_keyword_and_an_empty_one_are_taken_and_change_nothing() {
+        for query in [
+            "mode=set_config_default",
+            "mode=set_config_default&keyword=",
+            "mode=set_config_default&value=3&name=no_dupes&section=misc",
+        ] {
+            assert_eq!(taken(query), Taken::Written(FILE.to_owned()), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_setting_this_server_has_that_the_allowlist_does_not_is_not_allowed() {
+        for keyword in [
+            "host",
+            "port",
+            "url_base",
+            "api_key",
+            "nzb_key",
+            "password",
+            "download_dir",
+            "complete_dir",
+            "dirscan_dir",
+            "script_dir",
+            "admin_dir",
+            "log_dir",
+            "permissions",
+            "host_whitelist",
+            "bandwidth_perc",
+        ] {
+            assert_eq!(
+                taken(&reset(&[keyword])),
+                Taken::Answered(NOT_ALLOWED.to_owned()),
+                "{keyword}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_refused_keyword_refuses_the_request_wherever_it_stands_and_resets_none_of_the_rest() {
+        for keywords in [
+            vec!["no_dupes", "password"],
+            vec!["password", "no_dupes"],
+            vec!["no_dupes", "enable_tv_sorting", "default_pp", "api_key"],
+            vec!["api_key", "api_key"],
+            vec!["download_free", "complete_dir", "bandwidth_max"],
+        ] {
+            assert_eq!(
+                taken(&reset(&keywords)),
+                Taken::Answered(NOT_ALLOWED.to_owned()),
+                "{keywords:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_section_the_value_and_the_name_of_the_request_mean_nothing_to_it() {
+        let want = Taken::Written(FILE.replacen("no_dupes = \"pause\"   # the arrs\n", "", 1));
+        for query in [
+            "mode=set_config_default&section=categories&keyword=no_dupes&value=3&name=tv",
+            "mode=set_config_default&section=servers&keyword=no_dupes",
+            "mode=set_config_default&section=misc&keyword=no_dupes&value=",
+            "mode=set_config_default&keyword=no_dupes&output=xml",
+        ] {
+            assert_eq!(taken(query), want, "{query}");
+        }
+        assert_eq!(
+            taken("mode=set_config_default&section=categories&keyword=tv"),
+            Taken::Written(FILE.to_owned())
+        );
+        assert_eq!(
+            taken("mode=set_config_default&section=misc&keyword=password&value=3"),
+            Taken::Answered(NOT_ALLOWED.to_owned())
+        );
+    }
+
+    #[test]
+    fn an_answer_never_holds_what_the_request_gave() {
+        for query in [
+            "mode=set_config_default&keyword=password&value=hunter2&section=hunter2",
+            "mode=set_config_default&keyword=hunter2&keyword=api_key&value=hunter2",
+            "mode=set_config_default&keyword=api_key&name=hunter2&password=hunter2",
+        ] {
+            let Taken::Answered(body) = taken(query) else {
+                panic!("{query}");
+            };
             assert!(!body.contains("hunter2"), "{query}: {body}");
         }
     }

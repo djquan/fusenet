@@ -13,7 +13,7 @@ use fusenet_config::{
     ConfigFile, Env, HistoryRetention, NoDupes, Pp, Priority, Settings, WriteError,
 };
 use fusenet_server::config_edit::{
-    CategorySet, ConfigChange, Deletable, Field, NoCount, RelativeDir, RetentionChange,
+    CategorySet, ConfigChange, Deletable, Field, NoCount, RelativeDir, Resettable, RetentionChange,
     RetentionKind, apply,
 };
 use fusenet_server::config_writer::{ConfigWriter, ConfigWriterError};
@@ -456,6 +456,208 @@ mod downloads {
     }
 }
 
+mod reset {
+    use super::*;
+
+    /// Every setting a reset takes out, with a comment above one of them and after two, and
+    /// settings of the table that a reset must leave.
+    const FILE: &str = "\
+# kept
+work_dir = \"/w\"
+
+[web]
+listen = \"127.0.0.1:7272\"   # where
+
+# where finished jobs go
+[downloads]
+complete_dir = \"/c\"   # the big disk
+# how long
+history_retention = \"days:30\"   # a month
+no_dupes = \"pause\"   # the arrs
+download_free = \"1073741824\"
+bandwidth_max = \"100000000\"   # the line
+default_pp = 1
+watch_dir = \"/watch\"
+
+[[category]]
+name = \"tv\"
+pp = 2
+";
+
+    fn reset(keys: &[Resettable]) -> ConfigChange {
+        ConfigChange::Reset(keys.to_vec())
+    }
+
+    fn after(text: &str, keys: &[Resettable]) -> String {
+        applied_to(text, HistoryRetention::Days(30), reset(keys)).unwrap()
+    }
+
+    const EACH: [(Resettable, &str); 5] = [
+        (Resettable::NoDupes, "no_dupes = \"pause\"   # the arrs\n"),
+        (
+            Resettable::HistoryRetention,
+            "# how long\nhistory_retention = \"days:30\"   # a month\n",
+        ),
+        (Resettable::DownloadFree, "download_free = \"1073741824\"\n"),
+        (
+            Resettable::BandwidthMax,
+            "bandwidth_max = \"100000000\"   # the line\n",
+        ),
+        (Resettable::DefaultPp, "default_pp = 1\n"),
+    ];
+
+    #[test]
+    fn a_reset_takes_the_key_its_comment_above_and_the_comment_after_it_and_no_other_line() {
+        for (key, gone) in EACH {
+            assert!(FILE.contains(gone), "{key:?}");
+            assert_eq!(after(FILE, &[key]), FILE.replacen(gone, "", 1), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn the_settings_that_are_reset_are_what_a_file_that_does_not_say_has() {
+        let all: Vec<Resettable> = EACH.iter().map(|(key, _)| *key).collect();
+        let text = after(FILE, &all);
+        let (now, default) = (downloads_of(&text), downloads_of(""));
+        assert_eq!(
+            (
+                now.no_dupes,
+                now.history_retention,
+                now.download_free,
+                now.bandwidth_max,
+                now.default_pp
+            ),
+            (
+                default.no_dupes,
+                default.history_retention,
+                default.download_free,
+                default.bandwidth_max,
+                default.default_pp
+            )
+        );
+        assert_ne!(downloads_of(FILE).no_dupes, default.no_dupes);
+        assert_ne!(
+            downloads_of(FILE).history_retention,
+            default.history_retention
+        );
+        assert_ne!(downloads_of(FILE).default_pp, default.default_pp);
+        assert_eq!(now.complete_dir, downloads_of(FILE).complete_dir);
+        assert_eq!(now.watch_dir, downloads_of(FILE).watch_dir);
+        for line in [
+            "# kept\n",
+            "listen = \"127.0.0.1:7272\"   # where\n",
+            "# where finished jobs go\n[downloads]\n",
+            "complete_dir = \"/c\"   # the big disk\n",
+            "watch_dir = \"/watch\"\n",
+            "[[category]]\nname = \"tv\"\npp = 2\n",
+        ] {
+            assert!(text.contains(line), "{line:?} is not in\n{text}");
+        }
+    }
+
+    fn downloads_of(text: &str) -> fusenet_config::Downloads {
+        Settings::parse(text).unwrap().downloads
+    }
+
+    #[test]
+    fn a_key_that_is_not_there_and_a_list_with_nothing_in_it_change_no_byte() {
+        let bare = "# kept\n[downloads]\ncomplete_dir = \"/c\"   # the big disk\n";
+        for (key, _) in EACH {
+            assert_eq!(after(bare, &[key]), bare, "{key:?}");
+        }
+        let all: Vec<Resettable> = EACH.iter().map(|(key, _)| *key).collect();
+        assert_eq!(after(bare, &all), bare);
+        assert_eq!(after(FILE, &[]), FILE);
+    }
+
+    #[test]
+    fn a_file_with_no_downloads_table_gets_none_and_loses_nothing() {
+        let text = "# kept\n[web]\nlisten = \"127.0.0.1:7272\"\n";
+        let all: Vec<Resettable> = EACH.iter().map(|(key, _)| *key).collect();
+        assert_eq!(after(text, &all), text);
+        assert_eq!(after("", &all), "");
+    }
+
+    #[test]
+    fn resetting_twice_and_naming_a_key_twice_is_one_reset() {
+        let once = after(FILE, &[Resettable::NoDupes]);
+        assert_eq!(after(&once, &[Resettable::NoDupes]), once);
+        assert_eq!(
+            after(
+                FILE,
+                &[
+                    Resettable::NoDupes,
+                    Resettable::DefaultPp,
+                    Resettable::NoDupes
+                ]
+            ),
+            after(FILE, &[Resettable::DefaultPp, Resettable::NoDupes])
+        );
+    }
+
+    #[test]
+    fn the_order_of_a_reset_does_not_matter() {
+        let all: Vec<Resettable> = EACH.iter().map(|(key, _)| *key).collect();
+        let mut backwards = all.clone();
+        backwards.reverse();
+        assert_eq!(after(FILE, &all), after(FILE, &backwards));
+    }
+
+    #[test]
+    fn the_downloads_table_written_dotted_or_inline_is_reset_where_it_is() {
+        let dotted =
+            "downloads.no_dupes = \"pause\"   # the arrs\ndownloads.complete_dir = \"/c\"\n";
+        assert_eq!(
+            after(dotted, &[Resettable::NoDupes]),
+            "downloads.complete_dir = \"/c\"\n"
+        );
+        let inline =
+            "downloads = { complete_dir = \"/c\", no_dupes = \"pause\", default_pp = 0 }\n";
+        let text = after(inline, &[Resettable::NoDupes, Resettable::DefaultPp]);
+        let settings = downloads_of(&text);
+        assert_eq!(settings.complete_dir, downloads_of(inline).complete_dir);
+        assert_eq!(settings.no_dupes, downloads_of("").no_dupes);
+        assert_eq!(settings.default_pp, downloads_of("").default_pp);
+        assert!(
+            !text.contains("no_dupes") && !text.contains("default_pp"),
+            "{text}"
+        );
+        let only = "downloads = { no_dupes = \"pause\" }\n";
+        assert_eq!(
+            downloads_of(&after(only, &[Resettable::NoDupes])).no_dupes,
+            downloads_of("").no_dupes
+        );
+    }
+
+    #[test]
+    fn the_retention_is_all_once_its_one_key_is_out_whatever_it_held() {
+        for held in ["days:30", "number:500", "all"] {
+            let text = format!("[downloads]\nhistory_retention = \"{held}\"\n");
+            let reset = applied_to(
+                &text,
+                HistoryRetention::Days(30),
+                reset(&[Resettable::HistoryRetention]),
+            )
+            .unwrap();
+            assert_eq!(reset, "[downloads]\n");
+            assert_eq!(
+                downloads_of(&reset).history_retention,
+                HistoryRetention::All
+            );
+        }
+    }
+
+    #[test]
+    fn a_reset_is_not_a_change_that_can_be_refused() {
+        let mut document: DocumentMut = FILE.parse().unwrap();
+        let all: Vec<Resettable> = EACH.iter().map(|(key, _)| *key).collect();
+        assert_eq!(
+            apply(&mut document, HistoryRetention::All, &reset(&all)),
+            Ok(())
+        );
+    }
+}
+
 mod on_a_real_file {
     use super::*;
 
@@ -548,6 +750,47 @@ mod on_a_real_file {
         let live = rig.live.snapshot();
         assert_eq!(live.settings.categories[0].pp, Some(Pp::Unpack));
         assert_eq!(live.settings.categories[0].newznab, [5000]);
+    }
+
+    #[tokio::test]
+    async fn a_reset_is_live_when_the_writer_answers_and_one_that_finds_nothing_writes_nothing() {
+        use std::os::unix::fs::MetadataExt;
+        let rig = rig(
+            "[downloads]\nno_dupes = \"fail\"   # the arrs\ndefault_pp = 0\nhistory_retention = \"number:5\"\n",
+        );
+        let live = rig.live.snapshot();
+        assert_eq!(live.settings.downloads.no_dupes, NoDupes::Fail);
+        edit(
+            &rig,
+            ConfigChange::Reset(vec![Resettable::NoDupes, Resettable::DefaultPp]),
+        )
+        .await
+        .unwrap();
+        let live = rig.live.snapshot();
+        assert_eq!(live.settings.downloads.no_dupes, NoDupes::default());
+        assert_eq!(live.settings.downloads.default_pp, Pp::UnpackDelete);
+        assert_eq!(
+            live.settings.downloads.history_retention,
+            HistoryRetention::Number(5)
+        );
+        assert!(text(&rig).contains("history_retention = \"number:5\""));
+        assert!(!text(&rig).contains("no_dupes"));
+
+        let path = rig.dir.path().join("config.toml");
+        let before = (std::fs::metadata(&path).unwrap(), text(&rig));
+        edit(
+            &rig,
+            ConfigChange::Reset(vec![Resettable::NoDupes, Resettable::DownloadFree]),
+        )
+        .await
+        .unwrap();
+        let now = std::fs::metadata(&path).unwrap();
+        assert_eq!(text(&rig), before.1);
+        assert_eq!(
+            (now.ino(), now.mtime(), now.mtime_nsec()),
+            (before.0.ino(), before.0.mtime(), before.0.mtime_nsec()),
+            "nothing was written"
+        );
     }
 
     #[tokio::test]

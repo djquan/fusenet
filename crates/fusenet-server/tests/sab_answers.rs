@@ -318,12 +318,21 @@ mod config {
         })
     }
 
+    /// `actual` has every key of `wanted` with its value, and may have more: the rest of the keys
+    /// of `misc` are the table's (`sab_config_full.rs`).
+    fn has_all(actual: &Value, wanted: &Value) {
+        for (key, value) in wanted.as_object().unwrap() {
+            assert_eq!(actual.get(key), Some(value), "{key}");
+        }
+    }
+
     #[test]
-    fn with_no_section_it_is_misc_categories_and_servers() {
-        assert_eq!(
-            get("mode=get_config"),
-            json!({"config": {"misc": misc(), "categories": categories(), "servers": servers()}})
-        );
+    fn with_no_section_it_is_every_section_and_misc_has_the_values_the_settings_give_it() {
+        let value = get("mode=get_config");
+        has_all(&value["config"]["misc"], &misc());
+        assert_eq!(value["config"]["categories"], categories());
+        assert_eq!(value["config"]["servers"], servers());
+        assert_eq!(value["config"].as_object().unwrap().len(), 12);
     }
 
     #[test]
@@ -335,9 +344,9 @@ mod config {
     }
 
     #[test]
-    fn misc_is_the_pinned_keys_and_never_the_category_lists_sonarr_cannot_read() {
+    fn misc_has_the_pinned_keys_and_never_the_category_lists_sonarr_cannot_read() {
         let value = get("mode=get_config&section=misc");
-        assert_eq!(value, json!({"config": {"misc": misc()}}));
+        has_all(&value["config"]["misc"], &misc());
         let misc = value["config"]["misc"].as_object().unwrap();
         for key in ["tv_categories", "movie_categories", "date_categories"] {
             assert!(!misc.contains_key(key), "{key}");
@@ -376,12 +385,13 @@ mod config {
         for query in [
             "mode=get_config&section=misc&keyword=nope",
             "mode=get_config&section=misc&keyword=API_KEY",
-            "mode=get_config&section=misc&keyword=host",
+            "mode=get_config&section=misc&keyword=Host",
             "mode=get_config&section=categories&keyword=TV",
             "mode=get_config&section=servers&keyword=NEWS",
             "mode=get_config&section=bogus",
             "mode=get_config&section=sorters",
-            "mode=get_config&section=logging",
+            "mode=get_config&section=rss",
+            "mode=get_config&section=Logging",
             "mode=get_config&section=Misc",
         ] {
             assert_eq!(get(query), json!({"config": {}}), "{query}");

@@ -374,6 +374,27 @@ mod tests {
     }
 
     #[test]
+    fn set_config_default_is_a_set_config_request_so_a_value_it_was_given_is_blanked_and_its_keyword_is_not()
+     {
+        for (line, expected) in [
+            (
+                "GET /api?mode=set_config_default&keyword=no_dupes&value=hunter22x",
+                "GET /api?mode=set_config_default&keyword=no_dupes&value=***",
+            ),
+            (
+                "GET /api?value=newsecret&keyword=api_key&keyword=no_dupes&mode=set_config_default",
+                "GET /api?value=***&keyword=api_key&keyword=no_dupes&mode=set_config_default",
+            ),
+            (
+                "GET /api?mode=set_config_default&keyword=password&keyword=default_pp",
+                "GET /api?mode=set_config_default&keyword=password&keyword=default_pp",
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
     fn a_value_parameter_of_any_other_request_is_not_blanked() {
         for line in [
             "GET /api?mode=queue&value=3",
