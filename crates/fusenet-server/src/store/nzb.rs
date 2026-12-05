@@ -53,6 +53,7 @@ pub(super) fn stage(layout: &Layout, bytes: &[u8]) -> io::Result<StagedNzb> {
     };
     file.write_all(bytes)?;
     file.sync_all()?;
+    crash_point!("after_tmp_write");
     Ok(staged)
 }
 
@@ -70,6 +71,7 @@ pub(super) fn publish(layout: &Layout, nzb: &mut StagedNzb) -> io::Result<()> {
     } else {
         fs::rename(staged, &target)?;
     }
+    crash_point!("after_nzb_rename");
     nzb.path = None;
     Ok(())
 }

@@ -183,12 +183,16 @@ impl Writer {
                 }
             }
             Ok(tx) => {
+                let adds = batch
+                    .iter()
+                    .any(|command| matches!(command, Command::AddJob { .. }));
                 let settled: Vec<Settled> = batch
                     .into_iter()
                     .zip(published)
                     .map(|(command, published)| command.apply(&tx, published))
                     .collect();
                 let committed = tx.commit().map_err(|error| error.to_string());
+                crash_point!("after_add_commit", if adds && committed.is_ok());
                 for answer in settled {
                     answer.deliver(&committed);
                 }
