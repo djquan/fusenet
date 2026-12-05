@@ -308,18 +308,6 @@ async fn a_restart_keeps_the_password_makes_no_new_token_and_does_not_bring_back
     );
     assert!(serve.stop().await.success());
 }
-async fn wait_for(serve: &Serve) {
-    for _ in 0..200 {
-        if tokio::net::TcpStream::connect(serve.addr).await.is_ok()
-            && serve.get("/ping").await.status == 200
-        {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("no answer: {}", serve.stderr_text());
-}
-
 #[tokio::test]
 async fn the_config_path_rule_finds_the_file_by_the_environment_when_no_flag_is_given() {
     let scratch = support::Scratch::new("path-rule");
@@ -332,7 +320,7 @@ async fn the_config_path_rule_finds_the_file_by_the_environment_when_no_flag_is_
         ..Opts::default()
     };
     let mut serve = Serve::spawn(scratch, addr, xdg.join("fusenet/config.toml"), opts);
-    wait_for(&serve).await;
+    serve.wait_ready().await;
     assert!(
         xdg.join("fusenet/config.toml").is_file(),
         "the XDG default was made"
@@ -349,7 +337,7 @@ async fn the_config_path_rule_finds_the_file_by_the_environment_when_no_flag_is_
         ..Opts::default()
     };
     let mut serve = Serve::spawn(scratch, addr, named.clone(), opts);
-    wait_for(&serve).await;
+    serve.wait_ready().await;
     assert!(named.is_file(), "FUSENET_CONFIG wins over the XDG default");
     assert!(serve.stop().await.success());
 }

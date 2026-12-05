@@ -352,29 +352,39 @@ impl Serve {
         }
     }
 
-    async fn wait_ready(&mut self) {
+    /// Waits until this child says it listens on `addr`, and checks that it answers `/ping`.
+    /// Something else that answers on the port is not this server: a process that learned the
+    /// port number before it was reserved can still bind it, and then this child cannot.
+    pub async fn wait_ready(&mut self) {
+        let listening = format!("fusenet_server::serve: listening listen={}", self.addr);
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
                 self.read_to_end();
                 panic!(
-                    "fusenet serve exited with {status} before it answered\nstdout:\n{}\nstderr:\n{}",
+                    "fusenet serve exited with {status} before it listened\nstdout:\n{}\nstderr:\n{}",
                     self.stdout_text(),
                     self.stderr_text()
                 );
             }
-            if tokio::net::TcpStream::connect(self.addr).await.is_ok()
-                && self.get("/ping").await.status == 200
+            if self
+                .stderr
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.ends_with(&listening))
             {
-                return;
+                break;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(30),
-                "fusenet serve did not answer in 30 s\nstderr:\n{}",
+                "fusenet serve did not listen in 30 s\nstderr:\n{}",
                 self.stderr_text()
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let ping = self.get("/ping").await;
+        assert_eq!(ping.status, 200, "{}", ping.text());
     }
 
     pub fn pid(&self) -> u32 {
