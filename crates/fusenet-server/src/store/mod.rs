@@ -25,6 +25,7 @@ mod nzb;
 mod pause;
 mod readers;
 mod session;
+mod target;
 #[cfg(test)]
 pub(crate) mod testing;
 mod writer;
@@ -46,7 +47,7 @@ pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{JobRow, NzoId, Timestamp};
+use crate::domain::{JobRow, NzoId, Target, Timestamp};
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Sql, Writer};
@@ -132,11 +133,13 @@ impl Store {
             .map_err(StoreError::from)
     }
 
-    /// Adds a job to the end of its priority in the queue. The writer renames the job's staged
-    /// NZB to `nzb/<content>.nzb`, syncs `nzb/`, commits the row, and only then answers, so an
-    /// answer of `Ok` means the job and its file survive a power cut. A job whose id is taken
-    /// fails with [`StoreError::DuplicateNzoId`] and leaves the rest of its batch alone.
-    pub async fn add_job(&self, job: NewJob) -> Result<(), StoreError> {
+    /// Adds a job to the end of its priority in the queue, and says the folder it got. The writer
+    /// renames the job's staged NZB to `nzb/<content>.nzb`, syncs `nzb/`, picks the first free
+    /// folder at or after the one the job asked for (see [`Store::retarget`]), commits the row,
+    /// and only then answers, so an answer of `Ok` means the job and its file survive a power
+    /// cut. A job whose id is taken fails with [`StoreError::DuplicateNzoId`] and leaves the rest
+    /// of its batch alone.
+    pub async fn add_job(&self, job: NewJob) -> Result<Target, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
             reply,

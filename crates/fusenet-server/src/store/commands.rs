@@ -5,7 +5,9 @@
 
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
-use super::{Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause};
+use super::{
+    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause, target,
+};
 use crate::domain::{
     Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PauseState, PhaseKind,
     PostInput, Priority, Progress, Target, Timestamp,
@@ -18,8 +20,9 @@ impl Store {
     }
 
     /// A grabbing job fetched its NZB: the writer publishes the file, syncs `nzb/`, and turns the
-    /// row into a waiting one with the NZB's name, sizes and target.
-    pub async fn fetched(&self, id: &NzoId, fetch: Fetch) -> Result<(), StoreError> {
+    /// row into a waiting one with the NZB's name, sizes and target, and says the folder it got
+    /// (see [`Store::retarget`]).
+    pub async fn fetched(&self, id: &NzoId, fetch: Fetch) -> Result<Target, StoreError> {
         let id = id.clone();
         let Fetch {
             nzb,
@@ -28,10 +31,7 @@ impl Store {
             bytes_total,
             files_total,
         } = fetch;
-        let stored = Fetched {
-            content: nzb.content(),
-            target,
-        };
+        let content = nzb.content();
         let facts = NzbFacts {
             name,
             bytes_total,
@@ -39,7 +39,13 @@ impl Store {
         };
         self.write(|reply| {
             Command::Sql(Sql::new(Some(nzb), reply, move |conn| {
-                job::apply(conn, &id, |row| row.fetched(stored, facts))
+                let target = target::free(conn, &target, Some(&id))?;
+                let stored = Fetched {
+                    content,
+                    target: target.clone(),
+                };
+                job::apply(conn, &id, |row| row.fetched(stored, facts))?;
+                Ok(target)
             }))
         })
         .await
@@ -113,12 +119,26 @@ impl Store {
             .await
     }
 
-    /// Changes where a queued job's folder goes. The caller knows the engine has no work
-    /// directory for the job's content yet: after that the target is frozen.
-    pub async fn retarget(&self, id: &NzoId, target: Target) -> Result<(), StoreError> {
+    /// Changes where a queued job's folder goes, and says the folder it got. The caller knows the
+    /// engine has no work directory for the job's content yet: after that the target is frozen.
+    ///
+    /// The job gets the first free folder at or after the one it asks for ([HP4]): `name`, then
+    /// `name.1`, `name.2` and so on. A folder is taken when it exists on disk or when another
+    /// job, in any stage and archived history included, has the same `output_dir` and `folder`,
+    /// without regard to case. The job's own folder does not count against it, so asking again for
+    /// the folder a job has keeps it unless something else is there now, which is what the
+    /// `OutputExists` re-pick of HP1 asks for. The base is cut so that the number fits
+    /// `fusenet::MAX_FOLDER_BYTES`.
+    ///
+    /// [HP4]: ../../../../docs/web-server/plan.md#hp4-folder-layout-and-the-completed-download-handoff
+    pub async fn retarget(&self, id: &NzoId, wanted: Target) -> Result<Target, StoreError> {
         let id = id.clone();
-        self.sql(move |conn| job::apply(conn, &id, |row| row.retarget(target)))
-            .await
+        self.sql(move |conn| {
+            let target = target::free(conn, &wanted, Some(&id))?;
+            job::apply(conn, &id, |row| row.retarget(target.clone()))?;
+            Ok(target)
+        })
+        .await
     }
 
     /// Makes the failed job `old` into a new job `new`, last in the queue, in one transaction.

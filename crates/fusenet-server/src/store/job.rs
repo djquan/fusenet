@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use rusqlite::types::{ToSql, Value};
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
-use super::{StagedNzb, StoreError, history};
+use super::{StagedNzb, StoreError, history, target};
 use crate::domain::{
     CategoryName, FetchUrl, Fetched, HoldKind, JobColumns, JobRow, NzoId, Phase, PhaseKind, Pp,
     Priority, QueueState, Source, Target, Timestamp, WrongStage,
@@ -35,7 +35,8 @@ pub struct NewJob {
     pub passwords: Vec<String>,
     /// How the job came to be.
     pub source: Source,
-    /// Where the job's folder goes.
+    /// The folder the job asks for. The writer gives it the first free one at or after this
+    /// name, so the folder the row ends with can be `name.1`.
     pub target: Target,
     /// The sum of the NZB's segment sizes.
     pub bytes_total: u64,
@@ -48,7 +49,7 @@ pub struct NewJob {
 }
 
 impl NewJob {
-    fn row(&self) -> JobRow {
+    fn row(&self, target: Target) -> JobRow {
         JobRow {
             nzo_id: self.nzo_id.clone(),
             name: self.name.clone(),
@@ -70,7 +71,7 @@ impl NewJob {
             phase: Phase::Queued {
                 nzb: Fetched {
                     content: self.nzb.content(),
-                    target: self.target.clone(),
+                    target,
                 },
                 state: QueueState::Waiting,
             },
@@ -141,7 +142,8 @@ pub struct Fetch {
     pub nzb: StagedNzb,
     /// The job's name from now on: the one it had, or the NZB's own.
     pub name: String,
-    /// Where the job's folder goes, resolved now that the name is known.
+    /// The folder the job asks for, resolved now that the name is known. The writer gives it the
+    /// first free one at or after this name.
     pub target: Target,
     /// The sum of the NZB's segment sizes.
     pub bytes_total: u64,
@@ -286,8 +288,11 @@ pub(super) fn rows_where(
     rows(conn, &format!("WHERE {conditions}"), args)
 }
 
-pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<(), StoreError> {
-    insert(conn, &job.row())
+/// Adds the job in the first free folder at or after the one it asked for, and says which.
+pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Target, StoreError> {
+    let target = target::free(conn, &job.target, None)?;
+    insert(conn, &job.row(target.clone()))?;
+    Ok(target)
 }
 
 pub(super) fn add_grab(conn: &Connection, grab: &NewGrab) -> Result<(), StoreError> {
