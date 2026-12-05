@@ -349,6 +349,33 @@ async fn a_segment_number_the_nzb_leaves_out_counts_as_missing() {
     }
 }
 
+/// The progress a handle shows from the moment `submit` returns already counts the numbers
+/// the NZB leaves out as missing, as every later snapshot does. On this single-threaded
+/// runtime the job's task has not run yet when `submit` returns.
+#[tokio::test]
+async fn a_job_counts_the_segment_numbers_its_nzb_leaves_out_before_it_starts() {
+    let source = files_source(&[("a.bin", 450_000)], 100_000);
+    let rig = Rig::plain(source.clone()).await;
+    let nzb = without_segments_containing(&rig.nzb(), &source.message_id(0, 3));
+    let handle = rig
+        .engine
+        .submit(nzb, rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let first = handle.progress().borrow().clone();
+    assert_eq!(first.state, JobState::Queued);
+    assert_eq!(
+        (
+            first.segments_total,
+            first.segments_done,
+            first.segments_missing
+        ),
+        (5, 0, 1)
+    );
+    let report = patiently(handle.wait()).await.unwrap();
+    assert_eq!(report.missing_segments(), 1);
+}
+
 #[tokio::test]
 async fn corrupt_articles_are_missing_with_their_reason_and_the_job_goes_on() {
     let source = files_source(&[("a.bin", 500_000)], 100_000);

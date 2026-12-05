@@ -28,7 +28,7 @@ Large files go under `~/fusenet-bench/` (`data/` for the posts, `scratch/` for t
 
 | | Linux (Ubuntu 26.04 on the baseline machine) | macOS |
 |---|---|---|
-| Always | Rust 1.98, `python3` (standard library only), `openssl`, `findmnt`, GNU `time` at `/usr/bin/time` | Rust 1.98, `python3`, `openssl` |
+| Always | Rust 1.100, `python3` (standard library only), `openssl`, `findmnt`, GNU `time` at `/usr/bin/time` | Rust 1.100, `python3`, `openssl` |
 | The posts | `rar` and `par2` on `PATH` (rar 7.20 and par2cmdline-turbo 1.5.0 here) | `rar` on `PATH` or in `~/.local/opt/rar-7.23/`; `par2` on `PATH` or SABnzbd's own |
 | SABnzbd | `sabnzbdplus` on `PATH` (the Ubuntu package). Its systemd service can stay off: the harness runs it as a plain process. It finds `par2` and `unrar` on `PATH`; the harness puts the resolved ones first | `/Applications/SABnzbd.app`, which brings its own par2 |
 | NZBGet | A current release from nzbget.com (26.3 here, its self-contained Linux build under `~/fusenet-bench/tools/`), given with `FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` (`<dir>/webui/nzbget.conf.template`). Ubuntu 26.04's package (21.0) aborts after every job, see the baseline. Without the variables the harness takes `nzbget` on `PATH` and `<prefix>/share/nzbget/nzbget.conf` | `nzbget` from Homebrew |

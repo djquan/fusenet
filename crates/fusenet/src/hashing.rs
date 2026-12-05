@@ -99,7 +99,7 @@ impl Layout {
     /// Claims a file of the set that is `length` bytes long, if one is left.
     fn claim(&self, length: u64) -> bool {
         self.unclaimed.get(&length).is_some_and(|left| {
-            left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_ok()
         })
     }
