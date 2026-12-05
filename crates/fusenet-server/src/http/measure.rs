@@ -8,7 +8,7 @@ use std::time::Duration;
 use super::sab::{DiskSpace, StatusInput, Warning, WarningKind};
 use crate::app::AppState;
 use crate::domain::dispatch::pause_over;
-use crate::domain::{PauseReason, Timestamp};
+use crate::domain::{PauseReason, PauseState, Timestamp};
 use crate::settings::Dirs;
 use crate::store::WarningRow;
 
@@ -25,17 +25,12 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
     let pause = app.store().pause_state();
     let (disks, warnings, pause) = tokio::join!(disks, warnings, pause);
     let (download_disk, complete_disk) = disks.unwrap_or_default();
-    let now = Timestamp::now();
-    let pause = pause.unwrap_or_default();
-    // A timed pause that has run out is over, whether or not the dispatcher has taken it off yet.
-    let paused = pause.has(PauseReason::User) && !pause_over(&pause, now);
+    let (paused, pause_left) = user_pause(&pause.unwrap_or_default(), Timestamp::now());
     StatusInput {
         uptime: app.startup().started.elapsed(),
         pid: std::process::id(),
         paused,
-        pause_left: pause.until().filter(|_| paused).map(|until| {
-            Duration::from_secs(u64::try_from(until.secs() - now.secs()).unwrap_or(0))
-        }),
+        pause_left,
         download_disk,
         complete_disk,
         warnings: warnings
@@ -44,6 +39,18 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
             .map(warning)
             .collect(),
     }
+}
+
+/// Whether the user's pause is on, and how long a timed one has left. A timed pause that has run
+/// out is over, whether or not the dispatcher has taken it off yet, and a disk pause is not the
+/// user's.
+fn user_pause(pause: &PauseState, now: Timestamp) -> (bool, Option<Duration>) {
+    let paused = pause.has(PauseReason::User) && !pause_over(pause, now);
+    let left = pause
+        .until()
+        .filter(|_| paused)
+        .map(|until| Duration::from_secs(u64::try_from(until.secs() - now.secs()).unwrap_or(0)));
+    (paused, left)
 }
 
 fn warning(row: WarningRow) -> Warning {
@@ -83,6 +90,32 @@ mod tests {
         let below = disk(&nothing_here());
         assert!(above.total > 0, "{above:?}");
         assert_eq!(above.total, below.total);
+    }
+
+    #[test]
+    fn only_the_users_pause_that_has_not_run_out_is_a_pause() {
+        let now = Timestamp::from_secs(1_000);
+        let at = |secs| Some(Timestamp::from_secs(secs));
+        let state = |until| {
+            let mut state = PauseState::running();
+            state.pause_user(until);
+            state
+        };
+        assert_eq!(user_pause(&PauseState::running(), now), (false, None));
+        assert_eq!(user_pause(&state(None), now), (true, None));
+        assert_eq!(
+            user_pause(&state(at(1_090)), now),
+            (true, Some(Duration::from_secs(90)))
+        );
+        assert_eq!(
+            user_pause(&state(at(1_000)), now),
+            (false, None),
+            "a pause that ends now is over"
+        );
+        assert_eq!(user_pause(&state(at(900)), now), (false, None));
+        let mut disk = PauseState::running();
+        disk.set_disk(true);
+        assert_eq!(user_pause(&disk, now), (false, None));
     }
 
     #[test]
