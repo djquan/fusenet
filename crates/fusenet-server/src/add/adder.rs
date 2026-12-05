@@ -14,7 +14,9 @@ use super::name::{
     without_nzb_extension,
 };
 use super::{Parses, Wake};
-use crate::domain::{Credential, FetchUrl, NzoId, ReleaseLink, Source, Target, Timestamp};
+use crate::domain::{
+    Credential, FetchUrl, GrabOrigin, NzoId, ReleaseLink, Source, Target, Timestamp,
+};
 use crate::settings::{Live, Snapshot};
 use crate::store::{Added, NewGrab, NewJob, Store, StoreError};
 
@@ -116,17 +118,48 @@ impl Adder {
             .run(move || Intake::from_file(&path))
             .await
             .ok_or_else(|| StoreError::Closed)??;
-        let content = JobId::from_nzb_bytes(&intake.bytes);
         let stem = without_nzb_extension(file_name);
+        let (id, content) = self
+            .add_intake(snap, intake, Some(stem), wanted, source)
+            .await?;
+        self.link_release(snap, &id, content).await;
+        Ok(id)
+    }
+
+    /// Adds the NZB of a release that was grabbed from an indexer, as a waiting job named by
+    /// `wanted`, else the release's title as `release` has it, and links the job to the release.
+    pub async fn grabbed(
+        &self,
+        snap: &Snapshot,
+        intake: Intake,
+        wanted: &Wanted,
+        release: ReleaseLink,
+        origin: GrabOrigin,
+    ) -> Result<NzoId, AddError> {
+        let source = Source::Grab { origin };
+        let (id, _) = self.add_intake(snap, intake, None, wanted, source).await?;
+        if let Err(error) = self.store.link_release(&id, release).await {
+            tracing::warn!(%error, "could not link a grabbed job to its release");
+        }
+        Ok(id)
+    }
+
+    /// The row a parsed NZB becomes, and its content id. `stem` is the name of the file it came
+    /// in, without `.nzb`, if it came in one.
+    async fn add_intake(
+        &self,
+        snap: &Snapshot,
+        intake: Intake,
+        stem: Option<&str>,
+        wanted: &Wanted,
+        source: Source,
+    ) -> Result<(NzoId, JobId), AddError> {
+        let content = JobId::from_nzb_bytes(&intake.bytes);
         let facts = intake.facts;
         let named = name_job(
-            [
-                wanted.nzbname.as_deref(),
-                Some(stem),
-                facts.title.as_deref(),
-            ]
-            .into_iter()
-            .flatten(),
+            [wanted.nzbname.as_deref(), stem, facts.title.as_deref()]
+                .into_iter()
+                .flatten(),
         )
         .unwrap_or_else(|| Named {
             name: format!("job-{}", &content.to_string()[..12]),
@@ -140,7 +173,7 @@ impl Adder {
         );
         let target = Target {
             output_dir: chosen.output_dir,
-            folder: folder_of(&named.name, facts.title.as_deref(), Some(stem), content),
+            folder: folder_of(&named.name, facts.title.as_deref(), stem, content),
         };
         let passwords = password_list(wanted.password.as_deref(), named.password);
         let staged = self.store.stage(intake.bytes).await?;
@@ -164,9 +197,8 @@ impl Adder {
         if self.store.add_job(job).await? == Added::Discarded {
             return Err(AddError::Duplicate);
         }
-        self.link_release(snap, &id, content).await;
         self.wake.wake();
-        Ok(id)
+        Ok((id, content))
     }
 
     /// Names the release an upload was grabbed as. Sonarr, Radarr and Lidarr upload the bytes

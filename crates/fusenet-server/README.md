@@ -8,6 +8,7 @@
 - M5, the add side: a category's `pp` and `priority`, [`no_dupes`](#duplicates), a job's list of passwords and [the watched folder](#the-watched-folder).
 - M5, the run side: [what a finished job leaves](#the-server-step-and-the-numbers-m5).
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
+- M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -257,7 +258,8 @@ flowchart TB
 | `health.rs`, `limits.rs`, `cache.rs` | The backoff (5, 15, 30, 60, 180 minutes), the rolling counts of `query_limit` and `grab_limit` and what `<newznab:apilimits>` says, and the byte-bounded cache |
 | `upstream.rs` | The request that goes out for the request that came in, its URL and the key a cached answer is stored under |
 | `ids.rs`, `presets.rs`, `clock.rs` | The ids ever used (`meta.indexer_ids_used`), the hand-typed preset list, and the clock the client reads (a test holds a manual one) |
-| `run.rs`, `search.rs`, `caps.rs`, `grab.rs` | The state of each indexer and the checks around a request; the feed; the caps; the download proxy |
+| `run.rs`, `search.rs`, `caps.rs`, `grab.rs` | The state of each indexer and the checks around a request; the feed; the caps; the download proxy, and `Indexers::take`, which gives the add path the NZB of a release |
+| `aggregate/` | The search over every indexer: [the next section](#the-aggregate-feed-and-the-search) |
 | `store/indexers.rs` | The writes and reads of `release`, `grab`, `indexer_event` and `indexer_state`, and the prune |
 
 The status of a download, in the order the checks run (HP7):
@@ -288,13 +290,73 @@ Decisions the plan left open:
 - **A disabled indexer.** Its feed is 503 with error 910; its downloads are 410.
 - **Which job names a release.** `Adder::file` asks `release_for_content` for the newest successful grab of the bytes' SHA-256 and writes the release into the job's `release_*` columns (`Store::link_release`), so a job that nobody grabbed has none.
 - **The prune.** `Store::prune` runs on the writer after every other command of its batch, so a file an add published a moment ago has its row. It deletes `nzb/<content>.nzb` when no job that is not completed has the content and no grab of it is under a day old, releases older than 30 days that no job points at, events older than 90 days and warnings past 1,000. `Indexers::spawn_upkeep` runs it a minute after start and every hour, and refreshes the caps that are a day old.
-- **Not built yet.** The aggregate feed and `/api/v1/search` (M7), the indexer forms and the search page (M8), and Prowlarr's `/api/v1/indexer` (M9). The `[[indexer]]` table is read from the file only.
+- **Not built yet.** The indexer forms and the search page (M8), and Prowlarr's `/api/v1/indexer` (M9). The `[[indexer]]` table is read from the file only.
 
 ### Tests
 
 - `tests/indexer_rules.rs` holds the rules that need no socket: every flipped bit and every changed character of a token, base64url in its one spelling, the key found raw and percent-encoded, what each upstream answer means, the backoff steps, the limits' windows and what `apilimits` reports, the cache's bound and the ids never given out again.
 - `tests/indexers_clock.rs` runs `Indexers` in the test's process on a real store and a real fake indexer, with a manual clock: the backoff at 5, 15, 30, 60 and 180 minutes, a limit's window, the 24 hour copy of an NZB, the 30 day life of a link, the caps refreshed after a day, and the prune (grab through a link, never add, move the clock past a day, and `nzb/` has no file; a file a job needs stays; the prune and an add in one batch). The fake indexer, the HTTP client and the files are real.
 - `fusenet-cli`'s `tests/serve_indexer_*.rs` run the whole server as a process against the fake indexer; the README of `fusenet-cli` lists them.
+
+## The aggregate feed and the search
+
+`src/indexers/aggregate/` is one search over every enabled indexer (HP10 of the plan). `/newznab/api` and `/api?t=` answer it as Newznab (rows 5 and 2, the feed key or the full key), `GET /api/v1/search` as a list of Prowlarr's `ReleaseResource` (row 8, the full key), and `POST /api/v1/search` and `/api/v1/search/bulk` grab a release it listed.
+
+```mermaid
+flowchart TB
+  req["t=tvsearch&cat=5000 (or GET /api/v1/search)"] --> cands["enabled indexers, best priority first, caps from memory"]
+  cands --> route["route: what each indexer is asked, or that it is skipped"]
+  route --> first["first page of every lane, at once"]
+  first --> merged["Merged: pool, fold, committed, horizon"]
+  merged -->|"fewer than offset + limit served, and an indexer's page was full"| deeper["the next page of the indexer that sets the horizon"]
+  deeper --> merged
+  merged --> slice["slice(offset, limit)"]
+  slice --> out["RSS with newznab:response, or the ReleaseResource list"]
+  merged -->|"no indexer failed"| cache[("merged list, 10 min, 8 MiB")]
+  cache -->|"the next page of the same search"| merged
+```
+
+| Module | Owns |
+| --- | --- |
+| `route.rs` | `route(request, caps)`: an RSS request (no text, no id) goes to every indexer that has the function, else as `t=search` with no `q`; a request with ids and no text goes only to an indexer whose caps list one of its ids for the function; a request with text goes to every indexer that has the function or a search |
+| `fold.rs` | `same_post`: the same title (letters and digits, lower case), poster and group equal where both are known, posted within 2 hours, sized within 1 %, on two different indexers. `fold` keeps the copy with the best priority (a lower number), then the newest, then the lower indexer number |
+| `merge.rs` | `Lane` (one indexer's request, page size and next offset) and `Merged`: the pool of what was fetched, the list of what was served, and the horizon |
+| `caps.rs` | `union_caps`: every function any indexer offers, with every parameter any takes, the standard categories, `limits max="100" default="100"` |
+| `find.rs`, `feed.rs` | `Indexers::find` fetches (the lanes, the first pages together, then one deeper page at a time) and `Indexers::aggregate` writes caps or RSS |
+
+The horizon is the newest of the oldest dates of the indexers whose last page was full: a full page may be followed by older releases, so nothing older than it can be put in order yet, and an indexer whose last page was short sets none. A release is served when it is at or above the horizon. `next_fetch` names the indexer that sets it, because only a deeper page of that one lowers it, so a deeper page goes only to an indexer whose last page was full, one page after the other, and an RSS request of Sonarr's (100 releases, one full page from each indexer) costs one query for each indexer.
+
+| Request | Answer |
+| --- | --- |
+| `t=caps` | The union of the caps of every enabled indexer that gave some, `<server title="fusenet"/>`. An indexer that cannot give caps is left out; when none can, the first one's failure |
+| A search | 200 with the releases of the indexers that answered, newest first, `<newznab:response offset total>`, a link of fusenet's own on each (`/{id}/download` of the indexer that listed it, the feed key, a token). An indexer that fails is left out |
+| A search, and every indexer asked failed | The first one's failure: 429 with `Retry-After` for a limit or a backoff, 502 with error 900 for one that does not answer. Nothing is cached |
+| No indexer can answer it (none enabled, or none takes the request's ids) | 200 with no items and `total` 0 |
+| `GET /api/v1/search`, and every indexer asked failed | 200 and `[]`, as Prowlarr answers, and a warning in the log |
+| `POST /api/v1/search`, a release no search has listed (or an indexer that does not exist) | 404 `{"message": ...}` |
+| `POST /api/v1/search`, the NZB cannot be had: a takedown, a page that is no NZB, a grab limit, a backoff, the indexer disabled | 409 `{"message": ...}`, a `grab` row with the error, no job |
+| `POST /api/v1/search`, a body that is not an object with a `guid` and an `indexerId` between 1 and 999 | 400 |
+| `POST /api/v1/search/bulk` | 200 with the resources of the releases that were grabbed, in the order asked. A release that cannot be grabbed is skipped, and a body that is not a list of releases is 400 |
+
+A grab (`release::grab`) is the in-process version of what an app does with a link: the release is found by its indexer and guid in the `release` table, `Indexers::take` gives its NZB (the copy in `nzb/` from the last day, else the indexer through its backoff and its grab limit, with its `grab` row and event), and `Adder::grabbed` adds the job under the release's title with the release linked (`release_id`, the indexer's name and the title, copied so that history keeps them after the release is pruned), `source` `grab` and `grab_origin` `api_v1`. The job's category is the one `choice::grab_category` picks from the release's number (HP13): the first `[[category]]` whose `newznab` list holds the number, else the first that holds its thousand, else `*`. `release::Grab::category` overrides it, for the UI's per-grab choice.
+
+Decisions the plan left open:
+
+- **The horizon is "at or above".** What was served is final: a release that arrives later (a deeper page, or another indexer's) follows what was served and a copy of something served is folded into it, even a better one. Dates never rise down the list, nothing repeats and nothing is skipped; the order of releases that share a second is the order they were served in, and can differ between two searches. Serving only what is newer than the horizon would make the order total, and would cost every full page a second query.
+- **A page is full when the document held as many items as were asked for**, unusable ones counted (`Feed::items_in_document`), not when `total` says so. An indexer is asked for pages of its caps' `limits max`, at most 100, and the next offset is the last plus the items that came.
+- **A search ends at 30 pages of an indexer or 3,000 releases in all** (Sonarr reads 30 pages). Then every indexer counts as done, and what was fetched is served.
+- **The merged list is cached only when no indexer failed**, so that one that was down is in the next answer. A cached list that already holds the page is answered without a copy.
+- **Ties in priority** go to the newest copy, then the lower indexer number, so that the same releases fold the same way.
+- **An id search skips an indexer** that lists none of the request's ids for the function, and does not fall back to a title search (HP10). `t=search` with ids asks no one.
+- **`/api/v1/search` has no tokens.** Prowlarr reads `{tvdbid:81189}` and `{season:1}` out of `query`; fusenet takes `query` as text. `limit` is at most 100 and `offset` is over the merged list.
+- **The resource's fields.** `id` is the `release` row's, `categories` are the release's own numbers with the standard names, `sortTitle` is the title's letters and digits in lower case, `fileName` is the title and `.nzb`, and `publishDate` of a release with no date is `0001-01-01T00:00:00Z`. `files`, `grabs` and the ids are what the search listed, so the answer to a grab has them null and 0.
+- **A grab has no priority, `pp` or password of its own** and takes the category's and the settings'. A body's other fields are ignored, so a client can send back what it was given.
+
+### Tests
+
+- `tests/aggregate_rules.rs` holds the rules on built release lists: every case of `route`, the union of caps, `same_post` at each edge, the preference of a fold and that it does not chain, the horizon, what the next fetch asks for, that what was served never changes, the caps on pages and releases, and HP10's paging test on catalogs of different density and page size in pages of every size, with dates shared across a page boundary.
+- `tests/grab_category.rs` holds the grab default: the exact number, the thousand, the order of the file, and that `*` is never named.
+- `fusenet-cli`'s `tests/serve_aggregate.rs` runs the aggregate as a process against up to three fake indexers (`tests/support/fleet.rs`): the caps, Sonarr's test sequence on `/newznab/api` and `/api`, the RSS rule, the fold by priority and by date, the links, HP10's interleaved paging test with the offsets each indexer was asked for, who may ask, an indexer that fails, the caches, and the indexer's key in no answer, log or database page. `tests/serve_search.rs` holds `GET /api/v1/search` (each field of the resource, the order, `indexerIds`, `type`, the page) and `tests/serve_grab.rs` the grab and the bulk grab: a job that completes with the release's files and a history row that names the release, the category of each kind of number, and each way a grab is refused.
 
 ## The queue and the history
 
@@ -433,7 +495,7 @@ Decisions the plan left open:
 - **A label** is `JobRow::label`, `ALTERNATIVE` or `DUPLICATE`, set once when `no_dupes` finds a duplicate and kept through every move. The queue shows it first among a slot's `labels`; a retry has none. The `label` column was in the first migration.
 - **Archive** is `JobRow::archived`, set only on a finished job. The default history view hides archived rows, and `archive=1` shows only them.
 - **A grabbing job pauses, prioritises and fails** like any other, and keeps its place in the queue.
-- **The release link** is read (`JobRow::release`) and kept by a retry, and nothing writes it before M7.
+- **The release link** is read (`JobRow::release`) and kept by a retry. It is written by `Adder::file` when the bytes of an upload are those of a release an app downloaded through a link of ours, and by `Adder::grabbed` for a release grabbed at `/api/v1/search`.
 - **What the table does not enforce.** The parser refuses 17 shapes the table's `CHECK`s refuse and 53 they accept, among them a target on a grabbing job, a hold with the wrong facts, a server step with no input, and a link with no key it was added with (`ALTER TABLE` cannot add a `CHECK` that reads another column). `shapes.rs` lists all 70 and the tests of the domain and the store hold both to them. One `CHECK` is weaker than the plan: `journal_untrusted = 0 OR outcome = 'failed'` is unknown, so true, for a job with no outcome. The parser refuses that job.
 - **One migration after the first.** `002_fetch_credential.sql` adds `fetch_credential`, and gives a link that a version without it was fetching the `nzb` key, which is how it was fetched.
 
@@ -491,7 +553,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::add_warning(at, kind, text)` | A row of the `warning` table |
 | `Store::recent_warnings(limit)` | The newest `limit` rows of it, oldest first, as `WarningRow` |
 | `Store::nzb_path(&JobId)` | Where the NZB of a job is |
-| `Store::record_search`, `record_event`, `release_by_id`, `event_times`, `indexer_state`, `save_caps`, `save_health` | An indexer's searches, events, caps and health: [the indexer client](#the-indexer-client) |
+| `Store::record_search`, `record_event`, `release_by_id`, `release_by_guid`, `event_times`, `indexer_state`, `save_caps`, `save_health` | An indexer's searches, events, caps and health: [the indexer client](#the-indexer-client). `release_by_guid(indexer, guid)` is how a grab finds the release a search listed |
 | `Store::record_grab(GrabRecord)`, `release_for_content`, `link_release` | A download (the NZB file, the `grab` row, the release's content and the event in one transaction), the release a content was grabbed as, and naming it on a job |
 | `Store::prune(now)` | The hourly prune, run by the writer after the other commands of its batch |
 | `Store::stats()` | Transactions and commands the writer has run |

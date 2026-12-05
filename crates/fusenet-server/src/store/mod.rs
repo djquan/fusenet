@@ -44,8 +44,8 @@ use tokio::sync::{mpsc, oneshot};
 pub use error::StoreError;
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use indexers::{
-    EVENT_KEEP_SECS, EventKind, GrabLink, GrabOrigin, GrabRecord, NZB_KEEP_SECS, NewEvent,
-    NewRelease, Pruned, RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
+    EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
+    RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};

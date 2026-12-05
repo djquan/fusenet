@@ -103,6 +103,8 @@ run serve-queue-suspend.sh PAYLOAD="a-big.bin:60000000 b-mid.bin:1000000 c-mid.b
 run serve-speedlimit.sh PAYLOAD="big.bin:40000000" -- --part-size 50000 --serve --serve-news
 run serve-newznab-feed.sh -- --serve --serve-news --serve-indexer
 run serve-newznab-grab.sh -- --serve --serve-news --serve-indexer
+run serve-newznab-aggregate.sh -- --serve --serve-news --serve-indexer
+run serve-api-search.sh -- --serve --serve-news --serve-indexer
 
 echo
 echo "journey|result|assertions passed|assertions failed"

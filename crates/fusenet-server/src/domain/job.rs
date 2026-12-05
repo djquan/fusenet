@@ -144,7 +144,8 @@ pub enum GrabOrigin {
 }
 
 impl GrabOrigin {
-    const fn as_str(self) -> &'static str {
+    /// The value of the `grab_origin` and `grab.origin` columns.
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ui => "ui",
             Self::ApiV1 => "api_v1",

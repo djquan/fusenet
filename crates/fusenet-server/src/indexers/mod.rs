@@ -16,6 +16,7 @@
 //! work on: each indexer's health and counts, the response cache, the link secret and the two
 //! outbound clients.
 
+pub mod aggregate;
 mod answer;
 pub mod cache;
 mod caps;
@@ -45,6 +46,7 @@ use crate::add::Parses;
 use crate::outbound::{BuildError, Outbound, Purpose};
 use crate::settings::Live;
 use crate::store::{MetaKey, Pruned, Store, StoreError};
+use aggregate::Merged;
 use cache::Cache;
 use run::Runtime;
 use search::Page;
@@ -53,6 +55,10 @@ use token::LinkSecret;
 /// The shared response cache: 5 minutes and 8 MiB (HP11 and HP16).
 const SEARCH_CACHE_BYTES: usize = 8 << 20;
 const SEARCH_CACHE_SECS: i64 = 300;
+
+/// The cache of merged searches: 10 minutes and 8 MiB (HP10 and HP16).
+const AGGREGATE_CACHE_BYTES: usize = 8 << 20;
+const AGGREGATE_CACHE_SECS: i64 = 600;
 
 /// How often the upkeep task wakes: it prunes, and refreshes the caps that are a day old.
 const UPKEEP_EVERY: Duration = Duration::from_secs(3600);
@@ -91,6 +97,7 @@ struct Inner {
     private: Outbound,
     runtimes: Mutex<HashMap<u16, Runtime>>,
     pages: Mutex<Cache<Page>>,
+    aggregates: Mutex<Cache<Merged>>,
     parses: Parses,
     used: Mutex<BTreeSet<u16>>,
 }
@@ -135,6 +142,7 @@ impl Indexers {
                 secret,
                 runtimes: Mutex::default(),
                 pages: Mutex::new(Cache::new(SEARCH_CACHE_BYTES, SEARCH_CACHE_SECS)),
+                aggregates: Mutex::new(Cache::new(AGGREGATE_CACHE_BYTES, AGGREGATE_CACHE_SECS)),
                 parses: Parses::default(),
                 used: Mutex::default(),
             }),
@@ -171,9 +179,10 @@ impl Indexers {
         }
     }
 
-    /// How many bytes the response cache holds now. It never passes 8 MiB (HP16).
+    /// How many bytes the response cache and the cache of merged searches hold now. Neither
+    /// passes 8 MiB (HP16).
     pub fn cached_bytes(&self) -> usize {
-        lock(&self.inner.pages).bytes()
+        lock(&self.inner.pages).bytes() + lock(&self.inner.aggregates).bytes()
     }
 
     /// The id a new indexer gets: the lowest one no indexer has ever had.

@@ -159,10 +159,11 @@ stats_quiet() {
 # writes the requests of a tick, so a request of ours that shows in the file is behind both. Records a
 # failure and returns 1 after 10 s.
 indexer_synced() {
+  local url=${1:-$INDEXER_URL} requests=${2:-$INDEXER_REQUESTS}
   local marker=/fence-$RANDOM$RANDOM
-  curl -s -m 10 -o /dev/null "$INDEXER_URL$marker"
-  if ! wait_until 10 grep -qF "$marker" "$INDEXER_REQUESTS"; then
-    fail "the indexer's request file did not show $marker in 10 s"
+  curl -s -m 10 -o /dev/null "$url$marker"
+  if ! wait_until 10 grep -qF "$marker" "$requests"; then
+    fail "the indexer's request file $requests did not show $marker in 10 s"
     return 1
   fi
 }

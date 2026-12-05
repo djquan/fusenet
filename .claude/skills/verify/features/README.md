@@ -54,6 +54,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - M5, the add side: a category's `pp` and `priority`, `no_dupes`, passwords and the watched folder.
 - M5, the run side: the speed limit, a queue paused for some minutes, an obfuscated post named for its folder, permissions, and what each news server sent.
 - M6: the per-indexer Newznab feeds and download proxy.
+- M7: the aggregate feed, the search and the grab.
 
 Launch with `scripts/launch.sh --serve`; add `--serve-news` to give it the test server as its news server from the start, `--serve-indexer` to list a fake Newznab indexer beside it, and `--serve-crash-points` for the build the crash and hold journeys need (a second build, `target/crash-points/`, a few minutes the first time).
 
@@ -70,6 +71,8 @@ Launch with `scripts/launch.sh --serve`; add `--serve-news` to give it the test 
 - [Serve: the speed limit and a timed pause](./serve-speedlimit.md) covers `config&name=speedlimit` as a percent of `bandwidth_max` and as bytes a second, held within a fifth by the running job and written to `rate_limit`, lifted by `0`, the `speedlimit` and `speedlimit_abs` of the queue header and `fullstatus`, and `config&name=set_pause`, whose `pause_int` counts down while a job waits and which `value=0` ends.
 - [Serve: an indexer's Newznab feed](./serve-newznab-feed.md) covers `/{id}/api` and `/api/v1/indexer/{id}/newznab`: the indexer's caps under fusenet's name, Sonarr's test sequence, a link of fusenet's own on every item with the feed key and a token, no indexer key in any response, log or database page, who may ask, the 5 minute cache and what goes upstream.
 - [Serve: downloading a release through its link](./serve-newznab-grab.md) covers `/{id}/download`: the NZB byte for byte, `Content-Disposition` from the stored title, the 24 hour copy on disk, the upload that names its release, takedowns, the grab limit, tokens that do not verify, and links revoked by `rotate-key feed`.
+- [Serve: the aggregate Newznab feed](./serve-newznab-aggregate.md) covers `/newznab/api` and `/api?t=` over three indexers: the union of their caps, Sonarr's test sequence, the RSS rule, one post that two indexers list as one release (the better priority's copy), order and pages of the merged releases, links that name the indexer that listed each, who may ask, and an indexer that is rate limited and left out.
+- [Serve: searching and grabbing at /api/v1/search](./serve-api-search.md) covers Prowlarr's `GET /api/v1/search` (the 32 fields of `ReleaseResource`, `downloadUrl` rewritten, the full key only) and `POST /api/v1/search` and `/search/bulk`: a grab that completes in the category of the release's number with a history row that names the release, 404 for a release no search listed, 409 for one that cannot be had.
 
 ## Not mapped yet
 
