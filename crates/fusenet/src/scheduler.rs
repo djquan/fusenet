@@ -345,8 +345,6 @@ impl Scheduler {
         let mut order: Vec<ServerId> = servers.iter().map(ServerState::id).collect();
         order.sort_by_key(|&id| servers[id.get() as usize].runtime.priority);
         let queue = WorkQueue::new(plan.order.clone(), plan.segment_counts.clone());
-        let initial = Progress::new(JobState::Queued, counters.bytes_total, plan.segments_total);
-        let _ = wiring.progress.send_replace(initial);
         let tuning = resources.tuning.clone();
         let limiter = resources
             .rate_limit
@@ -399,6 +397,7 @@ impl Scheduler {
         };
         scheduler.refresh(Instant::now());
         scheduler.restore();
+        scheduler.publish();
         scheduler
     }
 
