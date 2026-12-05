@@ -1,0 +1,263 @@
+//! The store through its public surface: a real database file, real connections, real threads.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use common::{TempDir, poll_once};
+use fusenet_server::store::{DataDirLock, MetaKey, Store, StoreError, WriterStats};
+use rusqlite::Connection;
+
+fn open(dir: &TempDir) -> Store {
+    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+}
+
+fn db(dir: &TempDir) -> std::path::PathBuf {
+    dir.path().join("fusenet.db")
+}
+
+#[tokio::test]
+async fn a_new_data_dir_gets_a_database_and_what_was_stored_survives_a_restart() {
+    let dir = TempDir::new("store-restart");
+    let store = open(&dir);
+    assert_eq!(store.meta(MetaKey::LinkSecret).await.unwrap(), None);
+    let secret = (0..32).collect::<Vec<u8>>();
+    store
+        .set_meta(MetaKey::LinkSecret, secret.clone())
+        .await
+        .unwrap();
+    store.set_meta(MetaKey::BootId, "boot-1").await.unwrap();
+    assert_eq!(
+        store.meta(MetaKey::LinkSecret).await.unwrap(),
+        Some(secret.clone())
+    );
+    store.shutdown().await.unwrap();
+
+    let again = open(&dir);
+    assert_eq!(again.meta(MetaKey::LinkSecret).await.unwrap(), Some(secret));
+    assert_eq!(
+        again.meta(MetaKey::BootId).await.unwrap(),
+        Some(b"boot-1".to_vec())
+    );
+    assert_eq!(again.meta(MetaKey::CleanExit).await.unwrap(), None);
+    again.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn setting_a_key_again_replaces_its_value() {
+    let dir = TempDir::new("store-replace");
+    let store = open(&dir);
+    for value in ["0", "1", "0"] {
+        store.set_meta(MetaKey::CleanExit, value).await.unwrap();
+        assert_eq!(
+            store.meta(MetaKey::CleanExit).await.unwrap(),
+            Some(value.as_bytes().to_vec())
+        );
+    }
+    store
+        .set_meta(MetaKey::CleanExit, Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        store.meta(MetaKey::CleanExit).await.unwrap(),
+        Some(Vec::new())
+    );
+    store.shutdown().await.unwrap();
+}
+
+type Pending<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>>;
+
+/// Holds the database's write lock from a second connection, so the writer waits at `BEGIN`.
+fn hold_the_write_lock(dir: &TempDir) -> Connection {
+    let conn = Connection::open(db(dir)).unwrap();
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    conn
+}
+
+#[tokio::test]
+async fn writes_queued_behind_a_busy_writer_commit_in_a_few_transactions() {
+    let dir = TempDir::new("store-group");
+    let store = open(&dir);
+    let blocker = hold_the_write_lock(&dir);
+
+    let mut pending: Vec<Pending<'_>> = (0..64)
+        .map(|n| -> Pending<'_> {
+            let store = &store;
+            Box::pin(async move { store.set_meta(MetaKey::HistoryCounter, n.to_string()).await })
+        })
+        .collect();
+    for write in &mut pending {
+        assert!(poll_once(write).await.is_pending(), "the writer is blocked");
+    }
+    blocker.execute_batch("ROLLBACK").unwrap();
+    for write in pending {
+        write.await.unwrap();
+    }
+
+    let stats = store.stats();
+    assert_eq!(stats.commands, 64);
+    assert!(
+        stats.batches <= 2,
+        "64 commands queued behind one busy wake shared transactions: {stats:?}"
+    );
+    assert_eq!(
+        store.meta(MetaKey::HistoryCounter).await.unwrap(),
+        Some(b"63".to_vec()),
+        "commands run in the order they were sent"
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_lone_command_is_a_transaction_of_its_own() {
+    let dir = TempDir::new("store-single");
+    let store = open(&dir);
+    store.set_meta(MetaKey::BootId, "a").await.unwrap();
+    store.set_meta(MetaKey::BootId, "b").await.unwrap();
+    assert_eq!(
+        store.stats(),
+        WriterStats {
+            batches: 2,
+            commands: 2
+        }
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn reads_are_answered_while_the_writer_is_stuck() {
+    let dir = TempDir::new("store-reads");
+    let store = open(&dir);
+    store.set_meta(MetaKey::BootId, "before").await.unwrap();
+    let blocker = hold_the_write_lock(&dir);
+
+    let mut stuck: Pin<Box<dyn Future<Output = Result<(), StoreError>>>> =
+        Box::pin(store.set_meta(MetaKey::BootId, "after"));
+    assert!(poll_once(&mut stuck).await.is_pending());
+    let read = tokio::time::timeout(Duration::from_secs(5), store.meta(MetaKey::BootId))
+        .await
+        .expect("a read does not wait for the writer")
+        .unwrap();
+    assert_eq!(read, Some(b"before".to_vec()));
+
+    blocker.execute_batch("ROLLBACK").unwrap();
+    stuck.await.unwrap();
+    assert_eq!(
+        store.meta(MetaKey::BootId).await.unwrap(),
+        Some(b"after".to_vec())
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_more_readers_than_connections_all_get_answers() {
+    let dir = TempDir::new("store-many-readers");
+    let store = open(&dir);
+    store.set_meta(MetaKey::HistoryCounter, "7").await.unwrap();
+    let tasks: Vec<_> = (0..200)
+        .map(|_| {
+            let store = store.clone();
+            tokio::spawn(async move { store.meta(MetaKey::HistoryCounter).await })
+        })
+        .collect();
+    for task in tasks {
+        assert_eq!(task.await.unwrap().unwrap(), Some(b"7".to_vec()));
+    }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_commits_what_was_sent_before_it_and_refuses_what_comes_after() {
+    let dir = TempDir::new("store-shutdown");
+    let store = open(&dir);
+    let blocker = hold_the_write_lock(&dir);
+    let mut before: Vec<Pending<'_>> = (0..20)
+        .map(|n| -> Pending<'_> {
+            let store = &store;
+            Box::pin(async move { store.set_meta(MetaKey::HistoryCounter, n.to_string()).await })
+        })
+        .collect();
+    for write in &mut before {
+        assert!(poll_once(write).await.is_pending());
+    }
+    let mut stop: Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> =
+        Box::pin(store.shutdown());
+    assert!(poll_once(&mut stop).await.is_pending());
+
+    blocker.execute_batch("ROLLBACK").unwrap();
+    stop.await.unwrap();
+    for write in before {
+        write
+            .await
+            .expect("a write sent before shutdown is committed and answered");
+    }
+
+    assert!(matches!(
+        store.set_meta(MetaKey::BootId, "late").await,
+        Err(StoreError::Closed)
+    ));
+    assert!(matches!(store.shutdown().await, Err(StoreError::Closed)));
+    assert_eq!(
+        store.meta(MetaKey::HistoryCounter).await.unwrap(),
+        Some(b"19".to_vec()),
+        "a read still sees what was committed"
+    );
+    assert_eq!(store.meta(MetaKey::BootId).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn shutdown_releases_the_data_dir_before_it_returns() {
+    let dir = TempDir::new("store-release");
+    let store = open(&dir);
+    assert!(
+        DataDirLock::acquire(dir.path()).is_err(),
+        "the store holds the directory"
+    );
+    store.shutdown().await.unwrap();
+    DataDirLock::acquire(dir.path()).expect("the lock went with the writer");
+}
+
+#[tokio::test]
+async fn a_database_from_a_newer_fusenet_is_not_opened_and_does_not_keep_the_lock() {
+    let dir = TempDir::new("store-newer");
+    open(&dir).shutdown().await.unwrap();
+    Connection::open(db(&dir))
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+
+    let error = Store::open(DataDirLock::acquire(dir.path()).unwrap())
+        .err()
+        .expect("opening refuses");
+    assert!(
+        matches!(
+            error,
+            StoreError::SchemaTooNew {
+                found: 99,
+                supported: 1
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("version 99"), "{error}");
+    DataDirLock::acquire(dir.path()).expect("a refused open frees the directory");
+}
+
+#[tokio::test]
+async fn the_database_is_in_wal_mode_on_disk() {
+    let dir = TempDir::new("store-wal");
+    let store = open(&dir);
+    let mode: String = Connection::open(db(&dir))
+        .unwrap()
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        mode, "wal",
+        "WAL is a property of the file, so any opener sees it"
+    );
+    store.shutdown().await.unwrap();
+}
