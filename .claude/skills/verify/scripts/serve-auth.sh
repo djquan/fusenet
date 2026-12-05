@@ -36,6 +36,7 @@ key_of() { sed -n "s/^$1 = \"\\(.*\\)\"/\\1/p" "$config" | head -1; }
 is() { [ "$(status_of "serve-auth-$1")" = "$2" ]; }
 body_is() { [ "$(body_of "serve-auth-$1")" = "$2" ]; }
 body_has() { body_of "serve-auth-$1" | grep -q "$2"; }
+json_is() { [ "$(body_of "serve-auth-$1" | jq -c "$2")" = "$3" ]; }
 has_hash() { grep -qF 'password_hash = "pbkdf2-sha256$600000$' "$config"; }
 cookie_has() { printf '%s' "$cookie_line" | grep -q "$1"; }
 status_json() { curl -s -m 20 -H "X-Api-Key: $(key_of api_key)" "$WEB_URL/native/v1/status"; }
@@ -80,7 +81,8 @@ get feed-none "$WEB_URL/newznab/api?t=caps"
 get feed-feed "$WEB_URL/newznab/api?t=caps&apikey=$feed"
 get feed-nzb "$WEB_URL/newznab/api?t=caps&apikey=$nzb"
 expect "/ping answers with no key" body_is ping '{"status":"OK"}'
-expect "mode=version answers with no key" body_is version '{"version":"4.5.4"}'
+expect "mode=version answers with no key: 4.5.0, with fusenet's own version beside it" \
+  json_is version '[.version, (.fusenet_version | length > 0)]' '["4.5.0",true]'
 expect "mode=auth with no key says apikey, as SABnzbd does" body_is auth-none '{"auth":"apikey"}'
 expect "mode=auth with a wrong key says badkey" body_is auth-bad '{"auth":"badkey"}'
 expect "mode=auth with the NZB key says nzbkey" body_is auth-nzb '{"auth":"nzbkey"}'
@@ -101,6 +103,25 @@ expect "a Newznab feed with no key: 401 with error 100" test "$(status_of serve-
 expect "a Newznab feed with no key: the body is error 100" body_has feed-none 'code="100"'
 expect "a Newznab feed with the NZB key: 401" is feed-nzb 401
 expect "a Newznab feed with the feed key is past the key check" test "$(status_of serve-auth-feed-feed)" != 401
+
+# --- a request with no mode is SABnzbd's, and a missing mode needs the full key
+get nomode-none "$WEB_URL/api?output=json&foo=bar"
+get nomode-wrong "$WEB_URL/api?output=json&apikey=wrong"
+get nomode-nzb "$WEB_URL/api?output=json&apikey=$nzb"
+get nomode-full "$WEB_URL/api?output=json&apikey=$full"
+expect "no mode and no key: 403 API Key Required" body_is nomode-none 'API Key Required'
+expect "no mode and a wrong key: 403 API Key Incorrect" body_is nomode-wrong 'API Key Incorrect'
+expect "no mode and the NZB key: 403 API Key Incorrect" body_is nomode-nzb 'API Key Incorrect'
+expect "no mode and the full key: not implemented, as 4.5.4 says" \
+  body_is nomode-full '{"status":false,"error":"not implemented"}'
+
+# --- SABnzbd's own view, before there is a news server
+get cats-before "$WEB_URL/api?mode=get_cats&apikey=$full"
+get fullstatus-before "$WEB_URL/api?mode=fullstatus&skip_dashboard=1&apikey=$full"
+expect "get_cats lists the default category first, then tv, movies and music" \
+  json_is cats-before .categories '["*","tv","movies","music"]'
+expect "fullstatus lists no news server yet" json_is fullstatus-before .status.servers '[]'
+expect "fullstatus names the running process" json_is fullstatus-before .status.pid "$web_pid"
 
 # --- the Host check, before any password
 get host-evil-setup -H 'Host: evil.example.com' "$WEB_URL/setup"
@@ -163,6 +184,34 @@ expect "the folders were made" test -d "$WEB_DIR/downloads/incomplete" -a -d "$W
 expect "the file holds a password hash" has_hash
 expect "the file does not hold the password" test "$(grep -c "$password" "$config")" = 0
 expect "the setup page is gone" test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$WEB_URL/setup")" = "303 $WEB_URL/"
+
+# --- SABnzbd through the running server, with the engine up
+get cats "$WEB_URL/api?mode=get_cats&apikey=$full"
+get fullstatus "$WEB_URL/api?mode=fullstatus&skip_dashboard=1&apikey=$full"
+get fullstatus-nzb "$WEB_URL/api?mode=fullstatus&apikey=$nzb"
+get get-config "$WEB_URL/api?mode=get_config&apikey=$full"
+get get-config-feed -H "X-Api-Key: $feed" "$WEB_URL/api?mode=get_config"
+get version-prefix "$WEB_URL/sabnzbd/api/?mode=version"
+expect "get_cats: 200, JSON, the default category then tv, movies and music" \
+  test "$(status_of serve-auth-cats)" = 200 -a "$(header_of serve-auth-cats content-type)" = 'application/json;charset=UTF-8' \
+  -a "$(body_of serve-auth-cats | jq -c .categories)" = '["*","tv","movies","music"]'
+expect "fullstatus lists the news server from the form, active" \
+  json_is fullstatus '[.status.servers[] | [.servername, .serveractive]]' '[["127.0.0.1",true]]'
+expect "fullstatus names the two folders the form gave" \
+  json_is fullstatus '[.status.downloaddir, .status.completedir]' "[\"$WEB_DIR/downloads/incomplete\",\"$WEB_DIR/downloads/complete\"]"
+expect "fullstatus names the same process as before: no restart" json_is fullstatus .status.pid "$web_pid"
+expect "fullstatus gives the full key its own api key" json_is fullstatus .status.apikey "\"$full\""
+expect "fullstatus with the NZB key is 403 and shows no key" \
+  test "$(status_of serve-auth-fullstatus-nzb)" = 403 -a "$(body_of serve-auth-fullstatus-nzb | grep -c -e "$full" -e "$nzb")" = 0
+expect "get_config shows the full key api_key and nzb_key, and the folders, as Mylar and Sonarr read them" \
+  json_is get-config '[.config.misc.api_key, .config.misc.nzb_key, .config.misc.download_dir, .config.misc.complete_dir]' \
+  "[\"$full\",\"$nzb\",\"$WEB_DIR/downloads/incomplete\",\"$WEB_DIR/downloads/complete\"]"
+expect "get_config lists the news server, with no password in clear" \
+  test "$(body_of serve-auth-get-config | jq -c '[.config.servers[].host]')" = '["127.0.0.1"]' \
+  -a "$(body_of serve-auth-get-config | grep -c "$USER_PASSWORD")" = 0
+expect "get_config with the feed key is 403" test "$(status_of serve-auth-get-config-feed)" = 403
+expect "/sabnzbd/api/ answers the version too, where 4.5.4 would 404" \
+  test "$(status_of serve-auth-version-prefix)" = 200 -a "$(body_of serve-auth-version-prefix | jq -r .version)" = 4.5.0
 
 # --- the login
 get home-session -b "fusenet_session=$session" "$WEB_URL/"

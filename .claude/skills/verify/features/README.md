@@ -48,7 +48,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 
 `fusenet serve` is the web server of `docs/web-server/plan.md`. It is built milestone by milestone, so this section lists only what exists: the skeleton of M2. Launch with `scripts/launch.sh --serve`.
 
-- [Serve: first run, keys and login](./serve-auth.md) covers the config file a first run makes, the setup token on stdout, `/setup` with the test server as the news server and the engine running with no restart, the key levels and their refusals on the SABnzbd, `/api/v1` and Newznab surfaces, the Host check, the login and its cookie, `fusenet auth set-password` and `rotate-key` against the running server, SIGHUP and SIGTERM.
+- [Serve: first run, keys and login](./serve-auth.md) covers the config file a first run makes, the setup token on stdout, `/setup` with the test server as the news server and the engine running with no restart, the key levels and their refusals on the SABnzbd (a request with no `mode` included), `/api/v1` and Newznab surfaces, `version`, `get_cats`, `fullstatus` and `get_config` read through `curl` before and after `/setup`, the Host check, the login and its cookie, `fusenet auth set-password` and `rotate-key` against the running server, SIGHUP and SIGTERM.
 
 ## Not mapped yet
 
