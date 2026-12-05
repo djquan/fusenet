@@ -1,8 +1,8 @@
 //! The SABnzbd fixture replay of the plan, shared by the two ways of asking: the mapping in
 //! process (`sab_conformance.rs` and `sab_conformance_m3.rs` of this crate) and the running
 //! binary over HTTP (`fusenet-cli/tests/sab_conformance.rs`). This file picks the recorded
-//! requests that each milestone builds (M2's 28, M3's add, queue and history, and M3's Tier 1
-//! actions), reads
+//! requests that each milestone builds (M2's 28, M3's add, queue and history, M3's Tier 1
+//! actions, and M5's speed limit, timed pause and `server_stats`), reads
 //! `sab-deviations.toml`, and judges a set of answers: each fixture must match its recording by
 //! status, content type and JSON type tree, or be listed there with its reason.
 

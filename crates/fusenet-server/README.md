@@ -1,6 +1,6 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton, M3, the first usable slice, M4, the live queue, and M6, [the indexer client](#the-indexer-client): the per-indexer Newznab feeds and the download proxy. The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton, M3, the first usable slice, M4, the live queue, M5's run side, [what a finished job leaves](#the-server-step-and-the-numbers-m5), and M6, [the indexer client](#the-indexer-client): the per-indexer Newznab feeds and the download proxy. The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
 ## The server
 
@@ -111,7 +111,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 
 ## SABnzbd mapping
 
-`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status` with no action, `queue` and `history` with no action, and names what `addfile`, `addurl` and the actions ask for: `mode=pause` and `mode=resume`, `queue` `delete`, `pause`, `resume` and `priority`, and `history` `delete` are an [`Action`](#sabnzbd-mapping) that the dispatcher carries out. Every other mode is `{"status":false,"error":"not implemented"}` until its milestone: the other actions of `queue` and `history` (`delete_nzf`, `rename`, `change_complete_action`, `purge`, `sort`, `mark_as_completed`), and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet.
+`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status` with no action, `server_stats`, `queue` and `history` with no action, and names what `addfile`, `addurl` and the actions ask for: `config` `speedlimit` and `set_pause`, `mode=pause` and `mode=resume`, `queue` `delete`, `pause`, `resume` and `priority`, and `history` `delete` are an [`Action`](#sabnzbd-mapping) that the dispatcher carries out. Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}` until its milestone: the other actions of `queue` and `history` (`delete_nzf`, `rename`, `change_complete_action`, `purge`, `sort`, `mark_as_completed`), and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet.
 
 | Item | Role |
 | --- | --- |
@@ -255,7 +255,7 @@ Decisions the plan left open:
 | History `name` | The folder, so the arrs' ancestor match finds it even when the folder is `name.1`. `storage` is the final folder for a completed job, the engine's work directory for a failed one and null for a failed fetch |
 | A grabbing slot | `filename` is `Trying to fetch NZB from <link with its key values blanked>`, `labels` has `WAIT <n> sec` between tries, and `priority` is a string like every other (SABnzbd sends an int there, which Notifiarr cannot read) |
 
-Decisions the plan left open: a slot's `script` is `None`, because there is no script before M11; `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` and `password` (in history) are null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are `0` until `server_day` is filled (M5); `index` is a slot's place among those that matched; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost.
+Decisions the plan left open: a slot's `script` is `None`, because there is no script before M11; `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` and `password` (in history) are null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost.
 
 ## The outbound client
 
@@ -429,6 +429,8 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::pause_state()`, `pause_user(until)`, `resume_user()`, `set_disk_pause(bool)` | The global pause in `meta`, each change read and written inside the writer's transaction |
 | `Store::meta(key)`, `Store::set_meta(key, value)` | The `meta` table, by `MetaKey` (`LinkSecret`, `BootId`, `CleanExit`, `CategoriesSeeded`, `SetupTokenHash`, `CredentialsDigest`, and the rest of the plan's keys). The doc of `MetaKey` says each value's format |
 | `Store::delete_meta(key)` | Removes a `meta` key |
+| `Store::add_server_days(Vec<DayCount>)`, `server_days()`, `server_sums(Calendar)` | `server_day`: each run's share of the bytes and articles a server sent is added to its row for the UTC day (never compared with it), every row oldest day first, and the four sums of the history header in one read |
+| `Store::retain_history(HistoryRetention, now)` | The writer deletes the finished jobs the setting lets go of, archived ones included, oldest first, and gives each back as a `Removed` |
 | `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |
 | `Store::add_warning(at, kind, text)` | A row of the `warning` table |
 | `Store::recent_warnings(limit)` | The newest `limit` rows of it, oldest first, as `WarningRow` |
@@ -496,10 +498,10 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- The history header's `total_size`, `month_size`, `week_size` and `day_size` (the answer says `0`), and `queue` `sort`, `switch` and the bulk deletes (`all`, `failed`, `completed`).
+- `queue` `sort`, `switch` and the bulk deletes (`all`, `failed`, `completed`).
 - The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
 - The `Moving` to `Running` step with a script (M11).
-- Commands for the other tables: `server_day` and `app_remote`. The schema has them all.
+- Commands for `app_remote`. The schema has the table.
 - S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
 
 ## The dispatcher
@@ -535,7 +537,7 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 
 | Item | Role |
 | --- | --- |
-| `Dispatcher::start(Inputs { store, engine: EngineSlot, complete_dir, timing })` | Runs the power-loss rule if it is owed and an engine exists, fails queued jobs whose NZB file is gone, logs the orphans, and starts the task. Returns the handle. A grabbing row is not its to touch: the fetcher reads `Store::jobs_in(&[PhaseKind::Grabbing])` itself |
+| `Dispatcher::start(Inputs { store, engine: EngineSlot, rules, timing })` | Runs the power-loss rule if it is owed and an engine exists, fails queued jobs whose NZB file is gone, logs the orphans, and starts the task. Returns the handle. A grabbing row is not its to touch: the fetcher reads `Store::jobs_in(&[PhaseKind::Grabbing])` itself |
 | `wake()` | After an add, a fetched NZB, a priority or a position. Cheap, and many calls make one pass |
 | `pause_job(&id)`, `resume_job(&id)` | The store's `set_paused`, then a pass. The active job in its first download pass is suspended: its row is waiting and paused, and the next job is submitted, before the call answers. Past its first pass the job is not stopped, and the pause is only the flag. Resuming a suspended job makes it a candidate again, and the flag of a job that kept the slot is cleared |
 | `pause_all(until)`, `resume_all()` | The store's global pause (`until` is `pause_int`), and the engine's job paused in place with it, unless it is `Force`. A timed pause ends by itself. Under the pause only a `Force` job is submitted, and one that waits suspends a job that is in its first pass |
@@ -546,7 +548,7 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `stop()`, `stopped()` | `stop` before `Engine::shutdown`: nothing more is submitted or held. `stopped` after: the followers have committed what finished. A job that ends `Interrupted` stays `active` |
 | `begin_run(&store, boot_id)` | The start of a run, which `serve::run` calls first: stores `clean_exit = 0` and the boot id, and the power-loss marker when the machine rebooted after an unclean stop |
 
-`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. M5's deobfuscation and permissions go into `post::plan`, which plans no rename today.
+`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. [Deobfuscation and permissions](#the-server-step-and-the-numbers-m5) are in `post.rs`.
 
 ### What an end or a refusal does
 
@@ -556,7 +558,7 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `Suspended` | Nothing. The dispatcher committed the row as waiting before it asked the engine to suspend, and the next pass submits the head |
 | `AllServersFailed` | Held for `servers`. Probed after 30 s, 1, 2, 5 and 10 minutes, then every 10, by `check_article` on the first segment of the largest file of the first held job. A server that answers, with a body or a `430`, releases every `servers` hold |
 | `ServersFailed` | Probe at once, with the job still `active`. No answer: held for `servers`. An answer: submit again with a strike |
-| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room, looked at on every pass and every 60 s |
+| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room and `download_free` on top, looked at on every pass and every 5 s |
 | `Io` with `EIO`, `SubmitError::Io` | Held as `busy` with a strike and a warning, tried again after 30 s |
 | `SubmitError::AlreadyRunning`, `WorkDirInUse` | Held as `busy`, no strike, tried again after 30 s |
 | `SubmitError::DiskFull` | Held for `disk`, and the next head that fits is dispatched |
@@ -610,3 +612,70 @@ The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_s
 | `tests/dispatch_crash.rs` (feature `crash-points`) | A child process aborts at each point above, the parent reads the state the plan's table gives, a second child ends the job `Completed` under the same id with files that match, one history row and no work directory. `after_suspend_commit` leaves a waiting, paused row and its work, and the resume completes it. `mid_delete` leaves a folder and no row. `mid_power_loss` leaves the marker, and the third run downloads from nothing |
 
 Run the crash suite with `cargo test -p fusenet-server --features crash-points --test dispatch_crash`, and the holds and the power loss through the binary with `cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers`. The same rows of M4 through the binary and the SABnzbd API are `fusenet-cli/tests/serve_suspend.rs` (its preemption test needs `--features crash-points` too, for the quick clock), and a server edit that releases a held queue with no restart is `serve_servers.rs`. The tests in `dispatch_holds.rs` and `dispatch.rs` use `/dev/shm` for the work and complete folders when it exists, because the disk-hold test fills the disk and needs one that only it writes.
+
+## The server step and the numbers (M5)
+
+What the run side of the downloader does to a finished job, and what it keeps count of.
+
+| Where | What |
+| --- | --- |
+| `post/deobfuscate.rs` | `renames(files, folder)`, a pure planner over the published files and their sizes. The largest file's stem (its name before the last dot) must be 16 or more hex digits, or 24 or more base32 characters, with at least one letter and one digit. That file and every file in its directory that has the stem (`<stem>.mkv`, `<stem>.en.srt`, a bare `<stem>`) become the folder's name followed by what came after the stem. Nothing is planned when a new name is taken by a file of the post (in any case) or would pass 255 bytes |
+| `post.rs` | `plan` puts the renames in the step's input, which `begin_moving` commits with `post_step` before the first rename, so a restart makes what is left of the same plan (the crash point `mid_rename` is in the loop). History's `Moving` stage says each rename |
+| `post/permissions.rs` | `apply(folder, mode)` after the renames, before the syncs: the folder and every folder under it get `mode`, every file `mode` without its execute bits. A folder is changed before it is read, a link is never followed, and the walk keeps its own list of folders. A path it cannot change is a `warning` row, not a failed job |
+| `dispatch/hold.rs`, `domain/watchdog.rs` | The disk watchdog: every `Timing::disk_recheck` (5 s) `judge` reads the free space of the work and complete disks against `download_free` |
+| `http/sab/speed.rs`, `http/api.rs` | `config&name=speedlimit` and `set_pause` |
+| `follow.rs`, `store/stats.rs`, `domain/stats.rs`, `http/sab/stats.rs` | `server_day`, `server_stats` and the sizes of the history header |
+| `dispatch/remove.rs`, `store/moves.rs` | `history_retention` |
+
+The dispatcher reads `[downloads]` through one closure, `DownloadRules` (`Inputs::rules`): the complete folder it deletes from, `permissions`, `download_free`, `history_retention` and the enabled servers' names. It reads it when it needs a value, so an edit that the server reloads is the next job's, or the next look at the disks', with no restart.
+
+### The disk watchdog
+
+```mermaid
+flowchart LR
+  tick["every 5 s, and every pass that finds it due"] --> read["free space of the work disk and the complete disk"]
+  read --> judge{"watchdog::judge"}
+  judge -->|"a disk under download_free, not paused"| pause["store the disk pause, one warning"]
+  judge -->|"every disk over download_free + 10 %, or no setting"| resume["lift the disk pause"]
+  judge -->|"otherwise"| keep["leave it"]
+  pause --> rule["the rule: a Force job runs, the active job is paused in place, nothing is submitted"]
+```
+
+A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs and `download_free` on top, so a job is not released into the pause its own files would cause. The pause is stored, so a restart keeps it and judges it by the same rule.
+
+### The speed limit and `pause_int`
+
+`config&name=speedlimit&value=V` reads `V` as SABnzbd's `limit_speed` does: a number from 1 to 100, or one with a `%`, is a share of `bandwidth_max`; any other number is bytes a second, with `K`, `M`, `G`, `T`, `P` in 1024s (`2M` is 2,097,152); `0`, nothing and words lift the limit. The rate is written to `rate_limit` in the settings file through the config writer, which applies it to the engine (`Engine::set_rate_limit`), so the running job follows within two seconds and a restart keeps it. `speedlimit` and `speedlimit_abs` of `queue` and `fullstatus` are derived from the file (the percent is `rate_limit` over `bandwidth_max`, at most 100). `config&name=set_pause&value=N` is the global pause until now plus `N` minutes (`pause_all(Some(until))`), which `pause_int` counts down as `M:SS` and a restart keeps; 0 or less resumes, as in SABnzbd.
+
+### The numbers
+
+The follower of each job adds what the servers sent in its run to `server_day`: every `Timing::stats_flush` (5 s) and when the run ends, however it ends, from `Progress::server_bytes` and `server_articles`. It writes the difference from what it has written, because the engine counts each run from zero, so a job that is suspended and resumed counts each run on its own and the sums are the servers' own (E-F18). A row is `(server, UTC day)` with the bytes, the articles asked for and the articles that arrived. A server is counted under the `name` of the enabled `[[server]]` with its host and port, or `host:port` when the settings have since dropped it. `mode=server_stats` is the sums over all servers and, for each configured server and each that has days, its sums, its bytes by day and its articles by day, with today at zero for a server that sent nothing. The history header's four sizes are one SQL read of the same rows (`Store::server_sums`).
+
+### Retention
+
+`history_retention` is applied when a job has ended, when the setting differs from the one history was last pruned to (the watchdog's five-second look reads an edited file), and once an hour. `days:N` lets go of the finished jobs that finished before now less N days, and `number:N` of all but the N that finished last. The folder of a completed job is never removed, because it is the user's whatever history says. What the engine left for a failed one (its work directory) is discarded with its row, unless another job that is not finished has the same NZB (`Files::Leftovers`).
+
+Decisions the plan left open:
+
+- **What looks random.** HP4 says "a long hex or base32 run". It is 16 or more hex digits or 24 or more base32 characters, either with a letter and a digit, so that a word (all letters) and a number (all digits) never pass. Names that PAR2 restored have no such stem, so "skipped when PAR2 already restored names" needs no check of its own.
+- **Siblings keep the rest of the name.** `<stem>.en.srt` becomes `<folder>.en.srt`, not `<folder>.srt`, and a file in another directory is not a sibling.
+- **A taken name stops the whole plan,** rather than renaming some files and leaving the post half named.
+- **Permissions.** Files get the mode without its execute bits (a movie is not a program); folders get it whole. `FileMode` already requires the owner's read, write and execute. The mode is the settings' at the time of the step, so a restart applies the file as it is then.
+- **A chmod that fails is a warning,** not a failed job: a share that does not take it loses no download.
+- **The watchdog checks the work disk the engine was built with** and the complete folder, every five seconds whatever else the dispatcher is doing. With `download_free` unset it does nothing but lift a pause the setting once made.
+- **A speed limit is saved in `rate_limit`** (an absolute rate in bytes a second, as text), not kept in memory, so the file stays the authority and a restart keeps it. The config writer must be able to replace the file: otherwise the answer is `{"status":false,"error":"the settings file could not be written"}`, which is not a text of SABnzbd's.
+- **A percent with no `bandwidth_max`** changes nothing and writes a `warning` row, and the answer is `true`, as SABnzbd's is; the warning is the explanation.
+- **Statistics.** A day, a week (from Monday) and a month are UTC (Q41). The articles counted are those answered, intact or missing: one that broke off on the wire, or is asked for again after a failure that may pass, is in neither. A crash loses at most the last five seconds of a run.
+- **Retention counts archived rows** with the rest and deletes them with the rest, so an archive does not grow for ever; and it deletes the row, never the folder.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `src/post/deobfuscate.rs` unit tests | What counts as random, the largest file and its siblings, nested files, a taken name in any case, a name that would not fit |
+| `tests/dispatch_post.rs`, `tests/dispatch_crash.rs` | An obfuscated post is published under the folder's name with its bytes unchanged, and history says what was renamed; a post with its own names, and one with a file named for the folder, are left alone; permissions are on the folder and its files when history says `Completed`; an abort at `mid_rename` of a real deobfuscation leaves the whole plan stored and one rename made, and the next start makes the other |
+| `tests/post_permissions.rs` | The mode on a real tree: folders whole, files without execute bits, to any depth, twice, a link not followed, a closed folder opened, a missing folder a refusal |
+| `tests/dispatch_disk.rs`, `tests/dispatch_holds.rs`, `src/domain/watchdog.rs` | `download_free` above the room pauses downloading with one warning and a job waits, the pause is lifted only a tenth over, a job that downloads is paused in place and goes on, a removed setting lifts the pause, a `Force` job runs under it; a disk hold is released only with `download_free` on top |
+| `tests/server_day.rs`, `tests/dispatch_stats.rs`, `src/domain/stats.rs`, `src/follow.rs` | Adding to a row never replaces it (64 tasks at once), the sums of the database are the sums of the rows at every boundary, the calendar at midnight, across a year and on a leap day; a completed, a failed and a suspended and resumed job are counted, and the sums are the test server's own byte count and BODY requests; bytes are in the store while a job downloads |
+| `tests/history_retention.rs`, `tests/dispatch_retention.rs` | `days` to the second, `number` with ties, archived rows, nothing unfinished touched, the counter; as a job ends, as the clock passes and as the setting is edited, with a completed job's folder kept and a failed job's work directory gone |
+| `fusenet-cli`: `serve_speedlimit.rs`, `serve_post.rs`, `serve_watchdog.rs`, `serve_stats.rs`, `serve_retention.rs`, `sab_conformance.rs` | The binary: the news server's byte count follows a limit within two seconds of each change; deobfuscation and permissions in history and on the disk, a reload changing the mode of the next job; the 9 PB setting pausing the queue and lowering it going on; the sums across a suspended and resumed job, two servers and a restart; `number:2` and an edit to `number:1`; and the recordings of `config_speedlimit_*`, `config_set_pause` and `server_stats` replayed |

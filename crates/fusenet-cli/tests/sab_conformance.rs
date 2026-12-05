@@ -5,13 +5,14 @@
 //! The only differences allowed are those of `crates/fusenet-server/tests/sab-deviations.toml`,
 //! each with its reason.
 //!
-//! Three sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
+//! Four sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
 //! refusals) are answered from the settings alone. M3's 54 add a job or list the queue or the
 //! history, against a scenario built through the same API: jobs that completed, one that
 //! failed, one that was archived, one downloading, jobs waiting at each priority and one whose
 //! link is being tried again. M3's 23 Tier 1 actions (pause and resume of the queue, and of
 //! jobs, delete, priority, and the history delete) each get a job made for them to act on.
-//! `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
+//! M5's 5 (`config` `speedlimit` and `set_pause`, and `server_stats`) change the settings file and the
+//! queue, so only this file replays them. `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
 //! alone, so a difference that only the router, the handler, the dispatcher or the real settings
 //! make shows here.
 
