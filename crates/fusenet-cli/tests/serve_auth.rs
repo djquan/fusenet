@@ -679,6 +679,72 @@ async fn six_logins_at_once_from_one_address_are_five_tries_and_a_refusal() {
     assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
 }
 
+/// The `auth` warning rows that name `source`, once there is one, or none after 60 s.
+async fn auth_rows(serve: &Serve, source: &str) -> Vec<String> {
+    let started = Instant::now();
+    loop {
+        let db = rusqlite::Connection::open(serve.data_dir().join("fusenet.db")).unwrap();
+        let rows: Vec<String> = db
+            .prepare("SELECT text FROM warning WHERE kind = 'auth' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap()
+            .into_iter()
+            .filter(|text| text.contains(&format!("from {source}")))
+            .collect();
+        if !rows.is_empty() || started.elapsed() > Duration::from_secs(60) {
+            return rows;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_login_that_ends_before_its_password_is_checked_is_a_failure_written_down_once() {
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle-logged",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let not_a_form = Req::post("/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .header("Content-Type", "text/plain")
+        .body(format!("password={PASSWORD}").into_bytes());
+    assert_eq!(serve.send_from("127.0.5.1", &not_a_form).await.status, 415);
+
+    // A form whose sender goes away a few bytes into it.
+    let mut stream = support::serve::connect(serve.addr, Some("127.0.5.2".parse().unwrap())).await;
+    let addr = serve.addr;
+    let head = format!(
+        "POST /login HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 64\r\n\r\npassword=a"
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut stream, head.as_bytes())
+        .await
+        .unwrap();
+    drop(stream);
+
+    let mut rows = Vec::new();
+    for source in ["127.0.5.1", "127.0.5.2"] {
+        rows.push(auth_rows(&serve, source).await);
+    }
+    assert_eq!(
+        rows.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 1],
+        "{rows:?}"
+    );
+    assert!(
+        rows.concat().iter().all(|row| !row.contains("more since")),
+        "{rows:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
     let serve = Serve::start("hash-vs-poll", with_password("")).await;
