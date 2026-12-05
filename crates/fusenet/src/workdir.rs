@@ -594,8 +594,20 @@ mod tests {
         );
 
         let dir = WorkDir::open(&base.join("job"), id, b"nzb").unwrap();
+        fs::write(dir.files.join("big"), b"data").unwrap();
         assert!(dir.mark_published(&target, &[]).unwrap());
         dir.remove().unwrap();
+        let left: Vec<_> = fs::read_dir(condemned(&dir.root))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [PUBLISHED],
+            "removing a job that published keeps the record until the caller clears it"
+        );
+        assert!(!dir.root.exists());
+        WorkDir::clear_finished(&base.join("job"), id).unwrap();
         assert_eq!(fs::read_dir(base.join("job")).unwrap().count(), 0);
         fs::remove_dir_all(&base).unwrap();
     }
