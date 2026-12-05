@@ -29,7 +29,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use fusenet::JobId;
-
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 

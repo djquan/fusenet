@@ -28,10 +28,11 @@ pub(super) enum Message {
     Stop(oneshot::Sender<()>),
 }
 
-/// A write, with the channel its answer goes back on. An add publishes its NZB file first, before
-/// the transaction opens. A command that touches the database does
-/// it with one statement, so a failure leaves nothing behind; a command with several statements
-/// wraps them in a savepoint, so one failing command never undoes its neighbours in the batch.
+/// A write, with the channel its answer goes back on.
+///
+/// A command touches the database with one statement, so a failure leaves nothing behind. A
+/// command with several statements wraps them in a savepoint, so one failing command never undoes
+/// its neighbours in the batch. An add publishes its NZB file before the transaction opens.
 pub(super) enum Command {
     SetMeta {
         key: MetaKey,

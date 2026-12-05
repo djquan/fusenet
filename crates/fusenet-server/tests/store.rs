@@ -298,3 +298,39 @@ async fn a_database_an_older_run_left_with_looser_modes_is_made_private() {
     store.shutdown().await.unwrap();
     drop(held_open);
 }
+
+#[tokio::test]
+async fn dropping_the_last_handle_stops_the_writer_and_frees_the_data_dir() {
+    let dir = TempDir::new("store-drop");
+    let store = open(&dir);
+    store.set_meta(MetaKey::BootId, "kept").await.unwrap();
+    let other = store.clone();
+    drop(store);
+    assert!(
+        DataDirLock::acquire(dir.path()).is_err(),
+        "a clone is still alive, so the writer is too"
+    );
+    other
+        .set_meta(MetaKey::BootId, "still works")
+        .await
+        .unwrap();
+    drop(other);
+
+    let mut lock = None;
+    for _ in 0..500 {
+        match DataDirLock::acquire(dir.path()) {
+            Ok(free) => {
+                lock = Some(free);
+                break;
+            }
+            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    }
+    let lock = lock.expect("the writer thread stopped and released the directory");
+    let store = Store::open(lock).unwrap();
+    assert_eq!(
+        store.meta(MetaKey::BootId).await.unwrap(),
+        Some(b"still works".to_vec())
+    );
+    store.shutdown().await.unwrap();
+}
