@@ -559,7 +559,7 @@ fn check_exit(ran: &Ran, json: bool) -> Result<(), String> {
         return Err(format!("exit {code}, a bug: {}", ran.stderr));
     }
     if ![0, 2, 3, 4, 5, 6, 7].contains(&code) {
-        return Err(format!("exit {code} is not one of PLAN 7.7"));
+        return Err(format!("exit {code} is not one of fusenet's exit codes"));
     }
     if json {
         let events = parse_events(&ran.stdout)?;

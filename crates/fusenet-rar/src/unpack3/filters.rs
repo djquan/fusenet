@@ -1,6 +1,6 @@
-//! RAR 3 filters. The format ships each filter as a RarVM program, but RAR only ever emits six
-//! of them. A program is recognised by a fingerprint (its length and the CRC-32 of its
-//! bytecode) and run natively; any other program is unsupported rather than interpreted.
+//! RAR 3 filters. The format ships each filter as a RarVM program. The five programs rar 6.24
+//! emits are recognised by a fingerprint (the length and the CRC-32 of the bytecode) and run
+//! natively; any other program is unsupported rather than interpreted.
 
 use std::collections::VecDeque;
 
@@ -27,23 +27,18 @@ pub(super) enum Standard {
     Delta,
     E8,
     E8E9,
-    Itanium,
     Rgb,
     Audio,
 }
 
 impl Standard {
-    /// `length << 32 | crc32` of the program bytecode, including its leading XOR byte.
-    ///
-    /// Five of the six were read from archives made by rar 6.24. The Itanium one was not: no
-    /// rar release available here emits that filter, so its value is unconfirmed. A wrong value
-    /// only makes Itanium archives unsupported, and a wrong filter body fails the checksum.
+    /// `length << 32 | crc32` of the program bytecode, including its leading XOR byte, as read
+    /// from archives made by rar 6.24.
     fn from_fingerprint(fingerprint: u64) -> Option<Self> {
         match fingerprint {
             0x1D_0E06_077D => Some(Self::Delta),
             0x35_AD57_6887 => Some(Self::E8),
             0x39_3CD7_E57E => Some(Self::E8E9),
-            0x78_3769_893F => Some(Self::Itanium),
             0x95_1C2C_5DC8 => Some(Self::Rgb),
             0xD8_BC85_E701 => Some(Self::Audio),
             _ => None,
@@ -273,7 +268,6 @@ impl Filters {
         match kind {
             Standard::E8 => e8(data, offset, false)?,
             Standard::E8E9 => e8(data, offset, true)?,
-            Standard::Itanium => itanium(data, offset)?,
             Standard::Delta => {
                 delta(data, spare, regs[0])?;
                 std::mem::swap(data, spare);
@@ -430,55 +424,6 @@ fn e8(data: &mut [u8], offset: u32, include_e9: bool) -> Result<(), RarError> {
         i += 1;
     }
     Ok(())
-}
-
-/// IA-64 instruction bundles are 16 bytes: a 5-bit template and three 41-bit slots. For the
-/// templates that hold a branch unit, a call (`opcode` 5) carries a 20-bit bundle-relative
-/// target that was made absolute; this subtracts the bundle number again.
-///
-/// Checked only against bundles built by hand: rar 6.24 never writes this filter, so no
-/// archive or `unrar` run confirms it.
-fn itanium(data: &mut [u8], offset: u32) -> Result<(), RarError> {
-    const MASKS: [u8; 16] = [4, 4, 6, 6, 0, 0, 7, 7, 4, 4, 0, 0, 4, 4, 0, 0];
-    if data.len() > WORK_SIZE as usize {
-        return Err(bad_filter());
-    }
-    let mut bundle = offset >> 4;
-    let mut pos = 0;
-    while pos + 21 < data.len() {
-        if let Some(template) = (data[pos] & 0x1F).checked_sub(0x10) {
-            let mask = MASKS[usize::from(template)];
-            for slot in 0..3 {
-                if mask & (1 << slot) == 0 {
-                    continue;
-                }
-                let start = slot * 41 + 5;
-                if get_bits(&data[pos..], start + 37, 4) == 5 {
-                    let target = get_bits(&data[pos..], start + 13, 20);
-                    let absolute = target.wrapping_sub(bundle) & 0xF_FFFF;
-                    set_bits(&mut data[pos..], absolute, start + 13, 20);
-                }
-            }
-        }
-        pos += 16;
-        bundle = bundle.wrapping_add(1);
-    }
-    Ok(())
-}
-
-fn get_bits(data: &[u8], bit: usize, count: u32) -> u32 {
-    let at = bit / 8;
-    let word = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-    (word >> (bit & 7)) & (u32::MAX >> (32 - count))
-}
-
-fn set_bits(data: &mut [u8], value: u32, bit: usize, count: u32) {
-    let at = bit / 8;
-    let shift = bit & 7;
-    let word = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
-    let mask = (u32::MAX >> (32 - count)) << shift;
-    let word = (word & !mask) | (value << shift & mask);
-    data[at..at + 4].copy_from_slice(&word.to_le_bytes());
 }
 
 /// Bitmap rows of 24-bit pixels. Each colour channel is predicted from the pixel to the left and
@@ -670,76 +615,6 @@ mod tests {
         assert!(e8(&mut [0xE8, 0, 0, 0, 0], 0, false).is_ok());
     }
 
-    /// Builds a 128-bit IA-64 bundle: the template, then three 41-bit slots.
-    fn bundle(template: u8, slots: [u64; 3]) -> [u8; 16] {
-        let mut bits = u128::from(template);
-        for (i, slot) in slots.iter().enumerate() {
-            assert!(*slot < 1 << 41);
-            bits |= u128::from(*slot) << (5 + 41 * i);
-        }
-        bits.to_le_bytes()
-    }
-
-    /// A branch-unit slot with opcode 5 (a call) and a 20-bit target in bits 13 to 32.
-    fn call(target: u32) -> u64 {
-        5 << 37 | u64::from(target) << 13 | 0x0ABC
-    }
-
-    #[test]
-    fn itanium_subtracts_the_bundle_number_from_call_targets() {
-        // Template 0x10 (MIB) has its branch unit in slot 2. The bundle is the fourth, so the
-        // target 0x1234 was stored as 0x1234 + 3.
-        let mut data = Vec::new();
-        for _ in 0..3 {
-            data.extend(bundle(0x00, [0, 0, 0]));
-        }
-        data.extend(bundle(0x10, [0x1_FFFF, 0x0_5555, call(0x1237)]));
-        data.extend([0; 16]);
-        let mut want = data.clone();
-        want[48..64].copy_from_slice(&bundle(0x10, [0x1_FFFF, 0x0_5555, call(0x1234)]));
-        itanium(&mut data, 0).unwrap();
-        assert_eq!(data, want);
-    }
-
-    #[test]
-    fn itanium_wraps_targets_to_twenty_bits_and_honours_the_file_offset() {
-        // At file offset 0x200 the first bundle is number 0x20, which exceeds the stored target.
-        let mut data = Vec::new();
-        data.extend(bundle(0x16, [call(5), 0, 0]));
-        data.extend([0; 32]);
-        let mut want = data.clone();
-        // Template 0x16 (BBB) puts a branch unit in every slot; only slot 0 holds a call.
-        want[..16].copy_from_slice(&bundle(
-            0x16,
-            [call(5u32.wrapping_sub(0x20) & 0xF_FFFF), 0, 0],
-        ));
-        itanium(&mut data, 0x200).unwrap();
-        assert_eq!(data, want);
-    }
-
-    #[test]
-    fn itanium_leaves_other_slots_templates_and_opcodes_alone() {
-        let not_a_call = 4 << 37 | 0x7_BEEF << 13;
-        let mut data = Vec::new();
-        // Opcode 4 in a branch slot, a call in slot 0 of an MIB bundle (not a branch unit), and
-        // a call under template 0x14, which has no branch unit at all.
-        data.extend(bundle(0x16, [0, 0, not_a_call]));
-        data.extend(bundle(0x10, [call(0x99), 0, 0]));
-        data.extend(bundle(0x14, [call(0x99), call(0x99), call(0x99)]));
-        data.extend([0; 16]);
-        let before = data.clone();
-        itanium(&mut data, 0).unwrap();
-        assert_eq!(data, before);
-    }
-
-    #[test]
-    fn itanium_ignores_a_tail_shorter_than_a_bundle_and_its_slack() {
-        let mut data = bundle(0x10, [0, 0, call(7)]).to_vec();
-        let before = data.clone();
-        itanium(&mut data, 0).unwrap();
-        assert_eq!(data, before);
-    }
-
     #[test]
     fn rgb_predicts_from_the_left_in_the_first_row_and_adds_green_back() {
         let mut out = Vec::new();
@@ -770,12 +645,11 @@ mod tests {
     }
 
     #[test]
-    fn fingerprints_name_exactly_the_six_standard_programs() {
+    fn fingerprints_name_exactly_the_five_standard_programs() {
         let all = [
             (0x1D_0E06_077D, Standard::Delta),
             (0x35_AD57_6887, Standard::E8),
             (0x39_3CD7_E57E, Standard::E8E9),
-            (0x78_3769_893F, Standard::Itanium),
             (0x95_1C2C_5DC8, Standard::Rgb),
             (0xD8_BC85_E701, Standard::Audio),
         ];

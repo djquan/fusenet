@@ -113,7 +113,7 @@ pub fn looks_like_par2(prefix: &[u8]) -> bool {
 /// resynchronises on the next packet magic, counts the failure in [`Scan::corrupt_packets`] and
 /// carries on. Unknown packet types are checked and skipped. Recovery slice data is hashed in
 /// bounded chunks and never held in memory. The scanner looks ahead along the packet lengths for
-/// recovery packets of one size and hashes them side by side (see [`Ahead`]); a packet's result
+/// recovery packets of one size and hashes them side by side (see `Ahead`); a packet's result
 /// is the same whichever way it was hashed.
 ///
 /// Work on candidates that fail their checksum is capped at a small multiple of the input size,

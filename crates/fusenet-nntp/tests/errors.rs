@@ -1,4 +1,4 @@
-//! Every error class of PLAN 7.3, each driven by a fault in a real test server, over TCP and
+//! Every error class, each driven by a fault in a real test server, over TCP and
 //! over TLS. What a failure does to the connection is checked too: only a missing article
 //! leaves it usable.
 

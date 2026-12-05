@@ -8,10 +8,11 @@
 //! data read while the rest of that volume is. [`VolumeSet`] is the source for volumes
 //! that are all at hand: it orders them by their header volume numbers. [`OpenOptions`] sets the
 //! password and the largest dictionary an archive may ask this crate to allocate. Extraction
-//! decrypts RAR 5.0 data, decompresses it, and verifies its CRC32 or BLAKE2sp checksum. RAR 5.0 methods 1 to 5 are LZ with Huffman coding, the delta, x86 and ARM filters,
-//! solid archives and dictionaries up to the cap; RAR 2.9 and 3.x are LZ and PPMd with the
-//! standard filters. Stored (method 0) entries are extracted as they are. RAR 4.x encryption and
-//! the RAR 1.5 and 2.0 methods report [`Unsupported`].
+//! decrypts RAR 5.0 data, decompresses it, and verifies its CRC32 or BLAKE2sp checksum. RAR 5.0
+//! methods 1 to 5 are LZ with Huffman coding, the delta, x86 and ARM filters, solid archives and
+//! dictionaries up to the cap; RAR 2.9 and 3.x are LZ and PPMd with the delta, E8, E8E9, RGB
+//! and audio filters. Stored (method 0) entries are extracted as they are. RAR 4.x encryption
+//! and the RAR 1.5 and 2.0 methods report [`Unsupported`].
 //!
 //! Solid archives: entries are decoded in order, because each continues the dictionary of the
 //! one before. Extracting them in archive order decodes each once; asking for one out of order

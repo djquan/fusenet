@@ -4,11 +4,16 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Command-line interface for fusenet."
+keywords = ["usenet", "nzb", "nntp", "downloader", "cli"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "fusenet"
 path = "src/main.rs"
+# The engine crate is also called fusenet, and cargo doc would write both to target/doc/fusenet.
+doc = false
 
 [dependencies]
 anyhow.workspace = true

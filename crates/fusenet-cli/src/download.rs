@@ -2,7 +2,8 @@
 //!
 //! With `--json` every event is one JSON object per line on stdout. The `event` field is one
 //! of `job`, `state`, `resumed`, `warning`, `server_unavailable`, `segment_missing`,
-//! `file_renamed`, `repair_planned`, `progress`, and finally exactly one of `completed` or
+//! `file_renamed`, `direct_unpack_started`, `direct_unpack_discarded`, `repair_planned`,
+//! `progress`, and finally exactly one of `completed` or
 //! `failed`. A `state` event names the stage the job enters (`downloading`, `verifying`,
 //! `repairing`, `extracting`), and a `progress` event carries `stage_fraction` while one of
 //! the last three runs. In `completed`, each `skipped` volume's `recovery_blocks` is `null`
@@ -38,7 +39,8 @@ pub struct DownloadArgs {
     /// its file name are tried after it.
     #[arg(long)]
     password: Option<String>,
-    /// The config file. `~/.config/fusenet/config.toml` by default.
+    /// The config file. `$XDG_CONFIG_HOME/fusenet/config.toml` by default, or
+    /// `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Verify and repair, but leave archives packed. The output then holds the archive volumes.

@@ -3,8 +3,11 @@ name = "fusenet-rar"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "MIT AND BSD-2-Clause"
+repository.workspace = true
 description = "RAR4 and RAR5 container reader and decompressor for fusenet."
+keywords = ["rar", "unrar", "archive", "decompression"]
+categories = ["compression"]
 
 [dependencies]
 aes.workspace = true

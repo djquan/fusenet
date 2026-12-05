@@ -1,6 +1,18 @@
+# Fixtures are checked in byte for byte, even where a global ignore covers *.rar or *.gz. The
+# patterns below still apply inside fixtures/, because the last matching line wins.
+!/fixtures/**
 /target
 /fuzz/target
 /fuzz/corpus
 /fuzz/artifacts
 /fuzz/coverage
-!/fixtures/**
+/.claude/worktrees/
+/.claude/settings.local.json
+__pycache__/
+*.pyc
+*.orig
+*.rej
+.DS_Store
+.idea/
+.vscode/
+*.swp

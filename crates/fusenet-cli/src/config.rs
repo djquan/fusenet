@@ -1,4 +1,5 @@
-//! The config file: `~/.config/fusenet/config.toml` (PLAN 7.7).
+//! The config file: `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml`
+//! when `XDG_CONFIG_HOME` is not set.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -561,6 +562,23 @@ pipeline_depth = 4
         };
         assert!(nowhere.default_config_path().is_err());
         assert!(nowhere.default_work_dir().is_err());
+    }
+
+    #[test]
+    fn the_config_option_help_names_both_default_paths_in_the_order_they_are_tried() {
+        use clap::Parser;
+        for args in [
+            &["fusenet", "download", "--help"][..],
+            &["fusenet", "config", "check", "--help"],
+        ] {
+            let help = crate::Cli::try_parse_from(args).err().unwrap().to_string();
+            let xdg = help.find("$XDG_CONFIG_HOME/fusenet/config.toml");
+            let home = help.find("~/.config/fusenet/config.toml");
+            assert!(
+                matches!((xdg, home), (Some(x), Some(h)) if x < h),
+                "{args:?}: {help}"
+            );
+        }
     }
 
     #[test]

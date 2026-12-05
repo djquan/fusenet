@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-/// How long each stage may take before the connection counts as dead (PLAN 7.4).
+/// How long each stage may take before the connection counts as dead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timeouts {
     /// TCP connect, DNS included.

@@ -16,8 +16,7 @@ const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
 /// The size a segment gets when neither it nor any other segment of its file lists a valid one:
-/// a typical article of about 700 KiB decoded, plus yEnc's overhead. An article larger than its
-/// estimate costs the engine one refetch per file; a smaller one costs buffer space.
+/// a typical article of about 700 KiB decoded, plus yEnc's overhead.
 const TYPICAL_ARTICLE_BYTES: u64 = 750 * 1024;
 
 /// Parses the bytes of an NZB.

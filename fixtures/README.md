@@ -344,7 +344,7 @@ what each fixture really contains, so a rar release that chooses differently sho
 | Delta filter | `-mc<n>d+` | `n` byte channels |
 | RGB filter | `-mcc+` | |
 | Audio filter | `-mc<n>a+` | `n` byte channels; on data that does not suit it rar stores the file instead |
-| Itanium filter | not possible | rar 6.24 documents `-mc` modules A, C, D, E and T; `-mci+` is accepted and ignored, and Itanium-like data never gets the filter |
+| Itanium filter | not possible | rar 6.24 documents `-mc` modules A, C, D, E and T; `-mci+` is accepted and ignored, and Itanium-like data never gets the filter. fusenet does not decode this filter: a stream that uses it is unsupported |
 | A filter inside a PPMd block | not possible | rar keeps filters to LZ blocks; the synthetic tests cover it |
 | Dictionary size | `-md64k` to `-md4096k` | rar picks a size from the input otherwise |
 

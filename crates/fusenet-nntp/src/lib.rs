@@ -25,3 +25,8 @@ pub use id::ArticleId;
 pub use rustls::pki_types::CertificateDer;
 pub use sink::{BodySink, DiscardBody, Fed};
 pub use timeouts::Timeouts;
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

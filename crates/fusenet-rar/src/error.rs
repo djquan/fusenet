@@ -182,8 +182,8 @@ pub enum Unsupported {
     /// RAR 4.x encryption (headers or data).
     #[error("RAR 4 encryption")]
     Rar4Encryption,
-    /// A RAR 4 filter program that is not one of the six standard filters, which would need
-    /// the general RarVM interpreter.
+    /// A RAR 4 filter program other than the delta, E8, E8E9, RGB and audio filters, which
+    /// would need the general RarVM interpreter.
     #[error("unknown RAR 4 filter program")]
     Rar4Filter,
     /// RAR 1.5 or 2.0 compression (unpack versions 15, 20 and 26), including the 2.0 audio

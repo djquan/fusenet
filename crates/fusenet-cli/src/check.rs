@@ -16,7 +16,8 @@ use crate::print_line;
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// The config file. `~/.config/fusenet/config.toml` by default.
+    /// The config file. `$XDG_CONFIG_HOME/fusenet/config.toml` by default, or
+    /// `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Print one JSON event per server on stdout instead of a line of text.

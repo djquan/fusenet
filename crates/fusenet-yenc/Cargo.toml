@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "yEnc decoder and encoder for fusenet."
+keywords = ["yenc", "usenet", "simd", "encoding"]
+categories = ["encoding"]
 
 [dependencies]
 crc32fast.workspace = true

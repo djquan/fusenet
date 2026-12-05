@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "PAR2 parse, verify and repair for fusenet."
+keywords = ["par2", "reed-solomon", "parity", "repair", "usenet"]
+categories = ["algorithms", "encoding"]
 
 [features]
 # Exposes the GF(2^16) kernels to the fuzz targets and to this crate's own tests and benches,

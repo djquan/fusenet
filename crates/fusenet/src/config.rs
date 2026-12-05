@@ -61,8 +61,8 @@ pub struct ServerConfig {
     pub priority: u8,
     /// `BODY` requests in flight per connection, 1 to [`MAX_PIPELINE_DEPTH`]. Above 1 the
     /// connection asks for the next articles before the answer to the first is in (RFC 3977
-    /// section 3.5), which hides the round trip on a distant server. Each request in flight
-    /// holds a buffer the size of its article.
+    /// section 3.5), which hides the round trip on a distant server. The depth costs no memory:
+    /// the connection reads one answer at a time through its one chunk.
     pub pipeline_depth: u8,
 }
 

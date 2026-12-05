@@ -1,0 +1,62 @@
+# fusenet
+
+The download engine, and the crate applications depend on. It takes an NZB, fetches its articles from a set of news servers, writes the files, verifies them against the post's PAR2 data, repairs them, and unpacks the RAR sets. The `fusenet` command in [`fusenet-cli`](../fusenet-cli/README.md) is a thin layer over it.
+
+It does not read config files, print anything, or decide exit codes. Those belong to the caller.
+
+## Entry points
+
+| Item | Role |
+| --- | --- |
+| `Engine::new(Config)` | Checks the config and starts the engine. It runs one job at a time and queues the rest, so it never opens more connections than a server allows. Clones share one engine |
+| `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
+| `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, and `wait()` for the `JobReport` or a `JobError` |
+| `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
+| `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
+| `JobOptions`, `PostProcess` | Output directory, password, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
+| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends |
+
+`fusenet::nzb` re-exports [`fusenet-nzb`](../fusenet-nzb/README.md). Run `cargo doc -p fusenet --open` for the full API.
+
+## Example
+
+```rust,no_run
+use fusenet::{Config, Credentials, Engine, JobOptions, ServerConfig};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut server = ServerConfig::new("news.example.com", 563);
+    server.credentials = Some(Credentials::new("me", "secret"));
+    server.max_connections = 20;
+    let engine = Engine::new(Config::new(vec![server], "/var/tmp/fusenet-work"))?;
+
+    let nzb = std::fs::read("post.nzb")?;
+    let job = engine.submit(nzb, JobOptions::new("/srv/downloads")).await?;
+    let report = job.wait().await?;
+    println!("{} files in {}", report.files.len(), report.output_dir.display());
+
+    engine.shutdown().await;
+    Ok(())
+}
+```
+
+`ServerConfig::new` defaults to implicit TLS against the platform's roots, 10 connections, priority 0 and a pipeline depth of 1. This example compiles as a doctest of the crate (`cargo test -p fusenet --doc`).
+
+## How it works
+
+A job's files live in `<work_dir>/<job id>/` until they are finished, and only then move to `<output_dir>/<job name>/`. Connections decode each article straight off the socket into one 256 KiB chunk per connection, and writer threads write the chunks to their files (`src/buffers.rs`, `src/writer.rs`). Each PAR2 slice is hashed as soon as the download has written all of it (`src/hashing.rs`), so verification does not read the files again. An append-only journal records each segment after its bytes are written (`src/journal.rs`), and a rerun replays it to resume. PAR2 repair and RAR extraction run on a thread pool with one thread per physical core (`src/engine.rs`).
+
+## Tests
+
+- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause and cancel (`control.rs`, `hardening.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
+- Unit tests sit beside the code, `src/postprocess/tests/` among them.
+- `benches/download.rs` times whole downloads from an in-process test server.
+- The `journal_replay` fuzz target ([`fuzz/README.md`](../../fuzz/README.md)) replays arbitrary bytes as the resume journal, through the hidden `fuzzing` feature.
+
+## Safety
+
+- A file name from an article header can be `../../.ssh/keys`. Outside names become path components only in `src/names.rs`: a name from an article that is not exactly one safe path component is refused and replaced by a generated name, and a job name has its separators replaced.
+- A decoded article larger than 16 MiB is refused (`MAX_ARTICLE` in `src/buffers.rs`), and its memory does not grow with its size: it passes through the connection's one chunk.
+- A job is refused before it starts when the disk that holds the work directory lacks the room it needs.
+- RAR dictionaries are capped (`Config::dictionary_cap`), so an archive cannot make the engine allocate what it likes.
+- The journal is written but not synced to the disk. A power loss can lose more of it than a `kill -9`, and the rerun then fetches what it cannot find.

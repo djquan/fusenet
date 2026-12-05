@@ -26,7 +26,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 
 ## Features
 
-- [Download a clean post](./download-clean.md) covers `fusenet download` of a post with no missing articles, byte-identical output, text and `--json` modes (PLAN definition of done 1).
+- [Download a clean post](./download-clean.md) covers `fusenet download` of a post with no missing articles, byte-identical output, text and `--json` modes (definition of done 1).
 - [Inspect an NZB](./inspect.md) covers `fusenet inspect`.
 - [JSON events and exit codes](./json-and-exit-codes.md) covers the event stream and exit codes 0, 2, 3, 4 and 7.
 - [Interrupt](./interrupt.md) covers Ctrl-C, exit 130 and what stays on disk.

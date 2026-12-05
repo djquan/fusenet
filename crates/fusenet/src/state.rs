@@ -1,4 +1,4 @@
-//! The job state machine of PLAN section 3, as one table.
+//! The job state machine, as one table.
 
 use std::fmt;
 
@@ -29,11 +29,12 @@ use JobState::{
     Cancelled, Completed, Downloading, Extracting, Failed, Paused, Queued, Repairing, Verifying,
 };
 
-/// Every legal move. The first block is the diagram in PLAN section 3. The second block is what
-/// the diagram leaves implicit: `PostProcess` can end a job after any stage, a pause can
-/// outlive the failure of a fetch that was still running when it began, a job that an earlier
-/// run finished is complete as soon as it is submitted, and a cancel or a shutdown can stop a
-/// job in any stage of post-processing or while its results move into the output directory.
+/// Every legal move. The first block is the state diagram the engine was designed from. The
+/// second block is what the diagram leaves implicit: `PostProcess` can end a job after any
+/// stage, a pause can outlive the failure of a fetch that was still running when it began, a
+/// job that an earlier run finished is complete as soon as it is submitted, and a cancel or a
+/// shutdown can stop a job in any stage of post-processing or while its results move into the
+/// output directory.
 const TRANSITIONS: &[(JobState, JobState)] = &[
     (Queued, Downloading),
     (Downloading, Paused),
@@ -130,8 +131,8 @@ impl fmt::Display for JobState {
 mod tests {
     use super::*;
 
-    /// PLAN section 3's diagram, edge by edge, typed again so a typo in the table cannot also
-    /// be a typo here.
+    /// The state diagram the engine was designed from, edge by edge, typed again so a typo in
+    /// the table cannot also be a typo here.
     const DIAGRAM: [(&str, &str); 16] = [
         ("queued", "downloading"),
         ("downloading", "paused"),

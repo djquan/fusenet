@@ -1072,7 +1072,7 @@ fn filter_error(definition: &Definition<'_>, data: usize, size: u64) -> RarError
 
 #[test]
 fn an_unknown_program_is_unsupported_and_a_damaged_one_is_corrupt() {
-    // Not one of the six: the leading XOR byte is right, the fingerprint is not.
+    // Not one of the five: the leading XOR byte is right, the fingerprint is not.
     let unknown = [1 ^ 2 ^ 3, 1, 2, 3];
     let err = filter_error(
         &Definition {
@@ -1105,6 +1105,41 @@ fn an_unknown_program_is_unsupported_and_a_damaged_one_is_corrupt() {
         8,
     );
     assert!(corrupt(CorruptReason::Rar4Filter)(&err), "{err:?}");
+}
+
+/// No archive or traceable source confirms the Itanium filter's program, so a stream whose
+/// program has that filter's fingerprint is unsupported.
+#[test]
+fn the_dropped_itanium_fingerprint_is_unsupported() {
+    // Not the Itanium program, whose bytecode fusenet never had: 120 bytes solved so that the
+    // leading XOR byte is right and the length and CRC-32 match the fingerprint fusenet dropped.
+    let program = programs::bytes(concat!(
+        "9c7573656e65743a20666f726765642c206e6f7420746865204974616e69756d",
+        "2070726f6772616d2e20667573656e65743a20666f726765642c206e6f742074",
+        "6865204974616e69756d2070726f6772616d2e20667573656e65743a20666f72",
+        "6765642c206e6f7420746865204974616e69756dc588fb72",
+    ));
+    let fingerprint = (program.len() as u64) << 32 | u64::from(crc32fast::hash(&program));
+    assert_eq!(fingerprint, 0x78_3769_893F);
+    let err = filter_error(
+        &Definition {
+            start: 0,
+            length: Some(64),
+            bytecode: Some(&program),
+            ..Definition::default()
+        },
+        64,
+        64,
+    );
+    assert!(
+        matches!(
+            err,
+            RarError::UnsupportedArchive {
+                reason: Unsupported::Rar4Filter
+            }
+        ),
+        "{err:?}"
+    );
 }
 
 #[test]

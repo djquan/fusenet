@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "NNTP protocol and async client connection for fusenet."
+keywords = ["nntp", "usenet", "async", "tls"]
+categories = ["network-programming", "asynchronous"]
 
 [dependencies]
 rustls.workspace = true

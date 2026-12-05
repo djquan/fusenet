@@ -16,3 +16,8 @@ pub use model::{
 };
 pub use name::{FileName, classify, split_filename_password};
 pub use parse::parse;
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
