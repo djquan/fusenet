@@ -11,7 +11,7 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet` | The engine: config, job queue, scheduler, connections, writer, resume journal, PAR2 and RAR post-processing, events, report | Any terminal output, the config file format |
 | `fusenet-cli` | The `fusenet` binary: argument parsing, text and `--json` output, exit codes, the words of its config errors | Download logic. It calls the engine only. The config file's format |
 | `fusenet-config` | The settings file shared by `fusenet download` and `fusenet serve`: `Settings`, its checks and messages, secrets (inline, `_env`, `_file`, `secrets.toml`), the engine `Config` built from it, and the writer that replaces the file safely | Any terminal output, HTTP, the database |
-| `fusenet-server` | `fusenet serve`: the accept loop, router and auth, the store (SQLite and the NZB files), the config writer task, the log and its redaction, `/setup` and `/login`, the startup order and the stop. Not published | Download logic (the engine does it), the config file's format (`fusenet-config`) |
+| `fusenet-server` | `fusenet serve`: the accept loop, router and auth, the store (SQLite and the NZB files), the config writer task, the log and its redaction, `/setup` and `/login`, the indexer client (the per-indexer Newznab feeds, the download proxy, limits, backoff and the response cache), the startup order and the stop. Not published | Download logic (the engine does it), the config file's format (`fusenet-config`) |
 | `fusenet-nzb` | NZB parsing into an owned model. No IO | Deciding what to download |
 | `fusenet-newznab` | Newznab on both sides of the wire: the request model, the caps and RSS readers and writers, the standard category tree, error codes, RFC 822 dates. No IO | Fetching, caching, rate limits, the indexer's key at rest |
 | `fusenet-yenc` | yEnc decode, fused with NNTP dot-unstuffing and the terminator, and the encoder. No IO | Sockets |
@@ -20,7 +20,7 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
 | `fusenet-testserver` | A real NNTP server and a fake Newznab indexer (a real HTTP server), both with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
 
-`fusenet-cli` depends on `fusenet`, `fusenet-config` and `fusenet-server`. `fusenet-server` depends on `fusenet` and `fusenet-config`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` depends on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
+`fusenet-cli` depends on `fusenet`, `fusenet-config` and `fusenet-server`. `fusenet-server` depends on `fusenet`, `fusenet-config` and `fusenet-newznab`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` depends on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
 Other top-level directories:
 
