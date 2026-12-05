@@ -397,28 +397,44 @@ pub fn crafted_store(data: &TempDir) -> Store {
     Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap()
 }
 
+/// A job in its server step.
+pub struct Moving {
+    pub id: NzoId,
+    /// The folder the job's row says, which holds `files` and the rest of what the engine placed.
+    pub folder: PathBuf,
+}
+
 /// A job in its server step, as the engine's finish and the store's `begin_moving` leave it: job
-/// 1 for the first file of `source`, its folder `complete/tv/Job.1`, and the input `input` makes
-/// from that folder.
+/// 1 for the first file of `source`, its folder `complete/tv/Job.1`, the `files` (path in the
+/// folder, content) the engine placed there, and the input `input` makes from that folder.
+///
+/// The folder is made after the row is, as it is in a run: a folder that is on the disk when a
+/// job is added is somebody else's, and the store numbers past it.
 pub async fn moving(
     store: &Store,
     places: &Places,
     source: &ArticleSource,
+    files: &[(&str, &[u8])],
     input: impl FnOnce(&Path) -> fusenet_server::domain::PostInput,
-) -> NzoId {
+) -> Moving {
     let staged = store.stage(nzb_of(source, 0)).await.unwrap();
     let mut job = new_job(nzo(1), staged);
     job.name = "Job.1".into();
-    let folder = places.path().join("complete/tv/Job.1");
     job.target = Target {
         output_dir: places.path().join("complete/tv"),
         folder: "Job.1".into(),
     };
-    store.add_job(job).await.unwrap();
+    let target = store.add_job(job).await.unwrap();
+    let folder = target.output_dir.join(&target.folder);
+    for (path, content) in files {
+        let path = folder.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
     store
         .submit(&nzo(1), fusenet_server::domain::Timestamp::now())
         .await
         .unwrap();
     store.begin_moving(&nzo(1), input(&folder)).await.unwrap();
-    nzo(1)
+    Moving { id: nzo(1), folder }
 }

@@ -90,17 +90,17 @@ async fn a_job_in_its_server_step_is_finished_from_the_input_it_stored_and_each_
  {
     let rig = Rig::start(&[("a.bin", 60_000)]).await;
     let (data, places, setup) = rig.stop().await;
-    let folder = places.path().join("complete/tv/Job.1");
-    std::fs::create_dir_all(folder.join("Sub")).unwrap();
-    std::fs::write(folder.join("a.bin"), b"payload").unwrap();
-    std::fs::write(folder.join("keep.nfo"), b"nfo").unwrap();
-    std::fs::write(folder.join("y.bin"), b"renamed before the crash").unwrap();
-    std::fs::write(folder.join("Sub/deep.txt"), b"deep").unwrap();
     let store = crafted_store(&data);
-    let id = moving(
+    let Moving { id, folder } = moving(
         &store,
         &places,
         &source(&setup.files, setup.part_size),
+        &[
+            ("a.bin", b"payload"),
+            ("keep.nfo", b"nfo"),
+            ("y.bin", b"renamed before the crash"),
+            ("Sub/deep.txt", b"deep"),
+        ],
         |folder| PostInput {
             files: vec![
                 folder.join("a.bin"),
@@ -152,17 +152,17 @@ async fn a_step_that_would_replace_a_file_or_lose_one_fails_the_job_with_the_rea
     for (name, make_conflict) in [("replace", true), ("lose", false)] {
         let rig = Rig::start(&[("a.bin", 60_000)]).await;
         let (data, places, setup) = rig.stop().await;
-        let folder = places.path().join("complete/tv/Job.1");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("a.bin"), b"one").unwrap();
-        if make_conflict {
-            std::fs::write(folder.join("b.bin"), b"two").unwrap();
-        }
         let store = crafted_store(&data);
-        let id = moving(
+        let there: &[(&str, &[u8])] = if make_conflict {
+            &[("a.bin", b"one"), ("b.bin", b"two")]
+        } else {
+            &[("a.bin", b"one")]
+        };
+        let Moving { id, folder } = moving(
             &store,
             &places,
             &source(&setup.files, setup.part_size),
+            there,
             |folder| PostInput {
                 files: vec![folder.join("a.bin")],
                 renames: vec![Rename {

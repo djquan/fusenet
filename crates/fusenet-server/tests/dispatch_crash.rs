@@ -91,14 +91,11 @@ async fn crash_child() {
     let setup = setup(&scenario, boot, first);
     if scenario == "moving" && first {
         let store = crafted_store(&data);
-        let folder = places.path().join("complete/tv/Job.1");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("one.bin"), b"one").unwrap();
-        std::fs::write(folder.join("two.bin"), b"two").unwrap();
         moving(
             &store,
             &places,
             &source(&setup.files, setup.part_size),
+            &[("one.bin", b"one"), ("two.bin", b"two")],
             renames,
         )
         .await;

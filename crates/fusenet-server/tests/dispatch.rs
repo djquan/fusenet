@@ -95,6 +95,40 @@ async fn a_waiting_job_runs_to_completed_with_the_files_the_post_holds() {
 }
 
 #[tokio::test]
+async fn a_folder_that_appears_after_the_add_is_not_the_jobs_and_the_job_takes_the_next_number() {
+    let rig = Rig::start(&[("a.bin", 120_000)]).await;
+    rig.dispatcher.pause_all(None).await.unwrap();
+    let id = rig.add(1, 0).await;
+    let foreign = rig.folder(1);
+    std::fs::create_dir_all(&foreign).unwrap();
+    std::fs::write(foreign.join("theirs.txt"), b"not the job's").unwrap();
+    rig.dispatcher.resume_all().await.unwrap();
+    let row = rig.completed(&id).await;
+    let Phase::Finished(Outcome::Completed { storage, nzb, .. }) = &row.phase else {
+        panic!("{row:?}");
+    };
+    assert_eq!(
+        nzb.target.folder, "Job.1.1",
+        "the row says where the job went"
+    );
+    assert_eq!(storage, &rig.complete.join("tv/Job.1.1"));
+    let name = rig.source.file_name(0).unwrap();
+    assert_eq!(
+        sha256(&std::fs::read(storage.join(name)).unwrap()),
+        rig.source.expected_sha256(0).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(foreign.join("theirs.txt")).unwrap(),
+        b"not the job's"
+    );
+    assert!(
+        !foreign.join(name).exists(),
+        "nothing of the job went there"
+    );
+    assert!(rig.work_dirs().is_empty());
+}
+
+#[tokio::test]
 async fn history_never_says_completed_before_the_folder_holds_every_file() {
     let rig = Rig::start(&[("a.bin", 400_000)]).await;
     let id = rig.add(1, 0).await;
