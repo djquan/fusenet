@@ -153,6 +153,32 @@ mod what_is_asked {
         );
     }
 
+    /// `create_work_name` takes a trailing `.nzb` off a name, as it does off a file's, and
+    /// NZBHydra2 sends the title with the extension in `nzbname`.
+    #[test]
+    fn a_name_loses_a_trailing_nzb_as_a_file_name_does() {
+        let named = |query: &str| wanted_of(query).nzbname;
+        assert_eq!(
+            named("mode=addfile&nzbname=Show.S01E01.720p.nzb").as_deref(),
+            Some("Show.S01E01.720p")
+        );
+        assert_eq!(
+            named("mode=addfile&nzbname=Show.NZB").as_deref(),
+            Some("Show"),
+            "in any case"
+        );
+        assert_eq!(
+            named("mode=addfile&nzbname=Pw.Release%20%7B%7Bs3cret%7D%7D.nzb").as_deref(),
+            Some("Pw.Release {{s3cret}}")
+        );
+        assert_eq!(
+            named("mode=addfile&nzbname=Show.nzb.old").as_deref(),
+            Some("Show.nzb.old"),
+            "only at the end"
+        );
+        assert_eq!(named("mode=addfile&nzbname=Show").as_deref(), Some("Show"));
+    }
+
     #[test]
     fn a_value_that_is_empty_or_not_a_number_is_not_given() {
         assert_eq!(

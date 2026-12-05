@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::params::SabParams;
 use super::reply::SabAnswer;
+use crate::add::name::without_nzb_extension;
 use crate::add::{AddError, Wanted};
 use crate::domain::NzoId;
 
@@ -15,7 +16,9 @@ impl Wanted {
     /// reads it as the default.
     pub fn from_params(params: &SabParams<'_>) -> Self {
         Self {
-            nzbname: params.text("nzbname").map(str::to_owned),
+            nzbname: params
+                .text("nzbname")
+                .map(|name| without_nzb_extension(name).to_owned()),
             cat: params.text("cat").map(str::to_owned),
             priority: params.integer("priority"),
             pp: params.integer("pp"),
