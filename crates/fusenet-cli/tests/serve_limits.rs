@@ -201,10 +201,10 @@ async fn a_body_of_50_mib_with_no_key_is_refused_early_and_stages_nothing() {
         let mut stream = connect(serve.addr, None).await;
         stream.write_all(head.as_bytes()).await.unwrap();
         let first = upload(1024 * 1024);
-        stream
+        // Refused early means the server may answer and close before it has all of this.
+        let _ = stream
             .write_all(&first[..first.len().min(1024 * 1024)])
-            .await
-            .unwrap();
+            .await;
         let mut answer = Vec::new();
         let read = tokio::time::timeout(Duration::from_secs(10), async {
             let mut buf = [0u8; 4096];
