@@ -337,3 +337,180 @@ async fn a_password_that_is_not_a_string_is_refused_by_both_commands_without_bei
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_environment_names_the_config_when_no_flag_does_and_the_flag_wins() {
+    let rig = Rig::plain(post()).await;
+    let config = rig.config(&rig.setup());
+    let nowhere = rig.scratch.root.join("nowhere");
+    let xdg = ("XDG_CONFIG_HOME".to_owned(), nowhere.display().to_string());
+    let named = ("FUSENET_CONFIG".to_owned(), config.display().to_string());
+    let args = |extra: &[&str]| -> Vec<String> {
+        ["config", "check"]
+            .iter()
+            .chain(extra)
+            .map(|a| (*a).to_owned())
+            .collect()
+    };
+    let run = run_binary(args(&[]), vec![xdg.clone(), named.clone()]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert!(run.stdout().contains(": ok ("), "{}", run.stdout());
+
+    let broken = (
+        "FUSENET_CONFIG".to_owned(),
+        rig.scratch.root.join("absent.toml").display().to_string(),
+    );
+    let flagged = args(&["--config", &config.display().to_string()]);
+    let run = run_binary(flagged, vec![xdg.clone(), broken.clone()]).await;
+    assert_eq!(
+        run.code(),
+        0,
+        "the flag wins over the variable: {}",
+        run.stderr()
+    );
+
+    let run = run_binary(args(&[]), vec![xdg.clone(), broken]).await;
+    assert_eq!(run.code(), 2);
+    assert!(run.stderr().contains("absent.toml"), "{}", run.stderr());
+
+    let run = run_binary(args(&[]), vec![xdg.clone()]).await;
+    assert_eq!(run.code(), 2);
+    assert!(
+        run.stderr()
+            .contains(&format!("{}/fusenet/config.toml", nowhere.display())),
+        "with neither, the XDG default: {}",
+        run.stderr()
+    );
+
+    let download = vec![
+        "download".to_owned(),
+        rig.scratch.nzb().display().to_string(),
+        "-o".to_owned(),
+        rig.scratch.out().display().to_string(),
+        "--json".to_owned(),
+    ];
+    let run = run_binary(download, vec![xdg, named]).await;
+    assert_eq!(run.code(), 0, "download reads it too: {}", run.stderr());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disabled_server_is_not_used_and_the_others_keep_their_place_in_the_file() {
+    let rig = Rig::plain(post()).await;
+    let dead = dead_port();
+    let config = rig.config(&Setup {
+        extra: String::new(),
+        ..rig.setup()
+    });
+    let real = std::fs::read_to_string(&config).unwrap();
+    let (head, server) = real.split_once("[[server]]").unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "{head}[[server]]\nname = \"dead\"\nenabled = false\nhost = \"127.0.0.1\"\nport = {dead}\ntls = false\n\n[[server]]{server}"
+        ),
+    )
+    .unwrap();
+    let json = check(&rig, &config, &["--json"]).await;
+    assert_eq!(json.code(), 0, "{}", json.stderr());
+    let events = json.events();
+    assert_eq!(
+        events.len(),
+        2,
+        "one server event and the summary: {events:?}"
+    );
+    assert_eq!(events[0].get("status").str(), "ok");
+    assert_eq!(
+        events[0].get("server").uint(),
+        1,
+        "the second table of the file"
+    );
+    assert_eq!(events[1].get("servers").uint(), 1);
+    let human = check(&rig, &config, &[]).await;
+    assert!(
+        human.stdout().starts_with("server 2 127.0.0.1:"),
+        "{}",
+        human.stdout()
+    );
+    let download = rig.download_with(&config, &[], &[]).await;
+    assert_eq!(download.code(), 0, "{}", download.stderr());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_config_whose_servers_are_all_disabled_says_so() {
+    let rig = Rig::plain(post()).await;
+    let config = rig.scratch.root.join("off.toml");
+    std::fs::write(
+        &config,
+        "work_dir = \"/tmp/x\"\n[[server]]\nenabled = false\nhost = \"a\"\n",
+    )
+    .unwrap();
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 2);
+    assert!(
+        run.stderr()
+            .contains("has no enabled [[server]] table; set `enabled = true` on one of them"),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_password_can_be_read_from_a_file_next_to_the_config() {
+    let rig = Rig::plain(post()).await;
+    std::fs::write(
+        rig.scratch.root.join("news-password"),
+        format!("{PASSWORD}\n"),
+    )
+    .unwrap();
+    let config = rig.config(&Setup {
+        password: Password::None,
+        extra: format!("username = \"{USER}\"\npassword_file = \"news-password\"\n"),
+        ..rig.setup()
+    });
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let missing = rig.config(&Setup {
+        password: Password::None,
+        extra: format!("username = \"{USER}\"\npassword_file = \"absent\"\n"),
+        ..rig.setup()
+    });
+    let run = check(&rig, &missing, &[]).await;
+    assert_eq!(run.code(), 2);
+    assert!(
+        run.stderr().contains(
+            "in [[server]] number 1: `password_file` names a file that is missing or empty"
+        ),
+        "{}",
+        run.stderr()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_written_for_the_web_server_is_read_by_both_commands_and_a_bad_web_key_stops_them() {
+    let rig = Rig::plain(post()).await;
+    let web = "\n[web]\nlisten = \"0.0.0.0:7272\"\nauth = \"required\"\n\n[downloads]\ndefault_pp = 3\n\n[[category]]\nname = \"tv\"\nnewznab = [5000]\n\n[[indexer]]\nid = 3\nname = \"geek\"\nurl = \"https://geek.example\"\napi_key_env = \"GEEK_KEY\"\n";
+    let config = rig.config(&Setup {
+        extra: web.to_owned(),
+        ..rig.setup()
+    });
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    let download = rig.download_with(&config, &[], &[]).await;
+    assert_eq!(download.code(), 0, "{}", download.stderr());
+
+    let bad = rig.config(&Setup {
+        extra: "\n[web]\nlisten = \"everywhere\"\n".to_owned(),
+        ..rig.setup()
+    });
+    for run in [
+        check(&rig, &bad, &[]).await,
+        rig.download_with(&bad, &[], &[]).await,
+    ] {
+        assert_eq!(run.code(), 2);
+        let shown = format!("{}{}", run.stdout(), run.stderr());
+        assert!(
+            shown.contains("in [web], listen: `everywhere` is not an address with a port"),
+            "{shown}"
+        );
+    }
+}
