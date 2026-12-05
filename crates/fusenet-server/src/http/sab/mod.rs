@@ -1,6 +1,7 @@
 //! The SABnzbd API as pure mapping: a request's parameters in, the answer SABnzbd 4.5.4 would
-//! give from the settings and a few measured numbers out. No IO, no clock, no shared state, so
-//! every answer is a function of its arguments and the recorded fixtures can hold it to 4.5.4.
+//! give from the settings, the job rows and a few measured numbers out. No IO, no clock, no
+//! shared state, so every answer is a function of its arguments and the recorded fixtures can
+//! hold it to 4.5.4.
 //!
 //! ```text
 //!   Routed.params ──► SabParams ──► required_access(mode) ──► authorize(Presented)
@@ -8,18 +9,28 @@
 //!                                                ▼ Ok
 //!                         output=xml? ──► Format not supported (until M11)
 //!                                                ▼
-//!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats
-//!                                                          FullStatus  Error(SabError)
+//!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
+//!                                         │                                    answered at once
+//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  Act
+//!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
 //! ```
 //!
-//! [`answer`] runs the whole of it. The handler behind rows 1 and 4 of the router calls it with
-//! the request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from
-//! the app state, and sends [`SabAnswer::into_response`].
+//! [`plan`] runs the first half. The handler behind rows 1 and 4 of the router calls it with the
+//! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
+//! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
+//! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
+//! [`history::answer`], the add of `crate::add`, or the answer of [`act`].
 
+pub mod act;
+pub mod add;
 pub mod config;
 pub mod format;
+pub mod history;
+pub mod live;
+pub mod queue;
+pub mod slot;
 pub mod status;
 
 mod access;
@@ -33,12 +44,17 @@ use std::path::Path;
 
 use fusenet_config::Settings;
 
+use crate::add::Wanted;
 use crate::http::body::Params;
-use crate::http::key::{Credentials, Presented};
+use crate::http::key::{Credentials, KeyLevel, Presented};
 
 pub use access::{Access, Denial, authorize, required_access, reveals_secrets};
+pub use act::Action;
 pub use error::SabError;
+pub use history::{HistoryRequest, HistoryView, Totals};
+pub use live::{JobProgress, LiveProgress};
 pub use params::{Output, SabParams};
+pub use queue::{QueueQuery, QueueView};
 pub use reply::SabAnswer;
 pub use request::SabRequest;
 pub use status::{DiskSpace, StatusInput, Warning, WarningKind};
@@ -67,44 +83,69 @@ pub struct Facts<'a> {
     pub status: &'a StatusInput,
 }
 
-/// Whether [`answer`] reads the measured [`StatusInput`] for this request: `fullstatus`, and
-/// `status` with no action, for a caller the key check lets in. A handler measures the disks and
-/// the warnings only then, so a poll of `version` and a flood of refused keys cost no reads.
-pub fn needs_status(params: &Params, presented: Presented) -> bool {
-    let params = SabParams::new(params);
-    authorize(required_access(params.mode()), presented).is_ok()
-        && params.output() == Output::Json
-        && matches!(SabRequest::parse(&params), SabRequest::FullStatus { .. })
+/// What a request needs before it can be answered: numbers the server measures, rows of the store,
+/// or the add itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Need {
+    /// `fullstatus`: the disks, the warnings and the pause.
+    FullStatus { skip_dashboard: bool },
+    /// `queue`: every job that is not finished, and the same numbers.
+    Queue(QueueQuery),
+    /// `history`: a page of finished jobs, and the jobs being post-processed.
+    History(HistoryRequest),
+    /// `addfile`: the upload.
+    AddFile(Wanted),
+    /// `addurl`: the link.
+    AddUrl { url: String, wanted: Wanted },
+    /// A change to the queue or the history, which the dispatcher makes.
+    Act(Action),
 }
 
-/// The answer to a request to `/api` that reached row 1 or row 4 of the router.
+/// What a request comes to once its key is checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Plan {
+    /// The answer, which needs nothing the settings do not hold: a refusal, an error, `version`,
+    /// `auth`, `get_config`, `get_cats`.
+    Answer(SabAnswer),
+    /// The caller reads or does what `need` says, and answers with the function of this module
+    /// that takes it. `level` is the credential of the request.
+    Needs { need: Need, level: Option<KeyLevel> },
+}
+
+/// The answer to a request to `/api` that reached row 1 or row 4 of the router, or what it needs.
 ///
 /// A mode this build does not know has the full key's level, so only the full key is told it is
 /// not implemented. `output=xml` is refused after the key check and before the mode runs.
-pub fn answer(
+pub fn plan(
     params: &Params,
     presented: Presented,
     credentials: &dyn Credentials,
     facts: &Facts<'_>,
-) -> SabAnswer {
+) -> Plan {
     let params = SabParams::new(params);
     if let Err(denial) = authorize(required_access(params.mode()), presented) {
-        return SabAnswer::denied(denial);
+        return Plan::Answer(SabAnswer::denied(denial));
     }
     if params.output() == Output::Xml {
-        return SabAnswer::error(SabError::FormatNotSupported);
+        return Plan::Answer(SabAnswer::error(SabError::FormatNotSupported));
     }
     let level = presented.level();
-    match SabRequest::parse(&params) {
+    let need = |need| Plan::Needs { need, level };
+    Plan::Answer(match SabRequest::parse(&params) {
         SabRequest::Version => probe::version(),
         SabRequest::Auth { key } => probe::auth(credentials, key.as_deref()),
         SabRequest::GetConfig { section, keyword } => {
             config::get_config(facts, level, section.as_deref(), keyword.as_deref())
         }
         SabRequest::GetCats => config::get_cats(facts),
-        SabRequest::FullStatus { skip_dashboard } => {
-            status::full_status(facts, level, skip_dashboard)
-        }
         SabRequest::Error(error) => SabAnswer::error(error),
-    }
+        SabRequest::FullStatus { skip_dashboard } => {
+            return need(Need::FullStatus { skip_dashboard });
+        }
+        SabRequest::Queue(query) => return need(Need::Queue(query)),
+        SabRequest::History(request) => return need(Need::History(request)),
+        SabRequest::AddFile(wanted) => return need(Need::AddFile(wanted)),
+        SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
+        SabRequest::Act(action) => return need(Need::Act(action)),
+    })
 }

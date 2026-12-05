@@ -117,8 +117,8 @@ Five tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | Job | Runs |
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
-| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` with `--features crash-points` |
-| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, and `cargo test -p fusenet-server --features crash-points --test crash_points` |
+| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` and `fusenet-cli` with `--features crash-points` |
+| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash`, and `cargo test -p fusenet-cli --features crash-points --test serve_holds` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 

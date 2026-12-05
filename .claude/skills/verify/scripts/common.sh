@@ -157,3 +157,98 @@ wait_for_early() {
     sleep 0.01
   done
 }
+
+# --- fusenet serve, driven as an app drives it: the SABnzbd API with the full key ------------------
+
+# The full key (api_key), read from the server's config file.
+web_key() { sed -n 's/^api_key = "\(.*\)"/\1/p' "$WEB_DIR/config.toml" | head -1; }
+
+# sab QUERY [curl args...]: the JSON answer to /api?QUERY, with the full key in X-Api-Key.
+sab() {
+  local query=$1
+  shift
+  curl -s -m 20 -H "X-Api-Key: $(web_key)" "$@" "$WEB_URL/api?$query&output=json"
+}
+
+# wait_until SECONDS command...: runs the command every 0.2 s until it succeeds; fails when the time is up.
+wait_until() {
+  local end=$((SECONDS + $1))
+  shift
+  while :; do
+    "$@" && return 0
+    [ "$SECONDS" -ge "$end" ] && return 1
+    sleep 0.2
+  done
+}
+
+# job_state ID [QUERY]: where the job is and what its slot says: queue:Downloading, history:Completed,
+# or none. QUERY is added to both lists (category=tv, say). The queue is read first, as Sonarr does,
+# so a job on its way to history is never in neither.
+job_state() {
+  local slot
+  slot=$(sab "mode=queue${2:+&$2}" | jq -c --arg id "$1" '.queue.slots[]? | select(.nzo_id == $id)')
+  if [ -n "$slot" ]; then echo "queue:$(jq -r .status <<< "$slot")"; return 0; fi
+  slot=$(sab "mode=history&limit=0${2:+&$2}" | jq -c --arg id "$1" '.history.slots[]? | select(.nzo_id == $id)')
+  if [ -n "$slot" ]; then echo "history:$(jq -r .status <<< "$slot")"; return 0; fi
+  echo none
+}
+state_is() { [ "$(job_state "$1")" = "$2" ]; }
+
+# slot_of ID: the job's slot, from the queue or from history (archive=0), as one line of JSON.
+slot_of() {
+  { sab "mode=queue" | jq -c --arg id "$1" '.queue.slots[]? | select(.nzo_id == $id)'
+    sab "mode=history&limit=0" | jq -c --arg id "$1" '.history.slots[]? | select(.nzo_id == $id)'
+  } | head -1
+}
+
+# history_rows ID: how many history rows (archived ones included) carry the id.
+history_rows() {
+  { sab "mode=history&limit=0"; sab "mode=history&limit=0&archive=1"; } \
+    | jq -s --arg id "$1" '[.[].history.slots[]? | select(.nzo_id == $id)] | length'
+}
+
+# Is DIR exactly the one payload file NAME, byte for byte as in expected.sha256?
+folder_is_file() {
+  [ "$(listing "$1")" = "$2" ] && (cd "$1" && grep "  $2\$" "$RUN/expected.sha256" | shasum -a 256 -c)
+}
+
+# wait_web_ready: the server answers /ping, or has already ended.
+wait_web_ready() {
+  for _ in $(seq 200); do
+    curl -fs -m 2 "$WEB_URL/ping" > /dev/null 2>&1 && return 0
+    [ -f "$RUN/web.exit.$(cat "$RUN/web.pid")" ] && return 1
+    sleep 0.1
+  done
+  return 1
+}
+
+# start_web [VAR=value ...]: starts fusenet serve on this run's data directory and port, as launch.sh
+# does, with VAR=value added to its environment. Its output is appended to web.out and web.err. web.pid
+# is the server's pid, and web.exit.<pid> holds its exit status once it ends (134 is SIGABRT), written
+# by a subshell that waits for it, so the journey's own output stays free of the shell's job reports.
+start_web() {
+  (
+    env "$@" "$FUSENET" serve --config "$WEB_DIR/config.toml" --listen "127.0.0.1:$WEB_PORT" \
+      >> "$RUN/web.out" 2>> "$RUN/web.err" &
+    pid=$!
+    echo "$pid" > "$RUN/web.pid"
+    exec 2> /dev/null
+    wait "$pid"
+    echo $? > "$RUN/web.exit.$pid"
+  ) > /dev/null 2>&1 < /dev/null &
+  disown
+  for _ in $(seq 50); do [ -s "$RUN/web.pid" ] && break; sleep 0.1; done
+}
+
+# wait_web_exit PID SECONDS: waits for the server PID, started by start_web, to end and prints its exit status.
+wait_web_exit() {
+  wait_until "$2" test -f "$RUN/web.exit.$1" && cat "$RUN/web.exit.$1"
+}
+
+# stop_web: SIGTERM, as a service manager does, and wait for the server to end.
+stop_web() {
+  local pid
+  pid=$(cat "$RUN/web.pid")
+  kill -TERM "$pid" 2> /dev/null
+  wait_until 20 sh -c "! kill -0 $pid 2> /dev/null"
+}

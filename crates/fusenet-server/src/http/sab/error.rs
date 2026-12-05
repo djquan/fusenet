@@ -5,6 +5,8 @@
 pub enum SabError {
     /// An unknown mode, no mode, and a mode this build does not answer yet.
     NotImplemented,
+    /// A mode that needs a value, a file or a link, got none.
+    NoValue,
     /// A value that has to be a number is not.
     ExpectsInteger,
     /// An action that needs a `value` and a `value2` lacks one.
@@ -17,6 +19,7 @@ impl SabError {
     pub fn text(self) -> &'static str {
         match self {
             Self::NotImplemented => "not implemented",
+            Self::NoValue => "expects one parameter",
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
             Self::FormatNotSupported => "Format not supported",

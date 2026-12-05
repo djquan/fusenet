@@ -344,6 +344,11 @@ impl Engine {
         Ok(handle)
     }
 
+    /// The directory the jobs' work directories are in, as the configuration gave it.
+    pub fn work_dir(&self) -> &Path {
+        &self.inner.work_dir
+    }
+
     /// Drops the record that a job which completed leaves in the work directory. Until it is
     /// dropped, submitting the same job again returns [`JobReport::finished_earlier`] with its
     /// file list instead of [`SubmitError::OutputExists`], so call it once the result of the

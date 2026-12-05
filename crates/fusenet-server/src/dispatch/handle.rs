@@ -1,0 +1,262 @@
+//! The handle handlers use, and the commands it sends to the dispatcher task.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use fusenet::JobId;
+use tokio::sync::{Notify, mpsc, oneshot, watch};
+
+use super::{Actor, Files, Timing, reconcile};
+use crate::domain::{NzoId, PauseState, Timestamp};
+use crate::live::Board;
+use crate::settings::EngineSlot;
+use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
+
+/// A way to read where finished jobs go, which the settings can change while the server runs.
+pub type CompleteDir = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+
+/// What the dispatcher is built on.
+pub struct Inputs {
+    /// The queue.
+    pub store: Store,
+    /// The engine, once the settings hold an enabled server.
+    pub engine: EngineSlot,
+    /// `[downloads] complete_dir`: a folder is deleted only from inside it.
+    pub complete_dir: CompleteDir,
+    /// The clocks of holds and probes.
+    pub timing: Timing,
+}
+
+/// Why a command did not run.
+#[derive(Debug, thiserror::Error)]
+pub enum DispatchError {
+    /// The store refused. A job that moved or is gone is [`StoreError::JobMoved`] or
+    /// [`StoreError::NoSuchJob`].
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The dispatcher has stopped, or the process is stopping.
+    #[error("the dispatcher has stopped")]
+    Stopped,
+}
+
+pub(super) type Reply<T> = oneshot::Sender<Result<T, DispatchError>>;
+
+pub(super) enum Command {
+    PauseJob {
+        id: NzoId,
+        paused: bool,
+        reply: Reply<()>,
+    },
+    PauseAll {
+        until: Option<Timestamp>,
+        reply: Reply<PauseState>,
+    },
+    ResumeAll {
+        reply: Reply<PauseState>,
+    },
+    DeleteQueued {
+        ids: Vec<NzoId>,
+        files: Files,
+        reply: Reply<Vec<Removed>>,
+    },
+    DeleteHistory {
+        ids: Vec<NzoId>,
+        how: Removal,
+        files: Files,
+        reply: Reply<Vec<Removed>>,
+    },
+    Orphans {
+        reply: Reply<Vec<JobId>>,
+    },
+    Stop {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+struct Shared {
+    commands: mpsc::Sender<Command>,
+    wake: Arc<Notify>,
+    board: Board,
+    stopped: watch::Receiver<bool>,
+}
+
+/// The handle handlers use. Cloning shares the one dispatcher.
+#[derive(Clone)]
+pub struct Dispatcher {
+    shared: Arc<Shared>,
+}
+
+impl Dispatcher {
+    /// Starts the dispatcher. Before it returns, the power-loss rule runs if the last start owes
+    /// it and an engine exists, and queued jobs whose NZB file is gone are failed. Then one task
+    /// runs: it resumes the active job, finishes a job that was in its server step, and dispatches
+    /// the queue as the engine allows. Grabbing rows are not its to touch.
+    pub async fn start(inputs: Inputs) -> Result<Self, StoreError> {
+        let Inputs {
+            store,
+            engine: slot,
+            complete_dir,
+            timing,
+        } = inputs;
+        let mut power_loss_owed = store.meta(MetaKey::PowerLoss).await?.is_some();
+        if let Some(engine) = slot.get() {
+            if power_loss_owed {
+                reconcile::power_loss(&store, &engine).await?;
+                power_loss_owed = false;
+            }
+            for orphan in reconcile::orphans(&store, &engine).await? {
+                tracing::warn!(job = %orphan, "a work directory belongs to no job; it is kept");
+            }
+        }
+        reconcile::lose_nzbs(&store).await?;
+        let board = Board::new();
+        let wake = Arc::new(Notify::new());
+        let (commands, inbox) = mpsc::channel(64);
+        let (stopped_tx, stopped) = watch::channel(false);
+        let broadcaster = tokio::spawn(board.clone().broadcast_every(timing.broadcast));
+        let actor = Actor {
+            store,
+            engine_changes: slot.subscribe(),
+            slot,
+            complete_dir,
+            timing,
+            board: board.clone(),
+            wake: Arc::clone(&wake),
+            commands: inbox,
+            run: None,
+            probe: None,
+            failed_probes: 0,
+            deadline: None,
+            commands_open: true,
+            stopping: false,
+            engine_shut: false,
+            power_loss_owed,
+            stopped: stopped_tx,
+            broadcaster,
+        };
+        tokio::spawn(actor.run());
+        wake.notify_one();
+        Ok(Self {
+            shared: Arc::new(Shared {
+                commands,
+                wake,
+                board,
+                stopped,
+            }),
+        })
+    }
+
+    /// Tells the dispatcher something changed that may make a job dispatchable: an add, a fetched
+    /// NZB, a priority or a position. It looks again, once however many times this was called.
+    pub fn wake(&self) {
+        self.shared.wake.notify_one();
+    }
+
+    /// The live snapshot: what the engine is doing now, and the holds.
+    pub fn board(&self) -> &Board {
+        &self.shared.board
+    }
+
+    async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, DispatchError> {
+        let (reply, answer) = oneshot::channel();
+        self.shared
+            .commands
+            .send(command(reply))
+            .await
+            .map_err(|_| DispatchError::Stopped)?;
+        answer.await.map_err(|_| DispatchError::Stopped)?
+    }
+
+    /// Pauses one job. The active job stops handing out articles and keeps the engine's slot.
+    pub async fn pause_job(&self, id: &NzoId) -> Result<(), DispatchError> {
+        self.ask(|reply| Command::PauseJob {
+            id: id.clone(),
+            paused: true,
+            reply,
+        })
+        .await
+    }
+
+    /// Resumes one job. The active job goes on unless the whole queue is paused.
+    pub async fn resume_job(&self, id: &NzoId) -> Result<(), DispatchError> {
+        self.ask(|reply| Command::PauseJob {
+            id: id.clone(),
+            paused: false,
+            reply,
+        })
+        .await
+    }
+
+    /// Pauses the whole queue, for good or until `until`, and says the new state.
+    pub async fn pause_all(&self, until: Option<Timestamp>) -> Result<PauseState, DispatchError> {
+        self.ask(|reply| Command::PauseAll { until, reply }).await
+    }
+
+    /// Resumes the whole queue, and says the new state.
+    pub async fn resume_all(&self) -> Result<PauseState, DispatchError> {
+        self.ask(|reply| Command::ResumeAll { reply }).await
+    }
+
+    /// Queue delete: removes jobs that are not finished, the active one included (the engine is
+    /// asked to cancel it, and the row goes once it has ended). With [`Files::Delete`] the engine's
+    /// work directory goes too, and the folder of a job that finished anyway. A job that is
+    /// already in history, or in its server step, is left to
+    /// [`delete_history`](Self::delete_history).
+    pub async fn delete_queued(
+        &self,
+        ids: Vec<NzoId>,
+        files: Files,
+    ) -> Result<Vec<Removed>, DispatchError> {
+        self.ask(|reply| Command::DeleteQueued { ids, files, reply })
+            .await
+    }
+
+    /// History delete: deletes or archives finished jobs, and with [`Files::Delete`] removes the
+    /// folder of a completed one (when it is inside `complete_dir` and no other row names it) or
+    /// the work directory of a failed one (unless another job has the same NZB). A job still in
+    /// its server step is waited for first; one the engine is verifying, repairing or unpacking is
+    /// cancelled.
+    pub async fn delete_history(
+        &self,
+        ids: Vec<NzoId>,
+        how: Removal,
+        files: Files,
+    ) -> Result<Vec<Removed>, DispatchError> {
+        self.ask(|reply| Command::DeleteHistory {
+            ids,
+            how,
+            files,
+            reply,
+        })
+        .await
+    }
+
+    /// The engine's work directories that no job has: kept, never deleted by the server, for
+    /// `/native/v1/orphans`.
+    pub async fn orphans(&self) -> Result<Vec<JobId>, DispatchError> {
+        self.ask(|reply| Command::Orphans { reply }).await
+    }
+
+    /// Stops dispatching: nothing more is submitted, held or released. What the engine runs goes
+    /// on until it ends, and a job that ends `Interrupted` stays `active` for the next start. Call
+    /// it before `Engine::shutdown`, and [`stopped`](Self::stopped) after.
+    pub async fn stop(&self) {
+        let (reply, answer) = oneshot::channel();
+        if self
+            .shared
+            .commands
+            .send(Command::Stop { reply })
+            .await
+            .is_ok()
+        {
+            let _ = answer.await;
+        }
+    }
+
+    /// Resolves when the dispatcher has stopped and every follower and server step it started has
+    /// ended.
+    pub async fn stopped(&self) {
+        let mut stopped = self.shared.stopped.clone();
+        let _ = stopped.wait_for(|stopped| *stopped).await;
+    }
+}

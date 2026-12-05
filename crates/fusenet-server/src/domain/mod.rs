@@ -2,9 +2,25 @@
 //! column, a config name), so nothing past the edge re-checks it.
 
 mod category;
+pub mod dispatch;
+mod fail_kind;
 mod job;
+mod lifecycle;
 mod nzo_id;
+mod pause;
+mod phase;
+mod row;
 
 pub use category::{CategoryName, CategoryNameError};
+pub use fail_kind::FailKind;
 pub use job::{GrabOrigin, PhaseKind, Pp, Priority, Source, SourceColumns, Target, Timestamp};
+pub use lifecycle::{Completion, Failure, NzbFacts, Progress, WrongStage};
 pub use nzo_id::NzoId;
+pub use pause::{PauseError, PauseReason, PauseState};
+pub use phase::{
+    Credential, FetchUrl, Fetched, Hold, HoldKind, LiveStage, Outcome, Phase, PostInput, PostStep,
+    QueueState, ReleaseLink, Rename, Report, StageEntry,
+};
+#[cfg(test)]
+pub(crate) use row::shapes;
+pub use row::{JobColumns, JobRow, RowError, Unrepresentable};

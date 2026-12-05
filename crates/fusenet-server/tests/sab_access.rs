@@ -3,12 +3,17 @@
 //! levels and texts of SABnzbd 4.5.4's `api.py` and `interface.py`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod sab_support;
+
 use axum::http::StatusCode;
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::{KeyLevel, Presented};
 use fusenet_server::http::sab::{
-    Access, Denial, Output, SabAnswer, SabError, SabParams, SabRequest, authorize, required_access,
+    Access, Action, Denial, Output, SabAnswer, SabError, SabParams, SabRequest, authorize,
+    required_access,
 };
+
+use sab_support::{Keys, World};
 
 /// `_api_table` of 4.5.4 (`api.py:1011`): each mode and the level it declares. Level 1 is the
 /// NZB key's, 2 and 3 are the full key's.
@@ -409,10 +414,9 @@ mod parameters {
             "mode=bogus",
             "mode=Version",
             "mode=qstatus",
-            "mode=queue",
-            "mode=history",
-            "mode=addfile",
-            "mode=pause",
+            "mode=queue&name=delete&value=all",
+            "mode=history&name=delete&value=all",
+            "mode=addlocalfile&name=/x.nzb",
             "mode=config&name=speedlimit&value=50",
         ] {
             assert_eq!(
@@ -425,21 +429,26 @@ mod parameters {
 
     /// `_api_queue_priority` (`api.py:241`): with ids and a priority, a priority that is not an
     /// integer is refused before any job is looked at; with either missing it wants two
-    /// parameters. A good one goes on to the queue, which is not built yet.
+    /// parameters. A good one is a priority to set.
     #[test]
     fn a_queue_priority_that_is_not_an_integer_is_refused_before_the_queue_is_read() {
         let integer = SabRequest::Error(SabError::ExpectsInteger);
         let two = SabRequest::Error(SabError::ExpectsTwoParameters);
-        let later = SabRequest::Error(SabError::NotImplemented);
+        let set = |priority| {
+            SabRequest::Act(Action::SetPriority {
+                ids: vec!["a".to_owned()],
+                priority,
+            })
+        };
         for (query, expected) in [
             (
                 "mode=queue&name=priority&value=SABnzbd_nzo_tkyrysbl&value2=high",
                 &integer,
             ),
             ("mode=queue&name=priority&value=a,b&value2=1.5", &integer),
-            ("mode=queue&name=priority&value=a&value2=%201", &later),
-            ("mode=queue&name=priority&value=a&value2=-100", &later),
-            ("mode=queue&name=priority&value=a&value2=%2B2", &later),
+            ("mode=queue&name=priority&value=a&value2=%201", &set(1)),
+            ("mode=queue&name=priority&value=a&value2=-100", &set(-100)),
+            ("mode=queue&name=priority&value=a&value2=%2B2", &set(2)),
             ("mode=queue&name=priority&value=a", &two),
             ("mode=queue&name=priority&value=a&value2=", &two),
             ("mode=queue&name=priority&value2=1", &two),
@@ -451,37 +460,52 @@ mod parameters {
     }
 }
 
-mod needs_status {
-    use fusenet_server::http::sab::needs_status;
+mod needs_the_measured_numbers {
+    use fusenet_server::http::sab::{Need, Plan, plan};
 
     use super::*;
 
-    fn needs(query: &str, presented: Presented) -> bool {
-        needs_status(&Params::from_query(Some(query)), presented)
+    fn measured(query: &str, presented: Presented) -> bool {
+        let world = World::default();
+        matches!(
+            plan(
+                &Params::from_query(Some(query)),
+                presented,
+                &Keys,
+                &world.facts()
+            ),
+            Plan::Needs {
+                need: Need::FullStatus { .. } | Need::Queue(_),
+                ..
+            }
+        )
     }
 
     #[test]
-    fn only_fullstatus_and_a_status_with_no_action_read_the_measured_numbers() {
+    fn only_fullstatus_a_status_with_no_action_and_the_queue_read_the_measured_numbers() {
         let full = Presented::Key(KeyLevel::Full);
         for query in [
             "mode=fullstatus",
             "mode=fullstatus&skip_dashboard=1",
             "mode=status",
             "mode=status&name=other",
+            "mode=queue",
+            "mode=queue&limit=1&search=x",
         ] {
-            assert!(needs(query, full), "{query}");
+            assert!(measured(query, full), "{query}");
         }
         for query in [
             "mode=version",
             "mode=get_config",
             "mode=get_cats",
-            "mode=queue",
+            "mode=history",
             "mode=status&name=delete_orphan",
+            "mode=queue&name=delete&value=all",
             "",
             "output=json",
             "mode=fullstatus&output=xml",
         ] {
-            assert!(!needs(query, full), "{query}");
+            assert!(!measured(query, full), "{query}");
         }
     }
 
@@ -493,7 +517,8 @@ mod needs_status {
             Presented::Key(KeyLevel::Nzb),
             Presented::Key(KeyLevel::Feed),
         ] {
-            assert!(!needs("mode=fullstatus", presented), "{presented:?}");
+            assert!(!measured("mode=fullstatus", presented), "{presented:?}");
+            assert!(!measured("mode=queue", presented), "{presented:?}");
         }
     }
 }

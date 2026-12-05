@@ -3,12 +3,18 @@
 
 #[macro_use]
 mod crash;
+pub mod add;
 pub mod admin;
 pub mod app;
 pub mod config_writer;
+pub mod dispatch;
 pub mod domain;
+mod follow;
 pub mod http;
+pub mod live;
 pub mod logging;
+pub mod outbound;
+pub mod post;
 pub mod redact;
 pub mod reload;
 pub mod serve;

@@ -2,8 +2,10 @@
 //!
 //! ```text
 //!   path rule ─► lock the data dir ─► open or make the config ─► open the store (sweep nzb/tmp)
-//!     ─► bind ─► live settings + engine ─► config writer ─► seed categories ─► setup token
-//!     ─► serve ─(SIGTERM, SIGINT)─► stop listening ─► engine.shutdown (8 s) ─► clean-exit ─► store
+//!     ─► bind ─► begin the run (boot id, clean_exit 0) ─► live settings + engine ─► config writer
+//!     ─► seed categories ─► dispatcher (power-loss rule, then the queue) ─► setup token
+//!     ─► serve ─(SIGTERM, SIGINT)─► stop listening ─► stop dispatching ─► engine.shutdown (8 s)
+//!                                  ─► followers finish ─► clean-exit ─► store
 //!                 (SIGHUP)        ─► reload the settings
 //! ```
 
@@ -22,6 +24,7 @@ use tracing::Level;
 use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
+use crate::dispatch::{self, Dispatcher, Inputs, Timing};
 use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
@@ -36,6 +39,8 @@ use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError};
 
 /// How long a stop waits for the engine before it goes on.
 const ENGINE_DEADLINE: Duration = Duration::from_secs(8);
+/// How long a stop waits, after the engine, for the followers to commit what finished.
+const FOLLOWER_DEADLINE: Duration = Duration::from_secs(5);
 /// How often expired sessions are removed.
 const SESSION_SWEEP: Duration = Duration::from_secs(3600);
 /// The open-file limit below which the server warns: 256 connections and a job's articles.
@@ -194,7 +199,14 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
             address: listen,
             source,
         })?;
-    mark_started(&store).await?;
+    let begun = dispatch::begin_run(&store, dispatch::current_boot_id().as_deref()).await?;
+    if begun.power_loss {
+        tracing::warn!(
+            "the machine rebooted after the last run stopped without finishing: the unfinished downloads start again"
+        );
+    } else if begun.unclean {
+        tracing::warn!("the last run did not stop cleanly");
+    }
 
     let (file, live) = {
         let redactor = redactor.clone();
@@ -221,8 +233,19 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         .map_err(io_error("cannot start the config writer"))?;
     remember_credentials(&store, &writer, &live).await?;
     seed_default_categories(&store, &writer).await?;
+    let dispatcher = start_dispatcher(&store, &live).await?;
 
-    let app = AppState::new(Arc::clone(&live), store.clone(), writer.clone(), startup);
+    let app = AppState::new(
+        Arc::clone(&live),
+        store.clone(),
+        writer.clone(),
+        dispatcher.clone(),
+        startup,
+    );
+    let grabbing = app.adder().grabber().resume_grabs().await?;
+    if grabbing > 0 {
+        tracing::info!(grabbing, "links that were being fetched are fetched again");
+    }
     announce_setup(&app, &logs, listen).await?;
 
     let router = Router::new(
@@ -276,7 +299,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     tracing::info!("stopping");
     let _ = stop.send(());
     tokio::select! {
-        () = shut_down(serving, &live, &store) => {}
+        () = shut_down(serving, &dispatcher, &live, &store) => {}
         _ = terminate.recv() => force_exit(143),
         _ = interrupt.recv() => force_exit(130),
     }
@@ -318,16 +341,20 @@ fn make_or_open(
     })
 }
 
-/// Records that this run started and did not stop yet, and says if the last one ended badly.
-async fn mark_started(store: &Store) -> Result<(), StoreError> {
-    if store.meta(MetaKey::CleanExit).await?.as_deref() == Some(b"0") {
-        tracing::warn!("the last run did not stop cleanly");
-    }
-    store.set_meta(MetaKey::CleanExit, "0").await?;
-    if let Ok(boot) = std::fs::read_to_string("/proc/sys/kernel/random/boot_id") {
-        store.set_meta(MetaKey::BootId, boot.trim()).await?;
-    }
-    Ok(())
+/// Starts the dispatcher on the store and the live settings' engine slot. The power-loss rule runs
+/// before it returns, and the queue after.
+async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher, ServeError> {
+    let complete_dir = {
+        let live = Arc::clone(live);
+        Arc::new(move || live.snapshot().dirs.complete.clone())
+    };
+    Ok(Dispatcher::start(Inputs {
+        store: store.clone(),
+        engine: live.engine().clone(),
+        complete_dir,
+        timing: Timing::for_process(),
+    })
+    .await?)
 }
 
 /// Ends every session when a key or the password changed while the server was stopped, which
@@ -394,16 +421,31 @@ async fn announce_setup(app: &AppState, logs: &Logs, listen: SocketAddr) -> Resu
     Ok(())
 }
 
-/// Waits for the listener to stop, then the engine (up to 8 s), then writes the clean-exit flag
-/// and closes the store.
-async fn shut_down(serving: tokio::task::JoinHandle<()>, live: &Live, store: &Store) {
+/// Waits for the listener to stop, then stops the dispatcher from dispatching, stops the engine
+/// (up to 8 s), lets the followers commit what finished (up to 5 s), writes the clean-exit flag
+/// and closes the store. A job the engine interrupted stays `active` for the next start.
+async fn shut_down(
+    serving: tokio::task::JoinHandle<()>,
+    dispatcher: &Dispatcher,
+    live: &Live,
+    store: &Store,
+) {
     let _ = serving.await;
+    dispatcher.stop().await;
     if let Some(engine) = live.engine().get()
         && tokio::time::timeout(ENGINE_DEADLINE, engine.shutdown())
             .await
             .is_err()
     {
         tracing::warn!("the engine did not stop in time");
+    }
+    if tokio::time::timeout(FOLLOWER_DEADLINE, dispatcher.stopped())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "a job was still finishing when the server stopped; its next start finishes it"
+        );
     }
     if let Err(error) = store.set_meta(MetaKey::CleanExit, "1").await {
         tracing::warn!(%error, "could not record the clean exit");

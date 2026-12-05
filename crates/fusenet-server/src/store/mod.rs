@@ -12,15 +12,20 @@
 //! tasks ──Store::meta ─────▶ 4 read-only connections, on spawn_blocking
 //! ```
 
+mod commands;
 mod error;
 mod files;
+mod history;
 mod job;
 mod lock;
 mod meta;
 mod migrate;
+mod moves;
 mod nzb;
+mod pause;
 mod readers;
 mod session;
+mod target;
 #[cfg(test)]
 pub(crate) mod testing;
 mod writer;
@@ -34,16 +39,18 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 pub use error::StoreError;
-pub use job::{NewJob, StoredJob};
+pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
+pub use job::{Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError};
 pub use meta::MetaKey;
+pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{NzoId, Timestamp};
+use crate::domain::{JobRow, NzoId, Target, Timestamp};
 use files::Layout;
 use readers::Readers;
-use writer::{Command, Counters, Message, Reply, Writer};
+use writer::{Command, Counters, Message, Reply, Sql, Writer};
 
 /// How many read-only connections serve reads.
 const READERS: usize = 4;
@@ -126,11 +133,13 @@ impl Store {
             .map_err(StoreError::from)
     }
 
-    /// Adds a job to the end of its priority in the queue. The writer renames the job's staged
-    /// NZB to `nzb/<content>.nzb`, syncs `nzb/`, commits the row, and only then answers, so an
-    /// answer of `Ok` means the job and its file survive a power cut. A job whose id is taken
-    /// fails with [`StoreError::DuplicateNzoId`] and leaves the rest of its batch alone.
-    pub async fn add_job(&self, job: NewJob) -> Result<(), StoreError> {
+    /// Adds a job to the end of its priority in the queue, and says the folder it got. The writer
+    /// renames the job's staged NZB to `nzb/<content>.nzb`, syncs `nzb/`, picks the first free
+    /// folder at or after the one the job asked for (see [`Store::retarget`]), commits the row,
+    /// and only then answers, so an answer of `Ok` means the job and its file survive a power
+    /// cut. A job whose id is taken fails with [`StoreError::DuplicateNzoId`] and leaves the rest
+    /// of its batch alone.
+    pub async fn add_job(&self, job: NewJob) -> Result<Target, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
             reply,
@@ -139,7 +148,7 @@ impl Store {
     }
 
     /// The job with this id, in the queue or in history.
-    pub async fn job(&self, id: &NzoId) -> Result<Option<StoredJob>, StoreError> {
+    pub async fn job(&self, id: &NzoId) -> Result<Option<JobRow>, StoreError> {
         let id = id.clone();
         self.inner
             .readers
@@ -149,10 +158,30 @@ impl Store {
 
     /// The jobs that are not finished, in dispatch order (highest priority first, then by
     /// position), skipping `start` and returning at most `limit`.
-    pub async fn queue(&self, start: u32, limit: u32) -> Result<Vec<StoredJob>, StoreError> {
+    pub async fn queue(&self, start: u32, limit: u32) -> Result<Vec<JobRow>, StoreError> {
         self.inner
             .readers
             .read(move |conn| job::queue(conn, start, limit))
+            .await
+    }
+
+    /// How many jobs that are not finished run before this one. A job that is not there has
+    /// none before it, so a caller that needs to tell reads the job first.
+    pub async fn queue_index(&self, id: &NzoId) -> Result<u64, StoreError> {
+        let id = id.clone();
+        self.inner
+            .readers
+            .read(move |conn| job::queue_index(conn, &id))
+            .await
+    }
+
+    /// Whether any job, in any stage and archived or not, has this NZB. A work directory that no
+    /// job has is an orphan.
+    pub async fn has_content(&self, content: &JobId) -> Result<bool, StoreError> {
+        let content = *content;
+        self.inner
+            .readers
+            .read(move |conn| job::has_content(conn, &content))
             .await
     }
 
@@ -295,6 +324,16 @@ impl Store {
         stopped.await.map_err(|_| StoreError::Closed)
     }
 
+    /// Runs `run` on the writer thread, inside the batch's transaction and a savepoint of its
+    /// own, and answers after the batch committed.
+    async fn sql<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        self.write(|reply| Command::Sql(Sql::new(None, reply, run)))
+            .await
+    }
+
     async fn write<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, StoreError> {
         let (reply, answer) = oneshot::channel();
         self.inner
@@ -351,7 +390,10 @@ mod tests {
         assert_eq!(pragma(&conn, "synchronous"), "2", "FULL");
         assert_eq!(pragma(&conn, "foreign_keys"), "1");
         assert_eq!(pragma(&conn, "cache_size"), "-512");
-        assert_eq!(pragma(&conn, "user_version"), "1");
+        assert_eq!(
+            pragma(&conn, "user_version"),
+            migrate::MIGRATIONS.len().to_string()
+        );
     }
 
     #[tokio::test]

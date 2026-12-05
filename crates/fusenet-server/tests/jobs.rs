@@ -10,9 +10,10 @@ use std::path::Path;
 use common::{Pending, TempDir, new_job, nzo, poll_once};
 use fusenet::JobId;
 use fusenet_server::domain::{
-    CategoryName, GrabOrigin, NzoId, PhaseKind, Pp, Priority, Source, Target, Timestamp,
+    CategoryName, FailKind, Failure, Fetched, GrabOrigin, JobRow, NzoId, Phase, PhaseKind, Pp,
+    Priority, QueueState, Source, Target, Timestamp,
 };
-use fusenet_server::store::{DataDirLock, MetaKey, Store, StoreError, StoredJob};
+use fusenet_server::store::{DataDirLock, MetaKey, Store, StoreError};
 use rusqlite::Connection;
 
 fn open(dir: &TempDir) -> Store {
@@ -76,9 +77,8 @@ async fn an_added_job_reads_back_with_everything_it_was_given_and_its_file_is_pu
     let read = store.job(&nzo(1)).await.unwrap().unwrap();
     assert_eq!(
         read,
-        StoredJob {
+        JobRow {
             nzo_id: nzo(1),
-            content: Some(content),
             name: "Show.S01E01".into(),
             category: CategoryName::new("tv").unwrap(),
             priority: Priority::High,
@@ -89,17 +89,24 @@ async fn an_added_job_reads_back_with_everything_it_was_given_and_its_file_is_pu
             source: Source::Grab {
                 origin: GrabOrigin::NewznabLink
             },
-            target: Some(Target {
-                output_dir: "/data/complete/tv".into(),
-                folder: "Show.S01E01".into()
-            }),
+            release: None,
             bytes_total: 5_000_000_000,
             bytes_done: 0,
             files_total: 41,
             strikes: 0,
             added: Timestamp::from_secs(1_800_000_123),
             first_submit: None,
-            phase: PhaseKind::Waiting,
+            archived: false,
+            phase: Phase::Queued {
+                nzb: Fetched {
+                    content,
+                    target: Target {
+                        output_dir: "/data/complete/tv".into(),
+                        folder: "Show.S01E01".into()
+                    }
+                },
+                state: QueueState::Waiting,
+            },
         }
     );
     assert_eq!(std::fs::read(store.nzb_path(&content)).unwrap(), bytes);
@@ -135,7 +142,7 @@ async fn the_queue_runs_highest_priority_first_then_in_the_order_added() {
     for (n, priority) in (1..).zip(priorities) {
         add(&store, n, |job| job.priority = priority).await;
     }
-    let order = |jobs: Vec<StoredJob>| jobs.into_iter().map(|j| j.nzo_id).collect::<Vec<_>>();
+    let order = |jobs: Vec<JobRow>| jobs.into_iter().map(|j| j.nzo_id).collect::<Vec<_>>();
 
     assert_eq!(
         order(store.queue(0, 100).await.unwrap()),
@@ -168,19 +175,25 @@ async fn a_finished_job_is_not_in_the_queue_but_can_still_be_read() {
     let store = open(&dir);
     add(&store, 1, |_| {}).await;
     add(&store, 2, |_| {}).await;
-    Connection::open(dir.path().join("fusenet.db"))
-        .unwrap()
-        .execute(
-            "UPDATE job SET phase = 'finished', outcome = 'failed' WHERE nzo_id = ?1",
-            [nzo(1).as_str()],
+    store
+        .fail(
+            &nzo(1),
+            Failure {
+                kind: FailKind::Incomplete,
+                message: "15 articles are missing".into(),
+                storage: None,
+                finished: Timestamp::from_secs(1_800_000_500),
+                report: None,
+            },
         )
+        .await
         .unwrap();
 
     let queue = store.queue(0, 100).await.unwrap();
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].nzo_id, nzo(2));
     assert_eq!(
-        store.job(&nzo(1)).await.unwrap().unwrap().phase,
+        store.job(&nzo(1)).await.unwrap().unwrap().kind(),
         PhaseKind::Finished
     );
     store.shutdown().await.unwrap();
@@ -196,8 +209,8 @@ async fn adding_a_job_with_a_taken_id_is_refused_and_leaves_the_rest_of_its_batc
 
     let again = new_job(nzo(1), store.stage(nzb_bytes(100)).await.unwrap());
     let other = new_job(nzo(2), store.stage(nzb_bytes(2)).await.unwrap());
-    let mut refused: Pending<'_> = Box::pin(store.add_job(again));
-    let mut accepted: Pending<'_> = Box::pin(store.add_job(other));
+    let mut refused: Pending<'_, Target> = Box::pin(store.add_job(again));
+    let mut accepted: Pending<'_, Target> = Box::pin(store.add_job(other));
     assert!(poll_once(&mut refused).await.is_pending());
     assert!(poll_once(&mut accepted).await.is_pending());
     blocker.execute_batch("ROLLBACK").unwrap();
@@ -236,7 +249,7 @@ async fn identical_nzbs_share_one_file_whether_added_apart_or_in_one_batch() {
     let mut together = Vec::new();
     for n in [9, 10] {
         let job = new_job(nzo(n), store.stage(bytes.clone()).await.unwrap());
-        let mut pending: Pending<'_> = Box::pin(store.add_job(job));
+        let mut pending: Pending<'_, Target> = Box::pin(store.add_job(job));
         assert!(poll_once(&mut pending).await.is_pending());
         together.push(pending);
     }
@@ -255,7 +268,7 @@ async fn identical_nzbs_share_one_file_whether_added_apart_or_in_one_batch() {
     );
     for n in [7, 8, 9, 10] {
         let job = store.job(&nzo(n)).await.unwrap().unwrap();
-        assert_eq!(job.content, Some(content), "job {n}");
+        assert_eq!(job.nzb().map(|nzb| nzb.content), Some(content), "job {n}");
     }
     assert_eq!(store.queue(0, 10).await.unwrap().len(), 4);
     store.shutdown().await.unwrap();
@@ -366,7 +379,7 @@ async fn jobs_and_meta_in_one_batch_commit_together() {
     let job = new_job(nzo(1), store.stage(nzb_bytes(1)).await.unwrap());
     let mut pending: Vec<Pending<'_>> = vec![
         Box::pin(store.set_meta(MetaKey::BootId, "b")),
-        Box::pin(store.add_job(job)),
+        Box::pin(async { store.add_job(job).await.map(drop) }),
         Box::pin(store.set_meta(MetaKey::CleanExit, "0")),
     ];
     for write in &mut pending {
@@ -397,7 +410,7 @@ async fn jobs_and_their_files_survive_a_restart() {
     let queue = store.queue(0, 10).await.unwrap();
     assert_eq!(queue.len(), 5);
     for job in queue {
-        assert!(store.nzb_path(&job.content.unwrap()).exists());
+        assert!(store.nzb_path(&job.nzb().unwrap().content).exists());
     }
     store.shutdown().await.unwrap();
 }

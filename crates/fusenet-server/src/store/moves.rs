@@ -1,0 +1,166 @@
+//! The moves of a job that touch more than the one row, or that give back what they removed:
+//! retry, the bulk releases and marks, priority, and deletes. The one-row moves are
+//! `job::apply` with a method of `domain::lifecycle`.
+
+use rusqlite::Connection;
+
+use super::{StoreError, history, job};
+use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
+
+/// Where a job goes within its priority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Before every other job that is not finished.
+    First,
+    /// After every other job that is not finished.
+    Last,
+}
+
+/// What a history row becomes when the user removes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Removal {
+    /// The row is deleted for good.
+    Delete,
+    /// The row stays, hidden in history's archive, and its target still counts as taken.
+    Archive,
+}
+
+/// A job a delete took out of its list, as it was, with what the caller needs to decide what to
+/// remove from the disk. Removing files is the caller's: this only says what is safe to remove.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Removed {
+    /// The row before it was removed.
+    pub row: JobRow,
+    /// Whether another row, in any stage and archived or not, has the same output directory and
+    /// folder (the folder compared without regard to case). The folder is not safe to remove then.
+    pub target_shared: bool,
+    /// Whether another job that is not finished has the same NZB. A failed job's work directory is
+    /// not safe to discard then.
+    pub content_shared: bool,
+}
+
+/// Makes a new job of the failed `old` and removes `old`, in one transaction: no row is both
+/// there and gone. The new row is last in the queue. A taken `new` is
+/// [`StoreError::DuplicateNzoId`], and the old row is still there then.
+pub(super) fn retry(
+    conn: &Connection,
+    old: &NzoId,
+    new: NzoId,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    let row = job::by_nzo_id(conn, old)?.ok_or_else(|| StoreError::NoSuchJob(old.clone()))?;
+    let fresh = row
+        .retried(new, now)
+        .map_err(|wrong| job::moved(old, wrong))?;
+    job::delete(conn, old)?;
+    job::insert(conn, &fresh)?;
+    history::touch(conn)
+}
+
+/// Takes every job held for `cause` back to waiting, in the position it had, and says which.
+pub(super) fn release_holds(conn: &Connection, cause: HoldKind) -> Result<Vec<NzoId>, StoreError> {
+    let mut released = Vec::new();
+    for row in job::held_for(conn, cause)? {
+        job::apply(conn, &row.nzo_id, JobRow::release)?;
+        released.push(row.nzo_id);
+    }
+    Ok(released)
+}
+
+/// Marks the journal of every failed job that has an NZB untrusted, and says how many it marked.
+pub(super) fn distrust_journals(conn: &rusqlite::Connection) -> Result<u64, StoreError> {
+    let mut marked = 0;
+    for row in job::trusting_failures(conn)? {
+        job::apply(conn, &row.nzo_id, JobRow::distrust_journal)?;
+        marked += 1;
+    }
+    Ok(marked)
+}
+
+/// Gives the job a priority. A job that already has it stays where it is. One that changes goes
+/// before every job of its new priority if that is `Force`, and after them otherwise, as SABnzbd
+/// places it. Says how many jobs now run before it.
+pub(super) fn set_priority(
+    conn: &Connection,
+    id: &NzoId,
+    priority: Priority,
+) -> Result<u64, StoreError> {
+    let (first, last) = job::position_range(conn)?;
+    job::apply(conn, id, |row| {
+        let position = if row.priority == priority {
+            row.position
+        } else if priority == Priority::Force {
+            first.saturating_sub(1)
+        } else {
+            last.saturating_add(1)
+        };
+        row.set_priority(priority, position)
+    })?;
+    job::queue_index(conn, id)
+}
+
+/// Puts the job before or after every job that is not finished, which orders it first or last
+/// within its priority.
+pub(super) fn move_job(conn: &Connection, id: &NzoId, place: Place) -> Result<(), StoreError> {
+    let (first, last) = job::position_range(conn)?;
+    let position = match place {
+        Place::First => first.saturating_sub(1),
+        Place::Last => last.saturating_add(1),
+    };
+    job::apply(conn, id, |row| row.move_to(position))
+}
+
+fn removed(conn: &Connection, row: JobRow) -> Result<Removed, StoreError> {
+    Ok(Removed {
+        target_shared: job::target_shared(conn, &row)?,
+        content_shared: job::content_shared(conn, &row)?,
+        row,
+    })
+}
+
+/// Deletes jobs that are not finished, and gives back each one it deleted. An id that names no
+/// such job is skipped.
+pub(super) fn delete_queued(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Removed>, StoreError> {
+    let mut gone = Vec::new();
+    for id in ids {
+        let Some(row) = job::by_nzo_id(conn, id)? else {
+            continue;
+        };
+        if row.is_finished() {
+            continue;
+        }
+        job::delete(conn, id)?;
+        if row.in_history() {
+            history::touch(conn)?;
+        }
+        gone.push(removed(conn, row)?);
+    }
+    Ok(gone)
+}
+
+/// Deletes or archives finished jobs, and gives back each one it removed from the list. An id that
+/// names no finished job is skipped.
+pub(super) fn delete_history(
+    conn: &Connection,
+    ids: &[NzoId],
+    how: Removal,
+) -> Result<Vec<Removed>, StoreError> {
+    let mut gone = Vec::new();
+    for id in ids {
+        let Some(row) = job::by_nzo_id(conn, id)? else {
+            continue;
+        };
+        if !row.is_finished() || (how == Removal::Archive && row.archived) {
+            continue;
+        }
+        match how {
+            Removal::Delete => {
+                job::delete(conn, id)?;
+                history::touch(conn)?;
+            }
+            Removal::Archive => job::apply(conn, id, JobRow::archive)?,
+        }
+        gone.push(removed(conn, row)?);
+    }
+    Ok(gone)
+}

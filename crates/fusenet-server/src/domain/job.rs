@@ -192,6 +192,19 @@ pub enum Source {
     },
 }
 
+impl Source {
+    /// What a stage log says of where the job came from: the file name, the link as it may be
+    /// shown, or the path.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Upload { file_name } | Self::Watched { file_name } => file_name.clone(),
+            Self::Url { url } => url.clone(),
+            Self::Local { path } => path.display().to_string(),
+            Self::Grab { .. } => "grabbed from an indexer".to_owned(),
+        }
+    }
+}
+
 /// A [`Source`] as the `source`, `source_name` and `grab_origin` columns hold it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceColumns<'a> {

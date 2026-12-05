@@ -23,6 +23,7 @@ job_clippy() {
     cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
     cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
     cargo clippy -p fusenet-server --features crash-points --all-targets -- -D warnings
+    cargo clippy -p fusenet-cli --features crash-points --all-targets -- -D warnings
 }
 
 job_bench() {
@@ -43,7 +44,8 @@ job_test() (
     export CARGO_TARGET_DIR="$dir/target" TMPDIR="$dir/tmp"
     taskset -c 0-3 cargo test --workspace --no-fail-fast
     taskset -c 0-3 cargo test -p fusenet --features crash-points --test crash
-    taskset -c 0-3 cargo test -p fusenet-server --features crash-points --test crash_points
+    taskset -c 0-3 cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
+    taskset -c 0-3 cargo test -p fusenet-cli --features crash-points --test serve_holds
 )
 
 job_fuzz() {

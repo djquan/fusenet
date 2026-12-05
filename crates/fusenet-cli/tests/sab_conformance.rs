@@ -1,10 +1,18 @@
-//! The SABnzbd conformance replay of M2 against the running binary: every recorded 4.5.4 request
-//! that the mapping answers (`fusenet-server/tests/support/replay.rs` picks them) is sent over
-//! HTTP to a real `fusenet serve`, with the recording's keys swapped for the server's own, and
-//! each answer is compared with the recording by status, content type and JSON type tree. The
-//! only differences allowed are those of `crates/fusenet-server/tests/sab-deviations.toml`, each
-//! with its reason. `fusenet-server/tests/sab_conformance.rs` replays the same fixtures through
-//! the mapping alone, so a difference that only the router, the handler or the real settings
+//! The SABnzbd conformance replay against the running binary: every recorded 4.5.4 request that
+//! the server answers (`fusenet-server/tests/support/replay.rs` picks them) is sent over HTTP to a
+//! real `fusenet serve`, with the recording's keys, ids and ports swapped for the server's own,
+//! and each answer is compared with the recording by status, content type and JSON type tree.
+//! The only differences allowed are those of `crates/fusenet-server/tests/sab-deviations.toml`,
+//! each with its reason.
+//!
+//! Three sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
+//! refusals) are answered from the settings alone. M3's 54 add a job or list the queue or the
+//! history, against a scenario built through the same API: jobs that completed, one that
+//! failed, one that was archived, one downloading, jobs waiting at each priority and one whose
+//! link is being tried again. M3's 23 Tier 1 actions (pause and resume of the queue, and of
+//! jobs, delete, priority, and the history delete) each get a job made for them to act on.
+//! `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
+//! alone, so a difference that only the router, the handler, the dispatcher or the real settings
 //! make shows here.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -16,22 +24,25 @@ mod support;
 mod kit;
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
-use kit::curl::CurlRequest;
+use kit::curl::{CurlRequest, FormPart};
 use kit::rawhttp;
 use kit::replay::{self, FULL, NZB, ROTATED};
 use kit::shape::Response;
+use support::json::Json;
+use support::origin::{Origin, Page};
+use support::sab::{added, api, nzb as small_nzb, upload, urlencode};
 use support::serve::{Opts, Serve};
 use support::{PASSWORD, USER, files_source};
 
 /// What the recording's session had, so that every list that is not empty in a recording is not
 /// empty here: one news server, a category besides the default, and a warning.
-async fn start(news: &TestServer) -> Serve {
+async fn start(news: &TestServer, downloads: &str) -> Serve {
     let config = format!(
         "work_dir = \"~/dl/incomplete\"\n\n[web]\nlisten = \"{{listen}}\"\n\n\
-         [downloads]\ncomplete_dir = \"~/dl/complete\"\n\n\
+         [downloads]\ncomplete_dir = \"~/dl/complete\"\n{downloads}\n\
          [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
          username = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
         news.addr().port()
@@ -63,22 +74,51 @@ async fn start(news: &TestServer) -> Serve {
     panic!("the refused key was never written down as a warning");
 }
 
-fn swap_keys(serve: &Serve, text: &str) -> String {
-    text.replace(FULL, &serve.key("api_key"))
-        .replace(ROTATED, &serve.key("api_key"))
-        .replace(NZB, &serve.key("nzb_key"))
+/// What a recording says that this run has to say its own way: the keys, the ids of the jobs the
+/// recording named, the port of the link server, and the counter of the history.
+#[derive(Default)]
+struct Swaps {
+    ids: BTreeMap<String, String>,
+    link_port: Option<u16>,
+    counter: Option<u64>,
 }
 
-async fn answer(serve: &Serve, request: &CurlRequest) -> Response {
-    let mut request = request.clone();
-    request.target = swap_keys(serve, &request.target);
-    for (_, value) in &mut request.headers {
-        *value = swap_keys(serve, value);
+fn swap(serve: &Serve, swaps: &Swaps, text: &str) -> String {
+    let mut text = text
+        .replace(FULL, &serve.key("api_key"))
+        .replace(ROTATED, &serve.key("api_key"))
+        .replace(NZB, &serve.key("nzb_key"));
+    for (recorded, actual) in &swaps.ids {
+        text = text.replace(&format!("SABnzbd_nzo_{recorded}"), actual);
     }
-    assert!(
-        request.form.is_empty() && !request.has_data,
-        "{request:?} has a body"
-    );
+    if let Some(port) = swaps.link_port {
+        text = text
+            .replace("127.0.0.1:18091", &format!("127.0.0.1:{port}"))
+            .replace("127.0.0.1%3A18091", &format!("127.0.0.1%3A{port}"));
+    }
+    if let Some(counter) = swaps.counter {
+        text = text.replace(
+            "last_history_update=24",
+            &format!("last_history_update={counter}"),
+        );
+    }
+    text
+}
+
+async fn answer_with(serve: &Serve, swaps: &Swaps, request: &CurlRequest) -> Response {
+    let mut request = request.clone();
+    request.target = swap(serve, swaps, &request.target);
+    for (_, value) in &mut request.headers {
+        *value = swap(serve, swaps, value);
+    }
+    for (_, value) in &mut request.urlencoded {
+        *value = swap(serve, swaps, value);
+    }
+    for part in &mut request.form {
+        if let FormPart::Text { value, .. } = part {
+            *value = swap(serve, swaps, value);
+        }
+    }
     let raw = request.to_raw();
     let response = rawhttp::send(serve.addr, &raw).await.unwrap();
     Response {
@@ -87,6 +127,14 @@ async fn answer(serve: &Serve, request: &CurlRequest) -> Response {
         body: response.body,
         body_not_recorded: false,
     }
+}
+
+async fn answer(serve: &Serve, request: &CurlRequest) -> Response {
+    assert!(
+        request.form.is_empty() && !request.has_data,
+        "{request:?} has a body"
+    );
+    answer_with(serve, &Swaps::default(), request).await
 }
 
 #[tokio::test]
@@ -98,7 +146,7 @@ async fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose_through_t
     })
     .await
     .unwrap();
-    let serve = start(&news).await;
+    let serve = start(&news, "").await;
 
     let mut answers = BTreeMap::new();
     for (fixture, request) in replay::selected() {
@@ -122,8 +170,297 @@ async fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose_through_t
     );
     let hostname = &answers["err_hostname_check"];
     assert_eq!(hostname.status, 200);
-    assert_eq!(
-        String::from_utf8_lossy(&hostname.body),
-        r#"{"status":false,"error":"not implemented"}"#
+    let body = String::from_utf8_lossy(&hostname.body);
+    assert!(
+        body.starts_with(r#"{"queue":{"version":"4.5.0""#) && body.contains(r#""slots":[]"#),
+        "{body}"
     );
+}
+
+/// A server, a news server behind it, and a server of links, with the jobs the recordings had.
+struct World {
+    serve: Serve,
+    news: TestServer,
+    origin: Origin,
+    ids: BTreeMap<String, String>,
+}
+
+async fn call(serve: &Serve, query: &str) -> Json {
+    api(serve, query, &serve.key("api_key")).await
+}
+
+fn slots<'a>(answer: &'a Json, list: &str) -> &'a [Json] {
+    answer.get(list).get("slots").arr()
+}
+
+/// Polls until `check` holds of the answer to `query`, and gives that answer.
+async fn until(serve: &Serve, what: &str, query: &str, check: impl Fn(&Json) -> bool) -> Json {
+    let started = Instant::now();
+    loop {
+        let answer = call(serve, query).await;
+        if check(&answer) {
+            return answer;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{what}: {answer:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The history lists `id` with `status`.
+async fn finished(serve: &Serve, id: &str, status: &str) {
+    until(
+        serve,
+        &format!("{id} never was {status}"),
+        "mode=history&limit=0",
+        |answer| {
+            slots(answer, "history")
+                .iter()
+                .any(|slot| slot.get("nzo_id").str() == id && slot.get("status").str() == status)
+        },
+    )
+    .await;
+}
+
+/// The queue lists `id` with `status`.
+async fn queued(serve: &Serve, id: &str, status: &str) {
+    until(
+        serve,
+        &format!("{id} never was {status}"),
+        "mode=queue",
+        |answer| {
+            slots(answer, "queue")
+                .iter()
+                .any(|slot| slot.get("nzo_id").str() == id && slot.get("status").str() == status)
+        },
+    )
+    .await;
+}
+
+impl World {
+    async fn start() -> Self {
+        let post = files_source(
+            &[
+                ("Show.S01E01.720p.mkv", 300_000),
+                ("Show.S01E01.nfo", 1_200),
+            ],
+            50_000,
+        );
+        let nzb = post.nzb("news.test");
+        let missing = files_source(&[("Broken.Release.mkv", 60_000)], 50_000).nzb("news.test");
+        let news = TestServer::start(ServerConfig {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            faults: Faults::default(),
+            ..ServerConfig::new(post)
+        })
+        .await
+        .unwrap();
+        let origin = Origin::start().await;
+        origin.set("/Show.S01E01.720p.nzb", Page::ok(nzb.into_bytes()));
+        origin.set("/Broken.Release.nzb", Page::ok(missing.into_bytes()));
+        origin.set("/gone.nzb", Page::status(404));
+        let serve = start(&news, "addurl_allowed_hosts = [\"127.0.0.1\"]\n").await;
+        Self {
+            serve,
+            news,
+            origin,
+            ids: BTreeMap::new(),
+        }
+    }
+
+    fn swaps(&self) -> Swaps {
+        Swaps {
+            ids: self.ids.clone(),
+            link_port: Some(self.origin.addr.port()),
+            counter: None,
+        }
+    }
+
+    /// Adds the post of the news server as `name`, with `extra` in the query.
+    async fn add_post(&self, name: &str, extra: &str) -> String {
+        let nzb = files_source(
+            &[
+                ("Show.S01E01.720p.mkv", 300_000),
+                ("Show.S01E01.nfo", 1_200),
+            ],
+            50_000,
+        )
+        .nzb("news.test");
+        let query = format!("mode=addfile&nzbname={}{extra}", urlencode(name));
+        added(
+            &upload(
+                &self.serve,
+                &query,
+                &self.serve.key("api_key"),
+                &[("name", &format!("{name}.nzb"), nzb.as_bytes())],
+            )
+            .await,
+        )
+    }
+
+    /// Adds an NZB of its own that no server has, which waits.
+    async fn add_waiting(&self, name: &str, extra: &str) -> String {
+        let query = format!("mode=addfile&nzbname={}{extra}", urlencode(name));
+        added(
+            &upload(
+                &self.serve,
+                &query,
+                &self.serve.key("api_key"),
+                &[("name", &format!("{name}.nzb"), &small_nzb(name, None))],
+            )
+            .await,
+        )
+    }
+
+    /// Adds a link to `path` of the link server.
+    async fn add_link(&self, path: &str, name: &str, extra: &str) -> String {
+        self.add_link_to(&self.origin.url(path), name, extra).await
+    }
+
+    async fn add_link_to(&self, link: &str, name: &str, extra: &str) -> String {
+        let query = format!(
+            "mode=addurl&name={}&nzbname={}{extra}&apikey={}&output=json",
+            urlencode(link),
+            urlencode(name),
+            self.serve.key("api_key")
+        );
+        let response = self
+            .serve
+            .send(&support::serve::Req::post(&format!("/api?{query}")))
+            .await;
+        added(&response.json())
+    }
+
+    /// What the recordings had in the history, and then in the queue. The history is built in
+    /// the order the recorded session finished its jobs, newest last: an upload that completed,
+    /// a link that failed, an upload, a link that completed, an upload, and a link that was
+    /// archived, so that `start=1` and `limit=1` land on the slots the recordings show.
+    async fn populate(&mut self) {
+        let shown = self.add_post("Show.S01E01.720p", "").await;
+        finished(&self.serve, &shown, "Completed").await;
+        let broken = self
+            .add_link("/Broken.Release.nzb", "Form.Body.Add", "")
+            .await;
+        finished(&self.serve, &broken, "Failed").await;
+        let dup = self.add_post("Dup.Test", "").await;
+        finished(&self.serve, &dup, "Completed").await;
+        let from_url = self
+            .add_link("/Show.S01E01.720p.nzb", "From.Url", "&cat=tv")
+            .await;
+        finished(&self.serve, &from_url, "Completed").await;
+        self.ids.insert("vjooqceu".into(), from_url);
+        let dup = self.add_post("Dup.Test", "").await;
+        finished(&self.serve, &dup, "Completed").await;
+        let archived = self
+            .add_link("/Show.S01E01.720p.nzb", "Archived.Job", "&cat=tv")
+            .await;
+        finished(&self.serve, &archived, "Completed").await;
+        let deleted = call(
+            &self.serve,
+            &format!("mode=history&name=delete&value={archived}&archive=1"),
+        )
+        .await;
+        assert!(deleted.get("status").bool());
+
+        // From here the news server is too slow for a job to finish while the replay runs.
+        self.news.set_faults(Faults {
+            slow_bytes_per_sec: Some(3_000),
+            ..Faults::default()
+        });
+        let running = self.add_post("Running.Now", "").await;
+        queued(&self.serve, &running, "Downloading").await;
+        let first = self.add_waiting("Show.S01E01.720p", "&cat=tv").await;
+        self.ids.insert("63jseyib".into(), first);
+        let second = self.add_waiting("Renamed.By.Client", "&cat=tv").await;
+        self.ids.insert("iyb3p50y".into(), second);
+        for name in ["Force.One", "Force.Two"] {
+            self.add_waiting(name, "&priority=2").await;
+        }
+        self.add_waiting("Dup.Test.Alternative", "").await;
+        // A link that does not answer is tried again after a wait, which its slot says in a label.
+        let unreachable = self
+            .add_link_to("http://127.0.0.1:9/nope.nzb", "Dup.Link.Retry", "")
+            .await;
+        until(
+            &self.serve,
+            "a link is tried again",
+            "mode=queue",
+            |answer| {
+                slots(answer, "queue").iter().any(|slot| {
+                    slot.get("nzo_id").str() == unreachable && !slot.get("labels").arr().is_empty()
+                })
+            },
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_m3_fixture_matches_its_recording_or_deviates_on_purpose_through_the_binary() {
+    let mut world = World::start().await;
+    world.populate().await;
+    let mut swaps = world.swaps();
+    let mut answers = BTreeMap::new();
+    for (fixture, request) in replay::selected_m3() {
+        swaps.counter = Some(
+            call(&world.serve, "mode=history&limit=1")
+                .await
+                .get("history")
+                .get("last_history_update")
+                .num() as u64,
+        );
+        let answer = answer_with(&world.serve, &swaps, &request).await;
+        if std::env::var("SHOW").is_ok_and(|name| name == fixture.name) {
+            println!("{}", String::from_utf8_lossy(&answer.body));
+        }
+        answers.insert(fixture.name.clone(), answer);
+    }
+    replay::judge_m3(&answers).assert_clean("through the binary, M3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tier_1_action_matches_its_recording_or_deviates_on_purpose_through_the_binary() {
+    let world = World::start().await;
+    let mut answers = BTreeMap::new();
+    for (fixture, request) in replay::selected_actions() {
+        // The job each recorded id stood for, made for this request to act on. A queue action
+        // acts on a job that waits, and the history delete on one that failed at once.
+        let history = request.target.contains("mode=history");
+        let mut swaps = world.swaps();
+        let text = format!("{request:?}");
+        for recorded in recorded_ids(&text) {
+            let id = if recorded == "nope" {
+                continue;
+            } else if history {
+                let id = world.add_link("/gone.nzb", &recorded, "").await;
+                finished(&world.serve, &id, "Failed").await;
+                id
+            } else {
+                world.add_waiting(&format!("For.{recorded}"), "").await
+            };
+            swaps.ids.insert(recorded, id);
+        }
+        answers.insert(
+            fixture.name.clone(),
+            answer_with(&world.serve, &swaps, &request).await,
+        );
+    }
+    replay::judge_actions(&answers).assert_clean("through the binary, Tier 1 actions");
+}
+
+/// The ids a request names, without their prefix, each once.
+fn recorded_ids(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for part in text.split("SABnzbd_nzo_").skip(1) {
+        let id: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !found.contains(&id) {
+            found.push(id);
+        }
+    }
+    found
 }

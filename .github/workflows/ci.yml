@@ -29,6 +29,7 @@ jobs:
       - run: cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
       - run: cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
       - run: cargo clippy -p fusenet-server --features crash-points --all-targets -- -D warnings
+      - run: cargo clippy -p fusenet-cli --features crash-points --all-targets -- -D warnings
 
   test:
     runs-on: ubuntu-latest
@@ -39,7 +40,8 @@ jobs:
       - run: rustup toolchain install
       - run: cargo test --workspace
       - run: cargo test -p fusenet --features crash-points --test crash
-      - run: cargo test -p fusenet-server --features crash-points --test crash_points
+      - run: cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
+      - run: cargo test -p fusenet-cli --features crash-points --test serve_holds
 
   bench:
     runs-on: ubuntu-latest

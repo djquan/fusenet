@@ -53,6 +53,8 @@ pub struct StatusInput {
     pub pid: u32,
     /// The user's pause.
     pub paused: bool,
+    /// How long a timed pause has left, which is `pause_int`.
+    pub pause_left: Option<Duration>,
     /// The disk of the work directory.
     pub download_disk: DiskSpace,
     /// The disk of the complete directory.
@@ -121,7 +123,7 @@ struct FullStatus {
     new_rel_url: Option<&'static str>,
     version: &'static str,
     paused: bool,
-    pause_int: &'static str,
+    pause_int: String,
     paused_all: bool,
     diskspace1: String,
     diskspace2: String,
@@ -166,7 +168,7 @@ struct StatusReply {
 /// `rate_limit` is an absolute cap, so its percent is its share of `bandwidth_max` (at least 1,
 /// at most 100), or 100 where there is no `bandwidth_max` to take a share of. Without a cap the
 /// percent is 100 and the absolute limit 0, as in SABnzbd.
-fn speed_limit(settings: &Settings) -> (String, String) {
+pub(super) fn speed_limit(settings: &Settings) -> (String, String) {
     let Some(rate) = settings.rate_limit else {
         return ("100".to_owned(), "0".to_owned());
     };
@@ -181,12 +183,45 @@ fn speed_limit(settings: &Settings) -> (String, String) {
     (percent.to_string(), limit.to_string())
 }
 
+/// `pause_int`: `M:SS` of the time a timed pause has left, or `0`.
+pub(super) fn pause_int(left: Option<Duration>) -> String {
+    match left {
+        Some(left) if left.as_secs() > 0 => {
+            format!("{}:{:02}", left.as_secs() / 60, left.as_secs() % 60)
+        }
+        _ => "0".to_owned(),
+    }
+}
+
+/// The disk fields of a queue header and of `fullstatus`: free and total space of the work
+/// folder's disk and the complete folder's, as GiB and as `to_units`.
+pub(super) struct DiskFields {
+    pub free_work: String,
+    pub free_complete: String,
+    pub free_work_norm: String,
+    pub free_complete_norm: String,
+    pub total_work: String,
+    pub total_complete: String,
+}
+
+pub(super) fn disk_fields(live: &StatusInput) -> DiskFields {
+    DiskFields {
+        free_work: gib2(live.download_disk.free),
+        free_complete: gib2(live.complete_disk.free),
+        free_work_norm: units(live.download_disk.free),
+        free_complete_norm: units(live.complete_disk.free),
+        total_work: gib2(live.download_disk.total),
+        total_complete: gib2(live.complete_disk.total),
+    }
+}
+
 /// `mode=fullstatus`. `level` is the credential of the request: only the full key reads the API
 /// key. `skip_dashboard` leaves out the five fields SABnzbd fills with address probes.
 pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: bool) -> SabAnswer {
     let settings = facts.settings;
     let live = facts.status;
     let (speedlimit, speedlimit_abs) = speed_limit(settings);
+    let disks = disk_fields(live);
     let data_dir = facts.data_dir.to_string_lossy().into_owned();
     let servers = settings
         .servers
@@ -228,14 +263,14 @@ pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: b
         new_rel_url: None,
         version: VERSION,
         paused: live.paused,
-        pause_int: "0",
+        pause_int: pause_int(live.pause_left),
         paused_all: false,
-        diskspace1: gib2(live.download_disk.free),
-        diskspace2: gib2(live.complete_disk.free),
-        diskspace1_norm: units(live.download_disk.free),
-        diskspace2_norm: units(live.complete_disk.free),
-        diskspacetotal1: gib2(live.download_disk.total),
-        diskspacetotal2: gib2(live.complete_disk.total),
+        diskspace1: disks.free_work,
+        diskspace2: disks.free_complete,
+        diskspace1_norm: disks.free_work_norm,
+        diskspace2_norm: disks.free_complete_norm,
+        diskspacetotal1: disks.total_work,
+        diskspacetotal2: disks.total_complete,
         speedlimit,
         speedlimit_abs,
         have_warnings: live.warnings.len().to_string(),

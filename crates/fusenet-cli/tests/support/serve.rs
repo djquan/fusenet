@@ -330,6 +330,12 @@ impl Serve {
         }
     }
 
+    /// Sets an environment variable for the next start.
+    pub fn set_env(&mut self, name: &str, value: &str) {
+        self.opts.env.retain(|(key, _)| key != name);
+        self.opts.env.push((name.to_owned(), value.to_owned()));
+    }
+
     /// Starts the process again on the same data directory and port, after it has exited.
     pub async fn restart(&mut self) {
         let (child, stdout, stderr, readers) =

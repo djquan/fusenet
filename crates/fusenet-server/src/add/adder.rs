@@ -1,0 +1,179 @@
+//! The two ways a job is added: from an upload, which waits in the queue at once, and from a
+//! link, which waits as grabbing until a task has fetched its NZB.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use fusenet::JobId;
+
+use super::choice::{Wanted, choose};
+use super::grab::{Grabber, RetryPolicy};
+use super::intake::{Intake, IntakeError};
+use super::name::{
+    Named, blank_url_keys, folder_of, grab_placeholder, name_job, without_nzb_extension,
+};
+use super::{Parses, Wake};
+use crate::domain::{Credential, FetchUrl, NzoId, Source, Target, Timestamp};
+use crate::settings::{Live, Snapshot};
+use crate::store::{NewGrab, NewJob, Store, StoreError};
+
+/// Why a job was not added.
+#[derive(Debug, thiserror::Error)]
+pub enum AddError {
+    /// The upload is not an NZB that can be downloaded. SABnzbd answers this with a status of
+    /// false and no ids, and so does the API.
+    #[error("{0}")]
+    Invalid(#[from] IntakeError),
+    /// The store could not take the job, or could not make it an id.
+    #[error("the job could not be stored: {0}")]
+    Store(#[from] StoreError),
+}
+
+/// What the SABnzbd API's `addfile` and `addurl` call.
+#[derive(Clone)]
+pub struct Adder {
+    store: Store,
+    wake: Wake,
+    parses: Parses,
+    grabber: Grabber,
+}
+
+impl Adder {
+    /// An adder over `store`, with the grabber that fetches what `addurl` adds. `live` is where
+    /// the grabber reads the settings of each try, and `wake` is called after every job that can
+    /// run at once.
+    pub fn new(store: Store, live: Arc<Live>, wake: Wake) -> Self {
+        Self::with_policy(store, live, wake, RetryPolicy::default())
+    }
+
+    /// As [`new`](Self::new), with its own waits between the tries of an `addurl`.
+    pub fn with_policy(store: Store, live: Arc<Live>, wake: Wake, policy: RetryPolicy) -> Self {
+        let parses = Parses::default();
+        let grabber =
+            Grabber::with_policy(store.clone(), live, wake.clone(), parses.clone(), policy);
+        Self {
+            store,
+            wake,
+            parses,
+            grabber,
+        }
+    }
+
+    /// The task that fetches `addurl` jobs. Restart reconciliation asks it to
+    /// [`resume_grabs`](Grabber::resume_grabs).
+    pub fn grabber(&self) -> &Grabber {
+        &self.grabber
+    }
+
+    /// Adds the NZB in the file `upload`, which may be gzip, as a waiting job named by `wanted`,
+    /// else `file_name`, else the NZB's title. The settings that decide its category and folder
+    /// are `snap`'s. The file is the caller's to remove, whatever the answer.
+    pub async fn file(
+        &self,
+        snap: &Snapshot,
+        upload: &Path,
+        file_name: &str,
+        wanted: &Wanted,
+    ) -> Result<NzoId, AddError> {
+        let path = upload.to_owned();
+        let intake = self
+            .parses
+            .run(move || Intake::from_file(&path))
+            .await
+            .ok_or_else(|| StoreError::Closed)??;
+        let content = JobId::from_nzb_bytes(&intake.bytes);
+        let stem = without_nzb_extension(file_name);
+        let facts = intake.facts;
+        let named = name_job(
+            [
+                wanted.nzbname.as_deref(),
+                Some(stem),
+                facts.title.as_deref(),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .unwrap_or_else(|| Named {
+            name: format!("job-{}", &content.to_string()[..12]),
+            password: None,
+        });
+        let chosen = choose(
+            &snap.settings,
+            &snap.dirs.complete,
+            wanted,
+            facts.category.as_deref(),
+        );
+        let target = Target {
+            output_dir: chosen.output_dir,
+            folder: folder_of(&named.name, facts.title.as_deref(), Some(stem), content),
+        };
+        let passwords = password(wanted, named.password).into_iter().collect();
+        let source = Source::Upload {
+            file_name: file_name.chars().take(256).collect(),
+        };
+        let staged = self.store.stage(intake.bytes).await?;
+        let job = NewJob {
+            nzo_id: NzoId::generate().map_err(|_| StoreError::Closed)?,
+            name: named.name,
+            category: chosen.category,
+            priority: chosen.priority,
+            pp: chosen.pp,
+            paused: chosen.paused,
+            passwords,
+            source,
+            target,
+            bytes_total: facts.bytes_total,
+            files_total: facts.files_total,
+            added: Timestamp::now(),
+            nzb: staged,
+        };
+        let id = job.nzo_id.clone();
+        self.store.add_job(job).await?;
+        self.wake.wake();
+        Ok(id)
+    }
+
+    /// Adds the link `url` as a grabbing job and starts the task that fetches it. `credential` is
+    /// the key the client used, which decides which private addresses the fetch may reach.
+    pub async fn url(
+        &self,
+        snap: &Snapshot,
+        url: &str,
+        wanted: &Wanted,
+        credential: Credential,
+    ) -> Result<NzoId, AddError> {
+        let url = url.trim();
+        let shown = blank_url_keys(url);
+        let named = name_job(wanted.nzbname.as_deref()).unwrap_or_else(|| Named {
+            name: grab_placeholder(&shown),
+            password: None,
+        });
+        let chosen = choose(&snap.settings, &snap.dirs.complete, wanted, None);
+        let id = NzoId::generate().map_err(|_| StoreError::Closed)?;
+        self.store
+            .add_grab(NewGrab {
+                nzo_id: id.clone(),
+                name: named.name,
+                category: chosen.category,
+                priority: chosen.priority,
+                pp: chosen.pp,
+                paused: chosen.paused,
+                passwords: password(wanted, named.password).into_iter().collect(),
+                shown_url: shown,
+                fetch_url: FetchUrl::new(url, credential),
+                added: Timestamp::now(),
+            })
+            .await?;
+        self.grabber.spawn(id.clone());
+        Ok(id)
+    }
+}
+
+/// The job's one password: the `password=` the client sent, else the one its name carried.
+fn password(wanted: &Wanted, from_name: Option<String>) -> Option<String> {
+    wanted
+        .password
+        .clone()
+        .filter(|password| !password.is_empty())
+        .or(from_name)
+}

@@ -90,6 +90,11 @@ run unrepairable.sh FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" -- --slow 2000
 run config-check.sh
 run config-check-auth.sh -- --backup --auth-fail
 run serve-auth.sh -- --serve
+run serve-add.sh -- --serve --serve-news
+run serve-history-handoff.sh FIXTURE=dod3-obfuscated-rar -- --serve --serve-news --slow 40000
+run serve-restart.sh PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" -- --serve --serve-news --serve-crash-points --slow 300000
+run serve-hold.sh -- --serve --serve-news --serve-crash-points
+run serve-queue-control.sh PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" -- --part-size 100000 --serve --serve-news --slow 300000
 
 echo
 echo "journey|result|assertions passed|assertions failed"

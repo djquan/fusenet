@@ -28,6 +28,7 @@ cbc = { version = "0.2.1", default-features = false }
 clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 crc32fast = { version = "1.5.6", default-features = false, features = ["std"] }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 fs4 = { version = "1.1.1", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 getrandom = { version = "0.4.3", default-features = false }
@@ -41,6 +42,7 @@ pbkdf2 = { version = "0.13.0", default-features = false, features = ["sha2"] }
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 quick-xml = { version = "0.42.0", default-features = false }
 rayon = "1.12.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = { version = "0.7.1", default-features = false }

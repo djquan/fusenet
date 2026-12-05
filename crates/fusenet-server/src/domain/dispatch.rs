@@ -1,0 +1,491 @@
+//! What the dispatcher decides, as pure functions: which job runs next ([`next`]), whether the
+//! engine's job is paused in place ([`paused_in_place`]), what a refusal at submit
+//! ([`on_refused`]) or the end of a job ([`on_ended`]) does to its row, and what a strike costs
+//! ([`settle`]). `dispatch.rs` reads the world, asks these, and does what they say.
+//!
+//! They are the M3 column of HP1's table, HP1's `SubmitError` table and HP20's outcome table in
+//! `docs/web-server/plan.md`. Each branch of a `match` here is one row of those tables, and
+//! `tests/dispatch_rule.rs` has a case for every row.
+//!
+//! ```text
+//!   rows + pause + engine ──next──▶ Submit(id) | Wait(why)
+//!   SubmitError ──on_refused──▶ Leave | Repick | Stop(cause) | Fail
+//!   JobError    ──on_ended────▶ Leave | Stop(cause) | AskServers(cause) | Fail
+//!   Stopped + progress ──settle──▶ Keep(progress) | Fail      (the third strike fails)
+//! ```
+
+use std::cmp::Reverse;
+use std::path::{Path, PathBuf};
+
+use fusenet::nzb::Nzb;
+use fusenet::{JobError, JobId, SubmitError};
+
+use super::{
+    FailKind, Hold, JobRow, NzoId, Outcome, PauseState, Phase, Priority, Progress, QueueState,
+    Timestamp,
+};
+
+/// How many ends in a row with no new bytes a job gets before it is failed (HP20).
+pub const STRIKES: u8 = 3;
+
+/// The fail message of a disk that is full. Sonarr maps exactly this text to a warning instead of
+/// a failed download, so it does not blocklist a good release for a full disk (HP3).
+pub const DISK_FULL_TEXT: &str = "Unpacking failed, write error or disk is full?";
+
+/// What `next` reads.
+#[derive(Debug, Clone, Copy)]
+pub struct World<'a> {
+    /// The jobs that are not finished, in dispatch order.
+    pub rows: &'a [JobRow],
+    /// The global pause.
+    pub pause: &'a PauseState,
+    /// Whether the engine slot holds an engine.
+    pub engine: bool,
+    /// The NZBs the engine runs or is closing, which are not submitted again meanwhile.
+    pub owned: &'a [JobId],
+}
+
+/// What the dispatcher does about the head of the queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// Submit this job.
+    Submit(NzoId),
+    /// Submit nothing.
+    Wait(Wait),
+}
+
+/// Why nothing is submitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    /// A job is with the engine. A higher priority behind it does not preempt it before M4.
+    Active,
+    /// A job is held because no server delivers, so no other job would either.
+    ServersHeld,
+    /// There is no engine until the settings hold an enabled server.
+    NoEngine,
+    /// The whole queue is paused.
+    Paused,
+    /// No job is waiting, unpaused and free.
+    NothingToRun,
+}
+
+/// The M3 column of HP1's table, for the rows that are not an event: with no active job, an
+/// engine in the slot and no row held for `servers`, the head is the waiting job of the highest
+/// priority and then the lowest position that is not paused and whose NZB the engine does not
+/// own. Under the global pause nothing is submitted. A job of a higher priority than the active
+/// one, or a reorder inside a priority, changes nothing until the active job is done.
+pub fn next(world: World<'_>) -> Next {
+    let mut head: Option<&JobRow> = None;
+    let mut held_for_servers = false;
+    for row in world.rows {
+        match &row.phase {
+            Phase::Queued {
+                state: QueueState::Active { .. },
+                ..
+            } => return Next::Wait(Wait::Active),
+            Phase::Queued {
+                state: QueueState::Held(Hold::Servers { .. }),
+                ..
+            } => held_for_servers = true,
+            Phase::Queued {
+                nzb,
+                state: QueueState::Waiting,
+            } if !row.paused && !world.owned.contains(&nzb.content) => {
+                let better = head.is_none_or(|best| order(row) < order(best));
+                if better {
+                    head = Some(row);
+                }
+            }
+            _ => {}
+        }
+    }
+    if held_for_servers {
+        Next::Wait(Wait::ServersHeld)
+    } else if !world.engine {
+        Next::Wait(Wait::NoEngine)
+    } else if world.pause.is_paused() {
+        Next::Wait(Wait::Paused)
+    } else {
+        head.map_or(Next::Wait(Wait::NothingToRun), |row| {
+            Next::Submit(row.nzo_id.clone())
+        })
+    }
+}
+
+/// Highest priority first, then lowest position. The first of equals wins, which keeps the order
+/// the store gave.
+fn order(row: &JobRow) -> (Reverse<Priority>, i64) {
+    (Reverse(row.priority), row.position)
+}
+
+/// Whether the active job is paused in the engine, keeping its slot: its user paused it, or the
+/// whole queue is paused. Resuming the one while the other still holds leaves it paused.
+pub fn paused_in_place(row: &JobRow, pause: &PauseState) -> bool {
+    row.paused || pause.is_paused()
+}
+
+/// Whether a timed user pause has run out.
+pub fn pause_over(pause: &PauseState, now: Timestamp) -> bool {
+    pause.until().is_some_and(|until| until <= now)
+}
+
+/// Whether a hold is due for the dispatcher to look at again: a `servers` hold at its next probe,
+/// a `busy` hold at its next try. A `disk` hold has no time: it is due when the disk has room.
+pub fn due(hold: &Hold, now: Timestamp) -> bool {
+    match hold {
+        Hold::Servers { next_probe, .. } => *next_probe <= now,
+        Hold::Busy { next_try, .. } => *next_try <= now,
+        Hold::Disk { .. } => false,
+    }
+}
+
+/// What the dispatcher says in history when it ends a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failing {
+    /// The kind of failure.
+    pub kind: FailKind,
+    /// The text history shows.
+    pub message: String,
+}
+
+impl Failing {
+    fn new(kind: FailKind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    fn of_job(error: &JobError) -> Self {
+        Self::new(
+            FailKind::from_job(error.kind()).unwrap_or(FailKind::Internal),
+            error.to_string(),
+        )
+    }
+
+    fn disk_full() -> Self {
+        Self::new(FailKind::DiskFull, DISK_FULL_TEXT)
+    }
+}
+
+/// The cause outside a job that stops it, with what its hold needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    /// No server delivers an article.
+    Servers,
+    /// The job does not fit on the disk of `path`.
+    Disk {
+        /// The bytes the job needs free.
+        needed: u64,
+        /// A directory on the short disk.
+        path: PathBuf,
+    },
+    /// The work directory is in use elsewhere, or an I/O error stopped the job.
+    Busy,
+}
+
+impl Cause {
+    /// The hold this cause makes at `now`. A `servers` hold is probed `probe_in` seconds on, and a
+    /// `busy` one is tried again `retry_in` seconds on.
+    pub fn hold(&self, now: Timestamp, probe_in: i64, retry_in: i64) -> Hold {
+        match self {
+            Self::Servers => Hold::Servers {
+                since: now,
+                next_probe: Timestamp::from_secs(now.secs().saturating_add(probe_in)),
+            },
+            Self::Disk { needed, path } => Hold::Disk {
+                needed: *needed,
+                path: path.clone(),
+                since: now,
+            },
+            Self::Busy => Hold::Busy {
+                since: now,
+                next_try: Timestamp::from_secs(now.secs().saturating_add(retry_in)),
+            },
+        }
+    }
+}
+
+/// A stop with a cause, and what the stop costs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stopped {
+    /// What stopped the job.
+    pub cause: Cause,
+    /// Whether this end counts as a strike. `AlreadyRunning` and `WorkDirInUse` do not: they clear
+    /// when the other owner ends.
+    pub strike: bool,
+    /// Whether the dispatcher writes a warning row for it.
+    pub warn: bool,
+    /// What the third strike writes.
+    pub failing: Failing,
+}
+
+/// What a refusal at submit does (HP1's `SubmitError` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// Leave the row as it is: the engine is shutting down and the restart resumes it.
+    Leave,
+    /// The folder is taken and the engine has done nothing for the NZB: take the next free
+    /// number and submit again.
+    Repick,
+    /// Hold the job, or fail it on its third strike.
+    Stop(Stopped),
+    /// End the job.
+    Fail(Failing),
+}
+
+/// What a refusal at submit does. `work_dir_exists` is whether `<work_dir>/<content hex>` exists:
+/// it says whether the engine has begun the job, which freezes its folder.
+pub fn on_refused(error: &SubmitError, work_dir_exists: bool) -> Refused {
+    match error {
+        SubmitError::DiskFull { path, needed, .. } => Refused::Stop(Stopped {
+            cause: Cause::Disk {
+                needed: *needed,
+                path: path.clone(),
+            },
+            strike: true,
+            warn: true,
+            failing: Failing::disk_full(),
+        }),
+        SubmitError::AlreadyRunning { .. } | SubmitError::WorkDirInUse { .. } => {
+            Refused::Stop(Stopped {
+                cause: Cause::Busy,
+                strike: false,
+                warn: false,
+                failing: Failing::new(FailKind::Internal, error.to_string()),
+            })
+        }
+        SubmitError::Io { .. } => Refused::Stop(Stopped {
+            cause: Cause::Busy,
+            strike: true,
+            warn: true,
+            failing: Failing::new(FailKind::Io, error.to_string()),
+        }),
+        SubmitError::EngineShutDown => Refused::Leave,
+        SubmitError::OutputExists { path } => {
+            if work_dir_exists {
+                Refused::Fail(Failing::new(
+                    FailKind::OutputExists,
+                    format!("output folder occupied: {}", path.display()),
+                ))
+            } else {
+                Refused::Repick
+            }
+        }
+        other => Refused::Fail(Failing::new(
+            FailKind::from_submit(other.kind()).unwrap_or(FailKind::Internal),
+            other.to_string(),
+        )),
+    }
+}
+
+/// What the end of a job does (HP20's outcome table, for an error).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// Leave the row `active`: the process is stopping and the restart resumes the job.
+    Leave,
+    /// Hold the job, or fail it on its third strike.
+    Stop(Stopped),
+    /// The job's own articles failed in transport. Ask a server for one of them: if none answers,
+    /// hold as `Stopped` says; if one does, the servers work and the losses belong to this job, so
+    /// submit it again with a strike.
+    AskServers(Stopped),
+    /// End the job.
+    Fail(Failing),
+}
+
+/// What an error from `wait()` does. `left` is how many bytes the job still has to fetch, which a
+/// disk hold needs because the engine's `DiskFull` names only a file.
+pub fn on_ended(error: &JobError, left: u64) -> Ended {
+    match error {
+        JobError::AllServersFailed { .. } => Ended::Stop(servers_down(Failing::of_job(error))),
+        JobError::ServersFailed { verdict, .. } => {
+            Ended::AskServers(servers_down(Failing::of_job(verdict)))
+        }
+        JobError::DiskFull { path } => Ended::Stop(disk_short(path, left)),
+        JobError::Io { path, source } => match source.raw_os_error() {
+            Some(ENOSPC) => Ended::Stop(disk_short(path, left)),
+            Some(EIO) => Ended::Stop(Stopped {
+                cause: Cause::Busy,
+                strike: true,
+                warn: true,
+                failing: Failing::of_job(error),
+            }),
+            _ => Ended::Fail(Failing::of_job(error)),
+        },
+        JobError::Interrupted { .. } => Ended::Leave,
+        other => Ended::Fail(Failing::of_job(other)),
+    }
+}
+
+const ENOSPC: i32 = 28;
+const EIO: i32 = 5;
+
+fn servers_down(failing: Failing) -> Stopped {
+    Stopped {
+        cause: Cause::Servers,
+        strike: true,
+        warn: true,
+        failing,
+    }
+}
+
+fn disk_short(file: &Path, left: u64) -> Stopped {
+    Stopped {
+        cause: Cause::Disk {
+            needed: left.max(1),
+            path: file.parent().unwrap_or(file).to_owned(),
+        },
+        strike: true,
+        warn: true,
+        failing: Failing::disk_full(),
+    }
+}
+
+/// What a stop does to the job's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled {
+    /// Keep the job, with these bytes and strikes.
+    Keep(Progress),
+    /// The third strike: end the job. The progress is what it had.
+    Fail(Progress),
+}
+
+/// Counts a stop. A stop that is a strike with no new bytes since the last one adds a strike; one
+/// with new bytes starts the count again at this stop; one that is no strike leaves the count. The
+/// third strike fails the job. The bytes kept never go back.
+pub fn settle(stopped: &Stopped, before: Progress, bytes_now: u64) -> Settled {
+    let strikes = if !stopped.strike {
+        before.strikes
+    } else if bytes_now > before.bytes_done {
+        1
+    } else {
+        before.strikes.saturating_add(1)
+    };
+    let progress = Progress {
+        bytes_done: before.bytes_done.max(bytes_now),
+        strikes,
+    };
+    if strikes >= STRIKES {
+        Settled::Fail(progress)
+    } else {
+        Settled::Keep(progress)
+    }
+}
+
+/// The article to ask the servers for when they are held: the first segment of the NZB's largest
+/// file, which a job needs whatever its post-processing does. `None` for an NZB with no segment.
+pub fn probe_article(nzb: &Nzb) -> Option<String> {
+    let size = |file: &fusenet::nzb::NzbFile| file.segments.iter().map(|s| s.bytes).sum::<u64>();
+    let largest = nzb
+        .files
+        .iter()
+        .rev()
+        .max_by_key(|file| size(file))
+        .filter(|file| !file.segments.is_empty())?;
+    largest
+        .segments
+        .iter()
+        .min_by_key(|segment| segment.number.get())
+        .map(|segment| segment.message_id.as_str().to_owned())
+}
+
+/// Whether a delete takes the job's files too: SABnzbd's `del_files`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Files {
+    /// Leave the files where they are.
+    Keep,
+    /// Delete them.
+    Delete,
+}
+
+/// How a removed job stood with the engine and the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// It was queued, held or never ran in this process. The engine's work directory for it, if
+    /// there is one, is still there.
+    Queued,
+    /// The engine cancelled it, which deleted its work directory.
+    Cancelled,
+    /// The engine finished it while it was being removed: its files are in the target folder, and
+    /// the engine keeps a record of them until it is acknowledged.
+    Completed,
+    /// It was in history.
+    History,
+}
+
+/// Whether another row has the removed job's target folder, or its NZB: what makes a folder or a
+/// work directory not the removed job's alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// Another row, in any stage and archived or not, has the same output directory and folder.
+    pub target: bool,
+    /// Another job that is not finished has the same NZB.
+    pub content: bool,
+}
+
+/// What removing a job leaves to do on the disk, once its row is gone. Removing the files is the
+/// last step, so a crash in the middle leaves a folder nothing points at, never a row that points
+/// at nothing (HP2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cleanup {
+    /// Drop the engine's record of the finished job.
+    pub acknowledge: Option<JobId>,
+    /// Delete the engine's work directory for this NZB.
+    pub discard: Option<JobId>,
+    /// Delete this folder.
+    pub folder: Option<PathBuf>,
+}
+
+/// Whether `path` is somewhere under `root`, and not `root` itself, with no `..` to climb out: the
+/// only places the server deletes a folder from.
+pub fn inside(root: &Path, path: &Path) -> bool {
+    path.is_absolute()
+        && path != root
+        && path.starts_with(root)
+        && !path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+}
+
+/// What to remove from the disk for a job that was removed from its list (HP4's `del_files` row
+/// and HP1's rows for deleting a live job). A finished job's folder goes only when it is inside
+/// `complete_dir` and no other row names it; a failed job's work directory goes unless another job
+/// that is not finished has its NZB. A job the engine finished while it was removed is
+/// acknowledged whatever `files` says, so the engine's record does not outlive the row.
+pub fn cleanup(
+    row: &JobRow,
+    gone: Gone,
+    shared: Shared,
+    files: Files,
+    complete_dir: &Path,
+) -> Cleanup {
+    let Some(nzb) = row.nzb() else {
+        return Cleanup::default();
+    };
+    let mut out = Cleanup {
+        acknowledge: (gone == Gone::Completed).then_some(nzb.content),
+        ..Cleanup::default()
+    };
+    if files == Files::Keep {
+        return out;
+    }
+    let folder = match (gone, &row.phase) {
+        (Gone::Queued, _) => {
+            out.discard = (!shared.content).then_some(nzb.content);
+            None
+        }
+        (Gone::Cancelled, _) => None,
+        (Gone::Completed, _) => Some(nzb.target.output_dir.join(&nzb.target.folder)),
+        (Gone::History, Phase::Finished(Outcome::Completed { storage, .. })) => {
+            Some(storage.clone())
+        }
+        (Gone::History, Phase::Finished(Outcome::Failed { storage, .. })) => {
+            out.discard = (!shared.content).then_some(nzb.content);
+            storage.clone()
+        }
+        (Gone::History, _) => None,
+    };
+    out.folder = folder.filter(|folder| inside(complete_dir, folder) && !shared.target);
+    out
+}

@@ -1,0 +1,119 @@
+//! History: the finished rows, newest first, with the filters the SABnzbd API gives them, and
+//! the counter that says whether history changed.
+
+use rusqlite::Connection;
+use rusqlite::types::Value;
+
+use super::meta::{self, MetaKey};
+use super::{StoreError, job};
+use crate::domain::{CategoryName, JobRow, NzoId};
+
+/// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
+/// means "all", gets this many.
+pub const HISTORY_LIMIT: u32 = 1_000;
+
+/// Which finished jobs to read. The default is the first page of every one that is not archived.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryQuery {
+    /// How many matching rows to skip.
+    pub start: u32,
+    /// How many rows to return. 0 and anything above [`HISTORY_LIMIT`] mean [`HISTORY_LIMIT`].
+    pub limit: u32,
+    /// Keeps the jobs whose name has this text in it, without regard to case (ASCII only).
+    pub search: Option<String>,
+    /// Keeps the jobs of these categories. Empty keeps every category.
+    pub categories: Vec<CategoryName>,
+    /// Keeps these jobs. Empty keeps every job.
+    pub nzo_ids: Vec<NzoId>,
+    /// Keeps the failed jobs only.
+    pub failed_only: bool,
+    /// Reads the archive instead of the jobs that are not archived.
+    pub archived: bool,
+}
+
+/// A page of history, and how many rows match the filters in all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryPage {
+    /// The rows that match the query's filters, whatever its `start` and `limit`.
+    pub total: u64,
+    /// The page, newest first.
+    pub jobs: Vec<JobRow>,
+}
+
+fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
+    let mut sql = String::from("phase = 'finished' AND archived = ?");
+    let mut args = vec![Value::from(i64::from(query.archived))];
+    if query.failed_only {
+        sql.push_str(" AND outcome = 'failed'");
+    }
+    if let Some(search) = &query.search {
+        sql.push_str(" AND instr(lower(name), lower(?)) > 0");
+        args.push(Value::from(search.clone()));
+    }
+    if !query.categories.is_empty() {
+        sql.push_str(&format!(
+            " AND category IN ({})",
+            vec!["?"; query.categories.len()].join(", ")
+        ));
+        args.extend(
+            query
+                .categories
+                .iter()
+                .map(|category| Value::from(category.as_str().to_owned())),
+        );
+    }
+    if !query.nzo_ids.is_empty() {
+        sql.push_str(&format!(
+            " AND nzo_id IN ({})",
+            vec!["?"; query.nzo_ids.len()].join(", ")
+        ));
+        args.extend(
+            query
+                .nzo_ids
+                .iter()
+                .map(|id| Value::from(id.as_str().to_owned())),
+        );
+    }
+    (sql, args)
+}
+
+/// One page of history, its rows and their count read in one transaction.
+pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPage, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let (conditions, args) = filter(query);
+    let total: i64 = tx
+        .prepare(&format!("SELECT COUNT(*) FROM job WHERE {conditions}"))?
+        .query_row(rusqlite::params_from_iter(args.iter()), |row| row.get(0))?;
+    let limit = match query.limit {
+        0 => HISTORY_LIMIT,
+        limit => limit.min(HISTORY_LIMIT),
+    };
+    let mut args = args;
+    args.push(Value::from(i64::from(limit)));
+    args.push(Value::from(i64::from(query.start)));
+    let jobs = job::rows_where(
+        &tx,
+        &format!("{conditions} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
+        args,
+    )?;
+    Ok(HistoryPage {
+        total: u64::try_from(total).unwrap_or(0),
+        jobs,
+    })
+}
+
+/// SABnzbd's `last_history_update`: how many times history changed. A client that holds the
+/// current value has seen the current history.
+pub(super) fn counter(conn: &Connection) -> Result<u64, StoreError> {
+    Ok(meta::get(conn, MetaKey::HistoryCounter)?
+        .and_then(|text| String::from_utf8(text).ok())
+        .and_then(|text| text.parse().ok())
+        .unwrap_or(0))
+}
+
+/// Counts one change of history. Every move that adds a row to history, takes one out, or
+/// changes one calls it in the transaction that makes the change.
+pub(super) fn touch(conn: &Connection) -> Result<(), StoreError> {
+    let next = counter(conn)?.saturating_add(1);
+    meta::set(conn, MetaKey::HistoryCounter, next.to_string().as_bytes())
+}
