@@ -32,6 +32,10 @@ pub enum MetaKey {
     /// start finds another, a key or the password was changed while the server was stopped, and
     /// every session ends.
     CredentialsDigest,
+    /// Present from the start that found a reboot after a run that did not stop cleanly until the
+    /// power-loss rule of HP2 has run: it says the work directories of the unfinished jobs cannot
+    /// be trusted. The value is `1`.
+    PowerLoss,
 }
 
 impl MetaKey {
@@ -48,6 +52,7 @@ impl MetaKey {
             Self::IndexerIdsUsed => "indexer_ids_used",
             Self::CategoriesSeeded => "categories_seeded",
             Self::CredentialsDigest => "credentials_digest",
+            Self::PowerLoss => "power_loss",
         }
     }
 }

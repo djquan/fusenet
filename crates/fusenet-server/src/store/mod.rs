@@ -162,6 +162,16 @@ impl Store {
             .await
     }
 
+    /// Whether any job, in any stage and archived or not, has this NZB. A work directory that no
+    /// job has is an orphan.
+    pub async fn has_content(&self, content: &JobId) -> Result<bool, StoreError> {
+        let content = *content;
+        self.inner
+            .readers
+            .read(move |conn| job::has_content(conn, &content))
+            .await
+    }
+
     /// The path of the NZB file of `content`, once a job with it was added.
     pub fn nzb_path(&self, content: &JobId) -> PathBuf {
         self.inner.layout.nzb_file(content)

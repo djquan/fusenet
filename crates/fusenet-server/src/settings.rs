@@ -227,8 +227,10 @@ impl EngineSlot {
         self.slot.subscribe()
     }
 
-    /// Puts `engine` in the slot unless it holds one already. Says whether it did.
-    fn fill(&self, engine: Engine) -> bool {
+    /// Puts `engine` in the slot unless it holds one already, and wakes whoever waits on the slot.
+    /// Says whether it did. The settings call it when they build the engine, and so can a test that
+    /// brings its own.
+    pub fn fill(&self, engine: Engine) -> bool {
         self.slot.send_if_modified(|slot| {
             let empty = slot.is_none();
             if empty {

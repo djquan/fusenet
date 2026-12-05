@@ -20,7 +20,10 @@ use std::path::{Path, PathBuf};
 use fusenet::nzb::Nzb;
 use fusenet::{JobError, JobId, MAX_FOLDER_BYTES, SubmitError};
 
-use super::{FailKind, Hold, JobRow, NzoId, PauseState, Phase, Progress, QueueState, Timestamp};
+use super::{
+    FailKind, Hold, JobRow, NzoId, Outcome, PauseState, Phase, Priority, Progress, QueueState,
+    Timestamp,
+};
 
 /// How many ends in a row with no new bytes a job gets before it is failed (HP20).
 pub const STRIKES: u8 = 3;
@@ -111,7 +114,7 @@ pub fn next(world: World<'_>) -> Next {
 
 /// Highest priority first, then lowest position. The first of equals wins, which keeps the order
 /// the store gave.
-fn order(row: &JobRow) -> (Reverse<super::Priority>, i64) {
+fn order(row: &JobRow) -> (Reverse<Priority>, i64) {
     (Reverse(row.priority), row.position)
 }
 
@@ -397,4 +400,104 @@ pub fn probe_article(nzb: &Nzb) -> Option<String> {
         .iter()
         .min_by_key(|segment| segment.number.get())
         .map(|segment| segment.message_id.as_str().to_owned())
+}
+
+/// Whether a delete takes the job's files too: SABnzbd's `del_files`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Files {
+    /// Leave the files where they are.
+    Keep,
+    /// Delete them.
+    Delete,
+}
+
+/// How a removed job stood with the engine and the disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// It was queued, held or never ran in this process. The engine's work directory for it, if
+    /// there is one, is still there.
+    Queued,
+    /// The engine cancelled it, which deleted its work directory.
+    Cancelled,
+    /// The engine finished it while it was being removed: its files are in the target folder, and
+    /// the engine keeps a record of them until it is acknowledged.
+    Completed,
+    /// It was in history.
+    History,
+}
+
+/// Whether another row has the removed job's target folder, or its NZB: what makes a folder or a
+/// work directory not the removed job's alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// Another row, in any stage and archived or not, has the same output directory and folder.
+    pub target: bool,
+    /// Another job that is not finished has the same NZB.
+    pub content: bool,
+}
+
+/// What removing a job leaves to do on the disk, once its row is gone. Removing the files is the
+/// last step, so a crash in the middle leaves a folder nothing points at, never a row that points
+/// at nothing (HP2).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cleanup {
+    /// Drop the engine's record of the finished job.
+    pub acknowledge: Option<JobId>,
+    /// Delete the engine's work directory for this NZB.
+    pub discard: Option<JobId>,
+    /// Delete this folder.
+    pub folder: Option<PathBuf>,
+}
+
+/// Whether `path` is somewhere under `root`, and not `root` itself, with no `..` to climb out: the
+/// only places the server deletes a folder from.
+pub fn inside(root: &Path, path: &Path) -> bool {
+    path.is_absolute()
+        && path != root
+        && path.starts_with(root)
+        && !path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+}
+
+/// What to remove from the disk for a job that was removed from its list (HP4's `del_files` row
+/// and HP1's rows for deleting a live job). A finished job's folder goes only when it is inside
+/// `complete_dir` and no other row names it; a failed job's work directory goes unless another job
+/// that is not finished has its NZB. A job the engine finished while it was removed is
+/// acknowledged whatever `files` says, so the engine's record does not outlive the row.
+pub fn cleanup(
+    row: &JobRow,
+    gone: Gone,
+    shared: Shared,
+    files: Files,
+    complete_dir: &Path,
+) -> Cleanup {
+    let Some(nzb) = row.nzb() else {
+        return Cleanup::default();
+    };
+    let mut out = Cleanup {
+        acknowledge: (gone == Gone::Completed).then_some(nzb.content),
+        ..Cleanup::default()
+    };
+    if files == Files::Keep {
+        return out;
+    }
+    let folder = match (gone, &row.phase) {
+        (Gone::Queued, _) => {
+            out.discard = (!shared.content).then_some(nzb.content);
+            None
+        }
+        (Gone::Cancelled, _) => None,
+        (Gone::Completed, _) => Some(nzb.target.output_dir.join(&nzb.target.folder)),
+        (Gone::History, Phase::Finished(Outcome::Completed { storage, .. })) => {
+            Some(storage.clone())
+        }
+        (Gone::History, Phase::Finished(Outcome::Failed { storage, .. })) => {
+            out.discard = (!shared.content).then_some(nzb.content);
+            storage.clone()
+        }
+        (Gone::History, _) => None,
+    };
+    out.folder = folder.filter(|folder| inside(complete_dir, folder) && !shared.target);
+    out
 }
