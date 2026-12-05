@@ -510,17 +510,21 @@ async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
     assert_eq!(ids_in(&appended.data), std::slice::from_ref(&d));
     assert!(!appended.data.contains("innerHTML"));
 
-    // A job is deleted: its row is deleted, by id.
+    // A job is deleted: the ids that left are a message of their own, which the script acts on and
+    // which does nothing for a row that is already gone (an htmx delete of a missing row is an error
+    // in the console, and the page's own Delete has taken the row away by then).
     let _ = stack
         .call(&format!("mode=queue&name=delete&value={a}"))
         .await;
     let removed = sse
-        .event_named("queue", within())
+        .event_named("gone", within())
         .await
-        .expect("a deleted row");
-    assert_eq!(
-        removed.data,
-        format!("<li id=\"job-{a}\" hx-swap-oob=\"delete\"></li>")
+        .expect("the ids that left");
+    assert_eq!(json_of(&removed).arr().len(), 1, "{removed:?}");
+    assert_eq!(json_of(&removed).arr()[0].str(), a);
+    assert!(
+        !removed.data.contains("<"),
+        "ids are not markup: {removed:?}"
     );
 
     // A job moves up in the order: the order changed, so the whole list is sent, in order.

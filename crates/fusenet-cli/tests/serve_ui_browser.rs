@@ -528,8 +528,11 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .wait_for(&format!("{} === null", row_of(&b)), 10)
         .await;
     assert_eq!(status_of(b.clone()).await, None);
-    let problems = browser.problems().await;
-    assert_eq!(problems["csp"], json!([]), "{problems}");
+    // The stream then says the same job is gone, which is no error for a row that is not there.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    browser
+        .assert_clean_but("the buttons of a page", &["status of 400"])
+        .await;
 }
 
 #[tokio::test]
