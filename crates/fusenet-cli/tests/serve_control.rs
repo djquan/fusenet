@@ -86,7 +86,10 @@ async fn pausing_the_whole_queue_is_status_true_and_the_header_and_a_restart_fol
     }
     let paused = queue(&serve).await;
     assert!(paused.get("queue").get("paused").bool());
-    assert!(paused.get("queue").get("paused_all").bool());
+    assert!(
+        !paused.get("queue").get("paused_all").bool(),
+        "4.5.4 says false after mode=pause (fixtures/sabnzbd-api/queue_empty.body)"
+    );
     assert_eq!(paused.get("queue").get("status").str(), "Paused");
     assert_eq!(
         slot(&paused, &id).get("status").str(),
@@ -222,7 +225,7 @@ async fn a_queue_delete_removes_what_it_names_and_says_which_and_a_stranger_remo
     .await;
     assert!(answer.get("status").bool(), "{}", raw(&answer));
     assert_eq!(ids(&answer), [b.as_str(), c.as_str()]);
-    assert_eq!(order(&serve).await, [d.clone()]);
+    assert_eq!(order(&serve).await, std::slice::from_ref(&d));
 
     let answer = act(
         &serve,
@@ -240,7 +243,7 @@ async fn a_queue_delete_removes_what_it_names_and_says_which_and_a_stranger_remo
             r#"{"status":false,"error":"expects one parameter"}"#
         ))
     );
-    assert_eq!(order(&serve).await, [d.clone()]);
+    assert_eq!(order(&serve).await, std::slice::from_ref(&d));
 }
 
 /// A job that is Failed in history with no news server: its link was refused at once.
@@ -296,7 +299,7 @@ async fn a_history_delete_archives_by_default_and_deletes_for_good_with_archive_
     assert!(!history_ids(&serve, "").await.contains(&hidden));
     assert_eq!(
         history_ids(&serve, "archive=1").await,
-        [hidden.clone()],
+        std::slice::from_ref(&hidden),
         "no archive parameter archives"
     );
 
@@ -307,7 +310,10 @@ async fn a_history_delete_archives_by_default_and_deletes_for_good_with_archive_
     .await;
     assert_eq!(raw(&answer), raw(&Json::parse(r#"{"status":true}"#)));
     assert!(!history_ids(&serve, "").await.contains(&gone));
-    assert_eq!(history_ids(&serve, "archive=1").await, [hidden.clone()]);
+    assert_eq!(
+        history_ids(&serve, "archive=1").await,
+        std::slice::from_ref(&hidden)
+    );
 
     let answer = act(
         &serve,
@@ -357,6 +363,6 @@ async fn only_the_full_key_may_change_the_queue() {
             assert_eq!(response.status, 403, "{query} with {label}");
         }
     }
-    assert_eq!(order(&serve).await, [id.clone()]);
+    assert_eq!(order(&serve).await, std::slice::from_ref(&id));
     assert!(!queue(&serve).await.get("queue").get("paused").bool());
 }

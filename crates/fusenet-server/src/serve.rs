@@ -235,7 +235,17 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     seed_default_categories(&store, &writer).await?;
     let dispatcher = start_dispatcher(&store, &live).await?;
 
-    let app = AppState::new(Arc::clone(&live), store.clone(), writer.clone(), startup);
+    let app = AppState::new(
+        Arc::clone(&live),
+        store.clone(),
+        writer.clone(),
+        dispatcher.clone(),
+        startup,
+    );
+    let grabbing = app.adder().grabber().resume_grabs().await?;
+    if grabbing > 0 {
+        tracing::info!(grabbing, "links that were being fetched are fetched again");
+    }
     announce_setup(&app, &logs, listen).await?;
 
     let router = Router::new(

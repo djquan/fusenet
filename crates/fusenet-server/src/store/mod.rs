@@ -165,6 +165,16 @@ impl Store {
             .await
     }
 
+    /// How many jobs that are not finished run before this one. A job that is not there has
+    /// none before it, so a caller that needs to tell reads the job first.
+    pub async fn queue_index(&self, id: &NzoId) -> Result<u64, StoreError> {
+        let id = id.clone();
+        self.inner
+            .readers
+            .read(move |conn| job::queue_index(conn, &id))
+            .await
+    }
+
     /// Whether any job, in any stage and archived or not, has this NZB. A work directory that no
     /// job has is an orphan.
     pub async fn has_content(&self, content: &JobId) -> Result<bool, StoreError> {

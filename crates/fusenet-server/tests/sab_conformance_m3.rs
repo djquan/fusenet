@@ -380,7 +380,7 @@ impl Rig {
                         )
                         .await,
                 ),
-                Need::FullStatus { .. } => panic!("not an M3 fixture"),
+                Need::FullStatus { .. } | Need::Act(_) => panic!("not an M3 fixture"),
             },
         };
         Response {

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use super::sab::{DiskSpace, StatusInput, Warning, WarningKind};
 use crate::app::AppState;
+use crate::domain::dispatch::pause_over;
 use crate::domain::{PauseReason, Timestamp};
 use crate::settings::Dirs;
 use crate::store::WarningRow;
@@ -26,7 +27,8 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
     let (download_disk, complete_disk) = disks.unwrap_or_default();
     let now = Timestamp::now();
     let pause = pause.unwrap_or_default();
-    let paused = pause.has(PauseReason::User);
+    // A timed pause that has run out is over, whether or not the dispatcher has taken it off yet.
+    let paused = pause.has(PauseReason::User) && !pause_over(&pause, now);
     StatusInput {
         uptime: app.startup().started.elapsed(),
         pid: std::process::id(),

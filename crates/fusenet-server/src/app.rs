@@ -9,6 +9,7 @@ use fusenet_config::UrlBase;
 
 use crate::add::{Adder, Wake};
 use crate::config_writer::ConfigWriter;
+use crate::dispatch::Dispatcher;
 use crate::domain::Timestamp;
 use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
@@ -43,8 +44,8 @@ struct Inner {
     live: Arc<Live>,
     store: Store,
     adder: Adder,
-    wake: Wake,
     writer: ConfigWriter,
+    dispatcher: Dispatcher,
     hasher: Hasher,
     logins: Mutex<LoginThrottle>,
     failures: Mutex<FailureLog>,
@@ -56,15 +57,24 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppState {
-    pub fn new(live: Arc<Live>, store: Store, writer: ConfigWriter, startup: Startup) -> Self {
+    /// The state of a running server. The add path wakes `dispatcher` when a job can run.
+    pub fn new(
+        live: Arc<Live>,
+        store: Store,
+        writer: ConfigWriter,
+        dispatcher: Dispatcher,
+        startup: Startup,
+    ) -> Self {
         let wake = Wake::new();
+        let woken = dispatcher.clone();
+        wake.set(Arc::new(move || woken.wake()));
         Self {
             inner: Arc::new(Inner {
-                adder: Adder::new(store.clone(), Arc::clone(&live), wake.clone()),
-                wake,
+                adder: Adder::new(store.clone(), Arc::clone(&live), wake),
                 live,
                 store,
                 writer,
+                dispatcher,
                 hasher: Hasher::default(),
                 logins: Mutex::default(),
                 failures: Mutex::default(),
@@ -91,9 +101,9 @@ impl AppState {
         &self.inner.adder
     }
 
-    /// What the add path calls when a job can run. The dispatcher sets it once it exists.
-    pub fn wake(&self) -> &Wake {
-        &self.inner.wake
+    /// The dispatcher: what the queue and history actions ask, and the live snapshot they read.
+    pub fn dispatcher(&self) -> &Dispatcher {
+        &self.inner.dispatcher
     }
 
     pub fn writer(&self) -> &ConfigWriter {

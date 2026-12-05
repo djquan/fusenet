@@ -1,8 +1,9 @@
 //! The typed request: which mode a caller asked for, with its parameters read once.
 
+use super::act::{self, Action};
 use super::error::SabError;
 use super::history::HistoryRequest;
-use super::params::{SabParams, is_integer};
+use super::params::SabParams;
 use super::queue::QueueQuery;
 use crate::add::Wanted;
 
@@ -34,27 +35,25 @@ pub enum SabRequest {
     Queue(QueueQuery),
     /// `history` with no action: the list.
     History(HistoryRequest),
+    /// A change to the queue or the history.
+    Act(Action),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
 }
 
-/// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them lists
-/// the queue, as in SABnzbd.
-const QUEUE_ACTIONS: [&str; 9] = [
-    "delete",
+/// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them and
+/// none of the four it does lists the queue, as in SABnzbd.
+const QUEUE_ACTIONS: [&str; 5] = [
     "delete_nzf",
     "rename",
     "change_complete_action",
     "purge",
-    "pause",
-    "resume",
-    "priority",
     "sort",
 ];
 
-/// The actions of `mode=history` this build does not answer yet.
-const HISTORY_ACTIONS: [&str; 2] = ["delete", "mark_as_completed"];
+/// The actions of `mode=history` this build does not answer yet. `delete` it does.
+const HISTORY_ACTIONS: [&str; 1] = ["mark_as_completed"];
 
 /// The actions of `mode=status`. Any other name is `fullstatus`.
 const STATUS_ACTIONS: [&str; 5] = [
@@ -93,11 +92,16 @@ impl SabRequest {
                 },
                 None => Self::Error(SabError::NoValue),
             },
-            "queue" if params.name() == "priority" => Self::Error(queue_priority(params)),
-            "queue" if QUEUE_ACTIONS.contains(&params.name()) => {
-                Self::Error(SabError::NotImplemented)
-            }
-            "queue" => Self::Queue(QueueQuery::parse(params)),
+            "pause" => Self::Act(Action::PauseAll),
+            "resume" => Self::Act(Action::ResumeAll),
+            "queue" => match act::of_queue(params) {
+                Some(acted) => Self::acted(acted),
+                None if QUEUE_ACTIONS.contains(&params.name()) => {
+                    Self::Error(SabError::NotImplemented)
+                }
+                None => Self::Queue(QueueQuery::parse(params)),
+            },
+            "history" if params.name() == "delete" => Self::acted(act::history_delete(params)),
             "history" if HISTORY_ACTIONS.contains(&params.name()) => {
                 Self::Error(SabError::NotImplemented)
             }
@@ -106,23 +110,13 @@ impl SabRequest {
         }
     }
 
+    fn acted(action: Result<Action, SabError>) -> Self {
+        action.map_or_else(Self::Error, Self::Act)
+    }
+
     fn full_status(params: &SabParams<'_>) -> Self {
         Self::FullStatus {
             skip_dashboard: params.flag("skip_dashboard"),
         }
-    }
-}
-
-/// `_api_queue_priority` (`api.py:241`) checks its parameters before it looks at a job. With ids
-/// and a priority that is not an integer it says so; with either missing it wants two. A good
-/// pair goes on to the queue, which is not built yet.
-fn queue_priority(params: &SabParams<'_>) -> SabError {
-    let has_ids = params
-        .text("value")
-        .is_some_and(|ids| ids.split(',').any(|id| !id.trim().is_empty()));
-    match (has_ids, params.text("value2")) {
-        (true, Some(priority)) if is_integer(priority) => SabError::NotImplemented,
-        (true, Some(_)) => SabError::ExpectsInteger,
-        _ => SabError::ExpectsTwoParameters,
     }
 }

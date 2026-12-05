@@ -9,7 +9,8 @@ use axum::http::StatusCode;
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::{KeyLevel, Presented};
 use fusenet_server::http::sab::{
-    Access, Denial, Output, SabAnswer, SabError, SabParams, SabRequest, authorize, required_access,
+    Access, Action, Denial, Output, SabAnswer, SabError, SabParams, SabRequest, authorize,
+    required_access,
 };
 
 use sab_support::{Keys, World};
@@ -416,7 +417,6 @@ mod parameters {
             "mode=queue&name=delete&value=all",
             "mode=history&name=delete&value=all",
             "mode=addlocalfile&name=/x.nzb",
-            "mode=pause",
             "mode=config&name=speedlimit&value=50",
         ] {
             assert_eq!(
@@ -429,21 +429,26 @@ mod parameters {
 
     /// `_api_queue_priority` (`api.py:241`): with ids and a priority, a priority that is not an
     /// integer is refused before any job is looked at; with either missing it wants two
-    /// parameters. A good one goes on to the queue, which is not built yet.
+    /// parameters. A good one is a priority to set.
     #[test]
     fn a_queue_priority_that_is_not_an_integer_is_refused_before_the_queue_is_read() {
         let integer = SabRequest::Error(SabError::ExpectsInteger);
         let two = SabRequest::Error(SabError::ExpectsTwoParameters);
-        let later = SabRequest::Error(SabError::NotImplemented);
+        let set = |priority| {
+            SabRequest::Act(Action::SetPriority {
+                ids: vec!["a".to_owned()],
+                priority,
+            })
+        };
         for (query, expected) in [
             (
                 "mode=queue&name=priority&value=SABnzbd_nzo_tkyrysbl&value2=high",
                 &integer,
             ),
             ("mode=queue&name=priority&value=a,b&value2=1.5", &integer),
-            ("mode=queue&name=priority&value=a&value2=%201", &later),
-            ("mode=queue&name=priority&value=a&value2=-100", &later),
-            ("mode=queue&name=priority&value=a&value2=%2B2", &later),
+            ("mode=queue&name=priority&value=a&value2=%201", &set(1)),
+            ("mode=queue&name=priority&value=a&value2=-100", &set(-100)),
+            ("mode=queue&name=priority&value=a&value2=%2B2", &set(2)),
             ("mode=queue&name=priority&value=a", &two),
             ("mode=queue&name=priority&value=a&value2=", &two),
             ("mode=queue&name=priority&value2=1", &two),

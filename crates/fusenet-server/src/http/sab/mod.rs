@@ -11,7 +11,7 @@
 //!                                                ▼
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
-//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl
+//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  Act
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -21,8 +21,9 @@
 //! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
-//! [`history::answer`], or the add of `crate::add`.
+//! [`history::answer`], the add of `crate::add`, or the answer of [`act`].
 
+pub mod act;
 pub mod add;
 pub mod config;
 pub mod format;
@@ -48,6 +49,7 @@ use crate::http::body::Params;
 use crate::http::key::{Credentials, KeyLevel, Presented};
 
 pub use access::{Access, Denial, authorize, required_access, reveals_secrets};
+pub use act::Action;
 pub use error::SabError;
 pub use history::{HistoryRequest, HistoryView, Totals};
 pub use live::{JobProgress, LiveProgress};
@@ -95,6 +97,8 @@ pub enum Need {
     AddFile(Wanted),
     /// `addurl`: the link.
     AddUrl { url: String, wanted: Wanted },
+    /// A change to the queue or the history, which the dispatcher makes.
+    Act(Action),
 }
 
 /// What a request comes to once its key is checked.
@@ -142,5 +146,6 @@ pub fn plan(
         SabRequest::History(request) => return need(Need::History(request)),
         SabRequest::AddFile(wanted) => return need(Need::AddFile(wanted)),
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
+        SabRequest::Act(action) => return need(Need::Act(action)),
     })
 }
