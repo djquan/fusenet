@@ -66,6 +66,7 @@ async fn read_commands<R: AsyncRead + Unpin>(
     mut reader: BufReader<R>,
     commands: mpsc::Sender<Command>,
     unanswered: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 ) {
     loop {
         let mut line = Vec::new();
@@ -80,6 +81,13 @@ async fn read_commands<R: AsyncRead + Unpin>(
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         let line = String::from_utf8_lossy(line).into_owned();
         unanswered.fetch_add(1, Ordering::SeqCst);
+        if line
+            .split_whitespace()
+            .next()
+            .is_some_and(|keyword| keyword.eq_ignore_ascii_case("BODY"))
+        {
+            shared.record(|stats| stats.bodies_read += 1);
+        }
         if commands.send(Command { line, arrived }).await.is_err() {
             return;
         }
@@ -117,6 +125,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(stream: S, sh
         BufReader::new(reader),
         sender,
         Arc::clone(&unanswered),
+        Arc::clone(&shared),
     )));
     let mut session = Session {
         commands,

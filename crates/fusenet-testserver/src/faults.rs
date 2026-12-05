@@ -101,6 +101,9 @@ pub struct Stats {
     pub group_commands: u64,
     /// `BODY` requests per message-id, whatever the answer was.
     pub bodies: HashMap<String, u64>,
+    /// `BODY` commands read off the socket, counted as they arrive and before the server gets
+    /// to them: the requests a pipelining client sent behind one the server holds count here.
+    pub bodies_read: u64,
     /// Bytes of `BODY` answers written after their status line: the article, dot-stuffed, and
     /// its terminating line, or the part of it a fault lets out.
     pub body_bytes: u64,
