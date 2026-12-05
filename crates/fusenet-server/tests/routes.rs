@@ -13,7 +13,6 @@ use support::fixtures;
 use support::net::{dial, get};
 use support::rawhttp::{RawRequest, RawResponse};
 use support::server::{FEED_KEY, FULL_KEY, NZB_KEY, route, send, start};
-use support::shape::{self, Mode, Response};
 
 const BASE: &str = "/fusenet";
 
@@ -29,12 +28,10 @@ enum Expect {
     Route(&'static str, u8),
     /// Row 9, answered by the router.
     Ping,
-    /// Row 4, answered by the router: SABnzbd's "not implemented".
-    NotImplemented,
     NotFound,
     MethodNotAllowed,
 }
-use Expect::{MethodNotAllowed, NotFound, NotImplemented, Ping, Route};
+use Expect::{MethodNotAllowed, NotFound, Ping, Route};
 
 type Headers = &'static [(&'static str, &'static str)];
 
@@ -92,14 +89,14 @@ const TABLE: &[Row] = &[
         &[("X-Api-Key", FULL_KEY)],
         Route("prowlarr-meta", 3),
     ),
-    // 4
+    // 4: SABnzbd's, so that its key check applies to a request with no mode.
     (
         "GET",
         "/api?apikey=k&output=json",
         NO_HEADERS,
-        NotImplemented,
+        Route("sab", 4),
     ),
-    ("POST", "/sabnzbd/api?foo=bar", NO_HEADERS, NotImplemented),
+    ("POST", "/sabnzbd/api?foo=bar", NO_HEADERS, Route("sab", 4)),
     // 5
     (
         "GET",
@@ -305,18 +302,6 @@ fn assert_reaches(method: &str, res: &RawResponse, expect: Expect, what: &str) {
             };
             assert_eq!(res.text(), body, "{what}");
         }
-        NotImplemented => {
-            assert_eq!(res.status, 200, "{what}");
-            assert_eq!(res.header("x-route"), None, "{what}: a handler answered");
-            assert_eq!(
-                (res.header("content-type"), res.text().as_str()),
-                (
-                    Some("application/json;charset=UTF-8"),
-                    r#"{"status":false,"error":"not implemented"}"#
-                ),
-                "{what}"
-            );
-        }
         NotFound => {
             assert_eq!(res.status, 404, "{what}");
             assert_eq!(res.header("x-route"), None, "{what}: a handler answered");
@@ -471,20 +456,16 @@ async fn every_recorded_sabnzbd_request_reaches_the_sabnzbd_family() {
                 .to_raw()
                 .with_target_prefix(prefix);
             let res = send(server.addr, &raw).await;
-            if f.name == "err_no_mode" {
-                assert_reaches(&raw.method, &res, NotImplemented, &f.name);
-                *by_row.entry(4).or_insert(0) += 1;
-            } else {
-                assert_eq!(
-                    route(&res),
-                    ("sab".to_owned(), "1".to_owned()),
-                    "base {base:?} prefix {prefix:?}: {} {} {}",
-                    f.name,
-                    raw.method,
-                    raw.target
-                );
-                *by_row.entry(1).or_insert(0) += 1;
-            }
+            let row = if f.name == "err_no_mode" { 4 } else { 1 };
+            assert_eq!(
+                route(&res),
+                ("sab".to_owned(), row.to_string()),
+                "base {base:?} prefix {prefix:?}: {} {} {}",
+                f.name,
+                raw.method,
+                raw.target
+            );
+            *by_row.entry(row).or_insert(0) += 1;
             routed += 1;
         }
     }
@@ -521,23 +502,6 @@ async fn every_recorded_upload_is_read_and_staged_before_the_handler_sees_it() {
         0,
         "a staged file outlived its request"
     );
-}
-
-#[tokio::test]
-async fn the_row_4_answer_has_the_shape_of_the_recorded_one() {
-    let all = fixtures::load_all().unwrap();
-    let fixture = all.iter().find(|f| f.name == "err_no_mode").unwrap();
-    let server = start("").await;
-    let raw = curl::parse(&fixture.request).unwrap().to_raw();
-    let res = send(server.addr, &raw).await;
-    let actual = Response {
-        status: res.status,
-        content_type: res.header("content-type").map(str::to_owned),
-        body: res.body.clone(),
-        body_not_recorded: false,
-    };
-    let problems = shape::compare(&fixture.response, &actual, Mode::Exact);
-    assert!(problems.is_empty(), "{problems:?}");
 }
 
 #[tokio::test]

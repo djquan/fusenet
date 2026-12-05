@@ -672,9 +672,9 @@ async fn merge_order_and_bodies_the_rule_does_not_read() {
     )
     .await;
     assert_eq!(route(&r), ("prowlarr-meta".into(), "3".into()));
-    // A body with a parameter but no mode or t is SABnzbd's "not implemented".
+    // A body with a parameter but no mode or t is SABnzbd's, so its key check applies.
     let r = send(a, &post("/api", Some(URLENCODED), b"output=json")).await;
-    assert_eq!(r.text(), r#"{"status":false,"error":"not implemented"}"#);
+    assert_eq!(route(&r), ("sab".into(), "4".into()));
 }
 
 async fn hold_open(addr: SocketAddr, head: String, sent: &[u8]) -> TcpStream {
