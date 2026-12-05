@@ -25,7 +25,8 @@
 # `queue_xml_withjobs`, `history_xml`, and the refusal `err_wrong_key_xml`) match with no entry: one
 # writer makes the XML of every answer from its JSON (M11). `version_xml` has no `fusenet_version`
 # beside the version, so its root is `<version>` as 4.5.4's is, where `version_json` has the key
-# (Q8). `fullstatus_xml` is the one XML recording that differs, and not by its writing.
+# (Q8). `fullstatus_xml` lists the folders of the recording's session that no job owned, and the
+# replays leave work directories that no job has for it to list.
 #
 # M11's Tier 3 fixtures (`REPLAYED_M11`) need a dispatcher and a settings file too, so the running
 # binary alone replays them, in `sab_conformance_m11.rs`, and none has an entry. `set_config_default`
@@ -68,11 +69,6 @@ mismatches = ["status: Status", "content-type: ContentType"]
 fixture = "err_hostname_check"
 reason = "4.5.4 refuses an unknown Host with 403 even when the request carries the key. fusenet checks the Host only for a request whose address is its credential (plan HP8), so the key opens the request, and mode=queue is answered with the queue. The mapping alone, which sees no headers, answers the same."
 mismatches = ["status: Status", "content-type: ContentType"]
-
-[[deviation]]
-fixture = "fullstatus_xml"
-reason = "The recording's session had folders in its incomplete folder that no job owned, and `folders` lists them. This build lists none, because it does not look for them until the orphan modes of `status` are built (M11), so `folders` has no `item`. The JSON recordings of `fullstatus` have `folders: []` and match."
-mismatches = ["/status/folders/item: MissingKey"]
 
 [[deviation]]
 fixture = "get_config"

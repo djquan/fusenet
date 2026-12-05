@@ -70,7 +70,8 @@ pub(super) fn facts<'a>(call: &Call<'a>, status: &'a StatusInput) -> Facts<'a> {
 pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) -> SabAnswer {
     match need {
         Need::FullStatus { skip_dashboard } => {
-            let status = measure::status(call.app, &call.snap.dirs).await;
+            let mut status = measure::status(call.app, &call.snap.dirs).await;
+            status.folders = measure::folders(call.app).await;
             sab::status::full_status(&facts(call, &status), level, skip_dashboard)
         }
         Need::Queue(query) => queue(call, &query).await,

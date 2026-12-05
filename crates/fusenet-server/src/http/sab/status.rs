@@ -60,6 +60,9 @@ pub struct StatusInput {
     /// The disk of the complete directory.
     pub complete_disk: DiskSpace,
     pub warnings: Vec<Warning>,
+    /// The names of the engine's work directories that no job has, which `fullstatus` lists as
+    /// `folders`, as 4.5.4 lists the folders of its download directory that no job owns.
+    pub folders: Vec<String>,
 }
 
 /// A warning as `fullstatus` and `warnings` list it.
@@ -296,7 +299,7 @@ pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: b
         logfile: "",
         weblogfile: None,
         loglevel: "1",
-        folders: Vec::new(),
+        folders: live.folders.clone(),
         configfn: facts.config_file.to_string_lossy().into_owned(),
         warnings: live.warnings.iter().map(WarningEntry::of).collect(),
         delayed_assembler: 0,

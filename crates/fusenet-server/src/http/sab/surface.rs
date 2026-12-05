@@ -3,6 +3,7 @@
 //! `http/surface.rs`.
 
 use super::edit::JobEdit;
+use super::error::SabError;
 use super::params::SabParams;
 use crate::dispatch::{HistoryBulk, Which};
 
@@ -11,6 +12,14 @@ use crate::dispatch::{HistoryBulk, Which};
 pub enum Surface {
     /// `history` `delete` with `all`, `failed` or `completed` for `value`.
     HistoryBulk(HistoryBulk),
+    /// `status` `delete_orphan`: the work directory this name is, when it is an orphan's.
+    DeleteOrphan(String),
+    /// `status` `delete_all_orphan`.
+    DeleteAllOrphans,
+    /// `status` `add_orphan`: the orphan this name is, as a job again.
+    AddOrphan(String),
+    /// `status` `add_all_orphan`.
+    AddAllOrphans,
 }
 
 /// `queue` `delete` with `all` for `value`, which is `purge` here. 4.5.4 reads `value.lower() ==
@@ -40,4 +49,24 @@ pub(super) fn history_delete_bulk(params: &SabParams<'_>, archive: bool) -> Opti
         archive,
         del_files: params.flag("del_files"),
     }))
+}
+
+/// The actions of `mode=status` that act on folders, or `None` for any other `name`, which is
+/// `fullstatus`. `delete_orphan` and `add_orphan` need a `value`, which is the name of a folder
+/// in 4.5.4's download directory and is the id of a work directory here; with none they say the
+/// item does not exist, as `_api_delete_orphan` does.
+pub(super) fn of_status(params: &SabParams<'_>) -> Option<Result<Surface, SabError>> {
+    let named = || {
+        params
+            .text("value")
+            .map(str::to_owned)
+            .ok_or(SabError::NoItem)
+    };
+    Some(match params.name() {
+        "delete_orphan" => named().map(Surface::DeleteOrphan),
+        "delete_all_orphan" => Ok(Surface::DeleteAllOrphans),
+        "add_orphan" => named().map(Surface::AddOrphan),
+        "add_all_orphan" => Ok(Surface::AddAllOrphans),
+        _ => return None,
+    })
 }
