@@ -14,7 +14,7 @@ use super::job::{self, NewJob};
 use super::meta::{self, MetaKey};
 use super::session;
 use super::{DataDirLock, StagedNzb, StoreError, nzb};
-use crate::domain::Timestamp;
+use crate::domain::{Target, Timestamp};
 
 /// The most commands one transaction takes. What is queued behind a slow commit drains in a few
 /// wakes.
@@ -47,7 +47,7 @@ pub(super) enum Command {
     },
     AddJob {
         job: Box<NewJob>,
-        reply: Reply<()>,
+        reply: Reply<Target>,
     },
     CreateSession {
         token_hash: [u8; 32],
@@ -224,9 +224,9 @@ impl Command {
             Err(StoreError::NotCommitted(why.to_owned()))
         }
         match self {
+            Self::AddJob { reply, .. } => drop(reply.send(refusal(why))),
             Self::SetMeta { reply, .. }
             | Self::DeleteMeta { reply, .. }
-            | Self::AddJob { reply, .. }
             | Self::CreateSession { reply, .. }
             | Self::TouchSession { reply, .. }
             | Self::DeleteSession { reply, .. }

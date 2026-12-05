@@ -13,25 +13,12 @@ use std::collections::BTreeMap;
 
 use axum::http::HeaderMap;
 use fusenet_server::http::body::Params;
-use fusenet_server::http::key::{Credentials, KeyLevel, KeySource, Presented};
-use fusenet_server::http::sab;
-use sab_support::World;
+use fusenet_server::http::key::Presented;
+use sab_support::{RecordedKeys, World};
 use support::curl::{self, CurlRequest};
 use support::fixtures;
-use support::replay::{self, FULL, NZB, ROTATED};
+use support::replay;
 use support::shape::Response;
-
-struct RecordedKeys;
-
-impl Credentials for RecordedKeys {
-    fn level(&self, key: &str, source: KeySource) -> Option<KeyLevel> {
-        match (key, source) {
-            (FULL | ROTATED, _) => Some(KeyLevel::Full),
-            (NZB, KeySource::Param) => Some(KeyLevel::Nzb),
-            _ => None,
-        }
-    }
-}
 
 /// What the recording's session had, so that every list that is not empty in a recording is not
 /// empty here: one news server, a category besides the default, and warnings.
@@ -68,7 +55,7 @@ fn answer(world: &World, request: &CurlRequest) -> Response {
         }
     }
     let presented = Presented::of(&RecordedKeys, params.get("apikey"), &headers);
-    let answer = sab::answer(&params, presented, &RecordedKeys, &world.facts());
+    let answer = sab_support::answer(&params, presented, &RecordedKeys, &world.facts());
     Response {
         status: answer.status().as_u16(),
         content_type: Some(answer.content_type().to_owned()),

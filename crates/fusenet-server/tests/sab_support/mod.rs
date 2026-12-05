@@ -5,13 +5,33 @@ use std::path::Path;
 use std::time::Duration;
 
 use fusenet_config::Settings;
-use fusenet_server::http::key::{Credentials, KeyLevel, KeySource};
-use fusenet_server::http::sab::{DiskSpace, Facts, StatusInput, Warning, WarningKind};
+use fusenet_server::domain::Timestamp;
+use fusenet_server::http::body::Params;
+use fusenet_server::http::key::{Credentials, KeyLevel, KeySource, Presented};
+use fusenet_server::http::sab::{
+    self, DiskSpace, Facts, Need, Plan, SabAnswer, StatusInput, Warning, WarningKind,
+};
 
 pub const FULL: &str = "0123456789abcdef0123456789abcdef";
 pub const NZB: &str = "fedcba9876543210fedcba9876543210";
 pub const FEED: &str = "feedfeedfeedfeedfeedfeedfeedfeed";
 pub const PASSWORD: &str = "hunter2";
+
+/// The full key that `config_set_apikey_rotates` made, which the XML recordings carry.
+pub const ROTATED: &str = "f9eae1f8e65743b9902492e3000457e8";
+
+/// The keys the recordings ran with: both full keys anywhere, and the NZB key as `apikey=`.
+pub struct RecordedKeys;
+
+impl Credentials for RecordedKeys {
+    fn level(&self, key: &str, source: KeySource) -> Option<KeyLevel> {
+        match (key, source) {
+            (FULL | ROTATED, _) => Some(KeyLevel::Full),
+            (NZB, KeySource::Param) => Some(KeyLevel::Nzb),
+            _ => None,
+        }
+    }
+}
 
 /// The full key anywhere, the NZB key as `apikey=` only, the feed key as `apikey=` or
 /// `X-Api-Key`: the grid of `http::key`.
@@ -93,6 +113,7 @@ impl World {
                 uptime: Duration::from_secs(4 * 60 + 9),
                 pid: 4242,
                 paused: false,
+                pause_left: None,
                 download_disk: DiskSpace {
                     free: 47_770_000_000,
                     total: 49_040_000_000,
@@ -136,5 +157,36 @@ impl World {
 impl Default for World {
     fn default() -> Self {
         Self::new(CONFIG)
+    }
+}
+
+/// The answer of a request that needs nothing of the store: what `http/api.rs` does for
+/// `fullstatus`, with the numbers the test chose. A request that needs the store panics here,
+/// because it is answered by the function of its own mode, which its own test calls.
+pub fn answer(
+    params: &Params,
+    presented: Presented,
+    credentials: &dyn Credentials,
+    facts: &Facts<'_>,
+) -> SabAnswer {
+    match sab::plan(params, presented, credentials, facts) {
+        Plan::Answer(answer) => answer,
+        Plan::Needs {
+            need: Need::FullStatus { skip_dashboard },
+            level,
+        } => sab::status::full_status(facts, level, skip_dashboard),
+        Plan::Needs {
+            need: Need::Queue(query),
+            ..
+        } => sab::queue::answer(
+            facts,
+            &query,
+            &sab::QueueView {
+                rows: &[],
+                live: &sab::LiveProgress::default(),
+                now: Timestamp::from_secs(0),
+            },
+        ),
+        Plan::Needs { need, .. } => panic!("{need:?} needs the store"),
     }
 }

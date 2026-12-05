@@ -1,7 +1,10 @@
 //! The typed request: which mode a caller asked for, with its parameters read once.
 
 use super::error::SabError;
+use super::history::HistoryRequest;
 use super::params::{SabParams, is_integer};
+use super::queue::QueueQuery;
+use crate::add::Wanted;
 
 /// A request to `/api` as far as this build answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,10 +23,38 @@ pub enum SabRequest {
     FullStatus {
         skip_dashboard: bool,
     },
+    /// `addfile`: the file is a part of the request, which the handler holds.
+    AddFile(Wanted),
+    /// `addurl` with its link.
+    AddUrl {
+        url: String,
+        wanted: Wanted,
+    },
+    /// `queue` with no action: the list.
+    Queue(QueueQuery),
+    /// `history` with no action: the list.
+    History(HistoryRequest),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
 }
+
+/// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them lists
+/// the queue, as in SABnzbd.
+const QUEUE_ACTIONS: [&str; 9] = [
+    "delete",
+    "delete_nzf",
+    "rename",
+    "change_complete_action",
+    "purge",
+    "pause",
+    "resume",
+    "priority",
+    "sort",
+];
+
+/// The actions of `mode=history` this build does not answer yet.
+const HISTORY_ACTIONS: [&str; 2] = ["delete", "mark_as_completed"];
 
 /// The actions of `mode=status`. Any other name is `fullstatus`.
 const STATUS_ACTIONS: [&str; 5] = [
@@ -50,7 +81,27 @@ impl SabRequest {
                 Self::Error(SabError::NotImplemented)
             }
             "status" => Self::full_status(params),
+            "addfile" => Self::AddFile(Wanted::from_params(params)),
+            "addurl" => match params
+                .text("name")
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+            {
+                Some(url) => Self::AddUrl {
+                    url: url.to_owned(),
+                    wanted: Wanted::from_params(params),
+                },
+                None => Self::Error(SabError::NoValue),
+            },
             "queue" if params.name() == "priority" => Self::Error(queue_priority(params)),
+            "queue" if QUEUE_ACTIONS.contains(&params.name()) => {
+                Self::Error(SabError::NotImplemented)
+            }
+            "queue" => Self::Queue(QueueQuery::parse(params)),
+            "history" if HISTORY_ACTIONS.contains(&params.name()) => {
+                Self::Error(SabError::NotImplemented)
+            }
+            "history" => Self::History(HistoryRequest::parse(params)),
             _ => Self::Error(SabError::NotImplemented),
         }
     }

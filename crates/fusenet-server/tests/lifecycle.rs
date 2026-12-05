@@ -71,6 +71,7 @@ impl Step {
                         },
                     )
                     .await
+                    .map(drop)
             }
             Self::FetchAgain => store.fetch_again(id, at(900)).await,
             Self::Submit => store.submit(id, at(20)).await,
@@ -80,7 +81,7 @@ impl Step {
             Self::BeginMoving => store.begin_moving(id, post_input()).await,
             Self::Complete => store.complete(id, completion()).await,
             Self::Fail => store.fail(id, failure(FailKind::Damaged)).await,
-            Self::Retarget => store.retarget(id, target(501)).await,
+            Self::Retarget => store.retarget(id, target(501)).await.map(drop),
             Self::SetPaused => store.set_paused(id, true).await,
             Self::SetPriority => store.set_priority(id, Priority::High).await.map(drop),
             Self::MoveJob => store.move_job(id, Place::Last).await,

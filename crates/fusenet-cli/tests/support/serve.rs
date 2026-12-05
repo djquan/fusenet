@@ -216,10 +216,21 @@ pub fn parse(raw: &[u8]) -> Resp {
     }
 }
 
-/// An address on the loopback that nothing listens on yet.
+/// An address on the loopback that nothing listens on yet, and that no other call of this process
+/// was given. Two servers that are about to start would otherwise be given the same port, because
+/// the system hands one out again as soon as it is released: the one that fails to bind exits, and
+/// its test talks to the other's server, which is gone when the other test ends.
 pub fn free_addr() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+    static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut given = GIVEN.lock().unwrap();
+        if !given.contains(&addr.port()) {
+            given.push(addr.port());
+            return addr;
+        }
+    }
 }
 
 /// What to start `fusenet serve` with.
