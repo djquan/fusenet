@@ -444,3 +444,14 @@ fn an_inline_secret_is_a_source_and_never_a_value_in_debug_output() {
     let shown = format!("{file:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
 }
+
+/// The server moves a `ConfigFile` into `spawn_blocking` and shares snapshots of `Settings`.
+#[test]
+fn the_file_and_the_settings_can_cross_threads() {
+    fn send_and_share<T: Send + Sync>() {}
+    send_and_share::<ConfigFile>();
+    send_and_share::<fusenet_config::Settings>();
+    send_and_share::<fusenet_config::Secret>();
+    send_and_share::<fusenet_config::ConfigError>();
+    send_and_share::<fusenet_config::WriteError>();
+}

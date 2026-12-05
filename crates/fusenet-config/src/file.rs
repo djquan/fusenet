@@ -28,6 +28,17 @@ pub enum SecretHome {
     SecretsFile,
 }
 
+/// Where a new value of a `[web]` secret is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Route {
+    /// `config.toml` holds it now, so the new value must replace it there.
+    Config,
+    /// Nothing holds it: `config.toml`, unless it cannot be replaced.
+    Either,
+    /// Its source gave nothing, or `secrets.toml` holds it already.
+    SecretsFile,
+}
+
 /// The engine's config, and which `[[server]]` each of its servers is.
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -72,30 +83,31 @@ impl ConfigFile {
             .ok_or_else(|| read_error(FileKind::Config, &path, io::ErrorKind::NotFound.into()))?;
         let settings = Settings::parse(&config.text)
             .map_err(|error| error.in_file(FileKind::Config, &path))?;
+        let data_dir = match &settings.web.data_dir {
+            Some(dir) => in_config_dir(&env, &path, dir).map_err(|reason| {
+                ConfigError::invalid("[web], data_dir", reason).in_file(FileKind::Config, &path)
+            })?,
+            None => config_dir(&path).to_owned(),
+        };
+        let secrets_path = data_dir.join("secrets.toml");
+        let secrets_disk = write::read(&secrets_path, true)
+            .map_err(|source| read_error(FileKind::Secrets, &secrets_path, source))?;
+        let secrets = match &secrets_disk {
+            Some(disk) => parse_secrets(&disk.text)
+                .map_err(|error| error.in_file(FileKind::Secrets, &secrets_path))?,
+            None => BTreeMap::new(),
+        };
         let mut file = Self {
             env,
             path,
             config,
-            data_dir: PathBuf::new(),
-            secrets_path: PathBuf::new(),
-            secrets_disk: None,
-            secrets: BTreeMap::new(),
-            warnings: Vec::new(),
             settings,
+            data_dir,
+            secrets_path,
+            secrets_disk,
+            secrets,
+            warnings: Vec::new(),
         };
-        file.data_dir = match &file.settings.web.data_dir {
-            Some(dir) => file
-                .path_in_file(dir)
-                .map_err(|reason| file.invalid("[web], data_dir", reason))?,
-            None => file.config_dir().to_owned(),
-        };
-        file.secrets_path = file.data_dir.join("secrets.toml");
-        file.secrets_disk = write::read(&file.secrets_path, true)
-            .map_err(|source| read_error(FileKind::Secrets, &file.secrets_path, source))?;
-        if let Some(disk) = &file.secrets_disk {
-            file.secrets = parse_secrets(&disk.text)
-                .map_err(|error| error.in_file(FileKind::Secrets, &file.secrets_path))?;
-        }
         file.warnings = file.warn_about_modes();
         Ok(file)
     }
@@ -144,17 +156,10 @@ impl ConfigFile {
         &self.warnings
     }
 
-    fn config_dir(&self) -> &Path {
-        match self.path.parent() {
-            Some(dir) if !dir.as_os_str().is_empty() => dir,
-            _ => Path::new("."),
-        }
-    }
-
     /// A path the file wrote: `~` is the home directory, and a relative path is relative to the
     /// config file.
     pub fn path_in_file(&self, path: &Path) -> Result<PathBuf, String> {
-        Ok(self.config_dir().join(self.env.expand(path)?))
+        in_config_dir(&self.env, &self.path, path)
     }
 
     fn invalid(&self, at: &str, reason: String) -> ConfigError {
@@ -327,11 +332,6 @@ impl ConfigFile {
         &mut self,
         items: Vec<(WebSecret, Secret)>,
     ) -> Result<Vec<(WebSecret, SecretHome)>, WriteError> {
-        enum Route {
-            Config,
-            Either,
-            SecretsFile,
-        }
         let mut routed = Vec::new();
         for (which, secret) in items {
             if which == WebSecret::PasswordHash {
@@ -339,61 +339,30 @@ impl ConfigFile {
                     WriteError::Invalid(ConfigError::invalid("[web]", message))
                 })?;
             }
-            let key = which.key();
-            let held_elsewhere = self.secrets.contains_key(&which);
-            let route = match self.settings.web.secret(which) {
-                Some(SecretSource::Inline(_)) => Route::Config,
-                Some(SecretSource::Env(name)) => {
-                    if self.web_secret(which).map_err(WriteError::Read)?.is_some() {
-                        return Err(WriteError::FromEnv {
-                            key,
-                            variable: name.clone(),
-                        });
-                    }
-                    Route::SecretsFile
-                }
-                Some(SecretSource::File(file)) => {
-                    if self.web_secret(which).map_err(WriteError::Read)?.is_some() {
-                        return Err(WriteError::FromFile {
-                            key,
-                            path: self.path_in_file(file).unwrap_or_else(|_| file.clone()),
-                        });
-                    }
-                    Route::SecretsFile
-                }
-                None if held_elsewhere => Route::SecretsFile,
-                None => Route::Either,
-            };
-            routed.push((which, secret, route));
+            routed.push((which, secret, self.route(which)?));
         }
+        let (for_config, mut for_secrets): (Vec<_>, Vec<_>) = routed
+            .into_iter()
+            .partition(|(_, _, route)| *route != Route::SecretsFile);
         let mut homes = Vec::new();
-        let in_config: Vec<&(WebSecret, Secret, Route)> = routed
-            .iter()
-            .filter(|(_, _, route)| matches!(route, Route::Config | Route::Either))
-            .collect();
-        let mut to_secrets: Vec<(WebSecret, Secret)> = routed
-            .iter()
-            .filter(|(_, _, route)| matches!(route, Route::SecretsFile))
-            .map(|(which, secret, _)| (*which, secret.clone()))
-            .collect();
-        if !in_config.is_empty() {
+        if !for_config.is_empty() {
             let result = self.edit(|document| {
-                for (which, secret, _) in &in_config {
+                for (which, secret, _) in &for_config {
                     set_in_table(document, "web", which.key(), secret.expose());
                 }
             });
             match result {
                 Ok(()) => homes.extend(
-                    in_config
+                    for_config
                         .iter()
-                        .map(|(which, _, _)| (*which, SecretHome::Config)),
+                        .map(|(which, ..)| (*which, SecretHome::Config)),
                 ),
                 Err(
                     error @ (WriteError::DirNotWritable { .. } | WriteError::MountPoint { .. }),
                 ) => {
-                    if let Some((which, _, _)) = in_config
+                    if let Some((which, ..)) = for_config
                         .iter()
-                        .find(|(_, _, route)| matches!(route, Route::Config))
+                        .find(|(.., route)| *route == Route::Config)
                     {
                         return Err(WriteError::HeldByConfig {
                             key: which.key(),
@@ -401,24 +370,57 @@ impl ConfigFile {
                             source: Box::new(error),
                         });
                     }
-                    to_secrets.extend(
-                        in_config
-                            .iter()
-                            .map(|(which, secret, _)| (*which, secret.clone())),
-                    );
+                    for_secrets.extend(for_config);
                 }
                 Err(error) => return Err(error),
             }
         }
-        if !to_secrets.is_empty() {
-            self.write_secrets(&to_secrets)?;
+        if !for_secrets.is_empty() {
+            let items: Vec<(WebSecret, Secret)> = for_secrets
+                .into_iter()
+                .map(|(which, secret, _)| (which, secret))
+                .collect();
+            self.write_secrets(&items)?;
             homes.extend(
-                to_secrets
+                items
                     .iter()
                     .map(|(which, _)| (*which, SecretHome::SecretsFile)),
             );
         }
         Ok(homes)
+    }
+
+    /// Where a new value for `which` goes, or why it cannot be changed.
+    fn route(&self, which: WebSecret) -> Result<Route, WriteError> {
+        let key = which.key();
+        let given = || {
+            self.web_secret(which)
+                .map(|found| found.is_some())
+                .map_err(WriteError::Read)
+        };
+        Ok(match self.settings.web.secret(which) {
+            Some(SecretSource::Inline(_)) => Route::Config,
+            Some(SecretSource::Env(variable)) => {
+                if given()? {
+                    return Err(WriteError::FromEnv {
+                        key,
+                        variable: variable.clone(),
+                    });
+                }
+                Route::SecretsFile
+            }
+            Some(SecretSource::File(file)) => {
+                if given()? {
+                    return Err(WriteError::FromFile {
+                        key,
+                        path: self.path_in_file(file).unwrap_or_else(|_| file.clone()),
+                    });
+                }
+                Route::SecretsFile
+            }
+            None if self.secrets.contains_key(&which) => Route::SecretsFile,
+            None => Route::Either,
+        })
     }
 
     fn write_secrets(&mut self, items: &[(WebSecret, Secret)]) -> Result<(), WriteError> {
@@ -509,6 +511,17 @@ impl ConfigFile {
         }
         warnings
     }
+}
+
+fn config_dir(config: &Path) -> &Path {
+    match config.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+fn in_config_dir(env: &Env, config: &Path, path: &Path) -> Result<PathBuf, String> {
+    Ok(config_dir(config).join(env.expand(path)?))
 }
 
 /// Sets `[table] key = "text"` in `document`, making the table if it is missing and keeping

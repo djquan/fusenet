@@ -320,15 +320,13 @@ fn source(
     env: Option<String>,
     file: Option<String>,
 ) -> Result<Option<SecretSource>, ConfigError> {
-    let given: Vec<(String, &Option<String>)> = vec![
-        (key.to_owned(), &inline),
-        (format!("{key}_env"), &env),
-        (format!("{key}_file"), &file),
-    ]
-    .into_iter()
-    .filter(|(_, text)| text.is_some())
-    .collect();
-    if let [(first, _), (second, _), ..] = given.as_slice() {
+    let names = [key.to_owned(), format!("{key}_env"), format!("{key}_file")];
+    let given: Vec<&String> = names
+        .iter()
+        .zip([&inline, &env, &file])
+        .filter_map(|(name, text)| text.as_ref().map(|_| name))
+        .collect();
+    if let [first, second, ..] = given.as_slice() {
         return refuse(
             table,
             format!("`{first}` and `{second}` are both set; choose one"),
@@ -336,21 +334,17 @@ fn source(
     }
     Ok(match (inline, env, file) {
         (Some(inline), _, _) => Some(SecretSource::Inline(Secret::new(inline))),
-        (_, Some(name), _) => {
-            if name.is_empty() {
-                return refuse(
-                    table,
-                    format!("`{key}_env` is empty; name an environment variable"),
-                );
-            }
-            Some(SecretSource::Env(name))
+        (_, Some(name), _) if name.is_empty() => {
+            return refuse(
+                table,
+                format!("`{key}_env` is empty; name an environment variable"),
+            );
         }
-        (_, _, Some(path)) => {
-            if path.is_empty() {
-                return refuse(table, format!("`{key}_file` is empty; name a file"));
-            }
-            Some(SecretSource::File(PathBuf::from(path)))
+        (_, Some(name), _) => Some(SecretSource::Env(name)),
+        (_, _, Some(path)) if path.is_empty() => {
+            return refuse(table, format!("`{key}_file` is empty; name a file"));
         }
+        (_, _, Some(path)) => Some(SecretSource::File(PathBuf::from(path))),
         (None, None, None) => None,
     })
 }
@@ -485,52 +479,46 @@ fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
         Some(text) => Some(value(TABLE, "public_url", text.parse::<HttpUrl>())?),
         None => None,
     };
-    let mut keys = Vec::new();
-    for (which, inline, env, file) in [
-        (
-            WebSecret::ApiKey,
-            raw.api_key,
-            raw.api_key_env,
-            raw.api_key_file,
-        ),
-        (
-            WebSecret::NzbKey,
-            raw.nzb_key,
-            raw.nzb_key_env,
-            raw.nzb_key_file,
-        ),
-        (
-            WebSecret::FeedKey,
-            raw.feed_key,
-            raw.feed_key_env,
-            raw.feed_key_file,
-        ),
-        (
-            WebSecret::ProwlarrApiKey,
-            raw.prowlarr_api_key,
-            raw.prowlarr_api_key_env,
-            raw.prowlarr_api_key_file,
-        ),
-        (
-            WebSecret::PasswordHash,
-            raw.password_hash,
-            raw.password_hash_env,
-            raw.password_hash_file,
-        ),
-    ] {
-        if let Some(hash) = set(inline.clone()).filter(|_| which == WebSecret::PasswordHash) {
-            check_password_hash(&hash).or_else(|message| refuse(TABLE, message))?;
-        }
-        keys.push(source(TABLE, which.key(), set(inline), env, file)?);
-    }
-    let mut keys = keys.into_iter();
-    let (api_key, nzb_key, feed_key, prowlarr_api_key, password_hash) = (
-        keys.next().flatten(),
-        keys.next().flatten(),
-        keys.next().flatten(),
-        keys.next().flatten(),
-        keys.next().flatten(),
-    );
+    let web_secret =
+        |which: WebSecret, inline: Option<String>, env: Option<String>, file: Option<String>| {
+            let inline = set(inline);
+            if which == WebSecret::PasswordHash
+                && let Some(hash) = &inline
+            {
+                check_password_hash(hash).or_else(|message| refuse(TABLE, message))?;
+            }
+            source(TABLE, which.key(), inline, env, file)
+        };
+    let api_key = web_secret(
+        WebSecret::ApiKey,
+        raw.api_key,
+        raw.api_key_env,
+        raw.api_key_file,
+    )?;
+    let nzb_key = web_secret(
+        WebSecret::NzbKey,
+        raw.nzb_key,
+        raw.nzb_key_env,
+        raw.nzb_key_file,
+    )?;
+    let feed_key = web_secret(
+        WebSecret::FeedKey,
+        raw.feed_key,
+        raw.feed_key_env,
+        raw.feed_key_file,
+    )?;
+    let prowlarr_api_key = web_secret(
+        WebSecret::ProwlarrApiKey,
+        raw.prowlarr_api_key,
+        raw.prowlarr_api_key_env,
+        raw.prowlarr_api_key_file,
+    )?;
+    let password_hash = web_secret(
+        WebSecret::PasswordHash,
+        raw.password_hash,
+        raw.password_hash_env,
+        raw.password_hash_file,
+    )?;
     let auth = match raw.auth {
         Some(text) => AuthMode::choose("auth", &text).or_else(|message| refuse(TABLE, message))?,
         None => AuthMode::default(),
