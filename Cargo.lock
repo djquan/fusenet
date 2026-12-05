@@ -733,9 +733,12 @@ dependencies = [
 name = "fusenet-testserver"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "fusenet-newznab",
  "fusenet-nzb",
  "fusenet-yenc",
  "rustls",
+ "serde_urlencoded",
  "sha2",
  "tokio",
  "tokio-rustls",

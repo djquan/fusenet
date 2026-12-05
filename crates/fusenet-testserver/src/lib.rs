@@ -8,6 +8,7 @@
 
 mod dead;
 mod faults;
+mod indexer;
 mod server;
 mod session;
 mod source;
@@ -17,6 +18,10 @@ mod tls;
 
 pub use dead::DeadAddress;
 pub use faults::{BODY_ORDER_LIMIT, CONNECTION_TIMES_LIMIT, Faults, Stats};
+pub use indexer::{
+    ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed, Release, SeenKind,
+    SeenRequest, Takedown, dated_episodes, full_caps,
+};
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};
 pub use tls::test_ca_der;
