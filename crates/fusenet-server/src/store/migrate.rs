@@ -335,4 +335,18 @@ mod tests {
         assert!(!names(&conn, "table").contains(&"half".to_owned()));
         assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
     }
+
+    #[test]
+    fn a_backups_dir_an_older_run_left_looser_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("migrate-backups-mode");
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        migrate(&mut conn, &[V1, V2], &backups).unwrap();
+        let mode = std::fs::metadata(&backups).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
 }
