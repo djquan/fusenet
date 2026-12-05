@@ -144,6 +144,16 @@ fn every_move() -> Vec<Case> {
             from: |row| queued(row) && !in_server_step(row),
         },
         Case {
+            name: "rename",
+            run: |row| row.rename("Other.Name".into(), None),
+            from: |row| !row.in_history(),
+        },
+        Case {
+            name: "set_category",
+            run: |row| row.set_category(CategoryName::new("movies").unwrap(), Pp::Repair),
+            from: |row| !row.in_history(),
+        },
+        Case {
             name: "set_pp",
             run: |row| row.set_pp(Pp::Repair),
             from: |row| !row.in_history(),
@@ -221,6 +231,48 @@ fn a_move_that_lands_leaves_a_job_the_table_can_hold() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_rename_sets_the_name_and_the_passwords_only_when_it_has_some() {
+    for row in [grabbing(1), waiting(2), active(3)] {
+        let mut kept = row.clone();
+        kept.rename("Other.Name".into(), None).unwrap();
+        let mut expected = row.clone();
+        expected.name = "Other.Name".into();
+        assert_eq!(kept, expected, "no passwords given keeps the job's");
+
+        let mut replaced = row.clone();
+        replaced
+            .rename("Other.Name".into(), Some(vec!["new".into()]))
+            .unwrap();
+        expected.passwords = vec!["new".into()];
+        assert_eq!(replaced, expected);
+
+        let mut cleared = row.clone();
+        cleared
+            .rename("Other.Name".into(), Some(Vec::new()))
+            .unwrap();
+        expected.passwords = Vec::new();
+        assert_eq!(
+            cleared, expected,
+            "an empty list is a list: the passwords go"
+        );
+    }
+}
+
+#[test]
+fn a_category_change_sets_the_category_and_the_pp_and_nothing_else() {
+    for row in [grabbing(1), waiting(2), active(3)] {
+        let mut changed = row.clone();
+        changed
+            .set_category(CategoryName::new("movies").unwrap(), Pp::Download)
+            .unwrap();
+        let mut expected = row.clone();
+        expected.category = CategoryName::new("movies").unwrap();
+        expected.pp = Pp::Download;
+        assert_eq!(changed, expected);
     }
 }
 

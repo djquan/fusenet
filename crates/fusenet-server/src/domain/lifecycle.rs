@@ -21,8 +21,8 @@
 use std::path::PathBuf;
 
 use super::{
-    FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput, PostStep, Pp,
-    Priority, QueueState, Report, Target, Timestamp,
+    CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput,
+    PostStep, Pp, Priority, QueueState, Report, Target, Timestamp,
 };
 
 /// A move the job's stage does not allow. The job is as it was.
@@ -306,6 +306,16 @@ impl JobRow {
         }
         self.position = position;
         Ok(())
+    }
+
+    /// Changes the job's name and, when `passwords` is given, the passwords it tries.
+    pub fn rename(&mut self, _name: String, _passwords: Option<Vec<String>>) -> Move {
+        Err(self.wrong("a job the queue lists"))
+    }
+
+    /// Puts the job in `category`, and gives it the post-processing level the category says.
+    pub fn set_category(&mut self, _category: CategoryName, _pp: Pp) -> Move {
+        Err(self.wrong("a job the queue lists"))
     }
 
     /// Changes how far the job's post-processing goes. Only for a job the queue lists, which is

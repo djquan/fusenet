@@ -9,6 +9,7 @@
 mod support;
 
 use fusenet_testserver::Faults;
+use support::arr::{Arr, Client};
 use support::json::Json;
 use support::sab::{added, api, nzb, slot, upload};
 use support::serve::{Opts, Serve};
@@ -16,12 +17,44 @@ use support::stack::{Make, Stack};
 
 const STRANGER: &str = "SABnzbd_nzo_nope1234";
 
+/// A news server with one file of 100 kB for each name, in articles of 20 kB.
+fn news(names: &[&'static str]) -> Make {
+    Make {
+        files: names.iter().map(|name| (*name, 100_000)).collect(),
+        part_size: 20_000,
+        ..Make::default()
+    }
+}
+
+/// A news server that is slow enough to act on a job in the middle of its download.
+fn slow() -> Make {
+    Make {
+        files: vec![("big.bin", 300_000)],
+        part_size: 20_000,
+        faults: Faults {
+            slow_bytes_per_sec: Some(40_000),
+            ..Faults::default()
+        },
+        ..Make::default()
+    }
+}
+
+async fn downloading(stack: &Stack, id: &str) {
+    stack
+        .until(id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+}
+
 /// A server with no news server, so that its jobs wait, which is the state every edit acts on.
 async fn start(name: &str) -> Serve {
     let config = "work_dir = \"~/incomplete\"\n\n[web]\nlisten = \"{listen}\"\n\n\
          [downloads]\ncomplete_dir = \"~/complete\"\n\n\
+         [[category]]\nname = \"*\"\npp = 1\npriority = \"low\"\n\n\
          [[category]]\nname = \"tv\"\ndir = \"tv\"\npp = 2\npriority = \"high\"\n\n\
-         [[category]]\nname = \"movies\"\ndir = \"films\"\npp = 1\n";
+         [[category]]\nname = \"movies\"\ndir = \"films\"\n\n\
+         [[category]]\nname = \"docs\"\ndir = \"docs\"\npp = 0\npriority = \"normal\"\n";
     Serve::start(
         name,
         Opts {
@@ -147,25 +180,9 @@ async fn change_opts_for_no_job_is_false_and_for_no_pp_is_item_does_not_exist() 
 
 #[tokio::test]
 async fn change_opts_on_a_job_the_engine_is_downloading_answers_true_and_the_job_finishes() {
-    let stack = Stack::start(
-        "edit-opts-running",
-        Make {
-            files: vec![("big.bin", 300_000)],
-            part_size: 20_000,
-            faults: Faults {
-                slow_bytes_per_sec: Some(40_000),
-                ..Faults::default()
-            },
-            ..Make::default()
-        },
-    )
-    .await;
+    let stack = Stack::start("edit-opts-running", slow()).await;
     let id = stack.add("Running.Job").await;
-    stack
-        .until(&id, "downloading", |list, slot| {
-            list == "queue" && slot.get("status").str() == "Downloading"
-        })
-        .await;
+    downloading(&stack, &id).await;
     let answer = stack
         .call(&format!("mode=change_opts&value={id}&value2=0"))
         .await;
@@ -251,4 +268,333 @@ async fn a_complete_action_that_sets_nothing_is_true_and_one_that_shuts_down_is_
         "no client is told an action is set"
     );
     assert_nzb_key_is_refused(&serve, "mode=queue&name=change_complete_action&value=none").await;
+}
+
+#[tokio::test]
+async fn rename_changes_the_name_and_the_password_the_queue_shows() {
+    let serve = start("edit-rename").await;
+    let id = add(&serve, "old.name", "&password=first").await;
+    let bystander = add(&serve, "bystander", "").await;
+    let rename = |value2: &str, value3: &str| {
+        format!("mode=queue&name=rename&value={id}&value2={value2}{value3}")
+    };
+
+    let answer = call(&serve, &rename("Renamed.Job", "&value3=pw123")).await;
+    assert_status(&answer, true);
+    let listed = queue(&serve).await;
+    assert_eq!(slot(&listed, &id).get("filename").str(), "Renamed.Job");
+    assert_eq!(slot(&listed, &id).get("password").str(), "pw123");
+    assert_eq!(slot(&listed, &bystander).get("filename").str(), "bystander");
+
+    assert_status(&call(&serve, &rename("Again", "")).await, true);
+    let listed = queue(&serve).await;
+    assert_eq!(slot(&listed, &id).get("filename").str(), "Again");
+    assert_eq!(
+        slot(&listed, &id).get("password").str(),
+        "pw123",
+        "no value3 leaves the password"
+    );
+
+    assert_status(&call(&serve, &rename("Again", "&value3=")).await, true);
+    assert_eq!(
+        slot(&queue(&serve).await, &id).get("password").str(),
+        "",
+        "an empty value3 is a password that is there: it clears the job's"
+    );
+
+    assert_status(
+        &call(&serve, &rename("Name%7B%7Bsecret%7D%7D", "")).await,
+        true,
+    );
+    let listed = queue(&serve).await;
+    assert_eq!(slot(&listed, &id).get("filename").str(), "Name");
+    assert_eq!(slot(&listed, &id).get("password").str(), "secret");
+}
+
+#[tokio::test]
+async fn rename_says_false_for_a_job_that_is_not_there_and_refuses_what_it_cannot_read() {
+    let serve = start("edit-rename-refused").await;
+    let id = add(&serve, "kept", "").await;
+    for stranger in [STRANGER, "not-an-id"] {
+        let query = format!("mode=queue&name=rename&value={stranger}&value2=New");
+        assert_status(&call(&serve, &query).await, false);
+    }
+    assert_status(
+        &call(
+            &serve,
+            &format!("mode=queue&name=rename&value={id}&value2=%20%09"),
+        )
+        .await,
+        false,
+    );
+    for query in [
+        "mode=queue&name=rename".to_owned(),
+        format!("mode=queue&name=rename&value={id}"),
+        "mode=queue&name=rename&value2=New".to_owned(),
+    ] {
+        assert_refused(&call(&serve, &query).await, "expects two parameters");
+    }
+    assert_eq!(
+        slot(&queue(&serve).await, &id).get("filename").str(),
+        "kept"
+    );
+    assert_nzb_key_is_refused(
+        &serve,
+        &format!("mode=queue&name=rename&value={id}&value2=New"),
+    )
+    .await;
+    assert_eq!(
+        slot(&queue(&serve).await, &id).get("filename").str(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn a_job_that_finished_is_not_renamed() {
+    let stack = Stack::start("edit-rename-finished", news(&["a.bin"])).await;
+    let id = stack.add("Finished.Job").await;
+    stack.completed(&id).await;
+    let answer = stack
+        .call(&format!(
+            "mode=queue&name=rename&value={id}&value2=Too.Late"
+        ))
+        .await;
+    assert_status(&answer, false);
+    let (list, slot) = stack.find(&id).await.unwrap();
+    assert_eq!((list, slot.get("name").str()), ("history", "Finished.Job"));
+}
+
+#[tokio::test]
+async fn a_rename_before_the_engine_begins_moves_the_folder_with_the_name() {
+    let stack = Stack::start("edit-rename-folder", news(&["a.bin", "b.bin"])).await;
+    stack.call("mode=pause").await;
+    let first = stack.add_nzb("Before.Name", &stack.nzb_of(0), "").await;
+    let second = stack.add_nzb("Other.Job", &stack.nzb_of(1), "").await;
+
+    let answer = stack
+        .call(&format!(
+            "mode=queue&name=rename&value={first}&value2=After.Name"
+        ))
+        .await;
+    assert_status(&answer, true);
+    let answer = stack
+        .call(&format!(
+            "mode=queue&name=rename&value={second}&value2=After.Name"
+        ))
+        .await;
+    assert_status(&answer, true);
+    stack.call("mode=resume").await;
+
+    stack.completed(&first).await;
+    stack.completed(&second).await;
+    assert!(stack.folder("After.Name").join("a.bin").exists());
+    assert!(
+        stack.folder("After.Name.1").join("b.bin").exists(),
+        "two jobs renamed to one name get name and name.1"
+    );
+    assert!(!stack.folder("Before.Name").exists());
+    let (_, history) = Client::new(&stack.serve, Arr::Sonarr)
+        .items()
+        .await
+        .unwrap();
+    for (id, name) in [(&first, "After.Name"), (&second, "After.Name.1")] {
+        let item = history.iter().find(|item| item.id == *id).unwrap();
+        assert_eq!(item.title, name, "the arr matches the folder to the name");
+        assert_eq!(item.output.as_ref().unwrap().file_name().unwrap(), name);
+    }
+}
+
+#[tokio::test]
+async fn a_rename_after_the_engine_begins_changes_the_name_shown_and_not_the_folder() {
+    let stack = Stack::start("edit-rename-begun", slow()).await;
+    let id = stack.add("Before.Name").await;
+    downloading(&stack, &id).await;
+
+    let answer = stack
+        .call(&format!(
+            "mode=queue&name=rename&value={id}&value2=After.Name"
+        ))
+        .await;
+    assert_status(&answer, true);
+    let (list, slot) = stack.find(&id).await.unwrap();
+    if list == "queue" {
+        assert_eq!(slot.get("filename").str(), "After.Name");
+    }
+    let done = stack.completed(&id).await;
+    assert_eq!(
+        done.get("name").str(),
+        "Before.Name",
+        "history's name is the folder, which the engine had begun"
+    );
+    assert!(stack.folder("Before.Name").join("big.bin").exists());
+    assert!(!stack.folder("After.Name").exists());
+}
+
+/// The slot of `id` as `(cat, unpackopts, priority)`.
+fn category_of(listed: &Json, id: &str) -> [String; 3] {
+    let slot = slot(listed, id);
+    ["cat", "unpackopts", "priority"].map(|key| slot.get(key).str().to_owned())
+}
+
+#[tokio::test]
+async fn change_cat_gives_a_job_the_pp_the_priority_and_the_name_of_the_category() {
+    let serve = start("edit-cat").await;
+    let id = add(&serve, "moved", "&cat=docs").await;
+    let bystander = add(&serve, "bystander", "&cat=docs").await;
+    assert_eq!(
+        category_of(&queue(&serve).await, &id),
+        ["docs", "0", "Normal"]
+    );
+    for (category, want) in [
+        ("tv", ["tv", "2", "High"]),
+        ("movies", ["movies", "1", "Low"]),
+        ("TV", ["tv", "2", "High"]),
+        ("%2A", ["*", "1", "Low"]),
+        ("docs", ["docs", "0", "Normal"]),
+        ("no.such.category", ["*", "1", "Low"]),
+        ("None", ["*", "1", "Low"]),
+    ] {
+        let answer = call(
+            &serve,
+            &format!("mode=change_cat&value={id}&value2={category}"),
+        )
+        .await;
+        assert_status(&answer, true);
+        assert_eq!(category_of(&queue(&serve).await, &id), want, "{category}");
+    }
+    assert_eq!(
+        category_of(&queue(&serve).await, &bystander),
+        ["docs", "0", "Normal"],
+        "a job that was not named keeps its category"
+    );
+}
+
+#[tokio::test]
+async fn a_job_whose_category_makes_it_high_goes_before_the_normal_jobs() {
+    let serve = start("edit-cat-order").await;
+    let first = add(&serve, "first", "&cat=docs").await;
+    let second = add(&serve, "second", "&cat=docs").await;
+    let third = add(&serve, "third", "&cat=docs").await;
+    let order = || async {
+        queue(&serve)
+            .await
+            .get("queue")
+            .get("slots")
+            .arr()
+            .iter()
+            .map(|slot| slot.get("nzo_id").str().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order().await,
+        [first.clone(), second.clone(), third.clone()]
+    );
+    call(&serve, &format!("mode=change_cat&value={third}&value2=tv")).await;
+    assert_eq!(
+        order().await,
+        [third.clone(), first.clone(), second.clone()]
+    );
+    call(
+        &serve,
+        &format!("mode=change_cat&value={first}&value2=movies"),
+    )
+    .await;
+    assert_eq!(
+        order().await,
+        [third.clone(), second.clone(), first.clone()],
+        "a low job goes last"
+    );
+}
+
+#[tokio::test]
+async fn change_cat_takes_a_comma_list_and_says_false_when_no_id_names_a_job() {
+    let serve = start("edit-cat-list").await;
+    let first = add(&serve, "first", "&cat=docs").await;
+    let second = add(&serve, "second", "&cat=docs").await;
+    let answer = call(
+        &serve,
+        &format!("mode=change_cat&value={first},{STRANGER},{second}&value2=tv"),
+    )
+    .await;
+    assert_status(&answer, true);
+    let listed = queue(&serve).await;
+    for id in [&first, &second] {
+        assert_eq!(category_of(&listed, id)[0], "tv");
+    }
+    let answer = call(
+        &serve,
+        &format!("mode=change_cat&value={STRANGER}&value2=movies"),
+    )
+    .await;
+    assert_status(&answer, false);
+    for query in [
+        "mode=change_cat".to_owned(),
+        format!("mode=change_cat&value={first}"),
+        "mode=change_cat&value2=tv".to_owned(),
+    ] {
+        assert_refused(&call(&serve, &query).await, "expects one parameter");
+    }
+    assert_nzb_key_is_refused(
+        &serve,
+        &format!("mode=change_cat&value={first}&value2=docs"),
+    )
+    .await;
+    assert_eq!(category_of(&queue(&serve).await, &first)[0], "tv");
+}
+
+#[tokio::test]
+async fn an_arr_finds_a_job_in_the_category_it_was_moved_to_and_no_longer_in_the_one_it_left() {
+    let stack = Stack::start("edit-cat-arr", news(&["a.bin"])).await;
+    stack.call("mode=pause").await;
+    let sonarr = Client::new(&stack.serve, Arr::Sonarr);
+    let radarr = Client::new(&stack.serve, Arr::Radarr);
+    let id = sonarr.add("Some.Release", &stack.nzb_of(0)).await.unwrap();
+    let ids = |items: &support::arr::Queue| -> Vec<String> {
+        items.items.iter().map(|item| item.id.clone()).collect()
+    };
+    assert_eq!(
+        ids(&sonarr.items().await.unwrap().0),
+        std::slice::from_ref(&id)
+    );
+    assert!(ids(&radarr.items().await.unwrap().0).is_empty());
+
+    let answer = stack
+        .call(&format!("mode=change_cat&value={id}&value2=movies"))
+        .await;
+    assert_status(&answer, true);
+    assert!(ids(&sonarr.items().await.unwrap().0).is_empty());
+    let (queue, _) = radarr.items().await.unwrap();
+    assert_eq!(ids(&queue), std::slice::from_ref(&id));
+    assert_eq!(queue.items[0].title, "Some.Release");
+
+    stack.call("mode=resume").await;
+    stack.completed(&id).await;
+    let (_, history) = radarr.items().await.unwrap();
+    let item = history.iter().find(|item| item.id == id).unwrap();
+    assert!(
+        item.output
+            .as_ref()
+            .unwrap()
+            .starts_with(stack.complete.join("movies")),
+        "{item:?}: the folder was not begun, so it follows the category"
+    );
+    assert!(stack.complete.join("movies/Some.Release/a.bin").exists());
+    assert!(sonarr.items().await.unwrap().1.is_empty());
+}
+
+#[tokio::test]
+async fn a_category_change_after_the_engine_begins_changes_the_category_and_not_the_folder() {
+    let stack = Stack::start("edit-cat-begun", slow()).await;
+    let id = stack.add("Begun.Job").await;
+    downloading(&stack, &id).await;
+    let answer = stack
+        .call(&format!("mode=change_cat&value={id}&value2=music"))
+        .await;
+    assert_status(&answer, true);
+    let done = stack.completed(&id).await;
+    assert_eq!(done.get("category").str(), "music");
+    assert!(
+        stack.folder("Begun.Job").join("big.bin").exists(),
+        "the folder the engine began stays in the directory of the old category"
+    );
 }

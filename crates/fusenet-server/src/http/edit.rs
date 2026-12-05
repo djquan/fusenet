@@ -4,7 +4,7 @@
 use super::api::{Call, failed, parsed};
 use super::sab::act;
 use super::sab::edit::status;
-use super::sab::{JobEdit, SabAnswer};
+use super::sab::{JobEdit, SabAnswer, SabError};
 use crate::domain::Pp;
 use crate::store::{Store, StoreError};
 
@@ -13,6 +13,9 @@ pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
     let store = call.app.store();
     let found = match edit {
         JobEdit::ClearCompleteAction => return act::done(),
+        JobEdit::Rename { .. } | JobEdit::ChangeCategory { .. } => {
+            return SabAnswer::error(SabError::NotImplemented);
+        }
         JobEdit::ChangePp { ids, pp } => change_pp(store, &ids, pp).await,
         JobEdit::ChangeScript { ids, accepted } => {
             if accepted {

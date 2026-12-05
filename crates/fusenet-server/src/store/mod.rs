@@ -43,6 +43,7 @@ use fusenet::JobId;
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
+pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use indexers::{

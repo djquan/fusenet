@@ -16,6 +16,15 @@ pub enum JobEdit {
     /// `queue` `change_complete_action` with nothing to set. Every action word it could set shuts
     /// something down, which this build cannot do.
     ClearCompleteAction,
+    /// `queue` `rename`: the job's name and, when `value3` is there, however empty, its password.
+    Rename {
+        id: String,
+        name: String,
+        password: Option<String>,
+    },
+    /// `change_cat`: the category's name as the client wrote it, which may be `*` or one that does
+    /// not exist.
+    ChangeCategory { ids: Vec<String>, category: String },
     /// `change_opts`: how far post-processing goes, for each job.
     ChangePp { ids: Vec<String>, pp: Pp },
     /// `change_script`. A script is M11's, so `accepted` is only whether the name is one that

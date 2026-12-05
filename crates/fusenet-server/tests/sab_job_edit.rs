@@ -162,3 +162,90 @@ fn change_script_with_no_ids_or_no_script_expects_one_parameter() {
         assert_eq!(refused(query), SabError::NoValue, "{query}");
     }
 }
+
+#[test]
+fn rename_reads_an_id_a_name_and_a_password_that_is_there_even_when_it_is_empty() {
+    assert_eq!(
+        edited("mode=queue&name=rename&value=SABnzbd_nzo_g6i9e6rz&value2=Renamed.Job&value3=pw123"),
+        JobEdit::Rename {
+            id: "SABnzbd_nzo_g6i9e6rz".into(),
+            name: "Renamed.Job".into(),
+            password: Some("pw123".into())
+        }
+    );
+    assert_eq!(
+        edited("mode=queue&name=rename&value=a&value2=New"),
+        JobEdit::Rename {
+            id: "a".into(),
+            name: "New".into(),
+            password: None
+        },
+        "no value3 leaves the passwords alone"
+    );
+    assert_eq!(
+        edited("mode=queue&name=rename&value=a&value2=New&value3="),
+        JobEdit::Rename {
+            id: "a".into(),
+            name: "New".into(),
+            password: Some(String::new())
+        },
+        "an empty value3 is a password that is there: it clears the job's"
+    );
+    assert_eq!(
+        edited("mode=queue&name=rename&value=a&value2=%20New%20name%20&value3=p%2Fw"),
+        JobEdit::Rename {
+            id: "a".into(),
+            name: " New name ".into(),
+            password: Some("p/w".into())
+        },
+        "the request's text is read as it is, and named when the job is"
+    );
+}
+
+#[test]
+fn rename_with_no_id_or_no_name_expects_two_parameters() {
+    for query in [
+        "mode=queue&name=rename",
+        "mode=queue&name=rename&value=a",
+        "mode=queue&name=rename&value2=New",
+        "mode=queue&name=rename&value=&value2=New",
+        "mode=queue&name=rename&value=a&value2=",
+        "mode=queue&name=rename&value3=pw",
+    ] {
+        assert_eq!(refused(query), SabError::ExpectsTwoParameters, "{query}");
+    }
+}
+
+#[test]
+fn change_cat_reads_a_comma_list_of_ids_and_a_category_that_may_be_anything() {
+    for (category, written) in [
+        ("tv", "tv"),
+        ("%2A", "*"),
+        ("None", "None"),
+        ("no%20such", "no such"),
+    ] {
+        assert_eq!(
+            edited(&format!(
+                "mode=change_cat&value=a,%20b,,c&value2={category}"
+            )),
+            JobEdit::ChangeCategory {
+                ids: ids(&["a", "b", "c"]),
+                category: written.into()
+            },
+            "{category}"
+        );
+    }
+}
+
+#[test]
+fn change_cat_with_no_ids_or_no_category_expects_one_parameter() {
+    for query in [
+        "mode=change_cat",
+        "mode=change_cat&value=a",
+        "mode=change_cat&value=a&value2=",
+        "mode=change_cat&value2=tv",
+        "mode=change_cat&value=,&value2=tv",
+    ] {
+        assert_eq!(refused(query), SabError::NoValue, "{query}");
+    }
+}
