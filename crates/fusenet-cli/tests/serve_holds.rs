@@ -305,19 +305,21 @@ async fn after_a_power_loss_a_job_is_fetched_again_from_its_first_article_and_a_
         Make {
             files: vec![("big.bin", 400_000), ("paused.bin", 200_000)],
             part_size: 10_000,
-            faults: Faults {
-                slow_bytes_per_sec: Some(25_000),
-                ..Faults::default()
-            },
-            env: vec![
-                ("FUSENET_TEST_TUNING".into(), "quick".into()),
-                ("FUSENET_BOOT_ID".into(), "boot-1".into()),
-            ],
+            // The default tuning: the quick one would give up on a held article after 400 ms.
+            env: vec![("FUSENET_BOOT_ID".into(), "boot-1".into())],
             ..Make::default()
         },
     )
     .await;
     let articles = 40;
+    // The news server holds the last article of each file, so neither job can finish before the
+    // test pauses one of them and kills `fusenet serve` under the other.
+    stack.news.set_faults(Faults {
+        hold: [(0, 40), (1, 20)]
+            .map(|(file, part)| stack.source.message_id(file, part))
+            .into(),
+        ..Faults::default()
+    });
 
     // A job that failed with its files in the engine's work directory: no server has its
     // articles. A retry could resume from them, so a power loss must mark its journal.

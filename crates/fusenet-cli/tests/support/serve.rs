@@ -186,6 +186,46 @@ pub async fn send(addr: SocketAddr, source: Option<IpAddr>, request: &Req) -> Re
     exchange(connect(addr, source).await, addr, request).await
 }
 
+/// Sends each request on a connection of its own from `source`: every head first, then every
+/// body, so the server has the start of each before it can end any. Reads every answer.
+pub async fn send_together(
+    addr: SocketAddr,
+    source: Option<IpAddr>,
+    requests: &[Req],
+) -> Vec<Resp> {
+    let mut streams = Vec::new();
+    for request in requests {
+        let mut stream = connect(addr, source).await;
+        stream
+            .write_all(&request.head(&addr.to_string()))
+            .await
+            .unwrap();
+        streams.push(stream);
+    }
+    let answers: Vec<_> = streams
+        .into_iter()
+        .zip(requests)
+        .map(|(mut stream, request)| {
+            let body = request.body.clone();
+            tokio::spawn(async move {
+                // A server may answer before it has read the body, and close.
+                let _ = stream.write_all(&body).await;
+                let mut raw = Vec::new();
+                tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut raw))
+                    .await
+                    .expect("the answer did not end")
+                    .ok();
+                parse(&raw)
+            })
+        })
+        .collect();
+    let mut responses = Vec::new();
+    for answer in answers {
+        responses.push(answer.await.unwrap());
+    }
+    responses
+}
+
 /// Sends `request` over `stream`, which is connected to `addr`, and reads the whole answer.
 pub async fn exchange<S>(mut stream: S, addr: SocketAddr, request: &Req) -> Resp
 where

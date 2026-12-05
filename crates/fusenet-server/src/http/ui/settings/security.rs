@@ -471,16 +471,22 @@ async fn change_password(
     let mut errors = Errors::default();
     let ip = who.ip;
     if let Some(stored) = visit.snap.password_hash.as_ref() {
-        if let Err(wait) = visit.app.login_allowed(ip) {
-            errors.field(
-                "current",
-                format!(
-                    "Too many wrong passwords. Wait {} seconds.",
-                    wait.as_secs().max(1)
-                ),
-            );
-            return failed(errors).await;
-        }
+        let attempt = match visit.app.login_try(
+            ip,
+            "a password change that ended before its current password was checked failed",
+        ) {
+            Ok(attempt) => attempt,
+            Err(wait) => {
+                errors.field(
+                    "current",
+                    format!(
+                        "Too many wrong passwords. Wait {} seconds.",
+                        wait.as_secs().max(1)
+                    ),
+                );
+                return failed(errors).await;
+            }
+        };
         let offered = field(fields, "current").to_owned();
         if !visit
             .app
@@ -488,12 +494,11 @@ async fn change_password(
             .verify(offered, stored.expose().to_owned())
             .await
         {
-            visit
-                .app
-                .login_failed(ip, "a password change with a wrong current password failed");
+            attempt.failed("a password change with a wrong current password failed");
             errors.field("current", "That is not the current password.");
             return failed(errors).await;
         }
+        attempt.succeeded();
     }
     let new = field(fields, "new");
     if let Err(message) = password::check_new(new) {
