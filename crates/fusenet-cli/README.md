@@ -69,7 +69,7 @@ From `crates/fusenet-cli/src/exit.rs`:
 | 0 | | The job completed. With `--no-unpack` or the default mode, the files verify, whatever had to be repaired |
 | 1 | `internal` | A bug in fusenet. Run again with `-vv` and report the output |
 | 2 | `usage`, `config`, `invalid_nzb`, `nothing_to_download`, `output_exists`, `work_dir_mismatch`, `work_dir_in_use` | Bad arguments, a bad config file or NZB, or an output directory that is not empty. fusenet never overwrites |
-| 3 | `server_failure` | No server could be used: unreachable, login refused, TLS failed. `config check` also exits 3 when a server is unusable |
+| 3 | `server_failure` | No server could be used: unreachable, login refused, TLS failed. Also a server that let the job in and then failed to deliver the articles it needed, so that the post would otherwise read as incomplete. `config check` also exits 3 when a server is unusable |
 | 4 | `incomplete`, `damaged`, `unrepairable`, `repair_failed`, `extract_failed` | Articles are missing and PAR2 cannot cover them, or repair or extraction failed. The files stay in the work directory. With `--download-only`, a job that lacks segments still writes its files and ends with `completed` and exit 4 |
 | 5 | `password_required`, `wrong_password` | The archive needs a password, or none of the passwords tried worked |
 | 6 | `unsupported_archive` | The RAR set uses something fusenet cannot unpack, such as a symbolic link or RAR 4 encryption |
