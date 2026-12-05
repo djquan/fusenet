@@ -15,11 +15,10 @@
 
 mod support;
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use fusenet_testserver::Faults;
+use fusenet_testserver::{DiskFiller, Faults};
 use rusqlite::Connection;
 use support::sab::nzb as bogus_nzb;
 use support::stack::{Make, Stack};
@@ -167,15 +166,20 @@ fn listing(bytes: u64, domain: &str) -> Vec<u8> {
     nzb.into_bytes()
 }
 
-/// A directory on the memory disk when there is one, so that filling it is no one else's loss.
-fn scratch_disk(name: &str) -> PathBuf {
+/// The filesystem the disk test fills: the memory disk when there is one, so that the space it
+/// takes costs a disk nothing. Every filler on the machine takes its lock here.
+fn shared_disk() -> PathBuf {
     let shm = std::path::Path::new("/dev/shm");
-    let base = if shm.is_dir() {
+    if shm.is_dir() {
         shm.to_owned()
     } else {
         PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-    };
-    let dir = base.join(format!("fusenet-cli-{name}-{}", std::process::id()));
+    }
+}
+
+/// A directory of the test's own on the shared disk.
+fn scratch_disk(name: &str) -> PathBuf {
+    let dir = shared_disk().join(format!("fusenet-cli-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -205,17 +209,14 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
         },
     )
     .await;
-    let free = fs4::available_space(&root).unwrap();
-    let claim = free - (128 << 20);
-    let filler = root.join("filler.bin");
-    {
-        let mut file = std::fs::File::create(&filler).unwrap();
-        let block = vec![1u8; 1 << 20];
-        for _ in 0..512 {
-            file.write_all(&block).unwrap();
-        }
-        file.sync_all().unwrap();
-    }
+    let filler = {
+        let (shared, root) = (shared_disk(), root.clone());
+        tokio::task::spawn_blocking(move || DiskFiller::fill(&shared, &root))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let claim = filler.claim();
     let big = stack
         .add_nzb("Too.Big", &listing(claim, "disk.test"), "")
         .await;
@@ -253,7 +254,7 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
         "{:?}",
         stack.warnings()
     );
-    std::fs::remove_file(&filler).unwrap();
+    filler.release().unwrap();
     let started = Instant::now();
     while bodies(&stack) == 0 {
         assert!(
