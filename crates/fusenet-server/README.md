@@ -47,7 +47,8 @@ flowchart TB
 | `redact.rs`, `logging.rs` | The secret-value set and the name rules (`apikey=`, `password=`, ...) that every log line passes through; the log on stderr and in `logs/fusenet.log`; `Logs::announce`, the one way to print a line unredacted (the setup token) |
 | `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
 | `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check), the answer of each route of the table, the pages (askama templates in `templates/`), the request log |
-| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, and the blocking request that tells a running server to reload. It goes to the address the server recorded in `fusenet.lock` while its pid is alive, else to the file's `listen` |
+| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, `fusenet health`, and the blocking requests they make of a running server: `ask_to_reload` and `ping`. They go to the address the server recorded in `fusenet.lock` while its pid is alive, else to the file's `listen`, over TLS to a server that has its own certificate |
+| `tls.rs` | The server's own HTTPS: `acceptor` reads `tls_cert_file` and `tls_key_file`, and `TlsListener` gives the accept loop connections whose handshake runs in their own tasks ([HTTPS](#https)) |
 | `crash.rs` | `crash_point!`, from the `crash-points` feature |
 
 Decisions the plan left open:

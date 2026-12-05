@@ -187,7 +187,7 @@ volumes:
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
 - A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
 - `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
-- `docker stop` sends SIGTERM, and the server stops its listener, hands its jobs back to the queue and exits 0 within its 8 s engine deadline. Docker's default 10 s wait is enough.
+- `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 8 s), leaves a job that was running to resume at the next start, and exits 0. Docker's default 10 s wait is enough.
 
 ### Unraid
 
