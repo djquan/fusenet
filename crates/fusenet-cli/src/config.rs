@@ -564,6 +564,23 @@ pipeline_depth = 4
     }
 
     #[test]
+    fn the_config_option_help_names_both_default_paths_in_the_order_they_are_tried() {
+        use clap::Parser;
+        for args in [
+            &["fusenet", "download", "--help"][..],
+            &["fusenet", "config", "check", "--help"],
+        ] {
+            let help = crate::Cli::try_parse_from(args).err().unwrap().to_string();
+            let xdg = help.find("$XDG_CONFIG_HOME/fusenet/config.toml");
+            let home = help.find("~/.config/fusenet/config.toml");
+            assert!(
+                matches!((xdg, home), (Some(x), Some(h)) if x < h),
+                "{args:?}: {help}"
+            );
+        }
+    }
+
+    #[test]
     fn each_mistake_is_an_error_that_says_what_to_fix() {
         let cases: &[(&str, &str, &str)] = &[
             (
