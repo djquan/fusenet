@@ -37,6 +37,7 @@ use crate::logging::Logs;
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
 use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError, record_listen};
+use crate::watch::Watcher;
 
 /// How long a stop waits for the engine before it goes on.
 const ENGINE_DEADLINE: Duration = Duration::from_secs(8);
@@ -292,6 +293,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     ));
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
+    Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone()).spawn();
     tracing::info!(%listen, "listening");
 
     let mut terminate =

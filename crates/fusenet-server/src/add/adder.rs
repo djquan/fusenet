@@ -80,6 +80,36 @@ impl Adder {
         file_name: &str,
         wanted: &Wanted,
     ) -> Result<NzoId, AddError> {
+        let source = Source::Upload {
+            file_name: file_name.chars().take(256).collect(),
+        };
+        self.add_file(snap, upload, file_name, wanted, source).await
+    }
+
+    /// Adds the NZB in `path`, a file of the watched folder, as `file` does for an upload: the job
+    /// is named by the file's name and is in the category the NZB names, else `*`. The file is the
+    /// watcher's to move, whatever the answer.
+    pub async fn watched(
+        &self,
+        snap: &Snapshot,
+        path: &Path,
+        file_name: &str,
+    ) -> Result<NzoId, AddError> {
+        let source = Source::Watched {
+            file_name: file_name.chars().take(256).collect(),
+        };
+        self.add_file(snap, path, file_name, &Wanted::default(), source)
+            .await
+    }
+
+    async fn add_file(
+        &self,
+        snap: &Snapshot,
+        upload: &Path,
+        file_name: &str,
+        wanted: &Wanted,
+        source: Source,
+    ) -> Result<NzoId, AddError> {
         let path = upload.to_owned();
         let intake = self
             .parses
@@ -113,9 +143,6 @@ impl Adder {
             folder: folder_of(&named.name, facts.title.as_deref(), Some(stem), content),
         };
         let passwords = password_list(wanted.password.as_deref(), named.password);
-        let source = Source::Upload {
-            file_name: file_name.chars().take(256).collect(),
-        };
         let staged = self.store.stage(intake.bytes).await?;
         let job = NewJob {
             nzo_id: NzoId::generate().map_err(|_| StoreError::Closed)?,
