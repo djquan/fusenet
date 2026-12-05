@@ -1,16 +1,17 @@
 //! The edits of the queue and of one job that `sab::plan` hands over as a [`JobEdit`]: what each
 //! reads of the store and does through it and the dispatcher, and the answer of SABnzbd 4.5.4.
 
-use super::api::{Call, dispatch_failed, is_gone, parsed};
+use super::api::{Call, dispatch_failed, files, is_gone, live, parsed};
 use super::sab::act;
 use super::sab::edit::{self, Second, status};
-use super::sab::{JobEdit, SabAnswer, SabError};
+use super::sab::slot::{Listed, classify};
+use super::sab::{JobEdit, SabAnswer};
 use crate::add::Wanted;
 use crate::add::choice::choose;
 use crate::add::name::{name_job, password_list};
 use crate::dispatch::{DispatchError, JobChange};
 use crate::domain::order::{self, Direction, SortKey, SwitchTo};
-use crate::domain::{JobRow, NzoId, Pp, Priority};
+use crate::domain::{JobRow, NzoId, PhaseKind, Pp, Priority};
 
 /// Runs `edit` and answers it.
 pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
@@ -30,7 +31,9 @@ pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
                 Ok(status(false))
             }
         }
-        JobEdit::Purge { .. } => Ok(SabAnswer::error(SabError::NotImplemented)),
+        JobEdit::Purge { search, del_files } => purge(call, search.as_deref(), del_files)
+            .await
+            .map(|ids| act::handled(&ids)),
         JobEdit::Sort { key, direction } => sort(call, key, direction).await.map(|()| status(true)),
         JobEdit::Switch { first, second } => {
             switch(call, &first, &second).await.map(edit::switched)
@@ -164,4 +167,38 @@ async fn switch(
     let placed = call.app.store().reorder(place).await?;
     call.app.dispatcher().wake();
     Ok(placed)
+}
+
+/// `queue` `purge`: every job the queue lists whose name has `search` in it (which is lower
+/// case), through the dispatcher, which cancels the one the engine runs. The ids it took are the
+/// answer. A job the engine is verifying or unpacking is in history's list, not the queue's, and
+/// is left to it.
+async fn purge(
+    call: &Call<'_>,
+    search: Option<&str>,
+    del_files: bool,
+) -> Result<Vec<String>, DispatchError> {
+    let stages = [
+        PhaseKind::Grabbing,
+        PhaseKind::Waiting,
+        PhaseKind::Held,
+        PhaseKind::Active,
+    ];
+    let rows = call.app.store().jobs_in(&stages).await?;
+    let live = live(call);
+    let ids: Vec<NzoId> = rows
+        .iter()
+        .filter(|row| matches!(classify(row, &live, false), Listed::Queue(_)))
+        .filter(|row| search.is_none_or(|part| row.name.to_lowercase().contains(part)))
+        .map(|row| row.nzo_id.clone())
+        .collect();
+    let removed = call
+        .app
+        .dispatcher()
+        .delete_queued(ids, files(del_files))
+        .await?;
+    Ok(removed
+        .iter()
+        .map(|gone| gone.row.nzo_id.to_string())
+        .collect())
 }

@@ -66,15 +66,6 @@ pub fn status(done: bool) -> SabAnswer {
     SabAnswer::json(&Status { status: done })
 }
 
-/// What `queue` `change_complete_action` sets that this build cannot do: it cannot shut the
-/// computer or itself down.
-const SHUTDOWNS: [&str; 4] = [
-    "shutdown_pc",
-    "hibernate_pc",
-    "standby_pc",
-    "shutdown_program",
-];
-
 #[derive(Serialize)]
 struct Place {
     position: i64,
@@ -103,6 +94,10 @@ pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<JobEdit, SabErro
         "change_complete_action" => complete_action(params.text("value").unwrap_or_default()),
         "rename" => rename(params),
         "sort" => sort(params),
+        "purge" => Ok(JobEdit::Purge {
+            search: params.text("search").map(str::to_lowercase),
+            del_files: params.flag("del_files"),
+        }),
         _ => return None,
     })
 }
@@ -189,6 +184,15 @@ pub(super) fn change_script(params: &SabParams<'_>) -> Result<JobEdit, SabError>
         _ => Err(SabError::NoValue),
     }
 }
+
+/// What `queue` `change_complete_action` sets that this build cannot do: it cannot shut the
+/// computer or itself down.
+const SHUTDOWNS: [&str; 4] = [
+    "shutdown_pc",
+    "hibernate_pc",
+    "standby_pc",
+    "shutdown_program",
+];
 
 /// `change_queue_complete_action`: an action word that shuts something down is not built, and
 /// any other value, `none` and the empty one included, sets nothing.

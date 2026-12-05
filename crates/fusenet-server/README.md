@@ -9,6 +9,7 @@
 - M5, the run side: [what a finished job leaves](#the-server-step-and-the-numbers-m5).
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
 - M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
+- M9, [the queue and job edits](#the-queue-and-job-edits-m9) of SABnzbd's Tier 2: `rename`, `sort`, `purge`, `change_complete_action`, `switch`, `change_cat`, `change_opts` and `change_script`.
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -126,7 +127,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 
 ## SABnzbd mapping
 
-`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status` with no action, `server_stats`, `queue` and `history` with no action, and names what `addfile`, `addurl`, `addlocalfile` and the actions ask for: `config` `speedlimit` and `set_pause`, `mode=pause` and `mode=resume`, `queue` `delete`, `pause`, `resume` and `priority`, and `history` `delete` are an [`Action`](#sabnzbd-mapping) that the dispatcher carries out. Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}` until its milestone: the other actions of `queue` and `history` (`delete_nzf`, `rename`, `change_complete_action`, `purge`, `sort`, `mark_as_completed`), and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet.
+`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status` with no action, `server_stats`, `queue` and `history` with no action, and names what `addfile`, `addurl`, `addlocalfile` and the actions ask for: `config` `speedlimit` and `set_pause`, `mode=pause` and `mode=resume`, `queue` `delete`, `pause`, `resume` and `priority`, and `history` `delete` are an [`Action`](#sabnzbd-mapping) that the dispatcher carries out. The edits of the queue and of one job are a [`JobEdit`](#the-queue-and-job-edits-m9). Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}` until its milestone: the other actions of `queue` and `history` (`delete_nzf`, `mark_as_completed`), and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet.
 
 | Item | Role |
 | --- | --- |
@@ -652,7 +653,7 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- `queue` `sort`, `switch` and the bulk deletes (`all`, `failed`, `completed`).
+- The bulk deletes (`all`, `failed`, `completed`).
 - The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
 - The `Moving` to `Running` step with a script (M11).
 - Commands for `app_remote`. The schema has the table.
@@ -884,6 +885,47 @@ Decisions the plan left open:
 - **`history_retention` has one value in the file and two settings in 4.5.4.** The option keeps the count the file has (of either kind) and the number keeps the kind it has, so `days-delete` after `number:50` is `days:50`. With `all` in the file there is no count to keep, and a made-up one would let go of history, so the option and the number are `invalid value` there until one request gives both with the old single text (`history_retention=30d`). 4.5.4's options that archive a job instead of deleting it, and `all-delete`, are not retentions here and are `invalid value`.
 - **A new category writes only the keys the request named,** so `dir` is its name when none is given, as the file's rule says, and `priority=-100` writes `priority = "default"`.
 - **Not every refused `value` is out of the log.** A key the server holds and `password=` are masked by `redact.rs` in the debug request line. A `value=` the server has never held, sent for a keyword it refuses, is in that line like any other parameter, since `value` is not one of the names `redact.rs` blanks (HP21 lists `set_config` values for password keywords, which the name rules do not do).
+## The queue and job edits (M9)
+
+`queue` `rename`, `sort`, `purge` and `change_complete_action`, and `switch`, `change_cat`, `change_opts` and `change_script`, answer as `api.py`, `nzbqueue.py` and `nzbstuff.py` of 4.5.4 do. `http/sab/edit.rs` reads a request into a `JobEdit` and writes the answers, and `http/edit.rs` does the edit.
+
+```mermaid
+flowchart LR
+  req["request"] --> parse["sab::edit: JobEdit"]
+  parse --> run["http/edit.rs"]
+  run -->|"rename, change_cat"| change["Dispatcher::change_job: is there a work directory?"]
+  change --> st["Store::rename, Store::change_category"]
+  run -->|"change_opts"| pp["Store::set_pp"]
+  run -->|"sort, switch"| plan["domain::order, a pure plan"]
+  plan --> re["Store::reorder: one transaction"]
+  run -->|"purge"| del["Dispatcher::delete_queued"]
+```
+
+| Mode | Answer | What it does |
+| --- | --- | --- |
+| `queue` `rename` `value` `value2` `value3` | `{"status":<found>}` | The name, with a password form taken out as an add's name has it, and the job's passwords when `value3` is there, however empty (`JobRow::rename`). The folder follows the name until the engine has a work directory for the job |
+| `queue` `sort` `sort` `dir` | `{"status":true}` | `name`, `size` (or `bytes`), `remaining` or `avg_age`, ascending or `desc`; a key it does not know sorts nothing. `domain::order::sort`, written by `Store::reorder` |
+| `queue` `purge` `search` `del_files` | `{"status":<any>,"nzo_ids":[...]}` | Every job the queue lists (the `queue` view's rule, so not one the engine is verifying or unpacking) whose name has `search` in it, any case, through `Dispatcher::delete_queued`. An empty queue is `{"status":false,"nzo_ids":[]}` |
+| `queue` `change_complete_action` `value` | `{"status":true}`, or `not implemented` | `shutdown_pc`, `hibernate_pc`, `standby_pc` and `shutdown_program` are not implemented. Any other value sets nothing |
+| `switch` `value` `value2` | `{"result":{"position":n,"priority":p}}` | Job `value` takes the place of job `value2`, or of the job at index `value2` when it is a number, and that place's priority. -1 and 0 for no such job, the same job twice, and no such index (`domain::order::switch`) |
+| `change_cat` `value` `value2` | `{"status":<found>}` | A comma list of ids. The category (any case, `*` and a name that is no category are `*`), its `pp` and its priority, and the folder in its directory until the engine has a work directory (`JobRow::set_category`) |
+| `change_opts` `value` `value2` | `{"status":<found>}` | A comma list of ids and a `pp` of digits (`JobRow::set_pp`); more than 3 is 3, as `pp_to_opts` has it. No ids or no digits is `item does not exist` |
+| `change_script` `value` `value2` | `{"status":<found>}` | A comma list of ids. `None` and `Default` in any case say `true` for a job in the queue and change nothing; any other name is `{"status":false}` |
+
+`found` is whether the queue lists a job the edit could act on, as 4.5.4's `bool(result > 0)`. A job in history, and one the engine finished that the server is moving, are not in the queue: `JobRow::rename`, `set_category` and `set_pp` are `JobMoved` there, and so is the one with `Store::rename` that asks for a folder for a job with no NZB.
+
+Decisions the plan left open:
+
+- **A folder follows a name or a category only while the engine has no work directory** for the job's NZB (`<work_dir>/<content>`), and the dispatcher decides it: only the task that starts jobs can say that no job begins between the look and the write. A rename takes the first free folder for the new name (`Store::retarget`'s rule: `name`, `name.1`, ...) and a category change the first free folder of that name in the category's directory. After that the name and the category are what the queue and history show, and the job finishes in the folder it began in, in the directory of the category it had. History's `name` is the folder, so the arrs find it as they did. A job with no NZB yet has no folder; it is named and categorised when its NZB comes.
+- **`rename` names the job as an add does** (`name_job`): control characters become spaces, the name is cut at 1,024 bytes, `name/password`, `name{{password}}` and `name password=x` give the name and a password, and a name of blanks is `{"status":false}`. With a `value3` the passwords are that one and the one the name carried, in that order, and an empty `value3` clears them; 4.5.4 does not look for a password in the name when `value3` is given, and fusenet never shows a password form in a name.
+- **`change_cat` gives what the category says, whatever the job had** (4.5.4's `cat_to_opts`): its `pp` and its priority, placed as `queue` `priority` places a job. `choose` of the add path does the resolving.
+- **`pp` and passwords reach the engine at the job's next submit,** because they are options of the engine's job. A running job finishes with the ones it began with unless it is paused and resumed.
+- **`change_script` runs nothing before M11.** `Default` says true, which 4.5.4 would not (it is not a file of its script folder); a script it does not know is `{"status":false}` with no `error`, as in 4.5.4 (`_api_change_script` has no text for it).
+- **`change_complete_action` cannot shut anything down,** so the four words that would are `not implemented`. 4.5.4 would store any of them; every other value is `{"status":true}` there and here.
+- **Queue order.** The queue is the jobs that are not in history or in their server step, in dispatch order (priority, then position). `Store::reorder` reads them in the writer's transaction, asks a pure plan for the new order and writes positions 1 to n and the priorities that changed. A job the engine is verifying or unpacking still counts as a place in that order, so `switch`'s index is off by those jobs while they run, as the position that `queue` `priority` says is.
+- **`sort`.** `remaining` is the share of the bytes left from the bytes the row had when the job last stopped (the running job's live bytes are the engine's), and a job of no bytes has all of it. `avg_age` leaves the order as it is: the age of the posts is in no row, and the queue's `avg_age` is `-`.
+- **`switch`.** A job takes the priority of the place it goes to, which for a queue in priority order is what 4.5.4's look at the job below the place comes to. A negative index is no place: Python counts it from the end and then leaves the job out of the order of its priority. A switch does not suspend the job the engine runs for a job that is now before it; a higher priority does, as the rule has it.
+- **`purge` keeps files unless `del_files` is set.** 4.5.4's purge ignores `del_files` and always takes the data. It cancels the job the engine downloads, and the engine removes the work directory of a job it cancels.
 
 ### Tests
 
@@ -894,3 +936,9 @@ Decisions the plan left open:
 | `tests/sab_answers.rs` | `get_config` has `download_free`, `bandwidth_max` and `default_pp` with the types `set_config` answers with |
 | `fusenet-cli/tests/serve_config_edit.rs` | The binary on a commented file: each keyword changes its own lines and no others, a refusal leaves the file byte for byte, a name in another case, `*`, a restart, the NZB key, 32 and then mixed edits at once, a file changed behind the server's back, live apply to the next add and the next speed limit, an arr's checks before and after, and no key in an answer or the debug log |
 | `fusenet-cli/tests/sab_conformance.rs` | The recorded `set_config_*`, `dup_set_*` and `delete_config_category` replay with 4.5.4's shapes, and the duplicate policies of HP14 are set through `set_config` |
+| `tests/sab_job_edit.rs` | The reader of each of the eight: every parameter shape, lists with blanks, an empty `value3`, an index that is a number, a pp past 3, a missing or non-integer value, the four shutdown words in any case, and the answers |
+| `tests/queue_order.rs` | `sort` by each key and way, ties in both directions, priorities kept, the keys and directions read; `switch` up and down, to a priority, to an index (the recorded `switch_to_index`), to no place; and every job to every place of a queue of four priorities, which stays in priority order with only that job changed |
+| `tests/job_edit.rs` | The store: `set_pp`, `rename` and `change_category` on every stage the queue lists leave the rest of the row alone, a folder asked for is picked as `retarget` picks it (taken, another case, on disk, the job's own), a job with no NZB that asks for one is refused, a category change places the job as `set_priority` does; `reorder` is one command, renumbers, leaves history and the server step alone, and a plan of none writes nothing |
+| `src/domain/lifecycle/tests.rs`, `tests/lifecycle.rs` | `rename`, `set_category` and `set_pp` start from the stages the queue lists and from no other, and a refused one changes nothing |
+| `fusenet-cli`: `serve_job_edit.rs` | The binary, a row at a time: the answers and what `mode=queue` and `mode=history` show afterwards, an arr's category filter after `change_cat`, the folder of a finished job after a rename and a category change before and after the engine begins, two jobs renamed to one name, a purge of a downloading job that leaves history alone, work directories kept and taken, a sort and a switch across priorities, and the NZB key refused by every mode |
+| `fusenet-cli`: `sab_conformance.rs` | The ten recordings of these modes replay through the binary and match |

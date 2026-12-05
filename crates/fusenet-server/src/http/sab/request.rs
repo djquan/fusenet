@@ -57,8 +57,8 @@ pub enum SabRequest {
 }
 
 /// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them and
-/// none of the four it does lists the queue, as in SABnzbd.
-const QUEUE_ACTIONS: [&str; 2] = ["delete_nzf", "purge"];
+/// none of those it does lists the queue, as in SABnzbd.
+const QUEUE_ACTIONS: [&str; 1] = ["delete_nzf"];
 
 /// The actions of `mode=history` this build does not answer yet. `delete` it does.
 const HISTORY_ACTIONS: [&str; 1] = ["mark_as_completed"];

@@ -46,8 +46,8 @@ impl Store {
         .await
     }
 
-    /// Puts a job in a category: its name, the post-processing level and the priority the
-    /// category gives, and the folder if `change` has one. A job that changes priority goes where
+    /// Puts a job in a category, with the post-processing level and the priority the category
+    /// gives, and the folder if `change` has one. A job that changes priority goes where
     /// [`Store::set_priority`] puts it.
     pub async fn change_category(
         &self,
@@ -79,7 +79,7 @@ impl Store {
     /// is `JobMoved`.
     pub async fn set_pp(&self, id: &NzoId, pp: Pp) -> Result<(), StoreError> {
         let id = id.clone();
-        self.sql(move |conn| job::apply(conn, &id, |row: &mut JobRow| row.set_pp(pp)))
+        self.sql(move |conn| job::apply(conn, &id, |row| row.set_pp(pp)))
             .await
     }
 

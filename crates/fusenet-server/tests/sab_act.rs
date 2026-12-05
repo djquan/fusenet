@@ -144,14 +144,11 @@ fn a_history_delete_archives_unless_the_client_says_archive_zero() {
 }
 
 #[test]
-fn the_other_actions_of_the_queue_are_still_not_implemented_and_a_stranger_lists_the_queue() {
-    for name in ["delete_nzf", "purge"] {
-        assert_eq!(
-            request(&format!("mode=queue&name={name}&value=a")),
-            SabRequest::Error(SabError::NotImplemented),
-            "{name}"
-        );
-    }
+fn the_other_action_of_the_queue_is_still_not_implemented_and_a_stranger_lists_the_queue() {
+    assert_eq!(
+        request("mode=queue&name=delete_nzf&value=a"),
+        SabRequest::Error(SabError::NotImplemented)
+    );
     assert!(matches!(
         request("mode=queue&name=bogus"),
         SabRequest::Queue(_)

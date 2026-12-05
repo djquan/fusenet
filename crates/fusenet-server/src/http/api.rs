@@ -250,7 +250,7 @@ pub(super) fn is_gone(error: &DispatchError) -> bool {
     )
 }
 
-fn files(del_files: bool) -> Files {
+pub(super) fn files(del_files: bool) -> Files {
     if del_files {
         Files::Delete
     } else {

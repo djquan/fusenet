@@ -11,7 +11,7 @@
 //!                                                ▼
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
-//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act
+//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -21,7 +21,7 @@
 //! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
-//! [`history::answer`], the add of `crate::add`, the answer of [`act`], or the answer of
+//! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], or the answer of
 //! [`set_config`].
 
 pub mod act;

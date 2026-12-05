@@ -110,7 +110,7 @@ mismatches = ["$.queue.slots[].priority: Type"]
 
 [[deviation]]
 fixture = "queue_delete_all"
-reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. The bulk deletes are M11's, with queue purge."
+reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. The bulk deletes are M11's."
 mismatches = ["$.error: ExtraKey", "$.nzo_ids: MissingKey"]
 
 [[deviation]]
