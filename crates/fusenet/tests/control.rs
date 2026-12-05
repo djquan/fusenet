@@ -8,9 +8,9 @@ mod support;
 use std::time::Duration;
 
 use fusenet::{
-    Config, ConfigError, Credentials, Engine, JobControl, JobError, JobEvent, JobState, JobWarning,
-    MissingReason, PostProcess, ServerConfig, ServerFailure, ServerId, SubmitError, Suspension,
-    TlsMode, Tuning,
+    Config, ConfigError, Credentials, Engine, FileKind, FileStage, FileStatus, JobControl,
+    JobError, JobEvent, JobState, JobWarning, MissingReason, PostProcess, ServerConfig,
+    ServerFailure, ServerId, SubmitError, Suspension, TlsMode, Tuning,
 };
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
 use support::*;
@@ -1760,4 +1760,146 @@ async fn suspend_racing_cancel_and_shutdown() {
         );
     }
     assert_eq!(seen.len(), 4, "each of the four endings happened: {seen:?}");
+}
+
+// What `files` lists: every file of the job in every phase, and nothing once it ended.
+
+fn stage_of(files: &[FileStatus], name: &str) -> FileStage {
+    files
+        .iter()
+        .find(|file| file.name == name)
+        .unwrap_or_else(|| panic!("{name} is not in {files:?}"))
+        .stage
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_lists_every_file_while_queued_and_downloading_and_none_once_the_job_ended() {
+    let source = files_source(&[("a.bin", 1_000_000), ("b.bin", 450_000)], 100_000);
+    let rig = Rig::start(source, slow(), false, 1).await;
+    let first = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let second = rig
+        .engine
+        .submit(
+            variant(&rig.nzb(), "second"),
+            fusenet::JobOptions {
+                name: Some("second".into()),
+                ..rig.options(PostProcess::DownloadOnly)
+            },
+        )
+        .await
+        .unwrap();
+
+    let queued = second.files().await.expect("a queued job lists its files");
+    let listed: Vec<_> = queued
+        .iter()
+        .map(|file| {
+            (
+                file.file,
+                file.name.as_str(),
+                file.kind,
+                file.segments,
+                file.stage,
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                fusenet::FileIndex::new(0),
+                "a.bin",
+                FileKind::Payload,
+                10,
+                FileStage::Queued
+            ),
+            (
+                fusenet::FileIndex::new(1),
+                "b.bin",
+                FileKind::Payload,
+                5,
+                FileStage::Queued
+            ),
+        ]
+    );
+    assert!(queued.iter().all(|file| file.bytes_done == 0
+        && file.segments_done == 0
+        && file.segments_missing == 0
+        && file.bytes > 0));
+
+    // One connection fetches a.bin's articles in order, so a.bin is under way and b.bin waits.
+    let progress = first.progress();
+    until("three articles", || progress.borrow().segments_done >= 3).await;
+    let running = first.files().await.unwrap();
+    let a = &running[0];
+    assert_eq!(a.stage, FileStage::Downloading);
+    assert!(a.segments_done >= 3 && a.segments_done < 10, "{a:?}");
+    assert_eq!(a.bytes, 1_000_000, "the size its first article declared");
+    assert!(
+        a.bytes_done >= 300_000 && a.bytes_done == u64::from(a.segments_done) * 100_000,
+        "{a:?}"
+    );
+    assert_eq!(running[1].stage, FileStage::Queued);
+
+    rig.server.set_faults(Faults::default());
+    let control = first.controller();
+    patiently(first.wait()).await.unwrap();
+    assert_eq!(control.files().await, None);
+    patiently(second.wait()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn files_answers_while_the_job_verifies_and_repairs() {
+    const SLICE: usize = 128 * 1024;
+    let post = support::post::RarPar2Post::new(noise(43, 16 * SLICE), SLICE, 4);
+    let source = post.source();
+    let rar = (0..source.file_count())
+        .find(|&file| source.file_name(file) == Some("post.rar"))
+        .unwrap();
+    let faults = Faults {
+        missing: [3, 9]
+            .iter()
+            .map(|&part| source.message_id(rar, part))
+            .collect(),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    let control = handle.controller();
+    let mut events = handle.events();
+    let mut seen = Vec::new();
+    while let Some(event) = patiently(events.recv()).await {
+        let JobEvent::StateChanged { to, .. } = event else {
+            continue;
+        };
+        if matches!(to, JobState::Verifying | JobState::Repairing) && !seen.contains(&to) {
+            seen.push(to);
+            let files = control.files().await.expect("the job runs");
+            let rar = files.iter().find(|file| file.name == "post.rar").unwrap();
+            assert_eq!(rar.stage, FileStage::Done, "{to}");
+            assert_eq!(rar.bytes, post.files[0].1.len() as u64);
+            assert_eq!((rar.segments, rar.segments_missing), (17, 2), "{rar:?}");
+            assert_eq!(rar.segments_done, 15);
+            assert_eq!(rar.bytes_done, rar.bytes - 2 * SLICE as u64);
+            assert_eq!(stage_of(&files, "post.par2"), FileStage::Done);
+            let volume = stage_of(&files, "post.vol00+04.par2");
+            match to {
+                JobState::Verifying => assert_eq!(volume, FileStage::Skipped),
+                _ => assert_eq!(volume, FileStage::Done),
+            }
+        }
+    }
+    assert_eq!(seen, [JobState::Verifying, JobState::Repairing]);
+    patiently(handle.wait()).await.unwrap();
+    assert_eq!(
+        sha256_file(&rig.output("payload.bin")),
+        sha256(&post.payload)
+    );
 }
