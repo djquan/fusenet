@@ -74,7 +74,14 @@ fn when_two_categories_hold_a_number_the_first_in_the_file_is_the_one() {
 #[test]
 fn a_number_no_category_holds_is_the_default_category() {
     let settings = first_run();
-    for number in [Some(7020), Some(8010), Some(1000), Some(100_001), Some(0), None] {
+    for number in [
+        Some(7020),
+        Some(8010),
+        Some(1000),
+        Some(100_001),
+        Some(0),
+        None,
+    ] {
         assert_eq!(grab_category(&settings, number), None, "{number:?}");
     }
 }
