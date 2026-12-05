@@ -21,7 +21,9 @@ use std::time::Duration;
 use common::{TempDir, nzo, rerun_as_child};
 use dispatch_kit::*;
 use fusenet_server::dispatch::Files;
-use fusenet_server::domain::{JobRow, Outcome, Phase, PostInput, PostStep, QueueState, Rename};
+use fusenet_server::domain::{
+    FailKind, JobRow, Outcome, Phase, PostInput, PostStep, QueueState, Rename, ScriptName,
+};
 use fusenet_server::store::{DataDirLock, MetaKey, Removal, Store};
 use fusenet_testserver::Faults;
 
@@ -149,6 +151,33 @@ async fn crash_child() {
                 tokio::time::sleep(Duration::from_millis(1_200)).await;
                 std::process::abort();
             }
+            rig.completed(&nzo(1)).await;
+        }
+        "script" => {
+            let dir = rig.scripts_dir();
+            rig.set_scripts(Some(dir.clone()), Duration::from_secs(60));
+            if first {
+                // The script marks each start, then outlives the crash that orphans it.
+                let marks = rig.places.path().join("starts");
+                std::fs::write(
+                    dir.join("post.sh"),
+                    format!("#!/bin/sh\necho started >> '{}'\n", marks.display()),
+                )
+                .unwrap();
+                std::fs::set_permissions(
+                    dir.join("post.sh"),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+                let script = ScriptName::new("post.sh");
+                rig.add_with(1, 0, |job| job.script = script).await;
+                rig.completed(&nzo(1)).await;
+            } else {
+                rig.failed(&nzo(1)).await;
+            }
+        }
+        "script_resume" => {
+            rig.set_scripts(Some(rig.scripts_dir()), Duration::from_secs(60));
             rig.completed(&nzo(1)).await;
         }
         "delete" if first => {
@@ -542,4 +571,95 @@ async fn a_crash_in_the_middle_of_the_power_loss_rule_runs_it_again_and_the_job_
     let all = source(&[("a.bin", 400_000)], 20_000);
     let bytes = std::fs::read(scene.folder().join("a.bin")).unwrap();
     assert_eq!(sha256(&bytes), all.expected_sha256(0).unwrap());
+}
+
+/// How many times the scene's script started, once the count has stopped growing: a script the
+/// crash orphaned still writes its mark after the parent sees the child die.
+fn starts(scene: &Scene) -> usize {
+    let marks = scene.places.path().join("starts");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !marks.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the script never started"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::read_to_string(&marks).unwrap().lines().count()
+}
+
+#[tokio::test]
+async fn a_crash_while_the_script_runs_fails_the_job_at_the_start_and_never_runs_the_script_twice()
+{
+    let scene = Scene::new("mid_script");
+    died_at(
+        &scene.child("script", "boot-1", true, Some("mid_script")),
+        "mid_script",
+    );
+    let row = row_of(&scene).await.unwrap();
+    let Phase::Queued {
+        state: QueueState::Active {
+            post: Some(PostStep::Running { .. }),
+        },
+        ..
+    } = &row.phase
+    else {
+        panic!("the row says the script began: {row:?}");
+    };
+    assert_eq!(starts(&scene), 1);
+    lived(&scene.child("script", "boot-1", false, None), "the restart");
+    let row = row_of(&scene).await.unwrap();
+    let Phase::Finished(Outcome::Failed {
+        kind,
+        message,
+        storage,
+        report: Some(report),
+        ..
+    }) = &row.phase
+    else {
+        panic!("{row:?}");
+    };
+    assert_eq!(*kind, FailKind::Script);
+    assert_eq!(
+        message,
+        "The script post.sh was stopped by a restart; it is not run again"
+    );
+    assert_eq!(storage.as_deref(), Some(scene.folder().as_path()));
+    assert_eq!(report.script.as_ref().unwrap().line, *message);
+    assert_eq!(
+        starts(&scene),
+        1,
+        "the restart did not run the script again"
+    );
+    let all = source(&[("a.bin", 200_000)], 50_000);
+    let bytes = std::fs::read(scene.folder().join("a.bin")).unwrap();
+    assert_eq!(sha256(&bytes), all.expected_sha256(0).unwrap());
+}
+
+#[tokio::test]
+async fn a_crash_before_the_outcome_of_a_job_with_a_script_redoes_moving_and_then_runs_it_once() {
+    let scene = Scene::new("before_outcome_script");
+    died_at(
+        &scene.child("script", "boot-1", true, Some("before_outcome_commit")),
+        "before_outcome_commit",
+    );
+    let row = row_of(&scene).await.unwrap();
+    assert!(
+        matches!(
+            row.phase,
+            Phase::Queued {
+                state: QueueState::Active {
+                    post: Some(PostStep::Moving(_))
+                },
+                ..
+            }
+        ),
+        "{row:?}"
+    );
+    assert!(!scene.places.path().join("starts").exists());
+    let resumed = scene.child("script_resume", "boot-1", false, None);
+    lived(&resumed, "the restart");
+    let row = row_of(&scene).await.unwrap();
+    assert!(completed(&row), "{row:?}");
+    assert_eq!(starts(&scene), 1);
 }

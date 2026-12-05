@@ -48,7 +48,7 @@ pub(super) fn in_server_step(row: &JobRow) -> bool {
         row.phase,
         Phase::Queued {
             state: QueueState::Active {
-                post: Some(PostStep::Moving(_) | PostStep::Running(_))
+                post: Some(PostStep::Moving(_) | PostStep::Running { .. })
             },
             ..
         }

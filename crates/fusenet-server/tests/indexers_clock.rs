@@ -605,6 +605,7 @@ mod prune {
                 category: CategoryName::new("*").unwrap(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 source: Source::Upload {

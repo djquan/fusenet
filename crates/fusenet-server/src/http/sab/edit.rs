@@ -8,7 +8,7 @@ use super::error::SabError;
 use super::params::SabParams;
 use super::reply::SabAnswer;
 use crate::domain::order::{Direction, SortKey};
-use crate::domain::{Pp, Priority};
+use crate::domain::{Pp, Priority, is_no_script};
 
 /// Where `switch` puts a job: the second parameter, which is an index when it is a number.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,9 +51,12 @@ pub enum JobEdit {
     ChangeCategory { ids: Vec<String>, category: String },
     /// `change_opts`: how far post-processing goes, for each job.
     ChangePp { ids: Vec<String>, pp: Pp },
-    /// `change_script`. A script is M11's, so `accepted` is only whether the name is one that
-    /// runs nothing: `None` or `Default`.
-    ChangeScript { ids: Vec<String>, accepted: bool },
+    /// `change_script`: the name the request gave, `None` for SABnzbd's `None` in any case. The
+    /// edit takes a name only if a listing of `scripts_dir` holds it.
+    ChangeScript {
+        ids: Vec<String>,
+        script: Option<String>,
+    },
 }
 
 #[derive(Serialize)]
@@ -179,7 +182,7 @@ pub(super) fn change_script(params: &SabParams<'_>) -> Result<JobEdit, SabError>
     match params.text("value2") {
         Some(script) if !ids.is_empty() => Ok(JobEdit::ChangeScript {
             ids,
-            accepted: script.eq_ignore_ascii_case("none") || script.eq_ignore_ascii_case("default"),
+            script: (!is_no_script(script)).then(|| script.to_owned()),
         }),
         _ => Err(SabError::NoValue),
     }

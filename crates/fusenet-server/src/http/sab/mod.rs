@@ -160,6 +160,8 @@ pub enum Need {
     PurgeLogs,
     /// `browse`: the folders of the machine, which the caller lists.
     Browse(browse::Browse),
+    /// `get_scripts`: a listing of `scripts_dir`.
+    Scripts,
 }
 
 /// What a request comes to once its key is checked.
@@ -213,7 +215,7 @@ pub fn plan(
         SabRequest::ServerStats => return need(Need::ServerStats),
         SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),
         SabRequest::Files { value } => return need(Need::Files { value }),
-        SabRequest::Scripts => info::scripts(),
+        SabRequest::Scripts => return need(Need::Scripts),
         SabRequest::Translate { value } => info::translate(&value),
         SabRequest::Warnings { clear } => return need(Need::Warnings { clear }),
         SabRequest::RotateKey(which) => return need(Need::RotateKey(which)),

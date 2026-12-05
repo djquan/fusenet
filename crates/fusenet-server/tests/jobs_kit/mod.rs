@@ -74,6 +74,7 @@ pub fn report() -> Report {
         postproc_secs: 5,
         bytes_fetched: 1_000_000,
         stage_log: Vec::new(),
+        script: None,
     }
 }
 
@@ -111,6 +112,7 @@ pub fn new_grab(n: u32) -> NewGrab {
         category: CategoryName::new("tv").unwrap(),
         priority: Priority::Normal,
         pp: Pp::UnpackDelete,
+        script: None,
         paused: false,
         passwords: Vec::new(),
         shown_url: format!("https://indexer.example/get?id={n}&apikey="),

@@ -85,30 +85,22 @@ fn the_names_list_every_column_but_the_ones_the_server_does_not_use_yet() {
     let unused: Vec<_> = table.difference(&ours).map(String::as_str).collect();
     assert_eq!(
         unused,
-        ["id", "script", "script_line", "script_started", "started"],
+        ["id", "started"],
         "a column the table has and the job does not: decide whether the job needs it"
     );
 }
 
 #[test]
-fn a_write_leaves_the_columns_the_server_does_not_use_as_they_were() {
+fn a_write_leaves_the_column_the_server_does_not_use_as_it_was() {
     let (conn, _dir) = database("job-unused");
     let row = waiting(1);
     insert(&conn, &row).unwrap();
-    conn.execute(
-        "UPDATE job SET script = 's.sh', started = 7, script_line = 'x', script_started = 8",
-        [],
-    )
-    .unwrap();
+    conn.execute("UPDATE job SET started = 7", []).unwrap();
     apply(&conn, &row.nzo_id, |job| job.set_paused(true)).unwrap();
-    let kept: (String, i64, String, i64) = conn
-        .query_row(
-            "SELECT script, started, script_line, script_started FROM job",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
+    let kept: i64 = conn
+        .query_row("SELECT started FROM job", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(kept, ("s.sh".into(), 7, "x".into(), 8));
+    assert_eq!(kept, 7);
     assert!(by_nzo_id(&conn, &row.nzo_id).unwrap().unwrap().paused);
 }
 

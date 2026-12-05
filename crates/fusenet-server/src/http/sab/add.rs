@@ -24,6 +24,7 @@ impl Wanted {
             priority: params.integer("priority"),
             pp: params.integer("pp"),
             password: params.text("password").map(str::to_owned),
+            script: params.text("script").map(str::to_owned),
         }
     }
 }

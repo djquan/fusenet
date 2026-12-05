@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use crate::conformance::{Swaps, answer, answer_with, answer_with_files, start, start_named};
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
+use crate::kit;
 use crate::kit::curl::CurlRequest;
 use crate::kit::replay;
 use crate::kit::shape::Response;

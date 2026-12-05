@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use fusenet::JobId;
 use serde::{Deserialize, Serialize};
 
-use super::{FailKind, Source, Target, Timestamp};
+use super::{FailKind, ScriptOutput, Source, Target, Timestamp};
 
 /// What a job has once its NZB is stored: the id of the NZB, which names its file in `nzb/` and
 /// its work directory, and where the job's folder goes.
@@ -241,15 +241,22 @@ pub struct PostInput {
 pub enum PostStep {
     /// Renames, permissions, and the syncs that make the folder durable.
     Moving(PostInput),
-    /// The job's script. Nothing writes it before M11.
-    Running(PostInput),
+    /// The job's script, after the `Moving` step made the folder durable. It is stored before the
+    /// script starts, so a restart that finds it knows the script may have run, and does not run
+    /// it twice.
+    Running {
+        /// What the `Moving` step stored.
+        input: PostInput,
+        /// When the script was started: the `script_started` column.
+        started: Timestamp,
+    },
 }
 
 impl PostStep {
     /// The input the step stored.
     pub const fn input(&self) -> &PostInput {
         match self {
-            Self::Moving(input) | Self::Running(input) => input,
+            Self::Moving(input) | Self::Running { input, .. } => input,
         }
     }
 
@@ -257,7 +264,7 @@ impl PostStep {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Moving(_) => "moving",
-            Self::Running(_) => "running",
+            Self::Running { .. } => "running",
         }
     }
 }
@@ -282,6 +289,8 @@ pub struct Report {
     pub bytes_fetched: u64,
     /// The stages, in order.
     pub stage_log: Vec<StageEntry>,
+    /// What the job's script left, for a job that had one when its server step ran.
+    pub script: Option<ScriptOutput>,
 }
 
 impl Report {
@@ -302,6 +311,7 @@ impl Report {
                     actions: vec![message.to_owned()],
                 },
             ],
+            script: None,
         }
     }
 }

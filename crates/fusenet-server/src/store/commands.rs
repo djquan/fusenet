@@ -134,6 +134,14 @@ impl Store {
             .await
     }
 
+    /// The `Moving` step to the job's script: committed before the script starts, so a restart
+    /// that finds it knows the script may have run.
+    pub async fn begin_running(&self, id: &NzoId, started: Timestamp) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.begin_running(started)))
+            .await
+    }
+
     /// Active, in a server step, to completed. The caller synced the files, the folder and its
     /// parent before it asked.
     pub async fn complete(&self, id: &NzoId, done: Completion) -> Result<(), StoreError> {

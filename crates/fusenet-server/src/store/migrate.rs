@@ -13,6 +13,7 @@ use crate::domain::Timestamp;
 pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/001_initial.sql"),
     include_str!("migrations/002_fetch_credential.sql"),
+    include_str!("migrations/003_script_log.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own

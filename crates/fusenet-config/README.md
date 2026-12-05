@@ -61,12 +61,13 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
 | `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
 | `history_retention` | `all` | `all`, `days:N` or `number:N` |
+| `script_timeout` | `1h` | A duration from `1s` to `24h`: how long a job's script may run before it is killed |
 | `local_roots` | empty | Absolute paths |
 | `addurl_allowed_hosts` | empty | Names, as `allowed_hosts` |
 | `[[category]]` | none | |
 | `name` | required | 1 to 64 characters, no `/`, `\`, control character or space at either end. Unique, ignoring case. `*` is the default category |
 | `dir` | the name, or empty for `*` | Relative folder names with no `.` or `..`, or an absolute path |
-| `pp`, `priority`, `script`, `newznab` | inherit, `default`, none, empty | `pp` 0 to 3. `script` is a file name. `newznab` numbers are 1000 to 999999 |
+| `pp`, `priority`, `script`, `newznab` | inherit, `default`, inherit, empty | `pp` 0 to 3. `script` is a file name in `scripts_dir`, `None` for no script, or `Default` (or no key) for `*`'s. `newznab` numbers are 1000 to 999999 |
 | `[[indexer]]` | none | |
 | `id` | required | 1 to 999, unique |
 | `name`, `url` | required | `url` is `http` or `https` with no query |

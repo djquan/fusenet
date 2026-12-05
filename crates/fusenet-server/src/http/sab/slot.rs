@@ -74,7 +74,7 @@ pub fn classify(row: &JobRow, live: &LiveProgress, paused_all: bool) -> Listed {
                 post: Some(PostStep::Moving(_)),
             } => Listed::History(Status::Moving),
             QueueState::Active {
-                post: Some(PostStep::Running(_)),
+                post: Some(PostStep::Running { .. }),
             } => Listed::History(Status::Running),
             QueueState::Active { post: None } => match live.jobs.get(&row.nzo_id) {
                 None => waiting(),
@@ -114,4 +114,12 @@ pub const fn priority_name(priority: Priority) -> &'static str {
         Priority::Normal => "Normal",
         Priority::Low => "Low",
     }
+}
+
+/// A slot's `script`: the job's script, or `None` when it has none, as 4.5.4's queue and history
+/// say it.
+pub fn script_shown(row: &JobRow) -> String {
+    row.script
+        .as_ref()
+        .map_or_else(|| "None".to_owned(), |name| name.as_str().to_owned())
 }

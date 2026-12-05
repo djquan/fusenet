@@ -143,7 +143,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 
 ## SABnzbd mapping
 
-`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `translate` and `get_scripts` from the settings alone, and for every other mode it names what the caller has to read or do, a `Need`, which `http/api.rs` carries out:
+`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats` and `translate` from the settings alone, and for every other mode it names what the caller has to read or do, a `Need`, which `http/api.rs` carries out:
 
 | `Need` | Modes | Carried out by |
 | --- | --- | --- |
@@ -163,6 +163,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 | `ShowLog`, `PurgeLogs` | `showlog`, `config` `purge_log_files` | `http/process.rs`, `Logs::tail` and `Logs::purge`; the text is `sab/showlog.rs` ([`showlog`](docs/sabnzbd-tier3.md#showlog), [`purge_log_files`](docs/sabnzbd-tier3.md#purge_log_files)) |
 | `Browse(Browse)` | `browse` | `http/process.rs` and `crate::browse` on a blocking thread ([`browse`](docs/sabnzbd-tier3.md#browse)) |
 | `Surface(Surface)` | `history` `delete` with `all`, `failed` or `completed`; the five actions of `status` that are not `fullstatus` (`unblock_server` and the four orphan ones); `disconnect`; `watched_now`; `cancel_pp`; `queue` `delete_nzf`; `move_nzf_bulk` | `http/surface.rs`, the dispatcher and the watcher ([the bulk deletes, the orphans and the modes that act on work in progress](docs/sabnzbd-tier3.md#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress)) |
+| `Scripts` | `get_scripts` | `post::script::list` of `scripts_dir` ([scripts](#scripts-m11)) |
 
 Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}`: so are `pause_pp` and `resume_pp`, which cannot be built until post-processing overlaps the next download ([why](docs/sabnzbd-tier3.md#pause_pp-and-resume_pp)). `GET /metrics` is not a mode: it is row 10 of the router and [its own section](docs/sabnzbd-tier2.md#metrics).
 
@@ -458,7 +459,7 @@ Decisions the plan left open:
 | History `name` | The folder, so the arrs' ancestor match finds it even when the folder is `name.1`. `storage` is the final folder for a completed job, the engine's work directory for a failed one and null for a failed fetch |
 | A grabbing slot | `filename` is `Trying to fetch NZB from <link with its key values blanked>`, `labels` has `WAIT <n> sec` between tries, and `priority` is a string like every other (SABnzbd sends an int there, which Notifiarr cannot read) |
 
-Decisions the plan left open: a slot's `script` is `None`, because there is no script before M11; `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
+Decisions the plan left open: a slot's `script` is the job's script, or `None` ([scripts](#scripts-m11)); `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
 
 ## SABnzbd Tier 2 (M9)
 
@@ -564,6 +565,9 @@ stateDiagram-v2
   Held --> Waiting: release, release_holds
   Active --> Moving: begin_moving
   Moving --> Completed: complete
+  Moving --> Running: begin_running (the job has a script)
+  Running --> Completed: complete (exit 0, or the script did not start)
+  Running --> Failed: fail (another end, or a restart found it)
   Grabbing --> Failed: fail
   Waiting --> Failed: fail
   Held --> Failed: fail
@@ -575,7 +579,7 @@ stateDiagram-v2
   Failed --> Archived: delete_history
 ```
 
-`Moving` is `Active` with a server step. `Failed`, `Completed` and `Archived` are `Finished` with an outcome, and `Archived` is a flag.
+`Moving` and `Running` are `Active` with a server step. `Failed`, `Completed` and `Archived` are `Finished` with an outcome, and `Archived` is a flag.
 
 | Item | Role |
 | --- | --- |
@@ -589,13 +593,14 @@ stateDiagram-v2
 Decisions the plan left open:
 
 - **The fetch URL.** The plan's `Grabbing` has no URL, and a retry of a failed fetch needs one. `Phase::Grabbing` holds it, and so does a failed job that has no NZB (`Outcome::Failed::fetch_url`), exactly when it has no NZB. `FetchUrl` holds the key it was added with (`Credential`, `full` or `nzb`) beside the link, prints nothing of the link, and both columns are cleared when the NZB is stored. `Source::Url` keeps the copy with the key blanked.
-- **The server step has its input.** `PostStep::Moving(PostInput)` and `PostStep::Running(PostInput)`: the column pair `post_step` and `post_input` is one value, so a step with no input cannot be written.
+- **The server step has its input.** `PostStep::Moving(PostInput)` and `PostStep::Running { input, started }`: the column pair `post_step` and `post_input` is one value, so a step with no input cannot be written, and `script_started` is set exactly when the step is `Running`, which needs the job to have a script.
+- **A job's script** is `JobRow::script`, a `ScriptName` or none, and what its run left is `Report::script` (`script_line` and `script_log`, both or neither, and only with a report). Migration 3 adds `script_log`.
 - **A finished job has a report.** `Outcome::Completed` holds a `Report` of times, bytes fetched and the stage log, and `Outcome::Failed` an `Option<Report>`, because history shows them. All four columns are there or none are. The server writes one for every failure it ends (`Report::failed`: the source and the reason), and the parser still takes a failed row with none.
 - **A label** is `JobRow::label`, `ALTERNATIVE` or `DUPLICATE`, set once when `no_dupes` finds a duplicate and kept through every move. The queue shows it first among a slot's `labels`; a retry has none. The `label` column was in the first migration.
 - **Archive** is `JobRow::archived`, set only on a finished job. The default history view hides archived rows, and `archive=1` shows only them.
 - **A grabbing job pauses, prioritises and fails** like any other, and keeps its place in the queue.
 - **The release link** is read (`JobRow::release`) and kept by a retry. It is written by `Adder::file` when the bytes of an upload are those of a release an app downloaded through a link of ours, and by `Adder::grabbed` for a release grabbed at `/api/v1/search`.
-- **What the table does not enforce.** The parser refuses 17 shapes the table's `CHECK`s refuse and 53 they accept, among them a target on a grabbing job, a hold with the wrong facts, a server step with no input, and a link with no key it was added with (`ALTER TABLE` cannot add a `CHECK` that reads another column). `shapes.rs` lists all 70 and the tests of the domain and the store hold both to them. One `CHECK` is weaker than the plan: `journal_untrusted = 0 OR outcome = 'failed'` is unknown, so true, for a job with no outcome. The parser refuses that job.
+- **What the table does not enforce.** The parser refuses 17 shapes the table's `CHECK`s refuse and 61 they accept, among them a target on a grabbing job, a hold with the wrong facts, a server step with no input, a running script with no script or no start, and a link with no key it was added with (`ALTER TABLE` cannot add a `CHECK` that reads another column). `shapes.rs` lists all 78 and the tests of the domain and the store hold both to them. One `CHECK` is weaker than the plan: `journal_untrusted = 0 OR outcome = 'failed'` is unknown, so true, for a job with no outcome. The parser refuses that job.
 - **One migration after the first.** `002_fetch_credential.sql` adds `fetch_credential`, and gives a link that a version without it was fetching the `nzb` key, which is how it was fetched.
 
 ## Store
@@ -715,9 +720,8 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- SABnzbd's Tier 3 (M11): `pause_pp` and `resume_pp`, and scripts: `get_scripts` lists `None` and a job's script is `None`. `output=xml` is built ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#output-as-xml)), and so are the keys, `test_server`, `create_backup` and the modes that answer empty ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty)), the stop, the log and the folders of the machine ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#the-stop-the-log-and-the-folders-of-the-machine)). Nothing sends a notification, runs an RSS feed or applies a sorter, and a `test_*` mode says so in 4.5.4's words.
+- SABnzbd's Tier 3 (M11): `pause_pp` and `resume_pp`. `output=xml` is built ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#output-as-xml)), and so are the keys, `test_server`, `create_backup` and the modes that answer empty ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty)), the stop, the log and the folders of the machine ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#the-stop-the-log-and-the-folders-of-the-machine)). Nothing sends a notification, runs an RSS feed or applies a sorter, and a `test_*` mode says so in 4.5.4's words.
 - The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
-- The `Moving` to `Running` step with a script (M11).
 - Commands for `app_remote`. The schema has the table.
 - S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
 
@@ -795,9 +799,9 @@ A strike is an end with no new bytes since the last: one, two, and the third fai
 1. `begin_run` runs before the settings build the engine. A reboot after an unclean stop writes the `power_loss` marker in `meta` first, then `clean_exit = 0` and the new boot id, so no crash leaves the new boot id without the marker.
 2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, because its files were synced before the step was stored.
 3. Queued jobs whose NZB file is gone are failed `nzb_lost`. Work directories that no row has are logged and listed by `orphans()`.
-4. The first pass: the active row is submitted again, or, when it is in its server step, `post::Step::resume` runs from its stored input. Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
+4. The first pass: the active row is submitted again, or, when it is in its `Moving` step, `post::Step::resume` runs from its stored input, or, when it is in its `Running` step, the job is failed and its script is not run again ([scripts](#scripts-m11)). Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
 
-The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_step_commit`, `after_acknowledge`, `mid_rename`, `before_outcome_commit`, `after_complete_commit`, `after_suspend_commit`, `mid_delete` and `mid_power_loss`; the engine's `mid_post` and `mid_publish` are reached in the same process.
+The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_step_commit`, `after_acknowledge`, `mid_rename`, `before_outcome_commit`, `mid_script`, `after_complete_commit`, `after_suspend_commit`, `mid_delete` and `mid_power_loss`; the engine's `mid_post` and `mid_publish` are reached in the same process.
 
 ### Decisions the plan left open
 
@@ -902,3 +906,46 @@ Decisions the plan left open:
 | `tests/server_day.rs`, `tests/dispatch_stats.rs`, `src/domain/stats.rs`, `src/follow.rs` | Adding to a row never replaces it (64 tasks at once), the sums of the database are the sums of the rows at every boundary, the calendar at midnight, across a year and on a leap day; a completed, a failed and a suspended and resumed job are counted, and the sums are the test server's own byte count and BODY requests; bytes are in the store while a job downloads |
 | `tests/history_retention.rs`, `tests/dispatch_retention.rs` | `days` to the second, `number` with ties, archived rows, nothing unfinished touched, the counter; as a job ends, as the clock passes and as the setting is edited, with a completed job's folder kept and a failed job's work directory gone |
 | `fusenet-cli`: `serve_speedlimit.rs`, `serve_post.rs`, `serve_watchdog.rs`, `serve_stats.rs`, `serve_retention.rs`, `sab_conformance.rs` | The binary: the news server's byte count follows a limit within two seconds of each change; deobfuscation and permissions in history and on the disk, a reload changing the mode of the next job; the 9 PB setting pausing the queue and lowering it going on; the sums across a suspended and resumed job, two servers and a restart; `number:2` and an edit to `number:1`; and the recordings of `config_speedlimit_*`, `config_set_pause` and `server_stats` replayed |
+
+## Scripts (M11)
+
+A job's post-processing script, with SABnzbd 4.5.4's arguments inside the plan's rules. [`docs/web-server/research/scripts.md`](../../docs/web-server/research/scripts.md) is the contract: what 4.5.4 does, file and line, what fusenet does, and what it does not keep.
+
+```mermaid
+flowchart LR
+  m["Moving: renames, permissions, syncs"] --> r{"the job has a script?"}
+  r -->|"no"| c["Completed"]
+  r -->|"yes"| s["commit Running, script_started"]
+  s --> j{"judge: in a fresh look at scripts_dir?"}
+  j -->|"no"| w["Completed, Cannot run script, a warning"]
+  j -->|"yes"| x["execve, no shell, cleared environment, timeout"]
+  x -->|"exit 0"| c
+  x -->|"another code, a signal, the timeout"| f["Failed, kind script, the last line"]
+```
+
+| Where | What |
+| --- | --- |
+| `domain::ScriptName` | One plain file name: no `/`, no control character, no leading dot, not `None` |
+| `post/script.rs` | `judge` (a regular file with an execute bit whose real path is inside `scripts_dir`), `list` and `listed` (fresh each time), `arguments` and `environment` (the contract, pure), `run` (the process, the merged pipe, the last 64 KiB, the timeout), `verdict` (`script_line` as SABnzbd writes it, and whether the job passes) |
+| `post.rs` | `Step::script` after `Moving`: `begin_running`, the run, then `complete` or `fail` with the `Script` stage and `Report::script` |
+| `dispatch.rs` | `script_cut_short`: a row a start finds in `Running` is failed, not run again |
+| `add/choice.rs` | `choose` and `category_script`: an add's `script`, else its category's, else `*`'s |
+| `http/edit.rs`, `http/api.rs`, `http/sab/info.rs` | `change_script` against the listing; `get_scripts` |
+| `[downloads] scripts_dir`, `script_timeout` | `fusenet-config`. The file sets them, never the API; the dispatcher reads them through `DownloadRules::scripts` when a job's step begins |
+
+Decisions the plan left open:
+
+- **A restart fails a job in `Running`** with "The script <name> was stopped by a restart; it is not run again". A script acts outside what the server can redo, so it never runs twice; `Running` is committed before it starts.
+- **A script that does not start completes the job**, with `Cannot run script <name>: <reason>` as its line and a `script` warning: the files are whole, and a Failed row would make an app fetch the release again.
+- **`script_timeout`** is 1 h unless the file says (1 s to 24 h). At the timeout the script is killed; a process it left behind is not, because killing a process group needs a libc binding the plan avoids, and the output is read for 2 s more at most.
+- **`script_log` is stored and never in the API,** as 4.5.4 strips it from history. The UI is to show it (M8).
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/scripts.rs` | Real files and processes: the listing and every refusal, the eight arguments, the working directory, the exact environment and nothing of the test process's own, exit codes, a signal, the timeout with a leftover child, 4 MiB of output kept as its last 64 KiB, stderr merged in order, a bad `#!` line |
+| `tests/dispatch_script.rs` | A real engine and server: `Running` stored and shown while the script runs, exit 0 and exit 3, the timeout, a script gone, no `scripts_dir`, and a script replaced by a link out of the folder after it was listed, which never runs |
+| `tests/dispatch_crash.rs` (feature `crash-points`) | `mid_script`: the restart fails the job and the script ran once; `before_outcome_commit` with a script: `Moving` redone, the script run once |
+| `src/post/script.rs`, `src/domain/script.rs`, `domain/row/shapes.rs`, `domain/lifecycle/tests.rs` | The line rules, the name rule, the stored shapes and the moves |
+| `fusenet-cli/tests/serve_scripts.rs` | The binary: `get_scripts`, `change_script` and its refusals, an add's and a category's script, a run that sees no secret, a failing and a hanging script |

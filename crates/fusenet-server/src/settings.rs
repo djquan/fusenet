@@ -109,6 +109,9 @@ pub struct Dirs {
     pub complete: PathBuf,
     /// `[downloads] watch_dir`, where NZBs are dropped to be added: `None` when the file names none.
     pub watch: Option<PathBuf>,
+    /// `[downloads] scripts_dir`, the only place a job's script is looked for: `None` when the
+    /// file names none.
+    pub scripts: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -131,10 +134,18 @@ impl Dirs {
             .as_deref()
             .and_then(|dir| file.path_in_file(dir).ok())
             .map(absolute);
+        let scripts = file
+            .settings()
+            .downloads
+            .scripts_dir
+            .as_deref()
+            .and_then(|dir| file.path_in_file(dir).ok())
+            .map(absolute);
         Self {
             work: absolute(work),
             complete: absolute(complete),
             watch,
+            scripts,
         }
     }
 }

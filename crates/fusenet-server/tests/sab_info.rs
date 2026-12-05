@@ -115,18 +115,46 @@ mod translate {
 }
 
 mod scripts {
+    use fusenet_server::domain::ScriptName;
+
     use super::*;
 
-    #[test]
-    fn the_only_script_is_none_until_scripts_exist() {
-        assert_eq!(answered("mode=get_scripts"), json!({"scripts": ["None"]}));
+    fn names(list: &[&str]) -> Vec<ScriptName> {
+        list.iter()
+            .map(|name| ScriptName::new(name).unwrap())
+            .collect()
     }
 
     #[test]
-    fn a_name_or_a_value_changes_nothing() {
+    fn get_scripts_needs_a_listing_of_the_folder_whatever_else_it_says() {
+        for query in ["mode=get_scripts", "mode=get_scripts&name=x&value=y"] {
+            assert!(
+                matches!(
+                    plan(query),
+                    Plan::Needs {
+                        need: Need::Scripts,
+                        ..
+                    }
+                ),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_no_folder_to_read_the_list_is_empty_as_the_recording_has_it() {
+        assert_eq!(json_of(&info::scripts(None)), json!({"scripts": []}));
+    }
+
+    #[test]
+    fn a_folder_that_was_read_lists_none_first_then_the_scripts_in_order() {
         assert_eq!(
-            answered("mode=get_scripts&name=x&value=y"),
+            json_of(&info::scripts(Some(&[]))),
             json!({"scripts": ["None"]})
+        );
+        assert_eq!(
+            json_of(&info::scripts(Some(&names(&["a.sh", "B.py", "c"])))),
+            json!({"scripts": ["None", "a.sh", "B.py", "c"]})
         );
     }
 }

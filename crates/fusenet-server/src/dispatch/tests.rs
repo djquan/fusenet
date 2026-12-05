@@ -7,7 +7,9 @@ use std::time::Duration;
 use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
-use super::{Dispatcher, DownloadRules, Inputs, PostCancel, Rules, Timing, begin_run};
+use super::{
+    Dispatcher, DownloadRules, Inputs, PostCancel, Rules, ScriptRules, Timing, begin_run,
+};
 use crate::domain::{
     CategoryName, FailKind, LiveStage, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source,
     Target, Timestamp,
@@ -91,6 +93,10 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             download_free: None,
             servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: std::time::Duration::from_secs(60),
+            },
         })
     };
     let dispatcher = Dispatcher::start(Inputs {
@@ -119,6 +125,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             category: CategoryName::new("tv").unwrap(),
             priority: Priority::Normal,
             pp: Pp::UnpackDelete,
+            script: None,
             paused: false,
             passwords: Vec::new(),
             source: Source::Upload {
@@ -235,6 +242,10 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
             download_free: None,
             servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: std::time::Duration::from_secs(60),
+            },
         })
     };
     let dispatcher = Dispatcher::start(Inputs {
@@ -254,6 +265,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
             category: CategoryName::new("tv").unwrap(),
             priority: Priority::Normal,
             pp: Pp::UnpackDelete,
+            script: None,
             paused: false,
             passwords: Vec::new(),
             source: Source::Upload {

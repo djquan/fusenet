@@ -128,23 +128,23 @@ fn change_opts_with_no_ids_or_a_pp_that_is_not_digits_is_item_does_not_exist() {
 }
 
 #[test]
-fn change_script_accepts_the_two_names_that_run_nothing_and_says_no_to_any_other() {
-    for script in ["None", "none", "NONE", "Default", "default"] {
+fn change_script_takes_none_in_any_case_as_no_script_and_any_other_name_as_it_came() {
+    for script in ["None", "none", "NONE"] {
         assert_eq!(
             edited(&format!("mode=change_script&value=a,b&value2={script}")),
             JobEdit::ChangeScript {
                 ids: ids(&["a", "b"]),
-                accepted: true
+                script: None
             },
             "{script}"
         );
     }
-    for script in ["notify.sh", "Notify", "../etc/passwd", "None.sh"] {
+    for script in ["notify.sh", "Notify", "../etc/passwd", "None.sh", "Default"] {
         assert_eq!(
             edited(&format!("mode=change_script&value=a&value2={script}")),
             JobEdit::ChangeScript {
                 ids: ids(&["a"]),
-                accepted: false
+                script: Some(script.into())
             },
             "{script}"
         );

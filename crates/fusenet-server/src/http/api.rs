@@ -93,7 +93,19 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::ShowLog => process::show_log(call).await,
         Need::PurgeLogs => process::purge_logs(call).await,
         Need::Browse(request) => process::browse(&request).await,
+        Need::Scripts => get_scripts(call).await,
     }
+}
+
+/// `get_scripts`: a fresh listing of `scripts_dir`.
+async fn get_scripts(call: &Call<'_>) -> SabAnswer {
+    let dir = call.snap.dirs.scripts.clone();
+    let listing =
+        tokio::task::spawn_blocking(move || dir.as_deref().and_then(crate::post::script::list))
+            .await
+            .ok()
+            .flatten();
+    sab::info::scripts(listing.as_deref())
 }
 
 /// The engine's side of the queue, from the dispatcher's live snapshot: whether there is an
