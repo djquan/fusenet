@@ -28,7 +28,7 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 ### What `test-image.sh` shows
 
-`packaging/test-image.sh [--no-build] [--offline]` needs Docker, `cargo` (it builds `fusenet-testserver`'s `serve` and `serve-indexer` examples on the host), `curl`, `jq` and `tar`. On the Framework 13 it takes about 4 minutes with a cold build and about 100 s with `--no-build`. It prints one `PASS` or `FAIL` line for each of 34 checks and ends with `RESULT: pass`.
+`packaging/test-image.sh [--no-build] [--offline]` needs Docker, `cargo` (it builds `fusenet-testserver`'s `serve` and `serve-indexer` examples on the host), `curl`, `jq` and `tar`. On the Framework 13 it takes 3 to 5 minutes with a build (130 s on a quiet machine, 263 s while other builds ran, then about 100 s of checks) and about 100 s with `--no-build`. It prints one `PASS` or `FAIL` line for each of 34 checks and ends with `RESULT: pass`.
 
 | Run | Set up | What it shows |
 | --- | --- | --- |
