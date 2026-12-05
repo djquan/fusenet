@@ -1,7 +1,7 @@
 //! File and directory creation with the modes HP21 of `docs/web-server/plan.md` asks for: files
 //! 0600, the directories the server owns 0700.
 
-use std::fs::{DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,35 @@ pub(super) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
     options
+}
+
+/// Sets `path` to `mode`.
+pub(super) fn restrict(path: &Path, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+        Ok(())
+    }
+}
+
+/// Sets `path` to `mode` when it exists.
+pub(super) fn restrict_existing(path: &Path, mode: u32) -> io::Result<()> {
+    match restrict(path, mode) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// An empty file at `path`, mode 0600, unless one is there already.
+pub(super) fn touch_private(path: &Path) -> io::Result<()> {
+    private(OpenOptions::new().write(true).create(true).truncate(false))
+        .open(path)
+        .map(drop)
 }
 
 /// A new, empty file at `path`, mode 0600. Fails when the path exists.
@@ -42,6 +71,11 @@ impl Layout {
 
     pub(super) fn db(&self) -> PathBuf {
         self.data_dir.join("fusenet.db")
+    }
+
+    /// The database and the two files SQLite keeps beside it in WAL mode.
+    pub(super) fn db_files(&self) -> [PathBuf; 3] {
+        ["fusenet.db", "fusenet.db-wal", "fusenet.db-shm"].map(|name| self.data_dir.join(name))
     }
 
     pub(super) fn backups(&self) -> PathBuf {

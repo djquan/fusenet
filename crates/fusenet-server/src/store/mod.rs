@@ -150,6 +150,9 @@ impl Store {
 
 /// The writing connection: WAL, `synchronous=FULL`, foreign keys on, at the latest schema.
 fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
+    // SQLite gives the WAL and shm files the mode of the database file, so the database is
+    // private before it holds anything.
+    files::touch_private(&layout.db())?;
     let mut conn = Connection::open(layout.db())?;
     conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT))?;
     let mode: String =
@@ -161,6 +164,9 @@ fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
     migrate::migrate(&mut conn, migrate::MIGRATIONS, &layout.backups())?;
+    for path in layout.db_files() {
+        files::restrict_existing(&path, 0o600)?;
+    }
     Ok(conn)
 }
 
