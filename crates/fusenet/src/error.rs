@@ -652,6 +652,19 @@ mod tests {
                 "server_failure",
             ),
             (
+                JobError::ServersFailed {
+                    lost_segments: 3,
+                    failures: Vec::new(),
+                    verdict: Box::new(JobError::Incomplete {
+                        missing_segments: 3,
+                        total_segments: 3,
+                        work_dir: path.clone(),
+                    }),
+                },
+                FailureKind::ServerFailure,
+                "server_failure",
+            ),
+            (
                 JobError::DiskFull { path: path.clone() },
                 FailureKind::DiskFull,
                 "disk_full",
@@ -729,21 +742,73 @@ mod tests {
 
     #[test]
     fn every_job_error_has_a_kind_with_a_name_of_its_own() {
-        let mut names = Vec::new();
+        let mut kind_of_name = std::collections::HashMap::new();
         for (error, kind, name) in every_job_error() {
             assert_eq!(error.kind(), kind, "{error}");
             assert_eq!(kind.as_str(), name, "{error}");
-            names.push(name);
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name}"
+            );
+            assert_eq!(*kind_of_name.entry(name).or_insert(kind), kind, "{name}");
         }
-        assert!(
-            names
-                .iter()
-                .all(|name| name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        assert_eq!(kind_of_name.len(), 14, "one name for each kind");
+    }
+
+    #[test]
+    fn only_the_errors_about_the_servers_are_server_failures() {
+        for (error, kind, _) in every_job_error() {
+            let about_the_servers = matches!(
+                error,
+                JobError::AllServersFailed { .. } | JobError::ServersFailed { .. }
+            );
+            assert_eq!(error.is_server_failure(), about_the_servers, "{error}");
+            assert_eq!(kind == FailureKind::ServerFailure, about_the_servers);
+        }
+    }
+
+    #[test]
+    fn a_job_the_servers_failed_says_how_many_segments_and_what_it_would_have_said_without_them() {
+        let verdict = || {
+            Box::new(JobError::Incomplete {
+                missing_segments: 3,
+                total_segments: 120,
+                work_dir: "/w".into(),
+            })
+        };
+        let two = JobError::ServersFailed {
+            lost_segments: 3,
+            failures: vec![
+                (
+                    ServerId::new(0),
+                    ServerFailure::Unreachable("connection reset".into()),
+                ),
+                (
+                    ServerId::new(1),
+                    ServerFailure::ConnectionLimit("502 too many".into()),
+                ),
+            ],
+            verdict: verdict(),
+        };
+        assert_eq!(
+            two.to_string(),
+            "3 segments were lost to failing connections, not to articles the servers lack \
+             (server 1: unreachable: connection reset; server 2: connection limit reached: \
+             502 too many); as fetched, the job fails: 3 of 120 segments are missing and no \
+             PAR2 data covers the loss, so it cannot be repaired; the partial files are in /w"
         );
-        let count = names.len();
-        names.sort_unstable();
-        names.dedup();
-        assert_eq!(names.len(), count, "two kinds share a name");
+        let one = JobError::ServersFailed {
+            lost_segments: 1,
+            failures: Vec::new(),
+            verdict: verdict(),
+        };
+        assert!(
+            one.to_string().starts_with(
+                "1 segment was lost to failing connections, not to articles the servers lack; \
+                 as fetched, the job fails: "
+            ),
+            "{one}"
+        );
     }
 
     #[test]

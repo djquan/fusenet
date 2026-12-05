@@ -273,6 +273,19 @@ mod tests {
                 SERVER,
                 "server_failure",
             ),
+            (
+                JobError::ServersFailed {
+                    lost_segments: 3,
+                    failures: Vec::new(),
+                    verdict: Box::new(JobError::Incomplete {
+                        missing_segments: 3,
+                        total_segments: 3,
+                        work_dir: path(),
+                    }),
+                },
+                SERVER,
+                "server_failure",
+            ),
             (JobError::DiskFull { path: path() }, IO, "disk_full"),
             (
                 JobError::Io {
