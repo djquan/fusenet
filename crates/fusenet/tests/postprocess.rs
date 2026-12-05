@@ -360,10 +360,16 @@ fn dod2_sha256(name: &str) -> [u8; 32] {
 
 /// Runs `case`, dod2-repair as posted or obfuscated, with the server holding the first article
 /// of the file fetched after alpha.bin, so the job is still downloading when alpha.bin is
-/// finished as `posted_as`, and flips a byte of it then, behind the engine's back, before it
-/// lifts the hold. The server is slow, so the pool hashes most slices while they arrive. Finished means the job lists the file as done: by then the writer has moved
-/// it into place and taken its length and modification time. With `keep_time` the file keeps
-/// that modification time.
+/// finished as `posted_as`, and puts a copy of it with one byte flipped in its place then, behind
+/// the engine's back, before it lifts the hold. The server is slow, so the pool hashes most
+/// slices while they arrive. Finished means the job lists the file as done: by then the writer
+/// has moved it into place and taken its length and modification time. With `keep_time` the
+/// copy keeps that modification time.
+///
+/// The copy is renamed over the file rather than the file changed: when the job lists the file
+/// as done the pool may still be reading its last slices back through the writer's handle, and
+/// a byte flipped in that file could land in its hashes. The handle keeps the bytes the download
+/// wrote, so only a read of the path sees the flip.
 async fn alpha_changed_after_its_download(
     case: &str,
     posted_as: &str,
@@ -404,7 +410,8 @@ async fn alpha_changed_after_its_download(
     let modified = std::fs::metadata(&alpha).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(&alpha).unwrap();
     bytes[77_777] ^= 0x5a;
-    std::fs::write(&alpha, bytes).unwrap();
+    let copy = rig.scratch.work().join(format!("{posted_as}.changed"));
+    std::fs::write(&copy, bytes).unwrap();
     let time = if keep_time {
         modified
     } else {
@@ -412,10 +419,11 @@ async fn alpha_changed_after_its_download(
     };
     std::fs::File::options()
         .write(true)
-        .open(&alpha)
+        .open(&copy)
         .unwrap()
         .set_modified(time)
         .unwrap();
+    std::fs::rename(&copy, &alpha).unwrap();
     rig.server.set_faults(Faults::default());
     let report = patiently(handle.wait()).await.unwrap();
     (rig, report)
