@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`) needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the queue and history, holds, restarts after a crash) needs evidence from the real binary.
 ---
 
 # Verify fusenet
@@ -9,17 +9,21 @@ The surface is a CLI: `fusenet download <nzb>` (config file, `--json` line event
 
 Features that exist today are in [features/](features/README.md); what has no journey is listed at its end. Do not call anything verified through this skill that the map does not list.
 
-Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `curl` (the `serve` journeys), `openssl` (TLS doctor check only), run from inside the repo or a worktree of it. No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
+Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `curl` (the `serve` journeys), `python3` (the link server of `serve-add`: `python3 -I -m http.server`, started and stopped by the script), `fallocate` and a writable `/dev/shm` (the disk hold of `serve-hold`, which says SKIP without them), `openssl` (TLS doctor check only), run from inside the repo or a worktree of it. No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
 
 ## Launch
 
 ```sh
-[FIXTURE=<case>] [PAYLOAD="name:bytes ..."] .claude/skills/verify/scripts/launch.sh [--backup] [--serve] [--tls] [--slow BYTES_PER_SEC] [--missing ID] [--auth-fail] [--part-size BYTES] [--latency-ms MS]
+[FIXTURE=<case>] [PAYLOAD="name:bytes ..."] .claude/skills/verify/scripts/launch.sh [--backup] [--serve [--serve-news] [--serve-crash-points]] [--tls] [--slow BYTES_PER_SEC] [--missing ID] [--auth-fail] [--part-size BYTES] [--latency-ms MS]
 ```
 
 `--backup` also starts a second server with the same files and no faults and lists it in the config as `priority = 1`; the fault flags then apply to the first server only. `$RUN/backup-stats` and `$BACKUP_PORT` belong to it.
 
 `--serve` also starts `fusenet serve` on a free loopback port with no config file at all, so it makes its own on a first run. `$RUN/web/` is its data directory (config, database, log), `$RUN/web.out` and `$RUN/web.err` its output (the first holds the setup token), `$WEB_URL` and `$WEB_PORT` where it listens, `$RUN/web.pid` its process. The test server is the news server that the `serve` journeys give it through `/setup`.
+
+`--serve-news` (with `--serve`) writes `$RUN/web/config.toml` before the server starts: `work_dir = $RUN/web-work`, `[downloads] complete_dir = $RUN/web-complete` (`$WEB_WORK` and `$WEB_COMPLETE` in `env.sh`; cleanup deletes both) and one `[[server]]` for the test server (`127.0.0.1`, its port, no TLS, the test user, four connections). `fusenet serve` adds the three keys and the categories `tv`, `movies` and `music` itself, so the engine runs from the first request and no `/setup` is needed. The full key is `api_key` in that file; the journeys send it as an app does. A `[[server]]` edit applies at a restart (plan HP15), so a journey that changes the news server restarts the server with `start_web` and `stop_web` from `scripts/common.sh`.
+
+`--serve-crash-points` (with `--serve`) also builds `fusenet` with `--features crash-points` into `$TARGET/crash-points` (`cargo build -p fusenet-cli --features crash-points --target-dir ...`, a few minutes the first time and a no-op after), runs that binary as `fusenet serve`, exports it as `$FUSENET` in `env.sh` (doctor and cleanup match `$FUSENET serve` by that variable), and starts the server with `FUSENET_TEST_TUNING=quick` (a probe of held servers comes after 1 s, not 30 s) and `FUSENET_BOOT_ID=boot-1`. `serve-restart` and `serve-hold` need this second build; the normal `target/debug/fusenet` is still built, and the other journeys use it.
 
 It builds `fusenet` and the server, makes `target/verify-evidence/run-<time>-<pid>/`, writes the payload files into it (random ones, or a fixture's), starts `serve` in the background on a free port, writes the matching `post.nzb`, a `config.toml` (mode 600, pointing at the server, with `ca_file` when `--tls`) and `env.sh`, and prints `RUN=<dir>`. Ready means the server printed `listening 127.0.0.1:<port>`, which it does only after the socket is bound and, for `--tls`, the fixture certificate is loaded. Then run Doctor.
 
@@ -75,6 +79,11 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/config-check-auth.sh [run]` | `launch.sh --backup --auth-fail` | [config-check](features/config-check.md) |
 | `scripts/pipeline.sh [run]` | `PAYLOAD="big.bin:8000000" launch.sh --latency-ms 100 --part-size 100000` | [pipeline](features/pipeline.md) |
 | `scripts/serve-auth.sh [run]` | `launch.sh --serve` | [serve-auth](features/serve-auth.md) |
+| `scripts/serve-add.sh [run]` | `launch.sh --serve --serve-news` | [serve-add](features/serve-add.md) |
+| `scripts/serve-history-handoff.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --serve --serve-news --slow 40000` | [serve-history-handoff](features/serve-history-handoff.md) |
+| `scripts/serve-restart.sh [run]` | `PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" launch.sh --serve --serve-news --serve-crash-points --slow 300000` | [serve-restart](features/serve-restart.md) |
+| `scripts/serve-hold.sh [run]` | `launch.sh --serve --serve-news --serve-crash-points` | [serve-hold](features/serve-hold.md) |
+| `scripts/serve-queue-control.sh [run]` | `PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" launch.sh --part-size 100000 --serve --serve-news --slow 300000` | [serve-queue-control](features/serve-queue-control.md) |
 
 `scripts/all.sh [script.sh ...]` runs every row above one after another (launch, doctor, journey, cleanup) and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
 
@@ -101,4 +110,4 @@ Proof standards:
 .claude/skills/verify/scripts/cleanup.sh [run-dir]
 ```
 
-Stops the server this run started, the backup if there is one, and `fusenet serve` if `--serve` started it (only if the pid still belongs to our `serve` binary or our `fusenet serve`; never by name) and deletes the scratch state (`payload/`, `work/`, `out/`). Evidence stays. Safe to run twice. Run it after every attempt, including failed ones, so no server or port is stranded. Afterwards `ls $RUN/evidence` should still list the proof.
+Stops the server this run started, the backup if there is one, and `fusenet serve` if `--serve` started it (only if the pid still belongs to our `serve` binary or our `fusenet serve`; never by name; a journey that restarts the server leaves `web.pid` at the live one) and deletes the scratch state (`payload/`, `work/`, `out/`, and `web-work/` and `web-complete/`, the folders of `fusenet serve`). Evidence stays. Safe to run twice. Run it after every attempt, including failed ones, so no server or port is stranded. Afterwards `ls $RUN/evidence` should still list the proof.

@@ -22,12 +22,27 @@
 #              its own on a first run (plan.md "First run"): $RUN/web/ is its data directory, which
 #              it makes, and $RUN/web.out (the setup token) and $RUN/web.err are its output. The test server is the news server
 #              the journeys give it through /setup.
+#   --serve-news
+#              with --serve: write $RUN/web/config.toml first, with the test server as its one news
+#              server and its work and complete folders at $RUN/web-work and $RUN/web-complete, so the
+#              server downloads from the start. `fusenet serve` adds the keys and the categories itself.
+#   --serve-crash-points
+#              with --serve: run a second build of fusenet (target/crash-points, `--features
+#              crash-points`) as the server, and as $FUSENET for the run. It reads FUSENET_CRASH_AT,
+#              FUSENET_BOOT_ID and FUSENET_TEST_TUNING; the server starts with the last two set
+#              (boot-1, quick), so a probe of held servers comes after 1 s, not 30 s.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
 cd "$ROOT"
 cargo build -p fusenet-cli
 cargo build -p fusenet-testserver --example serve
+crash=0
+case " $* " in *" --serve-crash-points "*) crash=1 ;; esac
+if [ "$crash" = 1 ]; then
+  FUSENET=$TARGET/crash-points/debug/fusenet
+  cargo build -p fusenet-cli --features crash-points --target-dir "$TARGET/crash-points"
+fi
 
 fixture=${FIXTURE:-}
 if [ -n "$fixture" ]; then
@@ -43,23 +58,32 @@ fi
 tls=0
 case " $* " in *" --tls "*) tls=1 ;; esac
 
-# --backup and --part-size are ours; everything else goes to the first server. An empty array is
-# expanded the way that works in bash 3.2 as well.
+# --backup, --serve, --serve-news, --serve-crash-points and --part-size are ours; everything else
+# goes to the first server. An empty array is expanded the way that works in bash 3.2 as well.
 backup=0
 web=0
+web_news=0
 serve_args=()
 while [ $# -gt 0 ]; do
   case $1 in
     --backup) backup=1 ;;
     --serve) web=1 ;;
+    --serve-news) web_news=1 ;;
+    --serve-crash-points) ;;
     --part-size) part_size=$2; shift ;;
     *) serve_args+=("$1") ;;
   esac
   shift
 done
+if [ "$web" = 0 ] && [ "$web_news$crash" != 00 ]; then
+  echo "--serve-news and --serve-crash-points need --serve" >&2
+  exit 2
+fi
 
 RUN=$EVIDENCE/run-$(date +%Y%m%d-%H%M%S)-$$
 mkdir -p "$RUN/payload" "$RUN/work" "$RUN/out" "$RUN/evidence"
+WEB_WORK=$RUN/web-work
+WEB_COMPLETE=$RUN/web-complete
 
 if [ -n "$fixture" ]; then
   for file in "$case_dir"/*; do
@@ -157,9 +181,30 @@ fi
 chmod 600 "$RUN/config.toml"
 
 web_port=0
+web_env=()
+if [ "$crash" = 1 ]; then web_env=(FUSENET_TEST_TUNING=quick FUSENET_BOOT_ID=boot-1); fi
 if [ "$web" = 1 ]; then
   web_port=$(free_port)
-  nohup "$FUSENET" serve --config "$RUN/web/config.toml" --listen "127.0.0.1:$web_port" \
+  if [ "$web_news" = 1 ]; then
+    mkdir -p "$RUN/web"
+    chmod 700 "$RUN/web"
+    {
+      echo "work_dir = \"$WEB_WORK\""
+      echo
+      echo "[downloads]"
+      echo "complete_dir = \"$WEB_COMPLETE\""
+      echo
+      echo "[[server]]"
+      echo 'host = "127.0.0.1"'
+      echo "port = $port"
+      echo "tls = false"
+      echo "username = \"$USER_NAME\""
+      echo "password = \"$USER_PASSWORD\""
+      echo "connections = 4"
+    } > "$RUN/web/config.toml"
+    chmod 600 "$RUN/web/config.toml"
+  fi
+  nohup env ${web_env[@]+"${web_env[@]}"} "$FUSENET" serve --config "$RUN/web/config.toml" --listen "127.0.0.1:$web_port" \
     > "$RUN/web.out" 2> "$RUN/web.err" &
   echo $! > "$RUN/web.pid"
   disown
@@ -183,6 +228,8 @@ export CONFIG="$RUN/config.toml"
 export NZB="$RUN/post.nzb"
 export WEB_PORT=$web_port
 export WEB_DIR="$RUN/web"
+export WEB_WORK="$WEB_WORK"
+export WEB_COMPLETE="$WEB_COMPLETE"
 export WEB_OUT="$RUN/web.out"
 export WEB_ERR="$RUN/web.err"
 export WEB_URL=http://127.0.0.1:$web_port
