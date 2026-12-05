@@ -407,7 +407,7 @@ async fn a_config_file_that_cannot_be_made_names_the_path_and_the_ways_to_choose
             "--config",
             "/proc/fusenet-test/conf/config.toml",
             "--listen",
-            "127.0.0.1:0",
+            "127.0.0.1:7272",
         ],
         None,
         &scratch.root,
@@ -421,6 +421,48 @@ async fn a_config_file_that_cannot_be_made_names_the_path_and_the_ways_to_choose
     for way in ["--config", "FUSENET_CONFIG", "XDG_CONFIG_HOME"] {
         assert!(stderr.contains(way), "{way}: {stderr}");
     }
+}
+
+#[tokio::test]
+async fn a_listen_flag_with_port_0_is_refused_in_the_words_the_file_is_refused_in_and_nothing_is_made()
+ {
+    let scratch = support::Scratch::new("listen-zero");
+    let config = scratch.root.join("conf/config.toml");
+    let flag = fusenet(
+        &[
+            "serve",
+            "--config",
+            config.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+        ],
+        None,
+        &scratch.root,
+    );
+    assert_eq!(flag.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&flag.stderr).into_owned();
+    assert!(stderr.contains("--listen <ADDRESS>"), "{stderr}");
+    let rule =
+        "`127.0.0.1:0` has port 0, which the system would answer with another port at every start";
+    assert!(stderr.contains(rule), "{stderr}");
+    assert!(
+        !scratch.root.join("conf").exists(),
+        "a first run made nothing: no config file, no data directory"
+    );
+
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[web]\nlisten = \"127.0.0.1:0\"\n").unwrap();
+    let file = fusenet(
+        &["serve", "--config", config.to_str().unwrap()],
+        None,
+        &scratch.root,
+    );
+    assert_eq!(file.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&file.stderr);
+    assert!(
+        stderr.contains("in [web], listen:") && stderr.contains(rule),
+        "the file says the same: {stderr}"
+    );
 }
 
 #[tokio::test]

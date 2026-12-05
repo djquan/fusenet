@@ -103,6 +103,11 @@ fn every_move() -> Vec<Case> {
             },
         },
         Case {
+            name: "suspend",
+            run: |row| row.suspend(900_000),
+            from: active_no_post,
+        },
+        Case {
             name: "release",
             run: JobRow::release,
             from: |row| row.kind() == PhaseKind::Held,
@@ -286,6 +291,37 @@ fn a_hold_keeps_the_progress_and_a_release_keeps_both_the_progress_and_the_place
     assert_eq!(row.kind(), PhaseKind::Waiting);
     assert_eq!((row.priority, row.position), place);
     assert_eq!((row.bytes_done, row.strikes), (900_000, 1));
+}
+
+#[test]
+fn a_suspended_job_waits_again_with_its_bytes_its_strikes_its_place_and_its_pause() {
+    let mut row = active(3);
+    row.strikes = 2;
+    row.bytes_done = 100;
+    row.paused = true;
+    row.first_submit = Some(at(5));
+    let (priority, position) = (row.priority, row.position);
+    row.suspend(900_000).unwrap();
+    assert_eq!(row.kind(), PhaseKind::Waiting);
+    assert_eq!(row.nzb(), Some(&fetched()));
+    assert_eq!(row.bytes_done, 900_000);
+    assert_eq!((row.strikes, row.paused), (2, true));
+    assert_eq!((row.priority, row.position), (priority, position));
+    assert_eq!(row.first_submit, Some(at(5)), "it has run, and says so");
+    assert!(
+        row.submit(at(10)).is_err(),
+        "a suspended job its user paused waits until it is resumed"
+    );
+    row.set_paused(false).unwrap();
+    row.submit(at(10)).unwrap();
+}
+
+#[test]
+fn a_suspend_never_takes_bytes_off_the_row() {
+    let mut row = active(3);
+    row.bytes_done = 5_000;
+    row.suspend(1_000).unwrap();
+    assert_eq!(row.bytes_done, 5_000);
 }
 
 #[test]

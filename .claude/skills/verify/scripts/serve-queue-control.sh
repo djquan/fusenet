@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Journey: what an app does to the queue of `fusenet serve` through the SABnzbd API, with the full
-# key (feature: serve-queue-control, plan HP1's M3 column). Three jobs, each its own NZB cut from
-# post.nzb by file: A, a big one that runs for several seconds, then B and C, which wait.
+# key (feature: serve-queue-control, plan HP1). Three jobs, each its own NZB cut from post.nzb by
+# file: A, a big one that runs for several seconds, then B and C, which wait.
 #   - queue lists A Downloading, B and C Queued;
 #   - queue&name=pause&value=B makes B Paused and answers {"status":true,"nzo_ids":[B]}; resume puts it back;
-#   - pausing A in place stops its articles (the server's `bodies` counter stops for 2 s) while B and C
-#     are not started: the slot is kept, the queue is serial. Resuming A goes on;
 #   - mode=pause stops them all, the header says paused and status Paused; mode=resume goes on;
 #   - queue&name=priority&value=C&value2=1 answers {"position":N}, C is listed before B and completes
-#     before B (and A, which a higher priority does not preempt in M3, completes first);
+#     before B (and A, which a higher priority does not take the slot from until it has run 30 s,
+#     completes first);
 #   - priority of an unknown id answers {"position":-1};
-# then three jobs again: queue&name=delete&value=B&del_files=1 answers {"status":true,"nzo_ids":[B]}
+# then three jobs again: queue&name=pause&value=A, A the active one, suspends it: A is Paused, B and
+# C run and complete while none of A's articles is asked for, A's work directory stays, and resumed
+# it completes having fetched again at most the articles in flight;
+# then three jobs once more: queue&name=delete&value=B&del_files=1 answers {"status":true,"nzo_ids":[B]}
 # and B is gone; deleting the active A cancels it, its work directory is gone, and C runs; and with
 # the NZB key or no key, every one of these modes is a 403 that changes nothing. Needs:
 #   PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" scripts/launch.sh --part-size 100000 --serve --serve-news --slow 300000
@@ -96,18 +98,6 @@ answer=$(act "mode=queue&name=resume&value=$b")
 expect "queue resume of B answers {\"status\":true,\"nzo_ids\":[B]}" answer_is "$answer" "{\"status\":true,\"nzo_ids\":[\"$b\"]}"
 expect "B is Queued again" test "$(status_of "$b")" = Queued
 
-answer=$(act "mode=queue&name=pause&value=$a")
-expect "queue pause of A answers {\"status\":true,\"nzo_ids\":[A]}" answer_is "$answer" "{\"status\":true,\"nzo_ids\":[\"$a\"]}"
-expect "A is Paused" wait_until 10 queue_is "$a" Paused
-expect "the server is asked for no article for 2 s while A is paused" stops 2
-expect "B and C were not started: the slot is kept, nothing of theirs was asked for" \
-  test "$(asked_of b-mid.bin) $(asked_of c-mid.bin) $(status_of "$b") $(status_of "$c")" = "0 0 Queued Queued"
-sab mode=queue | jq . > "$d/queue-a-paused.json"
-paused_at=$(bodies)
-act "mode=queue&name=resume&value=$a" > /dev/null
-expect "resumed, A is Downloading again" wait_until 10 queue_is "$a" Downloading
-expect "and the server is asked for articles again" wait_until 10 bodies_grow "$paused_at"
-
 answer=$(act mode=pause)
 echo "$answer" > "$d/pause-all.json"
 expect "mode=pause answers {\"status\":true}" answer_is "$answer" '{"status":true}'
@@ -130,7 +120,7 @@ expect "priority of C to High answers {\"position\":N} with an integer N" test "
 expect "N is the place C has in the queue now" test "$(jq .position <<< "$answer")" = "$(place_of "$c")"
 expect "C is listed before B" test "$(place_of "$c")" -lt "$(place_of "$b")"
 expect "C's priority says High" test "$(sab mode=queue | jq -r --arg id "$c" '.queue.slots[] | select(.nzo_id == $id) | .priority')" = High
-expect "A, which was running, is still Downloading: a higher priority does not preempt in M3" test "$(status_of "$a")" = Downloading
+expect "A, which was running, is still Downloading: it has not run the 30 s a higher priority waits for" test "$(status_of "$a")" = Downloading
 expect "priority of an unknown id answers {\"position\":-1}" \
   answer_is "$(act 'mode=queue&name=priority&value=SABnzbd_nzo_nope&value2=1')" '{"position":-1}'
 sab mode=queue | jq . > "$d/queue-after-priority.json"
@@ -143,7 +133,39 @@ expect "B's folder holds b-mid.bin, byte for byte" folder_is_file "$WEB_COMPLETE
 expect "C's folder holds c-mid.bin, byte for byte" folder_is_file "$WEB_COMPLETE/tv/Job.C" c-mid.bin
 expect "the queue is empty and no work directory is left" test "$(sab mode=queue | jq '.queue.slots | length')" = 0 -a -z "$(ls -A "$WEB_WORK")"
 
-# --- round two: delete, and the keys
+# --- round two: pausing the active job suspends it, and the next job takes the slot
+a_before=$(fetched_of a-big.bin)
+a=$(add Sus.A a)
+b=$(add Sus.B b)
+c=$(add Sus.C c)
+expect "three more adds answered three ids" test -n "$a" -a -n "$b" -a -n "$c"
+expect "queue: A is Downloading" wait_until 30 queue_is "$a" Downloading
+a_fetched() { [ "$(fetched_of a-big.bin)" -gt "$1" ]; }
+expect "A has fetched some articles" wait_until 30 a_fetched $((a_before + 5))
+b_before=$(fetched_of b-mid.bin)
+answer=$(act "mode=queue&name=pause&value=$a")
+echo "$answer" > "$d/suspend-pause-a.json"
+expect "queue pause of the active A answers {\"status\":true,\"nzo_ids\":[A]}" answer_is "$answer" "{\"status\":true,\"nzo_ids\":[\"$a\"]}"
+expect "A is Paused" wait_until 10 queue_is "$a" Paused
+b_asked() { [ "$(fetched_of b-mid.bin)" -gt "$b_before" ]; }
+expect "the slot is free: B's articles are asked for" wait_until 20 b_asked
+expect "B and C complete while A is paused, in that order" test "$(await_completed "$b" "$c")" = "$b $c"
+expect "B's folder holds b-mid.bin, byte for byte" folder_is_file "$WEB_COMPLETE/tv/Sus.B" b-mid.bin
+expect "C's folder holds c-mid.bin, byte for byte" folder_is_file "$WEB_COMPLETE/tv/Sus.C" c-mid.bin
+expect "A is still Paused, in the queue" test "$(status_of "$a")" = Paused
+expect "A's work directory is kept (its own is the one left)" test "$(ls "$WEB_WORK" | wc -l | tr -d ' ')" = 1
+expect "the server is asked for no article of A for 2 s" stops 2
+sab mode=queue | jq . > "$d/queue-a-suspended.json"
+act "mode=queue&name=resume&value=$a" > /dev/null
+expect "resumed, A is Downloading again" wait_until 10 queue_is "$a" Downloading
+expect "A completes" test "$(await_completed "$a")" = "$a"
+expect "A's folder holds a-big.bin, byte for byte" folder_is_file "$WEB_COMPLETE/tv/Sus.A" a-big.bin
+refetched=$(( $(fetched_of a-big.bin) - a_before - $(articles_of a-big.bin) ))
+echo "articles of A fetched twice: $refetched (at most the four in flight)" | tee "$d/suspend-refetched.txt"
+expect "A fetched again at most the four articles that were in flight" test "$refetched" -le 4
+expect "the queue is empty and no work directory is left" test "$(sab mode=queue | jq '.queue.slots | length')" = 0 -a -z "$(ls -A "$WEB_WORK")"
+
+# --- round three: delete, and the keys
 a=$(add Del.A a)
 b=$(add Del.B b)
 c=$(add Del.C c)

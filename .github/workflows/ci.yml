@@ -41,7 +41,7 @@ jobs:
       - run: cargo test --workspace
       - run: cargo test -p fusenet --features crash-points --test crash
       - run: cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
-      - run: cargo test -p fusenet-cli --features crash-points --test serve_holds
+      - run: cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers
 
   bench:
     runs-on: ubuntu-latest

@@ -157,7 +157,7 @@ async fn download(args: DownloadArgs) -> u8 {
             .file
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
-        password: args.password.clone(),
+        passwords: args.password.clone().into_iter().collect(),
         post_process,
         keep_intermediates: args.keep,
         direct_unpack: !args.no_direct_unpack,

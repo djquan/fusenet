@@ -262,9 +262,11 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let (_, slot) = stack.find(&big).await.unwrap();
+    // None of its articles exists, so by now it may have failed and be in history, which has no
+    // labels: that is a job that is not held, and the same one.
+    let (list, slot) = stack.find(&big).await.unwrap();
     assert!(
-        !Stack::labels(&slot).iter().any(|l| l.starts_with("HELD:")),
+        list == "history" || !Stack::labels(&slot).iter().any(|l| l.starts_with("HELD:")),
         "{slot:?}"
     );
     assert_eq!(slot.get("nzo_id").str(), big, "under the same id");
@@ -281,13 +283,26 @@ fn untrusted(stack: &Stack, id: &str) -> bool {
         == 1
 }
 
+/// The requests the server has seen for the articles of file `file`.
+fn asked(stack: &Stack, file: usize) -> u64 {
+    let prefix = format!("{file}.");
+    stack
+        .news
+        .stats()
+        .bodies
+        .iter()
+        .filter(|(id, _)| id.starts_with(&prefix))
+        .map(|(_, count)| count)
+        .sum()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_power_loss_a_job_is_fetched_again_from_its_first_article_and_a_failed_job_keeps_its_files()
  {
     let mut stack = Stack::start(
         "power-loss",
         Make {
-            files: vec![("big.bin", 400_000)],
+            files: vec![("big.bin", 400_000), ("paused.bin", 200_000)],
             part_size: 10_000,
             faults: Faults {
                 slow_bytes_per_sec: Some(25_000),
@@ -313,7 +328,41 @@ async fn after_a_power_loss_a_job_is_fetched_again_from_its_first_article_and_a_
     assert!(work.starts_with(&stack.work), "{work:?}");
     assert!(!untrusted(&stack, &failed));
 
-    let id = stack.add("Power.Loss.Job").await;
+    // A job its user paused after it fetched part of its articles: suspended, waiting, with its
+    // journal and its files in a work directory of its own (V8).
+    let paused_nzb = stack.nzb_of(1);
+    let paused = stack.add_nzb("Power.Loss.Paused", &paused_nzb, "").await;
+    stack
+        .until(&paused, "downloading", |list, slot| {
+            list == "queue"
+                && slot.get("status").str() == "Downloading"
+                && slot.get("mbleft").str().parse::<f64>().unwrap()
+                    < 0.7 * slot.get("mb").str().parse::<f64>().unwrap()
+        })
+        .await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={paused}"))
+        .await;
+    stack
+        .until(&paused, "paused", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Paused"
+        })
+        .await;
+    let paused_work = stack
+        .work
+        .join(fusenet::JobId::from_nzb_bytes(&paused_nzb).to_string());
+    assert!(
+        paused_work.is_dir(),
+        "the suspend kept the files of {paused}: {:?}",
+        std::fs::read_dir(&stack.work)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    );
+    let paused_before = asked(&stack, 1);
+    assert!(paused_before > 0, "{paused_before}");
+
+    let id = stack.add_nzb("Power.Loss.Job", &stack.nzb_of(0), "").await;
     stack
         .until(&id, "downloading", |list, slot| {
             list == "queue"
@@ -364,4 +413,40 @@ async fn after_a_power_loss_a_job_is_fetched_again_from_its_first_article_and_a_
     assert!(untrusted(&stack, &failed), "and its journal is not trusted");
     let (list, slot) = stack.find(&failed).await.unwrap();
     assert_eq!((list, slot.get("status").str()), ("history", "Failed"));
+
+    let (list, slot) = stack.find(&paused).await.unwrap();
+    assert_eq!(
+        (list, slot.get("status").str()),
+        ("queue", "Paused"),
+        "the user's pause outlives the restart"
+    );
+    assert!(
+        !paused_work.exists(),
+        "the files of a suspended job were discarded like any other unfinished job's"
+    );
+    assert_eq!(
+        asked(&stack, 1),
+        paused_before,
+        "and nothing of it was fetched"
+    );
+    stack
+        .call(&format!("mode=queue&name=resume&value={paused}"))
+        .await;
+    stack.completed(&paused).await;
+    let again = asked(&stack, 1) - paused_before;
+    assert!(
+        again >= 20,
+        "all 20 articles of the resumed job were fetched again: {again}"
+    );
+    let hashes = tree_hashes(&stack.folder("Power.Loss.Paused"));
+    let expected = sha2::Sha256::digest(
+        stack
+            .source
+            .read(1, 0..200_000)
+            .expect("the source has the file"),
+    );
+    assert_eq!(
+        hashes.get("paused.bin").map(String::as_str),
+        Some(support::hex(&expected).as_str())
+    );
 }

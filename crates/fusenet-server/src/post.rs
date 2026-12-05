@@ -103,7 +103,7 @@ pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
             Source::Upload { file_name } | Source::Watched { file_name } => Some(file_name.clone()),
             _ => None,
         },
-        password: row.passwords.first().cloned(),
+        passwords: row.passwords.clone(),
         post_process,
         keep_intermediates,
         ..JobOptions::new(&target.output_dir)

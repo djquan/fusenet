@@ -1,11 +1,16 @@
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::SocketAddr;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use super::files;
 
 /// The lock file's name inside the data directory.
 pub const LOCK_FILE: &str = "fusenet.lock";
+
+/// How much of the lock file is read: a pid and an address are a few dozen bytes.
+const LOCK_TEXT_LIMIT: u64 = 256;
 
 /// An exclusive lock on a data directory, held until it is dropped or the process ends.
 ///
@@ -94,6 +99,36 @@ impl DataDirLock {
     }
 }
 
+/// Writes where the server that holds `data_dir` listens, on the line after its pid, so that
+/// `fusenet auth` can ask the server it means when the file names another address, or none.
+/// The server that took the lock calls it once it has bound its listener.
+pub fn record_listen(data_dir: &Path, address: SocketAddr) -> io::Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(data_dir.join(LOCK_FILE))?;
+    let text = format!("{}\n{address}\n", std::process::id());
+    file.write_all_at(text.as_bytes(), 0)?;
+    file.set_len(text.len() as u64)
+}
+
+/// Where the server that holds `data_dir` says it listens: the address on the second line of its
+/// lock file, when the process on the first line is alive. A server that died leaves its file
+/// behind, and its address may be another program's now.
+pub fn recorded_listen(data_dir: &Path) -> Option<SocketAddr> {
+    let mut text = String::new();
+    std::fs::File::open(data_dir.join(LOCK_FILE))
+        .ok()?
+        .take(LOCK_TEXT_LIMIT)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut lines = text.lines();
+    let pid: u32 = lines.next()?.trim().parse().ok()?;
+    if !Path::new("/proc").join(pid.to_string()).exists() {
+        return None;
+    }
+    lines.next()?.trim().parse().ok()
+}
+
 fn write_pid(file: &mut std::fs::File) -> io::Result<()> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;
@@ -103,6 +138,6 @@ fn write_pid(file: &mut std::fs::File) -> io::Result<()> {
 fn read_pid(file: &mut std::fs::File) -> Option<u32> {
     let mut text = String::new();
     file.seek(SeekFrom::Start(0)).ok()?;
-    file.take(32).read_to_string(&mut text).ok()?;
-    text.trim().parse().ok()
+    file.take(LOCK_TEXT_LIMIT).read_to_string(&mut text).ok()?;
+    text.lines().next()?.trim().parse().ok()
 }

@@ -19,6 +19,9 @@ use super::{PASSWORD, USER};
 pub struct Make {
     /// The files the news server has. A job that adds one of its NZBs can finish.
     pub files: Vec<(&'static str, usize)>,
+    /// Or the files of `fixtures/e2e/<case>/`, a post with its PAR2 set, which `files` then does
+    /// not describe.
+    pub fixture: Option<&'static str>,
     pub part_size: usize,
     pub faults: Faults,
     /// An absolute directory for the engine's work and the finished folders, or `~/dl`.
@@ -41,10 +44,13 @@ pub struct Stack {
 
 impl Stack {
     pub async fn start(name: &str, make: Make) -> Self {
-        let source = super::files_source(
-            &make.files.iter().map(|(n, l)| (*n, *l)).collect::<Vec<_>>(),
-            make.part_size.max(1),
-        );
+        let source = match make.fixture {
+            Some(case) => super::fixture_source(case, make.part_size.max(1)),
+            None => super::files_source(
+                &make.files.iter().map(|(n, l)| (*n, *l)).collect::<Vec<_>>(),
+                make.part_size.max(1),
+            ),
+        };
         let nzb = source.nzb("news.test");
         let news = TestServer::start(ServerConfig {
             credentials: Some((USER.into(), PASSWORD.into())),

@@ -24,7 +24,7 @@ pub use settings::{
     IndexerId, LimitsUnit, NoDupes, Pp, Priority, Server, Settings, SyncMode, Web,
 };
 pub use units::{ByteSize, parse_duration, parse_rate, parse_size};
-pub use values::{Cidr, FileMode, HostPattern, HttpUrl, RESERVED_URL_BASES, UrlBase};
+pub use values::{Cidr, FileMode, HostPattern, HttpUrl, RESERVED_URL_BASES, UrlBase, parse_listen};
 
 /// The crate whose document type [`ConfigFile::edit`] hands to its closure.
 pub use toml_edit;

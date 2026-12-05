@@ -75,6 +75,14 @@ impl Store {
             .await
     }
 
+    /// Active to waiting, with what the job fetched, committed before the dispatcher suspends the
+    /// engine's job. A job that is not active, or is in its server step, is `JobMoved`.
+    pub async fn suspend(&self, id: &NzoId, bytes_done: u64) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.suspend(bytes_done)))
+            .await
+    }
+
     /// Held to waiting, in the same position.
     pub async fn release(&self, id: &NzoId) -> Result<(), StoreError> {
         let id = id.clone();

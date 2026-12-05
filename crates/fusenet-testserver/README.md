@@ -12,7 +12,7 @@ The crate is `publish = false`. The project's tests use it instead of mocks: a c
 | `ServerConfig` | The articles, an optional login, TLS, a session limit, faults, and whether to cache encoded articles |
 | `ArticleSource` | `Files` (real bytes, split into parts) or `Synthetic` (seeded pseudo-random files of any size, which need no storage). `nzb()` writes the matching NZB, and `expected_sha256()` gives each file's hash |
 | `Faults` | Missing, corrupt, truncated or stalled articles, bad CRCs, wrong headers, slow or chunked output, latency, refused logins, connection limits, dropped connections, and more. `TestServer::set_faults` changes them while the server runs |
-| `Stats` | What the server saw: connections, logins, and how many times each article was asked for |
+| `Stats` | What the server saw: connections, logins, how many times each article was asked for, and the bytes of the bodies it sent |
 | `DeadAddress` | An address where nothing answers, for unreachable-server tests |
 | `test_ca_der()` | The CA certificate that signs the server's TLS certificate, from `fixtures/nntp/tls/` |
 

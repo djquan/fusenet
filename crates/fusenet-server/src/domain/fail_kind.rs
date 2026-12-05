@@ -106,8 +106,9 @@ impl FailKind {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
 
-    /// The kind of a job's failure as the engine reports it, or `None` for `Interrupted`: the
-    /// engine is stopping, so the job is not failed and its row stays as it is. A kind the engine
+    /// The kind of a job's failure as the engine reports it, or `None` for `Interrupted` and
+    /// `Suspended`: the engine is stopping, or the dispatcher stopped the job, so it is not failed
+    /// and its row stays as it is. A kind the engine
     /// adds later is `Internal` until this learns it.
     pub fn from_job(kind: FailureKind) -> Option<Self> {
         Some(match kind {
@@ -123,7 +124,7 @@ impl FailKind {
             FailureKind::DiskFull => Self::DiskFull,
             FailureKind::Io => Self::Io,
             FailureKind::Cancelled => Self::Cancelled,
-            FailureKind::Interrupted => return None,
+            FailureKind::Interrupted | FailureKind::Suspended => return None,
             FailureKind::Internal => Self::Internal,
             _ => Self::Internal,
         })
@@ -182,12 +183,16 @@ mod tests {
             FailureKind::Io,
             FailureKind::Cancelled,
             FailureKind::Interrupted,
+            FailureKind::Suspended,
             FailureKind::Internal,
         ];
         for engine in every_job_kind {
             match FailKind::from_job(engine) {
                 Some(kind) => assert_eq!(kind.as_str(), engine.as_str(), "{engine:?}"),
-                None => assert_eq!(engine, FailureKind::Interrupted),
+                None => assert!(
+                    matches!(engine, FailureKind::Interrupted | FailureKind::Suspended),
+                    "{engine:?}"
+                ),
             }
         }
         let every_submit_kind = [
@@ -223,8 +228,9 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_job_is_not_a_failure() {
+    fn an_interrupted_or_a_suspended_job_is_not_a_failure() {
         assert_eq!(FailKind::from_job(FailureKind::Interrupted), None);
+        assert_eq!(FailKind::from_job(FailureKind::Suspended), None);
         assert_eq!(
             FailKind::from_job(FailureKind::ServerFailure),
             Some(FailKind::ServerFailure)

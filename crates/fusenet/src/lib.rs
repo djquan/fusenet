@@ -45,19 +45,19 @@ mod writer;
 pub use config::{
     ByteRate, Config, ConfigError, Credentials, MAX_PIPELINE_DEPTH, ServerConfig, TlsMode, TlsRoots,
 };
-pub use engine::Engine;
+pub use engine::{Engine, check_server};
 pub use error::{
     DiscardError, ExtractFailure, FailureKind, JobError, RarCorruption, RarUnsupported,
     RepairFailure, SubmitError, SubmitKind,
 };
 pub use events::{
-    CorruptReason, DirectUnpackDiscard, JobEvent, JobWarning, MissingReason, Progress,
-    ServerFailure,
+    CorruptReason, DirectUnpackDiscard, FileStage, FileStatus, JobEvent, JobWarning, MissingReason,
+    Progress, ServerFailure,
 };
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
-pub use job::{EventReceiver, JobControl, JobHandle};
+pub use job::{EventReceiver, JobControl, JobHandle, Suspension};
 pub use names::{MAX_FOLDER_BYTES, folder_name};
 pub use options::{JobOptions, PostProcess};
 pub use report::{

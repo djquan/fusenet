@@ -18,6 +18,61 @@ use fusenet_server::http::key::{KeyLevel, KeySource};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
 use fusenet_server::store::{DataDirLock, Store};
+use fusenet_testserver::{ArticleSource, Faults, ServerConfig, TestServer};
+
+const USER: &str = "tester";
+const PASSWORD: &str = "correct horse battery staple";
+
+/// A news server with a login and nothing to fetch, which refuses every login when `refuse`.
+async fn news(refuse: bool) -> TestServer {
+    let source = ArticleSource::Files {
+        files: vec![("a.bin".into(), vec![1; 10])],
+        part_size: 10,
+    };
+    TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            auth_fail: refuse,
+            ..Faults::default()
+        },
+        ..ServerConfig::new(source)
+    })
+    .await
+    .unwrap()
+}
+
+/// The `[[server]]` for `news`, as a user's file would have it.
+fn server_at(
+    server: &TestServer,
+    password: &str,
+) -> impl FnOnce(&mut toml_edit::DocumentMut) + Send + use<> {
+    let (port, password) = (i64::from(server.addr().port()), password.to_owned());
+    move |document| {
+        let servers = document
+            .entry("server")
+            .or_insert_with(|| toml_edit::Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .unwrap();
+        let mut table = Table::new();
+        table["host"] = value("127.0.0.1");
+        table["port"] = value(port);
+        table["tls"] = value(false);
+        table["username"] = value(USER);
+        table["password"] = value(password);
+        servers.push(table);
+    }
+}
+
+/// Whether each configured server of the engine lets a client in, in the order of the file.
+async fn logins(rig: &Rig) -> Vec<bool> {
+    let engine = rig.live.engine().get().expect("an engine");
+    engine
+        .check_servers()
+        .await
+        .iter()
+        .map(|check| check.outcome.is_ok())
+        .collect()
+}
 
 struct Rig {
     dir: TempDir,
@@ -287,32 +342,154 @@ async fn the_first_enabled_server_builds_the_engine_without_a_restart() {
 }
 
 #[tokio::test]
-async fn a_server_edit_after_the_engine_exists_is_saved_and_waits_for_a_restart() {
+async fn a_server_edit_after_the_engine_exists_applies_to_the_next_job_with_no_restart() {
+    let (refusing, good) = (news(true).await, news(false).await);
     let rig = rig(HEADER);
     rig.writer
-        .edit(server_table("127.0.0.1", "server-password"))
+        .edit(server_at(&refusing, PASSWORD))
         .await
         .unwrap();
-    assert!(!rig.live.restart_pending());
+    assert_eq!(
+        logins(&rig).await,
+        [false],
+        "the server refuses every login"
+    );
+
+    let port = i64::from(good.addr().port());
+    rig.writer
+        .edit(move |document| {
+            document["server"][0]["port"] = value(port);
+        })
+        .await
+        .unwrap();
+    assert!(!rig.live.restart_pending(), "nothing waits for a restart");
+    assert!(rig.live.engine_error().is_none());
+    assert_eq!(
+        logins(&rig).await,
+        [true],
+        "the engine logs in to the new one"
+    );
+
+    rig.writer
+        .edit(server_at(&refusing, PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(
+        logins(&rig).await,
+        [true, false],
+        "a second server is in the list"
+    );
     rig.writer
         .edit(|document| {
-            document["server"][0]["connections"] = value(3);
+            document["server"][1]["enabled"] = value(false);
+        })
+        .await
+        .unwrap();
+    assert_eq!(logins(&rig).await, [true], "a disabled one is out of it");
+
+    rig.writer
+        .edit(|document| {
+            document["server"][0]["password"] = value("not the password");
+        })
+        .await
+        .unwrap();
+    assert_eq!(logins(&rig).await, [false], "and so is a changed password");
+    assert!(!rig.live.restart_pending());
+}
+
+#[tokio::test]
+async fn a_server_edit_the_engine_cannot_take_is_saved_with_its_reason_and_the_old_servers_stay() {
+    let good = news(false).await;
+    let rig = rig(HEADER);
+    rig.writer.edit(server_at(&good, PASSWORD)).await.unwrap();
+    rig.writer
+        .edit(|document| {
+            document["server"][0]["enabled"] = value(false);
         })
         .await
         .unwrap();
     assert!(
-        rig.live.restart_pending(),
-        "another connection count needs a restart"
+        !on_disk(&rig).servers[0].enabled,
+        "the file says what the user wrote"
+    );
+    assert!(rig.live.restart_pending(), "an engine needs a server");
+    assert!(
+        rig.live.engine_error().is_some_and(|text| !text.is_empty()),
+        "and says why"
+    );
+    assert_eq!(logins(&rig).await, [true], "the servers it has stay");
+
+    rig.writer
+        .edit(|document| {
+            document["server"][0]["enabled"] = value(true);
+        })
+        .await
+        .unwrap();
+    assert!(!rig.live.restart_pending());
+    assert!(rig.live.engine_error().is_none());
+}
+
+#[tokio::test]
+async fn a_rate_limit_edit_applies_to_the_engine_at_once_and_lifting_it_does_too() {
+    let good = news(false).await;
+    let rig = rig(HEADER);
+    rig.writer.edit(server_at(&good, PASSWORD)).await.unwrap();
+    let engine = rig.live.engine().get().unwrap();
+    assert_eq!(engine.rate_limit(), None);
+    rig.writer
+        .edit(|document| {
+            document["rate_limit"] = value("1MB/s");
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.rate_limit().map(|rate| rate.bytes_per_second()),
+        Some(1_000_000)
+    );
+    assert!(!rig.live.restart_pending());
+    rig.writer
+        .edit(|document| {
+            document["rate_limit"] = value("250kB/s");
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        engine.rate_limit().map(|rate| rate.bytes_per_second()),
+        Some(250_000)
     );
     rig.writer
         .edit(|document| {
-            document["server"][0]["connections"] = value(10);
+            document.remove("rate_limit");
+        })
+        .await
+        .unwrap();
+    assert_eq!(engine.rate_limit(), None, "no key lifts the limit");
+}
+
+#[tokio::test]
+async fn a_work_dir_edit_still_waits_for_a_restart_because_the_engine_fixes_it_at_new() {
+    let good = news(false).await;
+    let rig = rig(HEADER);
+    rig.writer.edit(server_at(&good, PASSWORD)).await.unwrap();
+    assert!(!rig.live.restart_pending());
+    let before = rig.live.engine().get().unwrap().work_dir().to_owned();
+    rig.writer
+        .edit(|document| {
+            document["work_dir"] = value("/elsewhere/work");
+        })
+        .await
+        .unwrap();
+    assert!(rig.live.restart_pending());
+    assert_eq!(rig.live.engine().get().unwrap().work_dir(), before);
+    rig.writer
+        .edit(move |document| {
+            document["work_dir"] = value(before.to_string_lossy().as_ref());
         })
         .await
         .unwrap();
     assert!(
         !rig.live.restart_pending(),
-        "back to what the engine was built with"
+        "back to where the engine works"
     );
 }
 
