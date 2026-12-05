@@ -7,8 +7,10 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fusenet_newznab::days_from_civil;
-use serde_json::Value;
+use fusenet_testserver::{ErrorReply, IndexerFaults};
+use serde_json::{Value, json};
 
+use super::fleet::Fleet;
 use super::serve::{Req, Resp, Serve};
 
 /// The comparator of `fusenet-server/tests/support`, which that crate's own tests use.
@@ -125,4 +127,56 @@ pub async fn assert_reads_need_the_full_key(serve: &Serve, paths: &[&str]) {
         let body: Value = serde_json::from_slice(&posted.body).unwrap();
         assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
     }
+}
+
+/// An indexer that answers 503, which backs it off for five minutes.
+pub fn down() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 503,
+            code: 900,
+            description: "down".into(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+/// An indexer that refuses the key, which holds it until it is edited.
+pub fn refuses_the_key() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 100,
+            description: "Incorrect user credentials".into(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+/// A request to a feed of the aggregate, as the app called `agent` sends it.
+pub async fn feed_as(fleet: &Fleet, agent: &str, query: &str) {
+    let path = format!("/newznab/api?{query}&apikey={}", fleet.feed_key());
+    let response = fleet
+        .stack
+        .serve
+        .send(&Req::get(&path).header("User-Agent", agent))
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+}
+
+/// A grab of one release, as the app called `agent` sends it.
+pub async fn grab_as(fleet: &Fleet, agent: &str, indexer: u16, guid: &str) {
+    let body = json!({"guid": guid, "indexerId": indexer}).to_string();
+    let response = fleet
+        .stack
+        .serve
+        .send(
+            &Req::post("/api/v1/search")
+                .header("X-Api-Key", &fleet.full_key())
+                .header("Content-Type", "application/json")
+                .header("User-Agent", agent)
+                .body(body.into_bytes()),
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
 }

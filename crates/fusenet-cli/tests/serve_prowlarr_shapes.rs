@@ -11,10 +11,10 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use fusenet_testserver::{ErrorReply, IndexerFaults};
+use fusenet_testserver::IndexerFaults;
 use serde_json::Value;
 use support::fleet::{Fleet, Spec};
-use support::prowlarr::{assert_shape, get, post, shapes};
+use support::prowlarr::{assert_shape, down, get, post, shapes};
 use support::serve::{Req, Resp};
 
 /// The endpoints that were held to the file, by method and path.
@@ -37,17 +37,6 @@ impl Held {
         assert_shape(method, path, &value);
         self.0.insert((method.to_owned(), path.to_owned()));
         value
-    }
-}
-
-fn down() -> IndexerFaults {
-    IndexerFaults {
-        error: Some(ErrorReply {
-            status: 503,
-            code: 900,
-            description: "down".into(),
-        }),
-        ..IndexerFaults::default()
     }
 }
 

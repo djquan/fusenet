@@ -10,43 +10,16 @@ mod support;
 
 use std::time::Duration;
 
-use fusenet_testserver::{ErrorReply, IndexerFaults};
+use fusenet_testserver::IndexerFaults;
 use serde_json::{Value, json};
 use support::fleet::{Fleet, Spec};
-use support::prowlarr::{assert_reads_need_the_full_key, epoch, get, json_of, read};
-use support::serve::Req;
+use support::prowlarr::{
+    assert_reads_need_the_full_key, down, epoch, feed_as, get, grab_as, json_of, read,
+};
 
 /// Two indexers, of which the first has the release a grab takes.
 fn two() -> Vec<Spec> {
     vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)]
-}
-
-/// A request to a feed of the aggregate, as `agent` sends it.
-async fn feed_as(fleet: &Fleet, agent: &str, query: &str) {
-    let path = format!("/newznab/api?{query}&apikey={}", fleet.feed_key());
-    let response = fleet
-        .stack
-        .serve
-        .send(&Req::get(&path).header("User-Agent", agent))
-        .await;
-    assert_eq!(response.status, 200, "{}", response.text());
-}
-
-/// A grab of one release, as `agent` sends it.
-async fn grab_as(fleet: &Fleet, agent: &str, indexer: u16, guid: &str) {
-    let body = json!({"guid": guid, "indexerId": indexer}).to_string();
-    let response = fleet
-        .stack
-        .serve
-        .send(
-            &Req::post("/api/v1/search")
-                .header("X-Api-Key", &fleet.full_key())
-                .header("Content-Type", "application/json")
-                .header("User-Agent", agent)
-                .body(body.into_bytes()),
-        )
-        .await;
-    assert_eq!(response.status, 200, "{}", response.text());
 }
 
 /// What each indexer has seen: a caps fetch and an RSS sync (Sonarr), a search by title (Radarr),
@@ -61,17 +34,6 @@ async fn busy_with(name: &str, specs: Vec<Spec>) -> Fleet {
     feed_as(&fleet, "Radarr/5.2", "t=search&q=beta").await;
     grab_as(&fleet, "Organizr/2.1", 1, &fleet.spec(1).guid(1)).await;
     fleet
-}
-
-fn down() -> IndexerFaults {
-    IndexerFaults {
-        error: Some(ErrorReply {
-            status: 503,
-            code: 900,
-            description: "down".into(),
-        }),
-        ..IndexerFaults::default()
-    }
 }
 
 fn entry_of(stats: &Value, indexer: u64) -> &Value {

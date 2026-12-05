@@ -9,10 +9,11 @@
 mod support;
 
 use fusenet_newznab::CapsCategory;
-use fusenet_testserver::{ErrorReply, IndexerFaults};
 use serde_json::{Value, json};
 use support::fleet::{Fleet, Spec};
-use support::prowlarr::{assert_reads_need_the_full_key, epoch, get, now, read};
+use support::prowlarr::{
+    assert_reads_need_the_full_key, down, epoch, get, now, read, refuses_the_key,
+};
 use support::serve::{Opts, Serve, config_text};
 
 const NEVER: &str = "9999-12-31T23:59:59Z";
@@ -24,30 +25,6 @@ fn three() -> Vec<Spec> {
         Spec::new(2, "Beta", 1002).priority(10),
         Spec::new(3, "Gamma", 1003).config("enabled = false"),
     ]
-}
-
-/// An indexer that answers 503, which backs it off for five minutes.
-fn down() -> IndexerFaults {
-    IndexerFaults {
-        error: Some(ErrorReply {
-            status: 503,
-            code: 900,
-            description: "down".into(),
-        }),
-        ..IndexerFaults::default()
-    }
-}
-
-/// An indexer that refuses the key, which holds it until it is edited.
-fn refuses_the_key() -> IndexerFaults {
-    IndexerFaults {
-        error: Some(ErrorReply {
-            status: 200,
-            code: 100,
-            description: "Incorrect user credentials".into(),
-        }),
-        ..IndexerFaults::default()
-    }
 }
 
 /// Every enabled indexer is asked once, so each has given its caps.

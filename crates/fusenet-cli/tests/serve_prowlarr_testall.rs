@@ -10,10 +10,12 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use fusenet_testserver::{ErrorReply, IndexerFaults, SeenKind};
+use fusenet_testserver::{IndexerFaults, SeenKind};
 use serde_json::{Value, json};
 use support::fleet::{Fleet, Spec};
-use support::prowlarr::{assert_shape, epoch, get, json_of, now, post, read};
+use support::prowlarr::{
+    assert_shape, down, epoch, get, json_of, now, post, read, refuses_the_key,
+};
 use support::serve::{Opts, Req, Serve};
 
 const PATH: &str = "/api/v1/indexer/testall";
@@ -24,28 +26,6 @@ fn three() -> Vec<Spec> {
         Spec::new(2, "Beta", 1002),
         Spec::new(3, "Gamma", 1003).config("enabled = false"),
     ]
-}
-
-fn down() -> IndexerFaults {
-    IndexerFaults {
-        error: Some(ErrorReply {
-            status: 503,
-            code: 900,
-            description: "down".into(),
-        }),
-        ..IndexerFaults::default()
-    }
-}
-
-fn refuses_the_key() -> IndexerFaults {
-    IndexerFaults {
-        error: Some(ErrorReply {
-            status: 200,
-            code: 100,
-            description: "Incorrect user credentials".into(),
-        }),
-        ..IndexerFaults::default()
-    }
 }
 
 fn caps_asked(fleet: &Fleet, id: u16) -> usize {
