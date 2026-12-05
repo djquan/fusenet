@@ -71,7 +71,7 @@ async fn prowlarr_v1(ctx: Ctx) -> Response<Body> {
         return refusal;
     }
     match ctx.request.path() {
-        "/api/v1/search" => search::handle(ctx).await,
+        "/api/v1/search" | "/api/v1/search/bulk" => search::handle(ctx).await,
         _ => reply::text(StatusCode::NOT_FOUND, "not implemented"),
     }
 }

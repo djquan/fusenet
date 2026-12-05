@@ -17,6 +17,7 @@ pub mod logging;
 pub mod outbound;
 pub mod post;
 pub mod redact;
+pub mod release;
 pub mod reload;
 pub mod serve;
 pub mod settings;

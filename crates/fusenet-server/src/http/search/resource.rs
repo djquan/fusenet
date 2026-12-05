@@ -6,6 +6,7 @@ use fusenet_newznab::{Ids, category_name, civil_from_days};
 use serde_json::{Value, json};
 
 use crate::indexers::aggregate::{Entry, normalized};
+use crate::store::ReleaseRow;
 
 /// What a release resource is made of.
 pub struct Fields<'a> {
@@ -54,6 +55,26 @@ impl<'a> Fields<'a> {
             categories: item.categories.clone(),
             ids: item.ids,
             info_url: item.comments.as_deref(),
+            download_url,
+        }
+    }
+
+    /// A release as the store keeps it, which has what a search listed of it but the files, the
+    /// grabs and the ids.
+    pub fn of_row(row: &'a ReleaseRow, indexer: &'a str, download_url: String) -> Self {
+        Self {
+            id: row.id,
+            guid: &row.guid,
+            title: &row.title,
+            size: row.size,
+            posted: row.posted,
+            files: None,
+            grabs: None,
+            indexer_id: row.indexer_id,
+            indexer,
+            categories: row.category.into_iter().collect(),
+            ids: Ids::default(),
+            info_url: row.info_url.as_deref(),
             download_url,
         }
     }

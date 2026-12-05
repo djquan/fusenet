@@ -23,6 +23,10 @@ use crate::settings::Snapshot;
 const FORM_LIMIT: usize = 64 * 1024;
 const FORM_TIME: Duration = Duration::from_secs(10);
 
+/// The most a JSON body may hold: a list of releases to grab, each a few hundred bytes when a
+/// client sends back what a search gave it.
+const JSON_LIMIT: usize = 1 << 20;
+
 /// How a request got to the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -279,17 +283,15 @@ impl Ctx {
                 "send the form as application/x-www-form-urlencoded",
             ));
         }
-        let body = std::mem::replace(&mut self.request.body, Body::empty());
-        let read = tokio::time::timeout(FORM_TIME, axum::body::to_bytes(body, FORM_LIMIT)).await;
-        let bytes = match read {
-            Ok(Ok(bytes)) => bytes,
-            Ok(Err(_)) => {
+        let bytes = match self.read_body(FORM_LIMIT).await {
+            Ok(bytes) => bytes,
+            Err(Unread::TooLarge) => {
                 return Err(reply::text(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "the form is too large",
                 ));
             }
-            Err(_) => {
+            Err(Unread::TooSlow) => {
                 return Err(reply::text(
                     StatusCode::REQUEST_TIMEOUT,
                     "the form took too long",
@@ -298,6 +300,58 @@ impl Ctx {
         };
         serde_urlencoded::from_bytes(&bytes)
             .map_err(|_| reply::text(StatusCode::BAD_REQUEST, "the form is not valid"))
+    }
+}
+
+/// What stopped a body from being read.
+enum Unread {
+    TooLarge,
+    TooSlow,
+}
+
+impl Ctx {
+    /// Takes the request's body: at most `limit` bytes, in at most 10 seconds.
+    async fn read_body(&mut self, limit: usize) -> Result<axum::body::Bytes, Unread> {
+        let body = std::mem::replace(&mut self.request.body, Body::empty());
+        match tokio::time::timeout(FORM_TIME, axum::body::to_bytes(body, limit)).await {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(_)) => Err(Unread::TooLarge),
+            Err(_) => Err(Unread::TooSlow),
+        }
+    }
+
+    /// The body as JSON, whatever its `Content-Type`: at most 1 MiB, in at most 10 seconds. A
+    /// refusal is a JSON `{"message": ...}`, as Prowlarr's API answers.
+    pub async fn json(&mut self) -> Result<serde_json::Value, Response<Body>> {
+        let refuse = |status: StatusCode, message: &str| {
+            reply::json(status, &serde_json::json!({ "message": message }))
+        };
+        let declared = self
+            .header(header::CONTENT_LENGTH.as_str())
+            .and_then(|value| value.parse::<usize>().ok());
+        if declared.is_some_and(|len| len > JSON_LIMIT) {
+            return Err(refuse(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "the body is too large",
+            ));
+        }
+        let bytes = match self.read_body(JSON_LIMIT).await {
+            Ok(bytes) => bytes,
+            Err(Unread::TooLarge) => {
+                return Err(refuse(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "the body is too large",
+                ));
+            }
+            Err(Unread::TooSlow) => {
+                return Err(refuse(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "the body took too long",
+                ));
+            }
+        };
+        serde_json::from_slice(&bytes)
+            .map_err(|_| refuse(StatusCode::BAD_REQUEST, "the body is not JSON"))
     }
 }
 
