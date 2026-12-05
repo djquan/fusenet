@@ -178,8 +178,8 @@ mod tests {
         assert_eq!(TABLES.exp[1], 2);
         assert_eq!(TABLES.exp[ORDER], 1);
         let mut seen = vec![false; ORDER + 1];
-        for i in 0..ORDER {
-            let x = usize::from(TABLES.exp[i]);
+        for (i, &power) in TABLES.exp.iter().take(ORDER).enumerate() {
+            let x = usize::from(power);
             assert_ne!(x, 0);
             assert!(!seen[x], "2^{i} repeats an earlier power");
             seen[x] = true;
@@ -191,8 +191,8 @@ mod tests {
     #[test]
     fn the_tables_are_the_slow_products_of_two() {
         let mut x = 1u16;
-        for i in 0..ORDER {
-            assert_eq!(TABLES.exp[i], x);
+        for &power in TABLES.exp.iter().take(ORDER) {
+            assert_eq!(power, x);
             x = slow_mul(x, 2);
         }
         assert_eq!(x, 1);
