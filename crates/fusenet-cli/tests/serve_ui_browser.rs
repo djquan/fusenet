@@ -133,6 +133,14 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 "{path}: the stylesheet applies: {seen}"
             );
             assert_eq!(seen["nav"], 6, "{path}");
+            if heading == "Queue" {
+                // The empty-queue sentence is for an empty queue: it shows when the list has no row
+                // and not when it has some.
+                let empty = browser
+                    .eval("getComputedStyle(document.querySelector('.empty')).display")
+                    .await;
+                assert_eq!(empty, "none", "{path}: two jobs are listed");
+            }
             assert_eq!(
                 seen["current"],
                 u32::from(path != "/settings/nothing"),
