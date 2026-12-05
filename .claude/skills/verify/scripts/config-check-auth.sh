@@ -17,7 +17,7 @@ expect "doctor passes before driving" test $? -eq 0
 
 "$here/capture.sh" config-check-auth -- "$FUSENET" config check --config "$CONFIG"
 "$here/capture.sh" config-check-auth-json -- "$FUSENET" config check --json --config "$CONFIG"
-sleep 0.5
+stats_idle "$RUN/stats" "$RUN/backup-stats"
 d=$RUN/evidence/config-check-auth
 j=$RUN/evidence/config-check-auth-json
 cp "$RUN/stats" "$d/primary-stats.txt"

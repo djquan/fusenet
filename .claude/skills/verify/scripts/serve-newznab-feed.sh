@@ -33,8 +33,8 @@ dir_of() { echo "$RUN/evidence/serve-newznab-feed-$1"; }
 body_of() { sed '1,/^\r\{0,1\}$/d' "$(dir_of "$1")/stdout.txt"; }
 status_of() { sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$(dir_of "$1")/stdout.txt"; }
 is() { [ "$(status_of "$1")" = "$2" ]; }
-# The indexer's request file is written every 100 ms, so wait a little before counting.
-searches() { sleep 0.3; grep -c '^search ' "$INDEXER_REQUESTS"; }
+# The indexer's request file is written every 100 ms, so it is made current before the count.
+searches() { indexer_synced && grep -c '^search ' "$INDEXER_REQUESTS"; }
 rss="t=tvsearch&cat=5000,5040&extended=1&offset=0&limit=100"
 
 # --- caps: the indexer's, under fusenet's name
@@ -51,6 +51,7 @@ expect "the Prowlarr path /api/v1/indexer/3/newznab answers the same caps" \
 expect "Sonarr's rule: search takes q, and tv-search takes q or tvdbid with season and ep" \
   sh -c "grep -q '<search available=\"yes\" supportedParams=\"q\"' '$RUN/served-caps.xml' \
     && grep '<tv-search' '$RUN/served-caps.xml' | grep -q 'supportedParams=\"q,season,ep,tvdbid'"
+indexer_synced
 expect "the indexer was asked for its caps once with fusenet's key, though two paths asked" \
   test "$(grep -c '^caps .*apikey=' "$INDEXER_REQUESTS")" = 1
 
@@ -96,7 +97,7 @@ expect "the same RSS request again costs the indexer nothing" test "$(searches)"
 expect "and its answer is the same, links and all" cmp -s "$RUN/rss.xml" "$RUN/rss-again.xml"
 call ids "$WEB_URL/3/api?t=tvsearch&tvdbid=81189&season=0&ep=2&cat=5000&apikey=$feed"
 call movie "$WEB_URL/3/api?t=movie&cat=2000&apikey=$feed"
-sleep 0.3
+indexer_synced
 expect "season 0 went upstream as 00, with the id and the key of the indexer" \
   sh -c "grep '^search tvsearch' '$INDEXER_REQUESTS' | grep -q 'tvdbid=81189' && grep '^search tvsearch' '$INDEXER_REQUESTS' | grep -q 'season=00' && grep '^search tvsearch' '$INDEXER_REQUESTS' | grep -q 'apikey=$INDEXER_KEY'"
 expect "an id-less t=movie went upstream as t=search" \

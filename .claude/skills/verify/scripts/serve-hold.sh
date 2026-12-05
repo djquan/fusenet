@@ -5,8 +5,12 @@
 #   (a) the news server's password in the server's config file is wrong;
 #   (b) its port is one nothing listens on;
 #   (c) the file has no [[server]] at all (the jobs are added before any news server exists);
-#   (d) the work and complete folders are on a small disk, which a big filler file nearly fills: a
-#       job that lists more than the disk has is held while a small one runs.
+#   (d) the work and complete folders are on a small disk, which a filler file takes a part of: a
+#       job that lists more than the disk has with it is held while a small one runs, and goes on
+#       when the filler is removed. The filler takes a lock on /dev/shm first (flock on
+#       /dev/shm/fusenet-disk-filler.lock, the one the tests' DiskFiller takes), and the size the
+#       job lists is read after the filling, so nothing else on the machine can change the verdict
+#       unless it takes or gives back more than half the filler.
 # For (a) to (c), two jobs are added, both show Queued with the label that says why while the
 # queue's own `paused` stays false, history stays as it was, and the ids stay the same; the file is
 # put right and both complete under the same ids, byte for byte. In M3 a [[server]] edit applies at
@@ -92,9 +96,10 @@ hold_round() {
   else
     expect "$tag: the second job waits behind it, Queued" wait_until 60 state_is "$second" queue:Queued
   fi
-  sleep 0.3
+  stats_fresh
   before_bodies=$(counter bodies)
   sleep 3
+  stats_fresh
   slot_of "$first" | jq . > "$d/first-held.json"
   slot_of "$second" | jq . > "$d/second-held.json"
   sab mode=queue | jq . > "$d/queue-held.json"
@@ -143,16 +148,25 @@ hold_round no-server "$held_none" '' 1 drop_servers fix_by_reload
 # --- (d) a disk too small for a job
 d=$RUN/evidence/serve-hold-disk
 mkdir -p "$d"
-if [ -d /dev/shm ] && [ -w /dev/shm ] && command -v fallocate > /dev/null && mkdir -p "$shm"; then
+lock=/dev/shm/fusenet-disk-filler.lock
+if [ -d /dev/shm ] && [ -w /dev/shm ] && command -v fallocate > /dev/null && command -v flock > /dev/null && mkdir -p "$shm"; then
   free_bytes() { echo $(( $(stat -f -c '%a' "$shm") * $(stat -f -c '%S' "$shm") )); }
   mkdir -p "$shm/work" "$shm/complete"
   on_tmpfs() { edit "s|^work_dir = .*|work_dir = \"$shm/work\"|; s|^complete_dir = .*|complete_dir = \"$shm/complete\"|"; }
   restart_on_edit on_tmpfs
   expect "disk: the server starts with its folders on the tmpfs $shm" curl -fs -m 5 "$WEB_URL/ping"
+  # Free space belongs to the whole of /dev/shm, so one filler at a time takes it (the lock is the
+  # one crates/fusenet-testserver's DiskFiller takes), and what the job lists is read after the
+  # filling: the free space with the filler, plus half of the filler. Whatever the other tests do
+  # with up to half of it, meanwhile, in either direction, changes neither verdict. The lock is
+  # given up before the server restarts, so that the server does not inherit it.
+  exec 9> "$lock"
+  expect "disk: no other test is filling /dev/shm (the lock on its free space is ours)" flock -w 900 9
   free_before=$(free_bytes)
-  claim=$(( free_before - 128 * 1024 * 1024 ))
-  fallocate -l 512M "$shm/filler.bin"
-  echo "free before the filler: $free_before; the job lists: $claim; free with the filler: $(free_bytes)" | tee "$d/numbers.txt"
+  filled=$(( free_before / 4 < 768 * 1024 * 1024 ? free_before / 4 : 768 * 1024 * 1024 ))
+  fallocate -l "$filled" "$shm/filler.bin"
+  claim=$(( $(free_bytes) + filled / 2 ))
+  echo "free before the filler: $free_before; the filler: $filled; free with it: $(free_bytes); the job lists: $claim" | tee "$d/numbers.txt"
   {
     echo '<?xml version="1.0" encoding="UTF-8"?>'
     echo '<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">'
@@ -164,6 +178,8 @@ if [ -d /dev/shm ] && [ -w /dev/shm ] && command -v fallocate > /dev/null && mkd
     echo ' </file>'
     echo '</nzb>'
   } > "$RUN/big.nzb"
+  stats_fresh
+  asked_before=$(grep -c 'nowhere.test' "$RUN/stats")
   big=$(add Too.Big "$RUN/big.nzb")
   small=$(add Small.One)
   expect "disk: both adds answered an id" test -n "$big" -a -n "$small"
@@ -171,11 +187,13 @@ if [ -d /dev/shm ] && [ -w /dev/shm ] && command -v fallocate > /dev/null && mkd
   expect "disk: the small job completes while the big one is held" wait_until 90 state_is "$small" history:Completed
   expect "disk: the small job's folder is the post, byte for byte" tree_equals_expected "$shm/complete/tv/Small.One"
   slot_of "$big" | jq . > "$d/big-held.json"
+  stats_fresh
   expect "disk: the big job is still held, labelled so, in the queue, and no BODY was asked for it" \
     test "$(jq -c '[.status, .labels]' "$d/big-held.json")" = "[\"Queued\",[\"$held_disk\"]]" \
-    -a "$(grep -c 'nowhere.test' "$RUN/stats")" = 0
+    -a "$(grep -c 'nowhere.test' "$RUN/stats")" = "$asked_before"
   rm -f "$shm/filler.bin"
   expect "disk: with the filler gone the big job loses its label: it is submitted" wait_until 90 no_label "$big"
+  exec 9>&-
   slot_of "$big" | jq . > "$d/big-released.json"
   expect "disk: it is the same job, under the same id" test "$(jq -r .nzo_id "$d/big-released.json")" = "$big"
   # Its articles do not exist: it ends Failed, and a history delete takes its files.
@@ -185,6 +203,6 @@ if [ -d /dev/shm ] && [ -w /dev/shm ] && command -v fallocate > /dev/null && mkd
   restart_on_edit put_right
   rm -rf "$shm"
 else
-  echo "SKIP  disk: /dev/shm is missing or not writable, or there is no fallocate, so there is no small disk to fill" | tee -a "$RESULT"
+  echo "SKIP  disk: /dev/shm is missing or not writable, or there is no fallocate or flock, so there is no small disk to fill" | tee -a "$RESULT"
 fi
 finish

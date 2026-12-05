@@ -45,7 +45,7 @@ expect "the output holds exactly the files the fixture lists, byte-identical, un
 expect "no hex name is left in the output" sh -c "! find '$out' -type f | grep -qE '/[0-9a-f]{24}\$'"
 expect "no PAR2 file is in the output" sh -c "! find '$out' -name '*.par2' | grep -q ."
 expect "the work directory is gone" sh -c "[ -z \"\$(ls -A '$RUN/work')\" ]"
-sleep 0.5
+stats_idle
 cp "$RUN/stats" "$d/server-stats.txt"
 expect "no article was asked for twice" sh -c "! grep '^body ' '$d/server-stats.txt' | grep -qv '=1\$'"
 case "$FIXTURE" in

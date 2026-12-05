@@ -28,7 +28,7 @@ done
 kill -INT "$pid"
 wait "$pid"
 echo $? > "$d/first-exit-code.txt"
-sleep 0.5
+stats_idle
 cp "$RUN/stats" "$d/stats-after-first.txt"
 first_bodies=$(bodies)
 expect "the first run was interrupted (exit 130)" test "$(cat "$d/first-exit-code.txt")" = 130
@@ -41,7 +41,7 @@ expect "the journal and the partial file are in the work directory" \
 printf '%q ' "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > "$d/command.txt"
 "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > "$d/stdout.txt" 2> "$d/stderr.txt"
 echo $? > "$d/exit-code.txt"
-sleep 0.5
+stats_idle
 cp "$RUN/stats" "$d/stats-after-second.txt"
 kept=$(jq -es '[.[] | select(.event == "resumed") | .segments] | first // 0' "$d/stdout.txt")
 fetched_again=$(( $(bodies) - first_bodies ))

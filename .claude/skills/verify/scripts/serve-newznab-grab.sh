@@ -34,8 +34,8 @@ body_file() { sed '1,/^\r\{0,1\}$/d' "$(dir_of "$1")/stdout.txt" > "$RUN/serve-n
 status_of() { sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$(dir_of "$1")/stdout.txt"; }
 header_of() { sed -n "s/^$2: *\\(.*\\)\\r\$/\\1/Ip" "$(dir_of "$1")/stdout.txt" | head -1; }
 is() { [ "$(status_of "$1")" = "$2" ]; }
-# The indexer's request file is written every 100 ms, so wait a little before counting.
-downloads() { sleep 0.3; grep -c '^download ' "$INDEXER_REQUESTS"; }
+# The indexer's request file is written every 100 ms, so it is made current before the count.
+downloads() { indexer_synced && grep -c '^download ' "$INDEXER_REQUESTS"; }
 rows() { db "SELECT COUNT(*) FROM $1"; }
 
 # --- the feed, and the link of each release (newest first: E01 ... E08)
@@ -78,7 +78,7 @@ expect "its row names the indexer and the release the bytes came from" \
 # --- takedowns: 404 with error 300, and the indexer is not held for it
 echo '--takedown tvdb81189s1e2:404' > "$INDEXER_FAULTS"
 echo '--takedown tvdb81189s1e3:300' >> "$INDEXER_FAULTS"
-sleep 0.5
+indexer_synced
 call takedown-404 "$(link_of 2)"
 call takedown-300 "$(link_of 3)"
 expect "a release the indexer answers 404 for: 404 and error 300" \
@@ -89,7 +89,7 @@ expect "both grabs are rows that failed" test "$(db "SELECT COUNT(*) FROM grab W
 expect "the indexer is not held for a dead release" \
   test "$(db "SELECT COUNT(*) FROM indexer_state WHERE disabled_until IS NOT NULL")" = 0
 : > "$INDEXER_FAULTS"
-sleep 0.5
+indexer_synced
 
 # --- the grab limit of the launch is 3: the first, and the two takedowns, used it
 before=$(downloads)
