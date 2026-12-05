@@ -19,6 +19,14 @@ fn failing(check: &ArticleCheck) -> &ServerFailure {
     check.outcome.as_ref().unwrap_err()
 }
 
+/// [`Tuning::quick`] with a read-idle timeout of 3 s: the silent server is still cut off by it,
+/// and no answer a starved runner delays is.
+fn steady() -> Tuning {
+    let mut tuning = Tuning::quick();
+    tuning.read_idle_timeout = Duration::from_secs(3);
+    tuning
+}
+
 /// One server for each way a server answers a request for an article. Each lacks or breaks
 /// the first article of the post, and only that one.
 async fn farm_of_every_shape() -> (Farm, String) {
@@ -43,14 +51,14 @@ async fn farm_of_every_shape() -> (Farm, String) {
             ..Faults::default()
         },
     ];
-    let farm = Farm::start(source, faults, 2, Tuning::quick()).await;
+    let farm = Farm::start(source, faults, 2, steady()).await;
     (farm, id)
 }
 
 #[tokio::test]
 async fn check_article_tells_delivered_missing_and_failing_apart() {
     let (farm, id) = farm_of_every_shape().await;
-    let read_idle = Tuning::quick().read_idle_timeout;
+    let read_idle = steady().read_idle_timeout;
 
     let checks = farm.engine.check_article(&id).await;
     assert_eq!(
@@ -75,6 +83,7 @@ async fn check_article_tells_delivered_missing_and_failing_apart() {
         "a server that goes silent half way through the body: {:?}",
         checks[4]
     );
+    // timing: a floor the engine's own read-idle timer sets; load only adds.
     assert!(
         checks[4].elapsed >= read_idle,
         "the silent server is given the read-idle timeout: {:?}",
@@ -126,10 +135,11 @@ async fn an_id_that_cannot_be_asked_for_is_asked_of_no_server() {
 async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadline() {
     let source = source();
     let id = source.message_id(0, 1);
-    let mut tuning = Tuning::quick();
+    let mut tuning = steady();
     tuning.article_deadline_floor = Duration::from_millis(800);
+    // The whole article would take 50 s to arrive.
     let slow = Faults {
-        slow_bytes_per_sec: Some(20_000),
+        slow_bytes_per_sec: Some(2_000),
         ..Faults::default()
     };
     let farm = Farm::start(source, vec![slow], 2, tuning).await;
@@ -141,36 +151,41 @@ async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadlin
         "{:?}",
         checks[0]
     );
+    // timing: a floor the engine's own article deadline sets; load only adds.
     assert!(checks[0].elapsed >= Duration::from_millis(800));
     assert!(
-        checks[0].elapsed < Duration::from_secs(4),
-        "the article would take five seconds to arrive whole: {:?}",
+        checks[0].elapsed < Duration::from_secs(20),
+        "the article would take fifty seconds to arrive whole: {:?}",
         checks[0].elapsed
     );
 }
 
+/// The job's two connections are each kept on an article the server holds, so the check can only
+/// get its answer on a connection of its own. `Rig` keeps the default tuning, under which a held
+/// article is not taken for a dead connection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_check_uses_connections_of_its_own_and_leaves_a_running_job_alone() {
     let source = files_source(&[("a.bin", 1_600_000)], 100_000);
     let id = source.message_id(0, 16);
-    let slow = Faults {
-        slow_bytes_per_sec: Some(500_000),
+    let held = Faults {
+        hold: [source.message_id(0, 1), source.message_id(0, 2)].into(),
         ..Faults::default()
     };
-    let rig = Rig::start(source, slow, false, 2).await;
+    let rig = Rig::start(source, held, false, 2).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
         .await
         .unwrap();
-    let progress = handle.progress();
-    while progress.borrow().bytes_done == 0 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until("both of the job's connections held", || {
+        rig.server.stats().bodies_read == 2
+    })
+    .await;
 
     let checks = rig.engine.check_article(&id).await;
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].outcome, Ok(true));
+    rig.server.set_faults(Faults::default());
 
     let report = patiently(handle.wait()).await.unwrap();
     assert!(report.missing.is_empty());
