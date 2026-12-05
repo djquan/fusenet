@@ -21,7 +21,8 @@ impl JobId {
     }
 
     /// The id that [`Display`](fmt::Display) writes as `text`: 64 lowercase hexadecimal digits.
-    pub(crate) fn from_hex(text: &str) -> Option<Self> {
+    /// `None` for any other text. A caller that stores ids as text reads them back with this.
+    pub fn from_hex(text: &str) -> Option<Self> {
         fn digit(byte: u8) -> Option<u8> {
             match byte {
                 b'0'..=b'9' => Some(byte - b'0'),
