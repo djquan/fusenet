@@ -102,6 +102,15 @@ impl Stage {
             Self::Extract => JobState::Extracting,
         }
     }
+
+    /// Where a test can hold the job as the stage starts.
+    pub(crate) fn hold_point(self) -> crate::hold::Point {
+        match self {
+            Self::Verify => crate::hold::Point::Verifying,
+            Self::Repair => crate::hold::Point::Repairing,
+            Self::Extract => crate::hold::Point::Extracting,
+        }
+    }
 }
 
 /// Something that happened while [`PostProcessor::run`] ran.

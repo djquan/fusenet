@@ -9,6 +9,7 @@
 use std::num::NonZeroU64;
 
 use super::*;
+use crate::hold;
 use crate::postprocess::{
     AbsentFile, DirectUnpack, DownloadedFile, Finished as Processed, PostInput, PostOutcome,
     PostProcessor, Update,
@@ -85,9 +86,17 @@ impl Scheduler {
         let pool = Arc::clone(&self.resources.pool);
         let halt = Arc::new(AtomicBool::new(false));
         let halted = Arc::clone(&halt);
+        let work = self.job.work.root.clone();
         let working = tokio::task::spawn_blocking(move || {
             let observe = move |update: Update| {
+                let entered = match update {
+                    Update::Stage(stage) => Some(stage.hold_point()),
+                    _ => None,
+                };
                 let _ = updates_tx.send(update);
+                if let Some(point) = entered {
+                    hold::at(&work, point, &|| halt.load(Ordering::Relaxed));
+                }
                 !halt.load(Ordering::Relaxed)
             };
             let outcome = pool.install(|| processor.run(&observe));

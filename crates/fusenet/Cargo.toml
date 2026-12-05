@@ -10,8 +10,8 @@ keywords = ["usenet", "nntp", "nzb", "par2", "downloader"]
 categories = ["network-programming"]
 
 [features]
-# Exposes the resume journal decoder to the fuzz targets, which sit outside the crate. Not a
-# supported API.
+# Exposes the resume journal decoder to the fuzz targets, which sit outside the crate, and the
+# holds that keep a job at a point of its post-processing to the tests. Not a supported API.
 fuzzing = []
 # Lets a test choose where the process dies and how patient the engine is, through the
 # environment: `FUSENET_CRASH_AT=<point>` aborts at that `crash_point!`, and
