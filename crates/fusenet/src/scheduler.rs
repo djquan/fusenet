@@ -84,7 +84,8 @@ pub(crate) struct Resources {
     pub(crate) turn: Arc<Semaphore>,
     pub(crate) shutdown: watch::Receiver<bool>,
     pub(crate) tuning: Tuning,
-    pub(crate) rate_limit: Option<ByteRate>,
+    /// The speed limit, which the caller may change while the job runs.
+    pub(crate) rate_limit: watch::Receiver<Option<ByteRate>>,
     /// The threads that verify, repair and unpack: never the async runtime's.
     pub(crate) pool: Arc<rayon::ThreadPool>,
     /// The largest RAR dictionary unpacking allocates.
@@ -308,7 +309,12 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring, journal: Journal) -> Self {
+    pub(crate) fn new(
+        job: Job,
+        mut resources: Resources,
+        wiring: Wiring,
+        journal: Journal,
+    ) -> Self {
         let plan = &job.plan;
         let mut table = SegmentTable::new(&plan.segment_counts);
         let mut files: Vec<FileState> = plan.files.iter().map(|_| FileState::default()).collect();
@@ -365,6 +371,7 @@ impl Scheduler {
         let tuning = resources.tuning.clone();
         let limiter = resources
             .rate_limit
+            .borrow_and_update()
             .map(|rate| TokenBucket::new(rate, Instant::now()));
         let fast = hope::FailFast::new(&job.plan.nzb, job.post_process);
         let direct = Direct::of(&job);
@@ -482,6 +489,10 @@ impl Scheduler {
                     if *self.resources.shutdown.borrow() {
                         return Err(Stop::Interrupted);
                     }
+                }
+                Ok(()) = self.resources.rate_limit.changed() => {
+                    self.retune_limit();
+                    self.assign()?;
                 }
                 () = sleep_until(wake) => self.assign()?,
             }
@@ -794,6 +805,20 @@ impl Scheduler {
                 }
             })
             .collect()
+    }
+
+    /// Takes the speed limit the caller set last.
+    fn retune_limit(&mut self) {
+        let now = Instant::now();
+        let limit = *self.resources.rate_limit.borrow_and_update();
+        self.limiter = match (self.limiter.take(), limit) {
+            (_, None) => None,
+            (Some(mut bucket), Some(rate)) => {
+                bucket.retune(rate, now);
+                Some(bucket)
+            }
+            (None, Some(rate)) => Some(TokenBucket::new(rate, now)),
+        };
     }
 
     /// Works out which servers can be given work and which outrank which.

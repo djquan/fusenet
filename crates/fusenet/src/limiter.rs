@@ -49,6 +49,15 @@ impl TokenBucket {
         self.level -= bytes as f64;
     }
 
+    /// The limit becomes `rate` at `now`. What was spent beyond the old rate is still owed and is
+    /// paid back at the new one; what was saved is kept up to a second of the new rate.
+    pub(crate) fn retune(&mut self, rate: ByteRate, now: Instant) {
+        self.refill(now);
+        self.rate = rate.bytes_per_second() as f64;
+        self.capacity = self.rate;
+        self.level = self.level.min(self.capacity);
+    }
+
     /// An article that was charged `charged` bytes cost `actual` on the wire.
     pub(crate) fn settle(&mut self, charged: u64, actual: u64) {
         self.level += charged as f64 - actual as f64;

@@ -57,7 +57,8 @@ struct Inner {
     /// By server id, which is the server's position in the configuration.
     servers: Vec<ServerRuntime>,
     tuning: Tuning,
-    rate_limit: Option<ByteRate>,
+    /// Every job follows it, the running one included.
+    rate_limit: watch::Sender<Option<ByteRate>>,
     dictionary_cap: u64,
     /// Verifying, repairing and unpacking run here, so they never take an async worker.
     pool: Arc<rayon::ThreadPool>,
@@ -140,7 +141,7 @@ impl Engine {
                 work_dir: config.work_dir,
                 servers,
                 tuning: config.tuning,
-                rate_limit: config.rate_limit,
+                rate_limit: watch::Sender::new(config.rate_limit),
                 dictionary_cap: config.dictionary_cap,
                 pool: Arc::new(pool),
                 turn: Arc::new(Semaphore::new(1)),
@@ -309,7 +310,7 @@ impl Engine {
             turn: Arc::clone(&self.inner.turn),
             shutdown: self.inner.shutdown.subscribe(),
             tuning: self.inner.tuning.clone(),
-            rate_limit: self.inner.rate_limit,
+            rate_limit: self.inner.rate_limit.subscribe(),
             pool: Arc::clone(&self.inner.pool),
             dictionary_cap: self.inner.dictionary_cap,
         };
@@ -406,6 +407,17 @@ impl Engine {
                 path: root,
                 source: io::Error::other(error),
             })?
+    }
+
+    /// Sets the speed limit, counted in bytes read from the servers, over all of them. It holds
+    /// for the running job within a moment and for every job after it. `None` lifts it.
+    pub fn set_rate_limit(&self, limit: Option<ByteRate>) {
+        self.inner.rate_limit.send_replace(limit);
+    }
+
+    /// The speed limit in force.
+    pub fn rate_limit(&self) -> Option<ByteRate> {
+        *self.inner.rate_limit.borrow()
     }
 
     /// Connects to every configured server at once and logs in, as a job's connections do, and

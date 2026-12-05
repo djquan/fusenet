@@ -16,6 +16,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `JobControl::suspend()` | Stops the job as a shutdown does and keeps its work directory, and returns once the job's task has ended, so the engine is free for the next job. Submitting the same NZB again continues it. `Suspension::Suspended` when `wait()` gives `JobError::Suspended`, else `Ended`: a job that is publishing finishes first |
 | `Engine::acknowledge(job)` | Drops the record a completed job leaves in the work directory. Until then, submitting the same job again returns `finished_earlier` with its files, so a caller that dies between `wait()` and saving the result finds the job finished |
 | `Engine::leftovers()`, `Engine::discard(job)` | Lists the job directories in the work directory that no job of the engine owns, and deletes one by the engine's own removal protocol. A running job is refused, and so is one another process holds |
+| `Engine::set_rate_limit(limit)`, `Engine::rate_limit()` | Changes the speed limit for the running job, within a moment, and for every job after it |
 | `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
 | `Engine::check_article(message_id)` | Logs in to each server and fetches one body, which it discards, so it also sees a server that lets a client in and then cannot deliver. It opens connections of its own and leaves running jobs alone |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
