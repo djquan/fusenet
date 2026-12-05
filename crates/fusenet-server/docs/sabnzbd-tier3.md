@@ -7,6 +7,7 @@ The SABnzbd half of M11 of [the plan](../../../docs/web-server/plan.md) ("SABnzb
 | [Output as XML](#output-as-xml) | `output=xml` for every mode, by one writer that knows no mode |
 | [get_config in full and set_config_default](#get_config-in-full-and-set_config_default) | The 305 keys of 4.5.4's `get_config`, from one generated table and the settings, and the reset of a keyword that `set_config` may write |
 | [Keys, server tests, backups and the modes that answer empty](#keys-server-tests-backups-and-the-modes-that-answer-empty) | `config&name=set_apikey`, `set_nzbkey`, `test_server`, `create_backup` and `regenerate_certs`, and the RSS, quota, sorting and notification modes, which answer what 4.5.4 answers with the feature absent |
+| [The bulk deletes, the orphans and the modes that act on work in progress](#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress) | `queue` `delete` with `all`, `history` `delete` with `all`, `failed` and `completed`, the five actions of `status` besides `fullstatus`, `fullstatus`'s `folders`, `disconnect`, `watched_now`, `cancel_pp`, `pause_pp`, `resume_pp`, `delete_nzf` and `move_nzf_bulk` |
 
 ## Output as XML
 
@@ -85,7 +86,7 @@ Two keys can make one name (`a b` and `a_b`), which XML allows; the data is all 
 - **`mode=version` is the version alone in XML.** The JSON has `fusenet_version` beside the version (plan Q8), which makes the XML `<result><version>..</version><fusenet_version>..</fusenet_version></result>`. A client that asks for XML reads the text of the root as the version, as 4.5.4's `<version>4.5.4</version>` allows, so the XML is `<version>4.5.0</version>` and `version_xml` matches its recording. This is the one answer whose XML has less than its JSON.
 - **The three modes of `<status>` are a list of names.** The JSON of `change_cat` and of `pause` is the same `{"status":true}`, and only the mode tells them apart. A mode added later whose 4.5.4 code calls `report(keyword="status", ..)` with a bool is added to the list in `http/sab/reply.rs`; a one-member answer that is not a bool needs nothing.
 - **An empty element in a recording says nothing of its children** in the replay's XML comparator, as an empty list does in its JSON one. `queue_empty_xml` was recorded with no job in the queue, so its `<slots></slots>` is matched by a queue that has jobs. What a recording does have in an element is held to it.
-- **`fullstatus_xml` still deviates.** Its session had folders in its incomplete folder that no job owned, and `folders` lists them as `<item>`s. This build does not look for them until the orphan modes of `status` (`delete_orphan` and the rest) are built, so `folders` is empty. The deviation row says it, and goes when a replay can leave an orphan folder for the server to find. The recordings of `fullstatus` in JSON have `folders: []`.
+- **`fullstatus_xml` replays with no deviation row.** Its session had folders in its incomplete folder that no job owned, and `folders` lists them as `<item>`s. The work directories that no job has are listed there now ([the orphans](#the-orphans)), and the two replays leave some for it to list.
 - **A Python tuple is a list.** 4.5.4 writes a tuple as its items with the key repeated and no wrapper. JSON has no tuple, and no answer that this build gives is one.
 - **A failure of the writer is the 500 of JSON.** `xml::from_json` fails only on a document that is not JSON, or that nests deeper than 128, which the types of these answers do not. Then `formatted` answers `{"status":false,"error":"internal error"}` with status 500, as `SabAnswer::json` does for a value it cannot write.
 
@@ -190,7 +191,7 @@ flowchart TD
 
 ### Replaying the next recordings
 
-`tests/support/replay.rs` has `REPLAYED_M11`, the Tier 3 recordings that a lane has built, and `NOT_YET`, the rest of the twelve that M11 owns (now `browse`, `showlog_head`, `shutdown` and `watched_now`). A lane that builds one moves its name from `NOT_YET` to `REPLAYED_M11` and gives it its state in the loop of `fusenet-cli/tests/sab_conformance_m11.rs` (a job, a file, a setting), as `sab_conformance.rs` does for M9's; the server and the request writer are in `fusenet-cli/tests/conformance/mod.rs`. A recording that needs a process of its own (`shutdown`) answers from a second test, which adds its answer to the map before `judge_m11`. A name in both lists, or in neither, fails `sab_conformance.rs` of this crate, so the suite says what is left, and `NOT_YET` is empty when M11 is done.
+`tests/support/replay.rs` has `REPLAYED_M11`, the Tier 3 recordings that a lane has built, and `NOT_YET`, the rest of the twelve that M11 owns (now `browse`, `showlog_head` and `shutdown`). A lane that builds one moves its name from `NOT_YET` to `REPLAYED_M11` and gives it its state in the loop of `fusenet-cli/tests/sab_conformance_m11.rs` (a job, a file, a setting), as `sab_conformance.rs` does for M9's; the server and the request writer are in `fusenet-cli/tests/conformance/mod.rs`. A recording that needs a process of its own (`shutdown`) answers from a second test, which adds its answer to the map before `judge_m11`. A name in both lists, or in neither, fails `sab_conformance.rs` of this crate, so the suite says what is left, and `NOT_YET` is empty when M11 is done.
 
 The recordings that change the key (`config_set_apikey_refused`, `config_set_apikey_rotates` and `old_key_after_rotation`, in `ROTATION` of that file) are asked last and in that order. The replay swaps the recorded full key for the one the server started with, so the old key after the rotation is refused, and no recording asked before the rotation is affected by it.
 
@@ -365,3 +366,124 @@ backups/                        0700
 | `fusenet-cli`: `sab_conformance_m11.rs` | The seven recordings replay against the binary with no row in the deviations file |
 | `fusenet-config`: `tests/writer.rs` | A key that `secrets.toml` holds for an unset variable or a missing file is replaced there, and a source that gives a value still refuses |
 
+## The bulk deletes, the orphans and the modes that act on work in progress
+
+These are the modes of 4.5.4 that act on the queue and the history as a whole, on the folders the engine keeps, and on work a job is in the middle of. Each is the full key's, as every mode that is not an add (`required_access`): the NZB key, the feed key, a wrong key and no key are told `403` before a parameter is read. A mode a fusenet feature backs works; the ones that cannot, because the feature is not there, say `not implemented` and why. The answers are built as JSON and `output=xml` writes them, none of them as `report(keyword="status", ..)`, so [the list of `<status>` modes](#output-as-xml) has none of them.
+
+| Request | Answer (JSON) | What it does |
+| --- | --- | --- |
+| `queue` `delete` `value=all` (`search`, `del_files`) | `{"status":<any>,"nzo_ids":[...]}` | `purge`: every job the queue lists that has `search` in its name, through `Dispatcher::delete_queued`. [Decisions](#decisions-of-the-bulk-deletes-the-orphans-and-the-work-modes) |
+| `history` `delete` `value=all`, `failed` or `completed` (`search`, `archive`, `del_files`) | `{"status":true}` | [The bulk deletes](#the-bulk-deletes) |
+| `status` `delete_orphan` `value` | `{"status":true}`; `item does not exist` with no `value` | Discards the work directory that `value` is the id of, when it is an orphan's. [The orphans](#the-orphans) |
+| `status` `delete_all_orphan` | `{"status":true}` | Discards every orphan, 25 to a command |
+| `status` `add_orphan` `value` | `{"status":true}`; `item does not exist` | Makes a job of the NZB in the orphan's directory, which the engine resumes |
+| `status` `add_all_orphan` | `{"status":true}` | The same for every orphan that has an NZB |
+| `fullstatus`, `status` | `folders`: the orphans, at most 1,000 | The names are the ids of the work directories |
+| `status` `unblock_server` (any `value`) | `{"status":true}` | A queue held for the servers is probed at once. [Here](#unblock_server-and-disconnect) |
+| `disconnect` | `{"status":true}` | Nothing: the engine keeps no connection idle |
+| `watched_now` | `{"status":true}` | The watcher looks at the folder now, by the rule that a file is taken once it has been unchanged for a second. [Here](#watched_now) |
+| `cancel_pp` `value` (a list) | `{"status":true,"nzo_ids":[cancelled]}`; `item does not exist`; `not implemented` | Stops a job the engine verifies, repairs or unpacks, which fails `cancelled` with its files kept. [Here](#cancel_pp) |
+| `pause_pp`, `resume_pp` | `{"status":false,"error":"not implemented"}` | Nothing. [Why](#pause_pp-and-resume_pp) |
+| `queue` `delete_nzf` `value` `value2` | `{"status":false,"error":"not implemented"}` for a job on the queue with a file named; `{"status":false,"nzf_ids":[]}` for the rest; `expects two parameters` | Nothing changes. [Here](#delete_nzf-and-move_nzf_bulk) |
+| `move_nzf_bulk` `name` `value` `nzf_ids` (`size`) | The same two answers; `expects one parameter` | Nothing changes |
+
+### The bulk deletes
+
+`queue` `delete` with `value=all`, in any case and as the whole value, is `purge` (`value=all,a` is two ids that name nothing, as 4.5.4 reads a list after it has tested for `all`): every job the queue lists, which is not one the engine is verifying or unpacking, whose name has `search` in it, files kept unless `del_files` is set. 4.5.4 always takes the data, as its `purge` does; see [the decisions](#decisions-of-the-bulk-deletes-the-orphans-and-the-work-modes).
+
+`history` `delete` with `value` `all`, `failed` or `completed` (`value.lower()` in 4.5.4, so any case, and the whole value) takes the finished rows of that outcome that have `search` in their name. `all` is the failed ones and then the completed ones. The answer is `{"status":true}`, whatever it took.
+
+```mermaid
+flowchart TD
+  req["history delete, value=all|failed|completed"] --> kinds["for each outcome the word names: failed, then completed"]
+  kinds --> page["read a page of 500 finished rows of that outcome, not archived, from the top"]
+  page --> cmd["Dispatcher::delete_history(ids, archive or delete, del_files for failed only)"]
+  cmd -->|"rows taken"| page
+  cmd -->|"nothing taken"| next{"archive=0?"}
+  next -->|"yes"| arch["the same for the archived rows, which remove_with_status takes too"]
+  next -->|"no, failed, del_files"| clean["the work directories of the archived failed rows, a page at a time from an offset"]
+  arch --> kinds
+  clean --> kinds
+```
+
+- **Rows are read in pages of 500 and each page is one command.** The dispatcher's task takes a command at a time and looks at the queue between two, so a history of thousands of rows is never one long hold of it, one transaction, or one list in memory. What a page took has left the list (archived, or gone), so each page is read from the top and the loop ends on a page that took nothing. The test has 1,120 rows. The paging is `dispatch::bulk`, in the caller of the dispatcher, and the store's `history` read is the one the list uses.
+- **Only finished rows are read**, so a job the engine is verifying, repairing or unpacking, which history lists beside them (4.5.4's `ppslots`), a job in its server step, and every job of the queue are never touched by the word. A row that finishes while the delete runs is taken if the pass for its outcome has not read past it, and left whole if it has.
+- **`archive`** is read as the delete of ids reads it: the default is the archive, which hides the row and keeps its target taken, and `archive=0` deletes. With the archive only rows that are not archived are taken, as `archive_with_status` takes them (`UPDATE .. WHERE archive IS NULL`). With `archive=0` the archived rows of the word go too, as `remove_with_status` has no condition on the archive.
+- **`del_files`** discards the work directory of every failed row the word names, as `get_failed_paths` reads the path of every failed row, archived or not: the rows it takes, and the failed rows that were archived before, which stay in the archive and lose their files (`Dispatcher::clean_failed`, over `Store::finished`). A work directory another job that is not finished has the NZB of is not discarded. A completed job's folder is never touched by a bulk word, whatever `del_files` says, as 4.5.4 passes it to the failed paths only.
+- **`search`** is the history list's: the text anywhere in the name, in any ASCII case. 4.5.4's `convert_search` also reads `*` and spaces as wildcards and `^` and `$` as the ends of the name, which the list does not read either.
+
+### The orphans
+
+An orphan is a work directory the engine has (`Engine::leftovers`: a directory named for a job id that this engine does not run) and no row has: no job, in any stage, archived or not, holds its NZB (`Store::has_content`). The directory of a job that runs, waits, is held, is suspended or failed and can be retried is its row's, and so is the directory of a failed job whose row is in the archive. What is left is what a job deleted with its files kept, a job killed by a power loss and a run that died left. They are logged at start and listed by `fullstatus`, and are discarded or made jobs again only by the actions below, and never by the server of its own accord.
+
+4.5.4's orphans are the folders of its download directory that no job has. Here the name of an orphan is the id of its work directory, 64 lowercase hexadecimal digits, and that is the only thing the actions read a `value` as. A value that is not an id (`../x`, `/etc`, `a/b`, upper case, an id with a slash after it, any other text) names no directory, and nothing is touched; no path is ever made of a request.
+
+- **`fullstatus` `folders`** lists every orphan the engine has, at most 1,000 names, in the order of their ids. `fullstatus` asks the dispatcher for them, and `queue` does not, so a dashboard that polls the queue costs no look at the folder.
+- **`delete_orphan`** discards the directory of the id when it is an orphan's, and answers `{"status":true}` for any value that is not empty, as 4.5.4's `report()` does after it removed what the path was: the state it says, that the orphan is not there, is true. With no value it is `item does not exist`.
+- **`delete_all_orphan`** asks for the list and discards 25 at a command, and answers `{"status":true}`.
+- **The discard is one command of the dispatcher**, which is also the only task that submits a job: it asks the engine for its directories, asks the store whether a row has each id that was asked for, and discards those that are orphans. A job cannot begin on a directory between the look and the discard, and the engine refuses a directory that a run holds (`DiscardError::Running`) or that another process holds the journal of (`InUse`). A directory the engine refuses is logged, left whole, and does not stop the rest. A job added between the store's look and the discard, with the same NZB, loses what the directory held and fetches it again, which is all that can be lost.
+- **`add_orphan`** makes a job of the `job.nzb` in the orphan's directory (`Adder::stored`): named by the NZB's title, else `job-` and the first twelve digits of the id, in the category the NZB names, else the default one, in the folder the add path gives it, its source the path of the NZB. The bytes must be the ones the directory is named for (the engine resumes a directory only for the NZB it was made for), and the add is the add path's own, so the dispatcher is woken and the engine resumes: what the directory holds is not fetched again, which the binary's test measures from the news server's side. The add path's `no_dupes` judges it as any add, and since no row has the NZB's content (that is what makes it an orphan) only the job's name can match a job in the queue or one that completed: with `discard` the add is refused, which is `item does not exist` too, and the other policies add the job as they would add any. A name that is no orphan, an orphan with no NZB, or one whose NZB is not its own is `item does not exist`, and nothing is added. 4.5.4 says `true` for any value after doing nothing, and here `true` would be a lie.
+- **`add_all_orphan`** does it for each orphan and passes over the ones that cannot be, and answers `{"status":true}`.
+
+### unblock_server and disconnect
+
+`unblock_server` is 4.5.4's reset of a news server that was blocked after repeated failures. Here a server is not blocked on its own: a job that fails every server is held, and the dispatcher probes the servers for the held queue at 30 s, 1, 2, 5 and 10 minutes, and then every 10. The ask makes the next pass probe at once and starts the delays again (the `probe_now` that a change of the servers sets too); a probe already in flight is left to finish. The answer is `{"status":true}` for any `value` and whichever server it names, since the probe asks all of them. With no queue held for the servers it changes nothing and connects to nothing. A job held for another cause (a disk, a busy work directory, the user's pause) is not released by it.
+
+`disconnect` is 4.5.4's close of every connection it keeps open, so that they open again. The engine opens its connections for a job, closes them when the job ends and keeps none idle between jobs, and has no way to drop those of a job that runs, which are the job's own. The answer is `{"status":true}` and nothing is done. This is the one mode here whose `true` changes nothing: the state it asks for, no connection kept idle, is the one there is always.
+
+### watched_now
+
+`watched_now` asks the watcher for a look now (`ScanNow`, which `AppState` holds and the watcher is given at its start). The answer is `{"status":true}` at once, as 4.5.4's, whose `scan()` is scheduled on its scanner's loop, and does not wait for the look; with no watched folder the look finds nothing to do and the answer is the same. Asking while a look is under way is one more look, however many times.
+
+A look that is asked for is a look at once and another one second later, after which the polls go on from there. The rule that keeps a file that is being written from being added early is that a file is taken only once it has been unchanged for a whole window, now counted from when a look first saw the file at its size and time (`Tracker::poll(listing, now, window)`): the window is the poll interval for a poll (5 s) and one second for a look that was asked for, which is what 4.5.4 waits for before it takes a file (stable for one second, up to three tries). A look made a moment after a poll takes only what has been quiet for the second, and not what the poll saw a moment ago, and a file that changes starts the window again. The two looks go through the same intake as a poll (`Adder::watched`, the move to `added/`, the warning for a file that is no NZB), so a half-written file is never an NZB that was read. The old rule, the same stamp at two polls in a row, was a whole poll apart only while every look was a poll.
+
+### cancel_pp
+
+A job is in post-processing while the engine verifies, repairs or unpacks it, which is what the live board calls `Verifying`, `Repairing` and `Extracting` and what history lists it in, and while the server does its step with the files (`Moving`, and `Running` once there are scripts).
+
+- **The engine's stages are stopped.** `JobControl::suspend` stops the job at its next checkpoint and keeps its work directory, "what they did is done again by the next run", which is what the dispatcher does to a job it suspends. The row is then ended as failed, kind `cancelled`, message `post-processing was cancelled`, with the work directory as its storage, so a retry resumes the directory. `JobControl::cancel`, which 4.5.4's name suggests, deletes the directory, and a job that is cancelled could not be retried. A job that ends another way while it is being stopped (it finished, or the engine failed it) is handled as any job that ended, and is answered as not in post-processing.
+- **The server step is not.** It renames files in place, and stopping it would lose them, so a job in it is `not implemented`. The step with a script (the scripts lane) is that lane's.
+- **The answer** is `{"status":true,"nzo_ids":[the jobs that were cancelled]}` when any was. 4.5.4's names the ids it was asked about, and its `cancel_pp` returns inside its loop, so it only looks at the first job of its post-processing queue; this asks about every id. When none was cancelled the answer is `item does not exist` (a job that is in the queue, in history, finished, or no job), or `not implemented` when one is in the server step.
+
+No post-processing stage of a job in the test rigs lasts long enough to be caught from outside (a fixture's PAR2 verify and RAR unpack take milliseconds), so the binary's tests hold the answers for every job that is not in post-processing, and the cancel of a real one is a unit test (`dispatch/tests.rs`) that tells the live board a moment early that a slowly downloading job verifies: what follows is the engine's own suspend, the dispatcher's row, and the retry that resumes the directory. That test shows the mechanism; it does not show the engine catching a stage.
+
+### pause_pp and resume_pp
+
+4.5.4 holds finished downloads before post-processing while it is paused, and downloads go on. Verify, repair and unpack run inside the job the engine runs, so the one place a hold could stand is before the server's step, and the engine's one slot is held by that job until the step ends (post-processing that overlaps the next download is M13). A hold there would stop the queue, which is not what `pause_pp` asks for, and it would show a job as active that the engine has finished. Both are `{"status":false,"error":"not implemented"}`, and `resume_pp` too, since there is no pause for it to end. M13 is where this can be built: with the next job downloading while one is post-processed, a flag that the dispatcher reads before it starts a job's step is what 4.5.4 has.
+
+### delete_nzf and move_nzf_bulk
+
+The files of an NZB are not entries of the queue here. The engine runs one job and pipelines its files, the server keeps no per-file state, and the ids `get_files` gives the files are made from the NZB's digest and the file's position, which is the job's identity. Taking a file out or moving one is a change to the NZB, and so to the digest, to the job's id in the engine and to every id `get_files` has given. Neither mode is built for a job that exists with a file named.
+
+- **A job on the queue and a file of it named** (any of the ids, the others may be none) is `{"status":false,"error":"not implemented"}`, and nothing changes: `get_files` and the queue slot are as they were, which the binary's tests read back.
+- **A job that is not on the queue** (no such id, in history, still fetching its NZB, no id at all), or ids that are none of its files, is `{"status":false,"nzf_ids":[]}`: it removed none, as 4.5.4 answers `delete_nzf` for them. `move_nzf_bulk` of 4.5.4 never looks, and answers `{"status":true,"nzf_ids":[...ids]}` for any ids after moving none; this says it moved none.
+- **The parameters are checked as 4.5.4 checks them.** `delete_nzf` wants a `value` and a list in `value2` (`expects two parameters`). `move_nzf_bulk` wants a `value`, an `nzf_ids` list and a `name` of `top`, `bottom`, `up` or `down` in any case, and for `up` and `down` a `size` that is a number but not zero (`expects one parameter` for anything else, a way it does not have included).
+
+### Decisions of the bulk deletes, the orphans and the work modes
+
+- **`queue` `delete` `all` keeps files unless `del_files`**, as `purge` does here. 4.5.4's `remove_all` always takes the data. The same operation answers the same way, and a client that wants the files gone says `del_files=1`.
+- **`archive` is read as the delete of ids reads it** (`params.text("archive").is_none() || params.flag("archive")`): `archive=0` deletes, and so does any text that is not a non-zero number, such as `archive=false`. 4.5.4 deletes for exactly `0` and archives for anything else. The two differ for such texts, in the delete of ids and the bulk words alike; no recorded client sends one.
+- **An orphan is a work directory, not a folder of the incomplete directory.** A failed job's folder is its row's (4.5.4 registers the retryable ones as well), a completed job's folder is in `complete_dir` and was never an orphan, and a folder in the work directory that the engine did not make (`not-a-job`) is not listed and not touched.
+- **`add_orphan` of what is not an orphan is `item does not exist`**, where 4.5.4 says `true` after doing nothing. `delete_orphan` says `true`, because afterwards the orphan is not there.
+- **`unblock_server` asks every server and any name**, and `disconnect` does nothing. The first is the nearest thing this build has to 4.5.4's unblock, and the second has nothing to close.
+- **`watched_now` does not wait for the look** and takes a file after one second of quiet, 4.5.4's rule, where a poll takes it after five. A one-second window is shorter than a slow copy's stall, and a file taken at such a stall is an NZB that does not parse, which is left where it is with a warning and read again when it changes.
+- **The cancel stops a stage the board names.** The board is the engine's last word, a moment old; a job that finished meanwhile is answered as not in post-processing.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/sab_act.rs` | `value=all` of a queue delete is a purge with the search lower-cased, a word in a list is an id, and the three words of a history delete in any case with `search`, `archive` and `del_files` read |
+| `tests/dispatch_bulk.rs` | The bulk words against a real dispatcher, store and engine: 1,120 rows archived and deleted in pages, each word taking its own outcome, `search`, no row that is not finished touched, `archive=0` taking the archived rows too, `del_files` discarding the work directories of failed jobs (an archived one among them) and no other folder, a work directory another job's NZB holds kept, and a delete that races a job finishing |
+| `tests/sab_orphans.rs` | The four actions of `status` read a name as it was sent, say `item does not exist` with none, are matched exactly, are the full key's, and `fullstatus` lists its folders in JSON and XML |
+| `tests/dispatch_orphans.rs` | An orphan a real run left is discarded and the directory of the job that runs, a suspended job's, a failed job's (archived or not) and a name the engine has no directory for are kept, a refused directory is said and the others go, the NZB of an orphan is given only for an orphan, and with no engine nothing is one |
+| `tests/add_stored.rs` | The NZB of a work directory is a waiting job named as an upload is, from a file of the server, and bytes that are not the directory's are refused and add nothing |
+| `tests/sab_probe.rs`, `tests/dispatch_probe.rs` | `unblock_server`, `disconnect` and `watched_now` read nothing else, and the probe of a held queue an hour away is made at once, again when the servers are still down without failing a job, and not at all when nothing is held for them |
+| `tests/watch.rs` | The tracker's window (a look soon after a poll takes only what has been quiet for the second, a change starts it again, a zero window needs two looks), and the watcher asked for a look: a settled file is taken without waiting for the poll, a file written in pieces through thirty asks is not, and no watched folder is nothing |
+| `tests/sab_nzf.rs`, `tests/dispatch_cancel_pp.rs`, `src/dispatch/tests.rs` | What `delete_nzf`, `move_nzf_bulk` and `cancel_pp` read; every stage of a job that is not in post-processing answered and left as it was; the server step said; and a real job stopped, failed `cancelled` with its directory kept, and resumed by a retry |
+| `fusenet-cli`: `serve_bulk.rs` | The words through the binary, in the shapes of the three recordings: the NZB key refused, files kept or taken as `purge` does, `archive=0`, `search`, a job in post-processing left alone, XML |
+| `fusenet-cli`: `serve_orphans.rs` | An orphan a real run left is listed by `fullstatus` in JSON and XML; `delete_orphan` discards it and takes nothing for any of seventeen values that are no name of one; 61 orphans go and the job that runs and a folder that is no job's stay; `add_orphan` makes a job that resumes without asking the news server for what the directory held, and a name that is no orphan or has no NZB adds nothing; `add_all_orphan`; the NZB key |
+| `fusenet-cli`: `serve_unblock.rs` | `unblock_server` with nothing held connects to nothing; a queue held because the server refuses logins goes on within seconds of the ask where the next probe was 30 s away; `disconnect` ends no session of a download that runs; XML |
+| `fusenet-cli`: `serve_watched_now.rs` | At the plan's 5 s poll a file dropped after the first look is a job within 4 s of the ask, a file written in pieces through 3 s is not taken while it is written and no half of it is read, no watched folder is `true` and nothing, the NZB key asks nothing |
+| `fusenet-cli`: `serve_nzf.rs`, `serve_post_modes.rs` | A change to a file of a job that waits or downloads is `not implemented` and `get_files` and the queue slot are as they were; a job that is not there is `{"status":false,"nzf_ids":[]}`; the parameter errors; `pause_pp` and `resume_pp` say `not implemented`; `cancel_pp` of a job that is not in post-processing says the item does not exist and the job goes on; the NZB key; XML |
+| `fusenet-cli`: `sab_conformance.rs`, `sab_conformance_m11.rs` | `queue_delete_all`, `history_delete_all` and `history_delete_failed` match their recordings, `fullstatus_xml` lists work directories that no job has, and `watched_now` is replayed, all with no row in the deviations file |

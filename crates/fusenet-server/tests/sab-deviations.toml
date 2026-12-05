@@ -35,7 +35,10 @@
 # `old_key_after_rotation`) are asked last and in order, and the answer is a key of 32 characters
 # under `apikey`. `eval_sort` has no job name in the recording, so 4.5.4's `not implemented` is the
 # answer here too, though a request that has one differs from 4.5.4 on purpose. `gc_stats`,
-# `qstatus` and `rss_now` are the answers 4.5.4 gives with the feature empty.
+# `qstatus` and `rss_now` are the answers 4.5.4 gives with the feature empty, and `watched_now` is
+# `{"status":true}` as 4.5.4's is. `queue_delete_all` replays with a job in the queue to take,
+# `history_delete_all` and `history_delete_failed` with what a bulk word answers, and
+# `fullstatus_xml` with work directories that no job has to list.
 #
 # M9's Tier 2 fixtures (`REPLAYED_M9`: the edits of the queue and of a job, `retry`,
 # `mark_as_completed`, `get_files`, `get_scripts`, `translate`, `warnings`, `addlocalfile`,
