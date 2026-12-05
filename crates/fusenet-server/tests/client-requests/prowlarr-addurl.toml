@@ -1,0 +1,20 @@
+name = "prowlarr-addurl"
+method = "POST"
+path = "/api?mode=addurl&name=https%3A%2F%2Findexer.example%2Fgetnzb%2Fabc123.nzb&cat=tv&priority=-100&apikey=0123456789abcdef0123456789abcdef&output=json"
+headers = [
+  ["Accept", "application/json"],
+  ["User-Agent", "Prowlarr/2.3.0.5236 (ubuntu 24.04)"],
+  ["Content-Length", "0"],
+]
+expect = "sab"
+expect_row = 1
+
+[citation]
+client = "Prowlarr"
+repo = "Prowlarr/Prowlarr"
+rev = "a5cc0a70c5560b4ff1b5c4857dcab765fb8b27c2"
+file = "src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdProxy.cs"
+line = "64-77,163-185"
+research = "docs/web-server/reviews/compat.md:119"
+label = "read"
+note = "BuildRequest(addurl).Post() puts every parameter in the query and sets no content. ManagedHttpDispatcher.cs line 95 (line 93 in Sonarr's copy) sets requestMessage.Content only when ContentData is not null, so no Content-Type is sent. Content-Length: 0 is what .NET HttpClient writes for a POST with no content (inferred from the framework, not from the repository)."

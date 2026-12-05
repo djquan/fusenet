@@ -1,0 +1,22 @@
+name = "homarr-prowlarr-test"
+method = "GET"
+path = "/api"
+headers = [
+  ["X-Api-Key", "0123456789abcdef0123456789abcdef"],
+  ["Accept", "*/*"],
+  ["Accept-Language", "*"],
+  ["User-Agent", "node"],
+  ["Accept-Encoding", "gzip, deflate"],
+]
+expect = "prowlarr-meta"
+expect_row = 3
+
+[citation]
+client = "Homarr"
+repo = "homarr-labs/homarr"
+rev = "3482fdf79b08c1fedb6c3a3e9eafa970006a39e5"
+file = "packages/integrations/src/prowlarr/prowlarr-integration.ts"
+line = "100-114"
+research = "docs/web-server/research/prowlarr-api.md:230"
+label = "read"
+note = "testingAsync: fetch(url('/api'), { headers: { X-Api-Key } }), then the body must parse as a JSON object. No query and no body. The remaining headers are Node fetch defaults (inferred)."

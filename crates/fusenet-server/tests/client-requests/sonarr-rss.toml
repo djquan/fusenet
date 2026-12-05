@@ -1,0 +1,19 @@
+name = "sonarr-rss"
+method = "GET"
+path = "/3/api?t=tvsearch&cat=5000,5040&extended=1&apikey=feedfeedfeedfeedfeedfeedfeedfeed&offset=0&limit=100"
+headers = [
+  ["User-Agent", "Sonarr/4.0.14.2939 (ubuntu 24.04)"],
+  ["Accept", "application/rss+xml,text/xml;q=0.9,application/xml;q=0.8,*/*;q=0.5"],
+]
+expect = "newznab-indexer"
+expect_row = 7
+
+[citation]
+client = "Sonarr"
+repo = "Sonarr/Sonarr"
+rev = "03f822c78293981e6e1459fbce59d11476b2107f"
+file = "src/NzbDrone.Core/Indexers/Newznab/NewznabRequestGenerator.cs"
+line = "204,626-643"
+research = "docs/web-server/research/prowlarr-api.md:218"
+label = "read"
+note = "The RSS sync: t, cat, extended=1, apikey, then offset and limit per page. The comma in cat is not encoded."

@@ -701,12 +701,14 @@ dependencies = [
  "hyper",
  "hyper-util",
  "multer",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
 ]
 
