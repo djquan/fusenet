@@ -1,0 +1,266 @@
+//! `retry` through the running binary, with a news server behind it: the three kinds of failure a
+//! client sees (a download that failed, a link that could not be fetched, a duplicate that
+//! `no_dupes` failed), the new id that replaces the old one, and what is not a failure.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::collections::BTreeMap;
+
+use fusenet_testserver::Faults;
+use support::json::Json;
+use support::origin::{Origin, Page};
+use support::sab::{multipart, slot};
+use support::stack::{Make, Stack};
+use support::{files_source, hex, tree_hashes};
+
+const FILES: [(&str, usize); 1] = [("alpha.bin", 100_000)];
+const PART: usize = 20_000;
+
+/// A stack whose news server lacks the second article of the file, so that a job fails
+/// incomplete. The link server is on loopback, which the NZB key may reach.
+async fn start(name: &str, downloads: &str) -> Stack {
+    let lost = files_source(&FILES, PART).message_id(0, 2);
+    Stack::start(
+        name,
+        Make {
+            files: FILES.to_vec(),
+            part_size: PART,
+            faults: Faults {
+                missing: [lost].into(),
+                ..Faults::default()
+            },
+            downloads: format!("addurl_allowed_hosts = [\"127.0.0.1\"]\n{downloads}"),
+            ..Make::default()
+        },
+    )
+    .await
+}
+
+fn expected(stack: &Stack) -> BTreeMap<String, String> {
+    FILES
+        .iter()
+        .enumerate()
+        .map(|(file, (name, _))| {
+            (
+                (*name).to_owned(),
+                hex(&stack.source.expected_sha256(file).unwrap()),
+            )
+        })
+        .collect()
+}
+
+fn mend(stack: &Stack) {
+    stack.news.set_faults(Faults::default());
+}
+
+fn new_id(answer: &Json) -> String {
+    assert!(answer.get("status").bool(), "{answer:?}");
+    let id = answer.get("nzo_id").str().to_owned();
+    assert!(id.starts_with("SABnzbd_nzo_") && id.len() == 20, "{id}");
+    id
+}
+
+fn item_does_not_exist(answer: &Json) {
+    assert!(!answer.get("status").bool(), "{answer:?}");
+    assert_eq!(answer.get("error").str(), "item does not exist");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_is_retried_under_a_new_id_and_completes_in_the_folder_it_had() {
+    let stack = start("retry-download", "").await;
+    let old = stack.add("Retry.Me").await;
+    let failed = stack.failed(&old).await;
+    assert!(failed.get("retry").bool());
+    mend(&stack);
+
+    let answer = stack.call(&format!("mode=retry&value={old}")).await;
+    let new = new_id(&answer);
+    assert_ne!(new, old);
+    assert_eq!(
+        answer.get("nzo_id").str(),
+        new,
+        "{{\"status\":true,\"nzo_id\":...}} is the whole answer"
+    );
+
+    let done = stack.completed(&new).await;
+    assert_eq!(done.get("name").str(), "Retry.Me");
+    assert_eq!(done.get("category").str(), "tv");
+    assert_eq!(
+        done.get("storage").str(),
+        stack.folder("Retry.Me").to_str().unwrap(),
+        "the target the job was added with"
+    );
+    assert_eq!(tree_hashes(&stack.folder("Retry.Me")), expected(&stack));
+    assert!(
+        stack.find(&old).await.is_none(),
+        "the old id is in neither list any more"
+    );
+    let history = stack.call("mode=history&limit=0").await;
+    assert_eq!(
+        history.get("history").get("noofslots").uint(),
+        1,
+        "the failed row was replaced, not kept beside the new one"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_with_a_password_puts_it_first_in_the_queue_slots_password() {
+    let stack = start("retry-password", "").await;
+    let old = stack
+        .add_nzb("Has.A.Password", stack.nzb.as_bytes(), "&password=first")
+        .await;
+    stack.failed(&old).await;
+    mend(&stack);
+    assert!(stack.call("mode=pause").await.get("status").bool());
+
+    let answer = stack
+        .call(&format!("mode=retry&value={old}&password=second"))
+        .await;
+    let new = new_id(&answer);
+    let queue = stack.call("mode=queue").await;
+    let queued = slot(&queue, &new);
+    assert_eq!(queued.get("password").str(), "second");
+    assert_eq!(queued.get("status").str(), "Queued");
+    assert_eq!(queued.get("cat").str(), "tv");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_fetch_goes_back_to_its_link_and_completes_when_the_link_answers() {
+    let stack = start("retry-fetch", "").await;
+    let origin = Origin::start().await;
+    let link = origin.url("/post.nzb?apikey=s3cret");
+    let query = format!(
+        "mode=addurl&name={}&nzbname=Linked.Job&cat=tv",
+        support::sab::urlencode(&link)
+    );
+    let added = stack.call(&query).await;
+    let old = support::sab::added(&added);
+    let failed = stack.failed(&old).await;
+    assert!(failed.get("retry").bool());
+    assert_eq!(origin.requests().len(), 1);
+    mend(&stack);
+    origin.set("/post.nzb", Page::ok(stack.nzb.clone().into_bytes()));
+
+    let new = new_id(&stack.call(&format!("mode=retry&value={old}")).await);
+    let done = stack.completed(&new).await;
+    assert_eq!(done.get("name").str(), "Linked.Job");
+    assert_eq!(tree_hashes(&stack.folder("Linked.Job")), expected(&stack));
+    let requests = origin.requests();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the link was asked for again: {requests:?}"
+    );
+    assert_eq!(requests[0], requests[1], "with the same link, key and all");
+    assert!(requests[1].contains("apikey=s3cret"), "{requests:?}");
+    assert!(stack.find(&old).await.is_none());
+
+    for what in ["mode=queue", "mode=history&limit=0"] {
+        let response = stack
+            .serve
+            .get(&format!("/api?{what}&apikey={}&output=json", stack.key()))
+            .await;
+        assert!(
+            !response.text().contains("s3cret"),
+            "{what} shows a key of the link"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_that_no_dupes_failed_is_retried_and_runs() {
+    let stack = start("retry-duplicate", "no_dupes = \"fail\"\n").await;
+    mend(&stack);
+    let first = stack.add("First.Copy").await;
+    stack.completed(&first).await;
+    let second = stack.add("Second.Copy").await;
+    let failed = stack.failed(&second).await;
+    assert_eq!(failed.get("fail_message").str(), "Duplicate NZB");
+
+    let new = new_id(&stack.call(&format!("mode=retry&value={second}")).await);
+    let done = stack.completed(&new).await;
+    assert_eq!(done.get("name").str(), "Second.Copy");
+    assert_eq!(tree_hashes(&stack.folder("Second.Copy")), expected(&stack));
+    assert_eq!(
+        tree_hashes(&stack.folder("First.Copy")),
+        expected(&stack),
+        "the first job's folder is as it was"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_is_not_a_failure_a_stranger_and_an_empty_value_say_item_does_not_exist() {
+    let stack = start("retry-not-failed", "").await;
+    mend(&stack);
+    let done = stack.add("Finished.Job").await;
+    stack.completed(&done).await;
+    assert!(stack.call("mode=pause").await.get("status").bool());
+    let waiting = stack.add("Still.Queued").await;
+
+    for value in [
+        done.as_str(),
+        waiting.as_str(),
+        "SABnzbd_nzo_nonexistent",
+        "SABnzbd_nzo_nope",
+        "nope",
+        "..%2F..%2Fetc%2Fpasswd",
+        "a,b",
+    ] {
+        let answer = stack.call(&format!("mode=retry&value={value}")).await;
+        item_does_not_exist(&answer);
+    }
+    item_does_not_exist(&stack.call("mode=retry").await);
+    item_does_not_exist(&stack.call("mode=retry&value=").await);
+
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(queue.get("queue").get("noofslots").uint(), 1);
+    assert_eq!(slot(&queue, &waiting).get("status").str(), "Queued");
+    let history = stack.call("mode=history&limit=0").await;
+    assert_eq!(history.get("history").get("noofslots").uint(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_job_whose_nzb_file_is_gone_says_item_does_not_exist_and_stays_in_history() {
+    let stack = start("retry-nzb-gone", "").await;
+    let id = stack.add("Lost.Nzb").await;
+    stack.failed(&id).await;
+    mend(&stack);
+    let nzb_dir = stack.serve.data_dir().join("nzb");
+    for entry in std::fs::read_dir(&nzb_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "nzb") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    item_does_not_exist(&stack.call(&format!("mode=retry&value={id}")).await);
+    let slot = stack.failed(&id).await;
+    assert_eq!(slot.get("nzo_id").str(), id.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_nzb_uploaded_with_a_retry_is_not_implemented_and_nothing_is_retried() {
+    let stack = start("retry-upload", "").await;
+    let id = stack.add("Replace.Me").await;
+    stack.failed(&id).await;
+    mend(&stack);
+    let path = format!(
+        "/api?mode=retry&value={id}&apikey={}&output=json",
+        stack.key()
+    );
+    let response = stack
+        .serve
+        .send(&multipart(
+            &path,
+            &[("nzbfile", "other.nzb", &support::sab::nzb("other", None))],
+            &[],
+        ))
+        .await;
+    assert_eq!(response.status, 200);
+    let answer = response.json();
+    assert!(!answer.get("status").bool());
+    assert_eq!(answer.get("error").str(), "not implemented");
+    stack.failed(&id).await;
+}
