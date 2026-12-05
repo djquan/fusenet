@@ -36,8 +36,12 @@ use crate::http::ctx::{Ctx, Entry, lookup_session};
 
 /// How often a stream sends a comment when it has nothing else to say.
 const KEEPALIVE: Duration = Duration::from_secs(15);
-/// How often a stream looks at whether its credential is still good.
+/// How often a stream looks at whether its credential is still good: the keys and the password
+/// as the settings have them, and whether any session was deleted since, which is two numbers.
 const RECHECK: Duration = Duration::from_secs(5);
+/// How often a stream reads its session itself whatever was deleted, which is what lets a page
+/// that stays open keep its session fresh, and ends the stream of a session that ran out.
+const READ_SESSION: Duration = Duration::from_secs(300);
 
 /// One event, as the bytes to send.
 fn event(name: &str, data: &str) -> Bytes {
@@ -87,6 +91,9 @@ pub struct Gate {
     session: Option<[u8; 32]>,
     /// Changes when a key or the password does.
     digest: Vec<u8>,
+    /// How many sessions had been deleted when the session was last read.
+    ends: u64,
+    read: Instant,
 }
 
 impl Gate {
@@ -97,18 +104,28 @@ impl Gate {
                 _ => None,
             },
             digest: ctx.snap.credentials_digest().to_vec(),
+            // Zero, so that the first look at the count reads the session once: one deleted
+            // between the request's check and now is not missed.
+            ends: 0,
+            read: Instant::now(),
         }
     }
 
-    /// Whether the credential is as good as it was.
-    async fn holds(&self, app: &AppState) -> bool {
+    /// Whether the credential is as good as it was. The session is read again when one was
+    /// deleted, and now and then.
+    async fn holds(&mut self, app: &AppState) -> bool {
         if app.snapshot().credentials_digest().as_slice() != self.digest.as_slice() {
             return false;
         }
-        match self.session {
-            Some(hash) => lookup_session(app, hash).await,
-            None => true,
+        let Some(hash) = self.session else {
+            return true;
+        };
+        let ends = app.store().session_ends();
+        if ends == self.ends && self.read.elapsed() < READ_SESSION {
+            return true;
         }
+        (self.ends, self.read) = (ends, Instant::now());
+        lookup_session(app, hash).await
     }
 }
 

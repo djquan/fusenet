@@ -311,6 +311,13 @@ impl Store {
             .await
     }
 
+    /// How many sessions commits have deleted since the store opened: a user's log out, Log out
+    /// everywhere, a password or key change, and the sweep of the expired. A stream that is
+    /// open reads its session again when this moves.
+    pub fn session_ends(&self) -> u64 {
+        self.inner.counters.sessions.load(Ordering::Acquire)
+    }
+
     /// How many times a commit has inserted, updated or deleted a row of `job` since the store
     /// opened. Writes that touch no job (a session, a warning, what the servers sent, a setting)
     /// do not move it. A reader that takes this number before it reads the jobs has seen
@@ -373,21 +380,24 @@ impl Store {
     }
 }
 
-/// Makes the writing connection count the rows of `job` that its transactions change, in a
-/// temporary table that its triggers bump in the same transaction as the change, so that the writer
-/// can read the number after each commit (`Store::job_changes`). Nothing of it is in the database
-/// file.
-fn count_job_changes(conn: &Connection) -> Result<(), StoreError> {
+/// Makes the writing connection count two things its transactions do, in a temporary table that
+/// temporary triggers bump in the same transaction as the change, so that the writer can read the
+/// numbers after each commit (`Store::job_changes`, `Store::session_ends`): the rows of `job` that
+/// were inserted, updated or deleted, and the rows of `session` that were deleted. Nothing of it is
+/// in the database file.
+fn count_changes(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.execute_batch(
-        "CREATE TEMP TABLE job_changes (n INTEGER NOT NULL);
-         INSERT INTO temp.job_changes VALUES (0);
-         CREATE TEMP TRIGGER job_changes_insert AFTER INSERT ON main.job
-           BEGIN UPDATE temp.job_changes SET n = n + 1; END;
-         CREATE TEMP TRIGGER job_changes_update AFTER UPDATE ON main.job
-           BEGIN UPDATE temp.job_changes SET n = n + 1; END;
-         CREATE TEMP TRIGGER job_changes_delete AFTER DELETE ON main.job
-           BEGIN UPDATE temp.job_changes SET n = n + 1; END;",
+        "CREATE TEMP TABLE changes (jobs INTEGER NOT NULL, sessions INTEGER NOT NULL);
+         INSERT INTO temp.changes VALUES (0, 0);
+         CREATE TEMP TRIGGER job_inserted AFTER INSERT ON main.job
+           BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
+         CREATE TEMP TRIGGER job_updated AFTER UPDATE ON main.job
+           BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
+         CREATE TEMP TRIGGER job_deleted AFTER DELETE ON main.job
+           BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
+         CREATE TEMP TRIGGER session_deleted AFTER DELETE ON main.session
+           BEGIN UPDATE temp.changes SET sessions = sessions + 1; END;",
     )?;
     Ok(())
 }
@@ -408,7 +418,7 @@ fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
     migrate::migrate(&mut conn, migrate::MIGRATIONS, &layout.backups())?;
-    count_job_changes(&conn)?;
+    count_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;
     }
