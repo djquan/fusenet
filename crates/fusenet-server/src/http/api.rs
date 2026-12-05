@@ -104,7 +104,7 @@ pub(super) fn live(call: &Call<'_>) -> LiveProgress {
     }
 }
 
-fn failed(error: &StoreError) -> SabAnswer {
+pub(super) fn failed(error: &StoreError) -> SabAnswer {
     tracing::warn!(%error, "the SABnzbd API could not read the store");
     SabAnswer::internal_error()
 }
@@ -232,7 +232,7 @@ async fn add_local(call: &Call<'_>, path: &str, wanted: &Wanted) -> SabAnswer {
 }
 
 /// The ids of a request that name a job. One that is not shaped like an id names none.
-fn parsed(ids: &[String]) -> Vec<NzoId> {
+pub(super) fn parsed(ids: &[String]) -> Vec<NzoId> {
     ids.iter().filter_map(|id| NzoId::parse(id)).collect()
 }
 

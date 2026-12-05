@@ -33,12 +33,76 @@ pub fn status(done: bool) -> SabAnswer {
     SabAnswer::json(&Status { status: done })
 }
 
+/// What `queue` `change_complete_action` sets that this build cannot do: it cannot shut the
+/// computer or itself down.
+const SHUTDOWNS: [&str; 4] = [
+    "shutdown_pc",
+    "hibernate_pc",
+    "standby_pc",
+    "shutdown_program",
+];
+
 /// `queue` `name=<action>`, or `None` when `name` is none of the edits of this module.
-pub(super) fn of_queue(_params: &SabParams<'_>) -> Option<Result<JobEdit, SabError>> {
-    None
+pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<JobEdit, SabError>> {
+    Some(match params.name() {
+        "change_complete_action" => complete_action(params.text("value").unwrap_or_default()),
+        _ => return None,
+    })
 }
 
-/// `mode=change_opts` and `mode=change_script`.
-pub(super) fn of_mode(_params: &SabParams<'_>) -> Result<JobEdit, SabError> {
-    Err(SabError::NotImplemented)
+fn ids(params: &SabParams<'_>) -> Vec<String> {
+    params
+        .list(&["value"])
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `_api_change_opts`: ids and a `value2` that is digits, or else the item does not exist.
+pub(super) fn change_opts(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
+    match params.text("value2") {
+        Some(pp) if pp.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let ids = ids(params);
+            if ids.is_empty() {
+                Err(SabError::NoItem)
+            } else {
+                Ok(JobEdit::ChangePp { ids, pp: pp_of(pp) })
+            }
+        }
+        _ => Err(SabError::NoItem),
+    }
+}
+
+/// `_api_change_script`: ids and a script name, or else one parameter is missing.
+pub(super) fn change_script(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
+    let ids = ids(params);
+    match params.text("value2") {
+        Some(script) if !ids.is_empty() => Ok(JobEdit::ChangeScript {
+            ids,
+            accepted: script.eq_ignore_ascii_case("none") || script.eq_ignore_ascii_case("default"),
+        }),
+        _ => Err(SabError::NoValue),
+    }
+}
+
+/// `change_queue_complete_action`: an action word that shuts something down is not built, and
+/// any other value, `none` and the empty one included, sets nothing.
+fn complete_action(value: &str) -> Result<JobEdit, SabError> {
+    if SHUTDOWNS
+        .iter()
+        .any(|word| value.eq_ignore_ascii_case(word))
+    {
+        Err(SabError::NotImplemented)
+    } else {
+        Ok(JobEdit::ClearCompleteAction)
+    }
+}
+
+/// `pp_to_opts`: 0, 1 and 2 are those levels and every other number is all of them.
+fn pp_of(digits: &str) -> Pp {
+    digits
+        .parse::<i64>()
+        .ok()
+        .and_then(Pp::from_number)
+        .unwrap_or(Pp::UnpackDelete)
 }

@@ -58,13 +58,7 @@ pub enum SabRequest {
 
 /// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them and
 /// none of the four it does lists the queue, as in SABnzbd.
-const QUEUE_ACTIONS: [&str; 5] = [
-    "delete_nzf",
-    "rename",
-    "change_complete_action",
-    "purge",
-    "sort",
-];
+const QUEUE_ACTIONS: [&str; 4] = ["delete_nzf", "rename", "purge", "sort"];
 
 /// The actions of `mode=history` this build does not answer yet. `delete` it does.
 const HISTORY_ACTIONS: [&str; 1] = ["mark_as_completed"];
@@ -121,7 +115,8 @@ impl SabRequest {
             "del_config" => Self::config_edited(set_config::of_del(params)),
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
-            "change_opts" | "change_script" => Self::edited(edit::of_mode(params)),
+            "change_opts" => Self::edited(edit::change_opts(params)),
+            "change_script" => Self::edited(edit::change_script(params)),
             "queue" => match (act::of_queue(params), edit::of_queue(params)) {
                 (Some(acted), _) => Self::acted(acted),
                 (None, Some(edited)) => Self::edited(edited),

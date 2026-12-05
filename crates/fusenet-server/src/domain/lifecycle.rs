@@ -93,6 +93,16 @@ impl JobRow {
         }
     }
 
+    /// Whether the queue lists the job, which a finished job, and one the engine finished and the
+    /// server is moving, are not in.
+    fn in_queue(&self) -> Move {
+        if self.in_history() {
+            Err(self.wrong("a job the queue lists"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn state(&self) -> Option<&QueueState> {
         match &self.phase {
             Phase::Queued { state, .. } => Some(state),
@@ -298,9 +308,12 @@ impl JobRow {
         Ok(())
     }
 
-    /// Changes how far the job's post-processing goes.
-    pub fn set_pp(&mut self, _pp: Pp) -> Move {
-        Err(self.wrong("a job the queue lists"))
+    /// Changes how far the job's post-processing goes. Only for a job the queue lists, which is
+    /// not one in history or in its server step.
+    pub fn set_pp(&mut self, pp: Pp) -> Move {
+        self.in_queue()?;
+        self.pp = pp;
+        Ok(())
     }
 
     /// Marks the journal of a failed job that has an NZB as untrusted, as the power-loss rule
