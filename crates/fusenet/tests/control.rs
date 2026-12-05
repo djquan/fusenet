@@ -8,6 +8,7 @@ mod support;
 use std::collections::HashSet;
 use std::time::Duration;
 
+use fusenet::fuzzing::{Hold, Point};
 use fusenet::{
     Config, ConfigError, Credentials, Engine, FileKind, FileStage, FileStatus, JobControl,
     JobError, JobEvent, JobState, JobWarning, MissingReason, PostProcess, ServerConfig,
@@ -481,20 +482,12 @@ enum Stopper {
     Shutdown,
 }
 
-fn post_processing(state: JobState) -> bool {
-    matches!(
-        state,
-        JobState::Verifying | JobState::Repairing | JobState::Extracting
-    )
-}
-
-/// Runs a post that needs repair and stops it as soon as the job says it is verifying,
-/// repairing or extracting. Whatever the stop catches, the job ends in a final state that it
-/// both reports and announces. Returns whether the stop caught the job in post-processing:
-/// it can also come too late, or while the job fetches recovery volumes verifying asked for.
-async fn stop_during_post_processing(stopper: Stopper) -> bool {
+/// Runs a post that needs repair, holds it as it starts to verify, and stops it there. The job
+/// ends in a final state that it both reports and announces, straight from verifying.
+async fn a_stop_during_post_processing_ends_the_job_cancelled(stopper: Stopper) {
     let rig = Rig::plain(fixture("dod2-repair", &[])).await;
     let nzb = without_segments_containing(&rig.nzb(), &rig.ids_of(0)[2]);
+    let hold = Hold::new(rig.scratch.work(), Point::Verifying);
     let handle = rig
         .engine
         .submit(nzb, rig.options(PostProcess::Unpack))
@@ -502,33 +495,25 @@ async fn stop_during_post_processing(stopper: Stopper) -> bool {
         .unwrap();
     let work = rig.scratch.work().join(handle.id().to_string());
     let progress = handle.progress();
-    let mut events = handle.events();
-    let mut seen = Vec::new();
-    loop {
-        let event = patiently(events.recv())
-            .await
-            .expect("the job ended before post-processing");
-        let post = matches!(event, JobEvent::StateChanged { to, .. } if post_processing(to));
-        seen.push(event);
-        if post {
-            break;
-        }
-    }
+    let events = handle.events();
+    until("the job held as it verifies", || {
+        hold.reached() && progress.borrow().state == JobState::Verifying
+    })
+    .await;
     match stopper {
         Stopper::Cancel => handle.cancel().await,
-        Stopper::Shutdown => rig.engine.clone().shutdown().await,
+        Stopper::Shutdown => patiently(rig.engine.clone().shutdown()).await,
     }
     let result = patiently(handle.wait()).await;
-    seen.extend(drain(events).await);
-    let last = states(&seen).last().copied().unwrap();
-    let landed = match (stopper, result) {
-        (_, Ok(_)) => {
-            assert_eq!(last.1, JobState::Completed);
-            false
-        }
+    let seen = states(&drain(events).await);
+    assert_eq!(
+        seen.last(),
+        Some(&(JobState::Verifying, JobState::Cancelled)),
+        "{stopper:?}: {seen:?}"
+    );
+    match (stopper, result) {
         (Stopper::Cancel, Err(JobError::Cancelled)) => {
             assert!(!work.exists(), "a cancelled job keeps nothing");
-            true
         }
         (Stopper::Shutdown, Err(JobError::Interrupted { work_dir })) => {
             assert_eq!(work_dir, work);
@@ -536,32 +521,12 @@ async fn stop_during_post_processing(stopper: Stopper) -> bool {
                 work.join("journal").is_file(),
                 "an interrupted job keeps its work"
             );
-            true
         }
-        (stopper, Err(error)) => panic!("{stopper:?}: {error}"),
-    };
-    if landed {
-        assert_eq!(
-            last.1,
-            JobState::Cancelled,
-            "{stopper:?}: {:?}",
-            states(&seen)
-        );
-        assert!(!rig.scratch.out().join("job").exists());
+        (stopper, other) => panic!("{stopper:?}: {other:?}"),
     }
-    assert_eq!(progress.borrow().state, last.1, "{stopper:?}");
-    landed && post_processing(last.0)
-}
-
-/// Post-processing a small post is quick, so a stop can miss it; a few tries catch it.
-async fn a_stop_during_post_processing_ends_the_job_cancelled(stopper: Stopper) {
-    let mut caught = 0;
-    for _ in 0..8 {
-        if stop_during_post_processing(stopper).await {
-            caught += 1;
-        }
-    }
-    assert!(caught > 0, "{stopper:?} never caught post-processing");
+    assert!(!rig.scratch.out().join("job").exists());
+    assert_eq!(progress.borrow().state, JobState::Cancelled, "{stopper:?}");
+    drop(hold);
 }
 
 #[tokio::test]
@@ -1534,6 +1499,25 @@ impl Stage {
     }
 }
 
+/// The stage a suspended job stopped in, from its state changes.
+fn stopped_in(changes: &[(JobState, JobState)]) -> Option<Stage> {
+    let (mut after_post, mut current) = (false, None);
+    for &(from, to) in changes {
+        if to == JobState::Cancelled {
+            return current;
+        }
+        current = Stage::entered(from, to, after_post);
+        after_post |= matches!(
+            to,
+            JobState::Verifying | JobState::Repairing | JobState::Extracting
+        );
+    }
+    None
+}
+
+/// Each stage is held, by the server for the recovery volumes and by a [`Hold`] for the rest, so
+/// the suspend lands in it every time. A held stage lets go only when the job stops, so a suspend
+/// that waited for the stage to end would hang.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_in_verify_repair_extract_and_recovery_fetch_resumes_to_identical_output() {
     const SLICE: usize = 128 * 1024;
@@ -1549,87 +1533,79 @@ async fn suspend_in_verify_repair_extract_and_recovery_fetch_resumes_to_identica
             .collect(),
         ..Faults::default()
     };
-    let rig = Rig::start(source, faults, false, 8).await;
+    let volumes: HashSet<String> = (0..source.file_count())
+        .filter(|&file| source.file_name(file).unwrap().contains(".vol"))
+        .flat_map(|file| (1..=source.part_count(file).unwrap()).map(move |part| (file, part)))
+        .map(|(file, part)| source.message_id(file, part))
+        .collect();
+    let volume_asks = |server: &TestServer| {
+        let stats = server.stats();
+        volumes.iter().map(|id| stats.body_count(id)).sum::<u64>()
+    };
+    let rig = Rig::start_tuned(source, faults.clone(), false, 8, holding()).await;
     let options = |attempt: usize| fusenet::JobOptions {
         output_dir: rig.scratch.root.join(format!("out-{attempt}")),
         ..rig.options(PostProcess::Unpack)
     };
-    let mut caught = std::collections::BTreeMap::new();
-    let wanted = [
-        Stage::Verifying,
-        Stage::RecoveryFetch,
-        Stage::Repairing,
-        Stage::Extracting,
+    let stages = [
+        (Stage::Verifying, Some(Point::Verifying)),
+        (Stage::RecoveryFetch, None),
+        (Stage::Repairing, Some(Point::Repairing)),
+        (Stage::Extracting, Some(Point::Extracting)),
     ];
-    for attempt in 0..8 {
-        if wanted.iter().all(|stage| caught.contains_key(stage)) {
-            break;
+    for (attempt, (stage, point)) in stages.into_iter().enumerate() {
+        let hold = point.map(|point| Hold::new(rig.scratch.work(), point));
+        if hold.is_none() {
+            rig.server.set_faults(Faults {
+                hold: volumes.clone(),
+                ..faults.clone()
+            });
         }
-        // Runs the job until it completes, suspending it the first time each run enters a stage
-        // not caught yet. A resumed run verifies every byte again, so its verify is long.
-        let mut runs = 0;
-        loop {
-            runs += 1;
-            assert!(runs < 10, "the job never completed");
-            let handle = rig
-                .engine
-                .submit(rig.nzb(), options(attempt))
-                .await
-                .unwrap();
-            let id = handle.id();
-            let control = handle.controller();
-            let progress = handle.progress();
-            let mut events = handle.events();
-            let follower = tokio::spawn(handle.wait());
-            let (mut after_post, mut current, mut stopped) = (false, None, None);
-            let mut asked = None;
-            while let Some(event) = patiently(events.recv()).await {
-                let JobEvent::StateChanged { from, to } = event else {
-                    continue;
-                };
-                if to == JobState::Cancelled {
-                    stopped = current;
-                    continue;
-                }
-                current = Stage::entered(from, to, after_post);
-                after_post |= matches!(
-                    to,
-                    JobState::Verifying | JobState::Repairing | JobState::Extracting
-                );
-                if asked.is_none()
-                    && let Some(stage) = current
-                    && !caught.contains_key(&stage)
-                {
-                    asked = Some(timed_suspend(&control).await);
-                }
+        let asked_before = volume_asks(&rig.server);
+        let handle = rig
+            .engine
+            .submit(rig.nzb(), options(attempt))
+            .await
+            .unwrap();
+        let control = handle.controller();
+        let progress = handle.progress();
+        let events = handle.events();
+        let follower = tokio::spawn(handle.wait());
+        match &hold {
+            Some(hold) => until("the stage held", || hold.reached()).await,
+            None => {
+                until("the recovery volumes asked for", || {
+                    volume_asks(&rig.server) > asked_before
+                })
+                .await;
             }
-            let outcome = follower.await.unwrap();
-            let Some((answer, took)) = asked else {
-                outcome.unwrap();
-                rig.engine.acknowledge(id).await.unwrap();
-                break;
-            };
-            assert_eq!(
-                answer == Suspension::Suspended,
-                matches!(outcome, Err(JobError::Suspended { .. })),
-                "the answer agrees with the outcome: {outcome:?}"
-            );
-            if answer == Suspension::Ended {
-                outcome.unwrap();
-                rig.engine.acknowledge(id).await.unwrap();
-                break;
-            }
-            let stopped = stopped.expect("a suspended job stopped in a stage");
-            assert!(
-                took < Duration::from_millis(250),
-                "suspend in {stopped:?} took {took:?}"
-            );
-            assert!(
-                !progress.borrow().first_pass,
-                "past the first download in {stopped:?}"
-            );
-            caught.entry(stopped).or_insert(took);
         }
+        assert_eq!(
+            patiently(control.suspend()).await,
+            Suspension::Suspended,
+            "{stage:?}"
+        );
+        let outcome = patiently(follower).await.unwrap();
+        assert!(
+            matches!(outcome, Err(JobError::Suspended { .. })),
+            "{stage:?}: {outcome:?}"
+        );
+        let changes = states(&drain(events).await);
+        assert_eq!(stopped_in(&changes), Some(stage), "{changes:?}");
+        assert!(
+            !progress.borrow().first_pass,
+            "past the first download in {stage:?}"
+        );
+        drop(hold);
+        rig.server.set_faults(faults.clone());
+
+        let handle = rig
+            .engine
+            .submit(rig.nzb(), options(attempt))
+            .await
+            .unwrap();
+        let report = patiently(handle.wait()).await.unwrap();
+        rig.engine.acknowledge(report.id).await.unwrap();
         assert_eq!(
             sha256(
                 &std::fs::read(
@@ -1640,56 +1616,48 @@ async fn suspend_in_verify_repair_extract_and_recovery_fetch_resumes_to_identica
                 .unwrap()
             ),
             sha256(&post.payload),
-            "attempt {attempt}"
+            "{stage:?}"
         );
     }
-    for stage in wanted {
-        assert!(
-            caught.contains_key(&stage),
-            "{stage:?} never caught: {caught:?}"
-        );
-    }
-    eprintln!("suspend latency by stage: {caught:?}");
 }
 
+/// The job is held after it placed its first file, and the suspend reaches it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_during_publish_completes_the_job_and_answers_ended() {
-    // Many small files make the move into the output directory take a while.
-    const FILES: usize = 1_500;
+    const FILES: usize = 20;
     let names: Vec<String> = (0..FILES).map(|n| format!("f{n:04}.bin")).collect();
     let specs: Vec<(&str, usize)> = names.iter().map(|name| (name.as_str(), 2_000)).collect();
     let rig = Rig::start(files_source(&specs, 100_000), Faults::default(), false, 8).await;
-    let mut caught = false;
-    for attempt in 0..5 {
-        let options = fusenet::JobOptions {
-            output_dir: rig.scratch.root.join(format!("out-{attempt}")),
-            ..rig.options(PostProcess::DownloadOnly)
-        };
-        let target = options.output_dir.join("job");
-        let handle = rig.engine.submit(rig.nzb(), options).await.unwrap();
-        let id = handle.id();
-        let progress = handle.progress();
-        let mut placed = None;
-        while progress.borrow().state != JobState::Completed {
-            if let Ok(entries) = std::fs::read_dir(&target) {
-                placed = Some(entries.count());
-                break;
-            }
-            tokio::time::sleep(Duration::from_micros(200)).await;
-        }
-        let answer = patiently(handle.suspend()).await;
-        let report = ended(handle).await.expect("a publish is finished");
-        assert_eq!(answer, Suspension::Ended);
-        assert!(!progress.borrow().first_pass);
-        assert_eq!(report.files.len(), FILES);
-        assert_eq!(std::fs::read_dir(&target).unwrap().count(), FILES);
-        caught |= placed.is_some_and(|placed| placed < FILES);
-        rig.engine.acknowledge(id).await.unwrap();
-        if caught {
-            break;
-        }
+    let target = rig.scratch.out().join("job");
+    let hold = Hold::new(rig.scratch.work(), Point::Publishing);
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    until("the first file placed", || hold.reached()).await;
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+
+    let control = handle.controller();
+    let mut answer = Box::pin(async move { control.suspend().await });
+    tokio::select! {
+        biased;
+        early = &mut answer => panic!("the suspend was answered {early:?} while the job published"),
+        () = std::future::ready(()) => {}
     }
-    assert!(caught, "no suspend reached the job while it published");
+    // The suspend is in the job's inbox, which the job reads in order, so once this is answered
+    // the job has read the suspend too.
+    assert!(handle.files().await.is_some(), "the job is publishing");
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+    drop(hold);
+
+    let answer = patiently(answer).await;
+    let report = ended(handle).await.expect("a publish is finished");
+    assert_eq!(answer, Suspension::Ended);
+    assert!(!progress.borrow().first_pass);
+    assert_eq!(report.files.len(), FILES);
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), FILES);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

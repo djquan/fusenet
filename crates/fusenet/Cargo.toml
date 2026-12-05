@@ -36,6 +36,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+# The tests hold a job at a point of its post-processing with `fuzzing::Hold`.
+fusenet = { workspace = true, features = ["fuzzing"] }
 proptest.workspace = true
 fusenet-testserver.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
