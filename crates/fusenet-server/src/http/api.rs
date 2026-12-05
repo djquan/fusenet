@@ -2,6 +2,9 @@
 //! hands over as a [`Need`]. Each reads what its pure function in `sab/` asks for, calls it, and
 //! turns a failure of the store into a 500 that says nothing of the store.
 
+use std::net::IpAddr;
+use std::path::Path;
+
 use super::body::StagedFile;
 use super::ctx::Ctx;
 use super::key::KeyLevel;
@@ -12,7 +15,7 @@ use super::sab::{
     StatusInput,
 };
 use super::{measure, read};
-use crate::add::{Credential, Wanted};
+use crate::add::{Credential, LocalError, Wanted};
 use crate::app::AppState;
 use crate::config_edit::{self, ConfigChange, NoCount};
 use crate::config_writer::ConfigWriterError;
@@ -28,6 +31,8 @@ use fusenet_config::WriteError;
 /// threads, that an answer holds across an await.
 pub(super) struct Call<'a> {
     pub app: &'a AppState,
+    /// Where the request came from, for the note of a refusal.
+    pub ip: IpAddr,
     pub snap: &'a Snapshot,
     pub files: &'a [StagedFile],
 }
@@ -36,6 +41,7 @@ impl<'a> Call<'a> {
     pub(super) fn of(ctx: &'a Ctx) -> Self {
         Self {
             app: &ctx.app,
+            ip: ctx.client.ip,
             snap: &ctx.snap,
             files: &ctx.request.files,
         }
@@ -69,7 +75,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::History(request) => history(call, &request).await,
         Need::AddFile(wanted) => add_file(call, &wanted).await,
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
-        Need::AddLocal { .. } => SabAnswer::error(SabError::NotImplemented),
+        Need::AddLocal { path, wanted } => add_local(call, &path, &wanted).await,
         Need::Act(action) => self::act(call, action).await,
         Need::ServerStats => server_stats(call).await,
         Need::EditConfig(change) => edit_config(call, change, level).await,
@@ -125,6 +131,7 @@ async fn edit_config(call: &Call<'_>, change: ConfigChange, level: Option<KeyLev
             let snap = call.app.snapshot();
             let fresh = Call {
                 app: call.app,
+                ip: call.ip,
                 snap: &snap,
                 files: call.files,
             };
@@ -206,6 +213,21 @@ async fn add_url(
             .url(call.snap, url, wanted, credential)
             .await,
     )
+}
+
+/// `addlocalfile`: a path that may not be read is one answer, and one note that a request was
+/// refused, which names neither the path nor the reason.
+async fn add_local(call: &Call<'_>, path: &str, wanted: &Wanted) -> SabAnswer {
+    let added = call
+        .app
+        .adder()
+        .local(call.snap, Path::new(path), wanted)
+        .await;
+    if matches!(added, Err(LocalError::Refused)) {
+        call.app
+            .refused(call.ip, "an addlocalfile request was refused");
+    }
+    sab::add::answer_local(added)
 }
 
 /// The ids of a request that name a job. One that is not shaped like an id names none.

@@ -1,5 +1,5 @@
-//! The two ways a job is added: from an upload, which waits in the queue at once, and from a
-//! link, which waits as grabbing until a task has fetched its NZB.
+//! The ways a job is added: from an upload or a local file, which waits in the queue at once, and
+//! from a link, which waits as grabbing until a task has fetched its NZB.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -9,6 +9,7 @@ use fusenet::JobId;
 use super::choice::{Wanted, choose};
 use super::grab::{Grabber, RetryPolicy};
 use super::intake::{Intake, IntakeError};
+use super::local;
 use super::name::{
     Named, blank_url_keys, folder_of, grab_placeholder, name_job, password_list,
     without_nzb_extension,
@@ -45,6 +46,12 @@ pub enum LocalError {
     /// The file could be read, and the add that followed failed as any other does.
     #[error(transparent)]
     Add(#[from] AddError),
+}
+
+impl From<local::Refused> for LocalError {
+    fn from(_: local::Refused) -> Self {
+        Self::Refused
+    }
 }
 
 /// What the SABnzbd API's `addfile`, `addurl` and `addlocalfile` call.
@@ -116,14 +123,33 @@ impl Adder {
     }
 
     /// Adds the NZB in the file `requested`, which must be a regular file under one of
-    /// `[downloads] local_roots`. The file is the caller's: it is never moved or removed.
+    /// `[downloads] local_roots`, as `file` does for an upload: the job is named by `wanted`, else
+    /// by the name of the file that was asked for, else by the NZB's title. The file is the
+    /// caller's: it is never moved or removed.
     pub async fn local(
         &self,
-        _snap: &Snapshot,
-        _requested: &Path,
-        _wanted: &Wanted,
+        snap: &Snapshot,
+        requested: &Path,
+        wanted: &Wanted,
     ) -> Result<NzoId, LocalError> {
-        Err(LocalError::Refused)
+        let roots = snap.settings.downloads.local_roots.clone();
+        let asked = requested.to_owned();
+        let (intake, shown) = self
+            .parses
+            .run(move || {
+                let (file, shown) = local::open(&roots, &asked)?.into_parts();
+                Ok::<_, LocalError>((Intake::from_open(file).map_err(AddError::from)?, shown))
+            })
+            .await
+            .ok_or(AddError::Store(StoreError::Closed))??;
+        let file_name = requested
+            .file_name()
+            .or_else(|| shown.file_name())
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let source = Source::Local { path: shown };
+        Ok(self
+            .add_named(snap, intake, &file_name, wanted, source)
+            .await?)
     }
 
     async fn add_file(
@@ -140,6 +166,20 @@ impl Adder {
             .run(move || Intake::from_file(&path))
             .await
             .ok_or_else(|| StoreError::Closed)??;
+        self.add_named(snap, intake, file_name, wanted, source)
+            .await
+    }
+
+    /// Adds a parsed NZB that came in a file called `file_name`, and links it to the release it
+    /// is the bytes of, if one was grabbed.
+    async fn add_named(
+        &self,
+        snap: &Snapshot,
+        intake: Intake,
+        file_name: &str,
+        wanted: &Wanted,
+        source: Source,
+    ) -> Result<NzoId, AddError> {
         let stem = without_nzb_extension(file_name);
         let (id, content) = self
             .add_intake(snap, intake, Some(stem), wanted, source)

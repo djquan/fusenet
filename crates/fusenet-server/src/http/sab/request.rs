@@ -33,7 +33,7 @@ pub enum SabRequest {
         url: String,
         wanted: Wanted,
     },
-    /// `addlocalfile` with its path.
+    /// `addlocalfile` with its path, as the request gave it.
     AddLocal {
         path: String,
         wanted: Wanted,
@@ -99,6 +99,13 @@ impl SabRequest {
             {
                 Some(url) => Self::AddUrl {
                     url: url.to_owned(),
+                    wanted: Wanted::from_params(params),
+                },
+                None => Self::Error(SabError::NoValue),
+            },
+            "addlocalfile" => match params.text("name").filter(|path| !path.is_empty()) {
+                Some(path) => Self::AddLocal {
+                    path: path.to_owned(),
                     wanted: Wanted::from_params(params),
                 },
                 None => Self::Error(SabError::NoValue),

@@ -56,7 +56,12 @@ pub struct Intake {
 impl Intake {
     /// The NZB in a file, which may be gzip. Blocking: the parse is the work.
     pub fn from_file(path: &Path) -> Result<Self, IntakeError> {
-        let file = File::open(path).map_err(IntakeError::Read)?;
+        Self::from_open(File::open(path).map_err(IntakeError::Read)?)
+    }
+
+    /// The NZB in a file that is already open, which may be gzip. Blocking, like
+    /// [`from_file`](Self::from_file).
+    pub fn from_open(file: File) -> Result<Self, IntakeError> {
         Self::from_reader(BufReader::new(file))
     }
 

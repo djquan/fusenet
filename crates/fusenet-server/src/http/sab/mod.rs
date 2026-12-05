@@ -11,7 +11,7 @@
 //!                                                ▼
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
-//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  Act
+//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -102,7 +102,7 @@ pub enum Need {
     AddFile(Wanted),
     /// `addurl`: the link.
     AddUrl { url: String, wanted: Wanted },
-    /// `addlocalfile`: the path.
+    /// `addlocalfile`: the path the caller named, which the add reads only if it may.
     AddLocal { path: String, wanted: Wanted },
     /// A change to the queue or the history, which the dispatcher makes.
     Act(Action),
