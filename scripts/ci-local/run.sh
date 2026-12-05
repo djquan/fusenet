@@ -46,8 +46,8 @@ job_test() (
     export CARGO_TARGET_DIR="$dir/target" TMPDIR="$dir/tmp"
     taskset -c 0-3 cargo test --workspace --no-fail-fast
     taskset -c 0-3 cargo test -p fusenet --features crash-points --test crash
-    taskset -c 0-3 cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
-    taskset -c 0-3 cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers
+    taskset -c 0-3 cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::
+    taskset -c 0-3 cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::
 )
 
 job_fuzz() {

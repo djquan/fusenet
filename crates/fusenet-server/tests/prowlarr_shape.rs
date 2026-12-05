@@ -4,7 +4,7 @@
 //! what holds the running server to Prowlarr's field lists, so it has to be shown to see them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::prowlarr_shape::{Shapes, Ty};

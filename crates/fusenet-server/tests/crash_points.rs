@@ -3,13 +3,13 @@
 //! `FUSENET_CRASH_AT` naming a point, and aborts there. The parent reopens the data directory and
 //! reads the end state the plan's table says, and that the client was never told the add worked.
 //!
-//! Run with `cargo test -p fusenet-server --features crash-points --test crash_points`. Without
-//! the feature the file is empty.
+//! Run with `cargo test -p fusenet-server --features crash-points --test server crash_points::`.
+//! Without the feature the file is empty.
 
 #![cfg(feature = "crash-points")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -18,7 +18,7 @@ use std::process::Stdio;
 use common::{TempDir, new_job, nzo, rerun_as_child};
 use fusenet_server::store::{DataDirLock, Store};
 
-const ENTRY: &str = "crash_child";
+const ENTRY: &str = "crash_points::crash_child";
 const DIR: &str = "FUSENET_TEST_CHILD_DIR";
 const BYTES: &[u8] = b"<nzb>crash point</nzb>";
 

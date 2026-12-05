@@ -2,11 +2,11 @@
 //! history as each job ends, the folders of completed ones stay on the disk, and an edit of the
 //! setting that the server reloads is applied within a few seconds, with no restart.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_retention`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_retention::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

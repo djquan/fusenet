@@ -4,14 +4,14 @@
 //! child, and asserts the end state: the job is `Completed` under the same `nzo_id`, its files
 //! match the post, and history has one row.
 //!
-//! Run with `cargo test -p fusenet-server --features crash-points --test dispatch_crash`. Without
-//! the feature the file is empty.
+//! Run with `cargo test -p fusenet-server --features crash-points --test server dispatch_crash::`.
+//! Without the feature the file is empty.
 
 #![cfg(feature = "crash-points")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod dispatch_kit;
+use crate::common;
+use crate::dispatch_kit;
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use fusenet_server::domain::{JobRow, Outcome, Phase, PostInput, PostStep, QueueS
 use fusenet_server::store::{DataDirLock, MetaKey, Removal, Store};
 use fusenet_testserver::Faults;
 
-const ENTRY: &str = "crash_child";
+const ENTRY: &str = "dispatch_crash::crash_child";
 const DATA: &str = "FUSENET_TEST_CHILD_DATA";
 const PLACES: &str = "FUSENET_TEST_CHILD_PLACES";
 const SCENARIO: &str = "FUSENET_TEST_SCENARIO";

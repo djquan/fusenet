@@ -14,8 +14,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod jobs_kit;
+use crate::common;
+use crate::jobs_kit;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -32,7 +32,7 @@ use fusenet_server::store::{DataDirLock, Removal, Store};
 use jobs_kit::{add_waiting, at, busy_hold, completion, failure, post_input, progress};
 use rusqlite::Connection;
 
-const ENTRY: &str = "lifecycle_child";
+const ENTRY: &str = "lifecycle_crash::lifecycle_child";
 const DIR: &str = "FUSENET_TEST_CHILD_DIR";
 const GENERATION: &str = "FUSENET_TEST_CHILD_GEN";
 const WORKERS: u64 = 6;

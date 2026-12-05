@@ -9,6 +9,7 @@ description = "fusenet serve: a usenet downloader and indexer search server that
 keywords = ["usenet", "sabnzbd", "newznab", "server"]
 categories = ["web-programming::http-server"]
 publish = false
+autotests = false
 
 [dependencies]
 askama.workspace = true
@@ -50,3 +51,7 @@ crash-points = ["fusenet/crash-points"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "server"
+path = "tests/main.rs"

@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod outbound_support;
+use crate::common;
+use crate::outbound_support;
 
 use std::io::Write;
 use std::process::Stdio;
@@ -313,7 +313,7 @@ async fn child_that_meets_a_gigabyte_gzip_bomb() {
 
 #[test]
 fn a_gigabyte_gzip_bomb_never_takes_more_than_the_cap_of_memory() {
-    let run = rerun_as_child("child_that_meets_a_gigabyte_gzip_bomb")
+    let run = rerun_as_child("outbound_bodies::child_that_meets_a_gigabyte_gzip_bomb")
         .env(CHILD_ENV, "bomb")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

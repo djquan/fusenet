@@ -2,7 +2,7 @@
 //! read, where a key has to be for a file part to be read, and what is left on disk after.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::net::SocketAddr;
 use std::time::Duration;

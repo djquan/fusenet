@@ -3,9 +3,8 @@
 //! fixtures check the shapes (`sab_conformance.rs`); these check the values, and who may read
 //! a secret.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#![recursion_limit = "256"]
 
-mod sab_support;
+use crate::sab_support;
 
 use axum::http::StatusCode;
 use fusenet_server::http::body::Params;

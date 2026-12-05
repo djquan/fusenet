@@ -1,7 +1,7 @@
 //! Memory stays flat while the real binary downloads a post of 50 GB. Run on demand:
 //!
 //! ```text
-//! cargo test --release -p fusenet-cli --test memory -- --ignored --nocapture
+//! cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture memory::
 //! ```
 //!
 //! The post is 100 files of 500 MB served by the test server's synthetic source, so nothing
@@ -12,7 +12,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(unix)]
 
-mod support;
+use crate::support;
 
 use std::collections::HashSet;
 

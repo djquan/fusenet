@@ -71,6 +71,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 - A behaviour change lands as two commits: first `Tests: ...`, which fails without the change, then the change. For example, `e96378d` then `959b20c`, and `5a7b6ae` then `a5c3fb1`.
 - A test must not depend on the machine's CPU count or speed. The fixes merged in `2fe58a0` made two tests pass on the 4-CPU CI runner.
 - A test must not depend on the free space of a filesystem that other tests share. One that needs a disk that cannot hold a job takes a `fusenet_testserver::DiskFiller` (one filler on the machine at a time, and a job size read after the filling), and a verify journey that reads a server counter or the indexer's request file waits for it with `stats_idle`, `stats_quiet` or `indexer_synced` from `scripts/common.sh`, never with `sleep`.
+- The integration tests of `fusenet-server` and `fusenet-cli` are one test binary per crate, `server` and `cli`, because each test binary links the whole crate: `autotests = false`, one `[[test]]`, and `tests/main.rs` declares every other `tests/*.rs` file as a module. A test's name starts with its file, so `cargo test -p fusenet-server --test server dispatch_suspend::` runs one file. To add a file, write `tests/<name>.rs` and add `mod <name>;` to `tests/main.rs`; the test `every_file_beside_main_is_a_module` fails until you do. The shared helpers (`support`, `common` and the kits) are declared once in `tests/main.rs`, and a file uses them with `use crate::support;`. A test that reads or sets something of the whole process (the peak resident set, a global `tracing` subscriber) shares that process with every other test of the binary, so it runs in a child process of its own, as `memory.rs` and `outbound_logs.rs` do with `common::rerun_as_child`, which takes the child's full name (`memory::child_measures_the_body_rule`). The other crates keep one binary per file.
 - Kernel tests run every kernel that `is_supported()` on the machine and skip the rest without failing. A pass on a CPU without AVX-512 or GFNI says nothing about those kernels. The GitHub runner has neither.
 
 | To run | Command |
@@ -78,6 +79,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | Everything CI runs | `cargo test --workspace` |
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
+| One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |
 | The crash points | `cargo test -p fusenet --features crash-points --test crash` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 
@@ -121,7 +123,7 @@ Five tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` and `fusenet-cli` with `--features crash-points` |
-| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash`, and `cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers` |
+| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::`, and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 

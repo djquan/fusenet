@@ -8,12 +8,12 @@
 //! clocks (`FUSENET_BOOT_ID`, `FUSENET_TEST_TUNING=quick`): a probe of the held servers comes a
 //! second after the hold, not 30 s. Without the feature this file is empty.
 //!
-//! Run with `cargo test -p fusenet-cli --features crash-points --test serve_holds`.
+//! Run with `cargo test -p fusenet-cli --features crash-points --test cli serve_holds::`.
 
 #![cfg(feature = "crash-points")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

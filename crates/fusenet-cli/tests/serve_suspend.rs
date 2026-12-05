@@ -9,11 +9,11 @@
 //! `FUSENET_TEST_TUNING=quick` lets a higher priority take the slot at once, where the plan's rule
 //! waits for the job to have run 30 s. Without the feature that test is left out.
 //!
-//! Run with `cargo test -p fusenet-cli --features crash-points --test serve_suspend`.
+//! Run with `cargo test -p fusenet-cli --features crash-points --test cli serve_suspend::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::collections::HashSet;
 use std::time::Duration;

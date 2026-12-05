@@ -15,7 +15,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use support::clients::{World, b_size, decimal, expect_kinds, kind, letter_size, slot_in, whole};
 use support::json::Json;

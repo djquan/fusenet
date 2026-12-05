@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Stdio};
@@ -34,7 +34,7 @@ fn child_holds_the_lock() {
 }
 
 fn spawn_holder(dir: &std::path::Path) -> Child {
-    let mut child = rerun_as_child("child_holds_the_lock")
+    let mut child = rerun_as_child("lock::child_holds_the_lock")
         .env(CHILD_DIR, dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
