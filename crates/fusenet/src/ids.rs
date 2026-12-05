@@ -19,6 +19,27 @@ impl JobId {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// The id that [`Display`](fmt::Display) writes as `text`: 64 lowercase hexadecimal digits.
+    pub(crate) fn from_hex(text: &str) -> Option<Self> {
+        fn digit(byte: u8) -> Option<u8> {
+            match byte {
+                b'0'..=b'9' => Some(byte - b'0'),
+                b'a'..=b'f' => Some(byte - b'a' + 10),
+                _ => None,
+            }
+        }
+        let text = text.as_bytes();
+        if text.len() != 64 {
+            return None;
+        }
+        let (pairs, _) = text.as_chunks::<2>();
+        let mut digest = [0u8; 32];
+        for (byte, [high, low]) in digest.iter_mut().zip(pairs) {
+            *byte = digit(*high)? << 4 | digit(*low)?;
+        }
+        Some(Self(digest))
+    }
 }
 
 impl fmt::Display for JobId {
@@ -106,6 +127,21 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(format!("{id:?}"), format!("JobId({id})"));
+    }
+
+    #[test]
+    fn an_id_is_read_back_from_the_text_it_displays_as_and_from_nothing_else() {
+        for seed in [&b"abc"[..], b"", b"another nzb"] {
+            let id = JobId::from_nzb_bytes(seed);
+            assert_eq!(JobId::from_hex(&id.to_string()), Some(id));
+        }
+        let text = JobId::from_nzb_bytes(b"abc").to_string();
+        assert_eq!(JobId::from_hex(&text.to_uppercase()), None);
+        assert_eq!(JobId::from_hex(&text[1..]), None);
+        assert_eq!(JobId::from_hex(&format!("{text}0")), None);
+        assert_eq!(JobId::from_hex(&format!("g{}", &text[1..])), None);
+        assert_eq!(JobId::from_hex(&format!("{text}.removing")), None);
+        assert_eq!(JobId::from_hex(""), None);
     }
 
     #[test]

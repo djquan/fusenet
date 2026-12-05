@@ -1,0 +1,185 @@
+//! `Engine::check_article`: whether each server delivers one article, which logging in cannot
+//! tell.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::time::Duration;
+
+use fusenet::{ArticleCheck, ServerFailure, ServerId};
+use fusenet_testserver::Faults;
+use support::*;
+
+fn source() -> fusenet_testserver::ArticleSource {
+    files_source(&[("a.bin", 300_000)], 100_000)
+}
+
+fn failing(check: &ArticleCheck) -> &ServerFailure {
+    check.outcome.as_ref().unwrap_err()
+}
+
+/// One server for each way a server answers a request for an article. Each lacks or breaks
+/// the first article of the post, and only that one.
+async fn farm_of_every_shape() -> (Farm, String) {
+    let source = source();
+    let id = source.message_id(0, 1);
+    let faults = vec![
+        Faults::default(),
+        Faults {
+            missing: [id.clone()].into(),
+            ..Faults::default()
+        },
+        Faults {
+            auth_fail: true,
+            ..Faults::default()
+        },
+        Faults {
+            disconnect_mid_body: [id.clone()].into(),
+            ..Faults::default()
+        },
+        Faults {
+            stall: [id.clone()].into(),
+            ..Faults::default()
+        },
+    ];
+    let farm = Farm::start(source, faults, 2, quick()).await;
+    (farm, id)
+}
+
+#[tokio::test]
+async fn check_article_tells_delivered_missing_and_failing_apart() {
+    let (farm, id) = farm_of_every_shape().await;
+    let read_idle = quick().read_idle_timeout;
+
+    let checks = farm.engine.check_article(&id).await;
+    assert_eq!(
+        checks.iter().map(|check| check.server).collect::<Vec<_>>(),
+        (0..5).map(ServerId::new).collect::<Vec<_>>(),
+        "one answer per server, in the order of the configuration"
+    );
+    assert_eq!(checks[0].outcome, Ok(true), "a server that has the article");
+    assert_eq!(checks[1].outcome, Ok(false), "a server that answers 430");
+    assert!(
+        matches!(failing(&checks[2]), ServerFailure::AuthFailed(_)),
+        "{:?}",
+        checks[2]
+    );
+    assert!(
+        matches!(failing(&checks[3]), ServerFailure::Unreachable(_)),
+        "a server that hangs up half way through the body: {:?}",
+        checks[3]
+    );
+    assert!(
+        matches!(failing(&checks[4]), ServerFailure::Unreachable(_)),
+        "a server that goes silent half way through the body: {:?}",
+        checks[4]
+    );
+    assert!(
+        checks[4].elapsed >= read_idle,
+        "the silent server is given the read-idle timeout: {:?}",
+        checks[4].elapsed
+    );
+    assert!(
+        checks[4].elapsed < Duration::from_secs(20),
+        "and no more than the engine's own bounds: {:?}",
+        checks[4].elapsed
+    );
+}
+
+#[tokio::test]
+async fn logging_in_says_nothing_about_a_server_that_cannot_deliver() {
+    let (farm, id) = farm_of_every_shape().await;
+    let logins = farm.engine.check_servers().await;
+    let checks = farm.engine.check_article(&id).await;
+    for shape in [3, 4] {
+        assert_eq!(
+            logins[shape].outcome,
+            Ok(()),
+            "check_servers lets server {shape} in"
+        );
+        assert!(
+            checks[shape].outcome.is_err(),
+            "check_article sees it fail: {:?}",
+            checks[shape]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_id_that_cannot_be_asked_for_is_asked_of_no_server() {
+    let farm = Farm::start(source(), vec![Faults::default()], 2, quick()).await;
+    let long = "a".repeat(249);
+    for id in [
+        "",
+        "has a space",
+        "<wrapped@in.brackets>",
+        "a\r\nQUIT",
+        long.as_str(),
+    ] {
+        assert!(farm.engine.check_article(id).await.is_empty(), "{id:?}");
+    }
+    assert_eq!(farm.servers[0].stats().connections_opened, 0);
+}
+
+#[tokio::test]
+async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadline() {
+    let source = source();
+    let id = source.message_id(0, 1);
+    let mut tuning = quick();
+    tuning.article_deadline_floor = Duration::from_millis(800);
+    let slow = Faults {
+        slow_bytes_per_sec: Some(20_000),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![slow], 2, tuning).await;
+
+    let checks = farm.engine.check_article(&id).await;
+    assert_eq!(checks.len(), 1);
+    assert!(
+        matches!(failing(&checks[0]), ServerFailure::Unreachable(_)),
+        "{:?}",
+        checks[0]
+    );
+    assert!(checks[0].elapsed >= Duration::from_millis(800));
+    assert!(
+        checks[0].elapsed < Duration::from_secs(4),
+        "the article would take five seconds to arrive whole: {:?}",
+        checks[0].elapsed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_uses_connections_of_its_own_and_leaves_a_running_job_alone() {
+    let source = files_source(&[("a.bin", 1_600_000)], 100_000);
+    let id = source.message_id(0, 16);
+    let slow = Faults {
+        slow_bytes_per_sec: Some(500_000),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, slow, false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    while progress.borrow().bytes_done == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let checks = rig.engine.check_article(&id).await;
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].outcome, Ok(true));
+
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty());
+    assert_eq!(
+        sha256_file(&rig.output("a.bin")),
+        rig.source.expected_sha256(0).unwrap()
+    );
+    assert!(
+        rig.server.stats().peak_connections >= 3,
+        "the job's two connections and the check's"
+    );
+}
