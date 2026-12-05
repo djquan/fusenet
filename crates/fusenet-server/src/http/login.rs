@@ -83,6 +83,9 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
 /// there is, this one too. Both take the cookie away and go to the login. A visitor with no
 /// session has nothing to end, and ends nothing.
 pub async fn logout(mut ctx: Ctx) -> Response<Body> {
+    if let Some(refused) = ctx.refuse_host() {
+        return refused;
+    }
     let entry = ctx.entry().await;
     let everywhere = ctx.request.path() == "/logout/everywhere";
     if entry.is_somebody() {
