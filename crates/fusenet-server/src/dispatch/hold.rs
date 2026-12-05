@@ -9,8 +9,9 @@ use fusenet::{Engine, JobId, human_size};
 
 use super::{Actor, Probe, Probed, Why, held_for};
 use crate::domain::dispatch::{Cause, Stopped, due};
+use crate::domain::watchdog::{self, Move};
 use crate::domain::{
-    Hold, HoldKind, JobRow, NzoId, PauseState, Phase, Progress, QueueState, Timestamp,
+    Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
 };
 use crate::store::{Store, StoreError};
 
@@ -69,18 +70,26 @@ pub(super) async fn work_dir_exists(engine: &Engine, content: JobId) -> bool {
         .unwrap_or(true)
 }
 
-/// Whether the disk `path` is on has `needed` bytes free, or the nearest folder above it that
-/// exists, since a folder is made when its first job runs. A disk that cannot be read has room:
-/// the engine's own check at submit decides.
-async fn has_room(path: &Path, needed: u64) -> bool {
+/// The bytes free on the disk `path` is on, or on the nearest folder above it that exists, since
+/// a folder is made when its first job runs. `None` for a disk that cannot be read.
+async fn free_space(path: &Path) -> Option<u64> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || {
         path.ancestors()
             .find_map(|dir| fs4::statvfs(dir).ok())
-            .is_none_or(|stats| stats.available_space() >= needed)
+            .map(|stats| stats.available_space())
     })
     .await
-    .unwrap_or(true)
+    .ok()
+    .flatten()
+}
+
+/// Whether the disk `path` is on has `needed` bytes free and `download_free` on top. A disk that
+/// cannot be read has room: the engine's own check at submit decides.
+async fn has_room(path: &Path, needed: u64, download_free: Option<u64>) -> bool {
+    free_space(path)
+        .await
+        .is_none_or(|free| watchdog::room(free, needed, download_free))
 }
 
 /// Asks the servers for the first article of the NZB's largest file, which is what `check_article`
@@ -123,6 +132,7 @@ impl Actor {
         engine: Option<&Engine>,
     ) -> Result<bool, StoreError> {
         let mut released = false;
+        let download_free = (self.rules)().download_free;
         for row in rows {
             let Phase::Queued {
                 state: QueueState::Held(hold),
@@ -133,7 +143,7 @@ impl Actor {
             };
             let free = match hold {
                 Hold::Busy { .. } => due(hold, now),
-                Hold::Disk { needed, path, .. } => has_room(path, *needed).await,
+                Hold::Disk { needed, path, .. } => has_room(path, *needed, download_free).await,
                 Hold::Servers { .. } => false,
             };
             if free {
@@ -169,6 +179,60 @@ impl Actor {
         Ok(released)
     }
 
+    /// The disk watchdog (HP17): every [`Timing::disk_recheck`] it reads the free space of the
+    /// work and complete disks and, with `download_free` set, pauses downloading for the disk
+    /// when one has less than the setting, and lifts that pause when every disk has a tenth more
+    /// than it. Says whether it changed the pause, which the rule must read again with.
+    pub(super) async fn watch_disks(
+        &mut self,
+        engine: Option<&Engine>,
+    ) -> Result<bool, StoreError> {
+        if self
+            .disks_looked_at
+            .is_some_and(|at| at.elapsed() < self.timing.disk_recheck)
+        {
+            return Ok(false);
+        }
+        self.disks_looked_at = Some(tokio::time::Instant::now());
+        let download_free = (self.rules)().download_free;
+        let paused = self.store.pause_state().await?.has(PauseReason::Disk);
+        if download_free.is_none_or(|limit| limit == 0) && !paused {
+            return Ok(false);
+        }
+        let mut disks = vec![(self.rules)().complete_dir];
+        disks.extend(engine.map(|engine| engine.work_dir().to_owned()));
+        let mut free = Vec::new();
+        for disk in &disks {
+            if let Some(bytes) = free_space(disk).await {
+                free.push((disk, bytes));
+            }
+        }
+        let bytes: Vec<u64> = free.iter().map(|(_, bytes)| *bytes).collect();
+        match watchdog::judge(&bytes, download_free, paused) {
+            Move::Keep => Ok(false),
+            Move::Resume => {
+                self.store.set_disk_pause(false).await?;
+                tracing::info!("the disks have room again; downloading goes on");
+                Ok(true)
+            }
+            Move::Pause => {
+                self.store.set_disk_pause(true).await?;
+                let (path, least) = free
+                    .iter()
+                    .min_by_key(|(_, bytes)| *bytes)
+                    .map(|(path, bytes)| (path.display().to_string(), *bytes))
+                    .unwrap_or_default();
+                let text = format!(
+                    "downloading is paused: {path} has {} free, which is less than download_free ({})",
+                    human_size(least),
+                    human_size(download_free.unwrap_or(0))
+                );
+                self.warn("disk", &text).await;
+                Ok(true)
+            }
+        }
+    }
+
     /// The probe found no server that answers: the job that was asked about is held until the next
     /// probe, which comes later each time.
     pub(super) async fn reprobe(&self, nzo: &NzoId) -> Result<(), StoreError> {
@@ -195,7 +259,8 @@ impl Actor {
     }
 
     /// How long until something the dispatcher watches is due: the end of a timed pause, the next
-    /// probe, the next try of a busy job, the next look at the disk, and when the rule says to
+    /// probe, the next try of a busy job, the next look at the disks (always, so that a
+    /// `download_free` that is added while a job runs is read within one), and when the rule says to
     /// look again at a job a higher priority waits for (`look_again`).
     pub(super) fn nap_for(
         &self,
@@ -212,6 +277,7 @@ impl Actor {
         if let Some(until) = pause.until() {
             soon(seconds(until, now));
         }
+        soon(self.timing.disk_recheck);
         let mut servers_seen = false;
         for row in rows {
             let Phase::Queued {
@@ -223,7 +289,7 @@ impl Actor {
             };
             match hold {
                 Hold::Busy { next_try, .. } => soon(seconds(*next_try, now)),
-                Hold::Disk { .. } => soon(self.timing.disk_recheck),
+                Hold::Disk { .. } => {}
                 Hold::Servers { next_probe, .. } => {
                     if !std::mem::replace(&mut servers_seen, true) && self.probe.is_none() {
                         soon(seconds(*next_probe, now));

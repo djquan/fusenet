@@ -20,15 +20,23 @@ pub enum Move {
 /// the queue flap with every file written. No setting, or 0, is no watchdog: it lifts a pause
 /// that the setting once made.
 pub fn judge(free: &[u64], download_free: Option<u64>, paused: bool) -> Move {
-    let _ = (free, download_free, paused);
-    Move::Keep
+    let Some(limit) = download_free.filter(|limit| *limit > 0) else {
+        return if paused { Move::Resume } else { Move::Keep };
+    };
+    let Some(least) = free.iter().min().copied() else {
+        return Move::Keep;
+    };
+    match (paused, least) {
+        (false, least) if least < limit => Move::Pause,
+        (true, least) if least > limit.saturating_add(limit / 10) => Move::Resume,
+        _ => Move::Keep,
+    }
 }
 
 /// Whether a disk with `free` bytes has the room for a disk-held job that needs `needed`: the
 /// job's need and `download_free` on top, so that the job is not released into a pause.
 pub fn room(free: u64, needed: u64, download_free: Option<u64>) -> bool {
-    let _ = (free, needed, download_free);
-    false
+    free >= needed.saturating_add(download_free.unwrap_or(0))
 }
 
 #[cfg(test)]

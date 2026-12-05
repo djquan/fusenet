@@ -198,6 +198,8 @@ struct Actor {
     /// The engine refused work because it shut down: nothing more is submitted.
     engine_shut: bool,
     power_loss_owed: bool,
+    /// When the disk watchdog last read the free space.
+    disks_looked_at: Option<Instant>,
     stopped: watch::Sender<bool>,
     broadcaster: JoinHandle<()>,
 }
@@ -309,6 +311,9 @@ impl Actor {
         }
         loop {
             let now = Timestamp::now();
+            if self.watch_disks(engine.as_ref()).await? {
+                continue;
+            }
             let pause = self.store.pause_state().await?;
             if pause_over(&pause, now) {
                 self.store.resume_user().await?;

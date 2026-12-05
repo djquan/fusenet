@@ -147,6 +147,7 @@ impl Dispatcher {
             stopping: false,
             engine_shut: false,
             power_loss_owed,
+            disks_looked_at: None,
             stopped: stopped_tx,
             broadcaster,
         };
