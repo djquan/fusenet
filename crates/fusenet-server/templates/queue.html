@@ -19,6 +19,7 @@
 <span id="add-result" class="hint" role="status"></span>
 </form>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
+<p class="empty">The queue is empty. Paste a link above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
 <div id="row-menu" class="menu-items row-menu" role="menu" hidden>
 <p class="menu-title" data-move>Priority</p>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/2">Force</button>
@@ -32,6 +33,5 @@
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete">Delete the job</button>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete/files" data-confirm="Delete this job and what it downloaded so far?">Delete the job and its files</button>
 </div>
-<p class="empty">The queue is empty. Paste a link above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
 </div>
 {% endblock %}
