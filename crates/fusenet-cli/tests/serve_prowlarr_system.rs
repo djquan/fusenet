@@ -218,6 +218,24 @@ async fn an_endpoint_answers_the_full_key_alone_and_takes_a_get_alone() {
 }
 
 #[tokio::test]
+async fn a_head_is_answered_as_a_get_with_no_body() {
+    let serve = bare("prowlarr-system-head").await;
+    for path in ["/api/v1/system/status", "/api/v1/tag"] {
+        let request = Req::get(path)
+            .method("HEAD")
+            .header("X-Api-Key", &serve.key("api_key"));
+        let response = serve.send(&request).await;
+        assert_eq!(response.status, 200, "{path}");
+        assert!(response.body.is_empty(), "{path}");
+        assert!(
+            response
+                .header("content-type")
+                .is_some_and(|kind| kind.starts_with("application/json"))
+        );
+    }
+}
+
+#[tokio::test]
 async fn what_prowlarr_has_and_fusenet_does_not_build_is_404() {
     let serve = bare("prowlarr-system-tier3").await;
     for path in [
