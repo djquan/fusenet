@@ -40,6 +40,14 @@
 # `history_delete_all` and `history_delete_failed` with what a bulk word answers, and
 # `fullstatus_xml` with work directories that no job has to list.
 #
+# The last three of the twelve are `browse`, `showlog_head` and `shutdown`, and none has an entry.
+# `browse` is asked of a folder the replay makes with the two folders the recording lists, since the
+# recording's `/tmp/sabrun/dl` is not on every machine. `showlog_head` is an attachment, so its status
+# and its content type are compared and its body, which is a log, is not. `shutdown` ends the
+# process, so the replay asks a server of its own, last, and compares the status and the content
+# type: the recording's body is a note, since 4.5.4 exited before it sent the body, and
+# `serve_process.rs` holds that this one is sent whole.
+#
 # M9's Tier 2 fixtures (`REPLAYED_M9`: the edits of the queue and of a job, `retry`,
 # `mark_as_completed`, `get_files`, `get_scripts`, `translate`, `warnings`, `addlocalfile`,
 # `set_config` and `del_config`) need a dispatcher and a settings file, so the running binary alone

@@ -8,6 +8,7 @@ The SABnzbd half of M11 of [the plan](../../../docs/web-server/plan.md) ("SABnzb
 | [get_config in full and set_config_default](#get_config-in-full-and-set_config_default) | The 305 keys of 4.5.4's `get_config`, from one generated table and the settings, and the reset of a keyword that `set_config` may write |
 | [Keys, server tests, backups and the modes that answer empty](#keys-server-tests-backups-and-the-modes-that-answer-empty) | `config&name=set_apikey`, `set_nzbkey`, `test_server`, `create_backup` and `regenerate_certs`, and the RSS, quota, sorting and notification modes, which answer what 4.5.4 answers with the feature absent |
 | [The bulk deletes, the orphans and the modes that act on work in progress](#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress) | `queue` `delete` with `all`, `history` `delete` with `all`, `failed` and `completed`, the five actions of `status` besides `fullstatus`, `fullstatus`'s `folders`, `disconnect`, `watched_now`, `cancel_pp`, `pause_pp`, `resume_pp`, `delete_nzf` and `move_nzf_bulk` |
+| [The stop, the log and the folders of the machine](#the-stop-the-log-and-the-folders-of-the-machine) | `shutdown`, `restart`, `restart_repair`, `showlog`, `config&name=purge_log_files` and `browse`, the exit code a supervisor restarts on, and how the twelve recordings replay |
 
 ## Output as XML
 
@@ -186,12 +187,12 @@ flowchart TD
 | `tests/config_edit.rs` | `ConfigChange::Reset` on commented, dotted and inline `[downloads]`, a key that is not there, twice, in any order, the retention, and a real file through the config writer that is not written when nothing is left to take out |
 | `fusenet-cli`: `serve_config_default.rs` | The binary on a commented file: each setting back to what `get_config` says of a file that does not say, the file losing only its lines, a refused keyword leaving it byte for byte, other keywords taken, the NZB and feed keys refused, a reset live for the next add and still there after a restart, no value or key in an answer or the log |
 | `src/redact.rs` | The `value` of a `set_config_default` line is blanked and its `keyword` is not |
-| `tests/sab_conformance.rs` (this crate) | Every recording is in exactly one of the `REPLAYED*` lists or in `NOT_YET`, and `NOT_YET` and `REPLAYED_M11` are the twelve recordings M11 owns |
-| `fusenet-cli`: `sab_conformance_m11.rs` | `set_config_default` replays against the running binary with no row in the deviations file |
+| `tests/sab_conformance.rs` (this crate) | Every recording is in exactly one of the `REPLAYED*` lists or in `NOT_YET`, and `REPLAYED_M11` is the twelve recordings M11 owns, with `NOT_YET` empty |
+| `fusenet-cli`: `sab_conformance_m11.rs` | `set_config_default` replays against the running binary with no row in the deviations file. The later parts add the others, and all twelve replay with none |
 
-### Replaying the next recordings
+### Replaying the recordings
 
-`tests/support/replay.rs` has `REPLAYED_M11`, the Tier 3 recordings that a lane has built, and `NOT_YET`, the rest of the twelve that M11 owns (now `browse`, `showlog_head` and `shutdown`). A lane that builds one moves its name from `NOT_YET` to `REPLAYED_M11` and gives it its state in the loop of `fusenet-cli/tests/sab_conformance_m11.rs` (a job, a file, a setting), as `sab_conformance.rs` does for M9's; the server and the request writer are in `fusenet-cli/tests/conformance/mod.rs`. A recording that needs a process of its own (`shutdown`) answers from a second test, which adds its answer to the map before `judge_m11`. A name in both lists, or in neither, fails `sab_conformance.rs` of this crate, so the suite says what is left, and `NOT_YET` is empty when M11 is done.
+`tests/support/replay.rs` has `REPLAYED_M11`, the twelve Tier 3 recordings, and `NOT_YET`, which is empty. A recording that a later change of the plan adds to M11 waits in `NOT_YET` until its mode is built, then moves to `REPLAYED_M11` and gets its state in the loop of `fusenet-cli/tests/sab_conformance_m11.rs` (a job, a file, a setting, a folder), as `sab_conformance.rs` does for M9's. The server and the request writer are in `fusenet-cli/tests/conformance/mod.rs`. A recording that needs a process of its own, as `shutdown` does, is asked of a second server that the test starts, and its answer is added to the map before `judge_m11`. A name in both lists, or in neither, fails `sab_conformance.rs` of this crate, and so does a name left in `NOT_YET`.
 
 The recordings that change the key (`config_set_apikey_refused`, `config_set_apikey_rotates` and `old_key_after_rotation`, in `ROTATION` of that file) are asked last and in that order. The replay swaps the recorded full key for the one the server started with, so the old key after the rotation is refused, and no recording asked before the rotation is affected by it.
 
@@ -487,3 +488,146 @@ The files of an NZB are not entries of the queue here. The engine runs one job a
 | `fusenet-cli`: `serve_watched_now.rs` | At the plan's 5 s poll a file dropped after the first look is a job within 4 s of the ask, a file written in pieces through 3 s is not taken while it is written and no half of it is read, no watched folder is `true` and nothing, the NZB key asks nothing |
 | `fusenet-cli`: `serve_nzf.rs`, `serve_post_modes.rs` | A change to a file of a job that waits or downloads is `not implemented` and `get_files` and the queue slot are as they were; a job that is not there is `{"status":false,"nzf_ids":[]}`; the parameter errors; `pause_pp` and `resume_pp` say `not implemented`; `cancel_pp` of a job that is not in post-processing says the item does not exist and the job goes on; the NZB key; XML |
 | `fusenet-cli`: `sab_conformance.rs`, `sab_conformance_m11.rs` | `queue_delete_all`, `history_delete_all` and `history_delete_failed` match their recordings, `fullstatus_xml` lists work directories that no job has, and `watched_now` is replayed, all with no row in the deviations file |
+
+## The stop, the log and the folders of the machine
+
+These are the modes that touch the process and its files. Each is the full key's, as every mode that is not an add (`required_access`): the NZB key, the feed key, a wrong key and no key are told `403` before a parameter is read, and nothing stops, is read or is listed. With these, all twelve recordings of M11 replay and `NOT_YET` is empty.
+
+| Request | Answer | What it does |
+| --- | --- | --- |
+| `shutdown` | `{"status":true}`, then the process exits 0 | The stop that SIGTERM does. [The stop](#the-stop) |
+| `restart` | `{"status":true}`, then the process exits 75 | The same stop, with the exit code that asks a supervisor to start the process again |
+| `restart_repair` | `{"status":true}`, then the process exits 75 | A `restart` with a line in the log. Every start already does what 4.5.4's repair does |
+| `showlog` | An attachment, `application/x-download;charset=utf-8`, named `fusenet.log` | The end of the log and the settings file, with every secret taken out. [`showlog`](#showlog) |
+| `config` `name=purge_log_files` | `{"status":true}` | Empties the log and removes the files that rolled over. [`purge_log_files`](#purge_log_files) |
+| `browse` `name`, `compact`, `show_files`, `show_hidden_folders` | `{"paths":[...]}` | Lists a folder of the machine, names and kinds only. [`browse`](#browse) |
+
+The three that answer `{"status":true}` are `report()` in 4.5.4, so `output=xml` writes `<result><status>True</status></result>` for them. `showlog` is text and not JSON, so no `output` changes it. `browse` is JSON, and its XML is what 4.5.4's own `XmlOutputFactory` writes for the same list (`tests/sab_browse.rs` holds the documents that `tests/xml-oracle.py` makes).
+
+### The stop
+
+`run()` waits for a signal, and now also for a `StopRequest`, which `Startup` holds and the handler of `shutdown`, `restart` and `restart_repair` asks. The stop that follows is one path, the plan's "Process model", whoever asks.
+
+```mermaid
+sequenceDiagram
+  participant C as client
+  participant H as handler (http/process.rs)
+  participant R as run() in serve.rs
+  participant A as accept loop (http/accept.rs)
+  participant P as fusenet-cli
+  C->>H: GET /api?mode=restart&apikey=...
+  H->>R: StopRequest::ask(Restart), the first ask decides
+  H-->>C: {"status":true}, written to the end
+  R->>A: close the listener, tell each connection to finish and close
+  A-->>R: no connection left, or 3 s
+  R->>R: stop dispatching, engine 8 s, followers 5 s
+  R->>R: clean_exit = 1, close the store, release the data directory lock
+  R-->>P: Ok(Stopped::Restart)
+  P-->>C: exit 75
+```
+
+The answer has to be on the wire before the process can go. The accept loop used to return at the stop and leave its connections to their own tasks, which the end of the process cut. It now closes the listener and tells every connection to finish what it is answering and close (hyper's `graceful_shutdown`, which closes a connection with no request in flight at once), and it returns when none is left or after `Limits::drain`, 3 seconds. The request that asked for the stop is in flight, so its answer is written first. A SIGTERM gets the same drain, and a second signal during it still exits at once, with 143 for SIGTERM and 130 for SIGINT.
+
+| Way it ended | Exit code | Clean-exit flag | The next start |
+| --- | --- | --- | --- |
+| SIGTERM or SIGINT, or `shutdown` | 0 | 1 | Finds a clean exit. A job the stop interrupted is `active` and resumes |
+| `restart` or `restart_repair` | 75 | 1 | The same |
+| A second signal while stopping | 143 (SIGTERM) or 130 (SIGINT) | 0 | Says that the last run did not stop cleanly, and resumes the jobs |
+| The engine or the followers past their deadlines | 0, with a warning | 1 | The same as the first row |
+| A failure to start | 2 or 7, as before | | |
+
+The flag and the jobs are what the SIGTERM path always did. The tests read both from the database (`serve_process.rs`): the flag is 1 and the job that was downloading is `active` after `shutdown`, `restart` and `restart_repair`, and the next start finishes it under its own id.
+
+**What a supervisor must set.** fusenet never starts itself, so a restart is the supervisor's. The listener and the lock on the data directory are released before the process ends, so the next start finds both free.
+
+| Supervisor | Setting | Effect |
+| --- | --- | --- |
+| systemd | `Restart=on-failure`. Leave 75 out of `SuccessExitStatus` and `RestartPreventExitStatus` | `restart` starts the process again and `shutdown` leaves it down. A SIGTERM from `systemctl stop` is a stop the supervisor asked for, which systemd does not restart |
+| systemd | `TimeoutStopSec=30` or more | A stop can take 3 s for requests in flight, 8 s for the engine and 5 s for the followers |
+| Docker | `restart: on-failure` | The same as systemd's `on-failure`: 75 restarts, 0 does not |
+| Docker | `restart: always` or `unless-stopped` | Any exit code restarts, so `shutdown` is a restart too. Only a stop by `docker stop` stays stopped under `unless-stopped` |
+| Docker | `stop_grace_period: 20s` or more | The default of 10 s is shorter than the worst case of a stop. A kill after it is a crash by the plan's rules, and nothing is lost |
+| No supervisor | none | The process ends. A shell shows 75 after `restart` |
+
+### Decisions of the stop
+
+- **75, `EX_TEMPFAIL`, is the exit code of a restart.** It is the code sysexits.h gives a temporary failure, for which trying again is the answer. No other path of fusenet uses it (0 to 7, 130 and 143 are taken). It is not 0, because `Restart=on-failure` and Docker's `on-failure` do not restart a process that exits 0. It is named `RESTART` in `fusenet-cli/src/exit.rs`, and it is in the exit code tables of the CLI's README and in `fusenet serve --help`.
+- **The first ask decides.** A second request while the stop runs is answered `{"status":true}` and changes nothing: a `shutdown` after a `restart` does not turn the restart into a shutdown, and no second stop starts. The test holds a request in flight with half a body, asks for `restart`, finishes the held `shutdown` and reads exit 75.
+- **The answer is sent before the stop begins.** 4.5.4 sends it too, and it exited before the body in the recording (`shutdown.body` is a note about that). Here the client reads `{"status":true}` to its end, with the length it was promised.
+- **A SIGTERM waits up to 3 s for requests in flight.** It is the price of the drain, and it is the right one for a stop whose answer a client is waiting for. A request that never ends holds the stop for the 3 s and no longer (`a_request_that_never_ends_holds_a_requested_stop_for_the_grace_and_no_longer`).
+- **`restart_repair` is a restart.** 4.5.4 sets a flag so that the next start rebuilds its queue from the folders. A start here always reconciles the store with the work folders (the plan's "Sequence: restart recovery"), so there is no flag to set, and the log says that the request was made.
+- **No restart by the process.** 4.5.4 waits a second and executes itself again. fusenet does not, so that the listener, the lock and the database are closed by the time anything starts.
+
+### `showlog`
+
+4.5.4 answers its log file, then its settings file, as one attachment, with what is secret taken out. fusenet answers the end of `<data_dir>/logs/fusenet.log` and `config.toml` in the same way, with the header, the headers (`Content-Type: application/x-download;charset=utf-8`, `Content-Disposition: attachment;filename="fusenet.log"`, `Cache-Control: no-store`) and status 200. A `Range` is not honoured, as the recording shows (`showlog_head` asks for `-r 0-200` and gets the whole file with 200), and `output` is ignored.
+
+The text is built in `sab/showlog.rs` from what `http/process.rs` read: at most the last 4 MiB of the log, read from a line's start and never from the file's start (`Logs::tail` seeks to the end and reads one byte before the cut to know whether it is at a line's start), and the settings file when it is 1 MiB or less. Both reads and the passes over the text run on a blocking thread. The text is 5 MiB at most, and each pass copies it, so a request peaks at about five times that (inferred from the passes, not measured), however big the log is (HP16). The rules run in this order.
+
+| Rule | What it takes out | 4.5.4 |
+| --- | --- | --- |
+| The setup token's lines | Every line that starts with `fusenet: setup token: `, from any run. The log must show the token, and the answer must not | None |
+| Keys named for a secret | In the settings file, parsed as TOML, the value of every key with `key`, `password`, `token`, `secret`, `hash`, `login` or `user` in its name becomes `<REMOVED>`. Inline tables and arrays of tables are read too, and comments and layout stay | A regex over lines for `apikey`, `api`, `user`, `username`, `password` and the notification keys |
+| The redactor | Every secret value the server holds, as it is and percent-encoded, and the value after `apikey=`, `password=`, `token=` and the other names, in the log and the settings text | None. 4.5.4 keeps its own regex for JSON pairs |
+| Runs of letters and digits | Every run of 25 or more ASCII letters and digits becomes `<HASH>`, all of it | The first 25 of a run, so the last seven characters of a 32 character key stay |
+| The user's name | The name in `LOGNAME`, `USER`, `LNAME` or `USERNAME` becomes `<USERNAME>` where it is a word of its own | Anywhere, so `abundance` becomes `abun<USERNAME>ce` for a user `dan` |
+
+`secrets.toml` is never read, and the text says nothing of it. A key that ends in `_env` or `_file` only says where a secret comes from (`api_key_env = "FUSENET_API_KEY"`), and the secret is not in the file. It is shown, because it is what someone who reads the log needs, and the secret behind it is found by value if it ever reaches the log. An empty value is shown as it is: `password = ""` says that nothing is set. A settings file that does not parse is not shown, since no rule can read it, and the text says so. One too big to show, or one that cannot be read, is left out with a line that says so.
+
+What this cannot find. A secret that the server holds is found wherever it is in the text. One it does not hold can only be found by its name or its length. The UI password is such a one, since only its hash is kept: the plain password is removed after a name (`password=`, `"password":"..."`) and nowhere else, and the server never writes it unnamed. A secret of fewer than four characters is not matched by value, as in every log line.
+
+### `purge_log_files`
+
+4.5.4 rolls its log over and deletes the older files, so the current log is a new empty file. fusenet has one log file, which moves to `fusenet.log.1` at the start when it is 10 MiB or more. The purge is the same in effect: `Logs::purge` empties the current file and removes every `fusenet.log.<digits>` file in the log directory. The log keeps working, and the file holds only what is written after the purge.
+
+- **The file is emptied through the handle the server writes with.** That handle appends, and every line is written under the one lock `purge` takes, so a line written during a purge lands after the last byte, which is the first, and never after a hole of zeroes, and a line is never cut. `logs.rs` runs four writers through twenty purges and holds that, and it fails when the file is opened for writing and not for appending.
+- **Only the log directory, and only those names.** `fusenet.log.old`, `fusenet.log.1.bak`, `notes.txt` and a directory named `fusenet.log.3` stay. A link named `fusenet.log.2` is unlinked and never followed, and what it points at is not touched.
+- **A purge that fails** answers 500 with a line in the log. 4.5.4 has no such answer.
+
+### `browse`
+
+The answer is `{"paths":[{"current_path":<folder>},{"name":"..","path":<above>,"dir":true},{"name":..,"path":..,"dir":<bool>}...]}`, and with `compact` it is `{"paths":[<path>,...]}` of the folder above and the entries of the folder that holds `name`, as a typeahead asks for them. The rules are those of `pathbrowser` (`crate::browse`).
+
+| Rule | What it does |
+| --- | --- |
+| The name | Trimmed. `~/` is the home folder of the process (`HOME`), a relative name starts there, and `.`, `..` and `//` are made plain by the text of the path and not by where a link goes. An empty name is the root, and a name of white space is the home folder |
+| A name that is no folder | The nearest folder above it that can be listed, as 4.5.4 walks up. The root is the end |
+| Order | Folders, then files (only with `show_files`), each group by lower case name. Two names that differ only in case come in one order, the name itself breaking the tie |
+| Hidden | A name that starts with a dot, folder or file, only with `show_hidden_folders` |
+| Junk | Folders named like the 17 of 4.5.4's list (`boot`, `cache`, `trash`, `$recycle.bin`, `.spotlight` and the rest, in any case) never, hidden ones asked for included. A file of one of those names is a file |
+| A link | A folder when `stat` says what it points at is one. Any other link, dangling or looping, is a file. The entry has the link's own name and path and says nothing of where it goes |
+| The flags | `compact`, `show_files` and `show_hidden_folders` are `bool_conv`: the truth of `int(value)`, so `2` is on and `true` is off |
+
+Three things differ from 4.5.4.
+
+- **At most 5,000 entries**, not counting the folder and the one above it. The cut is made after the sort, so what is left out is the end of the list: 3,000 folders and 3,000 files give the 3,000 folders and the first 2,000 files. The entries that are kept are held in a heap of 5,000, so a folder of ten million names costs time and no memory. The answer has no marker for the cut, because a second member in it would turn the XML root from `<paths>` to `<result>`.
+- **A folder that cannot be listed is answered as the one above it is.** 4.5.4 lets the error through, which is a 500 page with the system's words in it. The test of an unreadable folder looks for `denied`, `errno` and `os error` in the answer.
+- **A name that is not UTF-8 is shown with U+FFFD in its place**, in the name and in the path. That path names no folder when it is asked for again.
+
+**Any folder of the machine may be listed, for the full key.** The reasons are these. The full key already reads every key and password of the settings (`get_config`), so a list of names tells it less than it has. `browse` opens no file: a pipe and a file nobody may read are listed at once. `local_roots` governs the files `addlocalfile` may read, which is a different thing, and the plan's rule S-B15 is about reading content. A folder picker that stopped at the folders the server uses could not pick one it does not use yet, which is what the picker is for. The settings API cannot point a folder anywhere (`set_config` has no path of the downloads on its allowlist), so this is not an argument from what the key can already write. `serve_browse.rs` sets `local_roots` to one folder, lists another and a file in it, and then asks `addlocalfile` for that file, which is refused.
+
+### Decisions of the log, the folders and the replays
+
+- **The log's end, and not the whole.** A log is 10 MiB before it rolls, and the whole of it in an answer is the memory of a request that the full key can repeat. 4 MiB is about 30,000 lines.
+- **The setup token's lines are found by their start.** `announce` writes the line raw, so it starts the line, and `SETUP_TOKEN_LINE` is the one constant that writes it and finds it. The 32 hexadecimal digits of the token are also a `<HASH>`, so the answer is safe twice. A line that only says "setup token" in its text is kept.
+- **`browse` replays on a folder the replay makes.** The recording lists `/tmp/sabrun/dl`, which holds `complete` and `incomplete`. The replay makes `sabrun/dl` with those two in the scratch folder and swaps the path in the request, so the type tree is that of the recording.
+- **`showlog_head` is compared by status and content type.** Its body is a log, which no shape says anything of. The request is `-r 0-200`, and the recording shows 200 and the whole file.
+- **`shutdown` replays on a server of its own, last.** The process exits, so the replay starts one more server for it, asks it, compares the status and the content type with the recording, and checks that the body is the 15 bytes of `{"status":true}` and that the process exited 0.
+
+### Tests of the stop, the log and the folders
+
+| File | What it proves |
+| --- | --- |
+| `tests/stop_request.rs` | One stop: the first ask decides and a later one is told it was late, a wait that began before or after the ask hears it, 200 asks at once start one, and clones are one request |
+| `tests/sab_stop.rs` | `shutdown`, `restart` and `restart_repair` planned as a stop for the full key with any other parameter, the exact match of the three names, who may ask, what each ends as, and the answer in JSON and XML |
+| `tests/accept_drain.rs` | The accept loop at a stop: an idle connection closes at once and the loop returns, the loop returns only after the request in flight is answered whole, what outlasts the grace is left behind, half a head holds nothing, and the grace is 3 s by default |
+| `tests/logs.rs` | The log on a real file: its path, the end of it at a line boundary (every cut, an empty file, a file of 6 MB), a purge that removes the rolled-over files and nothing else, follows no link, is the same twice, and runs while four writers write, with no partial line, no hole and every line written after it |
+| `tests/sab_showlog.rs` | Who may ask, the attachment's headers, the setup token's lines, a held secret in the log and the settings, the names of the redactor, every key of a settings file named for a secret (inline tables and arrays of tables too), `_env` and `_file` and empty values kept, a file that does not parse left out, runs of 24, 25 and 40, and the user's name at word boundaries |
+| `tests/browse.rs` | Real trees: the order and its tie, hidden names, the junk list, an empty folder, a file and a missing path as the name, the root, a path made plain with a home folder and without, links of every kind, a pipe and an unreadable file listed with no read, an unreadable folder, names that are not UTF-8, and 6,000 entries cut at 5,000 after the sort, with folders and files, at 5,000 and at 5,001 |
+| `tests/sab_browse.rs` | The name and the three flags as 4.5.4 reads them, the folder `compact` lists, who may ask, the answer built from a listing in JSON (escapes included) and in XML (the documents of 4.5.4's `XmlOutputFactory`) |
+| `fusenet-cli`: `serve_process.rs` | The three modes through the binary with a job half downloaded: the answer whole, exit 0 and 75, the clean-exit flag, the job `active` and finished by the next start, the XML answers three modes twice over, the four refused credentials stop nothing, a second stop during the first, a SIGTERM during a requested stop (143, and no clean exit), and a request that never ends holding the stop for the grace |
+| `fusenet-cli`: `serve_showlog.rs` | HP21 for `showlog`: ten secrets set to values the test knows and written into the log, and none in the answer, nor percent-encoded, nor the user's name; the setup token of two runs in the log and in no answer; the wire (headers, every `output`, `Range`, a form body); the refused credentials; a log of 6 MiB; and the purge on a real directory with a link out of it |
+| `fusenet-cli`: `serve_browse.rs` | A real tree on the wire in JSON, XML and the compact form; a file, a missing path, `~/`, a relative name, a link; the cut; names that are not UTF-8, a pipe and an unreadable file and folder; `local_roots` not governing `browse`; the refused credentials |
+| `fusenet-cli`: `sab_conformance_m11.rs` | All twelve recordings through the binary with no row in the deviations file: `browse` on a folder it makes, `showlog_head`, and `shutdown` on a server of its own |
+
+Run the stop's tests with `cargo test -p fusenet-cli --test serve_process` and the others of this section with `--test serve_showlog` and `--test serve_browse`.
