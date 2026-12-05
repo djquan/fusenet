@@ -299,7 +299,160 @@ fn describe_failures(failures: &[(ServerId, ServerFailure)]) -> String {
     text
 }
 
+/// What kind of failure a [`JobError`] is, as a name a program can store and compare. Many
+/// errors of one kind carry different figures; the kind is what a caller decides by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum FailureKind {
+    /// Articles are missing from files that no PAR2 data covers ([`JobError::Incomplete`]).
+    Incomplete,
+    /// Files are damaged and the job did not repair them ([`JobError::Damaged`]).
+    Damaged,
+    /// The post holds too few recovery blocks to repair the damage ([`JobError::Unrepairable`]).
+    Unrepairable,
+    /// Repair could not be completed, or its result does not verify
+    /// ([`JobError::RepairFailed`]).
+    RepairFailed,
+    /// An archive could not be unpacked ([`JobError::ExtractFailed`]).
+    ExtractFailed,
+    /// An archive is encrypted and the job has no password ([`JobError::PasswordRequired`]).
+    PasswordRequired,
+    /// The job's password does not open the archive ([`JobError::WrongPassword`]).
+    WrongPassword,
+    /// A RAR archive uses something the engine does not unpack
+    /// ([`JobError::UnsupportedArchive`]).
+    UnsupportedArchive,
+    /// The servers could not be used, or could not deliver what the job needs
+    /// ([`JobError::AllServersFailed`]).
+    ServerFailure,
+    /// The disk has no room left ([`JobError::DiskFull`]).
+    DiskFull,
+    /// A file operation failed ([`JobError::Io`]).
+    Io,
+    /// The caller cancelled the job ([`JobError::Cancelled`]).
+    Cancelled,
+    /// The engine shut down while the job ran ([`JobError::Interrupted`]).
+    Interrupted,
+    /// A bug: the engine broke one of its own invariants ([`JobError::Internal`]).
+    Internal,
+}
+
+impl FailureKind {
+    /// The kind's name: lower case words joined by `_`, the same on every release, as in
+    /// `server_failure`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::Damaged => "damaged",
+            Self::Unrepairable => "unrepairable",
+            Self::RepairFailed => "repair_failed",
+            Self::ExtractFailed => "extract_failed",
+            Self::PasswordRequired => "password_required",
+            Self::WrongPassword => "wrong_password",
+            Self::UnsupportedArchive => "unsupported_archive",
+            Self::ServerFailure => "server_failure",
+            Self::DiskFull => "disk_full",
+            Self::Io => "io",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// What kind of refusal a [`SubmitError`] is, as a name a program can store and compare.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum SubmitKind {
+    /// The bytes are not an NZB the engine can read ([`SubmitError::InvalidNzb`]).
+    InvalidNzb,
+    /// The NZB lists only PAR2 recovery volumes ([`SubmitError::NothingToDownload`]).
+    NothingToDownload,
+    /// The output directory exists and holds something ([`SubmitError::OutputExists`]).
+    OutputExists,
+    /// The work directory belongs to something else ([`SubmitError::WorkDirMismatch`]).
+    WorkDirMismatch,
+    /// Another run holds the work directory ([`SubmitError::WorkDirInUse`]).
+    WorkDirInUse,
+    /// A disk the job needs has too little free space ([`SubmitError::DiskFull`]).
+    DiskFull,
+    /// This engine is already running the job ([`SubmitError::AlreadyRunning`]).
+    AlreadyRunning,
+    /// The engine was shut down ([`SubmitError::EngineShutDown`]).
+    EngineShutDown,
+    /// Preparing the work directory, or looking at the output directory, failed
+    /// ([`SubmitError::Io`]).
+    Io,
+}
+
+impl SubmitKind {
+    /// The kind's name: lower case words joined by `_`, the same on every release, as in
+    /// `work_dir_in_use`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidNzb => "invalid_nzb",
+            Self::NothingToDownload => "nothing_to_download",
+            Self::OutputExists => "output_exists",
+            Self::WorkDirMismatch => "work_dir_mismatch",
+            Self::WorkDirInUse => "work_dir_in_use",
+            Self::DiskFull => "disk_full",
+            Self::AlreadyRunning => "already_running",
+            Self::EngineShutDown => "engine_shut_down",
+            Self::Io => "io",
+        }
+    }
+}
+
+impl SubmitError {
+    /// What kind of refusal this is.
+    pub fn kind(&self) -> SubmitKind {
+        match self {
+            Self::InvalidNzb(_) => SubmitKind::InvalidNzb,
+            Self::NothingToDownload => SubmitKind::NothingToDownload,
+            Self::OutputExists { .. } => SubmitKind::OutputExists,
+            Self::WorkDirMismatch { .. } => SubmitKind::WorkDirMismatch,
+            Self::WorkDirInUse { .. } => SubmitKind::WorkDirInUse,
+            Self::DiskFull { .. } => SubmitKind::DiskFull,
+            Self::AlreadyRunning { .. } => SubmitKind::AlreadyRunning,
+            Self::EngineShutDown => SubmitKind::EngineShutDown,
+            Self::Io { .. } => SubmitKind::Io,
+        }
+    }
+}
+
 impl JobError {
+    /// What kind of failure this is.
+    pub fn kind(&self) -> FailureKind {
+        match self {
+            Self::Incomplete { .. } => FailureKind::Incomplete,
+            Self::AllServersFailed { .. } => FailureKind::ServerFailure,
+            Self::DiskFull { .. } => FailureKind::DiskFull,
+            Self::Io { .. } => FailureKind::Io,
+            Self::Damaged { .. } => FailureKind::Damaged,
+            Self::Unrepairable { .. } => FailureKind::Unrepairable,
+            Self::RepairFailed { .. } => FailureKind::RepairFailed,
+            Self::PasswordRequired => FailureKind::PasswordRequired,
+            Self::WrongPassword => FailureKind::WrongPassword,
+            Self::UnsupportedArchive { .. } => FailureKind::UnsupportedArchive,
+            Self::ExtractFailed { .. } => FailureKind::ExtractFailed,
+            Self::Cancelled => FailureKind::Cancelled,
+            Self::Interrupted { .. } => FailureKind::Interrupted,
+            Self::Internal(_) => FailureKind::Internal,
+        }
+    }
+
+    /// Whether running the job again may succeed with nothing changed but the world: the servers
+    /// come back, the disk gets room, or the engine runs again after a shutdown. True for
+    /// [`FailureKind::ServerFailure`], [`FailureKind::DiskFull`] and [`FailureKind::Interrupted`].
+    ///
+    /// This says whether a retry could work. It does not say what a caller should do about it.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.kind(),
+            FailureKind::ServerFailure | FailureKind::DiskFull | FailureKind::Interrupted
+        )
+    }
+
     /// Maps a failed file operation, so a full disk is a [`JobError::DiskFull`] and nothing
     /// else is.
     pub(crate) fn from_io(path: impl Into<PathBuf>, source: io::Error) -> Self {

@@ -3,7 +3,7 @@
 use std::io;
 
 use fusenet::nzb::ParseError;
-use fusenet::{JobError, JobReport, PostProcess, SubmitError};
+use fusenet::{FailureKind, JobError, JobReport, PostProcess, SubmitError, SubmitKind};
 
 use crate::json::Object;
 
@@ -44,46 +44,51 @@ impl Failure {
 
     /// A refused submit.
     pub fn submit(error: &SubmitError) -> Self {
-        let (code, kind) = match error {
-            SubmitError::InvalidNzb(_) => (USAGE, "invalid_nzb"),
-            SubmitError::NothingToDownload => (USAGE, "nothing_to_download"),
-            SubmitError::OutputExists { .. } => (USAGE, "output_exists"),
-            SubmitError::WorkDirMismatch { .. } => (USAGE, "work_dir_mismatch"),
-            SubmitError::WorkDirInUse { .. } => (USAGE, "work_dir_in_use"),
-            SubmitError::DiskFull { .. } => (IO, "disk_full"),
-            SubmitError::Io { .. } => (IO, "io"),
-            SubmitError::AlreadyRunning { .. } | SubmitError::EngineShutDown => {
-                (INTERNAL, "internal")
-            }
-            _ => (INTERNAL, "internal"),
+        let kind = error.kind();
+        let code = match kind {
+            SubmitKind::InvalidNzb
+            | SubmitKind::NothingToDownload
+            | SubmitKind::OutputExists
+            | SubmitKind::WorkDirMismatch
+            | SubmitKind::WorkDirInUse => USAGE,
+            SubmitKind::DiskFull | SubmitKind::Io => IO,
+            _ => INTERNAL,
+        };
+        // A one-shot run owns its engine and its job, so these two are bugs, not conditions.
+        let name = match kind {
+            SubmitKind::AlreadyRunning | SubmitKind::EngineShutDown => "internal",
+            kind => kind.as_str(),
         };
         Self {
             hint: submit_hint(error).map(str::to_owned),
-            ..Self::new(code, kind, error.to_string())
+            ..Self::new(code, name, error.to_string())
         }
     }
 
     /// A failed job.
     pub fn job(error: &JobError) -> Self {
-        let (code, kind) = match error {
-            JobError::Incomplete { .. } => (INCOMPLETE, "incomplete"),
-            JobError::Damaged { .. } => (INCOMPLETE, "damaged"),
-            JobError::Unrepairable { .. } => (INCOMPLETE, "unrepairable"),
-            JobError::RepairFailed { .. } => (INCOMPLETE, "repair_failed"),
-            JobError::ExtractFailed { .. } => (INCOMPLETE, "extract_failed"),
-            JobError::PasswordRequired => (PASSWORD, "password_required"),
-            JobError::WrongPassword => (PASSWORD, "wrong_password"),
-            JobError::UnsupportedArchive { .. } => (UNSUPPORTED, "unsupported_archive"),
-            JobError::AllServersFailed { .. } => (SERVER, "server_failure"),
-            JobError::DiskFull { .. } => (IO, "disk_full"),
-            JobError::Io { .. } => (IO, "io"),
-            JobError::Interrupted { .. } | JobError::Cancelled => (INTERRUPTED, "interrupted"),
-            JobError::Internal(_) => (INTERNAL, "internal"),
-            _ => (INTERNAL, "internal"),
+        let kind = error.kind();
+        let code = match kind {
+            FailureKind::Incomplete
+            | FailureKind::Damaged
+            | FailureKind::Unrepairable
+            | FailureKind::RepairFailed
+            | FailureKind::ExtractFailed => INCOMPLETE,
+            FailureKind::PasswordRequired | FailureKind::WrongPassword => PASSWORD,
+            FailureKind::UnsupportedArchive => UNSUPPORTED,
+            FailureKind::ServerFailure => SERVER,
+            FailureKind::DiskFull | FailureKind::Io => IO,
+            FailureKind::Cancelled | FailureKind::Interrupted => INTERRUPTED,
+            _ => INTERNAL,
+        };
+        // Ctrl-C and a cancel are one thing to a person at a terminal.
+        let name = match kind {
+            FailureKind::Cancelled => FailureKind::Interrupted.as_str(),
+            kind => kind.as_str(),
         };
         Self {
             hint: job_hint(error).map(str::to_owned),
-            ..Self::new(code, kind, error.to_string())
+            ..Self::new(code, name, error.to_string())
         }
     }
 
