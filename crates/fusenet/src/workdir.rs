@@ -301,10 +301,10 @@ fn demolish(dir: &Path, keep_record: bool) -> io::Result<()> {
         if entry.file_name() == PUBLISHED {
             continue;
         }
-        let gone = if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())
-        } else {
-            fs::remove_file(entry.path())
+        let gone = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(entry.path()),
+            Ok(_) => fs::remove_file(entry.path()),
+            Err(error) => Err(error),
         };
         match gone {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
