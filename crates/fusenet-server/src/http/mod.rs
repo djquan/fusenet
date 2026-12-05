@@ -16,6 +16,7 @@ mod handlers;
 mod login;
 mod measure;
 mod native;
+mod newznab;
 mod pages;
 mod reply;
 pub(crate) mod setup;
