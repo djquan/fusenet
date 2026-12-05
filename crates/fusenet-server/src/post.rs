@@ -13,6 +13,7 @@
 //! which today plans no rename.
 
 pub mod deobfuscate;
+pub mod permissions;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
