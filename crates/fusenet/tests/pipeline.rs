@@ -44,6 +44,14 @@ async fn farm(faults: Faults, depth: u8, tuning: Tuning) -> Farm {
     .await
 }
 
+/// [`Tuning::quick`] with a read-idle timeout of 5 s, for every test whose fault is not silence:
+/// an answer a starved runner delays by 400 ms would otherwise be one more request.
+fn steady() -> Tuning {
+    let mut tuning = Tuning::quick();
+    tuning.read_idle_timeout = Duration::from_secs(5);
+    tuning
+}
+
 fn total_asked(farm: &Farm) -> u64 {
     farm.servers[0].stats().total_bodies()
 }
@@ -51,7 +59,7 @@ fn total_asked(farm: &Farm) -> u64 {
 #[tokio::test]
 async fn every_depth_downloads_the_source_and_fills_the_pipeline_to_its_depth() {
     for depth in DEPTHS {
-        let farm = farm(Faults::default(), depth, Tuning::quick()).await;
+        let farm = farm(Faults::default(), depth, steady()).await;
         let (result, _) = farm.run().await;
         let report = result.unwrap();
         assert!(report.missing.is_empty(), "depth {depth}");
@@ -135,7 +143,7 @@ async fn a_connection_dropped_in_the_middle_of_a_pipeline_costs_one_more_request
                 ..Faults::default()
             },
             depth,
-            Tuning::quick(),
+            steady(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -163,7 +171,7 @@ async fn a_missing_article_in_the_middle_of_a_pipeline_is_missing_and_nothing_el
                 ..Faults::default()
             },
             depth,
-            Tuning::quick(),
+            steady(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -188,6 +196,10 @@ async fn a_missing_article_in_the_middle_of_a_pipeline_is_missing_and_nothing_el
 
 #[tokio::test]
 async fn an_article_that_stalls_in_the_middle_of_a_pipeline_is_given_up_after_its_retries() {
+    // Short enough to cut the stalled article four times in seconds, and longer than a starved
+    // runner delays an answer that is on its way.
+    let mut cutting = Tuning::quick();
+    cutting.read_idle_timeout = Duration::from_secs(1);
     for depth in [2, 8] {
         let source = post();
         let stuck = source.message_id(0, 5);
@@ -197,7 +209,7 @@ async fn an_article_that_stalls_in_the_middle_of_a_pipeline_is_given_up_after_it
                 ..Faults::default()
             },
             depth,
-            Tuning::quick(),
+            cutting.clone(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -230,7 +242,7 @@ async fn a_server_that_wants_a_group_gets_one_in_the_middle_of_a_pipeline() {
                 ..Faults::default()
             },
             depth,
-            Tuning::quick(),
+            steady(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -245,33 +257,38 @@ async fn a_server_that_wants_a_group_gets_one_in_the_middle_of_a_pipeline() {
     }
 }
 
+/// The server holds every article from the 30th on, so each connection's pipeline fills with
+/// eight requests that will not be answered until the job is gone. Nothing gives up on a held
+/// article before PATIENCE, so a cancel that waited for the answers would never return in time.
 #[tokio::test]
 async fn cancelling_with_full_pipelines_stops_at_once_and_removes_the_work() {
-    let farm = Farm::start_pipelined(
-        files_source(&[("a.bin", 6_000_000)], 60_000),
-        vec![(
-            Faults {
-                latency: Some(Duration::from_millis(300)),
-                ..Faults::default()
-            },
-            None,
-        )],
-        CONNECTIONS,
-        8,
-        Tuning::quick(),
-    )
-    .await;
+    const DEPTH: u8 = 8;
+    const ANSWERED: u32 = 29;
+    let source = files_source(&[("a.bin", 6_000_000)], 60_000);
+    let parts = source.part_count(0).unwrap();
+    let held = Faults {
+        hold: (ANSWERED + 1..=parts)
+            .map(|part| source.message_id(0, part))
+            .collect(),
+        ..Faults::default()
+    };
+    let mut patient = Tuning::quick();
+    patient.read_idle_timeout = 2 * PATIENCE;
+    patient.article_deadline_floor = 2 * PATIENCE;
+    patient.stall_limit = 2 * PATIENCE;
+    let farm = Farm::start_pipelined(source, vec![(held, None)], CONNECTIONS, DEPTH, patient).await;
     let handle = farm
         .engine
         .submit(farm.nzb(), farm.options())
         .await
         .unwrap();
-    let progress = handle.progress();
-    let deadline = tokio::time::Instant::now() + PATIENCE;
-    while progress.borrow().segments_done == 0 {
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let server = &farm.servers[0];
+    let full = u64::from(ANSWERED) + u64::from(CONNECTIONS) * u64::from(DEPTH);
+    until("both pipelines full of held articles", || {
+        let stats = server.stats();
+        stats.bodies_finished == u64::from(ANSWERED) && stats.bodies_read == full
+    })
+    .await;
     let work = farm.scratch.work().join(handle.id().to_string());
     handle.cancel().await;
     assert!(matches!(
@@ -279,9 +296,10 @@ async fn cancelling_with_full_pipelines_stops_at_once_and_removes_the_work() {
         Err(JobError::Cancelled)
     ));
     assert!(!work.exists());
-    assert!(
-        total_asked(&farm) < farm.every_id().len() as u64,
-        "the job stopped before asking for everything"
+    assert_eq!(
+        server.stats().bodies_read,
+        full,
+        "nothing is asked for after the cancel"
     );
 }
 
@@ -299,7 +317,7 @@ async fn a_pipelined_job_shut_down_midway_resumes_without_fetching_what_it_wrote
         )],
         CONNECTIONS,
         8,
-        Tuning::quick(),
+        steady(),
     )
     .await;
     let handle = farm
@@ -322,7 +340,7 @@ async fn a_pipelined_job_shut_down_midway_resumes_without_fetching_what_it_wrote
 
     let mut config = engine_config(&farm.servers[0], false, farm.scratch.work(), CONNECTIONS);
     config.servers[0].pipeline_depth = 8;
-    config.tuning = Tuning::quick();
+    config.tuning = steady();
     let engine = Engine::new(config).unwrap();
     let report = patiently(
         engine
@@ -364,7 +382,7 @@ async fn a_connection_that_fails_waits_out_its_backoff_before_it_asks_again() {
         .map(|part| (source.message_id(0, part + 3), 1))
         .collect();
     let backoff = Duration::from_millis(400);
-    let mut tuning = Tuning::quick();
+    let mut tuning = steady();
     tuning.backoff_initial = backoff;
     tuning.backoff_max = backoff;
     let farm = Farm::start_pipelined(
@@ -392,6 +410,7 @@ async fn a_connection_that_fails_waits_out_its_backoff_before_it_asks_again() {
         "one session per failure, and the first"
     );
     for pair in starts.windows(2) {
+        // timing: a floor the engine's own backoff sets, between session stamps; load only adds.
         assert!(
             pair[1] - pair[0] >= backoff.mul_f64(0.8),
             "a session began {:?} after the one before it failed",
