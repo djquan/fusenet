@@ -339,6 +339,17 @@ impl Store {
             .await
     }
 
+    /// Runs `hook` on the reading thread after every read, before the reader's caller goes on.
+    #[cfg(test)]
+    pub(crate) fn after_each_read(&self, hook: impl FnMut() + Send + 'static) {
+        *self
+            .inner
+            .readers
+            .after_read
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
     async fn write<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, StoreError> {
         let (reply, answer) = oneshot::channel();
         self.inner

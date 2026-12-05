@@ -26,6 +26,8 @@ mod handle;
 mod hold;
 mod reconcile;
 mod remove;
+#[cfg(test)]
+mod tests;
 mod timing;
 
 use std::path::PathBuf;
@@ -527,19 +529,22 @@ impl Actor {
         }));
     }
 
-    /// What a follower or a server step came to.
+    /// What a follower or a server step came to. The board keeps the job's last stage until the
+    /// store has what came of it, so the job stays in the list that stage put it in.
     async fn ran(&mut self, done: Done) -> Result<(), StoreError> {
         let Some(run) = self.run.take() else {
             return Ok(());
         };
-        self.board.end(run.nzo());
-        match (run, done) {
+        let nzo = run.nzo().clone();
+        let result = match (run, done) {
             (Run::Following(run), Done::Followed(joined)) => self.followed(run, joined).await,
             (Run::Finishing(run), Done::Finished(joined)) => {
                 self.finished_moving(&run.nzo, joined).await
             }
             _ => Ok(()),
-        }
+        };
+        self.board.end(&nzo);
+        result
     }
 
     async fn followed(
