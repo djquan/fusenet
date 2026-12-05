@@ -11,15 +11,19 @@ use fusenet::{DiscardError, Engine, JobError, JobId, JobOptions, PostProcess, Su
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
-fn slow() -> Faults {
-    Faults {
-        slow_bytes_per_sec: Some(600_000),
-        ..Faults::default()
-    }
-}
-
 fn big_source() -> ArticleSource {
     files_source(&[("a.bin", 3_000_000)], 100_000)
+}
+
+/// The last article of [`big_source`] held, so a job of it runs until the test lifts the hold or
+/// stops it. `Rig` keeps the default tuning, under which a held article is not taken for a dead
+/// connection.
+fn held_back() -> Faults {
+    let source = big_source();
+    Faults {
+        hold: [source.message_id(0, source.part_count(0).unwrap())].into(),
+        ..Faults::default()
+    }
 }
 
 /// The same post under another job id: a comment changes the NZB's bytes and nothing else.
@@ -66,7 +70,7 @@ async fn fail_the_job(rig: &Rig) -> JobId {
 
 #[tokio::test]
 async fn a_running_or_queued_job_is_not_discarded_and_runs_on() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = Rig::start(big_source(), held_back(), false, 2).await;
     let running = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -248,7 +252,7 @@ fn engine_on(rig: &Rig) -> Engine {
 
 #[tokio::test]
 async fn leftovers_lists_an_interrupted_jobs_directory_and_not_one_a_job_is_running() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = Rig::start(big_source(), held_back(), false, 2).await;
     let interrupted = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
