@@ -460,7 +460,7 @@ Every pass reads the rows and the pause from the store and decides again, so a p
 | `stop()`, `stopped()` | `stop` before `Engine::shutdown`: nothing more is submitted or held. `stopped` after: the followers have committed what finished. A job that ends `Interrupted` stays `active` |
 | `begin_run(&store, boot_id)` | The start of a run, which `serve::run` calls first: stores `clean_exit = 0` and the boot id, and the power-loss marker when the machine rebooted after an unclean stop |
 
-`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. M5's deobfuscation and permissions go into `post::plan`, which plans no rename today.
+`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. M5's deobfuscation and permissions go into `post::plan`, which plans no rename today.
 
 ### What an end or a refusal does
 
