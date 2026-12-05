@@ -88,7 +88,8 @@ pub enum Route {
     Setup,
     /// Row 14: `GET` and `POST /login`.
     Login,
-    /// Row 14: `POST /logout`.
+    /// Row 14: `POST /logout`, which ends this session, and `POST /logout/everywhere`, which
+    /// ends every session.
     Logout,
     /// Row 15: the UI pages.
     Ui,
@@ -243,6 +244,11 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("setup")], GetPost, Fixed(Route::Setup)),
     entry(&[Lit("login")], GetPost, Fixed(Route::Login)),
     entry(&[Lit("logout")], Post, Fixed(Route::Logout)),
+    entry(
+        &[Lit("logout"), Lit("everywhere")],
+        Post,
+        Fixed(Route::Logout),
+    ),
     // Row 15.
     entry(&[Lit("")], Get, Fixed(Route::Ui)),
     entry(&[Lit("queue")], Get, Fixed(Route::Ui)),

@@ -222,6 +222,12 @@ const TABLE: &[Row] = &[
     ("GET", "/login", NO_HEADERS, Route("session", 14)),
     ("POST", "/login", NO_HEADERS, Route("session", 14)),
     ("POST", "/logout", NO_HEADERS, Route("session", 14)),
+    (
+        "POST",
+        "/logout/everywhere",
+        NO_HEADERS,
+        Route("session", 14),
+    ),
     // 15
     ("GET", "/", NO_HEADERS, Route("ui", 15)),
     ("HEAD", "/queue", NO_HEADERS, Route("ui", 15)),
@@ -249,6 +255,7 @@ const TABLE: &[Row] = &[
     ("POST", "/static/app.js", NO_HEADERS, MethodNotAllowed),
     ("PUT", "/setup", NO_HEADERS, MethodNotAllowed),
     ("GET", "/logout", NO_HEADERS, MethodNotAllowed),
+    ("GET", "/logout/everywhere", NO_HEADERS, MethodNotAllowed),
     ("POST", "/queue", NO_HEADERS, MethodNotAllowed),
     ("POST", "/", NO_HEADERS, MethodNotAllowed),
     // Not a row.
@@ -262,6 +269,8 @@ const TABLE: &[Row] = &[
     ("GET", "/api/v1x", NO_HEADERS, NotFound),
     ("GET", "/nope", NO_HEADERS, NotFound),
     ("GET", "/queue/", NO_HEADERS, NotFound),
+    ("POST", "/logout/", NO_HEADERS, NotFound),
+    ("POST", "/logout/elsewhere", NO_HEADERS, NotFound),
     ("GET", "/settings", NO_HEADERS, NotFound),
     ("GET", "/settings/", NO_HEADERS, NotFound),
     ("GET", "/static/", NO_HEADERS, NotFound),
@@ -345,6 +354,7 @@ async fn a_method_not_allowed_says_which_methods_are() {
         ("PUT", "/api", "GET, HEAD, POST"),
         ("POST", "/ping", "GET, HEAD"),
         ("GET", "/logout", "POST"),
+        ("GET", "/logout/everywhere", "POST"),
     ] {
         let res = send(server.addr, &request(method, target, NO_HEADERS, "")).await;
         assert_eq!(

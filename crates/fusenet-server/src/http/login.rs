@@ -79,14 +79,36 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
     }
 }
 
-pub async fn logout(ctx: Ctx) -> Response<Body> {
-    if !ctx.same_origin() {
+/// `POST /logout` ends this visitor's session, and `POST /logout/everywhere` ends every session
+/// there is, this one too. Both take the cookie away and go to the login. A visitor with no
+/// session has nothing to end, and ends nothing.
+pub async fn logout(mut ctx: Ctx) -> Response<Body> {
+    let entry = ctx.entry().await;
+    let everywhere = ctx.request.path() == "/logout/everywhere";
+    if entry.is_somebody() {
+        if let Err(refused) = ctx.guarded_post(&entry).await {
+            return refused;
+        }
+        let ended = if everywhere {
+            ctx.app.store().delete_sessions().await.map(Some)
+        } else if let Entry::Session(hash) = entry {
+            ctx.app.store().delete_session(hash).await.map(|()| None)
+        } else {
+            Ok(None)
+        };
+        match ended {
+            Ok(Some(count)) => tracing::info!(count, "log out everywhere: every session ended"),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not end the session");
+                return reply::text(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the session could not be ended",
+                );
+            }
+        }
+    } else if !ctx.same_origin() {
         return Ctx::refuse_origin();
-    }
-    if let Entry::Session(hash) = ctx.entry().await
-        && let Err(error) = ctx.app.store().delete_session(hash).await
-    {
-        tracing::warn!(%error, "could not end the session");
     }
     reply::with_cookie(
         reply::redirect(&ctx.at("/login")),

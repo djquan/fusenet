@@ -17,6 +17,7 @@
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
+use crate::http::auth::ct_eq;
 use crate::http::auth::password::hex;
 use crate::http::ctx::Entry;
 
@@ -46,6 +47,11 @@ fn mac(key: &str, who: &Entry) -> Option<Hmac<Sha256>> {
 /// The token of a page for `who`, or `None` for a visitor who is nobody or a server with no key.
 pub fn token(key: &str, who: &Entry) -> Option<String> {
     mac(key, who).map(|mac| hex(&mac.finalize().into_bytes()))
+}
+
+/// Whether `offered` is the token of `who`, compared in constant time.
+pub fn accepts(key: &str, who: &Entry, offered: &str) -> bool {
+    token(key, who).is_some_and(|expected| ct_eq(expected.as_bytes(), offered.trim().as_bytes()))
 }
 
 #[cfg(test)]
@@ -88,8 +94,52 @@ mod tests {
     }
 
     #[test]
-    fn nobody_and_a_server_with_no_key_have_no_token() {
+    fn each_visitor_can_use_their_own_token_and_no_other_visitors() {
+        let who = [
+            session(1),
+            session(2),
+            Entry::Bypass,
+            Entry::External("alice".into()),
+            Entry::External("bob".into()),
+        ];
+        for (n, one) in who.iter().enumerate() {
+            let token = token(KEY, one).unwrap();
+            for (m, other) in who.iter().enumerate() {
+                assert_eq!(accepts(KEY, other, &token), n == m, "{n} and {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn rotating_the_key_ends_every_token() {
+        let before = token(KEY, &session(1)).unwrap();
+        assert!(accepts(KEY, &session(1), &before));
+        assert!(!accepts(
+            "another key entirely, 32 chars!!",
+            &session(1),
+            &before
+        ));
+    }
+
+    #[test]
+    fn nobody_and_a_server_with_no_key_have_no_token_and_a_wrong_or_empty_one_is_refused() {
         assert_eq!(token(KEY, &Entry::Nobody), None);
         assert_eq!(token("", &session(1)), None);
+        assert!(!accepts("", &session(1), ""));
+        assert!(!accepts(KEY, &Entry::Nobody, ""));
+        let right = token(KEY, &session(1)).unwrap();
+        for wrong in [
+            "",
+            "x",
+            &right[..63],
+            &format!("{right}0"),
+            &right.to_uppercase(),
+        ] {
+            assert!(!accepts(KEY, &session(1), wrong), "{wrong}");
+        }
+        assert!(
+            accepts(KEY, &session(1), &format!(" {right}\n")),
+            "framing space is not part of it"
+        );
     }
 }

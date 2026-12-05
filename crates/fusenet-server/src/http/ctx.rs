@@ -14,7 +14,7 @@ use super::auth::proxy::Client;
 use super::auth::session::{self, Standing};
 use super::reply;
 use super::router::Routed;
-use super::ui::Chrome;
+use super::ui::{Chrome, csrf};
 use crate::app::AppState;
 use crate::domain::Timestamp;
 use crate::settings::Snapshot;
@@ -263,6 +263,52 @@ impl Ctx {
         response
     }
 
+    /// Whether the request's body is a urlencoded form.
+    fn is_urlencoded(&self) -> bool {
+        self.header(header::CONTENT_TYPE.as_str())
+            .is_some_and(|value| {
+                value.split(';').next().is_some_and(|kind| {
+                    kind.trim()
+                        .eq_ignore_ascii_case("application/x-www-form-urlencoded")
+                })
+            })
+    }
+
+    /// The 403 for a state change that carries no token of its visitor.
+    pub fn refuse_token() -> Response<Body> {
+        reply::text(
+            StatusCode::FORBIDDEN,
+            "this page is out of date or did not come from this site: reload it and try again",
+        )
+    }
+
+    /// The gate of every state change a visitor makes through the UI: the request came from
+    /// this site's own page (`Origin` or `Referer`), and it carries `who`'s CSRF token, in the
+    /// `X-CSRF-Token` header, which htmx adds to each request, or in a form's `csrf` field.
+    /// Returns the form's fields, or none when the body is no form. A call by key never comes
+    /// here: it carries no cookie to ride on.
+    pub async fn guarded_post(
+        &mut self,
+        who: &Entry,
+    ) -> Result<Vec<(String, String)>, Response<Body>> {
+        if !self.same_origin() {
+            return Err(Self::refuse_origin());
+        }
+        let fields = if self.is_urlencoded() {
+            self.form().await?
+        } else {
+            Vec::new()
+        };
+        let offered = self
+            .header("x-csrf-token")
+            .unwrap_or_else(|| field(&fields, "csrf"));
+        if csrf::accepts(self.snap.keys.api_key(), who, offered) {
+            Ok(fields)
+        } else {
+            Err(Self::refuse_token())
+        }
+    }
+
     /// The fields of a urlencoded form body: at most 64 KiB, in at most 10 seconds.
     pub async fn form(&mut self) -> Result<Vec<(String, String)>, Response<Body>> {
         let declared = self
@@ -274,15 +320,7 @@ impl Ctx {
                 "the form is too large",
             ));
         }
-        let urlencoded = self
-            .header(header::CONTENT_TYPE.as_str())
-            .is_some_and(|value| {
-                value.split(';').next().is_some_and(|kind| {
-                    kind.trim()
-                        .eq_ignore_ascii_case("application/x-www-form-urlencoded")
-                })
-            });
-        if !urlencoded {
+        if !self.is_urlencoded() {
             return Err(reply::text(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "send the form as application/x-www-form-urlencoded",

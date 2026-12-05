@@ -5,12 +5,12 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use serde_json::json;
 
-use super::ctx::{Ctx, Entry};
+use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::reply;
 use crate::app::AppState;
 
-pub async fn handle(ctx: Ctx) -> Response<Body> {
+pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     let by_key = ctx.request.presented == Presented::Key(KeyLevel::Full);
     if !by_key {
         if let Some(refused) = ctx.refuse_host() {
@@ -24,8 +24,10 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
             );
             return reply::json(StatusCode::UNAUTHORIZED, &json!({"error": "unauthorized"}));
         }
-        if ctx.is_post() && !matches!(entry, Entry::Nobody) && !ctx.same_origin() {
-            return Ctx::refuse_origin();
+        if ctx.is_post()
+            && let Err(refused) = ctx.guarded_post(&entry).await
+        {
+            return refused;
         }
     }
     match (ctx.request.path(), ctx.is_post()) {
