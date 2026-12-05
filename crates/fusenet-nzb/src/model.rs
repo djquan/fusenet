@@ -70,9 +70,9 @@ pub const MAX_SEGMENT_BYTES: u64 = 32 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub number: SegmentNumber,
-    /// Encoded article size, from 1 to [`MAX_SEGMENT_BYTES`]. Sizes buffers, deadlines and
-    /// progress, never a file offset. When the NZB's `bytes` is broken this is an estimate, see
-    /// [`Warning::EstimatedBytes`].
+    /// Encoded article size, from 1 to [`MAX_SEGMENT_BYTES`]. Sizes deadlines, rate limiting,
+    /// progress and disk-space estimates, never a buffer or a file offset. When the NZB's
+    /// `bytes` is broken this is an estimate, see [`Warning::EstimatedBytes`].
     pub bytes: u64,
     /// `bytes` is an estimate, and no bound on the article's size.
     pub bytes_estimated: bool,
