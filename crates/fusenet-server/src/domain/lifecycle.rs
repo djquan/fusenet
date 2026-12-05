@@ -165,6 +165,15 @@ impl JobRow {
         }
     }
 
+    /// Active to waiting: the dispatcher stopped the engine's job and kept its work, because its
+    /// user paused it or a job of a higher priority took the slot. The dispatcher commits this
+    /// before it asks the engine to suspend. `bytes_done` is what the job had fetched, and never
+    /// less than the row says. Strikes, place and pause are kept.
+    pub fn suspend(&mut self, bytes_done: u64) -> Move {
+        let _ = bytes_done;
+        Err(self.wrong("an active job the engine is running"))
+    }
+
     /// Held to waiting, in the position the job had. Strikes are kept: the next stop adds to them.
     pub fn release(&mut self) -> Move {
         if !matches!(self.state(), Some(QueueState::Held(_))) {

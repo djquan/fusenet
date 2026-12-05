@@ -24,6 +24,7 @@ enum Step {
     Fetched,
     FetchAgain,
     Submit,
+    Suspend,
     Hold,
     Release,
     RecordProgress,
@@ -38,10 +39,11 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Fetched,
         Self::FetchAgain,
         Self::Submit,
+        Self::Suspend,
         Self::Hold,
         Self::Release,
         Self::RecordProgress,
@@ -75,6 +77,7 @@ impl Step {
             }
             Self::FetchAgain => store.fetch_again(id, at(900)).await,
             Self::Submit => store.submit(id, at(20)).await,
+            Self::Suspend => store.suspend(id, 7).await,
             Self::Hold => store.hold(id, servers_hold(), progress(5, 1)).await,
             Self::Release => store.release(id).await,
             Self::RecordProgress => store.record_progress(id, progress(6, 2)).await,
@@ -110,7 +113,7 @@ impl Step {
             Self::Hold => matches!(stage, Waiting | PausedWaiting | Active) || held,
             Self::Release => held,
             Self::RecordProgress => unfinished && stage != Grabbing,
-            Self::BeginMoving => stage == Active,
+            Self::Suspend | Self::BeginMoving => stage == Active,
             Self::Complete => stage == Moving,
             Self::Fail | Self::SetPaused | Self::SetPriority | Self::MoveJob => unfinished,
             Self::Retarget => unfinished && !matches!(stage, Grabbing | Moving),
@@ -685,6 +688,56 @@ async fn the_job_and_its_stage_survive_a_restart() {
     for row in expected {
         assert_eq!(read(&store, &row.nzo_id).await, row);
     }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_suspended_job_is_waiting_in_its_place_with_its_bytes_and_a_restart_keeps_it_so() {
+    let dir = TempDir::new("lifecycle-suspend");
+    let store = open(&dir);
+    let first = reach(&store, 1, Stage::Waiting).await;
+    let running = reach(&store, 2, Stage::Active).await;
+    let third = reach(&store, 3, Stage::Waiting).await;
+    store.set_paused(&running, true).await.unwrap();
+    let before = read(&store, &running).await;
+    assert_eq!(before.kind(), PhaseKind::Active);
+
+    store.suspend(&running, 123_456).await.unwrap();
+    let after = read(&store, &running).await;
+    assert_eq!(after.kind(), PhaseKind::Waiting);
+    assert_eq!(after.bytes_done, 123_456);
+    assert!(after.paused, "the pause that asked for it is kept");
+    assert_eq!(after.first_submit, before.first_submit);
+    assert_eq!(
+        (after.priority, after.position, after.strikes),
+        (before.priority, before.position, before.strikes)
+    );
+    let queue: Vec<NzoId> = store
+        .queue(0, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.nzo_id)
+        .collect();
+    assert_eq!(queue.len(), 3);
+    assert_eq!(
+        store.queue_index(&running).await.unwrap(),
+        queue.iter().position(|id| *id == running).unwrap() as u64,
+        "the job keeps its place in the queue"
+    );
+    assert!(queue.contains(&first) && queue.contains(&third));
+    let refused = store.submit(&running, at(40)).await.unwrap_err();
+    assert!(
+        matches!(refused, StoreError::JobMoved { .. }),
+        "a paused job is not submitted: {refused:?}"
+    );
+
+    store.shutdown().await.unwrap();
+    let store = open(&dir);
+    assert_eq!(read(&store, &running).await, after);
+    store.set_paused(&running, false).await.unwrap();
+    store.submit(&running, at(50)).await.unwrap();
+    assert_eq!(read(&store, &running).await.kind(), PhaseKind::Active);
     store.shutdown().await.unwrap();
 }
 
