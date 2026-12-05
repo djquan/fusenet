@@ -1,19 +1,63 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists.
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton. The [server](#the-server) runs, with auth, a first run and `/setup`, and takes no jobs. [The HTTP layer](#the-http-layer) and [the store](#store) are below it.
 
-## What exists
+## The server
 
-The HTTP layer of the M2 skeleton: a bounded accept loop, and a router that applies the plan's dispatch table and the rule for reading an `/api` request. No handler is behind it yet, and there is no auth and no `run`. The [store](#store) is below.
+`fusenet_server::run(ServeOptions)` is `fusenet serve`. The startup order is the plan's:
+
+```mermaid
+flowchart TB
+  p["config path rule"] --> l["lock the data dir"]
+  l --> c["open the config, or make it with its keys"]
+  c --> s["open the store, sweep nzb/tmp"]
+  s --> b["bind the listener"]
+  b --> m["meta: clean_exit 0, boot_id"]
+  m --> live["live settings, engine if a server is enabled"]
+  live --> w["config writer thread"]
+  w --> seed["seed tv, movies, music once"]
+  seed --> t["setup token while no password is set"]
+  t --> serve["accept loop, router, handlers"]
+  serve -->|"SIGTERM, SIGINT"| stop["stop listening, engine.shutdown 8 s, clean_exit 1, store"]
+  serve -->|"SIGHUP, POST /native/v1/reload"| reload["reread the config"]
+```
+
+| Module | Owns |
+| --- | --- |
+| `serve.rs` | `run`, `ServeOptions`, `ServeError`, the signals, the stop |
+| `settings.rs` | `Live`: the snapshot every request reads (keys, password hash, `Host` list), the engine slot (`EngineSlot`, a `watch` that holds the one `Engine` once an enabled server exists), live apply of a changed file, the default categories |
+| `config_writer.rs` | `ConfigWriter`: one thread that owns the `ConfigFile`. Every edit, reload and secret store runs on it, one at a time, and is applied to `Live` before the caller hears of it. A key or password change ends every session |
+| `app.rs` | `AppState`: what a handler reaches (settings, store, writer, hasher, the login limits) |
+| `redact.rs`, `logging.rs` | The secret-value set and the name rules (`apikey=`, `password=`, ...) that every log line passes through; the log on stderr and in `logs/fusenet.log`; `Logs::announce`, the one way to print a line unredacted (the setup token) |
+| `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
+| `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check), the answer of each route of the table, the pages (askama templates in `templates/`), the request log |
+| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, and the blocking request that tells a running server to reload |
+| `crash.rs` | `crash_point!`, from the `crash-points` feature |
+
+Decisions the plan left open:
+
+- **Live apply.** `[web]` keys, `password_hash`, `auth`, `allowed_hosts`, `trusted_proxies`, `local_networks` and `auth_header` apply at once, because each request reads the `Live` snapshot (an `RwLock<Arc<Snapshot>>`). `listen`, `url_base` and `data_dir` apply after a restart, as HP15 says, so the router keeps the `url_base` it was built with. The first enabled `[[server]]` builds the engine into the slot; a later change to the servers, `work_dir` or `rate_limit` is saved and `Live::restart_pending` is true (`/native/v1/status` shows it) until the file matches what the engine was built with.
+- **No password, `auth = external`.** A request through a trusted proxy that names a user in `auth_header` reaches the UI with no password set. Every other request goes to `/setup`.
+- **Setup.** The news server is optional on the page (an empty host saves none). A config file that cannot be replaced still takes the password, in `secrets.toml`; the server and folders are then not saved, and a log line and a `warning` row say so.
+- **A Host with a dot.** The machine's name is the kernel's hostname (`/proc/sys/kernel/hostname`) and `$HOSTNAME`. A fully qualified name the kernel does not know goes in `allowed_hosts`.
+- **Cross-site posts.** `/login`, `/logout`, `/setup` and a session's `POST /native/v1/*` need an `Origin` (or `Referer`) that names the host. A request with neither passes: it is not a browser's cross-site post. A call by key is exempt.
+- **Passwords** need 8 characters, here and in `fusenet auth set-password`.
+- **`--listen`** overrides `[web] listen` for one run, and a first run writes it into the file it makes.
+
+### Handing the SABnzbd API over
+
+`http/minimal_sab.rs` answers `mode=version` and `mode=auth` and the key check of every other mode, and says "not implemented" past it. It is a stand-in: `http/handlers.rs` calls `minimal_sab::respond(app, mode, key, presented)` in one place (`sab`). `http/sab/`'s mapping functions replace that call and the module, and take the key level from `Routed::presented`.
+
+## The HTTP layer
 
 | Item | Role |
 | --- | --- |
 | `http::accept::serve(acceptor, service, limits, exempt, shutdown)` | The accept loop of HP8. Closes a connection that idles 60 s, takes 10 s over a request head, or is the 33rd from its address; at 256 connections it closes the idlest one with no request in flight from the busiest address. Stops listening when `shutdown` resolves, and lets requests in flight finish |
 | `Acceptor`, `Serve` | The loop is generic over where connections come from (a `TcpListener`, or a test's wrapper) and over what answers them. `Serve::serve` gets the peer's address, which no header can carry |
-| `http::router::Router::new(config, credentials, handlers)` | The dispatch table over `Serve`. `RouterConfig` holds the `UrlBase`, the directory file parts stream to, and `BodyLimits` |
+| `http::router::Router::new(config, credentials, handlers)` | The dispatch table over `Serve`. `RouterConfig` holds the `fusenet_config::UrlBase`, the directory file parts stream to, and `BodyLimits` |
 | `Handlers::handle(route, routed)` | The one entry point behind the router. A `Route` is a row of the table (`Sab`, `Aggregate`, `Download(IndexerId)`, `ProwlarrV1`, `Ui`, ...); a `Routed` holds the peer, the request head, the merged `Params`, what the caller `Presented`, the staged `files` and the unread `body`. `Unimplemented` answers every route with a 404, until the real handlers replace it |
 | `Credentials::level(key, source)` | The router's only question to auth: is this key valid where it was shown, and at what `KeyLevel` (`Full`, `Nzb`, `Feed`) |
-| `UrlBase::new` | Validates `url_base` (a free first segment, no number, plain characters). The reserved names come from the table: `reserved_bases()` |
+| `fusenet_config::UrlBase` | Validates `url_base`. Its reserved names are `RESERVED_URL_BASES`, and a test holds that list to the first segments of the router's table |
 | `http::body::ApiReader`, `StagedFile` | The body rule. A file part streams to a file of mode 0600 in the upload directory, synced, and is removed when its `StagedFile` drops unless a handler calls `keep` |
 
 The router answers two things itself: `GET /ping`, and row 4 (an `/api` request with no `mode` and no `t`, which SABnzbd 4.5.4 answers with `{"status":false,"error":"not implemented"}`). Everything else goes to `Handlers::handle`.
@@ -39,11 +83,14 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 - `tests/body.rs` pushes 50 MiB bodies of every shape through the rule and checks the answer, the bytes the server read from the socket (under 128 KiB when it refuses), and that no staged file is left. It also covers where a key has to be, the four slots, and the stall clock.
 - `tests/memory.rs` reads the peak resident set: a 50 MiB file part streams in a few MiB, an endless part header is not held, and with the pre-key cap off it is.
 - `tests/shape.rs` and `tests/harness.rs` test the harness itself. The shape comparator (`tests/support/shape.rs`) is what the SABnzbd conformance tests will use: 150 of 150 recorded answers match themselves, and no single mutation that changes a type tree gets by.
+- `tests/config_writer.rs` runs the config writer against real files, a store and the live settings: 32 concurrent edits all land with the comments kept, an invalid edit changes nothing, a file changed behind its back is refused until reloaded, a key or password change ends the sessions, and the first enabled server builds the engine.
+- `tests/sessions.rs` covers the store's session, meta-delete and warning commands. `tests/crash_points.rs` (feature `crash-points`) aborts a child at each of the store's three crash points and reads the end state.
+- `fusenet-cli`'s `tests/serve*.rs` run the whole server as a process; the README of `fusenet-cli` lists them.
 - Unit tests in `src/http/` cover the credential grid, the table's matching and `UrlBase`, and, on a body that arrives chunk by chunk, that the rule pulls at most 64 KiB and one chunk before a key.
 
 ## Plugging in
 
-The real handlers attach without a change to the router: the app state implements `Handlers`, a `Credentials` reads the settings' keys, `UrlBase::new` takes `[web] url_base`, and the store's `nzb/tmp/` is the upload directory. `accept::serve` takes the listener `run` has bound. A handler that reads `Routed::body` (any route but `/api`) must bound what it reads: the router reads only `/api` bodies.
+The handlers attach without a change to the router: `AppState` implements `Handlers` and `Credentials` (it reads the live keys), `[web] url_base` is the `UrlBase`, and the store's `nzb/tmp/` is the upload directory. `accept::serve` takes the listener `run` has bound, with the router inside `http::logged::Logged`. A handler that reads `Routed::body` (any route but `/api`) must bound what it reads: the router reads only `/api` bodies, and `Ctx::form` reads a form's at most 64 KiB in at most 10 seconds.
 
 ## Store
 
@@ -73,7 +120,10 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::stage(bytes)` | Writes a decompressed, validated NZB to `nzb/tmp/` and syncs it. Returns a `StagedNzb` that knows its content id (`JobId`). Dropping one that was never added deletes the file |
 | `Store::add_job(NewJob)` | The writer publishes the file, syncs `nzb/`, commits the row, then answers. A taken id is `StoreError::DuplicateNzoId`: make a new `NzoId` and add again |
 | `Store::job(&NzoId)`, `Store::queue(start, limit)` | A job, and the jobs that are not finished in dispatch order (priority, then position), as `StoredJob` |
-| `Store::meta(key)`, `Store::set_meta(key, value)` | The `meta` table, by `MetaKey` (`LinkSecret`, `BootId`, `CleanExit`, `CategoriesSeeded`, `SetupTokenHash`, and the rest of the plan's keys). The doc of `MetaKey` says each value's format |
+| `Store::meta(key)`, `Store::set_meta(key, value)` | The `meta` table, by `MetaKey` (`LinkSecret`, `BootId`, `CleanExit`, `CategoriesSeeded`, `SetupTokenHash`, `CredentialsDigest`, and the rest of the plan's keys). The doc of `MetaKey` says each value's format |
+| `Store::delete_meta(key)` | Removes a `meta` key |
+| `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |
+| `Store::add_warning(at, kind, text)` | A row of the `warning` table |
 | `Store::nzb_path(&JobId)` | Where the NZB of a job is |
 | `Store::stats()` | Transactions and commands the writer has run |
 | `Store::shutdown()` | Commits what was sent before it, closes the database, releases the lock, answers. Later writes get `StoreError::Closed` |
@@ -114,7 +164,7 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- The `crash-points` of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety) (`after_tmp_write`, `after_nzb_rename`, `after_add_commit`) wait for `crash.rs`.
+- The crash points after the add (`after_first_submit_commit` and the rest of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety)) come with the dispatcher. `after_tmp_write`, `after_nzb_rename` and `after_add_commit` exist.
 - The hourly prune of `nzb/` and of old `release`, `indexer_event` and `warning` rows.
 - Commands for the other tables: holds and outcomes on `job`, `release`, `grab`, `session`, and so on. The schema has them all.
 - S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
