@@ -1,0 +1,445 @@
+//! Who may reach which address: HP12's opt-in table as one value, [`Access`], and the two places
+//! it is asked. A URL whose host is an address is checked before the request and at every
+//! redirect (hyper-util connects to an address without asking the resolver), and a name goes
+//! through [`Resolver`], which hands the connector only addresses that passed.
+
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use fusenet_config::HostPattern;
+use reqwest::Url;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+
+use super::Purpose;
+use super::address::{Class, classify, host_address};
+
+/// The setting that would let a call reach a private address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// `allow_private` of an `[[indexer]]`.
+    IndexerAllowPrivate,
+    /// `addurl_allowed_hosts` under `[downloads]`.
+    AddUrlAllowedHosts,
+}
+
+impl Setting {
+    /// The key as the config file spells it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::IndexerAllowPrivate => "allow_private",
+            Self::AddUrlAllowedHosts => "addurl_allowed_hosts",
+        }
+    }
+}
+
+/// Why a call was not made. The call never reached the network.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The URL is not `http` or `https`.
+    Scheme {
+        /// The scheme the URL had.
+        scheme: String,
+    },
+    /// The address is in a range nobody may reach.
+    Never {
+        /// The host of the URL, without brackets.
+        host: String,
+        /// The address it is or resolved to.
+        address: IpAddr,
+    },
+    /// The address is private, and nothing allows it.
+    Private {
+        /// The host of the URL, without brackets.
+        host: String,
+        /// The address it is or resolved to.
+        address: IpAddr,
+        /// The setting that would allow it.
+        setting: Setting,
+    },
+}
+
+impl Refusal {
+    /// The setting to change to make the call possible, if there is one.
+    pub fn setting(&self) -> Option<Setting> {
+        match self {
+            Self::Private { setting, .. } => Some(*setting),
+            Self::Scheme { .. } | Self::Never { .. } => None,
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Scheme { scheme } => {
+                write!(
+                    f,
+                    "`{scheme}` is not http or https, the only schemes fetched"
+                )
+            }
+            Self::Never { host, address } => write!(
+                f,
+                "{} is an address that is never reached (link-local, multicast, reserved or \
+                 documentation), and no setting allows it",
+                subject(host, *address)
+            ),
+            Self::Private {
+                host,
+                address,
+                setting: Setting::IndexerAllowPrivate,
+            } => write!(
+                f,
+                "{} is a private address: set allow_private = true on this indexer to reach it",
+                subject(host, *address)
+            ),
+            Self::Private {
+                host,
+                address,
+                setting: Setting::AddUrlAllowedHosts,
+            } => write!(
+                f,
+                "{} is a private address: add {host} to addurl_allowed_hosts under [downloads] \
+                 to fetch from it with the NZB key",
+                subject(host, *address)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+/// `127.0.0.1` for an address written as one, `nas.lan (192.168.1.9)` for a name.
+fn subject(host: &str, address: IpAddr) -> String {
+    if host.parse::<IpAddr>() == Ok(address) {
+        address.to_string()
+    } else {
+        format!("{host} ({address})")
+    }
+}
+
+/// Whether a kind of call may reach a private address: HP12's opt-in table, one row each.
+#[derive(Debug, Clone)]
+pub(super) enum Access {
+    /// No. The setting is the one a refusal names.
+    Deny(Setting),
+    /// Any.
+    Allow,
+    /// Those of a host the list names, which is `addurl_allowed_hosts`.
+    AllowListed(Arc<[HostPattern]>),
+}
+
+impl Access {
+    pub(super) fn new(purpose: &Purpose) -> Self {
+        match purpose {
+            Purpose::Indexer {
+                allow_private: false,
+            } => Self::Deny(Setting::IndexerAllowPrivate),
+            Purpose::Indexer {
+                allow_private: true,
+            }
+            | Purpose::App
+            | Purpose::AddUrlFullKey => Self::Allow,
+            Purpose::AddUrlNzbKey { allowed_hosts } => {
+                Self::AllowListed(allowed_hosts.as_slice().into())
+            }
+        }
+    }
+
+    /// Whether a connection to `address`, reached through `host`, may be made.
+    fn judge(&self, host: &str, address: IpAddr) -> Result<(), Refusal> {
+        let host = host.trim_end_matches('.');
+        let private = |setting| {
+            Err(Refusal::Private {
+                host: host.to_owned(),
+                address,
+                setting,
+            })
+        };
+        match classify(address) {
+            Class::Public => Ok(()),
+            Class::Never => Err(Refusal::Never {
+                host: host.to_owned(),
+                address,
+            }),
+            Class::Private => match self {
+                Self::Allow => Ok(()),
+                Self::AllowListed(patterns)
+                    if patterns.iter().any(|pattern| pattern.matches(host)) =>
+                {
+                    Ok(())
+                }
+                Self::AllowListed(_) => private(Setting::AddUrlAllowedHosts),
+                Self::Deny(setting) => private(*setting),
+            },
+        }
+    }
+
+    /// What can be known about `url` without resolving anything: its scheme, and its host when
+    /// that is an address.
+    pub(super) fn check_url(&self, url: &Url) -> Result<(), Refusal> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(Refusal::Scheme {
+                scheme: url.scheme().to_owned(),
+            });
+        }
+        match host_address(url) {
+            Some(address) => self.judge(&address.to_string(), address),
+            None => Ok(()),
+        }
+    }
+
+    /// The addresses of `found`, a name's answer, that may be connected to. A name that answers
+    /// with some addresses that may not be reached keeps the others, and one with none left
+    /// is refused for the first it had to drop.
+    pub(super) fn check_resolved(
+        &self,
+        host: &str,
+        found: Vec<SocketAddr>,
+    ) -> Result<Vec<SocketAddr>, Refusal> {
+        let mut first_refusal = None;
+        let reachable: Vec<SocketAddr> = found
+            .into_iter()
+            .filter(|socket| match self.judge(host, socket.ip()) {
+                Ok(()) => true,
+                Err(refusal) => {
+                    first_refusal.get_or_insert(refusal);
+                    false
+                }
+            })
+            .collect();
+        match first_refusal {
+            Some(refusal) if reachable.is_empty() => Err(refusal),
+            _ => Ok(reachable),
+        }
+    }
+}
+
+/// The resolver of the client: the system's, then [`Access::check_resolved`], so the connector
+/// gets only addresses that passed. It connects to those same addresses, so a second answer from
+/// DNS cannot take the place of one that was checked.
+pub(super) struct Resolver {
+    pub(super) access: Access,
+}
+
+impl Resolve for Resolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let access = self.access.clone();
+        Box::pin(async move {
+            let host = name.as_str().to_owned();
+            let found: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let reachable = access.check_resolved(&host, found)?;
+            Ok(Box::new(reachable.into_iter()) as Addrs)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn socket(text: &str) -> SocketAddr {
+        SocketAddr::new(text.parse().unwrap(), 0)
+    }
+
+    fn sockets(texts: &[&str]) -> Vec<SocketAddr> {
+        texts.iter().map(|text| socket(text)).collect()
+    }
+
+    fn listed(names: &[&str]) -> Access {
+        Access::new(&Purpose::AddUrlNzbKey {
+            allowed_hosts: names.iter().map(|name| name.parse().unwrap()).collect(),
+        })
+    }
+
+    fn indexer(allow_private: bool) -> Access {
+        Access::new(&Purpose::Indexer { allow_private })
+    }
+
+    #[test]
+    fn a_name_that_resolves_to_public_addresses_passes_for_every_purpose() {
+        let found = sockets(&["93.184.216.34", "2606:2800:220:1::1"]);
+        for access in [
+            indexer(false),
+            indexer(true),
+            listed(&[]),
+            Access::new(&Purpose::App),
+            Access::new(&Purpose::AddUrlFullKey),
+        ] {
+            assert_eq!(
+                access.check_resolved("example.com", found.clone()),
+                Ok(found.clone())
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_is_judged_by_its_own_spelling_and_not_by_the_address_it_resolves_to() {
+        let found = sockets(&["192.168.1.9"]);
+        let access = listed(&["nas.lan"]);
+        for name in ["nas.lan", "NAS.LAN", "nas.lan."] {
+            assert_eq!(
+                access.check_resolved(name, found.clone()),
+                Ok(found.clone()),
+                "{name}"
+            );
+        }
+        for name in ["other.lan", "192.168.1.9", "nas.lan.evil.example"] {
+            assert!(
+                matches!(
+                    access.check_resolved(name, found.clone()),
+                    Err(Refusal::Private {
+                        setting: Setting::AddUrlAllowedHosts,
+                        ..
+                    })
+                ),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_indexer_without_the_opt_in_is_refused_for_the_setting_of_an_indexer() {
+        let refusal = indexer(false)
+            .check_resolved("nas.lan", sockets(&["10.0.0.5"]))
+            .unwrap_err();
+        assert_eq!(
+            refusal,
+            Refusal::Private {
+                host: "nas.lan".into(),
+                address: "10.0.0.5".parse().unwrap(),
+                setting: Setting::IndexerAllowPrivate
+            }
+        );
+        assert!(
+            refusal.to_string().contains("nas.lan (10.0.0.5)"),
+            "{refusal}"
+        );
+        assert_eq!(
+            indexer(true).check_resolved("nas.lan", sockets(&["10.0.0.5"])),
+            Ok(sockets(&["10.0.0.5"]))
+        );
+    }
+
+    #[test]
+    fn only_the_checked_addresses_of_a_mixed_answer_are_handed_to_the_connector() {
+        // An attacker's name that answers with one address of its own and one of the target's.
+        let found = sockets(&[
+            "127.0.0.1",
+            "93.184.216.34",
+            "169.254.169.254",
+            "::1",
+            "2606:2800:220:1::1",
+        ]);
+        assert_eq!(
+            indexer(false).check_resolved("attacker.example", found.clone()),
+            Ok(sockets(&["93.184.216.34", "2606:2800:220:1::1"]))
+        );
+        assert_eq!(
+            indexer(true).check_resolved("attacker.example", found),
+            Ok(sockets(&[
+                "127.0.0.1",
+                "93.184.216.34",
+                "::1",
+                "2606:2800:220:1::1"
+            ]))
+        );
+    }
+
+    #[test]
+    fn a_name_with_no_checked_address_is_refused_for_the_first_it_dropped() {
+        let found = sockets(&["169.254.169.254", "10.0.0.1"]);
+        assert!(matches!(
+            indexer(false).check_resolved("x.example", found.clone()),
+            Err(Refusal::Never { .. })
+        ));
+        assert!(matches!(
+            indexer(false).check_resolved("x.example", sockets(&["10.0.0.1", "169.254.169.254"])),
+            Err(Refusal::Private { .. })
+        ));
+        assert_eq!(
+            indexer(false).check_resolved("x.example", Vec::new()),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn the_list_never_opens_a_never_address() {
+        let access = listed(&["metadata.example"]);
+        assert!(matches!(
+            access.check_resolved("metadata.example", sockets(&["169.254.169.254"])),
+            Err(Refusal::Never { .. })
+        ));
+    }
+
+    async fn resolve(access: &Access, host: &str) -> Result<Vec<SocketAddr>, String> {
+        let resolver = Resolver {
+            access: access.clone(),
+        };
+        let name: Name = host.parse().unwrap();
+        resolver
+            .resolve(name)
+            .await
+            .map(|addresses| addresses.collect())
+            .map_err(|error| error.to_string())
+    }
+
+    #[tokio::test]
+    async fn the_resolver_refuses_a_numeric_host_the_way_getaddrinfo_reads_it() {
+        // The URL parser has already turned these into `127.0.0.1` by the time a request is made.
+        // Were a name like this to reach the resolver anyway, the system would read it as an
+        // address, and the answer is classified like any other.
+        for host in [
+            "localhost",
+            "2130706433",
+            "0x7f.1",
+            "0177.0.0.1",
+            "127.1",
+            "127.0.0.1",
+        ] {
+            match resolve(&indexer(false), host).await {
+                Err(error) => assert!(
+                    error.contains("private")
+                        || error.contains("lookup")
+                        || error.contains("resolve"),
+                    "{host}: {error}"
+                ),
+                Ok(addresses) => panic!("{host} gave {addresses:?}"),
+            }
+            if let Ok(addresses) = resolve(&indexer(true), host).await {
+                assert!(
+                    addresses.iter().all(|socket| socket.ip().is_loopback()),
+                    "{host}: {addresses:?}"
+                );
+            }
+        }
+        // `localhost` is the one name every machine has.
+        assert!(resolve(&indexer(true), "localhost").await.is_ok());
+        let error = resolve(&indexer(false), "localhost").await.unwrap_err();
+        assert!(error.contains("allow_private"), "{error}");
+    }
+
+    #[test]
+    fn a_literal_is_checked_before_any_name_is_resolved() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        assert_eq!(
+            indexer(false).check_url(&url("http://example.com/")),
+            Ok(())
+        );
+        assert_eq!(indexer(false).check_url(&url("http://8.8.8.8/")), Ok(()));
+        assert_eq!(indexer(true).check_url(&url("http://[::1]:8080/")), Ok(()));
+        assert!(matches!(
+            indexer(false).check_url(&url("http://[::1]/")),
+            Err(Refusal::Private { host, .. }) if host == "::1"
+        ));
+        assert_eq!(
+            listed(&["127.0.0.1"]).check_url(&url("http://127.0.0.1/")),
+            Ok(())
+        );
+        assert!(matches!(
+            indexer(true).check_url(&url("ftp://example.com/")),
+            Err(Refusal::Scheme { scheme }) if scheme == "ftp"
+        ));
+    }
+}

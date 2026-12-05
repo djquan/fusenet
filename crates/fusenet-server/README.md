@@ -1,6 +1,6 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton. The [server](#the-server) runs, with auth, a first run and `/setup`, and takes no jobs. [The HTTP layer](#the-http-layer) and [the store](#store) are below it.
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton. The [server](#the-server) runs, with auth, a first run and `/setup`, and takes no jobs. [The HTTP layer](#the-http-layer) and [the store](#store) are below it. [The outbound client](#the-outbound-client) is the first piece of M3.
 
 ## The server
 
@@ -117,6 +117,64 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 | `format::{units, units_b, gib2, age}` | `to_units`, `"%.2f"` of GiB and `calc_age`, as `sabnzbd.misc` writes them |
 
 `get_config` answers the twelve pinned `misc` keys with the fixture's types, `categories` with `*` first (from the file when it has one), and `servers`, which is left out when there is none, as SABnzbd leaves it out. A keyword is matched exactly. A section it lacks is `{"config":{}}`.
+
+## The outbound client
+
+`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and the indexer client and the calls to apps will. Nothing else in the crate builds a `reqwest::Client`.
+
+```mermaid
+flowchart TB
+  call["Outbound::get / send(url, BodyCap)"] --> parse["parse the URL: http or https only"]
+  parse --> lit{"host is an address?"}
+  lit -->|"yes: hyper-util never asks the resolver"| judge["Access::judge: classify, then the Purpose's opt-in"]
+  lit -->|"no, a name"| res["Resolver: every answer classified, only checked addresses connected to"]
+  judge -->|"refused"| ref["Error::Refused(Refusal), no connection"]
+  res -->|"none left"| ref
+  judge --> req["request, no proxy, no Referer, no header a caller sets"]
+  res --> req
+  req -->|"3xx"| hop["redirect policy: at most 5 hops, each hop through the same two checks; none for an app"]
+  hop --> req
+  req --> body["body read in chunks, counted after decompression, stops at the BodyCap"]
+  body --> out["Reply { status, headers, body }"]
+```
+
+| Item | Role |
+| --- | --- |
+| `Outbound::new(purpose, redactor)`, `Outbound::with_timeouts(purpose, redactor, timeouts)` | A client for one `Purpose`. `Clone` shares its connections. Build a new one when a setting that feeds its `Purpose` changes |
+| `Outbound::get(url, cap)`, `Outbound::send(method, url, payload, cap)` | A call. `url` is text, parsed here, so `addurl`'s untrusted URL needs no parsing first. Any status is a `Reply`: a 429 and its `Retry-After` are the caller's to read |
+| `Purpose` | `Indexer { allow_private }`, `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
+| `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
+| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `Caps` 1 MiB, all counted after decompression |
+| `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut`, `Failed`. No variant holds a URL and every message has been through the redactor |
+| `classify(IpAddr) -> Class`, `host_address(&Url)` | The classifier: `Never`, `Private` or `Public`, after unwrapping an IPv4 address embedded in an IPv6 one, and the address a URL's host is (the URL parser has already read `2130706433`, `0x7f.1` and `0177.0.0.1` as `127.0.0.1`) |
+
+`address.rs` is the classifier, `access.rs` the opt-ins and the resolver, `body.rs` the caps and the gunzip.
+
+Decisions the plan left open:
+
+- **One client per purpose.** The resolver of a client holds its opt-in, so the opt-in cannot differ per request. An indexer's `allow_private` and the `addurl_allowed_hosts` list are inputs to building a client, and a reload builds a new one.
+- **`::` and `::1` are not unwrapped** as IPv4-compatible addresses, though they sit in `::/96`: the table lists them, and unwrapped they would be 0.0.0.0 and 0.0.0.1, which would make an app on `[::1]` unreachable.
+- **`64:ff9b:1::/48`** holds its IPv4 address as RFC 6052 section 2.2 lays it out for a /48 prefix (bits 48 to 63 and 72 to 87), and a test takes the RFC's own `192.0.2.33` vector. Ranges the plan's table does not name (`100::/64`, `2001:2::/48`, `3fff::/20`) are public.
+- **A name that answers with several addresses** keeps those that pass, and is refused only when none does, for the first it dropped. Every connection still goes to a checked address.
+- **`addurl_allowed_hosts` matches the host as the URL parser writes it**, in any case and without a final dot. `http://2130706433/` is `127.0.0.1`, so the list must hold `127.0.0.1`. Listing a name does not list the address it resolves to, and nothing in the list opens a `Never` address.
+- **A gzip NZB is told by its first two bytes**, not by a name or a header, and only for `BodyCap::Nzb`. Members are read one after another, as `gzip -d` does. `Content-Encoding: gzip` is undone for every cap, and both can apply (a `.nzb.gz` sent encoded), each held to the cap. A gzip file is held compressed (at most the cap) and then unzipped (at most the cap).
+- **Timeouts** are the plan's silence filled: 10 s to connect, 30 s with nothing read (also to the first byte), 10 minutes in all. `Timeouts` is public so a test can shorten them.
+- **An app's reply** is read under `BodyCap::Caps`, 1 MiB: the plan names no cap for it.
+- **A `Location` the HTTP layer cannot turn into a URL with a host** (`file:///x`, `data:...`) is never offered to the redirect policy, and the 3xx comes back as the `Reply`. Nothing was fetched from it.
+- **HTTP/1.1 only**, because the workspace's reqwest has no `http2`. The user agent is `fusenet/<version>`. The user name and password of a URL are not logged.
+- **One log line per call**: `debug` with the status and size, `warn` with the error. The URL in it is redacted by value and by name, with its user name, password and fragment dropped.
+
+### Tests
+
+- `tests/outbound_address.rs`: one test per row of HP12's class table, each with the addresses just outside the row, one per embedded-IPv4 form (mapped, compatible, NAT64 `/96` and `/48`, 6to4), and the spellings of `127.0.0.1` and `169.254.169.254` the URL parser reads.
+- `tests/outbound.rs` runs against real listeners (`tests/outbound_support/`, which counts connections, not only requests): an NZB-key `addurl` to `127.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `2130706433`, `0x7f.1`, `0177.0.0.1`, `localhost` and `0.0.0.0` is refused and the listener is never connected to, and the same spellings reach it with the full key. It also holds the opt-in table, a redirect to `169.254.169.254` however its `Location` is spelled, no `Referer` and the second hop's query being the `Location`'s, 5 hops and not 6, no redirect for an app, and a child process with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set that refuses and never contacts the proxy.
+- `tests/outbound_bodies.rs`: each cap at its last byte and one over, with a length and without; `.nzb.gz` and `Content-Encoding` both ways; a gigabyte of zeros as gzip stopping at the cap for each kind of body, an endless gzip stream the client walks away from, and a child that reads its own peak resident set (under 400 MiB over a 100 MiB cap, where decoding it whole is over a gigabyte); the idle and the total clock.
+- `tests/outbound_logs.rs`: every shape of failure, with keys in the path, in the query by value and by name, and in the user name, and no line logged and no error returned holds one.
+- Unit tests in `src/outbound/access.rs` cover the checks that need no socket: a mixed answer, a name judged by its own spelling, a list that does not open `Never`, and the resolver given a numeric host as `getaddrinfo` reads it.
+
+No test fetches a public name, because a test must not need the internet. The path (the system's answer, the checks, TLS, a redirect from one public host to another) was run by hand on 2026-12-04 against `example.com` and `github.com` for every `Purpose`, and answered 200, and 301 for an `App`.
+
+The fake-indexer bullets of HP12 (an item whose link points at a local listener, with `allow_private` off and on, and a key in `r=` and in a `/fetch/` path) wait for the indexer milestone: no indexer client exists yet to serve them. The two settings they would exercise are the `Purpose::Indexer` rows tested here.
 
 ## Plugging in
 

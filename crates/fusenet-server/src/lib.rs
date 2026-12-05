@@ -9,6 +9,7 @@ pub mod config_writer;
 pub mod domain;
 pub mod http;
 pub mod logging;
+pub mod outbound;
 pub mod redact;
 pub mod reload;
 pub mod serve;
