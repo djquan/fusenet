@@ -5,7 +5,6 @@
 use askama::Template;
 
 use super::model::{Controls, QueueState, Row, Structure};
-use crate::domain::NzoId;
 use crate::http::ui::Chrome;
 
 #[derive(Template)]
@@ -44,7 +43,6 @@ struct ControlsPiece<'a> {
 #[template(path = "queue_edit.html")]
 struct Edit<'a> {
     base: &'a str,
-    delete: &'a [NzoId],
     replace: Vec<&'a Row>,
     append: Vec<&'a Row>,
 }
@@ -81,18 +79,19 @@ pub fn controls(base: &str, controls: &Controls, oob: bool) -> String {
     })
 }
 
-/// The markup an `Edit` of the list is, or nothing when it is no edit.
+/// The markup an edit of the list is, or nothing when it is none. The jobs that left are no
+/// markup: the stream names them in a message of their own, and the script removes their rows.
 pub fn edit(base: &str, new: &QueueState, structure: &Structure) -> Option<String> {
     match structure {
         Structure::Same => None,
         Structure::Whole => Some(list(base, new)),
         Structure::Edit {
-            delete,
-            replace,
-            append,
+            replace, append, ..
+        } if replace.is_empty() && append.is_empty() => None,
+        Structure::Edit {
+            replace, append, ..
         } => Some(text(&Edit {
             base,
-            delete,
             replace: replace.iter().filter_map(|at| new.rows.get(*at)).collect(),
             append: append.iter().filter_map(|at| new.rows.get(*at)).collect(),
         })),
@@ -206,7 +205,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_deletes_by_id_replaces_in_place_and_appends_inside_the_list() {
+    fn an_edit_replaces_in_place_and_appends_inside_the_list_and_says_nothing_of_what_left() {
         let state = state_of(&["A", "B", "C"]);
         let gone = shapes::nzo(9);
         let markup = edit(
@@ -219,13 +218,21 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(markup.starts_with(&format!(
-            "<li id=\"job-{gone}\" hx-swap-oob=\"delete\"></li><li class=\"job"
-        )));
+        assert!(markup.starts_with("<li class=\"job"), "{markup}");
+        assert!(
+            !markup.contains(gone.as_str()),
+            "the ids that left are not markup: {markup}"
+        );
         assert!(markup.contains("hx-swap-oob=\"true\""));
         assert!(markup.ends_with("</li></div>"));
         assert!(markup.contains("<div hx-swap-oob=\"beforeend:#queue\"><li class=\"job"));
         assert_eq!(edit("", &state, &Structure::Same), None);
+        let only_deletes = Structure::Edit {
+            delete: vec![gone],
+            replace: vec![],
+            append: vec![],
+        };
+        assert_eq!(edit("", &state, &only_deletes), None, "nothing to swap");
     }
 
     #[test]

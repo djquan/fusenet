@@ -118,15 +118,18 @@
     }
   };
 
-  // The numbers are applied here, before htmx sees the message, and htmx is told not to swap
-  // it: a message that is not markup has nothing to swap, and the swap costs more than the write.
+  // The numbers, and the ids of the jobs that left, are applied here, before htmx sees the
+  // message, and htmx is told not to swap it: a message that is not markup has nothing to swap,
+  // and the swap costs more than the write. A row that is already gone is nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
-    if (event.detail.type !== 'numbers') return;
+    const { type, data } = event.detail;
+    if (type !== 'numbers' && type !== 'gone') return;
     event.preventDefault();
     try {
-      apply(JSON.parse(event.detail.data));
+      if (type === 'numbers') apply(JSON.parse(data));
+      else for (const id of JSON.parse(data)) document.getElementById(`job-${id}`)?.remove();
     } catch (error) {
-      console.error('a numbers message that does not parse', error);
+      console.error(`a ${type} message that does not parse`, error);
     }
   });
 

@@ -1,11 +1,12 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
 //! A stream starts with the whole queue (or, for a page that has the list it would send, only the
-//! numbers), then sends each frame the hub makes, and only what changed in it. Three kinds of event:
+//! numbers), then sends each frame the hub makes, and only what changed in it. Four kinds of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
-//! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to delete, replace and append | htmx swaps it in |
+//! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to replace and append | htmx swaps it in |
+//! | `gone` | JSON: the ids of the jobs that left | `app.js` removes their rows |
 //! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in |
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
 //!
@@ -30,8 +31,10 @@ use tokio::sync::watch;
 use tokio::time::{Instant, Interval, interval_at};
 
 use super::hub::Frame;
+use super::queue::model::Structure;
 use super::queue::view;
 use crate::app::AppState;
+use crate::domain::NzoId;
 use crate::http::ctx::{Ctx, Entry, lookup_session};
 
 /// How often a stream sends a comment when it has nothing else to say.
@@ -59,10 +62,25 @@ fn numbers_event(data: &Bytes) -> Bytes {
     event("numbers", &String::from_utf8_lossy(data))
 }
 
+/// The ids of the jobs that left the list, as the data of an event. The script removes their rows
+/// if they are still there; an htmx delete of a row that is already gone (the page's own Delete
+/// takes it away at once) is an error in the console.
+fn gone_event(structure: &Structure) -> Option<Bytes> {
+    let Structure::Edit { delete, .. } = structure else {
+        return None;
+    };
+    if delete.is_empty() {
+        return None;
+    }
+    let ids: Vec<&str> = delete.iter().map(NzoId::as_str).collect();
+    Some(event("gone", &serde_json::json!(ids).to_string()))
+}
+
 /// What a client that is at frame `last` is sent for `frame`.
 fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
     let mut out = VecDeque::new();
     if frame.prev == last {
+        out.extend(gone_event(&frame.delta.structure));
         if let Some(markup) = view::edit(base, &frame.state, &frame.delta.structure) {
             out.push_back(event("queue", &markup));
         }
