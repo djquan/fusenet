@@ -20,4 +20,6 @@ pub use phase::{
     FetchUrl, Fetched, Hold, HoldKind, LiveStage, Outcome, Phase, PostInput, PostStep, QueueState,
     ReleaseLink, Rename, Report, StageEntry,
 };
+#[cfg(test)]
+pub(crate) use row::shapes;
 pub use row::{JobColumns, JobRow, RowError, Unrepresentable};

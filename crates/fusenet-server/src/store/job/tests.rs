@@ -1,0 +1,174 @@
+use std::collections::BTreeSet;
+
+use rusqlite::Connection;
+
+use super::*;
+use crate::domain::shapes::{
+    completed, forbidden_by_the_parser_alone, forbidden_by_the_table, legal, waiting,
+};
+use crate::store::migrate::{MIGRATIONS, migrate};
+use crate::store::testing::TempDir;
+
+fn database(name: &str) -> (Connection, TempDir) {
+    let dir = TempDir::new(name);
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    migrate(&mut conn, MIGRATIONS, &dir.path().join("backups")).unwrap();
+    (conn, dir)
+}
+
+#[test]
+fn the_table_takes_every_stage_and_reads_it_back_as_the_same_job() {
+    let (conn, _dir) = database("job-stages");
+    for (what, row) in legal() {
+        conn.execute("DELETE FROM job", []).unwrap();
+        let columns = row.columns().unwrap();
+        insert_columns(&conn, &columns).unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(by_nzo_id(&conn, &row.nzo_id).unwrap(), Some(row), "{what}");
+    }
+}
+
+#[test]
+fn the_table_refuses_every_shape_the_parser_refuses_that_the_plan_gives_a_check() {
+    let (conn, _dir) = database("job-checks");
+    for shape in forbidden_by_the_table() {
+        conn.execute("DELETE FROM job", []).unwrap();
+        assert!(
+            insert_columns(&conn, &shape.columns).is_err(),
+            "the table took {}",
+            shape.what
+        );
+    }
+}
+
+#[test]
+fn a_row_the_table_took_and_no_stage_writes_is_an_error_to_read_not_a_job() {
+    let (conn, _dir) = database("job-corrupt");
+    let mut taken = 0;
+    for shape in forbidden_by_the_parser_alone() {
+        conn.execute("DELETE FROM job", []).unwrap();
+        if insert_columns(&conn, &shape.columns).is_err() {
+            continue;
+        }
+        taken += 1;
+        let id = shape.columns.nzo_id.clone();
+        let error = rows(&conn, "", Vec::new()).unwrap_err();
+        assert!(
+            matches!(&error, StoreError::CorruptRow { nzo_id, .. } if *nzo_id == id),
+            "{}: {error:?}",
+            shape.what
+        );
+        let looked_up = NzoId::parse(&id).map(|id| by_nzo_id(&conn, &id));
+        if let Some(result) = looked_up {
+            assert!(
+                matches!(result, Err(StoreError::CorruptRow { .. })),
+                "{}",
+                shape.what
+            );
+        }
+    }
+    assert!(taken > 30, "the table refused all but {taken} of them");
+}
+
+#[test]
+fn the_names_list_every_column_but_the_ones_the_server_does_not_use_yet() {
+    let (conn, _dir) = database("job-names");
+    let table: BTreeSet<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('job')")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let ours: BTreeSet<String> = NAMES.iter().map(|name| (*name).to_owned()).collect();
+    assert!(ours.is_subset(&table), "{:?}", ours.difference(&table));
+    let unused: Vec<_> = table.difference(&ours).map(String::as_str).collect();
+    assert_eq!(
+        unused,
+        [
+            "id",
+            "label",
+            "script",
+            "script_line",
+            "script_started",
+            "started"
+        ],
+        "a column the table has and the job does not: decide whether the job needs it"
+    );
+}
+
+#[test]
+fn a_write_leaves_the_columns_the_server_does_not_use_as_they_were() {
+    let (conn, _dir) = database("job-unused");
+    let row = waiting(1);
+    insert(&conn, &row).unwrap();
+    conn.execute(
+        "UPDATE job SET script = 's.sh', label = 'ALTERNATIVE', started = 7, script_line = 'x', \
+         script_started = 8",
+        [],
+    )
+    .unwrap();
+    apply(&conn, &row.nzo_id, |job| job.set_paused(true)).unwrap();
+    let kept: (String, String, i64, String, i64) = conn
+        .query_row(
+            "SELECT script, label, started, script_line, script_started FROM job",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        kept,
+        ("s.sh".into(), "ALTERNATIVE".into(), 7, "x".into(), 8)
+    );
+    assert!(by_nzo_id(&conn, &row.nzo_id).unwrap().unwrap().paused);
+}
+
+#[test]
+fn an_insert_puts_the_job_after_every_unfinished_job_and_not_after_a_finished_one() {
+    let (conn, _dir) = database("job-last");
+    let mut done = completed(1);
+    done.position = 50;
+    insert_columns(&conn, &done.columns().unwrap()).unwrap();
+    for n in 2..5 {
+        insert(&conn, &waiting(n)).unwrap();
+    }
+    let positions: Vec<i64> = queue(&conn, 0, 10)
+        .unwrap()
+        .into_iter()
+        .map(|job| job.position)
+        .collect();
+    assert_eq!(positions, [1, 2, 3], "a finished row does not count");
+}
+
+#[test]
+fn the_sql_the_names_build_binds_every_column_once() {
+    assert_eq!(
+        NAMES.iter().collect::<BTreeSet<_>>().len(),
+        NAMES.len(),
+        "a column is listed twice"
+    );
+    assert_eq!(
+        UPDATE.matches(" = :").count(),
+        NAMES.len(),
+        "every column but the id is set, and the id picks the row"
+    );
+    assert_eq!(
+        INSERT.matches(':').count(),
+        NAMES.len() - 1,
+        "position is a subselect"
+    );
+}
+
+#[test]
+fn a_taken_id_is_a_duplicate_and_the_first_row_is_untouched() {
+    let (conn, _dir) = database("job-duplicate");
+    insert(&conn, &waiting(1)).unwrap();
+    let mut other = waiting(1);
+    other.name = "another".into();
+    let error = insert(&conn, &other).unwrap_err();
+    assert!(matches!(error, StoreError::DuplicateNzoId(id) if id == other.nzo_id));
+    assert_eq!(
+        by_nzo_id(&conn, &other.nzo_id).unwrap().unwrap().name,
+        waiting(1).name
+    );
+}

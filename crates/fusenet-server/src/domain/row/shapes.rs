@@ -377,11 +377,6 @@ pub(crate) fn forbidden_by_the_table() -> Vec<Shape> {
             completed(1),
             |c| c.journal_untrusted = true,
         ),
-        shape(
-            "an untrusted journal on a job that is not finished",
-            waiting(1),
-            |c| c.journal_untrusted = true,
-        ),
         shape("a phase nobody wrote", waiting(1), |c| {
             c.phase = "sleeping".into();
         }),
@@ -531,6 +526,11 @@ pub(crate) fn forbidden_by_the_parser_alone() -> Vec<Shape> {
         shape("a completed job with a failure's kind", completed(1), |c| {
             c.fail_kind = text("damaged");
         }),
+        shape(
+            "an untrusted journal on a job that is not finished",
+            waiting(1),
+            |c| c.journal_untrusted = true,
+        ),
         shape("a job archived before it finished", waiting(1), |c| {
             c.archived = true;
         }),

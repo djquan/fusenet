@@ -13,7 +13,7 @@ use super::files::{self, Layout};
 use super::job::{self, NewJob};
 use super::meta::{self, MetaKey};
 use super::session;
-use super::{DataDirLock, StoreError, nzb};
+use super::{DataDirLock, StagedNzb, StoreError, nzb};
 use crate::domain::Timestamp;
 
 /// The most commands one transaction takes. What is queued behind a slow commit drains in a few
@@ -77,6 +77,55 @@ pub(super) enum Command {
         text: String,
         reply: Reply<()>,
     },
+    /// Any other write, as a function of the open transaction.
+    Sql(Sql),
+}
+
+/// A write that is only SQL, as a function over the open transaction, with the reply it settles.
+///
+/// It runs inside a savepoint, so a command that fails after its first statement leaves nothing
+/// behind and its neighbours in the batch are untouched. The function gets the transaction, or
+/// the reason it cannot run: the NZB file it carries was not published, or the batch's
+/// transaction did not begin.
+pub(super) struct Sql {
+    staged: Option<StagedNzb>,
+    run: Run,
+}
+
+type Run = Box<dyn FnOnce(Result<&Connection, StoreError>) -> Settled + Send>;
+
+impl Sql {
+    pub(super) fn new<T: Send + 'static>(
+        staged: Option<StagedNzb>,
+        reply: Reply<T>,
+        run: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Self {
+        Self {
+            staged,
+            run: Box::new(move |conn| match conn {
+                Ok(conn) => Settled::new(reply, atomically(conn, || run(conn))),
+                Err(error) => Settled::new(reply, Err(error)),
+            }),
+        }
+    }
+}
+
+/// Runs `run` inside a savepoint: its writes all stay, or none do.
+fn atomically<T>(
+    conn: &Connection,
+    run: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    conn.execute_batch("SAVEPOINT command")?;
+    match run() {
+        Ok(value) => {
+            conn.execute_batch("RELEASE command")?;
+            Ok(value)
+        }
+        Err(error) => {
+            conn.execute_batch("ROLLBACK TO command; RELEASE command")?;
+            Err(error)
+        }
+    }
 }
 
 /// What the writer has done, for tests and the System page.
@@ -127,7 +176,7 @@ impl Command {
             }
             Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
             Self::AddJob { job, reply } => {
-                Settled::new(reply, published.and_then(|()| job::insert(conn, &job)))
+                Settled::new(reply, published.and_then(|()| job::add(conn, &job)))
             }
             Self::CreateSession {
                 token_hash,
@@ -157,6 +206,16 @@ impl Command {
                 text,
                 reply,
             } => Settled::new(reply, session::add_warning(conn, at, &kind, &text)),
+            Self::Sql(sql) => (sql.run)(published.map(|()| conn)),
+        }
+    }
+
+    /// The NZB file this command publishes before its transaction opens, if it carries one.
+    fn staged_mut(&mut self) -> Option<&mut StagedNzb> {
+        match self {
+            Self::AddJob { job, .. } => Some(&mut job.nzb),
+            Self::Sql(sql) => sql.staged.as_mut(),
+            _ => None,
         }
     }
 
@@ -174,6 +233,9 @@ impl Command {
             | Self::AddWarning { reply, .. } => drop(reply.send(refusal(why))),
             Self::DeleteSessions { reply } | Self::DeleteExpiredSessions { reply, .. } => {
                 drop(reply.send(refusal(why)));
+            }
+            Self::Sql(sql) => {
+                (sql.run)(Err(StoreError::NotCommitted(why.to_owned()))).deliver(&Ok(()))
             }
         }
     }
@@ -208,24 +270,28 @@ impl Writer {
         }
     }
 
-    /// Renames each add's staged NZB into `nzb/` and syncs the directory once. The answer for
-    /// each command says whether its file is safe to commit a row for.
+    /// Renames each staged NZB a command carries into `nzb/` and syncs the directory once. The
+    /// answer for each command says whether its file is safe to commit a row for.
     fn publish(&self, batch: &mut [Command]) -> Vec<Result<(), StoreError>> {
+        let mut carrying = Vec::with_capacity(batch.len());
         let mut published: Vec<_> = batch
             .iter_mut()
-            .map(|command| match command {
-                Command::AddJob { job, .. } => {
-                    nzb::publish(&self.layout, &mut job.nzb).map_err(StoreError::from)
+            .map(|command| match command.staged_mut() {
+                Some(staged) => {
+                    carrying.push(true);
+                    nzb::publish(&self.layout, staged).map_err(StoreError::from)
                 }
-                _ => Ok(()),
+                None => {
+                    carrying.push(false);
+                    Ok(())
+                }
             })
             .collect();
-        let adds = batch
-            .iter()
-            .any(|command| matches!(command, Command::AddJob { .. }));
-        if adds && let Err(error) = files::sync_dir(&self.layout.nzb_dir()) {
-            for (command, result) in batch.iter().zip(&mut published) {
-                if matches!(command, Command::AddJob { .. }) {
+        if carrying.contains(&true)
+            && let Err(error) = files::sync_dir(&self.layout.nzb_dir())
+        {
+            for (carries, result) in carrying.into_iter().zip(&mut published) {
+                if carries {
                     *result = Err(io::Error::new(error.kind(), error.to_string()).into());
                 }
             }

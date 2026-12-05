@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::domain::NzoId;
+use crate::domain::{NzoId, PhaseKind, RowError, Unrepresentable};
 
 /// Why a store call failed.
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +18,29 @@ pub enum StoreError {
     /// A value the database cannot hold: a path that is not UTF-8, a size past `i64::MAX`.
     #[error("{0} cannot be stored")]
     Unrepresentable(&'static str),
+    /// No job has this id, so a move on it had nothing to move.
+    #[error("no job has the id {0}")]
+    NoSuchJob(NzoId),
+    /// The job is not where the caller left it: the move needs `wanted` and the row is `found`.
+    /// Nothing was written. The caller read the row before, so it is stale: read it again.
+    #[error("job {nzo_id} is {}, and this move needs {wanted}", .found.as_str())]
+    JobMoved {
+        /// The job.
+        nzo_id: NzoId,
+        /// The stage the move needs, in words.
+        wanted: &'static str,
+        /// The stage the row is in.
+        found: PhaseKind,
+    },
+    /// A stored job is not a job any stage writes. Something other than this server changed the
+    /// database, or a bug wrote it.
+    #[error("the stored job {nzo_id} is not valid: {source}")]
+    CorruptRow {
+        /// The row's id, as stored.
+        nzo_id: String,
+        /// What is wrong with it.
+        source: RowError,
+    },
     /// The writer could not put the database in WAL mode, which every durability promise here
     /// rests on. SQLite answers with the mode it kept, typically on a filesystem that cannot
     /// share memory between processes.
@@ -41,4 +64,10 @@ pub enum StoreError {
         /// The newest version this build knows.
         supported: u32,
     },
+}
+
+impl From<Unrepresentable> for StoreError {
+    fn from(error: Unrepresentable) -> Self {
+        Self::Unrepresentable(error.0)
+    }
 }

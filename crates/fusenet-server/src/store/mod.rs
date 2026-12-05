@@ -12,12 +12,15 @@
 //! tasks ──Store::meta ─────▶ 4 read-only connections, on spawn_blocking
 //! ```
 
+mod commands;
 mod error;
 mod files;
+mod history;
 mod job;
 mod lock;
 mod meta;
 mod migrate;
+mod moves;
 mod nzb;
 mod readers;
 mod session;
@@ -34,16 +37,18 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 pub use error::StoreError;
-pub use job::{NewJob, StoredJob};
+pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
+pub use job::{Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError};
 pub use meta::MetaKey;
+pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{NzoId, Timestamp};
+use crate::domain::{JobRow, NzoId, Timestamp};
 use files::Layout;
 use readers::Readers;
-use writer::{Command, Counters, Message, Reply, Writer};
+use writer::{Command, Counters, Message, Reply, Sql, Writer};
 
 /// How many read-only connections serve reads.
 const READERS: usize = 4;
@@ -139,7 +144,7 @@ impl Store {
     }
 
     /// The job with this id, in the queue or in history.
-    pub async fn job(&self, id: &NzoId) -> Result<Option<StoredJob>, StoreError> {
+    pub async fn job(&self, id: &NzoId) -> Result<Option<JobRow>, StoreError> {
         let id = id.clone();
         self.inner
             .readers
@@ -149,7 +154,7 @@ impl Store {
 
     /// The jobs that are not finished, in dispatch order (highest priority first, then by
     /// position), skipping `start` and returning at most `limit`.
-    pub async fn queue(&self, start: u32, limit: u32) -> Result<Vec<StoredJob>, StoreError> {
+    pub async fn queue(&self, start: u32, limit: u32) -> Result<Vec<JobRow>, StoreError> {
         self.inner
             .readers
             .read(move |conn| job::queue(conn, start, limit))
@@ -293,6 +298,16 @@ impl Store {
             .await
             .map_err(|_| StoreError::Closed)?;
         stopped.await.map_err(|_| StoreError::Closed)
+    }
+
+    /// Runs `run` on the writer thread, inside the batch's transaction and a savepoint of its
+    /// own, and answers after the batch committed.
+    async fn sql<T: Send + 'static>(
+        &self,
+        run: impl FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        self.write(|reply| Command::Sql(Sql::new(None, reply, run)))
+            .await
     }
 
     async fn write<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, StoreError> {
