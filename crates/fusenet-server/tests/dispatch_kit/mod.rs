@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
+use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::{
     Dispatcher, DownloadRules, Inputs, Rules, ServerLabel, Timing, begin_run,
 };
@@ -109,6 +110,8 @@ pub struct Setup {
     pub permissions: Option<&'static str>,
     /// `[downloads] download_free` in bytes.
     pub download_free: Option<u64>,
+    /// `[downloads] history_retention`.
+    pub history_retention: HistoryRetention,
 }
 
 impl Setup {
@@ -124,6 +127,7 @@ impl Setup {
             source: None,
             permissions: None,
             download_free: None,
+            history_retention: HistoryRetention::All,
         }
     }
 }
@@ -220,6 +224,7 @@ impl Rig {
             complete_dir: complete.clone(),
             permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
             download_free: setup.download_free,
+            history_retention: setup.history_retention,
             servers: vec![ServerLabel {
                 host: "127.0.0.1".into(),
                 port: server.addr().port(),
@@ -309,6 +314,11 @@ impl Rig {
         self.store.add_job(job).await.unwrap();
         self.dispatcher.wake();
         nzo(n)
+    }
+
+    /// Edits `history_retention` as a user edits the settings file.
+    pub fn set_history_retention(&self, retention: HistoryRetention) {
+        self.rules.lock().unwrap().history_retention = retention;
     }
 
     /// Edits `download_free` as a user edits the settings file: the next look at the disks reads it.

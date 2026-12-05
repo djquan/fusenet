@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fusenet::JobId;
-use fusenet_config::FileMode;
+use fusenet_config::{FileMode, HistoryRetention};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::{Actor, Files, Timing, reconcile};
@@ -27,6 +27,8 @@ pub struct DownloadRules {
     /// The enabled `[[server]]`s, in the order the engine has them: what a job's statistics are
     /// counted under.
     pub servers: Vec<ServerLabel>,
+    /// `[downloads] history_retention`: how long finished jobs stay in history.
+    pub history_retention: HistoryRetention,
 }
 
 /// An enabled server: where the engine connects, and the name its bytes are counted under.

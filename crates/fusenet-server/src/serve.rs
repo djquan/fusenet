@@ -380,6 +380,7 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                         name: server.name.clone(),
                     })
                     .collect(),
+                history_retention: snapshot.settings.downloads.history_retention,
             }
         })
     };

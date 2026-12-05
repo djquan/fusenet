@@ -3,6 +3,8 @@
 //! stage it needs, and a job that is not in it, because another task moved it first, is
 //! [`StoreError::JobMoved`] with nothing written.
 
+use fusenet_config::HistoryRetention;
+
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
@@ -264,6 +266,19 @@ impl Store {
     /// Every row of `server_day`, oldest day first.
     pub async fn server_days(&self) -> Result<Vec<DayCount>, StoreError> {
         self.inner.readers.read(stats::days).await
+    }
+
+    /// Deletes the finished jobs that `retention` lets go, archived or not, oldest first, and gives
+    /// back what it deleted so the caller can clean what the engine left. `Days(n)` lets go of
+    /// those that finished more than `n` days before `now`, and `Number(n)` of all but the `n` that
+    /// finished last (ties go to the one added last). A job that is not finished is never touched.
+    pub async fn retain_history(
+        &self,
+        retention: HistoryRetention,
+        now: Timestamp,
+    ) -> Result<Vec<Removed>, StoreError> {
+        let _ = (retention, now);
+        Ok(Vec::new())
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

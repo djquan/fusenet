@@ -90,6 +90,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             permissions: None,
             download_free: None,
             servers: Vec::new(),
+            history_retention: fusenet_config::HistoryRetention::All,
         })
     };
     let dispatcher = Dispatcher::start(Inputs {
