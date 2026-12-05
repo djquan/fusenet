@@ -50,7 +50,7 @@ pub enum SabRequest {
     Edit(JobEdit),
     /// `server_stats`.
     ServerStats,
-    /// `set_config` and `del_config`, as far as the allowlist lets them go.
+    /// `set_config`, `del_config` and `set_config_default`, as far as the allowlist lets them go.
     EditConfig(ConfigChange),
     /// `get_files` for the job `value` names, which may name none.
     Files {
@@ -124,6 +124,7 @@ impl SabRequest {
             }
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
+            "set_config_default" => Self::config_edited(set_config::of_default(params)),
             "del_config" => Self::config_edited(set_config::of_del(params)),
             "retry" => Self::acted(retry::of_retry(params)),
             "retry_all" => Self::Act(Action::RetryAll),

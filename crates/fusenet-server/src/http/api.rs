@@ -113,7 +113,7 @@ pub(super) fn failed(error: &StoreError) -> SabAnswer {
     SabAnswer::internal_error()
 }
 
-/// `set_config` and `del_config`: the change goes through the config writer, which edits the file as
+/// `set_config`, `del_config` and `set_config_default`: the change goes through the config writer, which edits the file as
 /// it is now, checks the result and applies it before it answers. The answer is read from the
 /// settings that are live after that, as `get_config` reads them. A value the file's own checks
 /// refuse, or a retention count with no kind to go with it, is an invalid value, and nothing is

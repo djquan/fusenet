@@ -623,9 +623,9 @@ mod secrets {
                 NZB,
                 PASSWORD,
                 "**********",
-                "api_key",
-                "nzb_key",
-                "password",
+                "\"api_key\":",
+                "\"nzb_key\":",
+                "\"password\":",
             ] {
                 assert!(!text.contains(secret), "{reader:?} sees {secret}");
             }

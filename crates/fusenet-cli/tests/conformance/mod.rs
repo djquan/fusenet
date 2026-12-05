@@ -17,7 +17,8 @@ use crate::support::serve::{Opts, Serve};
 use crate::support::{PASSWORD, USER};
 
 /// What the recording's session had, so that every list that is not empty in a recording is not
-/// empty here: one news server, a category besides the default, and a warning.
+/// empty here: one news server, a category besides the default, a name in the host whitelist and
+/// a warning.
 pub async fn start(news: &TestServer, downloads: &str) -> Serve {
     start_named(news, downloads, "news").await
 }
@@ -25,7 +26,7 @@ pub async fn start(news: &TestServer, downloads: &str) -> Serve {
 /// As [`start`], with the news server named `name`.
 pub async fn start_named(news: &TestServer, downloads: &str, name: &str) -> Serve {
     let config = format!(
-        "work_dir = \"~/dl/incomplete\"\n\n[web]\nlisten = \"{{listen}}\"\n\n\
+        "work_dir = \"~/dl/incomplete\"\n\n[web]\nlisten = \"{{listen}}\"\nallowed_hosts = [\"box1\"]\n\n\
          [downloads]\ncomplete_dir = \"~/dl/complete\"\n{downloads}\n\
          [[server]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
          username = \"{USER}\"\npassword = \"{PASSWORD}\"\n",

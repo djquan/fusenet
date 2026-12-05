@@ -80,7 +80,9 @@ async fn every_key_of_the_recording_is_in_the_answer_with_its_type() {
         }
     }
     assert_eq!(keys, 305);
-    assert_eq!(answer["config"].as_object().unwrap().len(), 12);
+    // With no news server in the file `servers` is left out, as SABnzbd leaves it out.
+    assert_eq!(answer["config"].as_object().unwrap().len(), 11);
+    assert!(answer["config"].get("servers").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]

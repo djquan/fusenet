@@ -21,9 +21,13 @@ use support::replay;
 use support::shape::Response;
 
 /// What the recording's session had, so that every list that is not empty in a recording is not
-/// empty here: one news server, a category besides the default, and warnings.
+/// empty here: one news server, a category besides the default, a name in the host whitelist and
+/// warnings.
 const SCENARIO: &str = r#"
 work_dir = "/tmp/sabrun/dl/incomplete"
+
+[web]
+allowed_hosts = ["box1"]
 
 [[server]]
 name = "unreachable"

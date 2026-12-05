@@ -45,6 +45,7 @@ pub mod status;
 pub mod xml;
 
 mod access;
+mod config_table;
 mod error;
 mod params;
 mod probe;
@@ -121,7 +122,8 @@ pub enum Need {
     Edit(JobEdit),
     /// `server_stats`: what each server sent, by day.
     ServerStats,
-    /// `set_config` and `del_config`: a change to the settings file, which the config writer makes.
+    /// `set_config`, `del_config` and `set_config_default`: a change to the settings file, which the
+    /// config writer makes.
     EditConfig(ConfigChange),
     /// `get_files`: the files of the job `value` names.
     Files { value: String },

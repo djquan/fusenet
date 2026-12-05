@@ -267,8 +267,8 @@ fn close(
 pub enum Mode {
     /// Every key is on both sides.
     Exact,
-    /// Every key of the actual response is in the expected one (`get_config*`: fusenet answers
-    /// fewer keys than SABnzbd's whole configuration).
+    /// Every key of the actual response is in the expected one (`get_config*`: a news server has
+    /// fewer fields here than in SABnzbd).
     Subset,
 }
 

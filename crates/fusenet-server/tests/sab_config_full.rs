@@ -266,7 +266,11 @@ mod the_recording {
     fn the_only_differences_from_the_whole_recording_are_the_servers_fields_and_the_one_extra_key()
     {
         let (recorded, _) = recording();
-        let world = World::default();
+        // The recording's session had a name in its host whitelist, and an empty list stands for
+        // no list that has an item.
+        let world = World::new(
+            &sab_support::CONFIG.replace("[web]\n", "[web]\nallowed_hosts = [\"box1\"]\n"),
+        );
         let ours = Response {
             status: 200,
             content_type: Some("application/json;charset=UTF-8".to_owned()),
