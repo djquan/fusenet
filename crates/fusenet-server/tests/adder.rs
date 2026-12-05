@@ -1053,7 +1053,14 @@ mod links {
             .await
             .unwrap();
         assert_eq!(removed.len(), 1);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let started = Instant::now();
+        while rig.adder.grabber().running() > 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the grab never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(rig.store.job(&id).await.unwrap().is_none());
         let (published, staged) = rig.nzb_files();
         assert_eq!(staged, 0, "nothing is left half added");
