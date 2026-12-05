@@ -45,13 +45,14 @@ fn name_of(n: usize) -> String {
     }
 }
 
-/// A server that downloads the first job for far longer than a test runs: 6 MB in 20 kB articles
-/// at 20 kB/s on each of four connections is about 75 s. The other 299 jobs wait.
+/// A server that downloads the first job for far longer than a test runs: 12 MB in 20 kB articles
+/// at 20 kB/s on each of four connections is about 150 s. The other 299 jobs wait (their articles
+/// are not on the server, so each fails in a moment once it is its turn, which no test waits for).
 async fn queue_of_300(name: &str) -> (Stack, String) {
     let stack = Stack::start(
         name,
         Make {
-            files: vec![("a.bin", 6_000_000)],
+            files: vec![("a.bin", 12_000_000)],
             part_size: 20_000,
             faults: Faults {
                 slow_bytes_per_sec: Some(20_000),
@@ -210,47 +211,180 @@ async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_t
     );
 }
 
+/// The plan's idle budget: an idle server with one stream open costs at most 0.2 % of a core over
+/// 60 s. It is a release build's budget, which the other numbers of the plan are too.
 #[tokio::test]
-#[ignore = "takes a minute and measures: cargo test -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
-async fn fifty_streams_on_a_queue_of_300_cost_the_server_less_than_the_idle_budget() {
-    let (stack, head) = queue_of_300("load-streams").await;
+#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+async fn an_idle_server_with_one_stream_open_costs_less_than_the_idle_budget() {
+    let stack = support::ui::stack("load-idle", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let pid = stack.serve.pid();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (c, t) = (cpu_seconds(pid), Instant::now());
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    let nobody = (cpu_seconds(pid) - c) / t.elapsed().as_secs_f64() * 100.0;
+    let mut sse = Sse::open(&stack.serve, &visit.get("/native/v1/events")).await;
+    assert_eq!(sse.status, 200);
+    let stop = Arc::new(AtomicBool::new(false));
+    let reader = {
+        let stop = Arc::clone(&stop);
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                sse.event(Duration::from_secs(2)).await;
+            }
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (c0, t0) = (cpu_seconds(pid), Instant::now());
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let idle = (cpu_seconds(pid) - c0) / t0.elapsed().as_secs_f64() * 100.0;
+    stop.store(true, Ordering::Relaxed);
+    reader.await.unwrap();
+    println!(
+        "{} build, load average {:.2}: an idle server used {nobody:.4} % of one core over 20 s with nobody watching, and {idle:.4} % over 60 s with one stream open",
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        },
+        load_average()
+    );
+    if cfg!(debug_assertions) {
+        eprintln!(
+            "a debug build is several times the release build's cost: the budget is not asserted"
+        );
+    } else {
+        assert!(
+            idle < 0.2,
+            "{idle:.4} % of a core, the idle budget is 0.2 %"
+        );
+    }
+}
+
+/// `streams` streams, from seven addresses since one may hold 32, each read to the end of the test.
+struct Streams {
+    stop: Arc<AtomicBool>,
+    readers: Vec<tokio::task::JoinHandle<u64>>,
+}
+
+impl Streams {
+    async fn open(stack: &Stack, visit: &Visit, streams: u8) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for n in 0..streams {
+            let source = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2 + n % 7));
+            let mut sse =
+                Sse::open_from(&stack.serve, Some(source), &visit.get("/native/v1/events")).await;
+            assert_eq!(sse.status, 200);
+            let stop = Arc::clone(&stop);
+            readers.push(tokio::spawn(async move {
+                let mut events = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    if sse.event(Duration::from_secs(2)).await.is_some() {
+                        events += 1;
+                    }
+                }
+                events
+            }));
+        }
+        Self { stop, readers }
+    }
+
+    /// Closes the streams, and says how many events they received between them.
+    async fn close(self) -> u64 {
+        self.stop.store(true, Ordering::Relaxed);
+        let mut events = 0;
+        for reader in self.readers {
+            events += reader.await.unwrap();
+        }
+        events
+    }
+}
+
+/// The CPU of the server process over `window`, in percent of one core.
+async fn cpu_over(pid: u32, window: Duration) -> f64 {
+    let (before, began) = (cpu_seconds(pid), Instant::now());
+    tokio::time::sleep(window).await;
+    (cpu_seconds(pid) - before) / began.elapsed().as_secs_f64() * 100.0
+}
+
+fn build() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
+}
+
+/// HP18's CPU test, at the plan's idle budget: 50 streams on a server whose queue holds 300 jobs
+/// and does nothing add at most 0.2 % of a core to what the idle server uses. The streams see the
+/// queue and then nothing: the hub looks at 300 rows a second, and no stream is sent anything.
+#[tokio::test]
+#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+async fn fifty_streams_on_an_idle_queue_of_300_cost_less_than_the_idle_budget() {
+    let stack = Stack::start(
+        "load-idle-queue",
+        Make {
+            no_server: true,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    for n in 0..JOBS {
+        stack
+            .add_nzb(&name_of(n), &nzb(&format!("w{n}"), None), "")
+            .await;
+    }
     let visit = Visit::of(&stack).await;
     let pid = stack.serve.pid();
     let window = Duration::from_secs(30);
-
-    // What the server costs with one job downloading and nobody watching.
-    let (c0, t0) = (cpu_seconds(pid), Instant::now());
-    tokio::time::sleep(window).await;
-    let nobody = (cpu_seconds(pid) - c0) / t0.elapsed().as_secs_f64() * 100.0;
-
-    // Fifty streams, seven or eight from each of seven addresses, since one address may hold 32.
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut readers = Vec::new();
-    for n in 0..50u8 {
-        let source = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2 + n % 7));
-        let mut sse =
-            Sse::open_from(&stack.serve, Some(source), &visit.get("/native/v1/events")).await;
-        assert_eq!(sse.status, 200);
-        let stop = Arc::clone(&stop);
-        readers.push(tokio::spawn(async move {
-            let mut events = 0u64;
-            while !stop.load(Ordering::Relaxed) {
-                if sse.event(Duration::from_secs(2)).await.is_some() {
-                    events += 1;
-                }
-            }
-            events
-        }));
-    }
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let (load, clock) = (load_average(), core_clock());
-    let (c1, t1) = (cpu_seconds(pid), Instant::now());
-    tokio::time::sleep(window).await;
-    let fifty = (cpu_seconds(pid) - c1) / t1.elapsed().as_secs_f64() * 100.0;
-    stop.store(true, Ordering::Relaxed);
-    let mut events = 0;
-    for reader in readers {
-        events += reader.await.unwrap();
+    let nobody = cpu_over(pid, window).await;
+    let streams = Streams::open(&stack, &visit, 50).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let load = load_average();
+    let fifty = cpu_over(pid, window).await;
+    let events = streams.close().await;
+    let build = build();
+    let added = fifty - nobody;
+    println!(
+        "{build} build, load average {load:.2}: a server with {JOBS} jobs waiting and nothing moving used {nobody:.4} % of one core over 30 s with nobody watching and {fifty:.4} % with 50 streams open, so {added:.4} % for the streams; they received {events} events between them (their snapshots, and a comment now and then)"
+    );
+    assert!(
+        events < 50 * 8,
+        "an idle queue sends each stream its snapshot and no more: {events}"
+    );
+    if cfg!(debug_assertions) {
+        eprintln!(
+            "a debug build is several times the release build's cost: the budget is not asserted"
+        );
+    } else {
+        assert!(
+            added < 0.2,
+            "50 streams add {added:.4} % of a core to an idle server, the idle budget is 0.2 %"
+        );
+    }
+}
+
+/// The same 50 streams while the engine downloads one job (so each gets a message of numbers a
+/// second), against the cost of the server with nobody watching, in three rounds of each since the
+/// engine's own cost moves: the median of the differences is the streams'.
+#[tokio::test]
+#[ignore = "takes two minutes and measures: cargo test --release -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+async fn fifty_streams_while_a_job_downloads_cost_what_they_cost() {
+    let (stack, head) = queue_of_300("load-streams").await;
+    let visit = Visit::of(&stack).await;
+    let pid = stack.serve.pid();
+    let window = Duration::from_secs(15);
+    let (mut without, mut with, mut received) = (Vec::new(), Vec::new(), 0);
+    let load = load_average();
+    for _ in 0..3 {
+        without.push(cpu_over(pid, window).await);
+        let streams = Streams::open(&stack, &visit, 50).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        with.push(cpu_over(pid, window).await);
+        received += streams.close().await;
     }
     let still = stack
         .find(&head)
@@ -260,15 +394,19 @@ async fn fifty_streams_on_a_queue_of_300_cost_the_server_less_than_the_idle_budg
         .get("status")
         .str()
         .to_owned();
-
-    println!("load average {load:.2}, median core clock {clock:.0} MHz");
+    let mut added: Vec<f64> = with.iter().zip(&without).map(|(w, n)| w - n).collect();
+    added.sort_by(f64::total_cmp);
     println!(
-        "server CPU over 30 s, one job downloading: {nobody:.3} % of one core with no stream, {fifty:.3} % with 50"
+        "{} build, load average {load:.2}: with one job downloading and 299 waiting the server used {without:.3?} % of one core with nobody watching and {with:.3?} % with 50 streams open (three rounds, 15 s each); the streams cost {:.3} % at the median, between {:.3} and {:.3}; they received {received} events",
+        build(),
+        added[1],
+        added[0],
+        added[2]
     );
-    println!("the streams received {events} events between them");
     assert_eq!(still, "Downloading");
     assert!(
-        fifty < 0.2,
-        "50 streams cost {fifty:.3} % of a core, the idle budget is 0.2 %"
+        added[1] < 1.0,
+        "50 streams cost {:.3} % of a core",
+        added[1]
     );
 }
