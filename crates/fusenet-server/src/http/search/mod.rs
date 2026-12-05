@@ -145,8 +145,9 @@ struct Wanted {
     indexer: u16,
 }
 
-/// The release a body names: an object with a `guid` and an `indexerId`, and whatever else a
-/// client sends back of the release it was given.
+/// The release a body names: an object with a `guid` and an `indexerId`, which is a number or,
+/// as Organizr sends it, the digits of one in a string, and whatever else a client sends back of
+/// the release it was given.
 fn wanted(value: &Value) -> Result<Wanted, String> {
     let object = value
         .as_object()
@@ -158,7 +159,7 @@ fn wanted(value: &Value) -> Result<Wanted, String> {
         .ok_or("the release has no guid")?;
     let indexer = object
         .get("indexerId")
-        .and_then(Value::as_u64)
+        .and_then(|id| id.as_u64().or_else(|| id.as_str()?.trim().parse().ok()))
         .and_then(|id| u16::try_from(id).ok())
         .ok_or("the release has no indexerId")?;
     Ok(Wanted {
