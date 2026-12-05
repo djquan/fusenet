@@ -801,6 +801,39 @@ async fn switch_puts_a_job_in_the_place_of_another_and_says_where_and_with_what_
 }
 
 #[tokio::test]
+async fn a_switch_in_front_of_the_job_the_engine_downloads_does_not_stop_it() {
+    let stack = Stack::start(
+        "edit-switch-running",
+        Make {
+            files: vec![("a.bin", 300_000), ("b.bin", 40_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(40_000),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    let running = stack.add_nzb("Running.Job", &stack.nzb_of(0), "").await;
+    downloading(&stack, &running).await;
+    let waiting = stack.add_nzb("Waiting.Job", &stack.nzb_of(1), "").await;
+    let answer = stack
+        .call(&format!("mode=switch&value={waiting}&value2={running}"))
+        .await;
+    assert_eq!(
+        answer.get("result").get("position").uint(),
+        0,
+        "{}",
+        raw(&answer)
+    );
+    let (list, slot) = stack.find(&running).await.unwrap();
+    assert_eq!((list, slot.get("status").str()), ("queue", "Downloading"));
+    stack.completed(&running).await;
+    stack.completed(&waiting).await;
+}
+
+#[tokio::test]
 async fn a_switch_that_names_no_job_or_no_place_answers_minus_one_and_zero_and_changes_nothing() {
     let serve = start("edit-switch-none").await;
     let first = add_sized(&serve, "first", 100, "").await;
