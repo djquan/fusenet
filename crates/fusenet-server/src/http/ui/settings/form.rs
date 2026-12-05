@@ -1,0 +1,456 @@
+//! What every settings form shares: a field as a template prints it, the errors of a submit
+//! sorted by the field they belong to, and how a refused edit of the file becomes one.
+
+use fusenet_config::{ConfigError, WriteError};
+
+use crate::config_writer::ConfigWriterError;
+
+/// How a field is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Text,
+    Number,
+    /// A password. Its value is the mask or nothing, never a secret.
+    Secret,
+    Select,
+    Check,
+    /// One entry on each line.
+    Lines,
+}
+
+#[derive(Debug, Clone)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+/// One input of a form, with everything the template prints for it. An empty `hint`, `error` or
+/// `placeholder` is not printed.
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub id: String,
+    pub name: &'static str,
+    pub label: String,
+    kind: Kind,
+    pub value: String,
+    pub checked: bool,
+    pub choices: Vec<Choice>,
+    pub hint: String,
+    pub error: String,
+    pub placeholder: String,
+    pub disabled: bool,
+}
+
+impl Field {
+    fn new(prefix: &str, name: &'static str, label: &str, kind: Kind) -> Self {
+        Self {
+            id: format!("{prefix}-{name}"),
+            name,
+            label: label.to_owned(),
+            kind,
+            value: String::new(),
+            checked: false,
+            choices: Vec::new(),
+            hint: String::new(),
+            error: String::new(),
+            placeholder: String::new(),
+            disabled: false,
+        }
+    }
+
+    pub fn text(prefix: &str, name: &'static str, label: &str, value: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            ..Self::new(prefix, name, label, Kind::Text)
+        }
+    }
+
+    pub fn number(prefix: &str, name: &'static str, label: &str, value: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            ..Self::new(prefix, name, label, Kind::Number)
+        }
+    }
+
+    pub fn secret(prefix: &str, name: &'static str, label: &str, value: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            ..Self::new(prefix, name, label, Kind::Secret)
+        }
+    }
+
+    pub fn lines(prefix: &str, name: &'static str, label: &str, value: &str) -> Self {
+        Self {
+            value: value.to_owned(),
+            ..Self::new(prefix, name, label, Kind::Lines)
+        }
+    }
+
+    pub fn check(prefix: &str, name: &'static str, label: &str, checked: bool) -> Self {
+        Self {
+            checked,
+            ..Self::new(prefix, name, label, Kind::Check)
+        }
+    }
+
+    pub fn select(
+        prefix: &str,
+        name: &'static str,
+        label: &str,
+        chosen: &str,
+        choices: &[(&str, &str)],
+    ) -> Self {
+        Self {
+            choices: choices
+                .iter()
+                .map(|(value, label)| Choice {
+                    value: (*value).to_owned(),
+                    label: (*label).to_owned(),
+                    selected: *value == chosen,
+                })
+                .collect(),
+            ..Self::new(prefix, name, label, Kind::Select)
+        }
+    }
+
+    #[must_use]
+    pub fn hint(mut self, hint: &str) -> Self {
+        self.hint = hint.to_owned();
+        self
+    }
+
+    #[must_use]
+    pub fn placeholder(mut self, placeholder: &str) -> Self {
+        self.placeholder = placeholder.to_owned();
+        self
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, hint: &str) -> Self {
+        self.disabled = true;
+        self.hint = hint.to_owned();
+        self
+    }
+
+    /// The error of the last submit that names this field.
+    #[must_use]
+    pub fn with_error(mut self, errors: &Errors) -> Self {
+        if let Some(message) = errors.of(self.name) {
+            self.error = message.to_owned();
+        }
+        self
+    }
+
+    pub fn is_check(&self) -> bool {
+        self.kind == Kind::Check
+    }
+
+    pub fn is_select(&self) -> bool {
+        self.kind == Kind::Select
+    }
+
+    pub fn is_lines(&self) -> bool {
+        self.kind == Kind::Lines
+    }
+
+    /// The `type` of an `<input>`.
+    pub fn input_type(&self) -> &'static str {
+        if self.kind == Kind::Secret {
+            "password"
+        } else {
+            "text"
+        }
+    }
+
+    /// What the browser's keyboard should offer.
+    pub fn input_mode(&self) -> &'static str {
+        if self.kind == Kind::Number {
+            "numeric"
+        } else {
+            "text"
+        }
+    }
+}
+
+/// A titled run of fields.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub title: &'static str,
+    pub fields: Vec<Field>,
+}
+
+impl Group {
+    pub fn new(title: &'static str, fields: Vec<Field>, errors: &Errors) -> Self {
+        Self {
+            title,
+            fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
+        }
+    }
+}
+
+/// No errors, for a form that is shown as it is.
+pub static NO_ERRORS: Errors = Errors {
+    fields: Vec::new(),
+    general: Vec::new(),
+    changed: false,
+};
+
+/// What was wrong with a submit: a message for each field that has one, and the rest.
+#[derive(Debug, Clone, Default)]
+pub struct Errors {
+    fields: Vec<(String, String)>,
+    pub general: Vec<String>,
+    /// The file changed on disk since it was read, which **Reload config** answers.
+    pub changed: bool,
+}
+
+impl Errors {
+    pub fn field(&mut self, name: &str, message: impl Into<String>) {
+        if self.of(name).is_none() {
+            self.fields.push((name.to_owned(), message.into()));
+        }
+    }
+
+    pub fn general(&mut self, message: impl Into<String>) {
+        self.general.push(message.into());
+    }
+
+    pub fn of(&self, name: &str) -> Option<&str> {
+        self.fields
+            .iter()
+            .find(|(field, _)| field == name)
+            .map(|(_, message)| message.as_str())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.general.is_empty() && !self.changed
+    }
+
+    /// One error for a form that has none of its own.
+    pub fn one(message: impl Into<String>) -> Self {
+        let mut errors = Self::default();
+        errors.general(message);
+        errors
+    }
+
+    /// The same errors with each field message also in the general list, for a page that lists
+    /// what is wrong above the form as well as beside it.
+    pub fn all_messages(&self) -> Vec<String> {
+        let mut all = self.general.clone();
+        all.extend(self.fields.iter().map(|(_, message)| message.clone()));
+        all
+    }
+}
+
+/// Why an edit of the settings did not happen, apart from what the form itself got wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rejected {
+    /// The table the form was made for is not where it was: the file changed under the page.
+    Stale,
+    /// The edit is refused, with a reason a person can act on.
+    Message(String),
+}
+
+/// The word that names the key a refusal of the settings is about: the part after the comma of
+/// `[web], local_networks`, a key standing alone as `rate_limit`, else the first word in
+/// backticks of the message.
+fn key_of(at: Option<&str>, message: &str) -> Option<String> {
+    if let Some((_, key)) = at.and_then(|at| at.split_once(", ")) {
+        return Some(key.trim().to_owned());
+    }
+    if let Some(key) = at.filter(|at| !at.starts_with('[')) {
+        return Some(key.to_owned());
+    }
+    let (_, rest) = message.split_once('`')?;
+    let (key, _) = rest.split_once('`')?;
+    Some(key.to_owned())
+}
+
+/// Sorts what the settings refused into `errors`. `keys` says which field each key of the file
+/// is, and `scope` is the table the form edits as the message names it (`[[server]] number 3`):
+/// a refusal of another `[[...]]` table is not about this form.
+pub fn refused(
+    error: &ConfigError,
+    scope: &str,
+    keys: &[(&str, &'static str)],
+    errors: &mut Errors,
+) {
+    let ConfigError::Invalid(invalid) = error else {
+        errors.general(error.to_string());
+        return;
+    };
+    let elsewhere = invalid
+        .at
+        .as_deref()
+        .is_some_and(|at| at.starts_with("[[") && at != scope);
+    let field = (!elsewhere)
+        .then(|| key_of(invalid.at.as_deref(), &invalid.message))
+        .flatten()
+        .and_then(|key| {
+            let key = key
+                .strip_suffix("_env")
+                .or_else(|| key.strip_suffix("_file"))
+                .map_or(key.clone(), str::to_owned);
+            keys.iter()
+                .find(|(known, _)| *known == key)
+                .map(|(_, f)| *f)
+        });
+    match field {
+        Some(field) => errors.field(field, invalid.message.clone()),
+        None if elsewhere => errors.general(format!(
+            "The settings file has a problem in another table: {}",
+            invalid.message
+        )),
+        None => errors.general(invalid.message.clone()),
+    }
+}
+
+/// How an edit through the writer ended.
+#[derive(Debug)]
+pub enum Saved {
+    Done,
+    /// The form was wrong, or the edit was refused. The settings are as they were.
+    Failed(Errors),
+    /// The page was made from settings that have changed since.
+    Stale,
+}
+
+/// Turns what the config writer answered into [`Saved`].
+pub fn settle(
+    answer: Result<Result<(), Rejected>, ConfigWriterError>,
+    scope: &str,
+    keys: &[(&str, &'static str)],
+) -> Saved {
+    match answer {
+        Ok(Ok(())) => Saved::Done,
+        Ok(Err(Rejected::Stale)) => Saved::Stale,
+        Ok(Err(Rejected::Message(message))) => Saved::Failed(Errors::one(message)),
+        Err(ConfigWriterError::Write(WriteError::Changed { path })) => {
+            let mut errors = Errors::one(format!(
+                "{} changed on disk after this page was made, so nothing was saved. Reload the config, then make the change again.",
+                path.display()
+            ));
+            errors.changed = true;
+            Saved::Failed(errors)
+        }
+        Err(ConfigWriterError::Write(WriteError::Invalid(error))) => {
+            let mut errors = Errors::default();
+            refused(&error, scope, keys, &mut errors);
+            Saved::Failed(errors)
+        }
+        Err(error @ ConfigWriterError::Apply(_)) => Saved::Failed(Errors::one(error.to_string())),
+        Err(error) => Saved::Failed(Errors::one(error.to_string())),
+    }
+}
+
+/// Splits what a person typed into the entries of a list: one to a line, or several to a line
+/// with commas between, with no blank entry.
+pub fn entries(text: &str) -> Vec<String> {
+    text.split(['\n', ',', '\r'])
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invalid(at: Option<&str>, message: &str) -> ConfigError {
+        ConfigError::Invalid(fusenet_config::Invalid {
+            file: None,
+            line: None,
+            at: at.map(str::to_owned),
+            message: message.to_owned(),
+        })
+    }
+
+    const KEYS: [(&str, &str); 3] = [
+        ("connections", "connections"),
+        ("password", "password"),
+        ("local_networks", "local_networks"),
+    ];
+
+    #[test]
+    fn a_refusal_lands_on_the_field_whose_key_the_message_names() {
+        let mut errors = Errors::default();
+        refused(
+            &invalid(
+                Some("[[server]] number 2"),
+                "`connections` is 0; it must be at least 1",
+            ),
+            "[[server]] number 2",
+            &KEYS,
+            &mut errors,
+        );
+        assert_eq!(
+            errors.of("connections"),
+            Some("`connections` is 0; it must be at least 1")
+        );
+        assert!(errors.general.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_of_a_value_names_its_key_after_the_comma_of_the_table() {
+        let mut errors = Errors::default();
+        refused(
+            &invalid(
+                Some("[web], local_networks"),
+                "`300.1.1.1` is not an address or range",
+            ),
+            "",
+            &KEYS,
+            &mut errors,
+        );
+        assert!(errors.of("local_networks").is_some());
+    }
+
+    #[test]
+    fn a_secret_source_key_is_the_field_of_the_secret() {
+        let mut errors = Errors::default();
+        refused(
+            &invalid(
+                Some("[[server]] number 1"),
+                "`password_env` is empty; name an environment variable",
+            ),
+            "[[server]] number 1",
+            &KEYS,
+            &mut errors,
+        );
+        assert!(errors.of("password").is_some());
+    }
+
+    #[test]
+    fn a_refusal_about_another_table_or_a_key_with_no_field_is_a_general_error() {
+        let mut errors = Errors::default();
+        refused(
+            &invalid(Some("[[server]] number 1"), "`host` is empty"),
+            "[[server]] number 2",
+            &KEYS,
+            &mut errors,
+        );
+        refused(
+            &invalid(
+                Some("[web]"),
+                "`auth` is external, which needs `auth_header`",
+            ),
+            "",
+            &KEYS,
+            &mut errors,
+        );
+        assert!(errors.of("connections").is_none());
+        assert_eq!(errors.general.len(), 2, "{errors:?}");
+        assert!(errors.general[0].contains("another table"));
+    }
+
+    #[test]
+    fn a_list_is_split_on_lines_and_commas_without_blanks() {
+        assert_eq!(
+            entries("10.0.0.0/8, 192.168.1.0/24\r\n\n  fe80::/10 ,"),
+            ["10.0.0.0/8", "192.168.1.0/24", "fe80::/10"]
+        );
+        assert!(entries(" \n, ").is_empty());
+    }
+}

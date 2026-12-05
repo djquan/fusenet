@@ -19,6 +19,8 @@ mod fmt;
 mod hub;
 mod pages;
 mod queue;
+mod settings;
+mod system;
 
 use askama::Template;
 use axum::body::Body;
@@ -48,6 +50,8 @@ pub struct Visit {
     pub base: String,
     /// Whether htmx sent it, so it wants the piece of the page that changed and not a page.
     pub htmx: bool,
+    /// The query string, so a page can read what a link asks of it.
+    pub params: crate::http::body::Params,
 }
 
 impl Visit {
@@ -57,6 +61,7 @@ impl Visit {
             snap: Arc::clone(&ctx.snap),
             base: ctx.prefix().to_owned(),
             htmx: ctx.header("hx-request") == Some("true"),
+            params: ctx.request.params.clone(),
         }
     }
 
@@ -71,6 +76,9 @@ impl Visit {
 pub async fn handle(ctx: Ctx) -> Response<Body> {
     if let Some(refused) = ctx.refuse_host() {
         return refused;
+    }
+    if let Some(peer) = ctx.untrusted_forwarder() {
+        ctx.app.note_forwarded(peer);
     }
     let entry = ctx.entry().await;
     if !entry.is_somebody() {
@@ -104,10 +112,15 @@ fn signed_out(ctx: &Ctx) -> Response<Body> {
 /// [`button`] that parses its paths, and the arm of [`post`] that runs it.
 enum Button {
     Queue(queue::Action),
+    Settings(settings::Action),
+    System(system::Action),
 }
 
 fn button(path: &str) -> Option<Button> {
-    queue::parse(path).map(Button::Queue)
+    queue::parse(path)
+        .map(Button::Queue)
+        .or_else(|| settings::parse(path).map(Button::Settings))
+        .or_else(|| system::parse(path).map(Button::System))
 }
 
 /// A button: the gate (the same site, the visitor's token), then what the button asks.
@@ -122,6 +135,12 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
     let visit = Visit::of(&ctx);
     match button {
         Button::Queue(action) => queue::run(&visit, action, &fields).await,
+        Button::Settings(action) => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let who = settings::Who::of(&ctx, &entry);
+            settings::run(&visit, &chrome, &who, action, &fields).await
+        }
+        Button::System(action) => system::run(&visit, action).await,
     }
 }
 
@@ -130,6 +149,14 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Queue => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::Queue));
             queue::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Settings(which) => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            settings::page(which, &Visit::of(&ctx), &chrome).await
+        }
+        Page::System => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            system::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Stub(stub) => {
             let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));
@@ -140,6 +167,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
                     name: stub.nav.label(),
                     sub: stub.sub,
                     what: stub.what,
+                    tabs: pages::tabs_of(&stub, ctx.prefix()),
                 },
             )
         }

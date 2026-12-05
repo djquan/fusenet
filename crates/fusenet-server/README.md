@@ -9,7 +9,7 @@
 - M5, the run side: [what a finished job leaves](#the-server-step-and-the-numbers-m5).
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
 - M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
-- M8, the foundation of [the UI](#the-ui): the shell, the assets, sessions and CSRF, the live stream and the Queue page.
+- M8, the foundation of [the UI](#the-ui): the shell, the assets, sessions and CSRF, the live stream and the Queue page. [Settings and System](#settings-and-system) are built on it.
 - M9, the SABnzbd half of Tier 2, which [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md) describes: [`set_config` and `del_config`](docs/sabnzbd-tier2.md#set_config-and-del_config), [the queue and job edits](docs/sabnzbd-tier2.md#the-queue-and-job-edits) (`rename`, `sort`, `purge`, `switch`, `change_cat` and the rest), [the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side) (`get_files`, `get_scripts`, `translate`, `warnings`, `retry`, `retry_all`, `mark_as_completed`), [`addlocalfile`](docs/sabnzbd-tier2.md#addlocalfile) and [`/metrics`](docs/sabnzbd-tier2.md#metrics). A [summary](#sabnzbd-tier-2-m9) is below.
 - M9, Prowlarr's side: [Tier 2 of Prowlarr's API](#prowlarrs-tier-2): the reads that dashboards make of `/api/v1`.
 
@@ -440,7 +440,7 @@ Decisions the plan left open: a slot's `script` is `None`, because there is no s
 
 ## The UI
 
-The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 120 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search, Indexers, Settings and System are stubs that say so, for the page lanes.
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 120 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are stubs that say so, for the page lanes; [Settings and System](#settings-and-system) are built.
 
 ```mermaid
 flowchart LR
@@ -463,6 +463,7 @@ flowchart LR
 | `http/ui/chrome.rs` | `Chrome`: what every template reads of the site around its page (links' prefix, the file names, the navigation with the current entry marked, the token) |
 | `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
 | `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs |
+| `http/ui/settings/`, `http/ui/system.rs` | [Settings and System](#settings-and-system): the forms of News servers, Categories, Downloads and Security, and the System page |
 | `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
 | `http/pages.rs` | The pages with no visitor: login, first run, a refused `Host`. They extend `layout.html` too |
@@ -497,6 +498,30 @@ One frame is built for all streams, and the numbers are encoded once. A stream g
 
 `app.js` writes numbers with `textContent` and `<progress>.value`. It builds no markup. A status text, a colour or a width never comes from a number: the fixed part changes and the row is sent again.
 
+### Settings and System
+
+Settings has four built pages (`/settings/servers`, `categories`, `downloads`, `security`); Apps, Import and Advanced are still stubs, and the Indexers page owns `[[indexer]]` (Settings only links to it). System is one page, `/system/status`, with Log and Orphans still stubs: health, warnings and about are sections of it, not pages.
+
+```mermaid
+flowchart LR
+  get["GET /settings/…"] --> frame["Frame: tabs, notices (saved, restart pending, engine error, file changed)"] --> page["the page, from Settings and the Snapshot"]
+  post["POST /settings/…"] --> gate["guarded_post"] --> values["Values (the form as text)"] --> check["check: what the form can know"] --> writer["ConfigWriter::run: stale? source? file.edit(apply)"]
+  writer -->|"Settings::parse refuses"| field["the page again, 422, each message on its field"]
+  writer -->|written, applied live| saved["303 to the page with ?saved=1, or HX-Redirect"]
+```
+
+- **A form is plain.** Every form posts with the token in its `csrf` field and works with no script; htmx only takes the answer of **Test server** in place, and sends **Delete** and **Make a new key** after their `hx-confirm`. An htmx answer that goes on is `200` with `HX-Redirect` and no `#part`: a page already at the same address with another part would only scroll.
+- **Each edit is made on the config writer's thread** against the file as it is then, by `toml_edit`, so comments and order stay and a key the form does not know (`ca_file`, `pipeline_depth`, a category's `script`) is left alone. `Settings::parse` checks the result before it is written, and its message is shown on the field it is about: the key in the message (or after the comma of `[web], local_networks`) names the field, a message about another `[[server]]` is a general error. A default is written only where the file has the key already, so saving a form does not fill the file with defaults.
+- **A server and a category are told apart by their place in the file and the name they had when the page was made** (`was`). A page that is out of date gets `409` and nothing is applied to another table. A category's name is not edited, because a job keeps the name it was added under.
+- **Secrets.** A password field holds the mask or nothing, and a password that was sent is never sent back. A server password that comes from an environment variable or a file is not the form's: its field is disabled with where it lives, and a request that tries to set or clear it is refused with `fusenet_config`'s words (`` `password` comes from the environment variable X; change it there``). The same for the keys and the password hash, which `store_secrets` routes. A UI session sees `api_key`, `nzb_key` and `feed_key` on Security only; `prowlarr_api_key` is not printed.
+- **A new password or key ends every session, and the visitor who made it gets a new one** in the same answer, so changing the password does not send you to the login: every other browser has to log in again. A wrong current password counts against the same limit as a wrong login.
+- **An outside edit.** `ConfigWriter::changed_on_disk` (`ConfigFile::check_unchanged`) is asked on every Settings and System page; a changed file shows **Reload config**, which posts `/settings/reload/<page>` or `/system/reload`. An edit that finds the file changed is refused with the same button.
+- **`work_dir`** is saved and waits for a restart (`Live::restart_pending`, shown on every Settings page and on System), and is refused while a waiting, held or running job has its files in the folder the engine works in. A failed job awaiting a retry is not counted (HP15 says "retryable"; counting it would read all of history).
+- **Test server** (`fusenet::check_server`) uses what the form holds; a password left as the mask is the stored one (`Snapshot::server_passwords`). It uses the platform's roots, not a `ca_file`.
+- **System** reads one `Snapshot`, the store and the disks the way `fullstatus` does (`http::measure::status`). Its per-server table is `stats::server_stats` over `server_day`, in UTC days. The proxy warning is `AppState::note_forwarded`, set by a UI request that carries `X-Forwarded-*` from a peer that is not a trusted proxy, and shown for an hour. **Clear warnings** is `Store::clear_warnings`.
+
+The Settings and System pages print every value through askama; no `|safe`.
+
 ### Adding a page
 
 1. A template that `{% extends "app.html" %}` with a `chrome: &Chrome` field on its struct. Put it in `templates/`, and its struct beside the page's module in `http/ui/<page>/`.
@@ -521,6 +546,9 @@ One frame is built for all streams, and the numbers are encoded once. A stream g
 | `tests/serve_ui.rs` | The assets (hashed names, immutable, ETag, 304, 404 for any other name, no session or `Host` needed), the same headers and no inline script or style on every page, the navigation and its current entry, `htmx-config`, `url_base` |
 | `tests/serve_ui_session.rs` | The token (field and header, another visitor's, a stale one, across a restart), the same origin, **Log out everywhere**, the expiry at 30 days idle and 90 days old and the row's removal, the cookie's `Secure`, and all of it under a foreign `Host`, `local_bypass` and a trusted proxy |
 | `tests/serve_ui_queue.rs` | The page against the SABnzbd API for the same jobs, each button, what the stream sends and when (the snapshot, a replaced row, an appended row, a deleted row, the list again, nothing when nothing changed, at most one frame a second, the numbers of a running job), hostile names in every fragment, and the end of a stream with its session |
+| `tests/serve_ui_settings.rs` | Each Settings form through the binary: every form of every page has the visitor's token and every post is refused without it, from another site and signed out; a server added, edited, turned off, tested (with the stored password for the mask) and deleted with the file's comments kept and the engine started with no restart; the file's refusals on their fields with nothing written; a password never printed and one from the environment refused; a category and the default; the Downloads form round-tripped and each empty field taking its key out; `work_dir` refused while a job waits and waiting for a restart; the keys and the password changed while this browser stays in and the others end; Who can get in; hostile names; a file changed outside, found, refused and reloaded |
+| `tests/serve_ui_system.rs` | The System page: its facts and disks, what each server sent against the news server's own count, a server turned off, what needs attention (no server, restart pending, the proxy warning and a trusted proxy that raises none, a file changed outside), the warnings newest first and cleared, a warning with a hostile file name |
+| `tests/serve_ui_settings_browser.rs` | Headless Chrome on the Settings and System pages: no CSP violation or script error in light and dark, nothing wider than a phone, hostile server and category names as text in headings, fields, confirmations and the answer of a refused form, and the buttons: Test server in place, Save, Turn off, Delete and a new key after their confirmation with htmx's redirect, a new password, Log out everywhere |
 | `tests/serve_ui_browser.rs` | Headless Chrome, driven by `tests/browser/drive.mjs` over the DevTools protocol (Node 22, no packages): no CSP violation or script error on any page in light and dark, the login form and Log out everywhere, hostile names from an NZB and an indexer as text in the DOM after every kind of update, the buttons with htmx's token, live progress, the page after a server restart and after its session ended, the page on a phone |
 | `tests/serve_ui_load.rs` (`--ignored`) | HP18 on 300 rows with a real engine downloading one job: the frame test at 4x CPU throttle, and the CPU of an idle server with one stream, of 50 streams on an idle queue of 300 jobs (asserted against the 0.2 % budget in a release build) and of 50 streams while a job downloads (reported). [The numbers](#the-numbers-of-the-ui) |
 | unit tests in `src/http/ui/` | `build` and `diff` over any state, every piece of markup (hostile text, no whitespace between rows, no inline style), the button paths, the token, the formatting, the asset names and the vendored checksums |

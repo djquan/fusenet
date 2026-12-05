@@ -1,0 +1,49 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Security - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2>Security</h2>
+<section class="panel" id="password">
+<header class="panel-head"><h3>Password</h3></header>
+{% if !password_note.is_empty() %}<p class="alert alert--info">{{ password_note }}</p>
+{% else %}{% for message in password_errors %}<p class="alert" role="alert">{{ message }}</p>
+{% endfor %}<form method="post" action="{{ password_action }}">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<div class="fields">{% for f in password_fields %}{% call m::field(f) %}{% endcall %}{% endfor %}</div>
+<p class="hint">{% if password_set %}Changing the password ends every other browser's login. You stay logged in.{% else %}No password is set yet, so anyone who can reach this page could use it.{% endif %}</p>
+<p class="actions"><button class="btn btn--primary" type="submit">{% if password_set %}Change password{% else %}Set password{% endif %}</button></p>
+</form>
+{% endif %}</section>
+<section class="panel" id="keys">
+<header class="panel-head"><h3>Keys</h3></header>
+<p class="lede">Apps use these to reach fusenet. Making a new one ends every browser's login, and you stay logged in.</p>
+<dl class="keys">
+{% for key in keys %}<div class="key">
+<dt>{{ key.label }}</dt>
+<dd><code class="key-value">{{ key.value }}</code>
+<span class="hint">{{ key.what }}{% if !key.note.is_empty() %} {{ key.note }}{% endif %}</span>
+{% if !key.error.is_empty() %}<span class="field-error">{{ key.error }}</span>{% endif %}
+{% if key.can_rotate %}<form class="inline" method="post" action="{{ key.rotate }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit" hx-post="{{ key.rotate }}" hx-confirm="{{ key.confirm }}">Make a new {{ key.label }}</button></form>{% endif %}
+</dd>
+</div>
+{% endfor %}</dl>
+</section>
+<section class="panel" id="access">
+<header class="panel-head"><h3>Who can get in</h3></header>
+{% for message in access_errors %}<p class="alert" role="alert">{{ message }}</p>
+{% endfor %}{% if access_changed %}<div class="alert">{% call m::reload(frame.reload, chrome.csrf) %}{% endcall %}</div>{% endif %}
+<form method="post" action="{{ access_action }}">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<div class="fields fields--wide">{% for f in access_fields %}{% call m::field(f) %}{% endcall %}{% endfor %}</div>
+<p class="actions"><button class="btn btn--primary" type="submit">Save</button></p>
+</form>
+</section>
+<section class="panel" id="sessions">
+<header class="panel-head"><h3>Logins</h3></header>
+<p>Every browser that is logged in stays logged in for 30 days of not using it.</p>
+<form class="inline" method="post" action="{{ logout_all }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit">Log out everywhere</button></form>
+</section>
+{% endblock %}

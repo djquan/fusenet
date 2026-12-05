@@ -1,6 +1,6 @@
 # Serve: the UI in a browser
 
-`fusenet serve` has a web UI: server-rendered pages, htmx, and a live stream, behind the login. This is milestone M8's foundation of `docs/web-server/plan.md`: the shell and the navigation, sessions and CSRF, the stream, and the Queue page, the first page that uses them. History, Search, Indexers, Settings and System are pages that say they are not built yet.
+`fusenet serve` has a web UI: server-rendered pages, htmx, and a live stream, behind the login. This is milestone M8's foundation of `docs/web-server/plan.md`: the shell and the navigation, sessions and CSRF, the stream, and the Queue page, the first page that uses them. History, Search and Indexers are pages that say they are not built yet; Settings and System are [their own feature](./serve-settings.md).
 
 ## Sub-features
 
