@@ -39,6 +39,7 @@ Other top-level directories:
 - A tool manager can shadow the pin. mise, for example, sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Run `rustup show active-toolchain` and check that it prints `1.100.1` before you trust a build.
 - Nightly Rust is for the fuzz targets only (`cargo +nightly fuzz`). The formal checks need Kani (`cargo kani`); the `par2-gf` and `yenc-roundtrip` skills say how to run them.
 - The dev profile builds dependencies and `fusenet-rar` at `opt-level = 2`, because the RAR and crypto tests take minutes unoptimised (`Cargo.toml`). Overflow checks and debug assertions stay on.
+- The dev profile keeps line tables only (`debug = "line-tables-only"`), and dependencies no debug info: a backtrace still names each frame's file and line. Full debug info made the test build 45 GB, more than a GitHub runner's disk holds.
 
 ## Code rules
 
