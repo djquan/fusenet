@@ -195,17 +195,6 @@ async fn a_server_leaves_the_penalty_box_even_when_the_engine_is_late_to_notice(
     patiently(handle.wait()).await.unwrap();
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 #[tokio::test]
 async fn a_penalised_primary_hands_the_work_to_the_backup_and_nothing_is_lost() {
     let mut penalised = Tuning::quick();

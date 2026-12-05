@@ -6,7 +6,6 @@ mod support;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use fusenet::{DiscardError, Engine, JobError, JobId, JobOptions, PostProcess, SubmitError};
 use fusenet_testserver::{ArticleSource, Faults};
@@ -21,17 +20,6 @@ fn slow() -> Faults {
 
 fn big_source() -> ArticleSource {
     files_source(&[("a.bin", 3_000_000)], 100_000)
-}
-
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 
 /// The same post under another job id: a comment changes the NZB's bytes and nothing else.

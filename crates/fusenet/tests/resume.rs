@@ -26,17 +26,6 @@ fn big() -> ArticleSource {
     files_source(&[("a.bin", 3_000_000)], 50_000)
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
 fn second_engine(rig: &Rig) -> Engine {
     Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 2)).unwrap()
 }

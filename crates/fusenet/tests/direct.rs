@@ -105,17 +105,6 @@ fn ids(source: &ArticleSource, name: &str) -> Vec<String> {
         .collect()
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 /// How many files are under `dir`, finished or still being written. The first thing unpacking
 /// does for an entry is make the file it writes the entry to, and only unpacking writes here.
 fn files_under(dir: &Path) -> usize {

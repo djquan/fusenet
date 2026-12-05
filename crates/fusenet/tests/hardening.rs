@@ -33,17 +33,6 @@ fn post() -> ArticleSource {
     files_source(&[("a.bin", 1_000_000)], 10_000)
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
 const BOUND: Duration = Duration::from_secs(2);
 
 #[tokio::test]

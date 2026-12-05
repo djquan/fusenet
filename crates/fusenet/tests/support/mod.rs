@@ -173,6 +173,19 @@ pub async fn patiently<T>(work: impl std::future::Future<Output = T>) -> T {
         .expect("the engine hung")
 }
 
+/// Waits for `condition`, checked every few milliseconds, and fails the test if it does not
+/// hold within [`PATIENCE`].
+pub async fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 /// Every event until the job ends.
 pub async fn drain(mut events: fusenet::EventReceiver) -> Vec<JobEvent> {
     let mut seen = Vec::new();
