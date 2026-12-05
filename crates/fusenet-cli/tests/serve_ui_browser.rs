@@ -1,0 +1,575 @@
+//! The UI in a real browser: headless Chrome, driven over the DevTools protocol, against the
+//! real `fusenet serve`. What these prove is what a request-level test cannot: that the CSP
+//! blocks nothing a page needs, that the scripts run without an error, that a hostile name is text
+//! in the DOM and not an element, that htmx sends the token with every button, and that the page
+//! finds its way back after a session ends or the server restarts.
+//!
+//! A machine with no Chrome or no Node 22 skips them with a message, and `FUSENET_REQUIRE_BROWSER`
+//! turns that into a failure (CI sets it).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::time::Duration;
+
+use fusenet_testserver::Release;
+use serde_json::{Value, json};
+use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
+use support::indexers::NEWEST;
+use support::sab::nzb;
+use support::serve::{Opts, Req, Serve};
+use support::stack::Stack;
+use support::ui::{Visit, set_password, stack};
+
+/// Every kind of hostile text a name can hold: an element with a handler, a script, markup that
+/// closes the page's own, and entities that must stay as typed.
+///
+/// None has a slash: a name that does is read as `name / password`, as SABnzbd reads it, and
+/// the rest of it never reaches a page.
+const NAMES: [&str; 4] = [
+    "<img src=x onerror=\"window.__xss=1\">",
+    "\"><script>window.__xss=2;<",
+    "a<li>b&amp;c&lt;i&gt;<b>x",
+    "<svg onload=window.__xss=3>",
+];
+
+fn base(stack: &Stack) -> String {
+    format!("http://{}", stack.serve.addr)
+}
+
+/// What the DOM of the queue holds: each name as the page's text, and anything that is not
+/// the markup the template writes.
+const QUEUE_DOM: &str = "JSON.stringify({
+  names: Array.from(document.querySelectorAll('#queue [data-f=name]')).map((e) => e.textContent),
+  ids: Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id),
+  images: document.querySelectorAll('img').length,
+  svgs: document.querySelectorAll('svg').length,
+  scripts: Array.from(document.scripts).filter((s) => !s.src).length,
+  handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
+  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P'].includes(t)),
+  xss: window.__xss ?? null,
+})";
+
+async fn dom(browser: &Browser) -> Value {
+    let text = browser.eval(QUEUE_DOM).await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+/// The names `dom` found, to compare with what the jobs were called.
+fn names(dom: &Value) -> Vec<String> {
+    dom["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn assert_text_only(dom: &Value, what: &str) {
+    assert_eq!(
+        dom["images"], 0,
+        "{what}: an element was made of a name: {dom}"
+    );
+    assert_eq!(dom["svgs"], 0, "{what}: {dom}");
+    assert_eq!(dom["scripts"], 0, "{what}: an inline script: {dom}");
+    assert_eq!(dom["handlers"], 0, "{what}: {dom}");
+    assert_eq!(dom["foreign"], json!([]), "{what}: {dom}");
+    assert_eq!(dom["xss"], Value::Null, "{what}: a name ran as code: {dom}");
+}
+
+fn row_of(id: &str) -> String {
+    format!("document.querySelector('#job-{id}')")
+}
+
+#[tokio::test]
+async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and_dark() {
+    for scheme in ["light", "dark"] {
+        let Some(browser) = Browser::start(1280, 800, scheme).await else {
+            return;
+        };
+        let stack = stack(&format!("browser-pages-{scheme}"), true, "").await;
+        stack.add_nzb(NAMES[0], &nzb("one", None), "").await;
+        stack
+            .add_nzb("Fine.Name.S01E01", &nzb("two", None), "")
+            .await;
+        let visit = Visit::of(&stack).await;
+        let url = base(&stack);
+
+        browser.goto(&format!("{url}/login")).await;
+        browser.assert_clean("the login page").await;
+        let gate = browser
+            .eval("getComputedStyle(document.querySelector('.gate')).maxWidth")
+            .await;
+        assert_eq!(gate, "384px", "the stylesheet applies to the login page");
+
+        browser.sign_in(&url, &visit.session).await;
+        let mut backgrounds = Vec::new();
+        for (path, heading) in [
+            ("/", "Queue"),
+            ("/queue", "Queue"),
+            ("/history", "History"),
+            ("/search", "Search"),
+            ("/indexers", "Indexers"),
+            ("/settings/servers", "Settings"),
+            ("/system/status", "System"),
+            ("/settings/nothing", "Not found"),
+        ] {
+            browser.goto(&format!("{url}{path}")).await;
+            let seen = browser
+                .eval(
+                    "JSON.stringify({ h1: document.querySelector('h1').textContent, \
+                     shell: getComputedStyle(document.querySelector('.shell')).display, \
+                     bg: getComputedStyle(document.body).backgroundColor, \
+                     nav: document.querySelectorAll('.nav a').length, \
+                     current: document.querySelectorAll('.nav a[aria-current=page]').length })",
+                )
+                .await;
+            let seen: Value = serde_json::from_str(seen.as_str().unwrap()).unwrap();
+            assert_eq!(seen["h1"], heading, "{path}: {seen}");
+            assert_eq!(
+                seen["shell"], "grid",
+                "{path}: the stylesheet applies: {seen}"
+            );
+            assert_eq!(seen["nav"], 6, "{path}");
+            assert_eq!(
+                seen["current"],
+                u32::from(path != "/settings/nothing"),
+                "{path}"
+            );
+            backgrounds.push(seen["bg"].as_str().unwrap().to_owned());
+            if path == "/settings/nothing" {
+                browser.assert_clean_but(path, &["status of 404"]).await;
+            } else {
+                browser.assert_clean(path).await;
+            }
+        }
+        let want = if scheme == "light" {
+            "rgb(237, 240, 241)"
+        } else {
+            "rgb(17, 23, 27)"
+        };
+        assert!(
+            backgrounds.iter().all(|bg| bg == want),
+            "{scheme}: the page follows prefers-color-scheme: {backgrounds:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_first_run_page_loads_with_no_csp_violation_and_no_script_error() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let serve = Serve::start("browser-setup", Opts::default()).await;
+    let url = format!("http://{}", serve.addr);
+    browser.goto(&format!("{url}/setup")).await;
+    browser.assert_clean("the setup page").await;
+    let styled = browser
+        .eval("getComputedStyle(document.querySelector('.gate')).maxWidth")
+        .await;
+    assert_eq!(styled, "544px");
+    browser.goto(&format!("{url}/queue")).await;
+    let landed = browser.eval("location.pathname").await;
+    assert_eq!(landed, "/setup", "every page goes to the first run");
+    let refused = serve.send(&Req::get("/").host("evil.example.com")).await;
+    assert_eq!(refused.status, 403);
+}
+
+#[tokio::test]
+async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_session() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-login", true, "").await;
+    let url = base(&stack);
+    browser.goto(&format!("{url}/login")).await;
+    browser
+        .eval(&format!(
+            "document.querySelector('#password').value = {:?}; document.querySelector('form').requestSubmit(); true",
+            support::ui::PASSWORD
+        ))
+        .await;
+    browser.wait_for("location.pathname === '/'", 15).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('h1').textContent")
+            .await,
+        "Queue"
+    );
+    browser.assert_clean("after the login").await;
+
+    // The menu is two forms, each with the token, which a browser posts from the page's own origin.
+    browser.click(".account summary").await;
+    browser
+        .click("form[action$='/logout/everywhere'] button")
+        .await;
+    browser.wait_for("location.pathname === '/login'", 15).await;
+    let status = browser
+        .eval("fetch('/native/v1/status', {credentials: 'same-origin'}).then((r) => r.status)")
+        .await;
+    assert_eq!(
+        status, 401,
+        "the cookie the browser holds is no session any more"
+    );
+    browser
+        .assert_clean_but("after logging out everywhere", &["status of 401"])
+        .await;
+}
+
+#[tokio::test]
+async fn hostile_names_from_an_nzb_and_from_an_indexer_are_text_in_the_dom_on_every_path_in() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start("browser-xss", vec![Spec::new(1, "Alpha", 1001)]).await;
+    set_password(&fleet.stack);
+    let stack = &fleet.stack;
+    // Nothing downloads: every job sits in the queue for the browser to read.
+    let _ = stack.call("mode=pause").await;
+    fleet.indexers[0].set_releases(vec![
+        Release::new(
+            NAMES[2],
+            "hostile-release",
+            NEWEST,
+            3000,
+            stack.nzb.as_bytes(),
+        ),
+        Release::new(
+            "Fine.S01E01",
+            "fine-release",
+            NEWEST - 1,
+            3000,
+            stack.nzb.as_bytes(),
+        ),
+    ]);
+    fleet.search("query=&type=tvsearch").await;
+    let grabbed = fleet.grab(1, "hostile-release").await;
+    assert_eq!(grabbed.status, 200, "{}", grabbed.text());
+    stack.add_nzb(NAMES[0], &nzb("zero", None), "").await;
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 15)
+        .await;
+    let page = dom(&browser).await;
+    assert_text_only(&page, "rendered with the page");
+    let seen = names(&page);
+    assert!(
+        seen.contains(&NAMES[2].to_owned()),
+        "an indexer's title is text: {seen:?}"
+    );
+    assert!(
+        seen.contains(&NAMES[0].to_owned()),
+        "an NZB's name is text: {seen:?}"
+    );
+
+    // Each kind of update the stream makes: a row appended, a row replaced, the list sent again.
+    let one = stack.add_nzb(NAMES[1], &nzb("one", None), "").await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
+        .await;
+    assert_text_only(
+        &dom(&browser).await,
+        "after a row was appended by the stream",
+    );
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={one}"))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{}?.querySelector('[data-f=status]').textContent === 'Paused'",
+                row_of(&one)
+            ),
+            15,
+        )
+        .await;
+    assert_text_only(
+        &dom(&browser).await,
+        "after a row was replaced by the stream",
+    );
+    let last = stack.add_nzb(NAMES[3], &nzb("three", None), "").await;
+    let _ = stack
+        .call(&format!("mode=queue&name=priority&value={last}&value2=1"))
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#queue > li').id === 'job-{last}'"),
+            15,
+        )
+        .await;
+    let after = dom(&browser).await;
+    assert_text_only(&after, "after the whole list was sent again");
+    for name in NAMES {
+        assert!(
+            names(&after).contains(&name.to_owned()),
+            "{name} is text: {after}"
+        );
+    }
+    // The same names in the answer of a button.
+    browser
+        .click(&format!("#job-{one} button[hx-post$='/resume']"))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{}?.querySelector('[data-f=status]').textContent === 'Queued'",
+                row_of(&one)
+            ),
+            15,
+        )
+        .await;
+    assert_text_only(&dom(&browser).await, "after a button replaced a row");
+    browser.assert_clean("the hostile queue").await;
+}
+
+#[tokio::test]
+async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-buttons", true, "").await;
+    let a = stack.add_nzb("Alpha", &nzb("alpha", None), "").await;
+    let b = stack.add_nzb("Bravo", &nzb("bravo", None), "").await;
+    let c = stack.add_nzb("Charlie", &nzb("charlie", None), "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
+        .await;
+    let text = |id: &str, field: &str| {
+        format!(
+            "{}?.querySelector('[data-f={field}]').textContent",
+            row_of(id)
+        )
+    };
+    let status_of = |id: String| {
+        let stack = &stack;
+        async move {
+            stack
+                .call("mode=queue")
+                .await
+                .get("queue")
+                .get("slots")
+                .arr()
+                .iter()
+                .find(|slot| slot.get("nzo_id").str() == id)
+                .map(|slot| slot.get("status").str().to_owned())
+        }
+    };
+
+    browser
+        .click(&format!("#job-{b} button[hx-post$='/pause']"))
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", text(&b, "status")), 10)
+        .await;
+    assert_eq!(status_of(b.clone()).await.as_deref(), Some("Paused"));
+    browser
+        .click(&format!("#job-{b} button[hx-post$='/resume']"))
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Queued'", text(&b, "status")), 10)
+        .await;
+
+    browser
+        .click(&format!("#job-{c} details.menu summary"))
+        .await;
+    browser
+        .click(&format!("#job-{c} button[hx-post$='/priority/1']"))
+        .await;
+    browser
+        .wait_for(&format!("{} === 'High'", text(&c, "priority")), 10)
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#queue > li').id === 'job-{c}'"),
+            15,
+        )
+        .await;
+
+    browser
+        .click(&format!("#job-{a} details.menu summary"))
+        .await;
+    browser
+        .click(&format!("#job-{a} button[hx-post$='/move/last']"))
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#queue > li:last-child').id === 'job-{a}'"),
+            15,
+        )
+        .await;
+
+    // The whole queue.
+    browser
+        .click("#queue-controls button[hx-post$='/queue/pause']")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#queue-controls .state--paused') !== null",
+            10,
+        )
+        .await;
+    assert!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+    browser
+        .click("#queue-controls button[hx-post$='/queue/resume']")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#queue-controls .state--paused') === null",
+            10,
+        )
+        .await;
+
+    // A link: the row arrives by the stream, and the form is empty again.
+    browser
+        .eval("document.querySelector('#add-url').value = 'http://127.0.0.1:9/nope.nzb'; document.querySelector('#add-form').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#add-result').textContent.startsWith('Added')",
+            10,
+        )
+        .await;
+    browser
+        .wait_for(
+            "Array.from(document.querySelectorAll('#queue [data-f=status]')).some((e) => e.textContent === 'Grabbing')",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#add-url').value")
+            .await,
+        ""
+    );
+    let refused = browser
+        .eval("document.querySelector('#add-url').value = 'not a link'; document.querySelector('#add-form').requestSubmit(); true")
+        .await;
+    assert_eq!(refused, true);
+
+    // Deleting asks first, and the browser here says yes.
+    browser
+        .click(&format!("#job-{b} details.menu summary"))
+        .await;
+    browser
+        .click(&format!("#job-{b} button[hx-post$='/delete/files']"))
+        .await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&b)), 10)
+        .await;
+    assert_eq!(status_of(b.clone()).await, None);
+    let problems = browser.problems().await;
+    assert_eq!(problems["csp"], json!([]), "{problems}");
+}
+
+#[tokio::test]
+async fn the_page_goes_to_the_login_when_its_session_ends_and_finds_the_server_again_after_a_restart()
+ {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let mut stack = stack("browser-reconnect", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let other = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    let first = stack
+        .add_nzb("Before the restart", &nzb("before", None), "")
+        .await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&first)), 15)
+        .await;
+
+    // The server goes away and comes back, and a job is added while the page is waiting.
+    stack.serve.stop().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    stack.serve.restart().await;
+    let second = stack
+        .add_nzb("After the restart", &nzb("after", None), "")
+        .await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&second)), 60)
+        .await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/queue",
+        "the session outlived the restart, and so did the page"
+    );
+
+    // A session that ends sends the page to the login.
+    let ended = stack
+        .serve
+        .send(
+            &Req::post("/logout/everywhere")
+                .cookie(&other.session)
+                .header("Origin", &url)
+                .form(&[("csrf", &other.token)]),
+        )
+        .await;
+    assert_eq!(ended.status, 303);
+    browser.wait_for("location.pathname === '/login'", 40).await;
+}
+
+#[tokio::test]
+async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
+    let Some(browser) = Browser::start(390, 844, "dark").await else {
+        return;
+    };
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    let stack = stack("browser-phone", true, "").await;
+    for (n, name) in [
+        "The.Expanse.S06E03.1080p.WEB-DL.DDP5.1.H.264-NTb",
+        "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FraMeSToR",
+    ]
+    .iter()
+    .enumerate()
+    {
+        stack.add_nzb(name, &nzb(&format!("p{n}"), None), "").await;
+    }
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 15)
+        .await;
+    let layout = browser
+        .eval(
+            "JSON.stringify({ wide: document.documentElement.scrollWidth > innerWidth, \
+             nav: getComputedStyle(document.querySelector('.nav')).position, \
+             bottom: Math.round(document.querySelector('.nav').getBoundingClientRect().bottom) === innerHeight, \
+             bg: getComputedStyle(document.body).backgroundColor })",
+        )
+        .await;
+    let layout: Value = serde_json::from_str(layout.as_str().unwrap()).unwrap();
+    assert_eq!(layout["wide"], false, "no sideways scrolling: {layout}");
+    assert_eq!(layout["nav"], "fixed", "{layout}");
+    assert_eq!(
+        layout["bottom"], true,
+        "the tabs sit at the bottom edge: {layout}"
+    );
+    assert_eq!(
+        layout["bg"], "rgb(17, 23, 27)",
+        "dark by the browser's preference: {layout}"
+    );
+    browser.assert_clean("the queue on a phone").await;
+}

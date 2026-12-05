@@ -1,0 +1,155 @@
+// A headless Chrome that a Rust test drives one command at a time.
+//
+//   node drive.mjs '{"chrome": "/usr/bin/google-chrome", "port": 9222, "width": 1280, "height": 900}'
+//
+// It reads one JSON command per line on stdin and answers each with one JSON line on stdout,
+// {"ok": true, "value": ...} or {"ok": false, "error": "..."}. When stdin closes, it quits.
+// A command is {"cmd": name, ...}:
+//
+//   goto url                      navigates and waits for the page's load event
+//   eval expr                     the value of a JavaScript expression (promises awaited)
+//   waitFor expr [timeoutMs]      polls the expression until it is truthy, and answers its value
+//   click selector                clicks the first element that matches
+//   cookie name value url         sets a cookie
+//   viewport width height [mobile]
+//   scheme light|dark             prefers-color-scheme
+//   throttle rate                 CPU throttling, 1 for none
+//   trace                         starts a DevTools trace
+//   traceEnd seconds              ends it, and answers the numbers of the last `seconds` of it
+//   screenshot path               writes a PNG
+//   problems                      the CSP violations, script errors and console errors since the
+//                                 last call, and clears them
+//
+// A confirm dialog is accepted. Nothing is installed: the protocol is spoken over Node's
+// built-in WebSocket.
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { analyze } from './analyze.mjs';
+import { launchChrome, sleep } from './cdp.mjs';
+
+const options = JSON.parse(process.argv[2]);
+const chrome = await launchChrome(options);
+const { send, evaluate } = chrome;
+
+const problems = { csp: [], errors: [], console: [] };
+chrome.on('Runtime.exceptionThrown', (p) => problems.errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
+chrome.on('Log.entryAdded', (p) => {
+  if (p.entry.level === 'error') problems.console.push(`${p.entry.source}: ${p.entry.text}`);
+});
+chrome.on('Runtime.consoleAPICalled', (p) => {
+  if (p.type === 'error') problems.console.push(`console: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
+});
+chrome.on('Page.javascriptDialogOpening', () => { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); });
+
+await send('Page.enable');
+await send('Runtime.enable');
+await send('Log.enable');
+await send('Network.enable');
+await send('Page.addScriptToEvaluateOnNewDocument', {
+  source: `
+    window.__fusenet = { csp: [], errors: [] };
+    document.addEventListener('securitypolicyviolation', (e) => window.__fusenet.csp.push(e.violatedDirective + ' ' + e.blockedURI));
+    window.addEventListener('error', (e) => window.__fusenet.errors.push(String(e.message)));
+    window.addEventListener('unhandledrejection', (e) => window.__fusenet.errors.push(String(e.reason)));
+  `,
+});
+
+// What the page itself saw, taken before it is left.
+const harvest = async () => {
+  try {
+    const seen = await evaluate('JSON.stringify(window.__fusenet || {csp: [], errors: []})');
+    const { csp = [], errors = [] } = JSON.parse(seen);
+    problems.csp.push(...csp);
+    problems.errors.push(...errors);
+    await evaluate('window.__fusenet = { csp: [], errors: [] }');
+  } catch { /* no page yet */ }
+};
+
+const waitFor = async (expression, timeoutMs = 10000) => {
+  const started = Date.now();
+  let last;
+  while (Date.now() - started < timeoutMs) {
+    try {
+      last = await evaluate(expression);
+      if (last) return last;
+    } catch (error) {
+      last = String(error);
+    }
+    await sleep(50);
+  }
+  throw new Error(`waitFor timed out after ${timeoutMs} ms: ${expression} (last: ${JSON.stringify(last)})`);
+};
+
+let trace = null;
+
+const commands = {
+  async goto({ url }) {
+    await harvest();
+    const loaded = new Promise((resolve) => chrome.on('Page.loadEventFired', resolve));
+    const nav = await send('Page.navigate', { url });
+    if (nav.errorText) throw new Error(`${url}: ${nav.errorText}`);
+    await Promise.race([loaded, sleep(30000).then(() => { throw new Error(`${url}: no load event`); })]);
+    return evaluate('location.href');
+  },
+  eval: ({ expr }) => evaluate(expr),
+  waitFor: ({ expr, timeoutMs }) => waitFor(expr, timeoutMs),
+  click: ({ selector }) => evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error('no element ' + ${JSON.stringify(selector)}); e.click(); return true; })()`),
+  cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
+  viewport: ({ width, height, mobile }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) }).then(() => true),
+  scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),
+  throttle: ({ rate }) => send('Emulation.setCPUThrottlingRate', { rate }).then(() => true),
+  async trace() {
+    const events = [];
+    chrome.on('Tracing.dataCollected', (p) => events.push(...p.value));
+    const done = new Promise((resolve) => chrome.on('Tracing.tracingComplete', resolve));
+    await send('Tracing.start', {
+      traceConfig: {
+        recordMode: 'recordAsMuchAsPossible',
+        includedCategories: [
+          'devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame',
+          'blink.user_timing', 'loading', 'latencyInfo', 'v8.execute', 'toplevel', 'benchmark', 'rail', 'cc', 'viz',
+        ],
+      },
+    });
+    trace = { events, done };
+    return true;
+  },
+  async traceEnd({ seconds }) {
+    if (!trace) throw new Error('no trace was started');
+    await send('Tracing.end');
+    await trace.done;
+    const { events } = trace;
+    trace = null;
+    return analyze(events, { skipUs: 1_000_000, windowUs: (seconds - 1) * 1e6 });
+  },
+  screenshot: async ({ path }) => {
+    const shot = await send('Page.captureScreenshot', { format: 'png' });
+    writeFileSync(path, Buffer.from(shot.data, 'base64'));
+    return path;
+  },
+  async problems() {
+    await harvest();
+    const out = { csp: [...problems.csp], errors: [...problems.errors], console: [...problems.console] };
+    problems.csp.length = problems.errors.length = problems.console.length = 0;
+    return out;
+  },
+};
+
+const lines = createInterface({ input: process.stdin });
+process.stdout.write(`${JSON.stringify({ ok: true, value: chrome.version })}\n`);
+for await (const line of lines) {
+  if (!line.trim()) continue;
+  let reply;
+  try {
+    const command = JSON.parse(line);
+    if (command.cmd === 'quit') break;
+    const run = commands[command.cmd];
+    if (!run) throw new Error(`no command ${command.cmd}`);
+    reply = { ok: true, value: await run(command) };
+  } catch (error) {
+    reply = { ok: false, error: String(error?.message ?? error) };
+  }
+  process.stdout.write(`${JSON.stringify(reply)}\n`);
+}
+await chrome.close();
+process.exit(0);

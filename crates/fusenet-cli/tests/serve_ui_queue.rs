@@ -14,84 +14,7 @@ use support::sab::nzb;
 use support::serve::Req;
 use support::sse::{Event, Sse};
 use support::stack::{Make, Stack};
-
-const PASSWORD: &str = "a good password 42";
-const HOSTILE: &str = "<img src=x onerror=alert(1)>";
-const HOSTILE_ESCAPED: &str = "&#60;img src=x onerror=alert(1)&#62;";
-
-/// A stack with a password, and the config's other lines. With `no_server` the jobs wait, which
-/// is a queue that holds still.
-async fn stack(name: &str, no_server: bool, extra: &str) -> Stack {
-    let stack = Stack::start(
-        name,
-        Make {
-            files: vec![("a.bin", 300_000)],
-            part_size: 100_000,
-            no_server,
-            downloads: extra.to_owned(),
-            ..Make::default()
-        },
-    )
-    .await;
-    set_password(&stack);
-    stack
-}
-
-fn set_password(stack: &Stack) {
-    let output = support::serve::fusenet(
-        &[
-            "auth",
-            "set-password",
-            "--config",
-            stack.serve.config.to_str().unwrap(),
-        ],
-        Some(&format!("{PASSWORD}\n")),
-        &stack.serve.scratch.root,
-    );
-    assert!(output.status.success());
-}
-
-/// A browser's visit: the session, and the token its pages carry.
-struct Visit {
-    session: String,
-    token: String,
-}
-
-impl Visit {
-    async fn of(stack: &Stack) -> Self {
-        Self::another(stack, "/queue").await
-    }
-
-    async fn another(stack: &Stack, page: &str) -> Self {
-        let login = Req::post("/login")
-            .header("Origin", &format!("http://{}", stack.serve.addr))
-            .form(&[("password", PASSWORD)]);
-        let session = stack.serve.send(&login).await.session_cookie().unwrap();
-        let html = stack
-            .serve
-            .send(&Req::get(page).cookie(&session))
-            .await
-            .text();
-        let at = html.find("X-CSRF-Token&#34;:&#34;").unwrap() + "X-CSRF-Token&#34;:&#34;".len();
-        Self {
-            token: html[at..at + 64].to_owned(),
-            session,
-        }
-    }
-
-    fn get(&self, path: &str) -> Req {
-        Req::get(path).cookie(&self.session)
-    }
-
-    /// What htmx sends from the page: the cookie, the token, the same origin and `HX-Request`.
-    fn htmx(&self, stack: &Stack, path: &str) -> Req {
-        Req::post(path)
-            .cookie(&self.session)
-            .header("Origin", &format!("http://{}", stack.serve.addr))
-            .header("X-CSRF-Token", &self.token)
-            .header("HX-Request", "true")
-    }
-}
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password, stack};
 
 /// One row of the page, as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -615,6 +538,72 @@ async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
     );
     assert_eq!(ids_in(&reordered.data), api_order(&stack).await);
     assert_eq!(ids_in(&reordered.data)[0], d);
+}
+
+#[tokio::test]
+async fn a_stream_whose_page_has_the_list_is_sent_the_numbers_and_not_the_list_again() {
+    let stack = stack("events-rev", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let b = add(&stack, "Bravo", "bravo").await;
+    let visit = Visit::of(&stack).await;
+    let html = stack.serve.send(&visit.get("/queue")).await.text();
+    let rev = html
+        .split("events?rev=")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(rev.len(), 16, "{rev}");
+    assert!(rev.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    // The page's list is the queue's: the stream starts with the numbers of every row.
+    let mut sse = Sse::open(
+        &stack.serve,
+        &visit.get(&format!("/native/v1/events?rev={rev}")),
+    )
+    .await;
+    let first = sse.event(within()).await.unwrap();
+    assert_eq!(first.name, "numbers", "{first:?}");
+    let numbers = json_of(&first);
+    let rows: Vec<&str> = numbers
+        .get("rows")
+        .arr()
+        .iter()
+        .map(|row| row.arr()[0].str())
+        .collect();
+    assert_eq!(rows, [a.as_str(), b.as_str()]);
+    assert_eq!(
+        sse.events_for(Duration::from_millis(1500)).await,
+        [],
+        "no list and no controls"
+    );
+
+    // A change after the page was rendered makes the rev stale, and the stream sends it all.
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={a}"))
+        .await;
+    let mut stale = Sse::open(
+        &stack.serve,
+        &visit.get(&format!("/native/v1/events?rev={rev}")),
+    )
+    .await;
+    let list = stale.event(within()).await.unwrap();
+    assert_eq!(list.name, "queue", "the page is out of date: {list:?}");
+    assert!(list.data.contains("Paused"));
+    for wrong in ["", "zz", "0", "ffffffffffffffffffff"] {
+        let mut sse = Sse::open(
+            &stack.serve,
+            &visit.get(&format!("/native/v1/events?rev={wrong}")),
+        )
+        .await;
+        assert_eq!(
+            sse.event(within()).await.unwrap().name,
+            "queue",
+            "{wrong:?}"
+        );
+    }
 }
 
 #[tokio::test]

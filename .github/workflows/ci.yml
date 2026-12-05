@@ -38,7 +38,14 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install
+      # The UI's browser tests drive the runner's Chrome from Node, which needs its built-in
+      # WebSocket (22 or later). With the variable set, a runner without them fails the build.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
       - run: cargo test --workspace
+        env:
+          FUSENET_REQUIRE_BROWSER: "1"
       - run: cargo test -p fusenet --features crash-points --test crash
       - run: cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
       - run: cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers

@@ -4,6 +4,7 @@
 
 pub mod archives;
 pub mod arr;
+pub mod browser;
 pub mod corpus;
 pub mod fleet;
 pub mod indexers;
@@ -13,6 +14,7 @@ pub mod sab;
 pub mod serve;
 pub mod sse;
 pub mod stack;
+pub mod ui;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

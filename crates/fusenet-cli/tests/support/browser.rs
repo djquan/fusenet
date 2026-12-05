@@ -1,0 +1,227 @@
+//! A headless Chrome that a test drives one command at a time (`tests/browser/drive.mjs`, which
+//! speaks the DevTools protocol over Node's built-in WebSocket: nothing is installed).
+//!
+//! A machine with no Chrome or no Node is not a failure: the test says so and returns, unless
+//! `FUSENET_REQUIRE_BROWSER` is set, which CI sets so that a runner without them fails the build
+//! instead of passing without having looked at a page.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::serve::reserve;
+
+const DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/browser/drive.mjs");
+
+fn on_path(names: &[&str]) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|candidate| candidate.is_file())
+}
+
+fn chrome() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("FUSENET_CHROME") {
+        return Some(PathBuf::from(path));
+    }
+    on_path(&[
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+    ])
+}
+
+/// Node 22 or later, which has `WebSocket` built in.
+fn node() -> Option<PathBuf> {
+    let path = std::env::var_os("FUSENET_NODE")
+        .map(PathBuf::from)
+        .or_else(|| on_path(&["node"]))?;
+    let out = Command::new(&path).arg("--version").output().ok()?;
+    let version = String::from_utf8_lossy(&out.stdout);
+    let major: u32 = version
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .next()?
+        .parse()
+        .ok()?;
+    (major >= 22).then_some(path)
+}
+
+struct Inner {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+/// A Chrome, and the Node process that drives it.
+#[derive(Clone)]
+pub struct Browser {
+    inner: Arc<Mutex<Inner>>,
+    pub version: String,
+}
+
+impl Browser {
+    /// A browser with a window of `width` by `height`, or `None` when there is none to start.
+    pub async fn start(width: u32, height: u32, scheme: &str) -> Option<Self> {
+        let (Some(chrome), Some(node)) = (chrome(), node()) else {
+            assert!(
+                std::env::var_os("FUSENET_REQUIRE_BROWSER").is_none(),
+                "FUSENET_REQUIRE_BROWSER is set and there is no Chrome or no Node 22 here"
+            );
+            eprintln!(
+                "SKIP: no Chrome and Node 22 or later to drive it (FUSENET_CHROME, FUSENET_NODE)"
+            );
+            return None;
+        };
+        let port = reserve();
+        let options = json!({
+            "chrome": chrome,
+            "port": port.addr.port(),
+            "width": width,
+            "height": height,
+            "scheme": scheme,
+        });
+        let mut child = Command::new(node)
+            .arg(DRIVER)
+            .arg(options.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node starts");
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout
+            .read_line(&mut line)
+            .expect("the driver says it is ready");
+        let ready: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|_| panic!("the driver did not start Chrome: {line:?}"));
+        let version = ready["value"].as_str().unwrap_or("").to_owned();
+        drop(port);
+        Some(Self {
+            inner: Arc::new(Mutex::new(Inner {
+                child,
+                stdin,
+                stdout,
+            })),
+            version,
+        })
+    }
+
+    /// Runs one command and gives its answer, or the driver's error.
+    pub async fn try_call(&self, command: Value) -> Result<Value, String> {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let mut inner = inner.lock().unwrap();
+            writeln!(inner.stdin, "{command}").map_err(|error| error.to_string())?;
+            inner.stdin.flush().map_err(|error| error.to_string())?;
+            let mut line = String::new();
+            let n = inner
+                .stdout
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?;
+            if n == 0 {
+                return Err("the driver ended".to_owned());
+            }
+            let reply: Value =
+                serde_json::from_str(&line).map_err(|error| format!("{error}: {line}"))?;
+            if reply["ok"] == true {
+                Ok(reply["value"].clone())
+            } else {
+                Err(reply["error"].as_str().unwrap_or("an error").to_owned())
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    pub async fn call(&self, command: Value) -> Value {
+        let shown = command.to_string();
+        self.try_call(command)
+            .await
+            .unwrap_or_else(|error| panic!("{shown}: {error}"))
+    }
+
+    pub async fn goto(&self, url: &str) {
+        self.call(json!({"cmd": "goto", "url": url})).await;
+    }
+
+    pub async fn eval(&self, expr: &str) -> Value {
+        self.call(json!({"cmd": "eval", "expr": expr})).await
+    }
+
+    /// Waits until `expr` is truthy, and gives its value. Panics with the last value after
+    /// `seconds`.
+    pub async fn wait_for(&self, expr: &str, seconds: u64) -> Value {
+        let asked = json!({"cmd": "waitFor", "expr": expr, "timeoutMs": seconds * 1000});
+        match self.try_call(asked).await {
+            Ok(value) => value,
+            Err(error) => {
+                let problems = self.problems().await;
+                let page = self.eval("document.body.innerText.slice(0, 600)").await;
+                panic!("{error}\nwhat the page reported: {problems}\nthe page says: {page}");
+            }
+        }
+    }
+
+    pub async fn click(&self, selector: &str) {
+        self.call(json!({"cmd": "click", "selector": selector}))
+            .await;
+    }
+
+    /// Signs the browser in with a session cookie for `base`.
+    pub async fn sign_in(&self, base: &str, session: &str) {
+        self.call(
+            json!({"cmd": "cookie", "name": "fusenet_session", "value": session, "url": base}),
+        )
+        .await;
+    }
+
+    /// The CSP violations, script errors and console errors since the last call.
+    pub async fn problems(&self) -> Value {
+        self.call(json!({"cmd": "problems"})).await
+    }
+
+    /// Asserts that nothing went wrong in the page since the last call.
+    pub async fn assert_clean(&self, what: &str) {
+        self.assert_clean_but(what, &[]).await;
+    }
+
+    /// The same, except that a console line holding one of `expected` is let by: a page that was
+    /// asked to load something that is not there says so, and that is what the test did.
+    pub async fn assert_clean_but(&self, what: &str, expected: &[&str]) {
+        let problems = self.problems().await;
+        let console: Vec<&Value> = problems["console"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                !expected
+                    .iter()
+                    .any(|part| line.as_str().is_some_and(|line| line.contains(part)))
+            })
+            .collect();
+        assert_eq!(console, Vec::<&Value>::new(), "{what}: console: {problems}");
+        for kind in ["csp", "errors"] {
+            assert_eq!(problems[kind], json!([]), "{what}: {kind}: {problems}");
+        }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let _ = writeln!(inner.stdin, "{}", json!({"cmd": "quit"}));
+            let _ = inner.stdin.flush();
+            let _ = inner.child.wait();
+        }
+    }
+}

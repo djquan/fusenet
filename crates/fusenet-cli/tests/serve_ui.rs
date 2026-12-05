@@ -147,6 +147,10 @@ async fn the_pages_link_hashed_assets_that_are_served_immutable_with_an_etag() {
         links.iter().any(|link| link.ends_with(".css")),
         "a stylesheet: {links:?}"
     );
+    assert!(
+        links.iter().any(|link| link.ends_with(".svg")),
+        "an icon, so a browser does not ask for /favicon.ico: {links:?}"
+    );
     let scripts: Vec<&String> = links.iter().filter(|l| l.ends_with(".js")).collect();
     assert!(
         scripts.len() >= 3,
@@ -175,11 +179,13 @@ async fn the_pages_link_hashed_assets_that_are_served_immutable_with_an_etag() {
         assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
         assert!(!asset.body.is_empty(), "{link}");
         let kind = asset.header("content-type").unwrap();
-        if link.ends_with(".css") {
-            assert_eq!(kind, "text/css; charset=utf-8");
-        } else {
-            assert_eq!(kind, "text/javascript; charset=utf-8");
-        }
+        let expected = match link.rsplit('.').next().unwrap() {
+            "css" => "text/css; charset=utf-8",
+            "js" => "text/javascript; charset=utf-8",
+            "svg" => "image/svg+xml",
+            other => panic!("{link}: a file of kind {other}"),
+        };
+        assert_eq!(kind, expected, "{link}");
         let again = serve
             .send(&Req::get(link).header("If-None-Match", etag))
             .await;
