@@ -172,8 +172,35 @@ impl Scheduler {
             Stop::Failed(error) => {
                 self.keep_for_resume().await;
                 self.settle(JobState::Failed);
-                Err(error)
+                Err(self.judged(error))
             }
+        }
+    }
+
+    /// What the job fails with. A verdict about the post that rests on segments the servers
+    /// failed to deliver is a verdict about the servers: the post may be whole, and the same
+    /// error from a post whose articles are gone would send the caller away from a job that a
+    /// rerun completes.
+    fn judged(&self, error: JobError) -> JobError {
+        let about_the_post = matches!(
+            error,
+            JobError::Incomplete { .. }
+                | JobError::Unrepairable { .. }
+                | JobError::Damaged { .. }
+                | JobError::RepairFailed { .. }
+                | JobError::ExtractFailed { .. }
+        );
+        if !about_the_post || self.counters.lost_to_servers == 0 {
+            return error;
+        }
+        JobError::ServersFailed {
+            lost_segments: self.counters.lost_to_servers,
+            failures: self
+                .servers
+                .iter()
+                .filter_map(|server| Some((server.id(), server.last_failure.clone()?)))
+                .collect(),
+            verdict: Box::new(error),
         }
     }
 

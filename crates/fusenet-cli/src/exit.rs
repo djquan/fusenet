@@ -186,6 +186,9 @@ fn job_hint(error: &JobError) -> Option<&'static str> {
         JobError::AllServersFailed { .. } => {
             Some("run `fusenet config check` to test each server in the config file")
         }
+        JobError::ServersFailed { .. } => Some(
+            "the connections failed while fetching the lost articles; the files that did arrive are kept in the work directory, and a rerun asks the servers for those articles again",
+        ),
         JobError::DiskFull { .. } => {
             Some("free some space, then run the same command again to resume")
         }

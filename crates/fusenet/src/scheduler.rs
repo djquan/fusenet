@@ -176,6 +176,9 @@ struct Counters {
     bytes_done: u64,
     segments_done: u32,
     segments_missing: u32,
+    /// Segments that are missing because connections to the servers failed, not because a
+    /// server said it lacks them.
+    lost_to_servers: u32,
     /// Scheduled listed segments that are neither written nor missing.
     unresolved: u32,
     /// Files whose finalize request has no answer yet.

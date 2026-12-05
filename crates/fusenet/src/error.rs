@@ -109,6 +109,30 @@ pub enum JobError {
         /// What went wrong with each server.
         failures: Vec<(ServerId, ServerFailure)>,
     },
+    /// Segments were lost because connections to the servers failed, not because a server said
+    /// it lacks them, and without them the job fails with `verdict`. A server that logs in and
+    /// then fails every article, a broken proxy for one, ends a job this way, where a post
+    /// whose articles are gone ends it with the verdict alone.
+    ///
+    /// The work directory stays, and running the job again asks for those segments again.
+    #[error(
+        "{} {} lost to failing connections, not to articles the servers lack{}; as fetched, \
+         the job fails: {verdict}",
+        plural(*lost_segments, "segment"),
+        agree(*lost_segments, "was", "were"),
+        describe_servers(failures)
+    )]
+    ServersFailed {
+        /// Segments lost to failing connections: asked for again as often as the engine
+        /// retries, and never delivered.
+        lost_segments: u32,
+        /// The last failure of each server that had one.
+        failures: Vec<(ServerId, ServerFailure)>,
+        /// What the job fails with when it is judged on what arrived. It is about the post
+        /// ([`JobError::Incomplete`], [`JobError::Unrepairable`], [`JobError::Damaged`],
+        /// [`JobError::RepairFailed`] or [`JobError::ExtractFailed`]).
+        verdict: Box<JobError>,
+    },
     /// The disk has no room left.
     #[error("the disk is full while writing {}", path.display())]
     DiskFull {
@@ -291,6 +315,18 @@ fn agree(count: u32, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 { one } else { many }
 }
 
+/// ` (server 1: why; server 2: why)`, or nothing when no server has a failure to give.
+fn describe_servers(failures: &[(ServerId, ServerFailure)]) -> String {
+    if failures.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = failures
+        .iter()
+        .map(|(server, failure)| format!("server {server}: {failure}"))
+        .collect();
+    format!(" ({})", each.join("; "))
+}
+
 fn describe_failures(failures: &[(ServerId, ServerFailure)]) -> String {
     let mut text = String::from("no server could be used");
     for (server, failure) in failures {
@@ -425,7 +461,9 @@ impl JobError {
     pub fn kind(&self) -> FailureKind {
         match self {
             Self::Incomplete { .. } => FailureKind::Incomplete,
-            Self::AllServersFailed { .. } => FailureKind::ServerFailure,
+            Self::AllServersFailed { .. } | Self::ServersFailed { .. } => {
+                FailureKind::ServerFailure
+            }
             Self::DiskFull { .. } => FailureKind::DiskFull,
             Self::Io { .. } => FailureKind::Io,
             Self::Damaged { .. } => FailureKind::Damaged,
@@ -439,6 +477,16 @@ impl JobError {
             Self::Interrupted { .. } => FailureKind::Interrupted,
             Self::Internal(_) => FailureKind::Internal,
         }
+    }
+
+    /// Whether the job failed because the servers could not be used or could not deliver, which
+    /// says nothing about the post: [`JobError::AllServersFailed`] and
+    /// [`JobError::ServersFailed`].
+    pub fn is_server_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::AllServersFailed { .. } | Self::ServersFailed { .. }
+        )
     }
 
     /// Whether running the job again may succeed with nothing changed but the world: the servers
