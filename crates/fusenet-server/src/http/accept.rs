@@ -170,6 +170,9 @@ where
     };
     let mut http = http1::Builder::new();
     http.max_buf_size(limits.max_head.max(MIN_HEAD));
+    // A client may shut down its writing half once it has sent its request, as `nc` does. The
+    // answer is still owed to it.
+    http.half_close(true);
     let connection = http.serve_connection(io, service_fn(on_request));
     let mut connection = pin!(connection);
     loop {
