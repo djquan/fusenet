@@ -13,6 +13,12 @@ pub enum SabError {
     ExpectsTwoParameters,
     /// `output=xml`, until M11.
     FormatNotSupported,
+    /// A section or a keyword that `set_config` and `del_config` may not write, or one that does
+    /// not exist: the allowlist is the only thing they can say (plan S-B12). Not a text of
+    /// SABnzbd's, which says the item does not exist.
+    NotAllowed,
+    /// A value of an allowed keyword that its setting does not take. The answer never repeats it.
+    InvalidValue,
     /// A change that lives in the settings file, which could not be written: a read-only mount, a
     /// file that changed behind the server's back. Not a text of SABnzbd's.
     NotSaved,
@@ -26,6 +32,8 @@ impl SabError {
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
             Self::FormatNotSupported => "Format not supported",
+            Self::NotAllowed => "not allowed",
+            Self::InvalidValue => "invalid value",
             Self::NotSaved => "the settings file could not be written",
         }
     }

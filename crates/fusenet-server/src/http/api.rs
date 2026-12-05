@@ -14,11 +14,14 @@ use super::sab::{
 use super::{measure, read};
 use crate::add::{Credential, Wanted};
 use crate::app::AppState;
+use crate::config_edit::{self, ConfigChange};
+use crate::config_writer::ConfigWriterError;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::stats::{self, Calendar};
 use crate::domain::{NzoId, Priority, Timestamp};
 use crate::settings::{Snapshot, set_rate_limit};
 use crate::store::{Removal, StoreError};
+use fusenet_config::WriteError;
 
 /// What the stateful modes read of a request: the app, the settings it was judged by, and the
 /// files it carried. It is these and not the request itself, whose body is not shareable between
@@ -68,6 +71,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
         Need::Act(action) => self::act(call, action).await,
         Need::ServerStats => server_stats(call).await,
+        Need::EditConfig(change) => edit_config(call, change, level).await,
     }
 }
 
@@ -95,6 +99,39 @@ fn live(call: &Call<'_>) -> LiveProgress {
 fn failed(error: &StoreError) -> SabAnswer {
     tracing::warn!(%error, "the SABnzbd API could not read the store");
     SabAnswer::internal_error()
+}
+
+/// `set_config` and `del_config`: the change goes through the config writer, which edits the file as
+/// it is now, checks the result and applies it before it answers. The answer is read from the
+/// settings that are live after that, as `get_config` reads them. A value the file's own checks
+/// refuse is an invalid value, and nothing is logged of it, since the text of such a refusal quotes
+/// what the request gave.
+async fn edit_config(call: &Call<'_>, change: ConfigChange, level: Option<KeyLevel>) -> SabAnswer {
+    let edit = change.clone();
+    match call
+        .app
+        .writer()
+        .edit(move |document| config_edit::apply(document, &edit))
+        .await
+    {
+        Ok(()) => {
+            let snap = call.app.snapshot();
+            let fresh = Call {
+                app: call.app,
+                snap: &snap,
+                files: call.files,
+            };
+            let status = StatusInput::default();
+            sab::set_config::answer(&facts(&fresh, &status), level, &change)
+        }
+        Err(ConfigWriterError::Write(WriteError::Invalid(_))) => {
+            SabAnswer::error(SabError::InvalidValue)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the settings could not be changed through the SABnzbd API");
+            SabAnswer::error(SabError::NotSaved)
+        }
+    }
 }
 
 /// `server_stats`: every row of `server_day`, and the servers the settings name, so that one that

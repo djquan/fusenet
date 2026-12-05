@@ -332,17 +332,14 @@ mod categories {
             r#"{"status":true}"#
         );
         let after = file(&serve);
+        let (mut removed, added) = changed(&before, &after);
+        // Which of the identical `[[category]]` lines the diff calls removed is its own choice.
+        removed.sort();
         assert_eq!(
-            changed(&before, &after),
-            (
-                vec![
-                    "[[category]]".to_owned(),
-                    "name = \"docs\"".to_owned(),
-                    "dir = \"docs\"".to_owned(),
-                ],
-                vec![]
-            )
+            removed,
+            ["[[category]]", "dir = \"docs\"", "name = \"docs\""]
         );
+        assert!(added.is_empty(), "{added:?}");
         assert!(!after.contains("docs"));
         assert!(after.starts_with(HEADER) && after.contains("# the category the arrs use"));
         assert!(!cats(&serve).await.contains(&"docs".to_owned()));

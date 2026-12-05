@@ -21,7 +21,8 @@
 //! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
-//! [`history::answer`], the add of `crate::add`, or the answer of [`act`].
+//! [`history::answer`], the add of `crate::add`, the answer of [`act`], or the answer of
+//! [`set_config`].
 
 pub mod act;
 pub mod add;
@@ -30,6 +31,7 @@ pub mod format;
 pub mod history;
 pub mod live;
 pub mod queue;
+pub mod set_config;
 pub mod slot;
 pub mod speed;
 pub mod stats;
@@ -47,6 +49,7 @@ use std::path::Path;
 use fusenet_config::Settings;
 
 use crate::add::Wanted;
+use crate::config_edit::ConfigChange;
 use crate::http::body::Params;
 use crate::http::key::{Credentials, KeyLevel, Presented};
 
@@ -103,6 +106,8 @@ pub enum Need {
     Act(Action),
     /// `server_stats`: what each server sent, by day.
     ServerStats,
+    /// `set_config` and `del_config`: a change to the settings file, which the config writer makes.
+    EditConfig(ConfigChange),
 }
 
 /// What a request comes to once its key is checked.
@@ -152,5 +157,6 @@ pub fn plan(
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
         SabRequest::Act(action) => return need(Need::Act(action)),
         SabRequest::ServerStats => return need(Need::ServerStats),
+        SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),
     })
 }

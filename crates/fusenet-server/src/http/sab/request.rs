@@ -5,7 +5,9 @@ use super::error::SabError;
 use super::history::HistoryRequest;
 use super::params::SabParams;
 use super::queue::QueueQuery;
+use super::set_config;
 use crate::add::Wanted;
+use crate::config_edit::ConfigChange;
 
 /// A request to `/api` as far as this build answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub enum SabRequest {
     Act(Action),
     /// `server_stats`.
     ServerStats,
+    /// `set_config` and `del_config`, as far as the allowlist lets them go.
+    EditConfig(ConfigChange),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
@@ -98,6 +102,8 @@ impl SabRequest {
                 act::of_config(params).map_or(Self::Error(SabError::NotImplemented), Self::Act)
             }
             "server_stats" => Self::ServerStats,
+            "set_config" => Self::edited(set_config::of_set(params)),
+            "del_config" => Self::edited(set_config::of_del(params)),
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
             "queue" => match act::of_queue(params) {
@@ -118,6 +124,10 @@ impl SabRequest {
 
     fn acted(action: Result<Action, SabError>) -> Self {
         action.map_or_else(Self::Error, Self::Act)
+    }
+
+    fn edited(change: Result<ConfigChange, SabError>) -> Self {
+        change.map_or_else(Self::Error, Self::EditConfig)
     }
 
     fn full_status(params: &SabParams<'_>) -> Self {

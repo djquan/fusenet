@@ -120,3 +120,10 @@ mismatches = ["$.error: ExtraKey"]
 fixture = "history_delete_failed"
 reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
 mismatches = ["$.error: ExtraKey"]
+
+# M9, unit config
+
+[[deviation]]
+fixture = "set_config_server"
+reason = "A news server is not on the set_config allowlist (plan S-B12): fusenet answers {status:false, error:\"not allowed\"} and changes nothing, where 4.5.4 adds the server and answers its section."
+mismatches = ["$.config: MissingKey", "$.error: ExtraKey", "$.status: ExtraKey"]
