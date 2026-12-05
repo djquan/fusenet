@@ -194,12 +194,13 @@ impl Actor {
             return Ok(false);
         }
         self.disks_looked_at = Some(tokio::time::Instant::now());
-        let download_free = (self.rules)().download_free;
+        let rules = (self.rules)();
+        let download_free = rules.download_free;
         let paused = self.store.pause_state().await?.has(PauseReason::Disk);
         if download_free.is_none_or(|limit| limit == 0) && !paused {
             return Ok(false);
         }
-        let mut disks = vec![(self.rules)().complete_dir];
+        let mut disks = vec![rules.complete_dir];
         disks.extend(engine.map(|engine| engine.work_dir().to_owned()));
         let mut free = Vec::new();
         for disk in &disks {
