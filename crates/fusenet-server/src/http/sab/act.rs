@@ -121,9 +121,10 @@ pub(super) fn history_delete(params: &SabParams<'_>) -> Result<Action, SabError>
     })
 }
 
-/// Whether a history delete archives the rows, which it does unless the client said `archive=0`.
+/// Whether a history delete archives the rows. 4.5.4 compares the parameter with the text `0`
+/// and nothing else turns the archive off, so a typo never deletes for good.
 pub(super) fn archive_wanted(params: &SabParams<'_>) -> bool {
-    params.text("archive").is_none() || params.flag("archive")
+    params.given("archive") != Some("0")
 }
 
 #[derive(Serialize)]
