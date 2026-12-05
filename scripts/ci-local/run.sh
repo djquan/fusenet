@@ -5,11 +5,13 @@
 #
 #   scripts/ci-local/run.sh [fmt|clippy|bench|test|fuzz]...   (no argument runs them all)
 #
-# CI_LOCAL_DIR (default ~/fusenet-ci-local) holds the target directory, TMPDIR and the shim.
+# CI_LOCAL_DIR holds the target directory, TMPDIR and the shim. The default is a directory under
+# ~/fusenet-ci-local named for this checkout: cargo does not tell the same path crate of two
+# worktrees apart, so a shared target directory would serve one checkout's build to another.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-dir=${CI_LOCAL_DIR:-$HOME/fusenet-ci-local}
+dir=${CI_LOCAL_DIR:-$HOME/fusenet-ci-local/$(printf '%s' "$root" | sha256sum | cut -c1-12)}
 mkdir -p "$dir/tmp"
 cd "$root"
 

@@ -79,7 +79,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | The crash points | `cargo test -p fusenet --features crash-points --test crash` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 
-`scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a fresh target directory and `TMPDIR` on disk under `~/fusenet-ci-local`. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests.
+`scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a target directory and `TMPDIR` of its own on disk, under `~/fusenet-ci-local/<hash of the checkout path>`, so two worktrees never share a build. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests.
 
 Five tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`. The two `child_` tests of `crates/fusenet/tests/crash.rs` are `#[ignore]`d too: they are the processes the other tests of that file start, and a plain run leaves them alone.
 
