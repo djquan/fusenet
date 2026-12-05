@@ -97,8 +97,8 @@ pub fn nzo(n: u32) -> NzoId {
 }
 
 /// A store call that is in flight.
-pub type Pending<'a> =
-    Pin<Box<dyn Future<Output = Result<(), fusenet_server::store::StoreError>> + 'a>>;
+pub type Pending<'a, T = ()> =
+    Pin<Box<dyn Future<Output = Result<T, fusenet_server::store::StoreError>> + 'a>>;
 
 /// xorshift64*: enough to spread sleeps and bytes, and the same on every run for one seed.
 pub struct Rng(u64);
