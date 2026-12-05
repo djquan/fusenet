@@ -899,6 +899,61 @@ mod addresses {
         assert_eq!(listed.requests().len(), 1);
     }
 
+    /// Adds a link that answers only after 120 s, kills the server while it waits, and starts it
+    /// again with a link that answers at once. Gives the queue once the job left `Grabbing`, and
+    /// how many requests the origin saw.
+    async fn a_link_that_a_kill_interrupts(
+        name: &str,
+        key: &str,
+        extra: &str,
+    ) -> (Json, String, usize) {
+        let origin = Origin::start().await;
+        origin.set(
+            "/release.nzb",
+            Page::ok(nzb("restarted", None)).delayed(Duration::from_secs(120)),
+        );
+        let mut serve = start(name, extra).await;
+        let id = added(&add_link(&serve, &serve.key(key), &origin.url("/release.nzb"), "").await);
+        let started = Instant::now();
+        while origin.requests().is_empty() {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "no fetch began"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        serve.kill().await;
+        origin.set("/release.nzb", Page::ok(nzb("restarted", None)));
+        serve.restart().await;
+        let queue =
+            until_queue(&serve, "the restarted fetch ends", |queue| {
+                queue.get("queue").get("slots").arr().iter().any(|slot| {
+                    slot.get("nzo_id").str() == id && slot.get("status").str() == "Queued"
+                })
+            })
+            .await;
+        (queue, id, origin.requests().len())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_that_was_being_fetched_when_the_server_died_is_fetched_after_the_restart() {
+        let (queue, id, requests) =
+            a_link_that_a_kill_interrupts("grab-restart", "nzb_key", ALLOW_LOCAL).await;
+        assert_eq!(slot(&queue, &id).get("filename").str(), "release");
+        assert_eq!(requests, 2, "one try before the kill, one after");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_added_with_the_full_key_is_fetched_with_the_full_keys_reach_after_a_restart() {
+        let (queue, id, requests) =
+            a_link_that_a_kill_interrupts("ssrf-restart", "api_key", "").await;
+        assert_eq!(slot(&queue, &id).get("filename").str(), "release");
+        assert_eq!(
+            requests, 2,
+            "the second try reached a loopback origin that only the full key may reach"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_scheme_that_is_not_http_or_text_that_is_no_link_fails_the_job_with_no_connection() {
         let origin = Origin::start().await;
