@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
 use super::sab::{self, Plan, StatusInput};
-use super::{api, login, native, newznab, reply, search, setup};
+use super::{api, login, metrics, native, newznab, reply, search, setup};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -25,7 +25,8 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Logout => login::logout(ctx).await,
         Route::Ui => login::ui(ctx).await,
         Route::Native => native::handle(ctx).await,
-        Route::ProwlarrMeta | Route::Metrics => full_key_only(&ctx, "an API request"),
+        Route::ProwlarrMeta => full_key_only(&ctx, "an API request"),
+        Route::Metrics => metrics(ctx).await,
         Route::ProwlarrV1 => prowlarr_v1(ctx).await,
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
@@ -58,11 +59,19 @@ async fn sab(ctx: Ctx) -> Response<Body> {
     answer.into_response()
 }
 
-/// `/metrics` and the meta row: the full key, with 401 and no body for anyone else. Past the key
-/// there is nothing behind them yet.
+/// The meta row: the full key, with 401 and no body for anyone else. Past the key there is nothing
+/// behind it yet.
 fn full_key_only(ctx: &Ctx, what: &str) -> Response<Body> {
     refuse_without_full_key(ctx, what)
         .unwrap_or_else(|| reply::text(StatusCode::NOT_FOUND, "not implemented"))
+}
+
+/// `/metrics`: the full key, with 401 and no body for anyone else.
+async fn metrics(ctx: Ctx) -> Response<Body> {
+    if let Some(refusal) = refuse_without_full_key(&ctx, "a metrics request") {
+        return refusal;
+    }
+    metrics::scrape(&api::Call::of(&ctx)).await
 }
 
 /// `/api/v1`: the full key, and the endpoints that are built, which are the search and the grab.

@@ -84,7 +84,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
 
 /// The engine's side of the queue, from the dispatcher's live snapshot: whether there is an
 /// engine, and the speed, stage and bytes of the job it runs.
-fn live(call: &Call<'_>) -> LiveProgress {
+pub(super) fn live(call: &Call<'_>) -> LiveProgress {
     let view = call.app.dispatcher().board().view();
     LiveProgress {
         engine: call.app.live().engine().get().is_some(),

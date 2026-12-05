@@ -9,7 +9,7 @@ use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
     Fetch, HistoryPage, HistoryQuery, NewGrab, Scrape, Store, StoreError, dupes, history, job,
-    pause, stats, target,
+    metrics, pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
@@ -302,7 +302,7 @@ impl Store {
 
     /// What a scrape of `/metrics` reads, from one transaction.
     pub async fn scrape(&self) -> Result<Scrape, StoreError> {
-        Ok(Scrape::default())
+        self.inner.readers.read(metrics::scrape).await
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

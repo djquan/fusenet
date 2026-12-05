@@ -113,6 +113,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 - `tests/dupes.rs` holds `no_dupes` in the writer's add transaction against a real store: every policy against a duplicate of a completed job and of a job in each stage of the queue (a grabbing one, a held one, one in its server step), a Force job, the name in ASCII case and the content by its hash, a failed or deleted job that is no duplicate and an archived one that is, an alternative that is not compared with, the label that survives the moves of a job and not a retry, a fetched NZB judged as an add is, and 200 identical adds in one batch that leave one plain job.
 - `tests/watch.rs` runs the watcher against a real store, adder and files with a poll every 60 ms: a file named by its name and moved to `added/`, a copy that goes on, gzip and odd names (not UTF-8 included) taken and the rest left (`.txt`, `.nzb.part`, a hidden file, a directory, a link), a file that is no NZB left with one warning and read again when it changes, a hostile name escaped in the warning, a missing folder said once, a changed and an unset `watch_dir` applied with no restart, a duplicate that `no_dupes` discards moved with no job, a file that cannot be moved added once, at most `n` files looked at in a poll, and a task that ends when the store closes. The rule of the two quiet polls is unit tested in `src/watch.rs`.
 - `tests/add_local.rs` runs `addlocalfile`'s rules against real trees: the table of paths against roots, links that leave and stay, a root that is a link or a file, a FIFO, a socket, a directory, devices and files of `/proc`, the descriptor check on a file whose directory moved out after it was opened, the add (source, name, options, gzip, the cap, no NZB), and two race tests that swap a directory and a file for a link to an outside file with real renames while the files are opened. `tests/sab_add_local.rs` holds the mapping of the mode: the full key only, the path as given, the answers. The unit test in `src/add/local.rs` holds the two flags to their names.
+- `tests/metrics.rs` holds the renderer and the stage of a job. `tests/support/prometheus.rs` is a strict reader of format 0.0.4 (one HELP and TYPE before the first sample, a family's samples together, no series twice, finite numbers, `_total` on a counter, three escapes), which the first module of the file holds to 26 documents that break a rule, and the rest holds the renderer to: every metric declared once, a series for every stage at zero, the counters as sums, the 7-day window across a gap, 40 servers by 30 days, servers that share a name, counts past 2^53, and sixteen hostile names (80,000 characters among them) that come back as they went in. `tests/metrics_store.rs` reads `Store::scrape` on a real store, with 40 jobs finishing under it. `fusenet-cli/tests/serve_metrics.rs` runs it through the binary.
 - `tests/sab_queue.rs` and `tests/sab_history.rs` hold the mapping of the two lists: the status of every combination of stage, pause, priority and live stage is one of Sonarr's 16 names, the JSON type of every field, each filter and the count it leaves alone, the header's sums, the time left and its day form, and the jobs in post-processing at the top of history. `tests/sab_add.rs` holds who may add, what a request asks for and the two answers.
 - `tests/folders.rs` holds [the folder of a job](#the-folder-of-a-job): numbering by every stage, archived history, case, the disk, a 300-byte name, a race of 48 adds, `fetched` and the re-pick after `OutputExists`.
 - `tests/sab_act.rs` holds what a pause, a resume, a delete and a priority read of a request (a comma list with its blanks dropped, `del_files`, `archive` defaulting to archiving, the words that mean many jobs) and the answers.
@@ -376,6 +377,37 @@ Decisions the plan left open:
 | A grabbing slot | `filename` is `Trying to fetch NZB from <link with its key values blanked>`, `labels` has `WAIT <n> sec` between tries, and `priority` is a string like every other (SABnzbd sends an int there, which Notifiarr cannot read) |
 
 Decisions the plan left open: a slot's `script` is `None`, because there is no script before M11; `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
+
+## Metrics
+
+`GET /metrics` (router row 10) is the full key's, with 401 and no body for anyone else, and answers Prometheus text exposition format 0.0.4 (`text/plain; version=0.0.4; charset=utf-8`, `Cache-Control: no-store`), written by hand in `src/http/metrics.rs` with no crate. A scraper sends the full key as a bearer token (`authorization: { credentials: <key> }` in Prometheus's config), `X-Api-Key` or `?apikey=`.
+
+| Item | Role |
+| --- | --- |
+| `Store::scrape()` | One read, in one transaction on a reader's blocking thread: the jobs that are not finished, the global pause, the jobs in history by outcome (archived ones included), every row of `server_day`, and the grabs of each indexer (`grab` rows that gave an app its NZB). A job that finishes meanwhile is in the queue or in history, never both and never neither |
+| `metrics::stage_of(row, live, paused_all)`, `Queue::of` | The stage of a job (`grabbing`, `queued`, `held`, `downloading`, `post-processing`, `paused`) is the status the queue lists it with, from `slot::classify`, with a hold told from a wait. The bytes remaining are `mode=queue`'s `mbleft`: the jobs on its list that are not paused, and Force jobs |
+| `metrics::render(&Numbers) -> String` | Plain numbers in, text out, no IO. The only place a name reaches the text is a label value, escaped as the format says (`\\`, `\"`, `\n`) |
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `fusenet_build_info` | gauge, 1 | `version` |
+| `fusenet_uptime_seconds` | gauge | |
+| `fusenet_queue_jobs` | gauge | `state`: all six, at zero too |
+| `fusenet_queue_paused`, `fusenet_download_speed_bytes_per_second`, `fusenet_queue_bytes_remaining` | gauge | |
+| `fusenet_history_jobs` | gauge | `outcome` `completed` or `failed` |
+| `fusenet_server_bytes_total`, `fusenet_server_articles_total` | counter | `server`; and `result` `requested` or `received` |
+| `fusenet_server_day_bytes` | gauge | `server`, `day` (`YYYY-MM-DD`, UTC) |
+| `fusenet_indexer_grabs_total` | counter | `indexer` |
+
+Decisions the plan left open:
+
+- **The counters are sums of `server_day`.** A row only ever grows, so the sum over every day never falls. A server in the settings with no row is at zero, so its series exists before its first byte, and a server that was removed but has rows still counts. `articles_total` has `requested` for the articles the server was asked for and `received` for those that arrived intact.
+- **Seven days, by rows.** `fusenet_server_day_bytes` holds the 7 newest UTC days that have a row, for any server, and a series only where a server has a row that day. At most 7 times the servers, and never a label per job, path or release.
+- **No indexer queries.** `indexer_event` is pruned at 90 days, so a count of it falls now and then, which a counter must not do. `fusenet_indexer_grabs_total` counts `grab` rows with `ok = 1`, cache hits included, which nothing prunes, for each indexer in the settings (zero for one that has served none). The grabs of an indexer that was removed have no name to show and are left out.
+- **History is a gauge.** Retention deletes rows, so `fusenet_history_jobs` is the rows there now, archived or not. `fusenet_queue_paused` is the user's pause, as `mode=queue` says it; a disk hold does not set it.
+- **Names are summed.** Two servers with one name, which the file allows when only one gives it, are one series, and so are two indexers. A name with a quote, a backslash, a newline, braces or text that is not ASCII comes back as it went in from the strict reader of the tests, and from `prometheus_client`'s parser when the real binary's text was read by hand.
+- **A store that cannot be read is a 500 with an empty body** and a warning in the log, as the SABnzbd answers do.
+- **Nothing else is in the text.** No path, key, password, job name or address: the numbers have no field that holds one, and `serve_secrets.rs` greps every credential's answer for `/metrics` as for the rest.
 
 ## The outbound client
 

@@ -44,7 +44,7 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
 /// Whether the user's pause is on, and how long a timed one has left. A timed pause that has run
 /// out is over, whether or not the dispatcher has taken it off yet, and a disk pause is not the
 /// user's.
-fn user_pause(pause: &PauseState, now: Timestamp) -> (bool, Option<Duration>) {
+pub(super) fn user_pause(pause: &PauseState, now: Timestamp) -> (bool, Option<Duration>) {
     let paused = pause.has(PauseReason::User) && !pause_over(pause, now);
     let left = pause
         .until()
