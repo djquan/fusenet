@@ -7,12 +7,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use fusenet_nntp::{ArticleId, BodyError, Connector, DiscardBody, ErrorKind, ServerAddr, Timeouts};
+use fusenet_nntp::{ArticleId, BodyError, Connector, DiscardBody, ErrorKind};
 use fusenet_nzb::Nzb;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
-use crate::config::{ByteRate, Config, ConfigError};
+use crate::config::{ByteRate, Config, ConfigError, ServerConfig, validate_servers};
 use crate::connection::failure_from;
 use crate::error::{DiscardError, SubmitError};
 use crate::events::{JobEvent, JobWarning, Progress, ServerFailure};
@@ -26,7 +26,7 @@ use crate::plan::Plan;
 use crate::report::{ArticleCheck, JobReport, OutputFile, ServerCheck, StageTimings};
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
-use crate::servers::ServerRuntime;
+use crate::servers::{ServerList, connector};
 use crate::space::{Demand, ensure_room};
 use crate::state::JobState;
 use crate::tuning::Tuning;
@@ -54,8 +54,8 @@ pub struct Engine {
 
 struct Inner {
     work_dir: std::path::PathBuf,
-    /// By server id, which is the server's position in the configuration.
-    servers: Vec<ServerRuntime>,
+    /// The list a job submitted now runs with. A job keeps its list when this one is replaced.
+    servers: Mutex<Arc<ServerList>>,
     tuning: Tuning,
     /// Every job follows it, the running one included.
     rate_limit: watch::Sender<Option<ByteRate>>,
@@ -89,45 +89,16 @@ impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Engine")
             .field("work_dir", &self.inner.work_dir)
-            .field("servers", &self.inner.servers.len())
+            .field("servers", &self.servers().runtimes.len())
             .finish_non_exhaustive()
     }
 }
 
 impl Engine {
     /// Checks the configuration and prepares the servers. Nothing connects yet.
-    pub fn new(mut config: Config) -> Result<Engine, ConfigError> {
-        config.validate()?;
-        config.tuning = crate::crash::tuned(config.tuning);
-        let mut servers = Vec::with_capacity(config.servers.len());
-        for (position, server) in config.servers.iter().enumerate() {
-            let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
-            let address = ServerAddr {
-                host: server.host.clone(),
-                port: server.port,
-                tls: server.tls,
-                tls_roots: server.tls_roots.clone(),
-            };
-            let timeouts = Timeouts {
-                connect: config.tuning.connect_timeout,
-                tls: config.tuning.tls_timeout,
-                read_idle: config.tuning.read_idle_timeout,
-            };
-            let connector =
-                Connector::new(address, server.credentials.clone(), timeouts).map_err(|error| {
-                    ConfigError::Tls {
-                        server: id,
-                        reason: error.text,
-                    }
-                })?;
-            servers.push(ServerRuntime {
-                id,
-                priority: server.priority,
-                connector: Arc::new(connector),
-                max_connections: server.max_connections,
-                pipeline_depth: usize::from(server.pipeline_depth),
-            });
-        }
+    pub fn new(config: Config) -> Result<Engine, ConfigError> {
+        let tuning = crate::crash::tuned(config.tuning);
+        let servers = ServerList::new(config.servers, &tuning)?;
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(post_threads())
             .thread_name(|number| format!("fusenet-post-{number}"))
@@ -139,8 +110,8 @@ impl Engine {
         Ok(Engine {
             inner: Arc::new(Inner {
                 work_dir: config.work_dir,
-                servers,
-                tuning: config.tuning,
+                servers: Mutex::new(Arc::new(servers)),
+                tuning,
                 rate_limit: watch::Sender::new(config.rate_limit),
                 dictionary_cap: config.dictionary_cap,
                 pool: Arc::new(pool),
@@ -150,6 +121,21 @@ impl Engine {
                 running: Arc::new(Mutex::new(HashSet::new())),
             }),
         })
+    }
+
+    /// The server list in force.
+    fn servers(&self) -> Arc<ServerList> {
+        Arc::clone(&locked(&self.inner.servers))
+    }
+
+    /// Replaces the servers for every job submitted after the call, checked as
+    /// [`Engine::new`] checks them. A job submitted before keeps the list it was submitted with,
+    /// which [`JobHandle::servers`] returns; jobs still run one at a time, so no server ever has
+    /// more connections than its limit. A list that is refused leaves the old one in force.
+    pub fn set_servers(&self, servers: Vec<ServerConfig>) -> Result<(), ConfigError> {
+        let list = ServerList::new(servers, &self.inner.tuning)?;
+        *locked(&self.inner.servers) = Arc::new(list);
+        Ok(())
     }
 
     /// Parses an NZB and starts a job for it.
@@ -183,6 +169,7 @@ impl Engine {
         if *self.inner.shutdown.borrow() {
             return Err(SubmitError::EngineShutDown);
         }
+        let servers = self.servers();
         let id = JobId::from_nzb_bytes(&nzb_bytes);
         let post_process = options.post_process;
         let (nzb, mut plan, nzb_bytes) = blocking(move || {
@@ -222,7 +209,14 @@ impl Engine {
             match blocking(move || prepare(&preparing, &nzb_bytes)).await?? {
                 Prepared::Resumable(work, journal, resume) => (work, journal, resume),
                 Prepared::Finished(files) => {
-                    return Ok(finished_earlier(id, name, target, &plan, files));
+                    return Ok(finished_earlier(
+                        id,
+                        name,
+                        target,
+                        &plan,
+                        files,
+                        Arc::clone(&servers.configs),
+                    ));
                 }
             };
         for &file in &resume.scheduled {
@@ -245,6 +239,7 @@ impl Engine {
         }
         self.start(
             guard,
+            &servers,
             Job {
                 id,
                 name,
@@ -276,6 +271,7 @@ impl Engine {
     fn start(
         &self,
         guard: RunningGuard,
+        servers: &ServerList,
         job: Job,
         journal: Journal,
         nzb: &Nzb,
@@ -303,10 +299,11 @@ impl Engine {
             first_events: Mutex::new(Some(first_events)),
             events: events.downgrade(),
             control: JobControl::new(inbox_tx.clone(), ended),
+            servers: Arc::clone(&servers.configs),
             outcome,
         };
         let resources = Resources {
-            servers: self.inner.servers.clone(),
+            servers: servers.runtimes.clone(),
             turn: Arc::clone(&self.inner.turn),
             shutdown: self.inner.shutdown.subscribe(),
             tuning: self.inner.tuning.clone(),
@@ -425,26 +422,13 @@ impl Engine {
     ///
     /// The results are in the order of the configuration.
     pub async fn check_servers(&self) -> Vec<ServerCheck> {
+        let servers = self.servers();
         let mut checks = JoinSet::new();
-        for server in &self.inner.servers {
+        for server in &servers.runtimes {
             let (id, connector) = (server.id, Arc::clone(&server.connector));
-            checks.spawn(async move {
-                let started = Instant::now();
-                let outcome = match connector.connect().await {
-                    Ok(connection) => {
-                        let _ = connection.quit().await;
-                        Ok(())
-                    }
-                    Err(error) => Err(failure_from(&error)),
-                };
-                ServerCheck {
-                    server: id,
-                    outcome,
-                    elapsed: started.elapsed(),
-                }
-            });
+            checks.spawn(async move { log_in(id, &connector).await });
         }
-        let mut found = Vec::with_capacity(self.inner.servers.len());
+        let mut found = Vec::with_capacity(servers.runtimes.len());
         while let Some(done) = checks.join_next().await {
             if let Ok(check) = done {
                 found.push(check);
@@ -472,8 +456,9 @@ impl Engine {
             return Vec::new();
         };
         let deadline = self.inner.tuning.article_deadline_floor;
+        let servers = self.servers();
         let mut checks = JoinSet::new();
-        for server in &self.inner.servers {
+        for server in &servers.runtimes {
             let (id, connector, article) =
                 (server.id, Arc::clone(&server.connector), article.clone());
             checks.spawn(async move {
@@ -486,7 +471,7 @@ impl Engine {
                 }
             });
         }
-        let mut found = Vec::with_capacity(self.inner.servers.len());
+        let mut found = Vec::with_capacity(servers.runtimes.len());
         while let Some(done) = checks.join_next().await {
             if let Ok(check) = done {
                 found.push(check);
@@ -506,6 +491,36 @@ impl Engine {
         self.inner.shutdown.send_replace(true);
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
         while tasks.join_next().await.is_some() {}
+    }
+}
+
+/// Connects and logs in to one server that need not be configured yet, as a job's connections
+/// do with the timeouts of `tuning`, and says what it answered. Nothing is downloaded. The
+/// check's server id is 0. A server [`Engine::new`] would refuse is refused here the same way.
+pub async fn check_server(
+    server: &ServerConfig,
+    tuning: &Tuning,
+) -> Result<ServerCheck, ConfigError> {
+    validate_servers(std::slice::from_ref(server))?;
+    let id = ServerId::new(0);
+    let connector = connector(id, server, &crate::crash::tuned(tuning.clone()))?;
+    Ok(log_in(id, &connector).await)
+}
+
+/// Connects to the server and logs in on a connection of its own, then says goodbye.
+async fn log_in(server: ServerId, connector: &Connector) -> ServerCheck {
+    let started = Instant::now();
+    let outcome = match connector.connect().await {
+        Ok(connection) => {
+            let _ = connection.quit().await;
+            Ok(())
+        }
+        Err(error) => Err(failure_from(&error)),
+    };
+    ServerCheck {
+        server,
+        outcome,
+        elapsed: started.elapsed(),
     }
 }
 
@@ -569,6 +584,7 @@ fn finished_earlier(
     target: std::path::PathBuf,
     plan: &Plan,
     files: Vec<Published>,
+    servers: Arc<[ServerConfig]>,
 ) -> JobHandle {
     let files: Vec<OutputFile> = files
         .into_iter()
@@ -630,6 +646,7 @@ fn finished_earlier(
         first_events: Mutex::new(Some(first_events)),
         events: events.downgrade(),
         control,
+        servers,
         outcome,
     }
 }

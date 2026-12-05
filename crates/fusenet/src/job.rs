@@ -1,9 +1,10 @@
 //! The caller's side of a running job.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+use crate::config::ServerConfig;
 use crate::error::JobError;
 use crate::events::{FileStatus, JobEvent, JobWarning, Progress};
 use crate::ids::JobId;
@@ -18,6 +19,8 @@ pub struct JobHandle {
     pub(crate) first_events: Mutex<Option<broadcast::Receiver<JobEvent>>>,
     pub(crate) events: broadcast::WeakSender<JobEvent>,
     pub(crate) control: JobControl,
+    /// The servers the job runs with: the engine's list when it was submitted.
+    pub(crate) servers: Arc<[ServerConfig]>,
     pub(crate) outcome: oneshot::Receiver<Result<JobReport, JobError>>,
 }
 
@@ -39,6 +42,13 @@ impl JobHandle {
     /// The job's name: the directory its files land in under the output directory.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The servers the job runs with, in the order of their ids: the engine's list when the job
+    /// was submitted, whatever [`Engine::set_servers`](crate::Engine::set_servers) did since.
+    /// The job's report counts by these positions.
+    pub fn servers(&self) -> &[ServerConfig] {
+        &self.servers
     }
 
     /// The latest progress snapshot. The receiver always holds a value, so reading is cheap

@@ -45,7 +45,7 @@ mod writer;
 pub use config::{
     ByteRate, Config, ConfigError, Credentials, MAX_PIPELINE_DEPTH, ServerConfig, TlsMode, TlsRoots,
 };
-pub use engine::Engine;
+pub use engine::{Engine, check_server};
 pub use error::{
     DiscardError, ExtractFailure, FailureKind, JobError, RarCorruption, RarUnsupported,
     RepairFailure, SubmitError, SubmitKind,
