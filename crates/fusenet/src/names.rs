@@ -426,14 +426,19 @@ mod tests {
     #[test]
     fn passwords_are_tried_in_the_order_of_the_precedence_and_never_twice() {
         let metas = ["meta-one".to_owned(), "shared".to_owned()];
+        let given = [
+            "flag".to_owned(),
+            "second".to_owned(),
+            "meta-one".to_owned(),
+        ];
         assert_eq!(
-            candidate_passwords(Some("flag"), &metas, Some("Post{{shared}}.nzb")),
-            ["flag", "meta-one", "shared"]
+            candidate_passwords(&given, &metas, Some("Post{{shared}}.nzb")),
+            ["flag", "second", "meta-one", "shared"]
         );
         assert_eq!(
-            candidate_passwords(None, &[], Some("Post{{from-name}}.nzb")),
+            candidate_passwords(&[], &[], Some("Post{{from-name}}.nzb")),
             ["from-name"]
         );
-        assert!(candidate_passwords(Some(""), &[], Some("Post.nzb")).is_empty());
+        assert!(candidate_passwords(&[String::new()], &[], Some("Post.nzb")).is_empty());
     }
 }

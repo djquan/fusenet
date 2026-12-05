@@ -872,7 +872,7 @@ async fn an_encrypted_set_is_unpacked_early_with_the_password_the_job_has() {
     let case = "dod5-password-data";
     let rig = Rig::start(fixture(case, &[]), slow(), false, 4).await;
     let options = JobOptions {
-        password: Some(password_of(case)),
+        passwords: vec![password_of(case)],
         ..rig.options(PostProcess::Unpack)
     };
     let course = watch(&rig, options).await;
@@ -885,19 +885,20 @@ async fn an_encrypted_set_is_unpacked_early_with_the_password_the_job_has() {
 #[tokio::test]
 async fn a_wrong_or_missing_password_is_reported_after_the_download_as_it_always_was() {
     let case = "dod5-password-data";
-    for password in [Some("not the password".to_owned()), None] {
+    for passwords in [vec!["not the password".to_owned()], Vec::new()] {
         let rig = Rig::start(fixture(case, &[]), slow(), false, 4).await;
         let options = JobOptions {
-            password: password.clone(),
+            passwords: passwords.clone(),
             ..rig.options(PostProcess::Unpack)
         };
         let handle = rig.engine.submit(rig.nzb(), options).await.unwrap();
         let id = handle.id();
         let events = handle.events();
         let error = patiently(handle.wait()).await.unwrap_err();
-        match password {
-            Some(_) => assert!(matches!(error, JobError::WrongPassword), "{error:?}"),
-            None => assert!(matches!(error, JobError::PasswordRequired), "{error:?}"),
+        if passwords.is_empty() {
+            assert!(matches!(error, JobError::PasswordRequired), "{error:?}");
+        } else {
+            assert!(matches!(error, JobError::WrongPassword), "{error:?}");
         }
         let events = drain(events).await;
         assert!(
@@ -923,7 +924,7 @@ async fn the_second_password_that_is_not_wrong_is_found_after_the_download() {
     let right = password_of(case);
     let rig = Rig::start(fixture(case, &[]), slow(), false, 4).await;
     let options = JobOptions {
-        password: Some("first guess".to_owned()),
+        passwords: vec!["first guess".to_owned()],
         source_name: Some(format!("post{{{{{right}}}}}.nzb")),
         ..rig.options(PostProcess::Unpack)
     };
@@ -932,6 +933,32 @@ async fn the_second_password_that_is_not_wrong_is_found_after_the_download() {
     assert!(!report.direct_unpack);
     assert_eq!(report.extracted_files, 2);
     assert_output_is(&rig, &expected(&e2e_dir(case)));
+}
+
+#[tokio::test]
+async fn the_callers_passwords_are_tried_in_order_and_a_later_one_opens_the_set() {
+    let case = "dod5-password-data";
+    let right = password_of(case);
+    for direct_unpack in [true, false] {
+        let rig = Rig::start(fixture(case, &[]), slow(), false, 4).await;
+        let options = JobOptions {
+            passwords: vec![
+                "first guess".to_owned(),
+                "second guess".to_owned(),
+                right.clone(),
+            ],
+            direct_unpack,
+            ..rig.options(PostProcess::Unpack)
+        };
+        let handle = rig.engine.submit(rig.nzb(), options).await.unwrap();
+        let report = patiently(handle.wait()).await.unwrap();
+        assert!(
+            !report.direct_unpack,
+            "the unpacker tries the first password only"
+        );
+        assert_eq!(report.extracted_files, 2);
+        assert_output_is(&rig, &expected(&e2e_dir(case)));
+    }
 }
 
 /// The set is unpacked in full while a plain file after it still downloads, and that file loses
