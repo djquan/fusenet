@@ -333,24 +333,29 @@ impl World {
         added(&response.json())
     }
 
-    /// What the recordings had in the history, and then in the queue.
+    /// What the recordings had in the history, and then in the queue. The history is built in
+    /// the order the recorded session finished its jobs, newest last: an upload that completed,
+    /// a link that failed, an upload, a link that completed, an upload, and a link that was
+    /// archived, so that `start=1` and `limit=1` land on the slots the recordings show.
     async fn populate(&mut self) {
         let shown = self.add_post("Show.S01E01.720p", "").await;
         finished(&self.serve, &shown, "Completed").await;
+        let broken = self
+            .add_link("/Broken.Release.nzb", "Form.Body.Add", "")
+            .await;
+        finished(&self.serve, &broken, "Failed").await;
+        let dup = self.add_post("Dup.Test", "").await;
+        finished(&self.serve, &dup, "Completed").await;
         let from_url = self
             .add_link("/Show.S01E01.720p.nzb", "From.Url", "&cat=tv")
             .await;
         finished(&self.serve, &from_url, "Completed").await;
         self.ids.insert("vjooqceu".into(), from_url);
-        let broken = self
-            .add_link("/Broken.Release.nzb", "Form.Body.Add", "")
+        let dup = self.add_post("Dup.Test", "").await;
+        finished(&self.serve, &dup, "Completed").await;
+        let archived = self
+            .add_link("/Show.S01E01.720p.nzb", "Archived.Job", "&cat=tv")
             .await;
-        finished(&self.serve, &broken, "Failed").await;
-        for _ in 0..2 {
-            let dup = self.add_post("Dup.Test", "").await;
-            finished(&self.serve, &dup, "Completed").await;
-        }
-        let archived = self.add_post("Archived.Job", "").await;
         finished(&self.serve, &archived, "Completed").await;
         let deleted = call(
             &self.serve,
@@ -374,8 +379,9 @@ impl World {
             self.add_waiting(name, "&priority=2").await;
         }
         self.add_waiting("Dup.Test.Alternative", "").await;
+        // A link that does not answer is tried again after a wait, which its slot says in a label.
         let unreachable = self
-            .add_link_to("http://127.0.0.1:9/nope.nzb", "nope", "")
+            .add_link_to("http://127.0.0.1:9/nope.nzb", "Dup.Link.Retry", "")
             .await;
         until(
             &self.serve,

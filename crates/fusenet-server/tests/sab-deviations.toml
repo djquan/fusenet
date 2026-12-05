@@ -10,8 +10,11 @@
 # mismatches what the comparator reports beyond that, as "<path>: <problem>"
 #
 # The M3 fixtures (`addfile_*`, `addurl_*`, the list views of `queue` and `history`) are replayed
-# by `sab_conformance_m3.rs`. The comparator reads types and key sets, never values, so a
-# recording whose point is a value, such as the duplicate policies of M5, matches by shape alone.
+# by `sab_conformance_m3.rs` and by the running binary. The Tier 1 actions (pause, resume, the
+# queue's delete, pause, resume and priority, the history delete) are replayed by the running
+# binary alone, which has a dispatcher. The comparator reads types and key sets, never values, so
+# a recording whose point is a value, such as the duplicate policies of M5, matches by shape
+# alone.
 #
 # At M11 the XML rows leave this file.
 
@@ -129,3 +132,18 @@ mismatches = ["$.history.slots[].duplicate_key: Type"]
 fixture = "history_search"
 reason = "Same as history_after_retry: duplicate_key is the duplicate detector's, which is M5's."
 mismatches = ["$.history.slots[].duplicate_key: Type"]
+
+[[deviation]]
+fixture = "queue_delete_all"
+reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. The bulk deletes are M11's, with queue purge."
+mismatches = ["$.error: ExtraKey", "$.nzo_ids: MissingKey"]
+
+[[deviation]]
+fixture = "history_delete_all"
+reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
+mismatches = ["$.error: ExtraKey"]
+
+[[deviation]]
+fixture = "history_delete_failed"
+reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
+mismatches = ["$.error: ExtraKey"]
