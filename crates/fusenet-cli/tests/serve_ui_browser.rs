@@ -13,7 +13,9 @@ mod support;
 
 use std::time::Duration;
 
-use fusenet_testserver::{Faults, Release};
+use fusenet_testserver::{
+    Faults, IndexerConfig, IndexerFaults, IndexerServer, Release, dated_episodes,
+};
 use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
@@ -637,4 +639,291 @@ async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
         "dark by the browser's preference: {layout}"
     );
     browser.assert_clean("the queue on a phone").await;
+}
+
+/// What the DOM of the Search page holds: each title as the page's text, and anything that is not
+/// the markup the template writes.
+const SEARCH_DOM: &str = "JSON.stringify({
+  titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
+  rows: document.querySelectorAll('#results li.result').length,
+  images: document.querySelectorAll('img').length,
+  svgs: document.querySelectorAll('svg').length,
+  scripts: Array.from(document.scripts).filter((s) => !s.src).length,
+  handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
+  jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P'].includes(t)),
+  xss: window.__xss ?? null,
+})";
+
+async fn search_dom(browser: &Browser) -> Value {
+    let text = browser.eval(SEARCH_DOM).await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+fn assert_search_text_only(dom: &Value, what: &str) {
+    assert_eq!(
+        dom["images"], 0,
+        "{what}: an element was made of a title: {dom}"
+    );
+    assert_eq!(dom["svgs"], 0, "{what}: {dom}");
+    assert_eq!(dom["scripts"], 0, "{what}: an inline script: {dom}");
+    assert_eq!(dom["handlers"], 0, "{what}: {dom}");
+    assert_eq!(dom["jslinks"], 0, "{what}: a javascript: link: {dom}");
+    assert_eq!(dom["foreign"], json!([]), "{what}: {dom}");
+    assert_eq!(
+        dom["xss"],
+        Value::Null,
+        "{what}: a title ran as code: {dom}"
+    );
+}
+
+/// The row of the Search page titled `title`, as an expression.
+fn result_of(title: &str) -> String {
+    format!(
+        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        serde_json::to_string(title).unwrap()
+    )
+}
+
+#[tokio::test]
+async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_page_and_a_grab_works_in_the_browser()
+ {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "browser-search-xss",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(IndexerFaults {
+                hostile_strings: true,
+                ..IndexerFaults::default()
+            }),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let stack = &fleet.stack;
+    let mut releases: Vec<Release> = NAMES
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            Release::new(
+                name,
+                &format!("hostile-{n}"),
+                NEWEST - n as i64,
+                3000,
+                stack.nzb.as_bytes(),
+            )
+        })
+        .collect();
+    releases.push(Release::new(
+        "Fine.S01E01",
+        "fine-release",
+        NEWEST - 10,
+        3000,
+        stack.nzb.as_bytes(),
+    ));
+    fleet.indexers[0].set_releases(releases);
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    browser.goto(&format!("{url}/search")).await;
+    browser.assert_clean("the empty Search page").await;
+    browser
+        .eval("document.querySelector('#search-form [name=q]').value = ''; document.querySelector('#search-form').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results li.result').length >= 10",
+            20,
+        )
+        .await;
+    let page = search_dom(&browser).await;
+    assert_search_text_only(&page, "rendered by a search");
+    let titles: Vec<String> = page["titles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|title| title.as_str().unwrap().to_owned())
+        .collect();
+    for name in NAMES {
+        assert!(
+            titles.contains(&name.to_owned()),
+            "{name} is text: {titles:?}"
+        );
+    }
+    assert!(
+        titles
+            .iter()
+            .any(|title| title.contains("<script>alert(1)</script>")),
+        "the other indexer's hostile title is text too: {titles:?}"
+    );
+    assert!(
+        browser.eval("location.search.includes('type=')").await == Value::Bool(true),
+        "the search is in the address, so that it can be bookmarked and the back button works"
+    );
+
+    // One click: the token goes with it, the answer is the row's state, and the state follows the job.
+    browser
+        .eval(&format!(
+            "{}.querySelector('button[data-grab]').click(); true",
+            result_of("Fine.S01E01")
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{}?.querySelector('[data-f=mark]')?.textContent === 'Completed'",
+                result_of("Fine.S01E01")
+            ),
+            60,
+        )
+        .await;
+    assert_eq!(fleet.jobs(), 1);
+    assert!(
+        browser
+            .eval(&format!(
+                "{}.querySelector('button[data-grab]') === null",
+                result_of("Fine.S01E01")
+            ))
+            .await
+            == Value::Bool(true),
+        "a grabbed row offers no second grab"
+    );
+    // A hostile title in the answer of a button.
+    browser
+        .eval(&format!(
+            "{}.querySelector('button[data-grab]').click(); true",
+            result_of(NAMES[2])
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{}?.querySelector('[data-f=mark]') !== null",
+                result_of(NAMES[2])
+            ),
+            30,
+        )
+        .await;
+    assert_search_text_only(
+        &search_dom(&browser).await,
+        "after a button replaced a state",
+    );
+    browser.assert_clean("the hostile search").await;
+}
+
+#[tokio::test]
+async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "browser-indexers",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let stack = &fleet.stack;
+    let extra = IndexerServer::start(IndexerConfig::new("extra-key-0123456789abcdef", Vec::new()))
+        .await
+        .unwrap();
+    extra.set_releases(dated_episodes(
+        "Delta",
+        1004,
+        3,
+        NEWEST,
+        3600,
+        stack.nzb.as_bytes(),
+    ));
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+    let status =
+        |id: u16| format!("document.querySelector('#indexer-{id} [data-f=status]')?.textContent");
+
+    browser.goto(&format!("{url}/indexers")).await;
+    for id in [1, 2] {
+        browser
+            .wait_for(&format!("{} === 'Working'", status(id)), 20)
+            .await;
+    }
+    assert!(
+        !fleet.searches(1).is_empty() || !fleet.indexer(1).requests().is_empty(),
+        "the page asked the indexer for its caps by itself"
+    );
+
+    // Add by address.
+    browser
+        .eval(&format!(
+            "const f = document.querySelector('#add-url'); f.querySelector('[name=name]').value = 'Delta'; \
+             f.querySelector('[name=url]').value = {}; f.querySelector('[name=api_key]').value = 'extra-key-0123456789abcdef'; \
+             f.querySelector('[name=allow_private]').checked = true; f.requestSubmit(); true",
+            serde_json::to_string(&extra.url()).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for("document.querySelector('#indexer-3') !== null", 15)
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Working'", status(3)), 20)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-3 [data-f=name]').textContent")
+            .await,
+        "Delta"
+    );
+
+    // Off and on.
+    browser.click("#indexer-3 button[data-act=disable]").await;
+    browser
+        .wait_for(&format!("{} === 'Off'", status(3)), 15)
+        .await;
+    browser.click("#indexer-3 button[data-act=enable]").await;
+    browser
+        .wait_for(&format!("{} !== 'Off'", status(3)), 15)
+        .await;
+
+    // A bad edit says what is wrong in the notice and keeps the form as it was typed.
+    browser
+        .eval("const f = document.querySelector('#indexer-3 form.indexer-edit'); f.closest('details').open = true; f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); true")
+        .await;
+    browser
+        .wait_for("document.getElementById('notice').hidden === false && document.getElementById('notice').textContent.includes('riority')", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-3 form.indexer-edit [name=priority]').value")
+            .await,
+        "0",
+        "the form keeps what was typed"
+    );
+    browser
+        .eval("const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-3 [data-f=name]')?.textContent === 'Delta 7'",
+            15,
+        )
+        .await;
+    let file = std::fs::read_to_string(&stack.serve.config).unwrap();
+    assert!(file.contains("priority = 7"), "{file}");
+
+    // Delete: the browser says yes.
+    browser.click("#indexer-3 button[data-act=delete]").await;
+    browser
+        .wait_for("document.querySelector('#indexer-3') === null", 15)
+        .await;
+    assert!(
+        !std::fs::read_to_string(&stack.serve.config)
+            .unwrap()
+            .contains("Delta 7")
+    );
+    browser
+        .assert_clean_but("the Indexers page", &["status of 422"])
+        .await;
 }
