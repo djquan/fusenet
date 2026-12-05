@@ -131,7 +131,7 @@ expect "the queue is empty" test "$(sab mode=queue | jq '.queue.slots | length')
 
 # What the news server sent, counted by the day it was sent (UTC), as exportarr and the apps read it.
 # The test server's own counter is what the job asked it for, and it refreshes every 100 ms.
-sleep 0.3
+stats_fresh
 today=$(date -u +%Y-%m-%d)
 asked=$(counter bodies)
 sab mode=server_stats | jq . > "$d/server-stats.json"

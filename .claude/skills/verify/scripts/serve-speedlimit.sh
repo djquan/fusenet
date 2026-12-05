@@ -61,8 +61,10 @@ limit_is() {
 measure() {
   local before after
   sleep "$1"
+  stats_fresh
   before=$(bodies)
   sleep "$2"
+  stats_fresh
   after=$(bodies)
   awk -v before="$before" -v after="$after" -v size="$PART_SIZE" -v window="$2" 'BEGIN { printf "%d\n", (after - before) * size / window }'
 }
@@ -113,6 +115,7 @@ expect "the job is still Downloading, nowhere near done under a limit" queue_is 
 sab mode=queue | jq . > "$d/queue-limited.json"
 
 # --- ssl-off: 0 lifts the limit, and what is left of the job goes in seconds
+stats_fresh
 remaining=$(( ($(articles_of big.bin) - $(bodies)) * PART_SIZE ))
 echo "$remaining bytes of the job are left, $((remaining / 250000)) s at 250000 B/s" | tee "$d/lifted.txt"
 expect "what is left would take over 60 s at 25%, so a finish under 30 s is the limit gone" test "$((remaining / 250000))" -gt 60
@@ -137,9 +140,10 @@ expect "ssl-pause-int: the queue header says paused, status Paused" \
   test "$(sab mode=queue | jq -c '[.queue.paused, .queue.status]')" = '[true,"Paused"]'
 paused=$(add Speed.Paused)
 expect "a job added under the pause gets an id" test -n "$paused"
-sleep 1.2
+expect "ssl-pause-int: what was in flight when the pause began has landed" stats_quiet 1
 before=$(bodies)
 sleep 2
+stats_fresh
 after=$(bodies)
 echo "bodies: $before then $after after 2 s under the timed pause" | tee -a "$d/counters.txt"
 expect "ssl-pause-int: the job stays Queued, and the server is asked for no article for 2 s" \
