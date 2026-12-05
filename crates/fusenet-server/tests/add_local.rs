@@ -698,6 +698,7 @@ mod adding {
             .local(
                 &path,
                 &Wanted {
+                    script: None,
                     nzbname: Some("Given.Name".into()),
                     cat: Some("TV".into()),
                     priority: Some(1),

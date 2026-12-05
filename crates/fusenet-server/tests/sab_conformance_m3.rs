@@ -163,6 +163,7 @@ impl Rig {
                 category: CategoryName::new(category).unwrap(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 source,
@@ -198,6 +199,7 @@ impl Rig {
                     actions: vec![String::new()],
                 },
             ],
+            script: None,
         };
         match failed {
             None => {
@@ -283,6 +285,7 @@ impl Rig {
                 category: CategoryName::none(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 shown_url: "http://127.0.0.1:9/nope.nzb".into(),
@@ -408,7 +411,8 @@ impl Rig {
                 | Need::ServerStats
                 | Need::EditConfig(_)
                 | Need::Warnings { .. }
-                | Need::Files { .. } => panic!("not an M3 fixture"),
+                | Need::Files { .. }
+                | Need::Scripts => panic!("not an M3 fixture"),
             },
         };
         Response {

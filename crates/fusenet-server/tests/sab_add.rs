@@ -139,6 +139,7 @@ mod what_is_asked {
         assert_eq!(
             wanted_of("mode=addfile&cat=tv&priority=-100&nzbname=Given&pp=2&password=hunter2"),
             Wanted {
+                script: None,
                 nzbname: Some("Given".into()),
                 cat: Some("tv".into()),
                 priority: Some(-100),

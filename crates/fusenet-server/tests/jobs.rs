@@ -85,6 +85,7 @@ async fn an_added_job_reads_back_with_everything_it_was_given_and_its_file_is_pu
             paused: true,
             position: 1,
             pp: Pp::Repair,
+            script: None,
             passwords: vec!["hunter2".into(), "päss \"quoted\"".into()],
             source: Source::Grab {
                 origin: GrabOrigin::NewznabLink

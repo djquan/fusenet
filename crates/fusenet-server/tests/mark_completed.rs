@@ -177,6 +177,7 @@ async fn a_failed_fetch_leaves_the_failed_list_too() {
             category: fusenet_server::domain::CategoryName::new("tv").unwrap(),
             priority: fusenet_server::domain::Priority::Normal,
             pp: fusenet_server::domain::Pp::UnpackDelete,
+            script: None,
             paused: false,
             passwords: Vec::new(),
             shown_url: "http://127.0.0.1:9/x.nzb".into(),

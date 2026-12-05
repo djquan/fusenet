@@ -102,6 +102,7 @@ impl Step {
                             category: CategoryName::new("movies").unwrap(),
                             pp: Pp::Repair,
                             priority: Priority::High,
+                            script: None,
                             target: None,
                         },
                     )

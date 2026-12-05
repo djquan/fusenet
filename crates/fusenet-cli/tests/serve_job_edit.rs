@@ -1,5 +1,6 @@
 //! The edits of one job that SABnzbd's Tier 2 adds, through the running binary: `queue` `rename`
-//! and `change_complete_action`, and `change_cat`, `change_opts` and `change_script`. The answers
+//! and `change_complete_action`, and `change_cat` and `change_opts` (`change_script` is in
+//! `serve_scripts.rs`). The answers
 //! are the shapes recorded from 4.5.4 (`fixtures/sabnzbd-api/`); what each does is read back
 //! through `mode=queue` and `mode=history`, the way an app that made the change reads it. The
 //! edits of the queue as a whole (`sort`, `switch` and `purge`) are in `serve_queue_edit.rs`.
@@ -110,50 +111,6 @@ async fn change_opts_on_a_job_the_engine_is_downloading_answers_true_and_the_job
         assert_eq!(found.get("unpackopts").str(), "0");
     }
     stack.completed(&id).await;
-}
-
-#[tokio::test]
-async fn change_script_takes_none_and_default_and_says_false_for_a_script_it_does_not_have() {
-    let serve = start("edit-script").await;
-    let id = add(&serve, "scripted", "").await;
-    for script in ["None", "none", "Default", "default"] {
-        let answer = call(
-            &serve,
-            &format!("mode=change_script&value={id}&value2={script}"),
-        )
-        .await;
-        assert_status(&answer, true);
-    }
-    let answer = call(
-        &serve,
-        &format!("mode=change_script&value={id}&value2=notify.sh"),
-    )
-    .await;
-    assert_status(&answer, false);
-    assert_status(
-        &call(
-            &serve,
-            &format!("mode=change_script&value={STRANGER}&value2=None"),
-        )
-        .await,
-        false,
-    );
-    assert_eq!(
-        slot(&queue(&serve).await, &id).get("script").str(),
-        "None",
-        "no script is set, because none can be run before M11"
-    );
-    for query in [
-        format!("mode=change_script&value={id}"),
-        "mode=change_script&value2=None".to_owned(),
-    ] {
-        assert_refused(&call(&serve, &query).await, "expects one parameter");
-    }
-    assert_nzb_key_is_refused(
-        &serve,
-        &format!("mode=change_script&value={id}&value2=None"),
-    )
-    .await;
 }
 
 #[tokio::test]

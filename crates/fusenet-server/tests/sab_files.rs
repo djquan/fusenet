@@ -503,6 +503,7 @@ mod read_of_the_store {
                 category: fusenet_server::domain::CategoryName::new("tv").unwrap(),
                 priority: fusenet_server::domain::Priority::Normal,
                 pp: fusenet_server::domain::Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 shown_url: "https://indexer.example/get?id=1&apikey=".into(),

@@ -187,6 +187,7 @@ pub(crate) mod tests {
                 category: CategoryName::new("movies").unwrap(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 source: Source::Upload {

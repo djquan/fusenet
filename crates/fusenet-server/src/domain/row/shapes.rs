@@ -9,8 +9,8 @@ use fusenet::JobId;
 use super::{JobColumns, JobRow};
 use crate::domain::{
     CategoryName, Credential, FailKind, FetchUrl, Fetched, GrabOrigin, Hold, NzoId, Outcome, Phase,
-    PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Rename, Report, Source, StageEntry,
-    Target, Timestamp,
+    PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Rename, Report, ScriptName,
+    ScriptOutput, Source, StageEntry, Target, Timestamp,
 };
 
 pub(crate) fn nzo(n: u32) -> NzoId {
@@ -50,6 +50,7 @@ pub(crate) fn report() -> Report {
                 actions: vec!["news.example.com=1.2 MB".into()],
             },
         ],
+        script: None,
     }
 }
 
@@ -75,6 +76,7 @@ pub(crate) fn job(n: u32, phase: Phase) -> JobRow {
         paused: false,
         position: i64::from(n),
         pp: Pp::UnpackDelete,
+        script: None,
         passwords: vec!["hunter2".into(), "päss \"quoted\"".into()],
         source: Source::Upload {
             file_name: "Some.Show.S01E01.nzb".into(),
@@ -121,6 +123,30 @@ pub(crate) fn moving(n: u32) -> JobRow {
             post: Some(PostStep::Moving(post_input())),
         },
     )
+}
+
+/// A job in its `Running` step, with the script it runs.
+pub(crate) fn running(n: u32) -> JobRow {
+    JobRow {
+        script: ScriptName::new("post.sh"),
+        ..queued(
+            n,
+            QueueState::Active {
+                post: Some(PostStep::Running {
+                    input: post_input(),
+                    started: at(1_700_000_100),
+                }),
+            },
+        )
+    }
+}
+
+/// What a script that ran left.
+pub(crate) fn script_output() -> ScriptOutput {
+    ScriptOutput {
+        line: "Exit(1): no such show".into(),
+        log: "looking up the show\nno such show".into(),
+    }
 }
 
 pub(crate) fn held(n: u32, hold: Hold) -> JobRow {
@@ -252,15 +278,7 @@ pub(crate) fn legal() -> Vec<(&'static str, JobRow)> {
         ("a busy job", held(6, busy_hold())),
         ("an active job", active(7)),
         ("a job moving its files", moving(8)),
-        (
-            "a job running its script",
-            queued(
-                9,
-                QueueState::Active {
-                    post: Some(PostStep::Running(PostInput::default())),
-                },
-            ),
-        ),
+        ("a job running its script", running(9)),
         ("a completed job", completed(10)),
         (
             "an archived completed job",
@@ -291,6 +309,40 @@ pub(crate) fn legal() -> Vec<(&'static str, JobRow)> {
                     title: "Some.Show.S01E01.1080p".into(),
                 }),
                 ..waiting(16)
+            },
+        ),
+        ("a completed job whose script ran", {
+            let mut row = completed(18);
+            row.script = ScriptName::new("post.sh");
+            if let Phase::Finished(Outcome::Completed { report, .. }) = &mut row.phase {
+                report.script = Some(script_output());
+            }
+            row
+        }),
+        ("a job whose script failed it", {
+            let mut row = failed(19, FailKind::Script);
+            row.script = ScriptName::new("post.sh");
+            if let Phase::Finished(Outcome::Failed {
+                report: Some(report),
+                ..
+            }) = &mut row.phase
+            {
+                report.script = Some(script_output());
+            }
+            row
+        }),
+        (
+            "a job moving its files before its script",
+            JobRow {
+                script: ScriptName::new("post.sh"),
+                ..moving(21)
+            },
+        ),
+        (
+            "a waiting job with a script",
+            JobRow {
+                script: ScriptName::new("nzbToSonarr.py"),
+                ..waiting(20)
             },
         ),
         (
@@ -592,5 +644,36 @@ pub(crate) fn forbidden_by_the_parser_alone() -> Vec<Shape> {
         shape("a release id with no copy of its names", waiting(1), |c| {
             c.release_id = Some(3);
         }),
+        shape("a script that is not a file name", waiting(1), |c| {
+            c.script = text("../bin/sh");
+        }),
+        shape("a hidden file as a script", waiting(1), |c| {
+            c.script = text(".post.sh");
+        }),
+        shape("a job running a script it does not have", running(1), |c| {
+            c.script = None;
+        }),
+        shape("a running script with no start", running(1), |c| {
+            c.script_started = None;
+        }),
+        shape("a script start on a job that runs none", moving(1), |c| {
+            c.script_started = Some(5);
+        }),
+        shape("a script's line with no log", completed(1), |c| {
+            c.script = text("post.sh");
+            c.script_line = text("done");
+        }),
+        shape("a script's log with no line", completed(1), |c| {
+            c.script = text("post.sh");
+            c.script_log = text("done");
+        }),
+        shape(
+            "a script's output on a job with no report",
+            waiting(1),
+            |c| {
+                c.script_line = text("done");
+                c.script_log = text("done");
+            },
+        ),
     ]
 }
