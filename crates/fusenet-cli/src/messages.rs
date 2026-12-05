@@ -18,7 +18,7 @@ use fusenet::{
     RarCorruption, RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError,
     UncoveredMissing,
 };
-use fusenet_config::{Env, parse_rate};
+use fusenet_config::{Env, Settings, parse_rate};
 
 use crate::config::{Loaded, load};
 use crate::exit::{self, Failure};
@@ -803,6 +803,103 @@ fn every_rar_corruption() -> Vec<RarCorruption> {
     all
 }
 
+fn serve_cases(list: &mut List) {
+    use fusenet_server::store::{LockError, StoreError};
+    use fusenet_server::{ServeError, admin};
+
+    list.section("fusenet serve");
+    let cases: Vec<(&str, ServeError)> = vec![
+        (
+            "another fusenet holds the data directory",
+            ServeError::Lock(LockError::Held {
+                dir: "/config".into(),
+                pid: Some(4242),
+            }),
+        ),
+        (
+            "another fusenet holds the data directory and has not written its pid yet",
+            ServeError::Lock(LockError::Held {
+                dir: "/config".into(),
+                pid: None,
+            }),
+        ),
+        (
+            "the config file cannot be made",
+            ServeError::CreateConfig {
+                path: "/etc/fusenet/config.toml".into(),
+                reason: "Permission denied (os error 13)".into(),
+            },
+        ),
+        (
+            "the config file is invalid",
+            ServeError::Config(
+                Settings::parse("[web]\nauth = \"external\"\nauth_header = \"Remote-User\"\n")
+                    .err()
+                    .unwrap(),
+            ),
+        ),
+        (
+            "the listen address is taken",
+            ServeError::Listen {
+                address: "0.0.0.0:7272".parse().unwrap(),
+                source: io::Error::from(io::ErrorKind::AddrInUse),
+            },
+        ),
+        (
+            "the database is from a newer fusenet",
+            ServeError::Store(StoreError::SchemaTooNew {
+                found: 9,
+                supported: 1,
+            }),
+        ),
+    ];
+    for (case, error) in &cases {
+        list.failure(case, &crate::serve::failure(error));
+    }
+
+    list.section("fusenet auth");
+    let (reload_refused, reload_failed) = (
+        fusenet_server::reload::Reloaded::Refused(401, "{\"error\":\"unauthorized\"}".into()),
+        fusenet_server::reload::Reloaded::Refused(422, "{\"reloaded\":false}".into()),
+    );
+    let changed = |reloaded| admin::Changed {
+        path: "/config/config.toml".into(),
+        created: false,
+        home: fusenet_config::SecretHome::Config,
+        reloaded,
+    };
+    for (case, reloaded) in [
+        ("the running server refuses the reload", Ok(reload_refused)),
+        (
+            "the running server cannot reload the new settings",
+            Ok(reload_failed),
+        ),
+        (
+            "the running server cannot be reached",
+            Err("connection timed out".to_owned()),
+        ),
+    ] {
+        let failure = crate::auth::report(&changed(reloaded), "the new password")
+            .err()
+            .unwrap();
+        list.failure(case, &failure);
+    }
+    for (case, error) in [
+        (
+            "the password is too short",
+            admin::AdminError::Password("the password must have at least 8 characters".into()),
+        ),
+        (
+            "the config file cannot be replaced",
+            admin::AdminError::Write(fusenet_config::WriteError::MountPoint {
+                path: "/config/config.toml".into(),
+            }),
+        ),
+    ] {
+        list.failure(case, &crate::auth::admin_failure(&error));
+    }
+}
+
 fn render() -> String {
     let mut list = List {
         text: String::new(),
@@ -815,6 +912,7 @@ fn render() -> String {
     nzb_warning_cases(&mut list);
     job_warning_cases(&mut list);
     check_cases(&mut list);
+    serve_cases(&mut list);
     list.failure("a panic", &Failure::panic());
     let _ = std::fs::remove_dir_all(&list.scratch);
     list.finish()

@@ -89,6 +89,7 @@ run password.sh FIXTURE=dod5-password-headers
 run unrepairable.sh FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" -- --slow 2000000 "${lost_alpha[@]}"
 run config-check.sh
 run config-check-auth.sh -- --backup --auth-fail
+run serve-auth.sh -- --serve
 
 echo
 echo "journey|result|assertions passed|assertions failed"

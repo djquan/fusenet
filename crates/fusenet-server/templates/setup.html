@@ -1,0 +1,35 @@
+{% extends "layout.html" %}
+{% block title %}fusenet setup{% endblock %}
+{% block content %}
+<h1>Set up fusenet</h1>
+<p>Paste the setup token that fusenet printed when it started (in the terminal, or in <code>docker logs</code>), choose a password, and say where your news server is.</p>
+{% for message in errors %}<p role="alert"><strong>{{ message }}</strong></p>
+{% endfor %}
+{% if let Some(result) = tested %}<p role="status"><strong>{{ result }}</strong></p>
+{% endif %}
+<form method="post" action="{{ action }}">
+<fieldset>
+<legend>Setup token</legend>
+<p><label>Setup token <input type="text" name="setup_token" value="" autocomplete="off" spellcheck="false" required></label></p>
+</fieldset>
+<fieldset>
+<legend>Password</legend>
+<p><label>Password <input type="password" name="password" value="" autocomplete="new-password" minlength="{{ min_password }}" required></label> (at least {{ min_password }} characters)</p>
+<p><label>Password again <input type="password" name="confirm" value="" autocomplete="new-password" required></label></p>
+</fieldset>
+<fieldset>
+<legend>News server (optional now; add it later in the config file)</legend>
+<p><label>Host <input type="text" name="server_host" value="{{ form.server_host }}" placeholder="news.example.com"></label></p>
+<p><label>Port <input type="text" name="server_port" value="{{ form.server_port }}" placeholder="563"></label></p>
+<p><label><input type="checkbox" name="server_tls" value="on"{% if form.server_tls %} checked{% endif %}> Use TLS</label></p>
+<p><label>User name <input type="text" name="server_username" value="{{ form.server_username }}" autocomplete="off"></label></p>
+<p><label>Password <input type="password" name="server_password" value="" autocomplete="off"></label></p>
+</fieldset>
+<fieldset>
+<legend>Folders</legend>
+<p><label>Downloads in progress <input type="text" name="work_dir" value="{{ form.work_dir }}" required></label></p>
+<p><label>Finished downloads <input type="text" name="complete_dir" value="{{ form.complete_dir }}" required></label></p>
+</fieldset>
+<p><button type="submit" name="action" value="test" formnovalidate>Test the news server</button> <button type="submit" name="action" value="save">Save and start</button></p>
+</form>
+{% endblock %}

@@ -24,6 +24,13 @@ if [ "${BACKUP_PORT:-0}" != 0 ]; then
   check "greeting on the backup 127.0.0.1:$BACKUP_PORT starts with 200" bash -c \
     "exec 3<>/dev/tcp/127.0.0.1/$BACKUP_PORT && read -t 3 line <&3 && case \"\$line\" in 200*) true ;; *) false ;; esac"
 fi
+if [ "${WEB_PORT:-0}" != 0 ]; then
+  web_pid=$(cat "$RUN/web.pid" 2> /dev/null || echo 0)
+  check "fusenet serve process $web_pid is alive and is our binary" sh -c \
+    "kill -0 $web_pid && ps -p $web_pid -o command= | grep -q '$FUSENET serve'"
+  check "fusenet serve pid $web_pid owns port $WEB_PORT" sh -c "lsof -nP -a -p $web_pid -iTCP:$WEB_PORT -sTCP:LISTEN"
+  check "fusenet serve answers /ping" sh -c "curl -fs $WEB_URL/ping | grep -q '\"status\":\"OK\"'"
+fi
 check "fusenet binary exists" test -x "$FUSENET"
 check "fusenet is newer than the sources it is built from" sh -c \
   "! find '$ROOT/crates' -name '*.rs' -not -path '*/fusenet-testserver/*' -not -path '*/tests/*' -not -path '*/benches/*' -newer '$FUSENET' | grep -q ."

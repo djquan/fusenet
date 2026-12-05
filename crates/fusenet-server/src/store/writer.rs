@@ -12,7 +12,9 @@ use tokio::sync::{mpsc, oneshot};
 use super::files::{self, Layout};
 use super::job::{self, NewJob};
 use super::meta::{self, MetaKey};
+use super::session;
 use super::{DataDirLock, StoreError, nzb};
+use crate::domain::Timestamp;
 
 /// The most commands one transaction takes. What is queued behind a slow commit drains in a few
 /// wakes.
@@ -39,8 +41,40 @@ pub(super) enum Command {
         value: Vec<u8>,
         reply: Reply<()>,
     },
+    DeleteMeta {
+        key: MetaKey,
+        reply: Reply<()>,
+    },
     AddJob {
         job: Box<NewJob>,
+        reply: Reply<()>,
+    },
+    CreateSession {
+        token_hash: [u8; 32],
+        now: Timestamp,
+        reply: Reply<()>,
+    },
+    TouchSession {
+        token_hash: [u8; 32],
+        now: Timestamp,
+        reply: Reply<()>,
+    },
+    DeleteSession {
+        token_hash: [u8; 32],
+        reply: Reply<()>,
+    },
+    DeleteSessions {
+        reply: Reply<u64>,
+    },
+    DeleteExpiredSessions {
+        created_before: Timestamp,
+        seen_before: Timestamp,
+        reply: Reply<u64>,
+    },
+    AddWarning {
+        at: Timestamp,
+        kind: String,
+        text: String,
         reply: Reply<()>,
     },
 }
@@ -91,17 +125,55 @@ impl Command {
             Self::SetMeta { key, value, reply } => {
                 Settled::new(reply, meta::set(conn, key, &value))
             }
+            Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
             Self::AddJob { job, reply } => {
                 Settled::new(reply, published.and_then(|()| job::insert(conn, &job)))
             }
+            Self::CreateSession {
+                token_hash,
+                now,
+                reply,
+            } => Settled::new(reply, session::create(conn, &token_hash, now)),
+            Self::TouchSession {
+                token_hash,
+                now,
+                reply,
+            } => Settled::new(reply, session::touch(conn, &token_hash, now)),
+            Self::DeleteSession { token_hash, reply } => {
+                Settled::new(reply, session::delete(conn, &token_hash))
+            }
+            Self::DeleteSessions { reply } => Settled::new(reply, session::delete_all(conn)),
+            Self::DeleteExpiredSessions {
+                created_before,
+                seen_before,
+                reply,
+            } => Settled::new(
+                reply,
+                session::delete_expired(conn, created_before, seen_before),
+            ),
+            Self::AddWarning {
+                at,
+                kind,
+                text,
+                reply,
+            } => Settled::new(reply, session::add_warning(conn, at, &kind, &text)),
         }
     }
 
     fn refuse(self, why: &str) {
-        let refusal = || Err(StoreError::NotCommitted(why.to_owned()));
+        fn refusal<T>(why: &str) -> Result<T, StoreError> {
+            Err(StoreError::NotCommitted(why.to_owned()))
+        }
         match self {
-            Self::SetMeta { reply, .. } | Self::AddJob { reply, .. } => {
-                drop(reply.send(refusal()));
+            Self::SetMeta { reply, .. }
+            | Self::DeleteMeta { reply, .. }
+            | Self::AddJob { reply, .. }
+            | Self::CreateSession { reply, .. }
+            | Self::TouchSession { reply, .. }
+            | Self::DeleteSession { reply, .. }
+            | Self::AddWarning { reply, .. } => drop(reply.send(refusal(why))),
+            Self::DeleteSessions { reply } | Self::DeleteExpiredSessions { reply, .. } => {
+                drop(reply.send(refusal(why)));
             }
         }
     }
@@ -145,7 +217,7 @@ impl Writer {
                 Command::AddJob { job, .. } => {
                     nzb::publish(&self.layout, &mut job.nzb).map_err(StoreError::from)
                 }
-                Command::SetMeta { .. } => Ok(()),
+                _ => Ok(()),
             })
             .collect();
         let adds = batch
@@ -183,12 +255,16 @@ impl Writer {
                 }
             }
             Ok(tx) => {
+                let adds = batch
+                    .iter()
+                    .any(|command| matches!(command, Command::AddJob { .. }));
                 let settled: Vec<Settled> = batch
                     .into_iter()
                     .zip(published)
                     .map(|(command, published)| command.apply(&tx, published))
                     .collect();
                 let committed = tx.commit().map_err(|error| error.to_string());
+                crash_point!("after_add_commit", if adds && committed.is_ok());
                 for answer in settled {
                     answer.deliver(&committed);
                 }

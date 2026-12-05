@@ -20,8 +20,9 @@ mod meta;
 mod migrate;
 mod nzb;
 mod readers;
+mod session;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod writer;
 
 use std::path::PathBuf;
@@ -37,8 +38,9 @@ pub use job::{NewJob, StoredJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError};
 pub use meta::MetaKey;
 pub use nzb::StagedNzb;
+pub use session::SessionRow;
 
-use crate::domain::NzoId;
+use crate::domain::{NzoId, Timestamp};
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Writer};
@@ -177,6 +179,91 @@ impl Store {
         let value = value.into();
         self.write(|reply| Command::SetMeta { key, value, reply })
             .await
+    }
+
+    /// Removes `key`, if it is there.
+    pub async fn delete_meta(&self, key: MetaKey) -> Result<(), StoreError> {
+        self.write(|reply| Command::DeleteMeta { key, reply }).await
+    }
+
+    /// Records a new UI session by the SHA-256 of its token.
+    pub async fn create_session(
+        &self,
+        token_hash: [u8; 32],
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.write(|reply| Command::CreateSession {
+            token_hash,
+            now,
+            reply,
+        })
+        .await
+    }
+
+    /// The session with this token hash, if there is one. Whether it has expired is the caller's
+    /// to judge from its times.
+    pub async fn session(&self, token_hash: [u8; 32]) -> Result<Option<SessionRow>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| session::get(conn, &token_hash))
+            .await
+    }
+
+    /// Records that the session was used at `now`.
+    pub async fn touch_session(
+        &self,
+        token_hash: [u8; 32],
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.write(|reply| Command::TouchSession {
+            token_hash,
+            now,
+            reply,
+        })
+        .await
+    }
+
+    /// Ends one session.
+    pub async fn delete_session(&self, token_hash: [u8; 32]) -> Result<(), StoreError> {
+        self.write(|reply| Command::DeleteSession { token_hash, reply })
+            .await
+    }
+
+    /// Ends every session, and says how many there were.
+    pub async fn delete_sessions(&self) -> Result<u64, StoreError> {
+        self.write(|reply| Command::DeleteSessions { reply }).await
+    }
+
+    /// Ends the sessions made before `created_before` or last used before `seen_before`, and
+    /// says how many there were.
+    pub async fn delete_expired_sessions(
+        &self,
+        created_before: Timestamp,
+        seen_before: Timestamp,
+    ) -> Result<u64, StoreError> {
+        self.write(|reply| Command::DeleteExpiredSessions {
+            created_before,
+            seen_before,
+            reply,
+        })
+        .await
+    }
+
+    /// Adds a row to the `warning` table, which the System page lists.
+    pub async fn add_warning(
+        &self,
+        at: Timestamp,
+        kind: &str,
+        text: &str,
+    ) -> Result<(), StoreError> {
+        let (kind, text) = (kind.to_owned(), text.to_owned());
+        self.write(|reply| Command::AddWarning {
+            at,
+            kind,
+            text,
+            reply,
+        })
+        .await
     }
 
     /// What the writer has done so far.

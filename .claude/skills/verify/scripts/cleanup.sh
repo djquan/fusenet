@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stops the server (and the backup) this run started and deletes the scratch state (payload, work, out).
+# Stops the server (and the backup, and fusenet serve) this run started and deletes the scratch state (payload, work, out).
 # The evidence stays: expected hashes, NZB, config, server logs, stats and evidence/.
 # Safe to run twice. Never kills anything it did not start.
 #
@@ -15,5 +15,11 @@ for name in server backup; do
   fi
   if [ "$pid" -gt 0 ] && kill -0 "$pid" 2> /dev/null; then echo "$name $pid did not stop" >&2; exit 1; fi
 done
+web_pid=$(cat "$RUN/web.pid" 2> /dev/null || echo 0)
+if [ "$web_pid" -gt 0 ] && ps -p "$web_pid" -o command= 2> /dev/null | grep -q "$FUSENET serve"; then
+  kill -TERM "$web_pid"
+  for _ in $(seq 100); do kill -0 "$web_pid" 2> /dev/null || break; sleep 0.1; done
+  if kill -0 "$web_pid" 2> /dev/null; then echo "fusenet serve $web_pid did not stop" >&2; exit 1; fi
+fi
 rm -rf "$RUN/payload" "$RUN/work" "$RUN/out"
 echo "cleaned $RUN; kept: $(ls "$RUN" | tr '\n' ' ')"

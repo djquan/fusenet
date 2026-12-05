@@ -20,8 +20,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use fusenet_config::UrlBase;
 use hyper::body::Incoming;
-use thiserror::Error;
 
 use super::accept::Serve;
 use super::body::{ApiReader, BodyLimits, Params, Refusal, StagedFile};
@@ -318,9 +318,11 @@ fn lookup(path: &str, method: &Method) -> Lookup {
 }
 
 /// The first path segment of every row that has a literal one, sorted: the names a `url_base`
-/// cannot take, because the base root and the row would be the same route. Derived from the
-/// table, so a new row cannot be forgotten.
-pub fn reserved_bases() -> Vec<&'static str> {
+/// cannot take, because the base root and the row would be the same route. A test holds
+/// `fusenet_config::RESERVED_URL_BASES`, which refuses them, to this list, so a new row cannot
+/// be forgotten.
+#[cfg(test)]
+fn reserved_bases() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = TABLE
         .iter()
         .filter_map(|entry| match entry.path.first() {
@@ -333,73 +335,17 @@ pub fn reserved_bases() -> Vec<&'static str> {
     names
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum BaseError {
-    #[error("url_base must start with a slash")]
-    NoLeadingSlash,
-    #[error("url_base must not end with a slash")]
-    TrailingSlash,
-    #[error("url_base has an empty segment")]
-    EmptySegment,
-    #[error("url_base has {0:?}, which is not a letter, digit, dash, dot, underscore or tilde")]
-    Character(char),
-    #[error("url_base cannot start with {0:?}: a page of fusenet has that path")]
-    Reserved(String),
-    #[error("url_base cannot start with a number: {0:?} would be an indexer id")]
-    Number(String),
-}
-
-/// `""` or a path such as `/fusenet` or `/a/b`, whose first segment is not a route of the table
-/// and not a number. Every route also exists under it, and without it, so a reverse proxy may
-/// or may not strip it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct UrlBase(String);
-
-impl UrlBase {
-    pub fn new(base: &str) -> Result<Self, BaseError> {
-        if base.is_empty() {
-            return Ok(Self::default());
-        }
-        let Some(inner) = base.strip_prefix('/') else {
-            return Err(BaseError::NoLeadingSlash);
-        };
-        if base.ends_with('/') {
-            return Err(BaseError::TrailingSlash);
-        }
-        if inner.split('/').any(str::is_empty) {
-            return Err(BaseError::EmptySegment);
-        }
-        if let Some(c) = inner
-            .chars()
-            .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '~' | '/')))
-        {
-            return Err(BaseError::Character(c));
-        }
-        let first = inner.split('/').next().unwrap_or_default();
-        if reserved_bases().contains(&first) {
-            return Err(BaseError::Reserved(first.to_owned()));
-        }
-        if first.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(BaseError::Number(first.to_owned()));
-        }
-        Ok(Self(base.to_owned()))
+/// How many bytes of `path` the base takes: all of it for the base alone, the base for the base
+/// and a slash, and none otherwise.
+fn prefix_len(base: &UrlBase, path: &str) -> usize {
+    let base = base.as_str();
+    if base.is_empty() {
+        return 0;
     }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// How many bytes of `path` the base takes: all of it for the base alone, the base for the
-    /// base and a slash, and none otherwise.
-    fn prefix_len(&self, path: &str) -> usize {
-        if self.0.is_empty() {
-            return 0;
-        }
-        match path.strip_prefix(self.0.as_str()) {
-            Some("") => self.0.len(),
-            Some(rest) if rest.starts_with('/') => self.0.len(),
-            _ => 0,
-        }
+    match path.strip_prefix(base) {
+        Some("") => base.len(),
+        Some(rest) if rest.starts_with('/') => base.len(),
+        _ => 0,
     }
 }
 
@@ -522,7 +468,7 @@ impl<H: Handlers> Router<H> {
 
     pub async fn respond(&self, peer: SocketAddr, request: Request<Body>) -> Response<Body> {
         let (head, body) = request.into_parts();
-        let prefix_len = self.inner.base.prefix_len(head.uri.path());
+        let prefix_len = prefix_len(&self.inner.base, head.uri.path());
         let resolved = match lookup(relative(head.uri.path(), prefix_len), &head.method) {
             Lookup::Found(resolved) => resolved,
             Lookup::MethodNotAllowed(allow) => return method_not_allowed(allow),
@@ -706,57 +652,34 @@ mod tests {
         );
     }
 
+    /// The config refuses a `url_base` by its own list, and the router owns the table that list
+    /// stands for: a row whose first segment the config does not reserve would be shadowed by a
+    /// base of that name, and a name the table does not use would be refused for nothing.
     #[test]
-    fn a_base_is_empty_or_a_path_whose_first_segment_is_free() {
-        for ok in [
-            "",
-            "/fusenet",
-            "/a/b",
-            "/x1",
-            "/my-sab.v2_x~",
-            "/a/api",
-            "/Fusenet",
-        ] {
-            assert_eq!(
-                UrlBase::new(ok).map(|b| b.as_str().to_owned()),
-                Ok(ok.to_owned()),
-                "{ok}"
-            );
-        }
+    fn the_config_reserves_exactly_the_names_the_table_starts_with() {
+        let mut reserved = fusenet_config::RESERVED_URL_BASES.to_vec();
+        reserved.sort_unstable();
+        assert_eq!(reserved, reserved_bases());
         for name in reserved_bases() {
-            assert_eq!(
-                UrlBase::new(&format!("/{name}")),
-                Err(BaseError::Reserved(name.to_owned()))
-            );
-            assert!(UrlBase::new(&format!("/{name}/sub")).is_err(), "{name}/sub");
+            let text = format!("/{name}");
+            assert!(text.parse::<UrlBase>().is_err(), "{text}");
+            assert!(format!("{text}/sub").parse::<UrlBase>().is_err(), "{text}");
         }
-        for (bad, error) in [
-            ("fusenet", BaseError::NoLeadingSlash),
-            ("/fusenet/", BaseError::TrailingSlash),
-            ("/", BaseError::TrailingSlash),
-            ("/a//b", BaseError::EmptySegment),
-            ("/3", BaseError::Number("3".into())),
-            ("/2024/x", BaseError::Number("2024".into())),
-            ("/a b", BaseError::Character(' ')),
-            ("/a%2fb", BaseError::Character('%')),
-            ("/a?x", BaseError::Character('?')),
-            ("/a\r\nSet-Cookie: x", BaseError::Character('\r')),
-            ("/\u{e9}", BaseError::Character('\u{e9}')),
-        ] {
-            assert_eq!(UrlBase::new(bad), Err(error), "{bad:?}");
+        for free in ["/a/api", "/Fusenet", "/apis", "/my-sab.v2_x~"] {
+            assert!(free.parse::<UrlBase>().is_ok(), "{free}");
         }
     }
 
     #[test]
     fn a_base_takes_itself_and_what_follows_it_and_a_slash_and_nothing_else() {
-        let base = UrlBase::new("/fusenet").unwrap();
-        assert_eq!(base.prefix_len("/fusenet"), 8);
-        assert_eq!(base.prefix_len("/fusenet/"), 8);
-        assert_eq!(base.prefix_len("/fusenet/api"), 8);
+        let base: UrlBase = "/fusenet".parse().unwrap();
+        assert_eq!(prefix_len(&base, "/fusenet"), 8);
+        assert_eq!(prefix_len(&base, "/fusenet/"), 8);
+        assert_eq!(prefix_len(&base, "/fusenet/api"), 8);
         for path in ["/", "/api", "/fusenetx", "/fusenet2/api", "/x/fusenet", ""] {
-            assert_eq!(base.prefix_len(path), 0, "{path}");
+            assert_eq!(prefix_len(&base, path), 0, "{path}");
         }
-        assert_eq!(UrlBase::default().prefix_len("/fusenet/api"), 0);
+        assert_eq!(prefix_len(&UrlBase::default(), "/fusenet/api"), 0);
     }
 
     fn found(path: &str, method: &Method) -> Option<Route> {

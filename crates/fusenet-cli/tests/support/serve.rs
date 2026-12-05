@@ -1,0 +1,578 @@
+//! A real `fusenet serve` child process, and an HTTP client that can choose the address it
+//! connects from, for the tests of the web server's start, auth and limits.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpSocket;
+
+use super::json::Json;
+use super::{Scratch, fusenet_binary};
+
+/// What the server answered.
+#[derive(Debug, Clone)]
+pub struct Resp {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Resp {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub fn headers_named(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn json(&self) -> Json {
+        Json::parse(&self.text())
+    }
+
+    /// The status line, headers and body, as one string a test can search for a secret.
+    pub fn everything(&self) -> String {
+        let mut all = format!("{}\n", self.status);
+        for (key, value) in &self.headers {
+            all.push_str(&format!("{key}: {value}\n"));
+        }
+        all.push_str(&self.text());
+        all
+    }
+
+    /// The `fusenet_session` cookie value a `Set-Cookie` gives, if one does.
+    pub fn session_cookie(&self) -> Option<String> {
+        self.headers_named("set-cookie")
+            .into_iter()
+            .find_map(|cookie| {
+                let value = cookie.strip_prefix("fusenet_session=")?.split(';').next()?;
+                (!value.is_empty()).then(|| value.to_owned())
+            })
+    }
+}
+
+/// A request to send.
+#[derive(Debug, Clone)]
+pub struct Req {
+    method: &'static str,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Req {
+    pub fn get(path: &str) -> Self {
+        Self::new("GET", path)
+    }
+
+    pub fn post(path: &str) -> Self {
+        Self::new("POST", path)
+    }
+
+    fn new(method: &'static str, path: &str) -> Self {
+        Self {
+            method,
+            path: path.to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.to_owned(), value.to_owned()));
+        self
+    }
+
+    #[must_use]
+    pub fn host(self, host: &str) -> Self {
+        self.header("Host", host)
+    }
+
+    #[must_use]
+    pub fn cookie(self, token: &str) -> Self {
+        self.header("Cookie", &format!("fusenet_session={token}"))
+    }
+
+    #[must_use]
+    pub fn body(mut self, body: Vec<u8>) -> Self {
+        self.body = body;
+        self
+    }
+
+    /// A urlencoded form body.
+    #[must_use]
+    pub fn form(self, fields: &[(&str, &str)]) -> Self {
+        let body = fields
+            .iter()
+            .map(|(key, value)| format!("{}={}", encode(key), encode(value)))
+            .collect::<Vec<_>>()
+            .join("&");
+        self.header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body.into_bytes())
+    }
+
+    fn head(&self, default_host: &str) -> Vec<u8> {
+        let mut head = format!("{} {} HTTP/1.1\r\n", self.method, self.path);
+        if !self
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("host"))
+        {
+            head.push_str(&format!("Host: {default_host}\r\n"));
+        }
+        for (key, value) in &self.headers {
+            head.push_str(&format!("{key}: {value}\r\n"));
+        }
+        head.push_str(&format!(
+            "Content-Length: {}\r\nConnection: close\r\n\r\n",
+            self.body.len()
+        ));
+        head.into_bytes()
+    }
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// A socket bound to `source` (any port) and connected to `addr`.
+pub async fn connect(addr: SocketAddr, source: Option<IpAddr>) -> tokio::net::TcpStream {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket
+        .bind(SocketAddr::new(
+            source.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            0,
+        ))
+        .unwrap();
+    socket.connect(addr).await.unwrap()
+}
+
+/// Sends `request` from `source` (or the loopback address) and reads the whole answer.
+pub async fn send(addr: SocketAddr, source: Option<IpAddr>, request: &Req) -> Resp {
+    let mut stream = connect(addr, source).await;
+    stream
+        .write_all(&request.head(&addr.to_string()))
+        .await
+        .unwrap();
+    // A server may answer before it has read the body, and close.
+    let _ = stream.write_all(&request.body).await;
+    let mut raw = Vec::new();
+    tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut raw))
+        .await
+        .expect("the answer did not end")
+        .ok();
+    parse(&raw)
+}
+
+pub fn parse(raw: &[u8]) -> Resp {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or_else(|| panic!("no complete head in {:?}", String::from_utf8_lossy(raw)));
+    let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let mut lines = head.split("\r\n");
+    let status = lines
+        .next()
+        .unwrap()
+        .split(' ')
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .collect();
+    Resp {
+        status,
+        headers,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+/// An address on the loopback that nothing listens on yet.
+pub fn free_addr() -> SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap()
+}
+
+/// What to start `fusenet serve` with.
+#[derive(Default)]
+pub struct Opts {
+    /// The config file's text, with `{listen}` replaced by the address. `None` leaves the file
+    /// missing, so the run is a first run.
+    pub config: Option<String>,
+    /// Where the file is, under the scratch directory.
+    pub config_at: Option<&'static str>,
+    /// More arguments after `serve --config <file> --listen <addr>`.
+    pub args: Vec<String>,
+    /// `-v` flags: 1 is debug, 2 is trace.
+    pub verbose: u8,
+    pub env: Vec<(String, String)>,
+    /// Pass no `--config`, so the path rule finds the file.
+    pub no_config_flag: bool,
+    /// Set this UI password with `fusenet auth set-password` before the server starts.
+    pub password: Option<&'static str>,
+}
+
+/// A running `fusenet serve`.
+pub struct Serve {
+    child: Option<Child>,
+    pub addr: SocketAddr,
+    pub scratch: Scratch,
+    pub config: PathBuf,
+    stdout: Arc<Mutex<Vec<String>>>,
+    stderr: Arc<Mutex<Vec<String>>>,
+    keys: Mutex<std::collections::HashMap<String, String>>,
+    opts: Opts,
+}
+
+impl Serve {
+    /// Starts a server on a free loopback port and waits until it answers `/ping`.
+    pub async fn start(name: &str, opts: Opts) -> Self {
+        let scratch = Scratch::new(name);
+        let addr = free_addr();
+        let config = scratch
+            .root
+            .join(opts.config_at.unwrap_or("conf/config.toml"));
+        if let Some(text) = &opts.config {
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            std::fs::write(&config, text.replace("{listen}", &addr.to_string())).unwrap();
+            set_mode(&config, 0o600);
+        }
+        if let Some(password) = opts.password {
+            let output = fusenet(
+                &["auth", "set-password", "--config", config.to_str().unwrap()],
+                Some(&format!("{password}\n")),
+                &scratch.root,
+            );
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        let mut serve = Self::spawn(scratch, addr, config, opts);
+        serve.wait_ready().await;
+        serve.remember_keys();
+        serve
+    }
+
+    /// Starts a server and returns without waiting for it, for a start that is meant to fail.
+    pub fn spawn(scratch: Scratch, addr: SocketAddr, config: PathBuf, opts: Opts) -> Self {
+        let (child, stdout, stderr) = launch(&scratch, addr, &config, &opts);
+        Self {
+            child: Some(child),
+            addr,
+            scratch,
+            config,
+            stdout,
+            stderr,
+            keys: Mutex::default(),
+            opts,
+        }
+    }
+
+    /// Starts the process again on the same data directory and port, after it has exited.
+    pub async fn restart(&mut self) {
+        let (child, stdout, stderr) = launch(&self.scratch, self.addr, &self.config, &self.opts);
+        self.child = Some(child);
+        self.stdout = stdout;
+        self.stderr = stderr;
+        self.wait_ready().await;
+        self.remember_keys();
+    }
+
+    fn remember_keys(&self) {
+        let mut keys = self.keys.lock().unwrap();
+        keys.clear();
+        for name in ["api_key", "nzb_key", "feed_key"] {
+            if let Some(value) = read_key(&self.config, name) {
+                keys.insert(name.to_owned(), value);
+            }
+        }
+    }
+
+    async fn wait_ready(&mut self) {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                panic!(
+                    "fusenet serve exited with {status} before it answered\nstdout:\n{}\nstderr:\n{}",
+                    self.stdout_text(),
+                    self.stderr_text()
+                );
+            }
+            if tokio::net::TcpStream::connect(self.addr).await.is_ok()
+                && self.get("/ping").await.status == 200
+            {
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "fusenet serve did not answer in 30 s\nstderr:\n{}",
+                self.stderr_text()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().unwrap().id()
+    }
+
+    /// The directory the config file is in, which is the data directory unless the file says
+    /// otherwise.
+    pub fn data_dir(&self) -> PathBuf {
+        self.config.parent().unwrap().to_owned()
+    }
+
+    pub fn stdout_text(&self) -> String {
+        self.stdout.lock().unwrap().join("\n")
+    }
+
+    pub fn stderr_text(&self) -> String {
+        self.stderr.lock().unwrap().join("\n")
+    }
+
+    /// The log file of the data directory.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.data_dir().join("logs/fusenet.log")).unwrap_or_default()
+    }
+
+    /// The setup token the server printed, waiting for it if needed.
+    pub async fn token(&self) -> String {
+        let started = Instant::now();
+        loop {
+            if let Some(token) = self
+                .stdout
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|line| line.strip_prefix("fusenet: setup token: "))
+            {
+                return token.to_owned();
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no setup token on stdout"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A key as it was when the server started (`remember_keys`), else read from `config.toml`
+    /// or `secrets.toml` now.
+    pub fn key(&self, name: &str) -> String {
+        if let Some(key) = self.keys.lock().unwrap().get(name) {
+            return key.clone();
+        }
+        read_key(&self.config, name)
+            .unwrap_or_else(|| panic!("no {name} in the config or secrets file"))
+    }
+
+    /// Reads the keys from the files again, after a command changed one.
+    pub fn forget_keys(&self) {
+        self.remember_keys();
+    }
+
+    pub async fn send(&self, request: &Req) -> Resp {
+        send(self.addr, None, request).await
+    }
+
+    pub async fn send_from(&self, source: &str, request: &Req) -> Resp {
+        send(self.addr, Some(source.parse().unwrap()), request).await
+    }
+
+    pub async fn get(&self, path: &str) -> Resp {
+        self.send(&Req::get(path)).await
+    }
+
+    /// `/native/v1/status` with the full key.
+    pub async fn status(&self) -> Json {
+        let request = Req::get("/native/v1/status").header("X-Api-Key", &self.key("api_key"));
+        let response = self.send(&request).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        response.json()
+    }
+
+    /// Asks the process to reload, with the full key.
+    pub async fn reload(&self) -> Resp {
+        let request = Req::post("/native/v1/reload").header("X-Api-Key", &self.key("api_key"));
+        self.send(&request).await
+    }
+
+    pub fn signal(&self, name: &str) {
+        let status = Command::new("kill")
+            .arg(format!("-{name}"))
+            .arg(self.pid().to_string())
+            .status()
+            .unwrap();
+        assert!(status.success(), "kill -{name} {}", self.pid());
+    }
+
+    /// Waits for the process to exit, and says how.
+    pub async fn exit_status(&mut self, within: Duration) -> ExitStatus {
+        let started = Instant::now();
+        loop {
+            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                return status;
+            }
+            assert!(
+                started.elapsed() < within,
+                "fusenet serve did not exit in {within:?}\nstderr:\n{}",
+                self.stderr_text()
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// SIGTERM, and the exit status.
+    pub async fn stop(&mut self) -> ExitStatus {
+        self.signal("TERM");
+        self.exit_status(Duration::from_secs(20)).await
+    }
+
+    /// SIGKILL, as a crash or a power cut leaves the process.
+    pub async fn kill(&mut self) {
+        self.child.as_mut().unwrap().kill().unwrap();
+        self.exit_status(Duration::from_secs(10)).await;
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        if let Some(child) = self.child.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// A secret key from a config file, else the `secrets.toml` beside it.
+fn read_key(config: &Path, name: &str) -> Option<String> {
+    for file in [config.to_owned(), config.parent()?.join("secrets.toml")] {
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if let Some(value) = text.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == name).then(|| value.trim().trim_matches('"').to_owned())
+        }) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+type Lines = Arc<Mutex<Vec<String>>>;
+
+fn launch(
+    scratch: &Scratch,
+    addr: SocketAddr,
+    config: &Path,
+    opts: &Opts,
+) -> (Child, Lines, Lines) {
+    let mut command = Command::new(fusenet_binary());
+    command.arg("serve");
+    if !opts.no_config_flag {
+        command.arg("--config").arg(config);
+    }
+    command.arg("--listen").arg(addr.to_string());
+    command.args(&opts.args);
+    for _ in 0..opts.verbose {
+        command.arg("-v");
+    }
+    command
+        .env_remove("FUSENET_CONFIG")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", &scratch.root)
+        .envs(opts.env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let stdout = collect(child.stdout.take().unwrap());
+    let stderr = collect(child.stderr.take().unwrap());
+    (child, stdout, stderr)
+}
+
+fn collect(stream: impl std::io::Read + Send + 'static) -> Arc<Mutex<Vec<String>>> {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&lines);
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            sink.lock().unwrap().push(line);
+        }
+    });
+    lines
+}
+
+pub fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+pub fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// Runs `fusenet <args>` to the end, with `stdin` as its standard input.
+pub fn fusenet(args: &[&str], stdin: Option<&str>, home: &Path) -> Output {
+    let mut command = Command::new(fusenet_binary());
+    command
+        .args(args)
+        .env_remove("FUSENET_CONFIG")
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    if let Some(text) = stdin {
+        input.write_all(text.as_bytes()).unwrap();
+    }
+    drop(input);
+    child.wait_with_output().unwrap()
+}
+
+/// A config file's text for the tests: the listen address, and `extra` after it.
+pub fn config_text(extra: &str) -> String {
+    format!("[web]\nlisten = \"{{listen}}\"\n{extra}")
+}
+
+/// Whether this process runs as root, who is not refused by a directory's mode.
+pub fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
+}

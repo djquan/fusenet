@@ -1,0 +1,395 @@
+//! The config writer task against real files, a real store and the live settings it applies to:
+//! edits serialize, a file changed behind its back is refused until reloaded, and a change to a
+//! key or the password ends the sessions.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use common::TempDir;
+use fusenet_config::toml_edit::{self, ArrayOfTables, Table, value};
+use fusenet_config::{ConfigFile, Env, Secret, Settings, WebSecret, WriteError};
+use fusenet_server::config_writer::{ConfigWriter, ConfigWriterError};
+use fusenet_server::domain::Timestamp;
+use fusenet_server::http::key::{KeyLevel, KeySource};
+use fusenet_server::redact::Redactor;
+use fusenet_server::settings::Live;
+use fusenet_server::store::{DataDirLock, Store};
+
+struct Rig {
+    dir: TempDir,
+    path: PathBuf,
+    writer: ConfigWriter,
+    live: Arc<Live>,
+    store: Store,
+    redactor: Redactor,
+}
+
+const HEADER: &str = "# my notes, kept\n\n[web]\nlisten = \"127.0.0.1:7272\"\n";
+
+fn rig(text: &str) -> Rig {
+    let dir = TempDir::new("config-writer");
+    let path = dir.path().join("config.toml");
+    let env = Env::fixed(Some(dir.path().to_owned()), None, None);
+    let mut file = ConfigFile::create(&path, env, text).unwrap();
+    file.ensure_keys().unwrap();
+    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let redactor = Redactor::new();
+    let live = Arc::new(Live::start(&file, redactor.clone()).unwrap());
+    let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone()).unwrap();
+    Rig {
+        dir,
+        path,
+        writer,
+        live,
+        store,
+        redactor,
+    }
+}
+
+fn add_category(name: String) -> impl FnOnce(&mut toml_edit::DocumentMut) + Send + 'static {
+    move |document| {
+        let categories = document
+            .entry("category")
+            .or_insert_with(|| toml_edit::Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .unwrap();
+        let mut table = Table::new();
+        table["name"] = value(name);
+        categories.push(table);
+    }
+}
+
+fn server_table(host: &str, password: &str) -> impl FnOnce(&mut toml_edit::DocumentMut) + Send {
+    let (host, password) = (host.to_owned(), password.to_owned());
+    move |document| {
+        let servers = document
+            .entry("server")
+            .or_insert_with(|| toml_edit::Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .unwrap();
+        let mut table = Table::new();
+        table["host"] = value(host);
+        table["port"] = value(1119);
+        table["tls"] = value(false);
+        table["username"] = value("user");
+        table["password"] = value(password);
+        servers.push(table);
+    }
+}
+
+fn on_disk(rig: &Rig) -> Settings {
+    Settings::parse(&std::fs::read_to_string(&rig.path).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn edits_from_many_tasks_all_land_and_the_comments_survive() {
+    let rig = rig(HEADER);
+    let mut tasks = Vec::new();
+    for n in 0..32 {
+        let writer = rig.writer.clone();
+        tasks.push(tokio::spawn(async move {
+            writer.edit(add_category(format!("c{n}"))).await.unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let on_disk = on_disk(&rig);
+    let mut names: Vec<String> = on_disk.categories.iter().map(|c| c.name.clone()).collect();
+    assert_eq!(names.len(), 32, "no edit was lost to another");
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 32);
+    assert!(
+        std::fs::read_to_string(&rig.path)
+            .unwrap()
+            .starts_with("# my notes, kept\n\n[web]\n"),
+        "comments and order survive"
+    );
+    assert_eq!(rig.live.snapshot().settings.categories.len(), 32);
+}
+
+#[tokio::test]
+async fn an_edit_that_would_make_the_file_invalid_is_refused_and_changes_nothing() {
+    let rig = rig(HEADER);
+    let before = std::fs::read_to_string(&rig.path).unwrap();
+    let refused = rig
+        .writer
+        .edit(|document| {
+            document["web"]["listen"] = value("everywhere");
+        })
+        .await;
+    assert!(matches!(
+        refused,
+        Err(ConfigWriterError::Write(WriteError::Invalid(_)))
+    ));
+    assert_eq!(std::fs::read_to_string(&rig.path).unwrap(), before);
+    assert_eq!(
+        rig.live.snapshot().settings.web.listen,
+        Some("127.0.0.1:7272".parse().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn a_file_changed_behind_the_writers_back_refuses_the_next_edit_until_it_reloads() {
+    let rig = rig(HEADER);
+    rig.writer.edit(add_category("first".into())).await.unwrap();
+    let mut text = std::fs::read_to_string(&rig.path).unwrap();
+    text.push_str("\n[[category]]\nname = \"by-hand\"\n");
+    std::fs::write(&rig.path, text).unwrap();
+
+    let refused = rig.writer.edit(add_category("second".into())).await;
+    assert!(
+        matches!(
+            refused,
+            Err(ConfigWriterError::Write(WriteError::Changed { .. }))
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        !std::fs::read_to_string(&rig.path)
+            .unwrap()
+            .contains("second"),
+        "the by-hand change is not overwritten"
+    );
+
+    rig.writer.reload().await.unwrap();
+    let names: Vec<String> = rig
+        .live
+        .snapshot()
+        .settings
+        .categories
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    assert_eq!(names, ["first", "by-hand"], "the reload took the change up");
+    rig.writer
+        .edit(add_category("second".into()))
+        .await
+        .unwrap();
+    assert_eq!(on_disk(&rig).categories.len(), 3);
+}
+
+#[tokio::test]
+async fn a_reload_of_a_file_that_is_now_invalid_keeps_the_old_settings() {
+    let rig = rig(HEADER);
+    rig.writer.edit(add_category("kept".into())).await.unwrap();
+    std::fs::write(&rig.path, "not = [valid").unwrap();
+    assert!(rig.writer.reload().await.is_err());
+    assert_eq!(rig.live.snapshot().settings.categories[0].name, "kept");
+}
+
+#[tokio::test]
+async fn the_generated_keys_are_live_with_the_levels_the_plan_gives() {
+    let rig = rig(HEADER);
+    let snapshot = rig.live.snapshot();
+    let text = std::fs::read_to_string(&rig.path).unwrap();
+    let key_of = |name: &str| -> String {
+        let line = text.lines().find(|l| l.starts_with(name)).unwrap();
+        line.split('"').nth(1).unwrap().to_owned()
+    };
+    let (api, nzb, feed) = (key_of("api_key"), key_of("nzb_key"), key_of("feed_key"));
+    assert_eq!(api.len(), 32);
+    assert_eq!(
+        snapshot.keys.level(&api, KeySource::Header),
+        Some(KeyLevel::Full)
+    );
+    assert_eq!(
+        snapshot.keys.level(&nzb, KeySource::Param),
+        Some(KeyLevel::Nzb)
+    );
+    assert_eq!(
+        snapshot.keys.level(&feed, KeySource::Header),
+        Some(KeyLevel::Feed)
+    );
+    assert_eq!(snapshot.keys.level(&nzb, KeySource::Header), None);
+    assert!(!snapshot.password_set());
+}
+
+#[tokio::test]
+async fn setting_the_password_ends_every_session_and_a_new_session_survives() {
+    let rig = rig(HEADER);
+    rig.store
+        .create_session([1; 32], Timestamp::now())
+        .await
+        .unwrap();
+    rig.store
+        .create_session([2; 32], Timestamp::now())
+        .await
+        .unwrap();
+    let hash = Secret::new("pbkdf2-sha256$600000$aa$bb");
+    rig.writer
+        .store_secrets(vec![(WebSecret::PasswordHash, hash)])
+        .await
+        .unwrap();
+    assert!(rig.live.snapshot().password_set());
+    assert_eq!(rig.store.session([1; 32]).await.unwrap(), None);
+    assert_eq!(rig.store.session([2; 32]).await.unwrap(), None);
+    rig.store
+        .create_session([3; 32], Timestamp::now())
+        .await
+        .unwrap();
+    rig.writer
+        .edit(add_category("unrelated".into()))
+        .await
+        .unwrap();
+    assert!(
+        rig.store.session([3; 32]).await.unwrap().is_some(),
+        "an edit that touches no credential leaves sessions alone"
+    );
+}
+
+#[tokio::test]
+async fn rotating_a_key_ends_the_sessions_and_the_old_key_stops_working_at_once() {
+    let rig = rig(HEADER);
+    let old = {
+        let snapshot = rig.live.snapshot();
+        let text = std::fs::read_to_string(&rig.path).unwrap();
+        let line = text.lines().find(|l| l.starts_with("api_key")).unwrap();
+        let key = line.split('"').nth(1).unwrap().to_owned();
+        assert!(snapshot.keys.level(&key, KeySource::Param).is_some());
+        key
+    };
+    rig.store
+        .create_session([9; 32], Timestamp::now())
+        .await
+        .unwrap();
+    let new = fusenet_config::generate_key().unwrap();
+    let new_text = new.expose().to_owned();
+    rig.writer
+        .store_secrets(vec![(WebSecret::ApiKey, new)])
+        .await
+        .unwrap();
+    let snapshot = rig.live.snapshot();
+    assert_eq!(snapshot.keys.level(&old, KeySource::Param), None);
+    assert_eq!(
+        snapshot.keys.level(&new_text, KeySource::Param),
+        Some(KeyLevel::Full)
+    );
+    assert_eq!(rig.store.session([9; 32]).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_first_enabled_server_builds_the_engine_without_a_restart() {
+    let rig = rig(HEADER);
+    assert!(rig.live.engine().get().is_none());
+    assert!(rig.live.engine_error().is_none());
+    rig.writer
+        .edit(server_table("127.0.0.1", "server-password"))
+        .await
+        .unwrap();
+    assert!(rig.live.engine().get().is_some(), "the slot is filled");
+    assert!(!rig.live.restart_pending());
+}
+
+#[tokio::test]
+async fn a_server_edit_after_the_engine_exists_is_saved_and_waits_for_a_restart() {
+    let rig = rig(HEADER);
+    rig.writer
+        .edit(server_table("127.0.0.1", "server-password"))
+        .await
+        .unwrap();
+    assert!(!rig.live.restart_pending());
+    rig.writer
+        .edit(|document| {
+            document["server"][0]["connections"] = value(3);
+        })
+        .await
+        .unwrap();
+    assert!(
+        rig.live.restart_pending(),
+        "another connection count needs a restart"
+    );
+    rig.writer
+        .edit(|document| {
+            document["server"][0]["connections"] = value(10);
+        })
+        .await
+        .unwrap();
+    assert!(
+        !rig.live.restart_pending(),
+        "back to what the engine was built with"
+    );
+}
+
+#[tokio::test]
+async fn an_edit_unrelated_to_the_servers_needs_no_restart() {
+    let rig = rig(HEADER);
+    rig.writer
+        .edit(server_table("127.0.0.1", "server-password"))
+        .await
+        .unwrap();
+    rig.writer.edit(add_category("tv".into())).await.unwrap();
+    assert!(!rig.live.restart_pending());
+}
+
+#[tokio::test]
+async fn a_server_password_is_known_to_the_redactor_once_it_is_saved() {
+    let rig = rig(HEADER);
+    assert_eq!(
+        rig.redactor.redact("x hunter2hunter2 y"),
+        "x hunter2hunter2 y"
+    );
+    rig.writer
+        .edit(server_table("127.0.0.1", "hunter2hunter2"))
+        .await
+        .unwrap();
+    assert_eq!(rig.redactor.redact("x hunter2hunter2 y"), "x *** y");
+    let key = {
+        let text = std::fs::read_to_string(&rig.path).unwrap();
+        let line = text.lines().find(|l| l.starts_with("api_key")).unwrap();
+        line.split('"').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(rig.redactor.redact(&format!("key {key}")), "key ***");
+}
+
+#[tokio::test]
+async fn the_writer_works_while_the_data_dir_is_the_configs_own_and_secrets_stay_private() {
+    let rig = rig(HEADER);
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&rig.path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    rig.writer.edit(add_category("x".into())).await.unwrap();
+    let mode = std::fs::metadata(&rig.path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "a replaced file keeps its mode");
+    assert!(rig.dir.path().join("config.toml").exists());
+}
+
+#[tokio::test]
+async fn a_closure_that_edits_and_stores_secrets_is_one_step_no_other_edit_can_split() {
+    let rig = rig(HEADER);
+    let mut tasks = Vec::new();
+    for n in 0..8 {
+        let writer = rig.writer.clone();
+        tasks.push(tokio::spawn(async move {
+            writer
+                .run(move |file| {
+                    file.edit(add_category(format!("pair-{n}-a")))?;
+                    file.edit(add_category(format!("pair-{n}-b")))
+                })
+                .await
+                .unwrap();
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap();
+    }
+    let names: Vec<String> = on_disk(&rig)
+        .categories
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    assert_eq!(names.len(), 16);
+    for pair in names.chunks(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert_eq!(
+            a.trim_end_matches("-a").to_owned() + "-b",
+            *b,
+            "each task's two edits are next to each other: {names:?}"
+        );
+    }
+}

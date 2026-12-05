@@ -139,6 +139,8 @@ Commands:
   download  Download the files of an NZB
   inspect   Print a summary of an NZB: files, sizes, PAR2 blocks, groups and warnings
   config    Work with the config file
+  serve     Run the web server, which speaks the SABnzbd and Prowlarr APIs
+  auth      Change a credential of the web server from a shell
   help      Print this message or the help of the given subcommand(s)
 
 Options:
@@ -798,6 +800,57 @@ server 2 news.example:563: protocol failure: unexpected greeting: 'HTTP/1.1 400'
 
 ## summary
 fusenet: 1 of 2 servers cannot be used
+
+# fusenet serve
+
+## another fusenet holds the data directory
+exit 2 data_dir_in_use
+fusenet: another fusenet (pid 4242) is using the data directory /config; stop it, or give this one another data_dir
+
+## another fusenet holds the data directory and has not written its pid yet
+exit 2 data_dir_in_use
+fusenet: another fusenet is using the data directory /config; stop it, or give this one another data_dir
+
+## the config file cannot be made
+exit 2 config
+fusenet: cannot make the config file /etc/fusenet/config.toml: Permission denied (os error 13); choose another place with --config, FUSENET_CONFIG or XDG_CONFIG_HOME
+
+## the config file is invalid
+exit 2 config
+fusenet: invalid config: in [web]: `auth` is external, which needs `trusted_proxies`: the header is believed only from them
+
+## the listen address is taken
+exit 7 listen
+fusenet: cannot listen on 0.0.0.0:7272: address in use; change `listen` under [web] in the config file, or pass --listen
+
+## the database is from a newer fusenet
+exit 7 io
+fusenet: the database is at schema version 9, and this fusenet reads up to 1; run a newer fusenet, or restore a backup from the data directory's backups/
+
+# fusenet auth
+
+## the running server refuses the reload
+exit 7 reload_refused
+fusenet: the new password is saved, but the running server did not reload (HTTP 401: {"error":"unauthorized"})
+  restart the server, or send SIGHUP to it, so that it uses the new value
+
+## the running server cannot reload the new settings
+exit 7 reload_refused
+fusenet: the new password is saved, but the running server did not reload (HTTP 422: {"reloaded":false})
+  restart the server, or send SIGHUP to it, so that it uses the new value
+
+## the running server cannot be reached
+exit 7 reload_failed
+fusenet: the new password is saved, but the running server could not be asked to reload: connection timed out
+  restart the server, or send SIGHUP to it, so that it uses the new value
+
+## the password is too short
+exit 2 config
+fusenet: the password must have at least 8 characters
+
+## the config file cannot be replaced
+exit 2 config
+fusenet: cannot replace /config/config.toml: it is a mount point (a single file mounted into a container); mount its directory instead, or edit the file by hand
 
 ## a panic
 exit 1 internal

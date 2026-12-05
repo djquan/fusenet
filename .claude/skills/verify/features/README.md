@@ -44,6 +44,12 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - [Config check](./config-check.md) covers `fusenet config check`, in text and `--json`.
 - [Pipelining](./pipeline.md) covers `pipeline_depth` in the config: several requests outstanding per connection, faster over a slow link, nothing else changed.
 
+### Serve
+
+`fusenet serve` is the web server of `docs/web-server/plan.md`. It is built milestone by milestone, so this section lists only what exists: the skeleton of M2. Launch with `scripts/launch.sh --serve`.
+
+- [Serve: first run, keys and login](./serve-auth.md) covers the config file a first run makes, the setup token on stdout, `/setup` with the test server as the news server and the engine running with no restart, the key levels and their refusals on the SABnzbd, `/api/v1` and Newznab surfaces, the Host check, the login and its cookie, `fusenet auth set-password` and `rotate-key` against the running server, SIGHUP and SIGTERM.
+
 ## Not mapped yet
 
 These have no journey here: either the CLI has no surface for them or the fixtures cannot reach them.
@@ -52,5 +58,7 @@ These have no journey here: either the CLI has no surface for them or the fixtur
 - Nested archives are not unpacked: an archive inside an archive stays a file in the output (`fixtures/e2e/nested-archive`). There is nothing to verify beyond that, and no journey.
 - Exit codes 1, 6 (a RAR feature fusenet cannot unpack) and 7 (IO, disk full) have no journey. `crates/fusenet-cli/tests/exit_codes.rs` drives 6 (a RAR with a symbolic link in it) and 7 (a read-only output directory, a file where it should be) through the binary. Nothing a user does reaches 1: it means a bug. The text of every failure, with its exit code and hint, is pinned in `crates/fusenet-cli/tests/messages.txt`. Damage that needs more than one recovery volume, corrupt or bad-CRC articles, `connection_limit` and TLS certificate failures in `config check` are covered by `crates/fusenet-cli/tests/` only.
 - `progress` events carry `stage_fraction` while a stage runs. The stages of these fixtures end within one 250 ms progress tick, so no run here has one to assert on.
+
+- `fusenet serve` has no journey for the UI past the setup page and the login (there is a placeholder home page until M8), for a job (none exists until M3), for `local_bypass`, `external` and trusted proxies (they need a source address other than 127.0.0.1, which `crates/fusenet-cli/tests/serve_auth.rs` binds), the login limits (5 failures from an address, 30 in all, then 429), the connection and body limits (`serve_limits.rs`: 2,000 idle sockets, 50 MiB with no key, 32 connections from one address), and the value-level secret test (`serve_secrets.rs`, which searches every response, the log, the process output and the database for every secret). The crash points (`FUSENET_CRASH_AT`) need `--features crash-points`: `crates/fusenet-server/tests/crash_points.rs`.
 
 `/maintain-verification-skill` adds a feature file when one of these gets a CLI surface.

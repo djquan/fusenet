@@ -18,6 +18,10 @@
 #                  --part-size BYTES
 #   --backup   also start a second server with the same files and no faults, and list it in
 #              the config as a priority 1 server; the faults above apply to the first server only
+#   --serve    also start `fusenet serve` on a free loopback port with no config file, so it makes
+#              its own on a first run (plan.md "First run"): $RUN/web/ is its data directory, which
+#              it makes, and $RUN/web.out (the setup token) and $RUN/web.err are its output. The test server is the news server
+#              the journeys give it through /setup.
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 
@@ -42,10 +46,12 @@ case " $* " in *" --tls "*) tls=1 ;; esac
 # --backup and --part-size are ours; everything else goes to the first server. An empty array is
 # expanded the way that works in bash 3.2 as well.
 backup=0
+web=0
 serve_args=()
 while [ $# -gt 0 ]; do
   case $1 in
     --backup) backup=1 ;;
+    --serve) web=1 ;;
     --part-size) part_size=$2; shift ;;
     *) serve_args+=("$1") ;;
   esac
@@ -150,6 +156,21 @@ fi
 } > "$RUN/config.toml"
 chmod 600 "$RUN/config.toml"
 
+web_port=0
+if [ "$web" = 1 ]; then
+  web_port=$(free_port)
+  nohup "$FUSENET" serve --config "$RUN/web/config.toml" --listen "127.0.0.1:$web_port" \
+    > "$RUN/web.out" 2> "$RUN/web.err" &
+  echo $! > "$RUN/web.pid"
+  disown
+  for _ in $(seq 100); do
+    curl -fs "http://127.0.0.1:$web_port/ping" > /dev/null 2>&1 && break
+    kill -0 "$(cat "$RUN/web.pid")" 2> /dev/null || { cat "$RUN/web.err" >&2; exit 1; }
+    sleep 0.1
+  done
+  curl -fs "http://127.0.0.1:$web_port/ping" > /dev/null || { echo "fusenet serve never answered" >&2; exit 1; }
+fi
+
 cat > "$RUN/env.sh" <<ENV
 export RUN="$RUN"
 export FUSENET="$FUSENET"
@@ -160,6 +181,11 @@ export FIXTURE="$fixture"
 export PART_SIZE=$part_size
 export CONFIG="$RUN/config.toml"
 export NZB="$RUN/post.nzb"
+export WEB_PORT=$web_port
+export WEB_DIR="$RUN/web"
+export WEB_OUT="$RUN/web.out"
+export WEB_ERR="$RUN/web.err"
+export WEB_URL=http://127.0.0.1:$web_port
 ENV
 ln -sfn "$RUN" "$EVIDENCE/latest"
 echo "RUN=$RUN"

@@ -1,0 +1,480 @@
+//! The settings as the server runs on them: a snapshot every request reads, and the live apply
+//! of a changed file (HP15 of `docs/web-server/plan.md`).
+//!
+//! ```text
+//!   ConfigFile ──apply──► Snapshot (keys, password hash, Host list, Settings) ──► RwLock<Arc<_>>
+//!        │                      │
+//!        │                      └─► Redactor: every secret value
+//!        └─ an enabled server ──► Engine::new ──► EngineSlot (once, for the process's life)
+//! ```
+//!
+//! The security keys of `[web]` apply at once, because a request reads the snapshot. `listen`,
+//! `url_base` and `data_dir` are fixed when the process starts, and so are `work_dir` and the
+//! servers once an engine exists (HP15): a change to them is saved, and [`Live::restart_pending`]
+//! says the process has not caught up.
+
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+use fusenet::Engine;
+use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
+use sha2::{Digest, Sha256};
+use tokio::sync::watch;
+
+use crate::http::auth::Keys;
+use crate::http::auth::host::HostPolicy;
+use crate::redact::Redactor;
+
+/// The address a first run listens on, and the server when the file names none.
+pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7272);
+
+/// The categories a data directory is seeded with once: name, and the Newznab category each
+/// covers.
+const SEEDED_CATEGORIES: [(&str, i64); 3] = [("tv", 5000), ("movies", 2000), ("music", 3000)];
+
+/// What a first run writes to a config file that is missing. `fusenet-config` adds the keys.
+pub fn first_run_text(listen: SocketAddr) -> String {
+    format!(
+        "# fusenet's settings. `fusenet serve` edits this file and keeps your comments.\n\n[web]\nlisten = \"{listen}\"\n"
+    )
+}
+
+/// Adds the `tv`, `movies` and `music` categories that the file does not have already, each with
+/// its folder named like it. Run once per data directory (`meta.categories_seeded`): a user who
+/// deletes them does not get them back.
+pub fn seed_categories(document: &mut DocumentMut) {
+    let Some(categories) = document
+        .entry("category")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
+        .as_array_of_tables_mut()
+    else {
+        return;
+    };
+    let present: BTreeSet<String> = categories
+        .iter()
+        .filter_map(|table| table.get("name")?.as_str().map(str::to_ascii_lowercase))
+        .collect();
+    for (name, newznab) in SEEDED_CATEGORIES {
+        if present.contains(name) {
+            continue;
+        }
+        let mut table = Table::new();
+        table["name"] = value(name);
+        table["dir"] = value(name);
+        let mut numbers = Array::new();
+        numbers.push(newznab);
+        table["newznab"] = value(numbers);
+        categories.push(table);
+    }
+}
+
+/// The folders the setup page starts with: the Docker and Unraid layout when `/downloads`
+/// exists, else folders under the data directory.
+pub fn default_folders(data_dir: &Path) -> (PathBuf, PathBuf) {
+    default_folders_under(Path::new("/downloads"), data_dir)
+}
+
+fn default_folders_under(downloads: &Path, data_dir: &Path) -> (PathBuf, PathBuf) {
+    if downloads.is_dir() {
+        (downloads.join("incomplete"), downloads.join("complete"))
+    } else {
+        (data_dir.join("incomplete"), data_dir.join("complete"))
+    }
+}
+
+/// Everything a request needs of the settings, resolved once when the file is read: the secrets
+/// are read from wherever their sources put them, and the `Host` allow-list is built.
+#[derive(Debug)]
+pub struct Snapshot {
+    /// The settings as parsed.
+    pub settings: Settings,
+    /// The API keys.
+    pub keys: Keys,
+    /// The UI password's hash. `None` until a password is set, which is the first-run state.
+    pub password_hash: Option<Secret>,
+    /// The names a request may be addressed to when its address is what lets it in.
+    pub hosts: HostPolicy,
+    /// Changes when a key or the password hash does.
+    credentials: [u8; 32],
+}
+
+impl Snapshot {
+    /// Reads `file`'s settings and secrets.
+    pub fn read(file: &ConfigFile) -> Result<Self, ConfigError> {
+        let settings = file.settings().clone();
+        let keys = Keys::read(file)?;
+        let password_hash = file.web_secret(fusenet_config::WebSecret::PasswordHash)?;
+        let mut names = machine_names();
+        names.extend(
+            settings
+                .web
+                .public_url
+                .iter()
+                .map(|url| url.host().to_owned()),
+        );
+        names.extend(
+            settings
+                .apps
+                .iter()
+                .map(|app| app.fusenet_url.host().to_owned()),
+        );
+        let hosts = HostPolicy::new(names, &settings.web.allowed_hosts);
+        let mut digest = Sha256::new();
+        for secret in keys.secrets().chain(password_hash.as_ref()) {
+            digest.update(secret.expose().len().to_le_bytes());
+            digest.update(secret.expose().as_bytes());
+        }
+        Ok(Self {
+            settings,
+            keys,
+            password_hash,
+            hosts,
+            credentials: digest.finalize().into(),
+        })
+    }
+
+    /// Whether the first password has been set. Until then the setup token is the only way in
+    /// to the UI.
+    pub fn password_set(&self) -> bool {
+        self.password_hash.is_some()
+    }
+
+    /// A digest of every key and of the password hash, to tell whether any changed. It is not
+    /// the secrets and not reversible, and it is what the data directory remembers between runs.
+    pub fn credentials_digest(&self) -> [u8; 32] {
+        self.credentials
+    }
+}
+
+/// The names this machine goes by: its hostname, and `$HOSTNAME` when that differs.
+fn machine_names() -> Vec<String> {
+    let mut names = Vec::new();
+    if let Ok(name) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
+        names.push(name.trim().to_owned());
+    }
+    if let Ok(name) = std::env::var("HOSTNAME") {
+        names.push(name);
+    }
+    names
+}
+
+/// The server's one engine, empty until the settings hold an enabled `[[server]]`. Once it is
+/// filled it stays: the `Engine` lives for the process (HP1), and dropping the last clone would
+/// abort jobs.
+#[derive(Debug, Clone)]
+pub struct EngineSlot {
+    slot: Arc<watch::Sender<Option<Engine>>>,
+}
+
+impl Default for EngineSlot {
+    fn default() -> Self {
+        Self {
+            slot: Arc::new(watch::Sender::new(None)),
+        }
+    }
+}
+
+impl EngineSlot {
+    /// The engine, if there is one.
+    pub fn get(&self) -> Option<Engine> {
+        self.slot.borrow().clone()
+    }
+
+    /// A receiver that wakes when the engine arrives, for the dispatcher to wait on.
+    pub fn subscribe(&self) -> watch::Receiver<Option<Engine>> {
+        self.slot.subscribe()
+    }
+
+    /// Puts `engine` in the slot unless it holds one already. Says whether it did.
+    fn fill(&self, engine: Engine) -> bool {
+        self.slot.send_if_modified(|slot| {
+            let empty = slot.is_none();
+            if empty {
+                *slot = Some(engine);
+            }
+            empty
+        })
+    }
+}
+
+/// What applying a file changed that the caller must follow up on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applied {
+    /// A key or the password changed since the last apply: every session ends.
+    pub credentials_changed: bool,
+    /// This apply built the engine.
+    pub engine_started: bool,
+}
+
+/// The live settings: the snapshot, the redactor it feeds, and the engine slot.
+#[derive(Debug)]
+pub struct Live {
+    snapshot: RwLock<Arc<Snapshot>>,
+    redactor: Redactor,
+    engine: EngineSlot,
+    engine_error: Mutex<Option<String>>,
+    started_with: Mutex<Option<[u8; 32]>>,
+    restart_pending: AtomicBool,
+}
+
+impl Live {
+    /// The live settings of `file`, with its engine built if it has an enabled server. The
+    /// secrets go to `redactor` before this returns, so no line logged afterwards can show them.
+    pub fn start(file: &ConfigFile, redactor: Redactor) -> Result<Self, ConfigError> {
+        let snapshot = Arc::new(Snapshot::read(file)?);
+        let live = Self {
+            snapshot: RwLock::new(snapshot),
+            redactor,
+            engine: EngineSlot::default(),
+            engine_error: Mutex::new(None),
+            started_with: Mutex::new(None),
+            restart_pending: AtomicBool::new(false),
+        };
+        live.redactor.replace(secret_values(file));
+        live.fill_engine(file);
+        Ok(live)
+    }
+
+    /// The settings a request should read.
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        Arc::clone(&self.snapshot.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The engine slot.
+    pub fn engine(&self) -> &EngineSlot {
+        &self.engine
+    }
+
+    /// Why the engine could not be built from the settings, if that is why it is empty.
+    pub fn engine_error(&self) -> Option<String> {
+        self.engine_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether the file now says something the running process cannot take up: other servers,
+    /// or another `work_dir` or `rate_limit`, than its engine was built with.
+    pub fn restart_pending(&self) -> bool {
+        self.restart_pending.load(Ordering::Relaxed)
+    }
+
+    /// Takes `file` as the settings. On an error the old settings stay.
+    pub fn apply(&self, file: &ConfigFile) -> Result<Applied, ConfigError> {
+        let next = Arc::new(Snapshot::read(file)?);
+        self.redactor.replace(secret_values(file));
+        let previous = std::mem::replace(
+            &mut *self
+                .snapshot
+                .write()
+                .unwrap_or_else(PoisonError::into_inner),
+            Arc::clone(&next),
+        );
+        let engine_started = self.fill_engine(file);
+        if !engine_started
+            && self.engine.get().is_some()
+            && let Ok(now) = engine_inputs(file)
+        {
+            let built_with = *self
+                .started_with
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.restart_pending
+                .store(built_with != Some(now), Ordering::Relaxed);
+        }
+        Ok(Applied {
+            credentials_changed: previous.credentials != next.credentials,
+            engine_started,
+        })
+    }
+
+    /// Builds the engine into the slot when it is empty and the file has an enabled server.
+    /// Says whether it did.
+    fn fill_engine(&self, file: &ConfigFile) -> bool {
+        if self.engine.get().is_some() || !file.settings().servers.iter().any(|s| s.enabled) {
+            return false;
+        }
+        let built = file
+            .engine_config()
+            .map_err(|error| error.to_string())
+            .and_then(|config| Engine::new(config.config).map_err(|error| error.to_string()));
+        let mut error = self
+            .engine_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match built {
+            Ok(engine) => {
+                *error = None;
+                *self
+                    .started_with
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = engine_inputs(file).ok();
+                self.restart_pending.store(false, Ordering::Relaxed);
+                self.engine.fill(engine)
+            }
+            Err(reason) => {
+                tracing::warn!(%reason, "the engine could not be built from the servers in the settings");
+                *error = Some(reason);
+                false
+            }
+        }
+    }
+}
+
+/// Every secret value in the file, resolved: what the redactor must never let through.
+fn secret_values(file: &ConfigFile) -> Vec<String> {
+    let settings = file.settings();
+    let mut values = Vec::new();
+    let mut add = |at: &str, key: &str, source: &Option<fusenet_config::SecretSource>| {
+        if let Some(source) = source
+            && let Ok(secret) = file.secret(at, key, source)
+        {
+            values.push(secret.expose().to_owned());
+        }
+    };
+    for server in &settings.servers {
+        add("[[server]]", "password", &server.password);
+    }
+    for indexer in &settings.indexers {
+        add("[[indexer]]", "api_key", &indexer.api_key);
+    }
+    for app in &settings.apps {
+        add("[[app]]", "api_key", &app.api_key);
+    }
+    for which in fusenet_config::WebSecret::ALL {
+        if let Ok(Some(secret)) = file.web_secret(which) {
+            values.push(secret.expose().to_owned());
+        }
+    }
+    values
+}
+
+/// A digest of what the engine is built from: `work_dir`, `rate_limit` and every enabled server
+/// with its resolved password. Two applies with the same digest need no restart.
+fn engine_inputs(file: &ConfigFile) -> Result<[u8; 32], ConfigError> {
+    let settings = file.settings();
+    let mut digest = Sha256::new();
+    let mut put = |text: &str| {
+        digest.update(text.len().to_le_bytes());
+        digest.update(text.as_bytes());
+    };
+    put(&format!("{:?}", settings.work_dir));
+    put(&format!(
+        "{:?}",
+        settings.rate_limit.map(|rate| rate.bytes_per_second())
+    ));
+    for (position, server) in settings
+        .servers
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.enabled)
+    {
+        let password = match &server.password {
+            Some(source) => file
+                .secret("[[server]]", "password", source)?
+                .expose()
+                .to_owned(),
+            None => String::new(),
+        };
+        put(&format!(
+            "{position} {} {} {} {} {:?} {password} {} {} {} {:?}",
+            server.name,
+            server.host,
+            server.port,
+            server.tls,
+            server.username,
+            server.connections,
+            server.priority,
+            server.pipeline_depth,
+            server.ca_file,
+        ));
+    }
+    Ok(digest.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_config::Settings;
+
+    use super::*;
+
+    fn categories(text: &str) -> Vec<(String, String, Vec<u32>)> {
+        Settings::parse(text)
+            .unwrap()
+            .categories
+            .into_iter()
+            .map(|c| (c.name, c.dir.display().to_string(), c.newznab))
+            .collect()
+    }
+
+    fn seeded(text: &str) -> String {
+        let mut document: DocumentMut = text.parse().unwrap();
+        seed_categories(&mut document);
+        document.to_string()
+    }
+
+    #[test]
+    fn a_file_with_no_categories_gets_tv_movies_and_music_with_their_newznab_numbers() {
+        let text = seeded("# mine\n[web]\nlisten = \"0.0.0.0:7272\"\n");
+        assert!(
+            text.starts_with("# mine\n[web]\n"),
+            "comments and order survive"
+        );
+        assert_eq!(
+            categories(&text),
+            [
+                ("tv".into(), "tv".into(), vec![5000]),
+                ("movies".into(), "movies".into(), vec![2000]),
+                ("music".into(), "music".into(), vec![3000]),
+            ]
+        );
+    }
+
+    #[test]
+    fn seeding_adds_only_the_categories_the_file_lacks_ignoring_case() {
+        let text = seeded("[[category]]\nname = \"TV\"\ndir = \"shows\"\n");
+        assert_eq!(
+            categories(&text),
+            [
+                ("TV".into(), "shows".into(), vec![]),
+                ("movies".into(), "movies".into(), vec![2000]),
+                ("music".into(), "music".into(), vec![3000]),
+            ]
+        );
+    }
+
+    #[test]
+    fn seeding_twice_changes_nothing_the_second_time() {
+        let once = seeded("[web]\nlisten = \"0.0.0.0:7272\"\n");
+        assert_eq!(seeded(&once), once);
+    }
+
+    #[test]
+    fn the_first_run_text_is_valid_settings_with_the_listen_address() {
+        let listen: SocketAddr = "127.0.0.1:9000".parse().unwrap();
+        let settings = Settings::parse(&first_run_text(listen)).unwrap();
+        assert_eq!(settings.web.listen, Some(listen));
+        assert!(settings.servers.is_empty());
+        assert_eq!(DEFAULT_LISTEN.to_string(), "0.0.0.0:7272");
+    }
+
+    #[test]
+    fn the_setup_folders_follow_the_docker_layout_when_downloads_exists_and_the_data_dir_if_not() {
+        let dir = crate::store::testing::TempDir::new("folders");
+        let data = dir.path().join("data");
+        assert_eq!(
+            default_folders_under(&dir.path().join("no-downloads"), &data),
+            (data.join("incomplete"), data.join("complete"))
+        );
+        let downloads = dir.path().join("downloads");
+        std::fs::create_dir(&downloads).unwrap();
+        assert_eq!(
+            default_folders_under(&downloads, &data),
+            (downloads.join("incomplete"), downloads.join("complete"))
+        );
+    }
+}

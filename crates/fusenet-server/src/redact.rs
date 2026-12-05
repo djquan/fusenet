@@ -1,0 +1,368 @@
+//! What every log line and stored URL passes through, so a secret never reaches a log file
+//! (HP21 of `docs/web-server/plan.md`).
+//!
+//! Two rules, both pure:
+//!
+//! - **By value.** The [`Redactor`] holds every configured secret value: the keys, the password
+//!   hash, server passwords, indexer and app keys. Wherever one appears in a line, as it is or
+//!   percent-encoded, it becomes [`MASK`]. This catches a secret in a place no name rule
+//!   foresaw, such as a key inside an indexer's `/fetch/<key>` path.
+//! - **By name.** The value of `apikey=`, `password=`, `token=` and the other [`NAMES`] becomes
+//!   [`MASK`], in a query string, in a Debug-formatted field (`apikey="x"`) and in JSON
+//!   (`"password":"x"`). This catches a value the server never held, such as a wrong key a
+//!   client sent, or the setup token a user mistyped.
+//!
+//! The setup token is the one secret a log must show. It is not in the value set, and its line
+//! never passes through here (see `logging::Logs::announce`).
+
+use std::borrow::Cow;
+use std::sync::{Arc, PoisonError, RwLock};
+
+/// What a secret becomes.
+pub const MASK: &str = "***";
+
+/// A secret shorter than this is not matched by value: it would turn every few letters of every
+/// line into [`MASK`], and the name rules still catch it where it is a value.
+const MIN_VALUE_LEN: usize = 4;
+
+/// The names whose values are blanked wherever they appear as `name=value` or `"name":"value"`,
+/// compared without regard to case. The plan's list for log lines, plus `key`, which is what
+/// SABnzbd's `mode=auth` calls the key it is asked about.
+pub const NAMES: &[&str] = &[
+    "apikey",
+    "api",
+    "r",
+    "token",
+    "setup_token",
+    "password",
+    "link",
+    "nzbkey",
+    "key",
+];
+
+/// The set of secret values, shared by everything that writes a log line. Cloning shares it.
+#[derive(Debug, Clone, Default)]
+pub struct Redactor {
+    values: Arc<RwLock<Arc<[String]>>>,
+}
+
+impl Redactor {
+    /// An empty set: only the name rules apply until [`replace`](Self::replace) is called.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes `secrets` the set, in place of the old one. Each value is also matched as it
+    /// appears percent-encoded and form-encoded in a URL. Values under four bytes are left out.
+    pub fn replace<I, S>(&self, secrets: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut values: Vec<String> = Vec::new();
+        for secret in secrets {
+            let secret = secret.as_ref();
+            if secret.len() < MIN_VALUE_LEN {
+                continue;
+            }
+            for form in [
+                secret.to_owned(),
+                percent_encode(secret, false),
+                percent_encode(secret, true),
+            ] {
+                if !values.contains(&form) {
+                    values.push(form);
+                }
+            }
+        }
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        *self.values.write().unwrap_or_else(PoisonError::into_inner) = values.into();
+    }
+
+    /// `text` with every secret value and every named value replaced by [`MASK`].
+    pub fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let values = Arc::clone(&self.values.read().unwrap_or_else(PoisonError::into_inner));
+        let mut out = Cow::Borrowed(text);
+        for value in values.iter() {
+            if out.contains(value.as_str()) {
+                out = Cow::Owned(out.replace(value.as_str(), MASK));
+            }
+        }
+        if let Cow::Owned(blanked) = blank_named(&out) {
+            return Cow::Owned(blanked);
+        }
+        out
+    }
+}
+
+/// `%XX` for every byte but the unreserved ones, and with `form` a space is `+`.
+fn percent_encode(text: &str, form: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(char::from(byte));
+            }
+            b' ' if form => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+/// Where an unquoted value ends: a character that cannot be part of a query value or a field.
+fn ends_value(byte: u8) -> bool {
+    byte.is_ascii_whitespace()
+        || matches!(byte, b'&' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';')
+}
+
+/// `text` with the value of every [`NAMES`] entry replaced by [`MASK`].
+///
+/// A value follows `name=` or `name":`. It is quoted (up to the closing quote, with `\"` skipped)
+/// or bare (up to a space, `&`, quote, bracket, comma or semicolon). The name must stand alone:
+/// `myapikey=` is not `apikey=`.
+pub fn blank_named(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut out: Option<String> = None;
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let separator = bytes[i] == b'=' || bytes[i] == b':';
+        if !separator {
+            i += 1;
+            continue;
+        }
+        let Some((name_start, name_end)) = name_before(bytes, i) else {
+            i += 1;
+            continue;
+        };
+        // For `:`, only a JSON key counts, which is a name inside quotes.
+        let json = bytes[i] == b':';
+        if json
+            && !(name_start > 0
+                && bytes[name_start - 1] == b'"'
+                && bytes.get(name_end) == Some(&b'"'))
+        {
+            i += 1;
+            continue;
+        }
+        if !NAMES.iter().any(|name| {
+            name.as_bytes()
+                .eq_ignore_ascii_case(&bytes[name_start..name_end])
+        }) {
+            i += 1;
+            continue;
+        }
+        let mut start = i + 1;
+        if json {
+            while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
+                start += 1;
+            }
+        }
+        let (value_start, value_end) = value_span(bytes, start);
+        if value_end == value_start {
+            i += 1;
+            continue;
+        }
+        let out = out.get_or_insert_with(|| String::with_capacity(text.len()));
+        out.push_str(&text[copied..value_start]);
+        out.push_str(MASK);
+        copied = value_end;
+        i = value_end;
+    }
+    match out {
+        Some(mut out) => {
+            out.push_str(&text[copied..]);
+            Cow::Owned(out)
+        }
+        None => Cow::Borrowed(text),
+    }
+}
+
+/// The name that ends just before the separator at `at`: for `name=` it is the run of name bytes
+/// before the `=`, for `"name":` it is inside the closing quote.
+fn name_before(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    let mut end = at;
+    if bytes[at] == b':' {
+        if end == 0 || bytes[end - 1] != b'"' {
+            return None;
+        }
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && is_name_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    // `foo.apikey=` and `a/b=` are not the name alone, but `?apikey=` and ` apikey=` are.
+    let alone = start == 0
+        || !(bytes[start - 1].is_ascii_alphanumeric()
+            || matches!(bytes[start - 1], b'_' | b'-' | b'.'));
+    alone.then_some((start, end))
+}
+
+/// The value that starts at `start`: inside quotes, or up to the first byte that ends a bare one.
+fn value_span(bytes: &[u8], start: usize) -> (usize, usize) {
+    match bytes.get(start) {
+        Some(b'"' | b'\'') => {
+            let quote = bytes[start];
+            let mut end = start + 1;
+            while end < bytes.len() && bytes[end] != quote {
+                if bytes[end] == b'\\' {
+                    end += 1;
+                }
+                end += 1;
+            }
+            (start + 1, end.min(bytes.len()))
+        }
+        _ => {
+            let mut end = start;
+            while end < bytes.len() && !ends_value(bytes[end]) {
+                end += 1;
+            }
+            (start, end)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn redactor(values: &[&str]) -> Redactor {
+        let redactor = Redactor::new();
+        redactor.replace(values);
+        redactor
+    }
+
+    #[test]
+    fn a_secret_value_is_masked_wherever_it_appears() {
+        let r = redactor(&["0123456789abcdef0123456789abcdef", "hunter2hunter2"]);
+        for (line, expected) in [
+            (
+                "GET /fetch/0123456789abcdef0123456789abcdef/x 200",
+                "GET /fetch/***/x 200",
+            ),
+            ("login with hunter2hunter2 failed", "login with *** failed"),
+            ("nothing here", "nothing here"),
+            (
+                "twice 0123456789abcdef0123456789abcdef and 0123456789abcdef0123456789abcdef",
+                "twice *** and ***",
+            ),
+        ] {
+            assert_eq!(r.redact(line), expected);
+        }
+    }
+
+    #[test]
+    fn a_secret_is_masked_in_its_url_encoded_forms() {
+        let r = redactor(&["pa ss&word/1"]);
+        assert_eq!(r.redact("q=pa%20ss%26word%2F1&x=1"), "q=***&x=1");
+        assert_eq!(r.redact("q=pa+ss%26word%2F1&x=1"), "q=***&x=1");
+        assert_eq!(r.redact("pa ss&word/1"), "***");
+    }
+
+    #[test]
+    fn a_short_secret_is_not_matched_by_value_so_it_cannot_shred_every_line() {
+        let r = redactor(&["pw", "abc", "abcd"]);
+        assert_eq!(r.redact("a pw and abc and abcd"), "a pw and abc and ***");
+    }
+
+    #[test]
+    fn the_set_can_be_replaced_and_a_clone_shares_it() {
+        let r = redactor(&["firstsecret"]);
+        let other = r.clone();
+        r.replace(["secondsecret"]);
+        assert_eq!(other.redact("firstsecret secondsecret"), "firstsecret ***");
+    }
+
+    #[test]
+    fn the_longer_of_two_overlapping_secrets_is_masked_whole() {
+        let r = redactor(&["abcdefgh", "abcdefghijkl"]);
+        assert_eq!(r.redact("x abcdefghijkl y"), "x *** y");
+    }
+
+    #[test]
+    fn the_value_of_a_named_parameter_is_blanked_in_a_query_string() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=queue&apikey=whatever&output=json",
+                "GET /api?mode=queue&apikey=***&output=json",
+            ),
+            ("?API=Mixed&Token=xyz", "?API=***&Token=***"),
+            ("/api?t=search&r=abc123&q=x", "/api?t=search&r=***&q=x"),
+            ("link=AbC_-123 file=x", "link=*** file=x"),
+            (
+                "setup_token=0011 nzbkey=22 key=33",
+                "setup_token=*** nzbkey=*** key=***",
+            ),
+            ("mode=auth&key=wrong", "mode=auth&key=***"),
+            ("password=a%20b&x=1", "password=***&x=1"),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_named_field_is_blanked_in_debug_and_json_output() {
+        for (line, expected) in [
+            (
+                r#"request apikey="abc def" ok"#,
+                r#"request apikey="***" ok"#,
+            ),
+            (
+                r#"{"password":"p\"w","name":"x"}"#,
+                r#"{"password":"***","name":"x"}"#,
+            ),
+            (r#"{"token": "abc"}"#, r#"{"token": "***"}"#),
+            ("password='single quoted' x", "password='***' x"),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_name_must_stand_alone_and_an_empty_value_has_nothing_to_blank() {
+        for line in [
+            "myapikey=abc",
+            "x_token=abc",
+            "a.password=abc",
+            "api2=abc",
+            "apikey=",
+            "apikey=&x=1",
+            "no separators apikey",
+            "mode:queue",
+            "url: http://h/x",
+            "row=1 rows=2",
+        ] {
+            assert_eq!(blank_named(line), line, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_line_with_nothing_to_hide_is_returned_as_it_came() {
+        let r = redactor(&["secretvalue"]);
+        let line = "listening on 127.0.0.1:7272";
+        assert!(matches!(r.redact(line), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_value_is_blanked_even_when_the_secret_set_is_empty() {
+        let r = Redactor::new();
+        assert_eq!(r.redact("GET /api?apikey=abc"), "GET /api?apikey=***");
+    }
+
+    #[test]
+    fn text_that_is_not_ascii_is_kept_intact_around_a_blanked_value() {
+        assert_eq!(
+            blank_named("héllo apikey=sécret wörld"),
+            "héllo apikey=*** wörld"
+        );
+    }
+}
