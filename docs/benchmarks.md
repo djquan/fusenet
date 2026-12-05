@@ -4,6 +4,8 @@ What fusenet costs and how fast it is, measured with one command on one machine.
 
 **Read this first.** Every whole-job number here was taken over loopback against `fusenet-testserver` on the same machine. Loopback has no latency, no loss, no rate limit and no provider quirks, and the server competes with the downloader for the same cores. These numbers rank the downloaders' own costs (decode, verify, repair, unpack, memory). They say nothing about how any of them behaves on a real, lossy, rate-limited link. The pipelining section simulates a round trip but not loss.
 
+The tables in this document are the record. The raw result files and logs it cites under `~/fusenet-bench/`, and the performance pass's `decisions.tsv`, stay on the benchmark machine, fw13. They are not in the repository.
+
 ## Running the suite
 
 One command runs the whole recipe and writes every run to one JSON file as it finishes:
@@ -82,7 +84,7 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 
 ## Baseline: fw13, after the performance pass (a8c3214, 2026-12-04)
 
-`suite --base-rev 51d36e7` on `perf-pass` at `a8c3214`, the head the [performance pass](#the-performance-pass-2026-12-03-to-12-04) measured. `fusenet-base` is `51d36e7`, main before the pass, whose crates are those of the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03); it runs interleaved with `fusenet` in the cpu and compare sections. Full results: `~/fusenet-bench/results/perf-pass-final.json` on fw13, with `perf-pass-final.log` beside it. They are not in the repository. `python3 -I bench/run.py report` on that file prints every table below.
+`suite --base-rev 51d36e7` on `perf-pass` at `a8c3214`, the head the [performance pass](#the-performance-pass-2026-12-03-to-12-04) measured. `fusenet-base` is `51d36e7`, main before the pass, whose crates are those of the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03); it runs interleaved with `fusenet` in the cpu and compare sections. Full results: `~/fusenet-bench/results/perf-pass-final.json` on fw13, with `perf-pass-final.log` beside it. They are not in the repository, so the tables below are the record. `python3 -I bench/run.py report` on that file prints every table below.
 
 One run makes it up, every section on a 60 W charger. The battery fell from 60% before the criterion section to 56% before the comparison, so under load the charger did not quite cover the draw; the recorded clock state held in every section. fusenet's peak RSS is read through GNU time (exact), on both builds.
 
@@ -286,7 +288,7 @@ The target holds with room to spare: the level is close to flat from the 5 GB po
 
 The goal was fusenet better than SABnzbd 4.5.4 and NZBGet 26.3 in every speed and resource metric of the comparison on fw13: wall time, CPU and peak memory on all four posts, with ranges apart. At the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03) seven of the twelve cells failed: clean CPU and memory; missing wall time, CPU and memory; compressed memory; and large memory. The [final run](#against-the-goal) meets all twelve.
 
-Workers took one area each (repair, hashing, verify, copies, memory, then margins), each on its own branch, and the lead merged them into `perf-pass`. `git log --first-parent 51d36e7..a8c3214` lists the merges, and each perf commit's body gives its measurement. Every attempt, kept or reverted, is a row of `~/fusenet-bench/perf-pass/decisions.tsv` on fw13, with the A/B result files beside it. Those A/B runs interleaved the branch with `51d36e7` or with the branch's base, usually 5 rounds, on a machine the workers shared at loads of 2 to 38. CPU and peak memory hold up under that load; wall times spread, so the per-change wall times below are weaker evidence than the final run.
+Workers took one area each (repair, hashing, verify, copies, memory, then margins), each on its own branch, and the lead merged them into `perf-pass`. `git log --first-parent 51d36e7..a8c3214` lists the merges, and each perf commit's body gives its measurement. Every attempt, kept or reverted, is a row of `~/fusenet-bench/perf-pass/decisions.tsv` on fw13, with the A/B result files beside it. Neither is in the repository. Those A/B runs interleaved the branch with `51d36e7` or with the branch's base, usually 5 rounds, on a machine the workers shared at loads of 2 to 38. CPU and peak memory hold up under that load; wall times spread, so the per-change wall times below are weaker evidence than the final run.
 
 ### Repair: GFNI, many sources at once, a 6 MiB working set
 
@@ -383,7 +385,7 @@ Independent reviews of the streaming change, and the kill tests under load, foun
 
 ## History: fw13, main at 10c58bd, 2026-12-03
 
-The baseline before the performance pass, kept as its tables. Results: `~/fusenet-bench/results/baseline-10c58bd.json` on fw13. The criterion, pipeline, cpu and memory sections ran on a 27 W charger with the battery discharging (recorded as `760d5c1`); the comparison ran again on a 60 W charger (recorded as `306b5a2`). Both differ from `10c58bd` only in `bench/run.py`. fusenet's peak RSS here was read through the harness's own `wait4`, which reports at least the harness's peak, so it is an upper bound: most runs of the cpu section read 36.5 MB, and the large post's 114 MB was the harness, where fusenet itself peaked at 38 to 58 MB.
+The baseline before the performance pass, kept as its tables. Results: `~/fusenet-bench/results/baseline-10c58bd.json` on fw13, not in the repository. The criterion, pipeline, cpu and memory sections ran on a 27 W charger with the battery discharging (recorded as `760d5c1`); the comparison ran again on a 60 W charger (recorded as `306b5a2`). Both differ from `10c58bd` only in `bench/run.py`. fusenet's peak RSS here was read through the harness's own `wait4`, which reports at least the harness's peak, so it is an upper bound: most runs of the cpu section read 36.5 MB, and the large post's 114 MB was the harness, where fusenet itself peaked at 38 to 58 MB.
 
 ### 10c58bd: Performance targets
 
