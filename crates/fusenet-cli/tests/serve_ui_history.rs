@@ -1,0 +1,786 @@
+//! The History page and the stream behind it, through the real binary: the rows the page shows
+//! against what the SABnzbd API says of the same jobs, its filters and its pages, each button
+//! against the same change through the API, and the `history` event that tells a page that its
+//! list moved.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::time::Duration;
+
+use support::json::Json;
+use support::sab::{added, nzb, upload, urlencode};
+use support::serve::Req;
+use support::sse::Sse;
+use support::stack::Stack;
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, stack};
+
+/// The most rows a page of history shows.
+const PAGE: usize = 50;
+
+/// One row of the page, as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    id: String,
+    name: String,
+    status: String,
+    category: String,
+    size: String,
+    storage: String,
+    message: String,
+    source: String,
+    html: String,
+}
+
+/// The text of the element with `data-f="key"` in `html`, as the page escaped it.
+fn field(html: &str, key: &str) -> String {
+    let marker = format!("data-f=\"{key}\"");
+    html.split(&marker)
+        .nth(1)
+        .and_then(|rest| rest.split_once('>'))
+        .map(|(_, rest)| rest.split('<').next().unwrap().to_owned())
+        .unwrap_or_default()
+}
+
+fn rows(page: &str) -> Vec<Row> {
+    page.split("<li class=\"entry")
+        .skip(1)
+        .map(|chunk| {
+            let html = chunk.split("</li>").next().unwrap().to_owned();
+            let id = html
+                .split("id=\"job-")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_owned();
+            Row {
+                id,
+                name: field(&html, "name"),
+                status: field(&html, "status"),
+                category: field(&html, "category"),
+                size: field(&html, "size"),
+                storage: field(&html, "storage"),
+                message: field(&html, "message"),
+                source: field(&html, "source"),
+                html,
+            }
+        })
+        .collect()
+}
+
+fn ids(page: &str) -> Vec<String> {
+    rows(page).into_iter().map(|row| row.id).collect()
+}
+
+/// The slots of `mode=history` for `query`, newest first.
+async fn api_slots(stack: &Stack, query: &str) -> Vec<Json> {
+    stack
+        .call(&format!("mode=history&limit=0&{query}"))
+        .await
+        .get("history")
+        .get("slots")
+        .arr()
+        .to_vec()
+}
+
+async fn api_ids(stack: &Stack, query: &str) -> Vec<String> {
+    api_slots(stack, query)
+        .await
+        .iter()
+        .map(|slot| slot.get("nzo_id").str().to_owned())
+        .collect()
+}
+
+async fn api_counter(stack: &Stack) -> u64 {
+    stack
+        .call("mode=history&limit=1")
+        .await
+        .get("history")
+        .get("last_history_update")
+        .uint()
+}
+
+/// A job that finishes `Completed`, in category `cat`.
+async fn completed_in(stack: &Stack, name: &str, cat: &str) -> String {
+    let query = format!("mode=addfile&cat={cat}&nzbname={}", urlencode(name));
+    let file = format!("{name}.nzb");
+    let id = added(
+        &upload(
+            &stack.serve,
+            &query,
+            &stack.key(),
+            &[("name", &file, stack.nzb.as_bytes())],
+        )
+        .await,
+    );
+    stack.completed(&id).await;
+    id
+}
+
+/// A job whose articles the news server does not have, so that it ends `Failed`.
+async fn failed_in(stack: &Stack, name: &str, tag: &str, cat: &str) -> String {
+    let query = format!("mode=addfile&cat={cat}&nzbname={}", urlencode(name));
+    let file = format!("{name}.nzb");
+    let id = added(
+        &upload(
+            &stack.serve,
+            &query,
+            &stack.key(),
+            &[("name", &file, &nzb(tag, None))],
+        )
+        .await,
+    );
+    stack.failed(&id).await;
+    id
+}
+
+async fn history_stack(name: &str) -> Stack {
+    stack(name, false, "").await
+}
+
+async fn page(stack: &Stack, visit: &Visit, query: &str) -> String {
+    let path = if query.is_empty() {
+        "/history".to_owned()
+    } else {
+        format!("/history?{query}")
+    };
+    let response = stack.serve.send(&visit.get(&path)).await;
+    assert_eq!(response.status, 200, "{path}");
+    response.text()
+}
+
+#[tokio::test]
+async fn the_page_lists_finished_jobs_newest_first_as_the_api_does_with_what_each_one_says() {
+    let stack = history_stack("history-page").await;
+    let alpha = completed_in(&stack, "Alpha.S01E01", "tv").await;
+    let hostile = failed_in(&stack, HOSTILE, "hostile", "tv").await;
+    let movie = completed_in(&stack, "Beta.2024", "movies").await;
+    let visit = Visit::of(&stack).await;
+
+    let html = page(&stack, &visit, "").await;
+    assert!(!html.contains("<img"), "a name is text, never an element");
+    assert!(html.contains(HOSTILE_ESCAPED), "{html}");
+    let listed = rows(&html);
+    assert_eq!(
+        listed.iter().map(|row| row.id.clone()).collect::<Vec<_>>(),
+        api_ids(&stack, "").await,
+        "newest first, as the API lists them"
+    );
+    assert_eq!(listed.len(), 3);
+    for row in &listed {
+        let slot = api_slots(&stack, &format!("nzo_ids={}", row.id)).await;
+        let slot = &slot[0];
+        assert_eq!(row.status, slot.get("status").str(), "{}", row.id);
+        assert_eq!(row.category, slot.get("category").str(), "{}", row.id);
+        assert_eq!(
+            row.storage,
+            slot.get("storage").str(),
+            "where the files are, as the API says"
+        );
+        assert_eq!(
+            row.message.replace("&#38;", "&"),
+            slot.get("fail_message").str(),
+            "{}",
+            row.id
+        );
+    }
+    let by_id = |id: &str| listed.iter().find(|row| row.id == id).unwrap().clone();
+    assert_eq!(by_id(&alpha).name, "Alpha.S01E01");
+    assert_eq!(by_id(&alpha).status, "Completed");
+    assert_eq!(by_id(&movie).category, "movies");
+    assert!(by_id(&alpha).size.ends_with("KB"), "{:?}", by_id(&alpha));
+    assert_eq!(by_id(&hostile).name, HOSTILE_ESCAPED);
+    assert_eq!(by_id(&hostile).status, "Failed");
+    assert!(
+        !by_id(&hostile).message.is_empty(),
+        "a failed job says why it failed"
+    );
+    assert!(
+        by_id(&alpha).html.contains("datetime=\""),
+        "the time of a job is a <time> with its own instant: {}",
+        by_id(&alpha).html
+    );
+    assert!(
+        by_id(&alpha).source.contains("Alpha.S01E01.nzb"),
+        "an upload says which file it came from: {:?}",
+        by_id(&alpha).source
+    );
+    assert!(
+        html.contains("<title>History - fusenet</title>"),
+        "{}",
+        &html[..400]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_row_offers_retry_and_a_completed_one_does_not() {
+    let stack = history_stack("history-buttons").await;
+    let done = completed_in(&stack, "Done.One", "tv").await;
+    let broken = failed_in(&stack, "Broken.One", "broken", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let listed = rows(&page(&stack, &visit, "").await);
+    let by_id = |id: &str| listed.iter().find(|row| row.id == id).unwrap().clone();
+    assert!(
+        by_id(&broken)
+            .html
+            .contains(&format!("data-post=\"/history/{broken}/retry\"")),
+        "{}",
+        by_id(&broken).html
+    );
+    assert!(
+        !by_id(&done).html.contains("/retry"),
+        "{}",
+        by_id(&done).html
+    );
+    for row in &listed {
+        assert!(
+            row.html.contains("data-menu"),
+            "every row has the page's menu: {}",
+            row.html
+        );
+        assert!(
+            !row.html.contains("hx-post") && !row.html.contains("hx-target"),
+            "a row has no htmx attribute to set up: {}",
+            row.html
+        );
+        assert!(!row.html.contains(" style=\""), "{}", row.html);
+    }
+}
+
+#[tokio::test]
+async fn the_filters_keep_the_rows_the_api_keeps_for_the_same_filters() {
+    let stack = history_stack("history-filters").await;
+    completed_in(&stack, "Alpha.S01E01", "tv").await;
+    completed_in(&stack, "Beta.2024", "movies").await;
+    failed_in(&stack, "Gamma.Broken", "gamma", "tv").await;
+    failed_in(&stack, "ALPHA.Broken", "alphabroken", "movies").await;
+    let archived = completed_in(&stack, "Old.Archived", "tv").await;
+    let _ = stack
+        .call(&format!(
+            "mode=history&name=delete&value={archived}&archive=1"
+        ))
+        .await;
+    let visit = Visit::of(&stack).await;
+
+    for (query, api) in [
+        ("", ""),
+        ("search=alpha", "search=alpha"),
+        ("search=ALPHA", "search=ALPHA"),
+        ("category=movies", "category=movies"),
+        ("category=tv", "category=tv"),
+        ("failed=1", "failed_only=1"),
+        ("failed=1&category=movies", "failed_only=1&category=movies"),
+        ("search=broken&category=tv", "search=broken&category=tv"),
+        ("archived=1", "archive=1"),
+        ("archived=1&search=old", "archive=1&search=old"),
+        ("search=nothing-has-this", "search=nothing-has-this"),
+    ] {
+        let html = page(&stack, &visit, query).await;
+        assert_eq!(
+            ids(&html),
+            api_ids(&stack, api).await,
+            "?{query}: the page keeps what the API keeps for {api}"
+        );
+    }
+    let empty = page(&stack, &visit, "search=nothing-has-this").await;
+    assert!(
+        empty.contains("No finished job matches"),
+        "an empty result says why: {empty}"
+    );
+    let filtered = page(&stack, &visit, "search=alpha&category=movies&failed=1").await;
+    assert!(
+        filtered.contains("value=\"alpha\"")
+            && filtered.contains("<option value=\"movies\" selected")
+            && filtered.contains("name=\"failed\" value=\"1\" checked"),
+        "the form shows what was asked: {filtered}"
+    );
+    let archive = page(&stack, &visit, "archived=1").await;
+    assert!(
+        archive.contains("name=\"archived\" value=\"1\" checked"),
+        "{archive}"
+    );
+    assert!(
+        !rows(&archive)[0].html.contains("/archive"),
+        "an archived row cannot be archived again: {}",
+        rows(&archive)[0].html
+    );
+}
+
+#[tokio::test]
+async fn a_hostile_filter_is_text_in_the_form_and_a_category_that_is_no_name_matches_nothing() {
+    let stack = history_stack("history-hostile-filter").await;
+    completed_in(&stack, "Alpha.S01E01", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let query = format!(
+        "search={}&category={}",
+        urlencode(HOSTILE),
+        urlencode(HOSTILE)
+    );
+    let html = page(&stack, &visit, &query).await;
+    assert!(!html.contains("<img"), "{html}");
+    assert!(html.contains(HOSTILE_ESCAPED), "{html}");
+    assert!(rows(&html).is_empty());
+    let nowhere = page(&stack, &visit, "category=no-such-category").await;
+    assert!(rows(&nowhere).is_empty(), "{nowhere}");
+    for odd in [
+        "page=0",
+        "page=-1",
+        "page=abc",
+        "page=99999999999999999999",
+        "failed=maybe",
+        "search=",
+        "category=",
+    ] {
+        let html = page(&stack, &visit, odd).await;
+        assert_eq!(
+            ids(&html).len(),
+            usize::from(!odd.starts_with("category=no")),
+            "?{odd} reads as the page it can: {html}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn history_is_paged_newest_first_and_a_page_past_the_end_is_the_last() {
+    let stack = history_stack("history-paging").await;
+    let mut made = Vec::new();
+    for n in 0..PAGE + 5 {
+        made.push(failed_in(&stack, &format!("Job.{n:03}"), &format!("p{n}"), "tv").await);
+    }
+    let visit = Visit::of(&stack).await;
+    let all = api_ids(&stack, "").await;
+    assert_eq!(all.len(), PAGE + 5);
+
+    let first = page(&stack, &visit, "").await;
+    assert_eq!(ids(&first), all[..PAGE]);
+    assert!(first.contains("Page 1 of 2"), "{first}");
+    assert!(
+        first.contains("rel=\"next\"") && !first.contains("rel=\"prev\""),
+        "{first}"
+    );
+    let second = page(&stack, &visit, "page=2").await;
+    assert_eq!(ids(&second), all[PAGE..]);
+    assert!(
+        second.contains("Page 2 of 2")
+            && second.contains("rel=\"prev\"")
+            && !second.contains("rel=\"next\""),
+        "{second}"
+    );
+    let far = page(&stack, &visit, "page=40").await;
+    assert_eq!(ids(&far), all[PAGE..], "past the end is the last page");
+
+    // The links keep the filters.
+    let filtered = page(&stack, &visit, "failed=1&category=tv&search=job").await;
+    let next = filtered
+        .split("rel=\"next\"")
+        .next()
+        .unwrap()
+        .rsplit("href=\"")
+        .next()
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    assert!(next.starts_with("/history?"), "{next}");
+    for part in ["failed=1", "category=tv", "search=job", "page=2"] {
+        assert!(next.contains(part), "{part} in {next}");
+    }
+    let followed = stack.serve.send(&visit.get(&next)).await.text();
+    assert_eq!(
+        ids(&followed),
+        api_ids(&stack, "failed_only=1&category=tv&search=job").await[PAGE..]
+    );
+}
+
+#[tokio::test]
+async fn an_empty_history_says_what_it_is_for() {
+    let stack = history_stack("history-empty").await;
+    let visit = Visit::of(&stack).await;
+    let html = page(&stack, &visit, "").await;
+    assert!(rows(&html).is_empty());
+    assert!(html.contains("Nothing has finished yet"), "{html}");
+}
+
+/// The state of a job through the API: `history` or `queue` and its status, or nothing.
+async fn where_is(stack: &Stack, id: &str) -> Option<(&'static str, String)> {
+    stack
+        .find(id)
+        .await
+        .map(|(list, slot)| (list, slot.get("status").str().to_owned()))
+}
+
+#[tokio::test]
+async fn each_button_does_what_the_same_change_through_the_api_does() {
+    let stack = history_stack("history-actions").await;
+    let visit = Visit::of(&stack).await;
+
+    // Archive: the row leaves the list, and it is in the archive as the API archives it.
+    let kept = completed_in(&stack, "Keep.Me", "tv").await;
+    let via_api = completed_in(&stack, "Archive.Api", "tv").await;
+    let _ = stack
+        .call(&format!(
+            "mode=history&name=delete&value={via_api}&archive=1"
+        ))
+        .await;
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{kept}/archive")))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.text(), "", "the answer is nothing: the row leaves");
+    let archive = api_slots(&stack, "archive=1").await;
+    let state = |id: &str| {
+        archive
+            .iter()
+            .find(|slot| slot.get("nzo_id").str() == id)
+            .map(|slot| {
+                (
+                    slot.get("archive").bool(),
+                    slot.get("status").str().to_owned(),
+                )
+            })
+    };
+    assert_eq!(state(&kept), state(&via_api), "archived the same way");
+    assert_eq!(state(&kept), Some((true, "Completed".to_owned())));
+    assert!(
+        !ids(&page(&stack, &visit, "").await).contains(&kept),
+        "it left the list"
+    );
+    assert!(ids(&page(&stack, &visit, "archived=1").await).contains(&kept));
+
+    // Delete, keeping the files: the row is gone and the folder stays.
+    let keep_files = completed_in(&stack, "Delete.Keep", "tv").await;
+    let folder = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={keep_files}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    assert!(folder.is_dir());
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{keep_files}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &keep_files).await, None);
+    assert!(folder.is_dir(), "the files stay");
+
+    // Delete with files: the folder goes too.
+    let with_files = completed_in(&stack, "Delete.Files", "tv").await;
+    let folder = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={with_files}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    assert!(folder.is_dir());
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{with_files}/delete/files")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &with_files).await, None);
+    assert!(!folder.exists(), "the files went with the row");
+
+    // A row that is archived is deleted from the archive.
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{kept}/delete")))
+        .await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(where_is(&stack, &kept).await, None);
+
+    // A job that is not there is nothing to delete, and the row goes from the page.
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/history/SABnzbd_nzo_zzzzzzzz/delete"))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+}
+
+#[tokio::test]
+async fn retry_makes_the_failed_job_a_new_one_and_refuses_what_is_not_a_failure() {
+    let stack = history_stack("history-retry").await;
+    let visit = Visit::of(&stack).await;
+    let broken = failed_in(&stack, "Retry.Me", "retryme", "tv").await;
+    let done = completed_in(&stack, "Fine.Job", "tv").await;
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{broken}/retry")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(
+        where_is(&stack, &broken).await,
+        None,
+        "the old id is gone, as a retry through the API leaves it"
+    );
+    let mut names = Vec::new();
+    let queue = stack.call("mode=queue").await;
+    for slot in queue.get("queue").get("slots").arr() {
+        names.push(slot.get("filename").str().to_owned());
+    }
+    for slot in api_slots(&stack, "").await {
+        names.push(slot.get("name").str().to_owned());
+    }
+    assert!(
+        names.iter().any(|name| name == "Retry.Me"),
+        "the job is there under a new id: {names:?}"
+    );
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{done}/retry")))
+        .await;
+    assert_eq!(answer.status, 404, "a completed job is not retried");
+    assert!(
+        answer.text().contains("cannot be retried"),
+        "it says why: {}",
+        answer.text()
+    );
+    assert_eq!(
+        where_is(&stack, &done).await,
+        Some(("history", "Completed".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_button_that_is_no_action_is_a_404_and_a_get_never_acts() {
+    let stack = history_stack("history-404").await;
+    let visit = Visit::of(&stack).await;
+    let done = completed_in(&stack, "Fine.Job", "tv").await;
+    for path in [
+        format!("/history/{done}"),
+        format!("/history/{done}/"),
+        format!("/history/{done}/explode"),
+        format!("/history/{done}/delete/everything"),
+        format!("/history/{done}/archive/now"),
+        "/history/not-an-id/delete".to_owned(),
+        "/history/archive".to_owned(),
+        "/history/".to_owned(),
+        format!("/queue/{done}/delete"),
+    ] {
+        let response = stack.serve.send(&visit.htmx(&stack, &path)).await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+    for path in [
+        format!("/history/{done}/delete"),
+        format!("/history/{done}/archive"),
+        format!("/history/{done}/retry"),
+    ] {
+        let response = stack.serve.send(&visit.get(&path)).await;
+        assert_eq!(response.status, 404, "{path}");
+    }
+    assert_eq!(
+        where_is(&stack, &done).await,
+        Some(("history", "Completed".to_owned())),
+        "nothing of that acted"
+    );
+}
+
+#[tokio::test]
+async fn a_button_needs_the_visitors_token_and_the_same_origin_and_a_session() {
+    let stack = history_stack("history-csrf").await;
+    let broken = failed_in(&stack, "Broken.One", "broken", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let origin = format!("http://{}", stack.serve.addr);
+    let other = Visit::another(&stack, "/history").await;
+    for action in ["retry", "archive", "delete", "delete/files"] {
+        let path = format!("/history/{broken}/{action}");
+        let bare = Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", &origin)
+            .header("HX-Request", "true");
+        assert_eq!(stack.serve.send(&bare).await.status, 403, "{path}");
+        let wrong = Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", &origin)
+            .header("X-CSRF-Token", &other.token)
+            .header("HX-Request", "true");
+        assert_eq!(stack.serve.send(&wrong).await.status, 403, "{path}");
+        let foreign = Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", "http://evil.example.com")
+            .header("X-CSRF-Token", &visit.token)
+            .header("HX-Request", "true");
+        assert_eq!(stack.serve.send(&foreign).await.status, 403, "{path}");
+        let signed_out = Req::post(&path)
+            .header("Origin", &origin)
+            .header("HX-Request", "true");
+        let response = stack.serve.send(&signed_out).await;
+        assert_eq!(response.status, 401, "{path}");
+        assert_eq!(response.header("hx-redirect"), Some("/login"), "{path}");
+        let form = Req::post(&path)
+            .header("Origin", &origin)
+            .form(&[("csrf", &visit.token)]);
+        let response = stack.serve.send(&form).await;
+        assert_eq!(
+            (response.status, response.header("location")),
+            (303, Some("/login")),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        where_is(&stack, &broken).await,
+        Some(("history", "Failed".to_owned())),
+        "nothing of that acted"
+    );
+    // A form with the token, no htmx: it goes back to the history.
+    let plain = Req::post(&format!("/history/{broken}/archive"))
+        .cookie(&visit.session)
+        .header("Origin", &origin)
+        .form(&[("csrf", &visit.token)]);
+    let response = stack.serve.send(&plain).await;
+    assert_eq!(
+        (response.status, response.header("location")),
+        (303, Some("/history"))
+    );
+    assert!(api_ids(&stack, "archive=1").await.contains(&broken));
+}
+
+fn within() -> Duration {
+    Duration::from_secs(5)
+}
+
+async fn history_stream(stack: &Stack, visit: &Visit, seen: Option<u64>) -> Sse {
+    let path = match seen {
+        Some(seen) => format!("/native/v1/events?page=history&seen={seen}"),
+        None => "/native/v1/events?page=history".to_owned(),
+    };
+    let sse = Sse::open(&stack.serve, &visit.get(&path)).await;
+    assert_eq!(sse.status, 200);
+    sse
+}
+
+#[tokio::test]
+async fn the_page_carries_the_counter_it_was_rendered_at_and_its_stream_starts_from_it() {
+    let stack = history_stack("history-counter").await;
+    completed_in(&stack, "Alpha.S01E01", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let html = page(&stack, &visit, "").await;
+    let url = html
+        .split("sse-connect=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    assert_eq!(
+        url,
+        format!(
+            "/native/v1/events?page=history&seen={}",
+            api_counter(&stack).await
+        ),
+        "the number the API calls last_history_update"
+    );
+}
+
+#[tokio::test]
+async fn the_history_stream_says_when_history_changed_and_nothing_else() {
+    let stack = history_stack("history-stream").await;
+    let visit = Visit::of(&stack).await;
+    let first = completed_in(&stack, "Alpha.S01E01", "tv").await;
+    let seen = api_counter(&stack).await;
+    let mut sse = history_stream(&stack, &visit, Some(seen)).await;
+
+    // The page has the history as it is: nothing to say, not even the queue.
+    assert_eq!(
+        sse.events_for(Duration::from_millis(2500)).await,
+        [],
+        "a stream of a current page is quiet"
+    );
+
+    // A job finishes.
+    completed_in(&stack, "Beta.S01E01", "tv").await;
+    let event = sse
+        .event_named("history", within())
+        .await
+        .expect("a job finished");
+    let counter = api_counter(&stack).await;
+    assert!(
+        event.data.parse::<u64>().unwrap() > seen,
+        "{event:?} after {seen}"
+    );
+    assert!(event.data.parse::<u64>().unwrap() <= counter);
+
+    // History changes without a job finishing: an archive, a delete.
+    let before = api_counter(&stack).await;
+    let _ = stack
+        .call(&format!("mode=history&name=delete&value={first}&archive=1"))
+        .await;
+    let event = sse
+        .event_named("history", within())
+        .await
+        .expect("a job was archived");
+    assert!(event.data.parse::<u64>().unwrap() > before, "{event:?}");
+
+    // A change of the queue that is no change of history says nothing to this stream.
+    let _ = stack
+        .add_nzb("Queued.Only", &nzb("queuedonly", None), "&priority=-2")
+        .await;
+    let others = sse.events_for(Duration::from_millis(2500)).await;
+    assert!(
+        others.iter().all(|event| event.name != "queue"
+            && event.name != "numbers"
+            && event.name != "controls"
+            && event.name != "gone"),
+        "a history stream is sent no markup of the queue: {others:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_whose_page_is_out_of_date_is_told_at_once_and_a_queue_stream_never_is() {
+    let stack = history_stack("history-stale").await;
+    let visit = Visit::of(&stack).await;
+    completed_in(&stack, "Alpha.S01E01", "tv").await;
+    let now = api_counter(&stack).await;
+
+    let mut stale = history_stream(&stack, &visit, Some(now - 1)).await;
+    let told = stale
+        .event_named("history", within())
+        .await
+        .expect("told at once");
+    assert_eq!(told.data.parse::<u64>().unwrap(), now);
+    assert_eq!(
+        stale.events_for(Duration::from_millis(1500)).await,
+        [],
+        "and told once"
+    );
+
+    let mut current = history_stream(&stack, &visit, Some(now)).await;
+    assert_eq!(current.events_for(Duration::from_millis(1500)).await, []);
+
+    // A page with no counter asks for the list as it is, which is told too.
+    let mut unknown = history_stream(&stack, &visit, None).await;
+    assert!(unknown.event_named("history", within()).await.is_some());
+
+    // The Queue page's stream gets no history event, whatever history does.
+    let mut queue = Sse::open(&stack.serve, &visit.get("/native/v1/events")).await;
+    queue.event_named("numbers", within()).await.unwrap();
+    completed_in(&stack, "Beta.S01E01", "tv").await;
+    let seen = queue.events_for(Duration::from_millis(2500)).await;
+    assert!(seen.iter().all(|event| event.name != "history"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_history_stream_ends_with_its_session() {
+    let stack = history_stack("history-stream-end").await;
+    let visit = Visit::of(&stack).await;
+    let mut sse = history_stream(&stack, &visit, Some(api_counter(&stack).await)).await;
+    let out = stack
+        .serve
+        .send(
+            &Req::post("/logout/everywhere")
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[("csrf", &visit.token)]),
+        )
+        .await;
+    assert_eq!(out.status, 303);
+    assert!(sse.ends_within(Duration::from_secs(12)).await);
+}

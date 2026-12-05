@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
-use support::sab::nzb;
+use support::sab::{added, nzb, upload, urlencode};
 use support::serve::{Opts, Req, Serve};
 use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
@@ -276,7 +276,7 @@ async fn hostile_names_from_an_nzb_and_from_an_indexer_are_text_in_the_dom_on_ev
         "an NZB's name is text: {seen:?}"
     );
 
-    // Each kind of update the stream makes: a row appended, a row replaced, the list sent again.
+    // Each kind of update the stream makes: a row appended, a row replaced, a row placed.
     let one = stack.add_nzb(NAMES[1], &nzb("one", None), "").await;
     browser
         .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
@@ -312,7 +312,7 @@ async fn hostile_names_from_an_nzb_and_from_an_indexer_are_text_in_the_dom_on_ev
         )
         .await;
     let after = dom(&browser).await;
-    assert_text_only(&after, "after the whole list was sent again");
+    assert_text_only(&after, "after a row was placed by the stream");
     for name in NAMES {
         assert!(
             names(&after).contains(&name.to_owned()),
@@ -334,6 +334,214 @@ async fn hostile_names_from_an_nzb_and_from_an_indexer_are_text_in_the_dom_on_ev
         .await;
     assert_text_only(&dom(&browser).await, "after a button replaced a row");
     browser.assert_clean("the hostile queue").await;
+}
+
+/// What the DOM of the History list holds.
+const HISTORY_DOM: &str = "JSON.stringify({
+  names: Array.from(document.querySelectorAll('#history [data-f=name]')).map((e) => e.textContent),
+  sources: Array.from(document.querySelectorAll('#history [data-f=source]')).map((e) => e.textContent),
+  ids: Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)),
+  images: document.querySelectorAll('img').length,
+  svgs: document.querySelectorAll('svg').length,
+  scripts: Array.from(document.scripts).filter((s) => !s.src).length,
+  handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
+  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B'].includes(t)),
+  xss: window.__xss ?? null,
+  marker: window.__marker ?? null,
+})";
+
+async fn history_dom(browser: &Browser) -> Value {
+    let text = browser.eval(HISTORY_DOM).await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+/// A job that ends `Completed`, uploaded from a file called `file`.
+async fn finished_from(stack: &Stack, name: &str, file: &str) -> String {
+    let query = format!("mode=addfile&cat=tv&nzbname={}", urlencode(name));
+    let id = added(
+        &upload(
+            &stack.serve,
+            &query,
+            &stack.key(),
+            &[("name", file, stack.nzb.as_bytes())],
+        )
+        .await,
+    );
+    stack.completed(&id).await;
+    id
+}
+
+/// A job whose articles are not on the news server, so that it ends `Failed`.
+async fn failed_from(stack: &Stack, name: &str, tag: &str) -> String {
+    let id = stack.add_nzb(name, &nzb(tag, None), "").await;
+    stack.failed(&id).await;
+    id
+}
+
+#[tokio::test]
+async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job_without_a_reload()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-history", false, "").await;
+    let hostile = finished_from(&stack, NAMES[0], &format!("{}.nzb", NAMES[3])).await;
+    let broken = failed_from(&stack, NAMES[2], "brokenone").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 2",
+            15,
+        )
+        .await;
+    browser.eval("window.__marker = 'same page'").await;
+    let page = history_dom(&browser).await;
+    assert_text_only(&page, "the history as the page was rendered");
+    assert_eq!(names(&page).len(), 2);
+    assert!(names(&page).contains(&NAMES[0].to_owned()), "{page}");
+    assert!(names(&page).contains(&NAMES[2].to_owned()), "{page}");
+    assert!(
+        page["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|source| source.as_str().unwrap().contains(NAMES[3])),
+        "the file a job was uploaded from is text: {page}"
+    );
+
+    // A job finishes while the page is open: its row comes in at the top, with no reload.
+    let live = finished_from(&stack, "Live.One", "live.nzb").await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#history > li').id === 'job-{live}'"),
+            20,
+        )
+        .await;
+    let after = history_dom(&browser).await;
+    assert_eq!(after["marker"], "same page", "the page was not reloaded");
+    assert_text_only(&after, "after a finished job arrived by the stream");
+    assert_eq!(after["ids"].as_array().unwrap().len(), 3);
+
+    // The filters change the list in place and the address with it.
+    browser
+        .eval("document.querySelector('#history-search').value = 'live'; document.querySelector('#history-filter').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 1",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("location.search").await,
+        "?search=live&category=",
+        "the form's address is the page's"
+    );
+    let filtered = history_dom(&browser).await;
+    assert_eq!(filtered["marker"], "same page", "a filter is no navigation");
+    assert_eq!(names(&filtered), ["Live.One"]);
+    browser
+        .eval("document.querySelector('#history-search').value = ''; document.querySelector('#history-failed').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 1",
+            15,
+        )
+        .await;
+    assert_eq!(names(&history_dom(&browser).await), [NAMES[2]]);
+    browser
+        .eval("document.querySelector('#history-failed').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 3",
+            15,
+        )
+        .await;
+
+    // A job finishes while a filter is on: the list is the filtered list, with the new row in it.
+    browser
+        .eval("document.querySelector('#history-search').value = 'live'; document.querySelector('#history-filter').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 1",
+            15,
+        )
+        .await;
+    let second = finished_from(&stack, "Live.Two", "second.nzb").await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#history > li').id === 'job-{second}'"),
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#history > li').length")
+            .await,
+        2
+    );
+    assert_eq!(history_dom(&browser).await["marker"], "same page");
+
+    // The buttons, with the token htmx sends.
+    browser
+        .eval("document.querySelector('#history-search').value = ''; document.querySelector('#history-filter').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 4",
+            15,
+        )
+        .await;
+    browser
+        .click(&format!("#job-{broken} button[data-post$='/retry']"))
+        .await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&broken)), 15)
+        .await;
+    assert!(
+        stack.find(&broken).await.is_none(),
+        "retry replaced the job"
+    );
+
+    browser
+        .click(&format!("#job-{hostile} button[data-menu]"))
+        .await;
+    browser.click("#row-menu button[data-act='archive']").await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&hostile)), 15)
+        .await;
+    let archived = stack.call("mode=history&archive=1&limit=0").await;
+    assert_eq!(
+        archived.get("history").get("slots").arr()[0]
+            .get("nzo_id")
+            .str(),
+        hostile
+    );
+
+    let folder = std::path::PathBuf::from(stack.find(&live).await.unwrap().1.get("storage").str());
+    assert!(folder.is_dir());
+    browser
+        .click(&format!("#job-{live} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete/files']")
+        .await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&live)), 15)
+        .await;
+    assert!(stack.find(&live).await.is_none());
+    assert!(!folder.exists(), "the files went with the row");
+    assert_text_only(
+        &history_dom(&browser).await,
+        "after the buttons replaced rows",
+    );
+    browser.assert_clean("the History page").await;
 }
 
 #[tokio::test]
