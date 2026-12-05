@@ -101,6 +101,10 @@ pub(super) enum Command {
         files: Files,
         reply: Reply<Vec<Removed>>,
     },
+    MarkCompleted {
+        ids: Vec<NzoId>,
+        reply: Reply<Vec<Removed>>,
+    },
     Orphans {
         reply: Reply<Vec<JobId>>,
     },
@@ -294,6 +298,15 @@ impl Dispatcher {
             reply,
         })
         .await
+    }
+
+    /// `mark_as_completed`: each failed job that history lists leaves the list as an archived
+    /// row, and its work directory is discarded as a history delete with files discards it (not
+    /// while another job has the same NZB). A job that is not failed, or has left the list
+    /// already, is not touched. Gives back the rows it archived.
+    pub async fn mark_completed(&self, ids: Vec<NzoId>) -> Result<Vec<Removed>, DispatchError> {
+        self.ask(|reply| Command::MarkCompleted { ids, reply })
+            .await
     }
 
     /// The engine's work directories that no job has: kept, never deleted by the server, for

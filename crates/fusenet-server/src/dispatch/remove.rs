@@ -16,7 +16,7 @@ use fusenet_config::HistoryRetention;
 
 use super::{Actor, Run};
 use crate::domain::dispatch::{Cleanup, Files, Gone, Shared, cleanup};
-use crate::domain::{JobRow, LiveStage, NzoId, Phase, PostStep, QueueState, Timestamp};
+use crate::domain::{JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Timestamp};
 use crate::follow::Followed;
 use crate::store::{Removal, Removed, StoreError};
 
@@ -91,6 +91,29 @@ impl Actor {
                 gone.extend(self.remove_finished(&row, how, files).await?);
             } else if in_server_step(&row) || self.after_download(&row) {
                 gone.extend(self.remove_unfinished(&row, files).await?);
+            }
+        }
+        Ok(gone)
+    }
+
+    /// `mark_as_completed`: a failed row that history lists is archived with its leftovers
+    /// discarded. A completed row would promise files in its folder that a failed one does not
+    /// have, so it is the archive, as a history delete makes it, that takes the failure off the
+    /// list.
+    pub(super) async fn mark_completed(
+        &mut self,
+        ids: Vec<NzoId>,
+    ) -> Result<Vec<Removed>, StoreError> {
+        let mut gone = Vec::new();
+        for id in ids {
+            let Some(row) = self.store.job(&id).await? else {
+                continue;
+            };
+            if matches!(row.phase, Phase::Finished(Outcome::Failed { .. })) && !row.archived {
+                gone.extend(
+                    self.remove_finished(&row, Removal::Archive, Files::Delete)
+                        .await?,
+                );
             }
         }
         Ok(gone)

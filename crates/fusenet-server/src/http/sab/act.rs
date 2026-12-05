@@ -44,6 +44,8 @@ pub enum Action {
     },
     /// `retry_all`: every failed job in history, again.
     RetryAll,
+    /// `history` `mark_as_completed`: the failed jobs among `ids` leave the failed list.
+    MarkCompleted { ids: Vec<String> },
 }
 
 /// The words that stand for many jobs in `value`. SABnzbd deletes every job they match, and this

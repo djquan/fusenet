@@ -322,6 +322,10 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
         Action::SetPriority { ids, priority } => set_priority(call, &ids, priority).await,
         Action::Retry { id, password } => retry(call, &id, password.as_deref()).await,
         Action::RetryAll => retry_all(call).await,
+        Action::MarkCompleted { ids } => match dispatcher.mark_completed(parsed(&ids)).await {
+            Ok(_) => act::done(),
+            Err(error) => dispatch_failed(&error),
+        },
         Action::DeleteHistory {
             ids,
             del_files,

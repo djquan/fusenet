@@ -960,6 +960,11 @@ impl Actor {
                 self.tick().await;
                 let _ = reply.send(result.map_err(DispatchError::from));
             }
+            Command::MarkCompleted { ids, reply } => {
+                let result = self.mark_completed(ids).await;
+                self.tick().await;
+                let _ = reply.send(result.map_err(DispatchError::from));
+            }
             Command::Orphans { reply } => {
                 let result = match self.slot.get() {
                     Some(engine) => reconcile::orphans(&self.store, &engine).await,

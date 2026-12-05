@@ -75,9 +75,6 @@ pub enum SabRequest {
 /// none of those it does lists the queue, as in SABnzbd.
 const QUEUE_ACTIONS: [&str; 1] = ["delete_nzf"];
 
-/// The actions of `mode=history` this build does not answer yet. `delete` it does.
-const HISTORY_ACTIONS: [&str; 1] = ["mark_as_completed"];
-
 /// The actions of `mode=status`. Any other name is `fullstatus`.
 const STATUS_ACTIONS: [&str; 5] = [
     "unblock_server",
@@ -159,8 +156,8 @@ impl SabRequest {
                 (None, None) => Self::Queue(QueueQuery::parse(params)),
             },
             "history" if params.name() == "delete" => Self::acted(act::history_delete(params)),
-            "history" if HISTORY_ACTIONS.contains(&params.name()) => {
-                Self::Error(SabError::NotImplemented)
+            "history" if params.name() == "mark_as_completed" => {
+                Self::acted(retry::of_mark_completed(params))
             }
             "history" => Self::History(HistoryRequest::parse(params)),
             _ => Self::Error(SabError::NotImplemented),

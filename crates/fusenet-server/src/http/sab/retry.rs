@@ -1,4 +1,5 @@
-//! `retry`: what a request reads, and its answer, as `_api_retry` of 4.5.4 has them.
+//! `retry`, `retry_all` and `history` `mark_as_completed`: what a request reads, and the answers,
+//! as `_api_retry`, `_api_retry_all` and `_api_history_mark_as_completed` of 4.5.4 have them.
 
 use serde::Serialize;
 
@@ -17,6 +18,19 @@ pub(super) fn of_retry(params: &SabParams<'_>) -> Result<Action, SabError> {
         id: id.to_owned(),
         password: params.text("password").map(str::to_owned),
     })
+}
+
+/// `history` `mark_as_completed`: a comma list of ids in `value`. None is `expects one parameter`.
+pub(super) fn of_mark_completed(params: &SabParams<'_>) -> Result<Action, SabError> {
+    let ids: Vec<String> = params
+        .list(&["value"])
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if ids.is_empty() {
+        return Err(SabError::NoValue);
+    }
+    Ok(Action::MarkCompleted { ids })
 }
 
 #[derive(Serialize)]
