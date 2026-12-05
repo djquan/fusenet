@@ -194,6 +194,7 @@ mod tests {
             article_min_rate: 0,
             ..Tuning::default()
         };
+        // timing: a deadline computed from the tuning, not a measured time.
         assert!(odd.article_deadline(10) >= Duration::from_secs(60));
     }
 
@@ -201,11 +202,10 @@ mod tests {
     fn jitter_stays_within_twenty_percent_and_depends_on_its_key() {
         let base = Duration::from_secs(10);
         let spread: Vec<Duration> = (0..1000).map(|key| jittered(base, key)).collect();
-        assert!(
-            spread
-                .iter()
-                .all(|d| d.as_secs_f64() >= 8.0 && d.as_secs_f64() <= 12.0)
-        );
+        // timing: jittered backoffs, computed and not measured.
+        let within = |d: &Duration| (8.0..=12.0).contains(&d.as_secs_f64());
+        assert!(spread.iter().all(within));
+        // timing: computed, not measured.
         let low = spread.iter().filter(|d| d.as_secs_f64() < 10.0).count();
         assert!((400..=600).contains(&low), "{low} of 1000 below the base");
         assert_eq!(jittered(base, 7), jittered(base, 7));

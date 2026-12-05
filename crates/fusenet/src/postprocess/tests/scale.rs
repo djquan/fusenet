@@ -32,7 +32,8 @@ fn twenty_thousand_entries_of_one_name_unpack_each_under_its_own_number_in_secon
     want.push("a".to_owned());
     want.sort();
     assert_eq!(names(&done.results), want);
-    // Numbering each name by trying every number from 1 took 111 s here in a debug build.
+    // timing: numbering each name by trying every number from 1 took 111 s here in a debug
+    // build, and this takes 0.45 s idle, so a slow machine has 44 times over.
     assert!(took < Duration::from_secs(20), "{took:?}");
 }
 
