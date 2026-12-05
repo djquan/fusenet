@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the watched folder, passwords, duplicates, the queue and history, the names and permissions of a finished job, what each news server sent, holds, restarts after a crash, the speed limit and a timed pause, the Newznab feeds and downloads of an indexer, the aggregate feed, `/api/v1/search` and the grab of a release) needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the watched folder, passwords, duplicates, the queue and history, the names and permissions of a finished job, what each news server sent, holds, restarts after a crash, the speed limit and a timed pause, the Newznab feeds and downloads of an indexer, the aggregate feed, `/api/v1/search` and the grab of a release, the SABnzbd Tier 2 modes: `translate`, `warnings`, `server_stats`, `get_files`, the edits of a waiting job, `set_config`, `retry`, `addlocalfile` and `/metrics`) needs evidence from the real binary.
 ---
 
 # Verify fusenet
@@ -103,6 +103,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-newznab-grab.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-newznab-grab](features/serve-newznab-grab.md) |
 | `scripts/serve-newznab-aggregate.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` (the journey starts two more indexers) | [serve-newznab-aggregate](features/serve-newznab-aggregate.md) |
 | `scripts/serve-api-search.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-api-search](features/serve-api-search.md) |
+| `scripts/serve-tier2.sh [run]` | `launch.sh --serve --serve-news` | [serve-tier2](features/serve-tier2.md) |
 
 `scripts/all.sh [script.sh ...]` runs every row above one after another (launch, doctor, journey, cleanup) and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
 
