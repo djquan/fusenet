@@ -180,8 +180,8 @@ async fn a_first_run_with_no_config_and_no_server_ends_with_the_engine_running_a
     let home = serve.send(&Req::get("/").cookie(&session)).await;
     assert_eq!(home.status, 200);
     assert!(
-        home.text().contains("The download engine is running"),
-        "{}",
+        home.text().contains("<title>Queue - fusenet</title>"),
+        "the home page is the Queue: {}",
         home.text()
     );
     assert!(work.is_dir() && complete.is_dir());

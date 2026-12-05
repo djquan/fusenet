@@ -88,7 +88,10 @@ impl Browser {
             "height": height,
             "scheme": scheme,
         });
+        // scripts/ci-local/run.sh preloads a CPUID shim into the test binaries, which what they
+        // spawn inherits; a browser is no test binary and does not want it.
         let mut child = Command::new(node)
+            .env_remove("LD_PRELOAD")
             .arg(DRIVER)
             .arg(options.to_string())
             .stdin(Stdio::piped())
