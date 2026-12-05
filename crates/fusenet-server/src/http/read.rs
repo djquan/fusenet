@@ -87,8 +87,7 @@ pub async fn history(
             archived: request.archive,
         })
         .await?;
-    let active = store.jobs_in(&[PhaseKind::Active]).await?;
-    Ok(answer(&page.jobs, page.total, &active))
+    Ok(answer(&page.jobs, page.total, &page.active))
 }
 
 #[cfg(test)]

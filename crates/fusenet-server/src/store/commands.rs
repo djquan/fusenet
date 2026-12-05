@@ -207,7 +207,8 @@ impl Store {
             .await
     }
 
-    /// A page of history, newest first, and how many rows match its filters.
+    /// A page of history, newest first, how many rows match its filters, and the active jobs, all
+    /// from one read.
     pub async fn history(&self, query: HistoryQuery) -> Result<HistoryPage, StoreError> {
         self.inner
             .readers

@@ -175,7 +175,7 @@ Decisions the plan left open:
 
 ## The queue and the history
 
-`queue::answer` and `history::answer` are pure functions of the rows, the engine's `LiveProgress`, the time of the request and the numbers measured. `http/read.rs` reads what they take from the store, and the handler and the conformance tests call the same two functions.
+`queue::answer` and `history::answer` are pure functions of the rows, the engine's `LiveProgress`, the time of the request and the numbers measured. `http/read.rs` reads what they take from the store, the rows of one answer in one read transaction: Sonarr reads the queue and then the history, and a job that left the first must be in the second even when it finishes while the second is read. The handler and the conformance tests call the same two functions.
 
 | Where | Rule |
 | --- | --- |
@@ -344,7 +344,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::add_job(NewJob)` | The writer publishes the file, syncs `nzb/`, picks the job's folder, commits the row, then answers with the `Target` the job got. A taken id is `StoreError::DuplicateNzoId`: make a new `NzoId` and add again |
 | `Store::job(&NzoId)`, `Store::queue(start, limit)`, `Store::queue_index(&NzoId)` | A job, the jobs that are not finished in dispatch order (priority, then position, then the order added), as `JobRow`, and how many of them run before one job |
 | `Store::jobs_in(&[PhaseKind])` | The jobs in any of those stages, in dispatch order. Restart reconciliation reads the grabbing, active, waiting and held rows with it |
-| `Store::history(HistoryQuery)` | A `HistoryPage`: finished jobs newest first, with `start`, `limit`, `search` (a case-insensitive substring of the name, ASCII), `categories`, `nzo_ids`, `failed_only` and `archived`, and how many rows match in all. A `limit` of 0 or over `HISTORY_LIMIT` (1,000) is 1,000 |
+| `Store::history(HistoryQuery)` | A `HistoryPage`: finished jobs newest first, with `start`, `limit`, `search` (a case-insensitive substring of the name, ASCII), `categories`, `nzo_ids`, `failed_only` and `archived`, how many rows match in all, and every active job, read in the same transaction so that a job that finishes during the read is in one or the other. A `limit` of 0 or over `HISTORY_LIMIT` (1,000) is 1,000 |
 | `Store::history_counter()` | SABnzbd's `last_history_update`. Every move that adds a row to history, takes one out or changes one counts, in the transaction of the move |
 | `Store::add_grab(NewGrab)` | An `addurl` job, grabbing, with its real URL, the key it came with, and the copy of the URL with its key values blanked |
 | `Store::fetched(&id, Fetch)`, `fetch_again(&id, next_try)` | A grabbing job's NZB arrived: the writer publishes the file like an add and the row becomes waiting, with the NZB's name, sizes and target, which it answers. Or a try failed: count it and set the next |
