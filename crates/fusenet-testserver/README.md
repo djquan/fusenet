@@ -56,6 +56,7 @@ This example and the one below run as doctests (`cargo test -p fusenet-testserve
 | --- | --- |
 | `IndexerServer::start(IndexerConfig)` | Binds a free port and serves until `shutdown()`. `addr()`, `url()` and `api_url()` say where |
 | `IndexerConfig::new(key, releases)` | The key, `api_path` (default `/api`), the `caps` (default `full_caps()`: `q`, `season`, `ep` and every TV id for `tvsearch`, `imdbid` and `tmdbid` for `movie`, the standard categories, pages of 100) and the first faults |
+| `IndexerConfig { tls: true, .. }` | HTTPS with the certificate of `fixtures/nntp/tls` (for `127.0.0.1` and `localhost`), so a client that trusts `test_ca_der()` can speak to it, and links that start with `https://`. `serve-indexer --tls` does the same for a person or a script |
 | `Release` | An `Item` as the indexer lists it, plus the NZB bytes a download returns. `Release::new`, `Release::episode`, and `dated_episodes` for a run of them with dates `step_seconds` apart, so three indexers can have interleaved, dense and short date ranges |
 | `IndexerFaults` | `set_faults` swaps the whole set while the server runs; the next request sees it. See below |
 | `set_releases`, `requests()` | Replace the catalog; every request seen, with its method, path, query and a `SeenKind` (caps, a search function, the download of a guid, other) |

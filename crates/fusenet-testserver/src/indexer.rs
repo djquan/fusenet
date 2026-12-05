@@ -28,6 +28,8 @@ pub use faults::{ErrorReply, IndexerFaults, LinkKey, Malformed, Takedown};
 
 use render::{BLOCK_PAGE, Links, NOT_AN_NZB};
 
+use crate::tls;
+
 /// How an [`IndexerServer`] starts.
 #[derive(Debug, Clone)]
 pub struct IndexerConfig {
@@ -41,6 +43,9 @@ pub struct IndexerConfig {
     pub releases: Vec<Release>,
     /// What is wrong at the start.
     pub faults: IndexerFaults,
+    /// Serve HTTPS with the certificate of `fixtures/nntp/tls` (for `127.0.0.1` and `localhost`)
+    /// instead of HTTP. Its links then start with `https://`.
+    pub tls: bool,
 }
 
 impl IndexerConfig {
@@ -52,6 +57,7 @@ impl IndexerConfig {
             caps: full_caps(),
             releases,
             faults: IndexerFaults::default(),
+            tls: false,
         }
     }
 }
@@ -173,7 +179,7 @@ impl IndexerServer {
             api_key: config.api_key,
             api_path: config.api_path,
             caps: config.caps,
-            origin: format!("http://{addr}"),
+            origin: format!("{}://{addr}", if config.tls { "https" } else { "http" }),
             faults: RwLock::new(Arc::new(config.faults)),
             releases: RwLock::new(Arc::new(catalog::sorted(config.releases))),
             seen: Mutex::new(Vec::new()),
@@ -184,14 +190,23 @@ impl IndexerServer {
             .fallback(handle)
             .with_state(Arc::clone(&shared));
         let mut graceful = stopped;
-        let serving = tokio::spawn(async move {
-            let shutdown = async move {
-                let _ = graceful.wait_for(|stop| *stop).await;
-            };
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(shutdown)
-                .await;
-        });
+        let shutdown = async move {
+            let _ = graceful.wait_for(|stop| *stop).await;
+        };
+        let serving = if config.tls {
+            let listener = tls::HttpsListener::new(listener)?;
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, router)
+                    .with_graceful_shutdown(shutdown)
+                    .await;
+            })
+        } else {
+            tokio::spawn(async move {
+                let _ = axum::serve(listener, router)
+                    .with_graceful_shutdown(shutdown)
+                    .await;
+            })
+        };
         Ok(Self {
             addr,
             shared,
@@ -205,7 +220,8 @@ impl IndexerServer {
         self.addr
     }
 
-    /// `http://127.0.0.1:PORT`, which is what links in its feeds start with.
+    /// `http://127.0.0.1:PORT` (`https` with [`IndexerConfig::tls`]), which is what links in its
+    /// feeds start with.
     pub fn url(&self) -> String {
         self.shared.origin.clone()
     }

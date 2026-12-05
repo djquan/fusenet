@@ -198,6 +198,49 @@ async fn caps_are_served_without_a_key_and_read_back_equal() {
 }
 
 #[tokio::test]
+async fn with_tls_the_indexer_answers_over_https_and_its_links_say_so() {
+    use std::sync::Arc;
+
+    use fusenet_testserver::test_ca_der;
+    use rustls::pki_types::{CertificateDer, ServerName};
+    use tokio_rustls::TlsConnector;
+
+    let server = IndexerServer::start(IndexerConfig {
+        tls: true,
+        ..IndexerConfig::new(KEY, small_catalog())
+    })
+    .await
+    .unwrap();
+    assert!(server.url().starts_with("https://127.0.0.1:"));
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(CertificateDer::from(test_ca_der().unwrap()))
+        .unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let tcp = TcpStream::connect(server.addr()).await.unwrap();
+    let mut stream = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap();
+    let request = format!(
+        "GET /api?t=tvsearch&cat=5000&apikey={KEY} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(WAIT, stream.read_to_end(&mut raw)).await;
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.contains("https://127.0.0.1:"), "{text}");
+    assert!(!text.contains("http://127.0.0.1:"), "{text}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn caps_can_be_replaced_so_an_indexer_can_lack_ids_or_a_function() {
     let mut caps = Caps::default();
     caps.searching.search.available = true;

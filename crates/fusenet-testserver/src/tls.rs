@@ -30,3 +30,63 @@ pub(crate) fn acceptor() -> io::Result<TlsAcceptor> {
         .map_err(io::Error::other)?;
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
+
+/// An axum listener that speaks TLS with the certificate of `fixtures/nntp/tls`. Each handshake
+/// runs on a task of its own, so a client that stalls in it holds up no other.
+pub(crate) struct HttpsListener {
+    addr: std::net::SocketAddr,
+    ready: tokio::sync::mpsc::Receiver<(
+        tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+        std::net::SocketAddr,
+    )>,
+    accepting: tokio::task::JoinHandle<()>,
+}
+
+impl HttpsListener {
+    pub(crate) fn new(listener: tokio::net::TcpListener) -> io::Result<Self> {
+        let addr = listener.local_addr()?;
+        let acceptor = acceptor()?;
+        let (send, ready) = tokio::sync::mpsc::channel(16);
+        let accepting = tokio::spawn(async move {
+            loop {
+                let Ok((tcp, peer)) = listener.accept().await else {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    continue;
+                };
+                let (acceptor, send) = (acceptor.clone(), send.clone());
+                tokio::spawn(async move {
+                    if let Ok(stream) = acceptor.accept(tcp).await {
+                        let _ = send.send((stream, peer)).await;
+                    }
+                });
+            }
+        });
+        Ok(Self {
+            addr,
+            ready,
+            accepting,
+        })
+    }
+}
+
+impl Drop for HttpsListener {
+    fn drop(&mut self) {
+        self.accepting.abort();
+    }
+}
+
+impl axum::serve::Listener for HttpsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.ready.recv().await {
+            Some(accepted) => accepted,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<Self::Addr> {
+        Ok(self.addr)
+    }
+}
