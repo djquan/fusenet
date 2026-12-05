@@ -6,10 +6,9 @@
 //! ```text
 //!  addurl ──▶ Grabbing ──fetched──▶ Waiting ◀──release── Held
 //!                │                    │  ▲                 ▲
-//!                │                    │  └──── hold ───────┤
-//!                │                  submit                 │
-//!                │                    ▼                    │
-//!                │                  Active ───── hold ─────┘
+//!                │                  submit │ suspend        │ hold
+//!                │                    ▼    │                │
+//!                │                  Active ┴────────────────┘
 //!                │                    │
 //!                │             begin_moving
 //!                │                    ▼
@@ -170,8 +169,12 @@ impl JobRow {
     /// before it asks the engine to suspend. `bytes_done` is what the job had fetched, and never
     /// less than the row says. Strikes, place and pause are kept.
     pub fn suspend(&mut self, bytes_done: u64) -> Move {
-        let _ = bytes_done;
-        Err(self.wrong("an active job the engine is running"))
+        if self.state() != Some(&QueueState::Active { post: None }) {
+            return Err(self.wrong("an active job the engine is running"));
+        }
+        self.set_state(QueueState::Waiting);
+        self.bytes_done = self.bytes_done.max(bytes_done);
+        Ok(())
     }
 
     /// Held to waiting, in the position the job had. Strikes are kept: the next stop adds to them.
