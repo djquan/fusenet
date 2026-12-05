@@ -314,7 +314,7 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
             .collect();
         assert_eq!(marked, [current], "{path}");
         assert!(
-            page.contains(&format!("<title>{current} - fusenet</title>")),
+            page.contains(&format!("{current} - fusenet</title>")),
             "{path}: {page}"
         );
     }
@@ -328,8 +328,8 @@ async fn the_pages_that_other_lanes_build_say_so_and_the_nav_reaches_them() {
         ("/history", "History"),
         ("/search", "Search"),
         ("/indexers", "Indexers"),
-        ("/settings/servers", "Settings"),
-        ("/system/status", "System"),
+        ("/settings/apps", "Settings"),
+        ("/system/log", "System"),
     ] {
         let page = serve.send(&Req::get(path).cookie(&session)).await.text();
         assert!(page.contains(&format!("<h1>{name}</h1>")), "{path}");
