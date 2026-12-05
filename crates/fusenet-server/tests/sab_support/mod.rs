@@ -9,7 +9,7 @@ use fusenet_server::domain::Timestamp;
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::{Credentials, KeyLevel, KeySource, Presented};
 use fusenet_server::http::sab::{
-    self, DiskSpace, Facts, Need, Plan, SabAnswer, StatusInput, Warning, WarningKind,
+    self, DiskSpace, Facts, Need, Plan, SabAnswer, SabParams, StatusInput, Warning, WarningKind,
 };
 
 pub const FULL: &str = "0123456789abcdef0123456789abcdef";
@@ -161,15 +161,16 @@ impl Default for World {
 }
 
 /// The answer of a request that needs nothing of the store: what `http/api.rs` does for
-/// `fullstatus`, with the numbers the test chose. A request that needs the store panics here,
-/// because it is answered by the function of its own mode, which its own test calls.
+/// `fullstatus`, with the numbers the test chose, written in the output the request asked for as
+/// the handler writes it. A request that needs the store panics here, because it is answered by
+/// the function of its own mode, which its own test calls.
 pub fn answer(
     params: &Params,
     presented: Presented,
     credentials: &dyn Credentials,
     facts: &Facts<'_>,
 ) -> SabAnswer {
-    match sab::plan(params, presented, credentials, facts) {
+    let answer = match sab::plan(params, presented, credentials, facts) {
         Plan::Answer(answer) => answer,
         Plan::Needs {
             need: Need::FullStatus { skip_dashboard },
@@ -188,5 +189,6 @@ pub fn answer(
             },
         ),
         Plan::Needs { need, .. } => panic!("{need:?} needs the store"),
-    }
+    };
+    answer.formatted(&SabParams::new(params))
 }

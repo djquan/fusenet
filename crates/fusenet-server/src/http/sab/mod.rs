@@ -7,14 +7,15 @@
 //!   Routed.params ──► SabParams ──► required_access(mode) ──► authorize(Presented)
 //!                                                │ Err(Denial)  403, plain text
 //!                                                ▼ Ok
-//!                         output=xml? ──► Format not supported (until M11)
-//!                                                ▼
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
 //!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
+//!                                                │ formatted(output)
+//!                                                ▼
+//!                                       output=xml: the XML of the JSON, by `xml`
 //! ```
 //!
 //! [`plan`] runs the first half. The handler behind rows 1 and 4 of the router calls it with the
@@ -22,7 +23,8 @@
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
 //! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], or the answer of
-//! [`set_config`].
+//! [`set_config`]. Then [`SabAnswer::formatted`] writes it as the request asked, which is JSON as
+//! it is built or, for `output=xml`, the XML of it, whatever mode made it.
 
 pub mod act;
 pub mod add;
@@ -40,6 +42,7 @@ pub mod slot;
 pub mod speed;
 pub mod stats;
 pub mod status;
+pub mod xml;
 
 mod access;
 mod error;
@@ -137,7 +140,8 @@ pub enum Plan {
 /// The answer to a request to `/api` that reached row 1 or row 4 of the router, or what it needs.
 ///
 /// A mode this build does not know has the full key's level, so only the full key is told it is
-/// not implemented. `output=xml` is refused after the key check and before the mode runs.
+/// not implemented. The answers are JSON here, and the caller writes them in the request's output
+/// with [`SabAnswer::formatted`].
 pub fn plan(
     params: &Params,
     presented: Presented,
@@ -148,13 +152,10 @@ pub fn plan(
     if let Err(denial) = authorize(required_access(params.mode()), presented) {
         return Plan::Answer(SabAnswer::denied(denial));
     }
-    if params.output() == Output::Xml {
-        return Plan::Answer(SabAnswer::error(SabError::FormatNotSupported));
-    }
     let level = presented.level();
     let need = |need| Plan::Needs { need, level };
     Plan::Answer(match SabRequest::parse(&params) {
-        SabRequest::Version => probe::version(),
+        SabRequest::Version => probe::version(params.output()),
         SabRequest::Auth { key } => probe::auth(credentials, key.as_deref()),
         SabRequest::GetConfig { section, keyword } => {
             config::get_config(facts, level, section.as_deref(), keyword.as_deref())

@@ -1,5 +1,6 @@
 //! An answer, as the status, content type, headers and bytes SABnzbd sends, and the one writer
-//! of its JSON.
+//! of its JSON. An answer is built as JSON, and [`SabAnswer::formatted`] writes it as XML for a
+//! request that asked for `output=xml`.
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
@@ -7,9 +8,17 @@ use serde::Serialize;
 
 use super::access::Denial;
 use super::error::SabError;
+use super::params::{Output, SabParams};
+use super::xml;
 
 const JSON: &str = "application/json;charset=UTF-8";
+const XML: &str = "text/xml;charset=utf-8";
 const HTML: &str = "text/html;charset=utf-8";
+
+/// The modes whose `{"status":<bool>}` 4.5.4 writes with `report(keyword="status", ...)`, so that
+/// the XML of it is `<status>`. Every other mode that answers it calls `report()`, whose XML is
+/// `<result><status>`.
+const STATUS_IS_ELEMENT: [&str; 3] = ["change_cat", "change_opts", "change_script"];
 
 /// What a handler sends for a request to `/api`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +79,24 @@ impl SabAnswer {
             content_type: HTML,
             body: denial.text().as_bytes().to_vec(),
             no_cache: false,
+        }
+    }
+
+    /// The answer in the output the request asked for: `output=xml` is the XML of the JSON, with the
+    /// same status and headers, and any other output is the answer as it is. A refusal is plain
+    /// text whatever the output, so it is left alone, and so is an answer that is not JSON.
+    pub fn formatted(self, params: &SabParams<'_>) -> Self {
+        if params.output() != Output::Xml || self.content_type != JSON {
+            return self;
+        }
+        let status_is_element = STATUS_IS_ELEMENT.contains(&params.mode());
+        match xml::from_json(&self.body, status_is_element) {
+            Ok(body) => Self {
+                content_type: XML,
+                body,
+                ..self
+            },
+            Err(_) => Self::internal_error(),
         }
     }
 

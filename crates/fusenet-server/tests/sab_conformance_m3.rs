@@ -28,7 +28,7 @@ use fusenet_server::domain::{
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::Presented;
 use fusenet_server::http::read;
-use fusenet_server::http::sab::{self, Need, Plan, SabAnswer, SabError};
+use fusenet_server::http::sab::{self, Need, Plan, SabAnswer, SabError, SabParams};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
 use fusenet_server::store::{DataDirLock, NewGrab, NewJob, Store};
@@ -411,6 +411,7 @@ impl Rig {
                 | Need::Files { .. } => panic!("not an M3 fixture"),
             },
         };
+        let answer = answer.formatted(&SabParams::new(&params));
         Response {
             status: answer.status().as_u16(),
             content_type: Some(answer.content_type().to_owned()),

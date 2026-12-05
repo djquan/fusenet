@@ -16,8 +16,6 @@ pub enum SabError {
     /// The item a mode names is not one it can act on: a job to retry that is not there or is not a
     /// failure that can be retried.
     NoItem,
-    /// `output=xml`, until M11.
-    FormatNotSupported,
     /// A section or a keyword that `set_config` and `del_config` may not write, or one that does
     /// not exist: the allowlist is the only thing they can say (plan S-B12). Not a text of
     /// SABnzbd's, which says the item does not exist.
@@ -41,7 +39,6 @@ impl SabError {
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
             Self::NoItem => "item does not exist",
-            Self::FormatNotSupported => "Format not supported",
             Self::NotAllowed => "not allowed",
             Self::InvalidValue => "invalid value",
             Self::NotRetried => {
