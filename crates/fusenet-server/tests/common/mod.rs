@@ -35,11 +35,23 @@ impl Drop for TempDir {
     }
 }
 
-/// A command that runs this test binary again, running only the test `entry`. The test is a
-/// no-op unless the child's environment asks for it, so a plain `cargo test` passes over it.
+/// The command line that runs this test binary again, running only the test `entry`. The test is
+/// a no-op unless the child's environment asks for it, so a plain `cargo test` passes over it.
+pub fn child_invocation(entry: &str) -> Vec<String> {
+    vec![
+        std::env::current_exe().unwrap().display().to_string(),
+        entry.into(),
+        "--exact".into(),
+        "--nocapture".into(),
+        "--test-threads=1".into(),
+    ]
+}
+
+/// A command that runs this test binary again as the child `entry`.
 pub fn rerun_as_child(entry: &str) -> Command {
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args([entry, "--exact", "--nocapture", "--test-threads=1"]);
+    let invocation = child_invocation(entry);
+    let mut command = Command::new(&invocation[0]);
+    command.args(&invocation[1..]);
     command
 }
 

@@ -15,17 +15,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "store_crash/strace.rs"]
+mod strace;
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use common::{Rng, TempDir, new_job, rerun_as_child};
+use common::{Rng, TempDir, child_invocation, new_job, rerun_as_child};
 use fusenet::JobId;
 use fusenet_server::domain::NzoId;
 use fusenet_server::store::{DataDirLock, Store};
@@ -348,4 +350,94 @@ fn many_clients_sharing_transactions_lose_no_acknowledged_add_either() {
         },
     );
     assert!(kills >= 12, "the run killed {kills} children");
+}
+
+/// Runs a child that adds `adds` NZBs from 8 tasks under `strace -f -y` and returns the trace.
+/// `None`, with the reason printed, where `strace` is missing or may not trace here.
+fn trace_adds(dir: &Path, adds: u64) -> Option<String> {
+    if Command::new("strace").arg("--version").output().is_err() {
+        eprintln!("skipped: strace is not installed");
+        return None;
+    }
+    let trace = dir.join("strace.txt");
+    let data = dir.join("data");
+    let invocation = child_invocation(ENTRY);
+    let output = Command::new("strace")
+        .args([
+            "-f",
+            "-y",
+            "-e",
+            "trace=fsync,fdatasync,rename,renameat,renameat2,pwrite64,openat",
+        ])
+        .arg("-o")
+        .arg(&trace)
+        .args(&invocation)
+        .env(DIR, &data)
+        .env(GENERATION, "1")
+        .env(CLIENTS, "8")
+        .env(THINK_MS, "0:3")
+        .env(ADDS, adds.to_string())
+        .env(MARKER, "1")
+        .stdout(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        assert!(
+            stderr.contains("ptrace"),
+            "the traced child failed: {} {stderr}",
+            output.status
+        );
+        eprintln!("skipped: strace may not trace here: {stderr}");
+        return None;
+    }
+    Some(std::fs::read_to_string(trace).unwrap())
+}
+
+#[test]
+fn an_add_is_acknowledged_only_after_its_syncs() {
+    let dir = TempDir::new("crash-strace");
+    let Some(text) = trace_adds(dir.path(), 40) else {
+        return;
+    };
+    let events = strace::parse(&text);
+    let report = strace::check(&events);
+    assert_eq!(
+        report.acknowledged, 40,
+        "every add left its marker in the trace"
+    );
+    assert!(report.broken.is_empty(), "{:#?}", report.broken);
+    eprintln!(
+        "strace: 40 acknowledged adds in {} transactions, order kept",
+        report.batches
+    );
+
+    // The check can fail on this very trace: take each of the three syncs out in turn.
+    for (what, drops) in [
+        ("the staged file's sync", "/nzb/tmp/"),
+        ("nzb/'s sync", "/nzb"),
+        ("the WAL's sync", "-wal"),
+    ] {
+        let without: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                let sync = matches!(e.call.as_str(), "fsync" | "fdatasync");
+                let path = e.args.split(['<', '>']).nth(1).unwrap_or_default();
+                let hit = if drops == "/nzb/tmp/" {
+                    path.contains(drops)
+                } else {
+                    path.ends_with(drops)
+                };
+                !(sync && hit)
+            })
+            .cloned()
+            .collect();
+        let broken = strace::check(&without);
+        assert_eq!(
+            broken.broken.len(),
+            40,
+            "without {what}, every acknowledgement should be broken: {:#?}",
+            broken.broken.first()
+        );
+    }
 }
