@@ -623,6 +623,38 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A sweep that another job's submit starts and a clear that the caller asks for can run on
+    /// the same condemned directory at once. The sweep keeps the record, so a clear that gives
+    /// up when the sweep has taken a file first would answer success and leave it.
+    #[test]
+    fn a_clear_that_races_a_sweep_still_removes_the_record() {
+        let base = scratch("clear-races-sweep");
+        let target = base.join("out");
+        let files = published(&[(Some(0), "a.bin", 4)]);
+        let work = base.join("work");
+        for round in 0..50 {
+            let died = died_while_removing(&work, &target, &files);
+            let leftover = condemned(&work.join(died.to_string()));
+            fs::create_dir_all(leftover.join("partial")).unwrap();
+            for file in 0..1_500 {
+                fs::write(leftover.join(format!("partial/file-{file}")), b"x").unwrap();
+            }
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    WorkDir::sweep(&work);
+                });
+                scope.spawn(|| {
+                    start.wait();
+                    WorkDir::clear_finished(&work, died).unwrap();
+                });
+            });
+            assert!(!leftover.exists(), "round {round}");
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn a_path_that_is_not_text_is_not_recorded_and_nothing_is_written() {
         let base = scratch("not-text");
