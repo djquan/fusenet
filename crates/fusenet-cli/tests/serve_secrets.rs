@@ -26,6 +26,9 @@ fn config() -> String {
     ))
 }
 
+/// A way of showing a credential: it changes a request to carry it.
+type Apply = Box<dyn Fn(Req) -> Req>;
+
 /// Every request the test makes, with a name for the failure message.
 fn requests(session: &str) -> Vec<(String, Req)> {
     let mut all: Vec<(String, Req)> = Vec::new();
@@ -62,7 +65,7 @@ fn requests(session: &str) -> Vec<(String, Req)> {
         "/native/v1/nothing",
         "/nothing/here",
     ];
-    let credentials: Vec<(&str, Box<dyn Fn(Req) -> Req>)> = vec![
+    let credentials: Vec<(&str, Apply)> = vec![
         ("none", Box::new(|r| r)),
         ("full as header", Box::new(|r| r.header("X-Api-Key", FULL))),
         (
