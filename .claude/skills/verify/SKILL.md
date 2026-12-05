@@ -89,6 +89,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/config-check-auth.sh [run]` | `launch.sh --backup --auth-fail` | [config-check](features/config-check.md) |
 | `scripts/pipeline.sh [run]` | `PAYLOAD="big.bin:8000000" launch.sh --latency-ms 100 --part-size 100000` | [pipeline](features/pipeline.md) |
 | `scripts/serve-auth.sh [run]` | `launch.sh --serve` | [serve-auth](features/serve-auth.md) |
+| `scripts/serve-https.sh [run]` | `launch.sh --serve` | [serve-https](features/serve-https.md) |
 | `scripts/serve-add.sh [run]` | `launch.sh --serve --serve-news` | [serve-add](features/serve-add.md) |
 | `scripts/serve-watch.sh [run]` | `launch.sh --serve --serve-news` | [serve-watch](features/serve-watch.md) |
 | `scripts/serve-passwords.sh [run]` | `FIXTURE=dod5-password-data launch.sh --serve --serve-news`, then again with `FIXTURE=dod5-password-headers` | [serve-passwords](features/serve-passwords.md) |

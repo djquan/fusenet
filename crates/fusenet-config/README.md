@@ -47,6 +47,7 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `url_base` | root | `/fusenet`: no `/` at the end, and its first segment is not one `RESERVED_URL_BASES` lists, nor a number |
 | `public_url` | none | `http` or `https`, no user name, query or fragment |
 | `data_dir` | the config file's directory | The database, stored NZBs and `secrets.toml` |
+| `tls_cert_file`, `tls_key_file` | none: plain HTTP | Built-in HTTPS. Both or neither. A PEM certificate chain with the server's own certificate first, and its private key (PKCS#8, SEC1 or PKCS#1). A relative path is relative to the config file |
 | `api_key`, `nzb_key`, `feed_key`, `prowlarr_api_key`, `password_hash` (each with `_env` and `_file`) | generated for the first three | `password_hash` must look like `pbkdf2-sha256$600000$<salt>$<hash>` |
 | `auth` | `required` | `required`, `local_bypass` or `external`. `external` needs `auth_header` and `trusted_proxies` |
 | `local_networks`, `trusted_proxies` | empty | Addresses or ranges like `192.168.1.0/24`, parsed over `std::net` |

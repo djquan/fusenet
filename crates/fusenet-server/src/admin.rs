@@ -14,6 +14,7 @@ use crate::http::auth::password;
 use crate::reload::{Reloaded, ask_to_reload};
 use crate::settings::{DEFAULT_LISTEN, first_run_text};
 use crate::store::recorded_listen;
+use crate::tls;
 
 /// Why a credential could not be changed.
 #[derive(Debug, thiserror::Error)]
@@ -76,16 +77,13 @@ fn change(
     let listen = recorded_listen(file.data_dir())
         .or(file.settings().web.listen)
         .unwrap_or(DEFAULT_LISTEN);
-    let url_base = file.settings().web.url_base.as_str().to_owned();
     // The key the running server knows now: the one that opens the reload, even when the change
     // is to that very key.
     let current = file.web_secret(WebSecret::ApiKey)?;
     let homes = file.store_secrets(vec![(which, value()?)])?;
     let home = homes.first().map_or(SecretHome::Config, |(_, home)| *home);
     let reloaded = match current {
-        Some(key) => {
-            ask_to_reload(listen, &url_base, key.expose()).map_err(|error| error.to_string())
-        }
+        Some(key) => reload(&file, listen, key.expose()),
         None => Ok(Reloaded::NotRunning),
     };
     Ok(Changed {
@@ -94,6 +92,20 @@ fn change(
         home,
         reloaded,
     })
+}
+
+/// Asks the server that runs on `file`'s settings to read them again. One that speaks HTTPS is
+/// trusted if it presents the certificate the file names.
+fn reload(file: &ConfigFile, listen: SocketAddr, key: &str) -> Result<Reloaded, String> {
+    let pin = match file.web_tls().map_err(|error| error.to_string())? {
+        Some(files) => tls::read_chain(&files.cert_file)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .next(),
+        None => None,
+    };
+    let url_base = file.settings().web.url_base.as_str();
+    ask_to_reload(listen, url_base, key, pin.as_ref()).map_err(|error| error.to_string())
 }
 
 /// Sets the UI password to `new`.

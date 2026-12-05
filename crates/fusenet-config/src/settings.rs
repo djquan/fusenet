@@ -233,6 +233,9 @@ pub struct Web {
     /// Where the database, the stored NZBs and `secrets.toml` live. The config file's
     /// directory when the file gives none.
     pub data_dir: Option<PathBuf>,
+    /// The certificate and key `fusenet serve` answers HTTPS with. Plain HTTP when the file names
+    /// none, which is what a reverse proxy in front of it wants.
+    pub tls: Option<WebTls>,
     /// The full API key.
     pub api_key: Option<SecretSource>,
     /// The key of SABnzbd's level 1.
@@ -253,6 +256,16 @@ pub struct Web {
     pub trusted_proxies: Vec<Cidr>,
     /// Names added to the `Host` allow-list.
     pub allowed_hosts: Vec<HostPattern>,
+}
+
+/// The files of the server's own HTTPS: a PEM certificate chain, and the private key of its first
+/// certificate. A relative path is relative to the config file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebTls {
+    /// `tls_cert_file`: the server's certificate first, then the intermediates that sign it.
+    pub cert_file: PathBuf,
+    /// `tls_key_file`: PKCS#8, SEC1 or PKCS#1, in PEM.
+    pub key_file: PathBuf,
 }
 
 impl Web {
