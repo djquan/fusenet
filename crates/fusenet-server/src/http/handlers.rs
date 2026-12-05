@@ -7,7 +7,8 @@ use axum::http::{HeaderValue, Response, StatusCode, header};
 use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
-use super::{login, minimal_sab, native, reply, setup};
+use super::sab::{self, Facts, StatusInput};
+use super::{login, measure, native, reply, setup};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -18,7 +19,7 @@ impl Handlers for AppState {
 
 async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
     match route {
-        Route::Sab => sab(&ctx),
+        Route::Sab | Route::SabNoMode => sab(ctx).await,
         Route::Setup => setup::handle(ctx).await,
         Route::Login => login::login(ctx).await,
         Route::Logout => login::logout(ctx).await,
@@ -34,12 +35,29 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
     }
 }
 
-fn sab(ctx: &Ctx) -> Response<Body> {
+/// Rows 1 and 4: the SABnzbd API. The mapping decides the key level, the refusal and the answer;
+/// this reads what it is given, and writes a refused key down.
+async fn sab(ctx: Ctx) -> Response<Body> {
     let params = &ctx.request.params;
     let presented = ctx.request.presented;
-    let mode = params.get("mode").unwrap_or("");
-    let response = minimal_sab::respond(&ctx.app, mode, params.get("key"), presented);
-    if response.status() == StatusCode::FORBIDDEN {
+    let status = if sab::needs_status(params, presented) {
+        measure::status(&ctx.app, &ctx.snap.dirs).await
+    } else {
+        StatusInput::default()
+    };
+    let startup = ctx.app.startup();
+    let facts = Facts {
+        settings: &ctx.snap.settings,
+        api_key: ctx.snap.keys.api_key(),
+        nzb_key: ctx.snap.keys.nzb_key(),
+        work_dir: &ctx.snap.dirs.work,
+        complete_dir: &ctx.snap.dirs.complete,
+        data_dir: &startup.data_dir,
+        config_file: &startup.config_path,
+        status: &status,
+    };
+    let answer = sab::answer(params, presented, &ctx.app, &facts);
+    if answer.status() == StatusCode::FORBIDDEN {
         ctx.app.refused(
             ctx.client.ip,
             match presented {
@@ -48,7 +66,7 @@ fn sab(ctx: &Ctx) -> Response<Body> {
             },
         );
     }
-    response
+    answer.into_response()
 }
 
 /// `/api/v1`, `/metrics` and the meta row: the full key, with 401 and no body for anyone else.

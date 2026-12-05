@@ -38,7 +38,7 @@ pub use job::{NewJob, StoredJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError};
 pub use meta::MetaKey;
 pub use nzb::StagedNzb;
-pub use session::SessionRow;
+pub use session::{SessionRow, WarningRow};
 
 use crate::domain::{NzoId, Timestamp};
 use files::Layout;
@@ -264,6 +264,14 @@ impl Store {
             reply,
         })
         .await
+    }
+
+    /// The newest `limit` rows of the `warning` table, oldest first.
+    pub async fn recent_warnings(&self, limit: u32) -> Result<Vec<WarningRow>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| session::recent_warnings(conn, limit))
+            .await
     }
 
     /// What the writer has done so far.

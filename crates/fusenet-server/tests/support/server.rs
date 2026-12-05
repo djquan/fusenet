@@ -78,7 +78,7 @@ pub struct Probe;
 
 fn family(route: Route) -> &'static str {
     match route {
-        Route::Sab => "sab",
+        Route::Sab | Route::SabNoMode => "sab",
         Route::AggregateViaApi | Route::Aggregate => "newznab-aggregate",
         Route::ProwlarrMeta => "prowlarr-meta",
         Route::Download(_) => "newznab-download",

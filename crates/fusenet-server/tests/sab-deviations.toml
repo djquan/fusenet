@@ -28,12 +28,12 @@ mismatches = ["$.fusenet_version: ExtraKey"]
 
 [[deviation]]
 fixture = "version_sabnzbd_prefix"
-reason = "SABnzbd 404s /sabnzbd/api unless url_base says so. fusenet answers it as it answers /api (plan, URL dispatch), so the mapping, which sees only the parameters, answers the version."
+reason = "SABnzbd 404s /sabnzbd/api unless its own url_base says so. fusenet's router answers it always, as it answers /api, because many installs and Dashy default to that prefix (plan, URL dispatch), so the answer is the version and not a 404 page. The mapping alone, which sees no path, answers the same."
 mismatches = ["status: Status", "content-type: ContentType"]
 
 [[deviation]]
 fixture = "err_hostname_check"
-reason = "The Host check is the auth layer's, and fusenet skips it for a request that carries a key (plan HP8). The mapping answers the queue request, which is not built yet, as not implemented."
+reason = "4.5.4 refuses an unknown Host with 403 even when the request carries the key. fusenet checks the Host only for a request whose address is its credential (plan HP8), so the key opens the request: mode=queue, which is not built yet, is answered as not implemented. The mapping alone, which sees no headers, answers the same."
 mismatches = ["status: Status", "content-type: ContentType"]
 
 [[deviation]]

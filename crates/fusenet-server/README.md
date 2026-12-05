@@ -46,7 +46,19 @@ Decisions the plan left open:
 
 ### Handing the SABnzbd API over
 
-`http/minimal_sab.rs` answers `mode=version` and `mode=auth` and the key check of every other mode, and says "not implemented" past it. It is a stand-in: `http/handlers.rs` calls `minimal_sab::respond(app, mode, key, presented)` in one place (`sab`). `http/sab/`'s mapping functions replace that call and the module, and take the key level from `Routed::presented`.
+`http/handlers.rs` sends rows 1 and 4 (`Route::Sab`, `Route::SabNoMode`) to `sab::answer(params, presented, app, facts)` and sends what it returns. The stand-in that answered `version` and `auth` there is gone. The handler builds the `Facts` from one `Snapshot`, so a reload in the middle of a request cannot mix two files:
+
+| `Facts` field | Comes from |
+| --- | --- |
+| `settings` | `Snapshot::settings` |
+| `api_key`, `nzb_key` | `Keys::api_key()` and `Keys::nzb_key()`, the keys as the settings resolve them (a key can live in an environment variable or a file) |
+| `work_dir`, `complete_dir` | `Snapshot::dirs`, absolute: `ConfigFile::work_dir()` (`~` expanded, the engine's default when the file has none, relative to the working directory) and `[downloads] complete_dir` (relative to the file), each falling back to the setup page's default under the data directory |
+| `data_dir`, `config_file` | `Startup` |
+| `status` | `http::measure::status`: the process's uptime from `Startup::started`, its pid, `paused` (always false until M3), `statvfs` of both folders on a blocking thread (the nearest folder above one that does not exist yet), and the newest 20 `warning` rows of the store (`Store::recent_warnings`), oldest first, each as `WARNING` with its `kind` as the origin |
+
+`sab::needs_status` says whether a request reads `status`, so only `fullstatus` and `status` with no action, from a caller the key check lets in, pay for the disk and the database. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`), as it was before the swap.
+
+Row 4, an `/api` request with parameters and no `mode` and no `t`, is `Route::SabNoMode`, so the key check applies to it: SABnzbd 4.5.4 gives a missing mode the level of a mode it does not know, the full key. A caller with no key gets `403 API Key Required`, a wrong key or the NZB or feed key `403 API Key Incorrect`, and the full key `{"status":false,"error":"not implemented"}`. The router answers only `GET /ping` itself.
 
 ## The HTTP layer
 
@@ -60,7 +72,7 @@ Decisions the plan left open:
 | `fusenet_config::UrlBase` | Validates `url_base`. Its reserved names are `RESERVED_URL_BASES`, and a test holds that list to the first segments of the router's table |
 | `http::body::ApiReader`, `StagedFile` | The body rule. A file part streams to a file of mode 0600 in the upload directory, synced, and is removed when its `StagedFile` drops unless a handler calls `keep` |
 
-The router answers two things itself: `GET /ping`, and row 4 (an `/api` request with no `mode` and no `t`, which SABnzbd 4.5.4 answers with `{"status":false,"error":"not implemented"}`). Everything else goes to `Handlers::handle`.
+The router answers one thing itself, `GET /ping`. Everything else goes to `Handlers::handle`, row 4 (`Route::SabNoMode`) included.
 
 ## Limits the loop and the rule enforce
 
@@ -82,7 +94,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 - `tests/routes.rs` pins every row of the table and the order they match in, with no base, with a base, and with a base a proxy strips. It routes the 150 recorded SABnzbd requests and the 19 entries of the client request corpus (`tests/client-requests/`, each with a citation from the client's source).
 - `tests/body.rs` pushes 50 MiB bodies of every shape through the rule and checks the answer, the bytes the server read from the socket (under 128 KiB when it refuses), and that no staged file is left. It also covers where a key has to be, the four slots, and the stall clock.
 - `tests/memory.rs` reads the peak resident set: a 50 MiB file part streams in a few MiB, an endless part header is not held, and with the pre-key cap off it is.
-- `tests/sab_conformance.rs` replays the 28 recorded requests whose mode is built (`version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status`, and every `err_*`) through `sab::answer`: 16 match their recording, and 12 deviate, each listed with its reason in `tests/sab-deviations.toml`. A deviation with no reason, or one that no longer deviates, fails the suite.
+- `tests/sab_conformance.rs` replays the 28 recorded requests whose mode is built (`version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status`, and every `err_*`) through `sab::answer`: 16 match their recording, and 12 deviate, each listed with its reason in `tests/sab-deviations.toml`. A deviation with no reason, or one that no longer deviates, fails the suite. `tests/support/replay.rs` holds the picking and the judging, and `fusenet-cli/tests/sab_conformance.rs` runs the same 28 against a real `fusenet serve` over HTTP, with the same file: the same 16 match and the same 12 deviate. That includes `version_sabnzbd_prefix` (the router answers `/sabnzbd/api` where 4.5.4 404s) and `err_hostname_check` (a request with a key is not checked for its `Host`), which are deliberate differences of the router and the auth layer, so they stay.
 - `tests/sab_access.rs`, `tests/sab_answers.rs` and `tests/sab_format.rs` hold the level of every mode of 4.5.4's `_api_table`, the `(access, credential)` grid with the feed key, each refusal and error body, the values of every M2 answer, that a secret is absent for every credential but the full key, and the formatters against numbers 4.5.4's own functions printed.
 - `tests/shape.rs` and `tests/harness.rs` test the harness itself. The shape comparator (`tests/support/shape.rs`) is what the SABnzbd conformance tests will use: 150 of 150 recorded answers match themselves, and no single mutation that changes a type tree gets by.
 - `tests/config_writer.rs` runs the config writer against real files, a store and the live settings: 32 concurrent edits all land with the comments kept, an invalid edit changes nothing, a file changed behind its back is refused until reloaded, a key or password change ends the sessions, and the first enabled server builds the engine.
@@ -96,11 +108,11 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 
 | Item | Role |
 | --- | --- |
-| `sab::answer(params, presented, credentials, facts) -> SabAnswer` | The whole of it for the handler behind row 1: key check, then `output=xml` (refused until M11), then the mode. `SabAnswer::into_response()` adds the headers SABnzbd sends |
+| `sab::answer(params, presented, credentials, facts) -> SabAnswer` | The whole of it for the handler behind rows 1 and 4: key check, then `output=xml` (refused until M11), then the mode. `SabAnswer::into_response()` adds the headers SABnzbd sends |
 | `SabParams`, `Output` | Mode, name, output and flags as `api.py` reads them. Only `output=xml` is XML; `text` is JSON |
 | `required_access(mode)`, `authorize(access, presented)` | The level table as data: `version` and `auth` need no key, `addfile`, `addurl` and `addlocalfile` take the NZB key, and every other mode, a mode 4.5.4 lacks included, needs the full key. A missing key is `Denial::Required`, anything else that does not open the mode (the NZB key on a full mode, the feed key) is `Incorrect`. Both are 403, `text/html`, a plain body |
 | `SabRequest::parse` | The typed request. `status` with any action but the five orphan and server ones is `fullstatus`. A queue priority that is not an integer is `expects integer value` before any job is read |
-| `Facts` | The settings, the two keys resolved (the settings hold where a secret comes from, not its value), the absolute work and complete directories, and a `StatusInput` of uptime, pid, pause, the two disks and the warnings |
+| `Facts` | The settings, the two keys resolved (the settings hold where a secret comes from, not its value), the absolute work and complete directories, and a `StatusInput` of uptime, pid, pause, the two disks and the warnings. `http/handlers.rs` builds it ([Handing the SABnzbd API over](#handing-the-sabnzbd-api-over)) |
 | `config::get_config`, `config::get_cats`, `status::full_status` | One answer each, with the credential's `KeyLevel`: `api_key`, `nzb_key`, `fullstatus.apikey` and a server's password are in an answer only for the full key, and a password is `**********`, or empty when there is none |
 | `format::{units, units_b, gib2, age}` | `to_units`, `"%.2f"` of GiB and `calc_age`, as `sabnzbd.misc` writes them |
 
@@ -142,6 +154,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::delete_meta(key)` | Removes a `meta` key |
 | `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |
 | `Store::add_warning(at, kind, text)` | A row of the `warning` table |
+| `Store::recent_warnings(limit)` | The newest `limit` rows of it, oldest first, as `WarningRow` |
 | `Store::nzb_path(&JobId)` | Where the NZB of a job is |
 | `Store::stats()` | Transactions and commands the writer has run |
 | `Store::shutdown()` | Commits what was sent before it, closes the database, releases the lock, answers. Later writes get `StoreError::Closed` |

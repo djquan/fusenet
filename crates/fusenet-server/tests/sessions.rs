@@ -140,6 +140,39 @@ async fn a_warning_is_a_row_with_its_time_kind_and_text() {
 }
 
 #[tokio::test]
+async fn the_newest_warnings_are_read_back_oldest_first_and_at_most_the_limit() {
+    let dir = TempDir::new("recent-warnings");
+    let store = open(&dir);
+    assert_eq!(store.recent_warnings(20).await.unwrap(), []);
+    for n in 1..=5 {
+        store
+            .add_warning(
+                at(100 + n),
+                if n % 2 == 0 { "disk" } else { "auth" },
+                &format!("w{n}"),
+            )
+            .await
+            .unwrap();
+    }
+    let rows = store.recent_warnings(3).await.unwrap();
+    let seen: Vec<(i64, &str, &str)> = rows
+        .iter()
+        .map(|row| (row.at.secs(), row.kind.as_str(), row.text.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (103, "auth", "w3"),
+            (104, "disk", "w4"),
+            (105, "auth", "w5")
+        ]
+    );
+    assert_eq!(store.recent_warnings(20).await.unwrap().len(), 5);
+    assert_eq!(store.recent_warnings(0).await.unwrap(), []);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn the_session_table_holds_hashes_and_no_token() {
     let dir = TempDir::new("session-bytes");
     let store = open(&dir);

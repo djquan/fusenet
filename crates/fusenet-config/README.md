@@ -11,6 +11,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | `Env` | Where the file is and what `~` means: `Env::from_process()`, or `Env::fixed(..)` for a test. `Env::config_path(flag)` is the path rule: `--config`, then `FUSENET_CONFIG`, then `$XDG_CONFIG_HOME/fusenet/config.toml`, then `~/.config/fusenet/config.toml` |
 | `ConfigFile::open(path, env)` | Reads the file and `<data_dir>/secrets.toml`, checks them, and remembers what it read |
 | `ConfigFile::engine_config()` | The engine's `Config` from the enabled servers, with passwords read and CA files loaded, and which `[[server]]` each engine server is |
+| `ConfigFile::work_dir()` | Where jobs in progress live, as the engine would use it: `work_dir` with `~` expanded, else the default under the state directory. Works before any server exists |
 | `ConfigFile::web_secret(WebSecret)` | A `[web]` key: `config.toml` first, then its `_env` or `_file` source, then `secrets.toml` |
 | `ConfigFile::secret(at, key, source)` | A server, indexer or app secret. A source that gives nothing is an error here |
 | `ConfigFile::edit(\|doc\| ..)` | Changes the file through a `toml_edit` document. The result goes through `Settings::parse` before anything is written |

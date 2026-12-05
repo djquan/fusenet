@@ -86,6 +86,40 @@ fn default_folders_under(downloads: &Path, data_dir: &Path) -> (PathBuf, PathBuf
     }
 }
 
+/// The folders of the downloader, as the absolute paths the SABnzbd API reports them as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dirs {
+    /// `work_dir`, where jobs in progress live.
+    pub work: PathBuf,
+    /// `[downloads] complete_dir`, where finished jobs go.
+    pub complete: PathBuf,
+}
+
+impl Dirs {
+    /// What `file` says. A folder it leaves out, or one that cannot be worked out, is the
+    /// setup page's default under the data directory, so the API always has a path to name.
+    fn read(file: &ConfigFile) -> Self {
+        let (default_work, default_complete) = default_folders(file.data_dir());
+        let work = file.work_dir().unwrap_or(default_work);
+        let complete = file
+            .settings()
+            .downloads
+            .complete_dir
+            .as_deref()
+            .and_then(|dir| file.path_in_file(dir).ok())
+            .unwrap_or(default_complete);
+        Self {
+            work: absolute(work),
+            complete: absolute(complete),
+        }
+    }
+}
+
+/// `path` from the working directory, which an unreadable working directory leaves as it was.
+fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 /// Everything a request needs of the settings, resolved once when the file is read: the secrets
 /// are read from wherever their sources put them, and the `Host` allow-list is built.
 #[derive(Debug)]
@@ -98,6 +132,8 @@ pub struct Snapshot {
     pub password_hash: Option<Secret>,
     /// The names a request may be addressed to when its address is what lets it in.
     pub hosts: HostPolicy,
+    /// Where jobs in progress and finished jobs are.
+    pub dirs: Dirs,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
 }
@@ -123,6 +159,7 @@ impl Snapshot {
                 .map(|app| app.fusenet_url.host().to_owned()),
         );
         let hosts = HostPolicy::new(names, &settings.web.allowed_hosts);
+        let dirs = Dirs::read(file);
         let mut digest = Sha256::new();
         for secret in keys.secrets().chain(password_hash.as_ref()) {
             digest.update(secret.expose().len().to_le_bytes());
@@ -133,6 +170,7 @@ impl Snapshot {
             keys,
             password_hash,
             hosts,
+            dirs,
             credentials: digest.finalize().into(),
         })
     }
@@ -460,6 +498,42 @@ mod tests {
         assert_eq!(settings.web.listen, Some(listen));
         assert!(settings.servers.is_empty());
         assert_eq!(DEFAULT_LISTEN.to_string(), "0.0.0.0:7272");
+    }
+
+    fn dirs_of(dir: &crate::store::testing::TempDir, text: &str) -> Dirs {
+        let path = dir.path().join("conf/config.toml");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let env = fusenet_config::Env::fixed(Some(dir.path().join("home")), None, None);
+        Dirs::read(&ConfigFile::open(path, env).unwrap())
+    }
+
+    #[test]
+    fn the_two_folders_are_absolute_and_come_from_the_file_or_from_the_setup_default() {
+        let dir = crate::store::testing::TempDir::new("dirs");
+        let conf = dir.path().join("conf");
+        let home = dir.path().join("home");
+        let named = dirs_of(
+            &dir,
+            "work_dir = \"~/work\"\n[downloads]\ncomplete_dir = \"/srv/done\"\n",
+        );
+        assert_eq!(named.work, home.join("work"));
+        assert_eq!(named.complete, PathBuf::from("/srv/done"));
+        let relative = dirs_of(&dir, "[downloads]\ncomplete_dir = \"done\"\n");
+        assert_eq!(
+            relative.complete,
+            conf.join("done"),
+            "relative to the file, as every path of the file is"
+        );
+        assert_eq!(relative.work, home.join(".local/state/fusenet/work"));
+        let neither = dirs_of(&dir, "");
+        let (_, complete) = default_folders(&conf);
+        assert_eq!(neither.complete, complete);
+        let cwd = dirs_of(&dir, "work_dir = \"jobs\"\n");
+        assert!(
+            cwd.work.is_absolute() && cwd.work.ends_with("jobs"),
+            "{cwd:?}"
+        );
     }
 
     #[test]

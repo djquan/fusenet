@@ -57,8 +57,7 @@ impl IndexerId {
 }
 
 /// The handler family a request reached, with the number of the table row that sent it there.
-/// Row 4 (SABnzbd's "not implemented") and row 9 (`/ping`) are answered by the router and never
-/// reach a handler.
+/// Row 9 (`/ping`) is answered by the router and never reaches a handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
     /// Row 1: `/api` or `/sabnzbd/api` with a `mode`.
@@ -68,6 +67,9 @@ pub enum Route {
     /// Row 3: `/api` with an `X-Api-Key` or no parameters at all: Prowlarr's
     /// `{"current":"v1","deprecated":[]}`.
     ProwlarrMeta,
+    /// Row 4: `/api` with parameters and no `mode` and no `t`. SABnzbd's too, because 4.5.4 gives
+    /// a missing mode the level of a mode it does not know: the full key.
+    SabNoMode,
     /// Row 5: `GET /newznab/api`.
     Aggregate,
     /// Row 6: the NZB download proxy, at `/{id}/download` or `/api/v1/indexer/{id}/download`.
@@ -99,6 +101,7 @@ impl Route {
             Self::Sab => 1,
             Self::AggregateViaApi => 2,
             Self::ProwlarrMeta => 3,
+            Self::SabNoMode => 4,
             Self::Aggregate => 5,
             Self::Download(_) => 6,
             Self::Indexer(_) => 7,
@@ -364,11 +367,11 @@ pub enum ApiRow {
     Sab,
     Aggregate,
     ProwlarrMeta,
-    SabNotImplemented,
+    SabNoMode,
 }
 
 /// Rows 1 to 4 on the merged parameters: `mode`, else `t`, else an `X-Api-Key` header or no
-/// parameters at all, else SABnzbd's "not implemented". A key is present when it is in the set,
+/// parameters at all, else SABnzbd with no mode. A key is present when it is in the set,
 /// whatever its value.
 pub fn pick_row(params: &Params, has_x_api_key: bool) -> ApiRow {
     if params.has("mode") {
@@ -378,7 +381,7 @@ pub fn pick_row(params: &Params, has_x_api_key: bool) -> ApiRow {
     } else if has_x_api_key || params.is_empty() {
         ApiRow::ProwlarrMeta
     } else {
-        ApiRow::SabNotImplemented
+        ApiRow::SabNoMode
     }
 }
 
@@ -504,12 +507,7 @@ impl<H: Handlers> Router<H> {
                     ApiRow::Sab => Route::Sab,
                     ApiRow::Aggregate => Route::AggregateViaApi,
                     ApiRow::ProwlarrMeta => Route::ProwlarrMeta,
-                    ApiRow::SabNotImplemented => {
-                        return json(
-                            StatusCode::OK,
-                            r#"{"status":false,"error":"not implemented"}"#,
-                        );
-                    }
+                    ApiRow::SabNoMode => Route::SabNoMode,
                 };
                 (
                     route,
@@ -728,6 +726,7 @@ mod tests {
             (Route::Sab, 1),
             (Route::AggregateViaApi, 2),
             (Route::ProwlarrMeta, 3),
+            (Route::SabNoMode, 4),
             (Route::Aggregate, 5),
             (Route::Download(id(1)), 6),
             (Route::Indexer(id(1)), 7),
@@ -758,7 +757,7 @@ mod tests {
         assert_eq!(pick(Some(""), false), ApiRow::ProwlarrMeta);
         assert_eq!(pick(None, false), ApiRow::ProwlarrMeta);
         assert_eq!(pick(Some("apikey=k"), true), ApiRow::ProwlarrMeta);
-        assert_eq!(pick(Some("apikey=k"), false), ApiRow::SabNotImplemented);
-        assert_eq!(pick(Some("output=json"), false), ApiRow::SabNotImplemented);
+        assert_eq!(pick(Some("apikey=k"), false), ApiRow::SabNoMode);
+        assert_eq!(pick(Some("output=json"), false), ApiRow::SabNoMode);
     }
 }

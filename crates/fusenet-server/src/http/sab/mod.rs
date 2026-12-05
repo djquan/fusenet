@@ -14,9 +14,9 @@
 //!                                       SabAnswer: status, content type, JSON bytes
 //! ```
 //!
-//! [`answer`] runs the whole of it. The handler behind row 1 of the router calls it with the
-//! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
-//! app state, and sends [`SabAnswer::into_response`].
+//! [`answer`] runs the whole of it. The handler behind rows 1 and 4 of the router calls it with
+//! the request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from
+//! the app state, and sends [`SabAnswer::into_response`].
 
 pub mod config;
 pub mod format;
@@ -67,7 +67,17 @@ pub struct Facts<'a> {
     pub status: &'a StatusInput,
 }
 
-/// The answer to a request to `/api` that reached row 1 of the router.
+/// Whether [`answer`] reads the measured [`StatusInput`] for this request: `fullstatus`, and
+/// `status` with no action, for a caller the key check lets in. A handler measures the disks and
+/// the warnings only then, so a poll of `version` and a flood of refused keys cost no reads.
+pub fn needs_status(params: &Params, presented: Presented) -> bool {
+    let params = SabParams::new(params);
+    authorize(required_access(params.mode()), presented).is_ok()
+        && params.output() == Output::Json
+        && matches!(SabRequest::parse(&params), SabRequest::FullStatus { .. })
+}
+
+/// The answer to a request to `/api` that reached row 1 or row 4 of the router.
 ///
 /// A mode this build does not know has the full key's level, so only the full key is told it is
 /// not implemented. `output=xml` is refused after the key check and before the mode runs.
