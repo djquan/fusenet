@@ -42,3 +42,35 @@ impl Clock {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_manual_clock_stands_still_until_it_is_moved() {
+        let clock = Clock::manual();
+        let start = clock.now().secs();
+        std::thread::sleep(Duration::from_millis(1_100));
+        assert_eq!(
+            clock.now().secs(),
+            start,
+            "a second of real time does not move it"
+        );
+        clock.clone().advance(86_399);
+        assert_eq!(
+            clock.now().secs(),
+            start + 86_399,
+            "a clone moves it for every holder"
+        );
+    }
+
+    #[test]
+    fn the_system_clock_ignores_advance() {
+        let clock = Clock::system();
+        clock.advance(86_400);
+        assert!(clock.now().secs() <= Timestamp::now().secs());
+    }
+}
