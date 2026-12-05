@@ -15,7 +15,8 @@
 //   scheme light|dark             prefers-color-scheme
 //   throttle rate                 CPU throttling, 1 for none
 //   trace                         starts a DevTools trace
-//   traceEnd seconds              ends it, and answers the numbers of the last `seconds` of it
+//   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
+//                                 seconds in (1 by default)
 //   screenshot path               writes a PNG
 //   problems                      the CSP violations, script errors and console errors since the
 //                                 last call, and clears them
@@ -114,13 +115,13 @@ const commands = {
     trace = { events, done };
     return true;
   },
-  async traceEnd({ seconds }) {
+  async traceEnd({ seconds, skip = 1 }) {
     if (!trace) throw new Error('no trace was started');
     await send('Tracing.end');
     await trace.done;
     const { events } = trace;
     trace = null;
-    return analyze(events, { skipUs: 1_000_000, windowUs: (seconds - 1) * 1e6 });
+    return analyze(events, { skipUs: skip * 1e6, windowUs: seconds * 1e6 });
   },
   screenshot: async ({ path }) => {
     const shot = await send('Page.captureScreenshot', { format: 'png' });

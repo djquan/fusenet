@@ -34,7 +34,24 @@ export function analyze(events, { skipUs = 1_000_000, windowUs = 30_000_000 } = 
   }
   const busy = tasks.reduce((sum, t) => sum + t.ms, 0);
   const max = (xs) => (xs.length ? Math.max(...xs) : 0);
+
+  // What a task over the budget spent its time on: the longest events inside it, by name. A task
+  // that is mostly a V8 garbage collection is the browser's housekeeping, which a page of this
+  // many elements pays whatever it does; it is told apart, and counted apart.
+  const onMain = events.filter((e) => e.ph === 'X' && e.pid === main.pid && e.tid === main.tid && e.name !== 'RunTask');
+  const over = tasks.filter((t) => t.ms > 16.7).map((t) => {
+    const inside = onMain.filter((e) => e.ts >= t.ts && e.ts < t.ts + t.ms * 1000);
+    const byName = new Map();
+    for (const e of inside) byName.set(e.name, (byName.get(e.name) ?? 0) + e.dur / 1000);
+    const top = [...byName.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([name, ms]) => `${name} ${ms.toFixed(1)}`);
+    const gcMs = (byName.get('MajorGC') ?? 0) + (byName.get('MinorGC') ?? 0);
+    return { atSeconds: (t.ts - from) / 1e6, ms: t.ms, garbageCollection: gcMs >= 0.6 * t.ms, top };
+  });
+  const long = over.slice(0, 5);
   return {
+    long,
+    overBudget: over.filter((t) => !t.garbageCollection).length,
+    overBudgetGarbageCollection: over.filter((t) => t.garbageCollection).length,
     windowSeconds: windowUs / 1e6,
     tasks: {
       n: tasks.length,

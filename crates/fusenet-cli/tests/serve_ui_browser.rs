@@ -13,14 +13,14 @@ mod support;
 
 use std::time::Duration;
 
-use fusenet_testserver::Release;
+use fusenet_testserver::{Faults, Release};
 use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
 use support::sab::nzb;
 use support::serve::{Opts, Req, Serve};
-use support::stack::Stack;
+use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
 
 /// Every kind of hostile text a name can hold: an element with a handler, a script, markup that
@@ -313,7 +313,7 @@ async fn hostile_names_from_an_nzb_and_from_an_indexer_are_text_in_the_dom_on_ev
     }
     // The same names in the answer of a button.
     browser
-        .click(&format!("#job-{one} button[hx-post$='/resume']"))
+        .click(&format!("#job-{one} button[data-post$='/resume']"))
         .await;
     browser
         .wait_for(
@@ -326,6 +326,66 @@ async fn hostile_names_from_an_nzb_and_from_an_indexer_are_text_in_the_dom_on_ev
         .await;
     assert_text_only(&dom(&browser).await, "after a button replaced a row");
     browser.assert_clean("the hostile queue").await;
+}
+
+#[tokio::test]
+async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "browser-progress",
+        Make {
+            files: vec![("a.bin", 1_000_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Alpha").await;
+    stack
+        .until(&id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    let row = row_of(&id);
+    let read_expr = format!(
+        "JSON.stringify({{ bar: {row}.querySelector('progress').value, pct: {row}.querySelector('[data-f=pct]').textContent, \
+         done: {row}.querySelector('[data-f=done]').textContent, speed: {row}.querySelector('[data-f=speed]').textContent, \
+         eta: {row}.querySelector('[data-f=eta]').textContent, header: document.querySelector('#queue-readouts [data-f=speed]').textContent, \
+         status: {row}.querySelector('[data-f=status]').textContent }})"
+    );
+    let parse = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
+    let first = parse(browser.eval(&read_expr).await);
+    // Wait for the numbers to move: the bar, its text, and the speed readout, from the stream.
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('progress').value > {}", first["bar"]),
+            20,
+        )
+        .await;
+    let later = parse(browser.eval(&read_expr).await);
+    assert_eq!(later["status"], "Downloading", "{later}");
+    assert!(
+        later["bar"].as_u64() > first["bar"].as_u64(),
+        "{first} then {later}"
+    );
+    assert!(later["pct"].as_str().unwrap().ends_with('%'), "{later}");
+    assert_ne!(later["pct"], first["pct"], "{first} then {later}");
+    assert!(later["speed"].as_str().unwrap().ends_with("/s"), "{later}");
+    assert!(later["eta"].as_str().unwrap().contains(':'), "{later}");
+    assert!(later["header"].as_str().unwrap().ends_with("/s"), "{later}");
+    assert_ne!(later["header"], "0 B/s", "{later}");
+    browser.assert_clean("a page with a job that moves").await;
 }
 
 #[tokio::test]
@@ -366,24 +426,22 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
     };
 
     browser
-        .click(&format!("#job-{b} button[hx-post$='/pause']"))
+        .click(&format!("#job-{b} button[data-post$='/pause']"))
         .await;
     browser
         .wait_for(&format!("{} === 'Paused'", text(&b, "status")), 10)
         .await;
     assert_eq!(status_of(b.clone()).await.as_deref(), Some("Paused"));
     browser
-        .click(&format!("#job-{b} button[hx-post$='/resume']"))
+        .click(&format!("#job-{b} button[data-post$='/resume']"))
         .await;
     browser
         .wait_for(&format!("{} === 'Queued'", text(&b, "status")), 10)
         .await;
 
+    browser.click(&format!("#job-{c} button[data-menu]")).await;
     browser
-        .click(&format!("#job-{c} details.menu summary"))
-        .await;
-    browser
-        .click(&format!("#job-{c} button[hx-post$='/priority/1']"))
+        .click("#row-menu button[data-act='priority/1']")
         .await;
     browser
         .wait_for(&format!("{} === 'High'", text(&c, "priority")), 10)
@@ -395,11 +453,9 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         )
         .await;
 
+    browser.click(&format!("#job-{a} button[data-menu]")).await;
     browser
-        .click(&format!("#job-{a} details.menu summary"))
-        .await;
-    browser
-        .click(&format!("#job-{a} button[hx-post$='/move/last']"))
+        .click("#row-menu button[data-act='move/last']")
         .await;
     browser
         .wait_for(
@@ -464,11 +520,9 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
     assert_eq!(refused, true);
 
     // Deleting asks first, and the browser here says yes.
+    browser.click(&format!("#job-{b} button[data-menu]")).await;
     browser
-        .click(&format!("#job-{b} details.menu summary"))
-        .await;
-    browser
-        .click(&format!("#job-{b} button[hx-post$='/delete/files']"))
+        .click("#row-menu button[data-act='delete/files']")
         .await;
     browser
         .wait_for(&format!("{} === null", row_of(&b)), 10)
