@@ -150,6 +150,107 @@ fusenet download --config /tmp/fusenet-try/config.toml -o /tmp/fusenet-try/out /
 
 The file lands in `/tmp/fusenet-try/out/demo/demo.bin`. `cargo run -p fusenet-testserver --example serve` with no arguments lists the server's options, such as `--dir` to serve real files and `--missing` to make an article disappear.
 
+## Running `fusenet serve`
+
+`fusenet serve` is one process with nothing else to run beside it. However you start it, the first start makes `config.toml` (mode 0600, in a directory of mode 0700) with its API keys, and prints a setup token on its output: in `docker logs`, in `journalctl -u fusenet`, or on the terminal. Open the address it prints, enter the token, set a password and add your news server. The engine starts when the server is saved, with no restart. [`packaging/README.md`](packaging/README.md) has the details of each way, and says what is tested.
+
+### Docker
+
+No image is published yet. Build it from a clone (the build takes a few minutes and needs no Rust on the host), then run it:
+
+```sh
+docker build -t fusenet .
+docker run -d --name fusenet --restart unless-stopped \
+  -p 7272:7272 --ulimit nofile=65536:65536 \
+  -v fusenet-config:/config -v /srv/downloads:/downloads \
+  fusenet
+docker logs fusenet        # the setup token, once
+```
+
+Or with Compose:
+
+```yaml
+services:
+  fusenet:
+    image: fusenet
+    restart: unless-stopped
+    ports: ["7272:7272"]
+    ulimits: { nofile: { soft: 65536, hard: 65536 } }
+    volumes:
+      - fusenet-config:/config
+      - /srv/downloads:/downloads
+volumes:
+  fusenet-config:
+```
+
+- The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`.
+- The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
+- A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
+- `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
+- `docker stop` sends SIGTERM, and the server stops its listener, hands its jobs back to the queue and exits 0 within its 8 s engine deadline. Docker's default 10 s wait is enough.
+
+### Unraid
+
+[`packaging/unraid/fusenet.xml`](packaging/unraid/fusenet.xml) is a template for the Docker tab: copy it to `/boot/config/plugins/dockerMan/templates-user/` and use **Add Container**. It maps `/mnt/user/appdata/fusenet` to `/config` and `/mnt/user/downloads` to `/downloads`, and runs the container as `nobody:users` (`--user 99:100`) so the folders it makes belong to the user your other containers use, with the open-file limit raised. The template's image is `ghcr.io/djquan/fusenet:latest`, which nothing pushes yet: until it exists, `docker build -t fusenet .` on the server and set the **Repository** field to `fusenet`.
+
+### systemd
+
+```sh
+cargo build --release -p fusenet-cli
+sudo install -m 0755 target/release/fusenet /usr/local/bin/fusenet
+sudo install -m 0644 packaging/systemd/sysusers.conf /usr/lib/sysusers.d/fusenet.conf
+sudo systemd-sysusers
+sudo install -m 0644 packaging/systemd/fusenet.service /etc/systemd/system/fusenet.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now fusenet
+journalctl -u fusenet | grep -A1 'first run'      # the address and the setup token
+```
+
+The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536` and `ProtectSystem=strict`. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again.
+
+### Behind a reverse proxy
+
+This is the default way to reach it from outside the house: the proxy holds the certificate, and `fusenet serve` speaks plain HTTP on a port that only the proxy reaches. Three settings under `[web]` tell fusenet about the proxy:
+
+```toml
+[web]
+trusted_proxies = ["192.168.1.5"]            # the proxy's own address, never a whole Docker range
+public_url = "https://fusenet.example.com"   # links it writes name this; its host is allowed
+# url_base = "/fusenet"                      # only if the proxy serves it under a path
+```
+
+`trusted_proxies` is the one that matters: `X-Forwarded-For`, `X-Forwarded-Proto` and the other forwarded headers are believed only from those peers, and a request that carries one is never "local" for `auth = "local_bypass"`. `X-Forwarded-Proto: https` makes the session cookie `Secure`. Before a password is set the server refuses a `Host` that is not an address, a name with no dot or one it was told of, so `public_url` (or `allowed_hosts`) has to name the proxy's host for `/setup` to open through it.
+
+Caddy needs one line, `fusenet.example.com { reverse_proxy 127.0.0.1:7272 }`. nginx needs the headers, no buffering (the UI streams events) and room for an NZB upload (the server accepts file parts up to 100 MiB):
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:7272;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_buffering off;
+    client_max_body_size 100m;
+}
+```
+
+Sonarr, Radarr and Prowlarr in the same Docker network reach it by container name (`http://fusenet:7272`), with its API key, and need no proxy at all.
+
+### Built-in HTTPS
+
+For a server that is reached directly, `fusenet serve` can hold the certificate itself. Give it a PEM certificate chain (its own certificate first) and the private key (PKCS#8, SEC1 or PKCS#1), as a Let's Encrypt client writes them, under `[web]`:
+
+```toml
+[web]
+tls_cert_file = "fullchain.pem"      # relative to this file, or an absolute path
+tls_key_file = "privkey.pem"         # chmod 600; fusenet warns if other users can read it
+```
+
+Both or neither. The listener then answers HTTPS only (HTTP/1.1; a browser that offers h2 is answered in 1.1), the session cookie is `Secure`, and the first-run line names an `https://` address. A pair that cannot be used (a missing file, no certificate or key in it, a key that is another certificate's) stops the start with exit code 2 and a message that names the setting and the file. The files are read at start, so a renewed certificate takes a restart: `systemctl restart fusenet`, `docker restart fusenet`, or a `--deploy-hook` of your ACME client that does either. To listen on port 443 under systemd, add `AmbientCapabilities=CAP_NET_BIND_SERVICE` and `CapabilityBoundingSet=CAP_NET_BIND_SERVICE` in a drop-in and `listen = "0.0.0.0:443"`.
+
+`fusenet auth` and `fusenet health` still reach the server by its loopback address. They trust the first certificate of `tls_cert_file`, whatever name it is for, and nothing else.
+
 ## Performance
 
 On a Framework 13 laptop (AMD Ryzen AI 9 HX 370, NVMe, Ubuntu 26.04), fusenet finished each of four test posts faster than SABnzbd 4.5.4 and NZBGet 26.3, with less CPU time and less peak memory. Each figure is the median of 5 runs, with 20 connections:
@@ -186,6 +287,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 - [`AGENTS.md`](AGENTS.md): how to work in this repository (layout, rules, tests, commits).
 - [`docs/benchmarks.md`](docs/benchmarks.md): benchmark method and results.
 - [`docs/web-server/plan.md`](docs/web-server/plan.md): the plan for `fusenet serve`.
+- [`packaging/README.md`](packaging/README.md): the Docker image, the Unraid template, the systemd unit, and the test that runs the image.
 - [`fixtures/README.md`](fixtures/README.md): where every test fixture comes from.
 - [`fuzz/README.md`](fuzz/README.md): the fuzz targets.
 

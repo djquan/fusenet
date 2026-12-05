@@ -1,0 +1,54 @@
+[Unit]
+Description=fusenet, a usenet downloader that speaks the SABnzbd and Prowlarr APIs
+Documentation=https://github.com/djquan/fusenet/blob/main/packaging/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fusenet
+Group=fusenet
+ExecStart=/usr/local/bin/fusenet serve --config /var/lib/fusenet/config.toml
+# SIGHUP reads the config file again, as `fusenet auth` asks a running server to.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# A stop is graceful (the engine gets 8 s, the followers 5 s more), so 30 s is more than it needs.
+TimeoutStopSec=30
+
+# /var/lib/fusenet, made on first start, owned by the user above and mode 0700. It holds the
+# config file, the database, the stored NZBs and the log. ProtectSystem=strict makes everything
+# else read-only, so the downloads folders need ReadWritePaths (a drop-in: `systemctl edit fusenet`).
+StateDirectory=fusenet
+StateDirectoryMode=0700
+# fusenet serve keeps up to 256 connections and a job's articles open, and warns below 4096.
+LimitNOFILE=65536
+
+# Hardening that leaves the server whole. MemoryDenyWriteExecute and a narrower SystemCallFilter
+# are left off because post-processing scripts (M11) run as children of the server and inherit them.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+# The folders a download is written to. Edit them to yours, or put them in a drop-in.
+ReadWritePaths=-/srv/downloads
+
+[Install]
+WantedBy=multi-user.target
