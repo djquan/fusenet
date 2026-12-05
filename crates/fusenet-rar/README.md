@@ -5,9 +5,9 @@ A RAR reader and decompressor in pure Rust: RAR 5.0 and RAR 4 (2.9 and 3.x) cont
 What it decodes:
 
 - RAR 5.0: stored entries, methods 1 to 5 (LZ with Huffman coding), the delta, x86 and ARM filters, solid archives, and AES-256 encrypted data and headers. Each entry's CRC32 or BLAKE2sp is checked.
-- RAR 2.9 and 3.x: LZ and PPMd blocks with the standard filters.
+- RAR 2.9 and 3.x: LZ and PPMd blocks with the delta, E8, E8E9, RGB and audio filters.
 
-What it refuses with `RarError::UnsupportedArchive`: RAR 4 encryption, the RAR 1.5 and 2.0 methods, RAR 4 filter programs other than the standard ones, symbolic and hard links, and dictionaries above the cap. It does not read 7z or zip, and it does not create archives.
+What it refuses with `RarError::UnsupportedArchive`: RAR 4 encryption, the RAR 1.5 and 2.0 methods, RAR 4 filter programs other than those five (the Itanium filter among them), symbolic and hard links, and dictionaries above the cap. It does not read 7z or zip, and it does not create archives.
 
 ## Entry points
 
