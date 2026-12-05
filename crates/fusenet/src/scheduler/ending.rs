@@ -163,29 +163,60 @@ impl Scheduler {
                 Err(JobError::Cancelled)
             }
             Stop::Interrupted => {
-                self.keep_for_resume().await;
+                self.keep_for_resume(false).await;
                 self.settle(JobState::Cancelled);
                 Err(JobError::Interrupted {
                     work_dir: self.job.work.root.clone(),
                 })
             }
             Stop::Failed(error) => {
-                self.keep_for_resume().await;
+                self.keep_for_resume(true).await;
                 self.settle(JobState::Failed);
-                Err(error)
+                Err(self.judged(error))
             }
+        }
+    }
+
+    /// What the job fails with. A verdict about the post that rests on segments the servers
+    /// failed to deliver is a verdict about the servers: the post may be whole, and the same
+    /// error from a post whose articles are gone would send the caller away from a job that a
+    /// rerun completes.
+    fn judged(&self, error: JobError) -> JobError {
+        let about_the_post = matches!(
+            error,
+            JobError::Incomplete { .. }
+                | JobError::Unrepairable { .. }
+                | JobError::Damaged { .. }
+                | JobError::RepairFailed { .. }
+                | JobError::ExtractFailed { .. }
+        );
+        if !about_the_post || self.counters.lost_to_servers == 0 {
+            return error;
+        }
+        JobError::ServersFailed {
+            lost_segments: self.counters.lost_to_servers,
+            failures: self
+                .servers
+                .iter()
+                .filter_map(|server| Some((server.id(), server.last_failure.clone()?)))
+                .collect(),
+            verdict: Box::new(error),
         }
     }
 
     /// Stops everything and leaves the work directory as a later run can continue from: the
     /// partial files as they are, and a journal that says which of their bytes are good.
-    pub(super) async fn keep_for_resume(&mut self) {
-        self.close_connections(true).await;
+    /// `politely` is as for [`close_connections`](Self::close_connections).
+    pub(super) async fn keep_for_resume(&mut self, politely: bool) {
+        self.close_connections(politely).await;
         self.close_writers().await;
         self.journal.close().await;
     }
 
-    /// Closes every connection. With `politely` the tasks get a moment to send `QUIT`.
+    /// Closes every connection. With `politely` the tasks get [`GOODBYE`] to finish the article
+    /// in hand and send `QUIT`; without, they are cut off. An article that arrives while the job
+    /// closes is dropped, so a job that is interrupted or cancelled does not wait for the ones in
+    /// flight: it would only be slower to stop, and the rerun asks for them again.
     pub(super) async fn close_connections(&mut self, politely: bool) {
         for slot in &mut self.slots {
             slot.mailbox = None;

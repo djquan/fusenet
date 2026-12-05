@@ -394,6 +394,29 @@ fn job_cases(list: &mut List) {
             },
         ),
         (
+            "ServersFailed, one server",
+            JobError::ServersFailed {
+                lost_segments: 200,
+                failures: vec![(ServerId::new(0), servers[2].clone())],
+                verdict: Box::new(JobError::Incomplete {
+                    missing_segments: 200,
+                    total_segments: 200,
+                    work_dir: work.clone(),
+                }),
+            },
+        ),
+        (
+            "ServersFailed, one segment, no server failure on record",
+            JobError::ServersFailed {
+                lost_segments: 1,
+                failures: Vec::new(),
+                verdict: Box::new(JobError::Unrepairable {
+                    needed: 19,
+                    available: 15,
+                }),
+            },
+        ),
+        (
             "DiskFull",
             JobError::DiskFull {
                 path: work.join("partial/file-0"),

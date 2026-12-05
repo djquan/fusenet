@@ -254,22 +254,6 @@ pub fn states(events: &[JobEvent]) -> Vec<(JobState, JobState)> {
         .collect()
 }
 
-/// Timings short enough that a test need not wait a minute for a backoff or a penalty.
-pub fn quick() -> Tuning {
-    let mut tuning = Tuning::default();
-    tuning.connect_timeout = Duration::from_secs(2);
-    tuning.tls_timeout = Duration::from_secs(2);
-    tuning.read_idle_timeout = Duration::from_millis(400);
-    tuning.article_deadline_floor = Duration::from_secs(10);
-    tuning.backoff_initial = Duration::from_millis(20);
-    tuning.backoff_max = Duration::from_millis(160);
-    tuning.penalty = Duration::from_millis(400);
-    tuning.idle_hangup = Duration::from_secs(5);
-    tuning.backup_idle_hangup = Duration::from_secs(5);
-    tuning.stall_limit = Duration::from_secs(4);
-    tuning
-}
-
 /// Test servers that serve one post, in priority order, and an engine that uses them all.
 pub struct Farm {
     pub servers: Vec<TestServer>,

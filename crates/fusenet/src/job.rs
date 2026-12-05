@@ -17,7 +17,7 @@ pub struct JobHandle {
     pub(crate) progress: watch::Receiver<Progress>,
     pub(crate) first_events: Mutex<Option<broadcast::Receiver<JobEvent>>>,
     pub(crate) events: broadcast::WeakSender<JobEvent>,
-    pub(crate) control: mpsc::Sender<Inbound>,
+    pub(crate) control: JobControl,
     pub(crate) outcome: oneshot::Receiver<Result<JobReport, JobError>>,
 }
 
@@ -60,32 +60,27 @@ impl JobHandle {
         EventReceiver { receiver }
     }
 
-    /// Stops handing out articles. The fetches under way finish, and a connection that is
-    /// waiting out a backoff or a penalty stays unused until [`resume`](Self::resume). Returns
-    /// when the job has paused, or at once if the job is over.
+    /// A remote for this job's controls, which [`wait`](Self::wait) does not consume. One task
+    /// can await the job while others hold clones of the remote and pause, resume or cancel it.
+    /// [`pause`](Self::pause), [`resume`](Self::resume) and [`cancel`](Self::cancel) on the
+    /// handle are the remote's own.
+    pub fn controller(&self) -> JobControl {
+        self.control.clone()
+    }
+
+    /// Stops handing out articles. See [`JobControl::pause`].
     pub async fn pause(&self) {
-        self.control(Control::Pause).await;
+        self.control.pause().await;
     }
 
-    /// Continues a paused job.
+    /// Continues a paused job. See [`JobControl::resume`].
     pub async fn resume(&self) {
-        self.control(Control::Resume).await;
+        self.control.resume().await;
     }
 
-    /// Stops the job and deletes its work directory. [`wait`](Self::wait) then returns
-    /// [`JobError::Cancelled`]. A cancel that arrives while the finished files are being
-    /// moved into the output directory stops the move at the next file, or the next chunk of
-    /// a copy between filesystems, and deletes the files already moved; one that arrives after
-    /// the last file is in place changes nothing, and the job completes.
+    /// Stops the job and deletes its work directory. See [`JobControl::cancel`].
     pub async fn cancel(&self) {
-        self.control(Control::Cancel).await;
-    }
-
-    async fn control(&self, make: fn(oneshot::Sender<()>) -> Control) {
-        let (ack, acknowledged) = oneshot::channel();
-        if self.control.send(Inbound::Control(make(ack))).await.is_ok() {
-            let _ = acknowledged.await;
-        }
+        self.control.cancel().await;
     }
 
     /// Waits for the job to end.
@@ -95,6 +90,48 @@ impl JobHandle {
                 "the job's task ended without a result".into(),
             ))
         })
+    }
+}
+
+/// A job's controls, apart from its outcome: what [`JobHandle::controller`] returns. It is
+/// cheap to clone and can outlive the job, and a control sent to a job that is over returns at
+/// once.
+#[derive(Debug, Clone)]
+pub struct JobControl {
+    inbox: mpsc::Sender<Inbound>,
+}
+
+impl JobControl {
+    pub(crate) fn new(inbox: mpsc::Sender<Inbound>) -> Self {
+        Self { inbox }
+    }
+
+    /// Stops handing out articles. The fetches under way finish, and a connection that is
+    /// waiting out a backoff or a penalty stays unused until [`resume`](Self::resume). Returns
+    /// when the job has paused, or at once if the job is over.
+    pub async fn pause(&self) {
+        self.send(Control::Pause).await;
+    }
+
+    /// Continues a paused job.
+    pub async fn resume(&self) {
+        self.send(Control::Resume).await;
+    }
+
+    /// Stops the job and deletes its work directory. [`JobHandle::wait`] then returns
+    /// [`JobError::Cancelled`]. A cancel that arrives while the finished files are being
+    /// moved into the output directory stops the move at the next file, or the next chunk of
+    /// a copy between filesystems, and deletes the files already moved; one that arrives after
+    /// the last file is in place changes nothing, and the job completes.
+    pub async fn cancel(&self) {
+        self.send(Control::Cancel).await;
+    }
+
+    async fn send(&self, make: fn(oneshot::Sender<()>) -> Control) {
+        let (ack, acknowledged) = oneshot::channel();
+        if self.inbox.send(Inbound::Control(make(ack))).await.is_ok() {
+            let _ = acknowledged.await;
+        }
     }
 }
 

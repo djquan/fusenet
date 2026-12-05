@@ -109,6 +109,30 @@ pub enum JobError {
         /// What went wrong with each server.
         failures: Vec<(ServerId, ServerFailure)>,
     },
+    /// Segments were lost because connections to the servers failed, not because a server said
+    /// it lacks them, and without them the job fails with `verdict`. A server that logs in and
+    /// then fails every article, a broken proxy for one, ends a job this way, where a post
+    /// whose articles are gone ends it with the verdict alone.
+    ///
+    /// The work directory stays, and running the job again asks for those segments again.
+    #[error(
+        "{} {} lost to failing connections, not to articles the servers lack{}; as fetched, \
+         the job fails: {verdict}",
+        plural(*lost_segments, "segment"),
+        agree(*lost_segments, "was", "were"),
+        describe_servers(failures)
+    )]
+    ServersFailed {
+        /// Segments lost to failing connections: asked for again as often as the engine
+        /// retries, and never delivered.
+        lost_segments: u32,
+        /// The last failure of each server that had one.
+        failures: Vec<(ServerId, ServerFailure)>,
+        /// What the job fails with when it is judged on what arrived. It is about the post
+        /// ([`JobError::Incomplete`], [`JobError::Unrepairable`], [`JobError::Damaged`],
+        /// [`JobError::RepairFailed`] or [`JobError::ExtractFailed`]).
+        verdict: Box<JobError>,
+    },
     /// The disk has no room left.
     #[error("the disk is full while writing {}", path.display())]
     DiskFull {
@@ -282,6 +306,31 @@ pub enum ExtractFailure {
 }
 
 /// `count` and `noun`, with an `s` unless `count` is 1.
+/// Why [`Engine::discard`](crate::Engine::discard) did not delete a job's work directory.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DiscardError {
+    /// This engine is running the job, or has it queued.
+    #[error("job {0} is running")]
+    Running(JobId),
+    /// Another process, or another engine, is running the job in its work directory. Nothing
+    /// was deleted.
+    #[error("{} is in use", path.display())]
+    InUse {
+        /// The job's work directory.
+        path: PathBuf,
+    },
+    /// Deleting failed, and some of the job's files may be gone.
+    #[error("cannot delete {}: {source}", path.display())]
+    Io {
+        /// What the engine was deleting.
+        path: PathBuf,
+        /// What the OS said.
+        #[source]
+        source: io::Error,
+    },
+}
+
 fn plural(count: u32, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -289,6 +338,18 @@ fn plural(count: u32, noun: &str) -> String {
 /// The verb that agrees with `count` things: `one` for 1, `many` otherwise.
 fn agree(count: u32, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 { one } else { many }
+}
+
+/// ` (server 1: why; server 2: why)`, or nothing when no server has a failure to give.
+fn describe_servers(failures: &[(ServerId, ServerFailure)]) -> String {
+    if failures.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = failures
+        .iter()
+        .map(|(server, failure)| format!("server {server}: {failure}"))
+        .collect();
+    format!(" ({})", each.join("; "))
 }
 
 fn describe_failures(failures: &[(ServerId, ServerFailure)]) -> String {
@@ -299,7 +360,172 @@ fn describe_failures(failures: &[(ServerId, ServerFailure)]) -> String {
     text
 }
 
+/// What kind of failure a [`JobError`] is, as a name a program can store and compare. Many
+/// errors of one kind carry different figures; the kind is what a caller decides by.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum FailureKind {
+    /// Articles are missing from files that no PAR2 data covers ([`JobError::Incomplete`]).
+    Incomplete,
+    /// Files are damaged and the job did not repair them ([`JobError::Damaged`]).
+    Damaged,
+    /// The post holds too few recovery blocks to repair the damage ([`JobError::Unrepairable`]).
+    Unrepairable,
+    /// Repair could not be completed, or its result does not verify
+    /// ([`JobError::RepairFailed`]).
+    RepairFailed,
+    /// An archive could not be unpacked ([`JobError::ExtractFailed`]).
+    ExtractFailed,
+    /// An archive is encrypted and the job has no password ([`JobError::PasswordRequired`]).
+    PasswordRequired,
+    /// The job's password does not open the archive ([`JobError::WrongPassword`]).
+    WrongPassword,
+    /// A RAR archive uses something the engine does not unpack
+    /// ([`JobError::UnsupportedArchive`]).
+    UnsupportedArchive,
+    /// The servers could not be used, or could not deliver what the job needs
+    /// ([`JobError::AllServersFailed`]).
+    ServerFailure,
+    /// The disk has no room left ([`JobError::DiskFull`]).
+    DiskFull,
+    /// A file operation failed ([`JobError::Io`]).
+    Io,
+    /// The caller cancelled the job ([`JobError::Cancelled`]).
+    Cancelled,
+    /// The engine shut down while the job ran ([`JobError::Interrupted`]).
+    Interrupted,
+    /// A bug: the engine broke one of its own invariants ([`JobError::Internal`]).
+    Internal,
+}
+
+impl FailureKind {
+    /// The kind's name: lower case words joined by `_`, the same on every release, as in
+    /// `server_failure`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Incomplete => "incomplete",
+            Self::Damaged => "damaged",
+            Self::Unrepairable => "unrepairable",
+            Self::RepairFailed => "repair_failed",
+            Self::ExtractFailed => "extract_failed",
+            Self::PasswordRequired => "password_required",
+            Self::WrongPassword => "wrong_password",
+            Self::UnsupportedArchive => "unsupported_archive",
+            Self::ServerFailure => "server_failure",
+            Self::DiskFull => "disk_full",
+            Self::Io => "io",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// What kind of refusal a [`SubmitError`] is, as a name a program can store and compare.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum SubmitKind {
+    /// The bytes are not an NZB the engine can read ([`SubmitError::InvalidNzb`]).
+    InvalidNzb,
+    /// The NZB lists only PAR2 recovery volumes ([`SubmitError::NothingToDownload`]).
+    NothingToDownload,
+    /// The output directory exists and holds something ([`SubmitError::OutputExists`]).
+    OutputExists,
+    /// The work directory belongs to something else ([`SubmitError::WorkDirMismatch`]).
+    WorkDirMismatch,
+    /// Another run holds the work directory ([`SubmitError::WorkDirInUse`]).
+    WorkDirInUse,
+    /// A disk the job needs has too little free space ([`SubmitError::DiskFull`]).
+    DiskFull,
+    /// This engine is already running the job ([`SubmitError::AlreadyRunning`]).
+    AlreadyRunning,
+    /// The engine was shut down ([`SubmitError::EngineShutDown`]).
+    EngineShutDown,
+    /// Preparing the work directory, or looking at the output directory, failed
+    /// ([`SubmitError::Io`]).
+    Io,
+}
+
+impl SubmitKind {
+    /// The kind's name: lower case words joined by `_`, the same on every release, as in
+    /// `work_dir_in_use`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidNzb => "invalid_nzb",
+            Self::NothingToDownload => "nothing_to_download",
+            Self::OutputExists => "output_exists",
+            Self::WorkDirMismatch => "work_dir_mismatch",
+            Self::WorkDirInUse => "work_dir_in_use",
+            Self::DiskFull => "disk_full",
+            Self::AlreadyRunning => "already_running",
+            Self::EngineShutDown => "engine_shut_down",
+            Self::Io => "io",
+        }
+    }
+}
+
+impl SubmitError {
+    /// What kind of refusal this is.
+    pub fn kind(&self) -> SubmitKind {
+        match self {
+            Self::InvalidNzb(_) => SubmitKind::InvalidNzb,
+            Self::NothingToDownload => SubmitKind::NothingToDownload,
+            Self::OutputExists { .. } => SubmitKind::OutputExists,
+            Self::WorkDirMismatch { .. } => SubmitKind::WorkDirMismatch,
+            Self::WorkDirInUse { .. } => SubmitKind::WorkDirInUse,
+            Self::DiskFull { .. } => SubmitKind::DiskFull,
+            Self::AlreadyRunning { .. } => SubmitKind::AlreadyRunning,
+            Self::EngineShutDown => SubmitKind::EngineShutDown,
+            Self::Io { .. } => SubmitKind::Io,
+        }
+    }
+}
+
 impl JobError {
+    /// What kind of failure this is.
+    pub fn kind(&self) -> FailureKind {
+        match self {
+            Self::Incomplete { .. } => FailureKind::Incomplete,
+            Self::AllServersFailed { .. } | Self::ServersFailed { .. } => {
+                FailureKind::ServerFailure
+            }
+            Self::DiskFull { .. } => FailureKind::DiskFull,
+            Self::Io { .. } => FailureKind::Io,
+            Self::Damaged { .. } => FailureKind::Damaged,
+            Self::Unrepairable { .. } => FailureKind::Unrepairable,
+            Self::RepairFailed { .. } => FailureKind::RepairFailed,
+            Self::PasswordRequired => FailureKind::PasswordRequired,
+            Self::WrongPassword => FailureKind::WrongPassword,
+            Self::UnsupportedArchive { .. } => FailureKind::UnsupportedArchive,
+            Self::ExtractFailed { .. } => FailureKind::ExtractFailed,
+            Self::Cancelled => FailureKind::Cancelled,
+            Self::Interrupted { .. } => FailureKind::Interrupted,
+            Self::Internal(_) => FailureKind::Internal,
+        }
+    }
+
+    /// Whether the job failed because the servers could not be used or could not deliver, which
+    /// says nothing about the post: [`JobError::AllServersFailed`] and
+    /// [`JobError::ServersFailed`].
+    pub fn is_server_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::AllServersFailed { .. } | Self::ServersFailed { .. }
+        )
+    }
+
+    /// Whether running the job again may succeed with nothing changed but the world: the servers
+    /// come back, the disk gets room, or the engine runs again after a shutdown. True for
+    /// [`FailureKind::ServerFailure`], [`FailureKind::DiskFull`] and [`FailureKind::Interrupted`].
+    ///
+    /// This says whether a retry could work. It does not say what a caller should do about it.
+    pub fn is_transient(&self) -> bool {
+        matches!(
+            self.kind(),
+            FailureKind::ServerFailure | FailureKind::DiskFull | FailureKind::Interrupted
+        )
+    }
+
     /// Maps a failed file operation, so a full disk is a [`JobError::DiskFull`] and nothing
     /// else is.
     pub(crate) fn from_io(path: impl Into<PathBuf>, source: io::Error) -> Self {
@@ -476,6 +702,270 @@ mod tests {
             "a password is required"
         );
         assert_eq!(JobError::WrongPassword.to_string(), "the password is wrong");
+    }
+
+    /// One of each variant of `JobError`, with the kind and the name it must have.
+    fn every_job_error() -> Vec<(JobError, FailureKind, &'static str)> {
+        let path = PathBuf::from("/work/job");
+        vec![
+            (
+                JobError::Incomplete {
+                    missing_segments: 1,
+                    total_segments: 2,
+                    work_dir: path.clone(),
+                },
+                FailureKind::Incomplete,
+                "incomplete",
+            ),
+            (
+                JobError::AllServersFailed {
+                    failures: Vec::new(),
+                },
+                FailureKind::ServerFailure,
+                "server_failure",
+            ),
+            (
+                JobError::ServersFailed {
+                    lost_segments: 3,
+                    failures: Vec::new(),
+                    verdict: Box::new(JobError::Incomplete {
+                        missing_segments: 3,
+                        total_segments: 3,
+                        work_dir: path.clone(),
+                    }),
+                },
+                FailureKind::ServerFailure,
+                "server_failure",
+            ),
+            (
+                JobError::DiskFull { path: path.clone() },
+                FailureKind::DiskFull,
+                "disk_full",
+            ),
+            (
+                JobError::Io {
+                    path: path.clone(),
+                    source: io::Error::other("boom"),
+                },
+                FailureKind::Io,
+                "io",
+            ),
+            (
+                JobError::Damaged {
+                    files: 1,
+                    blocks_needed: 2,
+                    blocks_available: 3,
+                },
+                FailureKind::Damaged,
+                "damaged",
+            ),
+            (
+                JobError::Unrepairable {
+                    needed: 2,
+                    available: 1,
+                },
+                FailureKind::Unrepairable,
+                "unrepairable",
+            ),
+            (
+                JobError::RepairFailed {
+                    reason: RepairFailure::InconsistentRecoveryData,
+                },
+                FailureKind::RepairFailed,
+                "repair_failed",
+            ),
+            (
+                JobError::PasswordRequired,
+                FailureKind::PasswordRequired,
+                "password_required",
+            ),
+            (
+                JobError::WrongPassword,
+                FailureKind::WrongPassword,
+                "wrong_password",
+            ),
+            (
+                JobError::UnsupportedArchive {
+                    reason: RarUnsupported::Symlink,
+                },
+                FailureKind::UnsupportedArchive,
+                "unsupported_archive",
+            ),
+            (
+                JobError::ExtractFailed {
+                    archive: "a.rar".into(),
+                    reason: ExtractFailure::Truncated,
+                },
+                FailureKind::ExtractFailed,
+                "extract_failed",
+            ),
+            (JobError::Cancelled, FailureKind::Cancelled, "cancelled"),
+            (
+                JobError::Interrupted { work_dir: path },
+                FailureKind::Interrupted,
+                "interrupted",
+            ),
+            (
+                JobError::Internal("bug".into()),
+                FailureKind::Internal,
+                "internal",
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_job_error_has_a_kind_with_a_name_of_its_own() {
+        let mut kind_of_name = std::collections::HashMap::new();
+        for (error, kind, name) in every_job_error() {
+            assert_eq!(error.kind(), kind, "{error}");
+            assert_eq!(kind.as_str(), name, "{error}");
+            assert!(
+                name.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                "{name}"
+            );
+            assert_eq!(*kind_of_name.entry(name).or_insert(kind), kind, "{name}");
+        }
+        assert_eq!(kind_of_name.len(), 14, "one name for each kind");
+    }
+
+    #[test]
+    fn only_the_errors_about_the_servers_are_server_failures() {
+        for (error, kind, _) in every_job_error() {
+            let about_the_servers = matches!(
+                error,
+                JobError::AllServersFailed { .. } | JobError::ServersFailed { .. }
+            );
+            assert_eq!(error.is_server_failure(), about_the_servers, "{error}");
+            assert_eq!(kind == FailureKind::ServerFailure, about_the_servers);
+        }
+    }
+
+    #[test]
+    fn a_job_the_servers_failed_says_how_many_segments_and_what_it_would_have_said_without_them() {
+        let verdict = || {
+            Box::new(JobError::Incomplete {
+                missing_segments: 3,
+                total_segments: 120,
+                work_dir: "/w".into(),
+            })
+        };
+        let two = JobError::ServersFailed {
+            lost_segments: 3,
+            failures: vec![
+                (
+                    ServerId::new(0),
+                    ServerFailure::Unreachable("connection reset".into()),
+                ),
+                (
+                    ServerId::new(1),
+                    ServerFailure::ConnectionLimit("502 too many".into()),
+                ),
+            ],
+            verdict: verdict(),
+        };
+        assert_eq!(
+            two.to_string(),
+            "3 segments were lost to failing connections, not to articles the servers lack \
+             (server 1: unreachable: connection reset; server 2: connection limit reached: \
+             502 too many); as fetched, the job fails: 3 of 120 segments are missing and no \
+             PAR2 data covers the loss, so it cannot be repaired; the partial files are in /w"
+        );
+        let one = JobError::ServersFailed {
+            lost_segments: 1,
+            failures: Vec::new(),
+            verdict: verdict(),
+        };
+        assert!(
+            one.to_string().starts_with(
+                "1 segment was lost to failing connections, not to articles the servers lack; \
+                 as fetched, the job fails: "
+            ),
+            "{one}"
+        );
+    }
+
+    #[test]
+    fn only_a_failure_that_a_second_try_can_cure_is_transient() {
+        for (error, kind, _) in every_job_error() {
+            let transient = matches!(
+                kind,
+                FailureKind::ServerFailure | FailureKind::DiskFull | FailureKind::Interrupted
+            );
+            assert_eq!(error.is_transient(), transient, "{error}");
+        }
+    }
+
+    #[test]
+    fn every_refused_submit_has_a_kind_with_a_name_of_its_own() {
+        let path = PathBuf::from("/out");
+        let cases = [
+            (
+                SubmitError::InvalidNzb(ParseError::NoFiles),
+                SubmitKind::InvalidNzb,
+                "invalid_nzb",
+            ),
+            (
+                SubmitError::NothingToDownload,
+                SubmitKind::NothingToDownload,
+                "nothing_to_download",
+            ),
+            (
+                SubmitError::OutputExists { path: path.clone() },
+                SubmitKind::OutputExists,
+                "output_exists",
+            ),
+            (
+                SubmitError::WorkDirMismatch {
+                    path: path.clone(),
+                    reason: "another NZB".into(),
+                },
+                SubmitKind::WorkDirMismatch,
+                "work_dir_mismatch",
+            ),
+            (
+                SubmitError::WorkDirInUse { path: path.clone() },
+                SubmitKind::WorkDirInUse,
+                "work_dir_in_use",
+            ),
+            (
+                SubmitError::DiskFull {
+                    path: path.clone(),
+                    needed: 2,
+                    available: 1,
+                },
+                SubmitKind::DiskFull,
+                "disk_full",
+            ),
+            (
+                SubmitError::AlreadyRunning {
+                    job: JobId::from_nzb_bytes(b"job"),
+                },
+                SubmitKind::AlreadyRunning,
+                "already_running",
+            ),
+            (
+                SubmitError::EngineShutDown,
+                SubmitKind::EngineShutDown,
+                "engine_shut_down",
+            ),
+            (
+                SubmitError::Io {
+                    path,
+                    source: io::Error::other("boom"),
+                },
+                SubmitKind::Io,
+                "io",
+            ),
+        ];
+        let mut names = Vec::new();
+        for (error, kind, name) in cases {
+            assert_eq!(error.kind(), kind, "{error}");
+            assert_eq!(kind.as_str(), name, "{error}");
+            names.push(name);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 9);
     }
 
     #[test]

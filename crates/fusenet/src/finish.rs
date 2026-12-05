@@ -39,9 +39,9 @@ pub(crate) enum PublishError {
 /// Anything else in the way is refused.
 ///
 /// With `whole`, the results are the post as it was posted, and once they are all in place the
-/// work directory records them before it goes: a run that dies while it is deleted leaves a
-/// job the next run of it recognises as finished. Without, a rerun finds the output occupied,
-/// so a damaged download is never reported as a success after the fact.
+/// work directory records them before it goes, and the record stays: the next run of the job
+/// recognises it as finished until the caller acknowledges it. Without, a rerun finds the
+/// output occupied, so a damaged download is never reported as a success after the fact.
 ///
 /// `cancelled` is asked before each file and, while a file is copied between filesystems or
 /// read to compare, between chunks. When it says yes the job's files are deleted and `target` is
@@ -116,6 +116,7 @@ pub(crate) fn publish_results(
                 if let Err(error) = work.record_placed(&result.relative) {
                     tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
                 }
+                crash_point!("mid_publish");
             }
             ours.push(to.clone());
             Ok(())

@@ -231,6 +231,11 @@ async fn follow(handle: JobHandle, engine: &Engine, sink: &Sink, post_process: P
             }
         }
     };
+    if let Ok(report) = &result
+        && let Err(error) = engine.acknowledge(report.id).await
+    {
+        tracing::warn!(%error, "could not remove what the finished job left");
+    }
     while let Some(event) = events.recv().await {
         show_event(&event, sink, bar.as_ref());
     }

@@ -154,6 +154,62 @@ async fn a_shut_down_job_resumes_in_a_new_engine_without_fetching_what_it_wrote(
     );
 }
 
+/// Each article takes four seconds to arrive, twice what a polite close waits for them.
+#[tokio::test]
+async fn a_shutdown_does_not_wait_for_the_articles_in_flight_and_the_rerun_asks_for_only_those() {
+    let source = files_source(&[("a.bin", 1_200_000)], 100_000);
+    let faults = Faults {
+        slow_bytes_per_sec: Some(25_000),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    until("the first four articles", || {
+        progress.borrow().segments_done >= 4
+    })
+    .await;
+
+    let started = std::time::Instant::now();
+    rig.engine.clone().shutdown().await;
+    let took = started.elapsed();
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+    assert!(
+        took < Duration::from_secs(1),
+        "the shutdown took {took:?}, as long as the connections' goodbye"
+    );
+    let after_first = rig.server.stats();
+    let first_run: HashSet<String> = after_first.bodies.keys().cloned().collect();
+    rig.server.set_faults(Faults::default());
+
+    let engine = second_engine(&rig);
+    let handle = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty());
+    assert!(report.resumed_segments >= 4, "{}", report.resumed_segments);
+    assert_eq!(
+        sha256_file(&rig.output("a.bin")),
+        rig.source.expected_sha256(0).unwrap()
+    );
+    let second_run = fetched_since(&rig, &after_first);
+    assert_eq!(second_run.len() as u32 + report.resumed_segments, 12);
+    let again = first_run.intersection(&second_run).count();
+    assert!(
+        again <= 4,
+        "{again} articles were fetched in both runs; only the four in flight may be"
+    );
+}
+
 #[tokio::test]
 async fn a_job_that_ended_for_want_of_articles_resumes_and_asks_only_for_those() {
     let source = files_source(&[("a.bin", 1_000_000), ("b.bin", 400_000)], 100_000);
@@ -703,10 +759,18 @@ async fn a_job_whose_run_died_while_deleting_its_work_directory_completes_on_the
         }]
     );
     assert!(fetched_since(&rig, &before).is_empty());
+    assert!(
+        stuck.parent().unwrap().join("published").is_file(),
+        "finding the job finished does not consume its record"
+    );
+    rig.engine
+        .acknowledge(fusenet::JobId::from_nzb_bytes(&rig.nzb()))
+        .await
+        .unwrap();
     assert_eq!(
         std::fs::read_dir(rig.scratch.work()).unwrap().count(),
         0,
-        "what the dead run left is gone"
+        "what the dead run left is gone once the caller acknowledges the job"
     );
     for (file, name) in [(0, "a.bin"), (1, "b.bin")] {
         assert_eq!(
@@ -714,6 +778,131 @@ async fn a_job_whose_run_died_while_deleting_its_work_directory_completes_on_the
             rig.source.expected_sha256(file).unwrap()
         );
     }
+}
+
+fn condemned_dir_of(rig: &Rig, id: fusenet::JobId) -> PathBuf {
+    work_dir_of(rig, id).with_extension("removing")
+}
+
+fn finished_event() -> [JobEvent; 1] {
+    [JobEvent::StateChanged {
+        from: fusenet::JobState::Queued,
+        to: fusenet::JobState::Completed,
+    }]
+}
+
+/// A caller that crashes between `wait` and committing the result must find the job finished
+/// when it submits again, however many times it does, and in any process. Only its
+/// acknowledgement ends that.
+#[tokio::test]
+async fn a_finished_job_is_found_finished_by_every_submit_until_the_caller_acknowledges_it() {
+    let rig = Rig::plain(files_source(
+        &[("a.bin", 250_000), ("b.bin", 1_000)],
+        100_000,
+    ))
+    .await;
+    let id = fusenet::JobId::from_nzb_bytes(&rig.nzb());
+    let first = rig.run(fusenet::PostProcess::Repair).await.unwrap();
+    assert!(!first.finished_earlier);
+    assert!(!work_dir_of(&rig, id).exists());
+    let record = condemned_dir_of(&rig, id).join("published");
+    assert!(
+        record.is_file(),
+        "the job leaves its record when it completes"
+    );
+    let before = rig.server.stats();
+
+    let (second, events) = rig.run_observed(fusenet::PostProcess::Repair).await;
+    let second = second.unwrap();
+    assert!(second.finished_earlier);
+    assert_eq!(second.files, first.files);
+    assert_eq!(second.output_dir, first.output_dir);
+    assert_eq!(events, finished_event());
+    assert!(record.is_file(), "a submit does not consume the record");
+
+    let fresh_process = second_engine(&rig);
+    let handle = fresh_process
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::Repair))
+        .await
+        .unwrap();
+    let third = patiently(handle.wait()).await.unwrap();
+    assert!(
+        third.finished_earlier,
+        "the record is on disk, not in memory"
+    );
+    assert_eq!(third.files, first.files);
+    assert!(fetched_since(&rig, &before).is_empty());
+
+    fresh_process.acknowledge(id).await.unwrap();
+    assert_eq!(std::fs::read_dir(rig.scratch.work()).unwrap().count(), 0);
+    rig.engine.acknowledge(id).await.unwrap();
+    rig.engine
+        .acknowledge(fusenet::JobId::from_nzb_bytes(b"a job that never ran"))
+        .await
+        .unwrap();
+    let refused = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::Repair))
+        .await;
+    assert!(
+        matches!(refused, Err(SubmitError::OutputExists { .. })),
+        "{refused:?}"
+    );
+    for (file, name) in [(0, "a.bin"), (1, "b.bin")] {
+        assert_eq!(
+            sha256_file(&rig.output(name)),
+            rig.source.expected_sha256(file).unwrap()
+        );
+    }
+}
+
+/// A job has one record. The run that leaves a new one in place of an old one is a run for
+/// another output directory, and a record that stayed behind would make its own rerun find
+/// nothing.
+#[tokio::test]
+async fn a_job_run_again_for_another_output_directory_leaves_a_record_of_its_own() {
+    let rig = Rig::plain(files_source(
+        &[("a.bin", 250_000), ("b.bin", 1_000)],
+        100_000,
+    ))
+    .await;
+    let id = fusenet::JobId::from_nzb_bytes(&rig.nzb());
+    let elsewhere = || fusenet::JobOptions {
+        name: Some("elsewhere".into()),
+        ..rig.options(fusenet::PostProcess::Repair)
+    };
+    let first = rig.run(fusenet::PostProcess::Repair).await.unwrap();
+    assert!(!first.finished_earlier);
+    let before = rig.server.stats();
+
+    let second = rig
+        .engine
+        .submit(rig.nzb(), elsewhere())
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(
+        !second.finished_earlier,
+        "the record names another output directory"
+    );
+    assert_eq!(second.output_dir, rig.scratch.out().join("elsewhere"));
+    assert!(!fetched_since(&rig, &before).is_empty());
+    assert!(!work_dir_of(&rig, id).exists());
+
+    let third = rig
+        .engine
+        .submit(rig.nzb(), elsewhere())
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    assert!(third.finished_earlier, "the second run's record is there");
+    assert_eq!(third.files, second.files);
+    rig.engine.acknowledge(id).await.unwrap();
+    assert_eq!(std::fs::read_dir(rig.scratch.work()).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

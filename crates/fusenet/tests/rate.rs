@@ -6,7 +6,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use fusenet::{ByteRate, Config, Engine, JobOptions, JobState, PostProcess};
+use fusenet::{ByteRate, Config, Engine, JobOptions, JobState, PostProcess, Tuning};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -17,10 +17,16 @@ fn post(megabytes: usize) -> ArticleSource {
 }
 
 async fn limited(source: ArticleSource, rate: u64, connections: u16) -> Farm {
-    let mut farm = Farm::start(source, vec![Faults::default()], connections, quick()).await;
+    let mut farm = Farm::start(
+        source,
+        vec![Faults::default()],
+        connections,
+        Tuning::quick(),
+    )
+    .await;
     let mut config = Config::new(vec![farm_server(&farm)], farm.scratch.work());
     config.rate_limit = ByteRate::new(rate);
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     farm.engine = Engine::new(config).unwrap();
     farm
 }

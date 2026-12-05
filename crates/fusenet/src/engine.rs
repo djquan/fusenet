@@ -2,27 +2,28 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use fusenet_nntp::{Connector, ServerAddr, Timeouts};
+use fusenet_nntp::{ArticleId, BodyError, Connector, DiscardBody, ErrorKind, ServerAddr, Timeouts};
 use fusenet_nzb::Nzb;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::config::{ByteRate, Config, ConfigError};
 use crate::connection::failure_from;
-use crate::error::SubmitError;
-use crate::events::{JobEvent, JobWarning, Progress};
+use crate::error::{DiscardError, SubmitError};
+use crate::events::{JobEvent, JobWarning, Progress, ServerFailure};
 use crate::ids::{JobId, ServerId};
-use crate::job::JobHandle;
+use crate::job::{JobControl, JobHandle};
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
 use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
-use crate::report::{JobReport, OutputFile, ServerCheck, StageTimings};
+use crate::report::{ArticleCheck, JobReport, OutputFile, ServerCheck, StageTimings};
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
@@ -94,8 +95,9 @@ impl std::fmt::Debug for Engine {
 
 impl Engine {
     /// Checks the configuration and prepares the servers. Nothing connects yet.
-    pub fn new(config: Config) -> Result<Engine, ConfigError> {
+    pub fn new(mut config: Config) -> Result<Engine, ConfigError> {
         config.validate()?;
+        config.tuning = crate::crash::tuned(config.tuning);
         let mut servers = Vec::with_capacity(config.servers.len());
         for (position, server) in config.servers.iter().enumerate() {
             let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
@@ -166,11 +168,12 @@ impl Engine {
     /// resumed job then fetches what it cannot find. Articles that were missing are asked for
     /// again, because the servers may have changed.
     ///
-    /// An earlier run that put every file in the output directory and died while it deleted its
-    /// work directory has finished the job. The same NZB with the same output directory then
-    /// completes at once, with [`JobReport::finished_earlier`] set, and fetches nothing. This
-    /// holds only while every file it recorded is still there with its size, and never for a
-    /// download that was missing segments.
+    /// A job that put every file in the output directory leaves a record of them in the work
+    /// directory, until [`acknowledge`](Self::acknowledge) drops it. The same NZB with the same
+    /// output directory then completes at once, with [`JobReport::finished_earlier`] set, and
+    /// fetches nothing: a caller that died after the job ended, and before it saved the result,
+    /// finds the job as it left it. This holds only while every file it recorded is still there
+    /// with its size, and never for a download that was missing segments.
     pub async fn submit(
         &self,
         nzb_bytes: Vec<u8>,
@@ -297,7 +300,7 @@ impl Engine {
             progress: progress_rx,
             first_events: Mutex::new(Some(first_events)),
             events: events.downgrade(),
-            control: inbox_tx.clone(),
+            control: JobControl::new(inbox_tx.clone()),
             outcome,
         };
         let resources = Resources {
@@ -332,11 +335,72 @@ impl Engine {
         }
         while tasks.try_join_next().is_some() {}
         tasks.spawn(async move {
-            let _guard = guard;
             let result = scheduler.run().await;
+            // The id goes before the outcome, so whoever `wait` returns to can submit the job
+            // again at once.
+            drop(guard);
             let _ = outcome_tx.send(result);
         });
         Ok(handle)
+    }
+
+    /// Drops the record that a job which completed leaves in the work directory. Until it is
+    /// dropped, submitting the same job again returns [`JobReport::finished_earlier`] with its
+    /// file list instead of [`SubmitError::OutputExists`], so call it once the result of the
+    /// job is safe. A job with no record is success, so calling it again is harmless.
+    pub async fn acknowledge(&self, job: JobId) -> Result<(), io::Error> {
+        let work_dir = self.inner.work_dir.clone();
+        tokio::task::spawn_blocking(move || WorkDir::clear_finished(&work_dir, job))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// The jobs whose directories are in the work directory and that this engine is not
+    /// running, in the order of their ids: what a run that failed or was interrupted left, and
+    /// what an engine that died left. A job that is queued counts as running. A job another
+    /// process is running is listed too, and [`discard`](Self::discard) refuses it. The list is
+    /// a snapshot, and the directory is read off the async workers.
+    pub async fn leftovers(&self) -> Vec<JobId> {
+        let work_dir = self.inner.work_dir.clone();
+        let found = tokio::task::spawn_blocking(move || WorkDir::job_dirs(&work_dir))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|found| found);
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the work directory");
+                return Vec::new();
+            }
+        };
+        let running = locked(&self.inner.running);
+        found
+            .into_iter()
+            .filter(|job| !running.contains(job))
+            .collect()
+    }
+
+    /// Deletes the job's work directory, and the record of a finished job that
+    /// [`acknowledge`](Self::acknowledge) drops, so the next submit of the same NZB starts over.
+    /// The directory is renamed before it is deleted, so a crash in the middle leaves nothing a
+    /// run could take for a job to resume, and the cleanup a [`submit`](Self::submit) starts
+    /// can delete the same files at the same time without either failing. A job that is not
+    /// there is success.
+    ///
+    /// The job is refused untouched while this engine runs it ([`DiscardError::Running`]) and
+    /// while another process or engine holds its journal ([`DiscardError::InUse`]). A
+    /// [`submit`](Self::submit) of the same NZB while this runs is refused with
+    /// [`SubmitError::AlreadyRunning`].
+    pub async fn discard(&self, job: JobId) -> Result<(), DiscardError> {
+        let _guard = self.claim(job).map_err(|_| DiscardError::Running(job))?;
+        let work_dir = self.inner.work_dir.clone();
+        let root = work_dir.join(job.to_string());
+        tokio::task::spawn_blocking(move || WorkDir::discard(&work_dir, job))
+            .await
+            .map_err(|error| DiscardError::Io {
+                path: root,
+                source: io::Error::other(error),
+            })?
     }
 
     /// Connects to every configured server at once and logs in, as a job's connections do, and
@@ -373,14 +437,90 @@ impl Engine {
         found
     }
 
+    /// Connects to every configured server at once, logs in, and fetches one article's body,
+    /// which it throws away. A server that lets a client in and then cannot deliver, which
+    /// [`check_servers`](Self::check_servers) does not see, fails here. Nothing is stored, and
+    /// no job is started or disturbed: the check opens connections of its own, with the job's
+    /// credentials and timeouts, and a body that takes longer than
+    /// [`Tuning::article_deadline_floor`] is a failure.
+    ///
+    /// `message_id` is the id as the NZB gives it, without the angle brackets. An id that
+    /// cannot be sent to a server, because it is empty, longer than 248 bytes, or holds a
+    /// space, a control character, a non-ASCII character or a bracket, is asked of no server,
+    /// and the result is empty. An engine always has a server, so an empty result means that.
+    ///
+    /// The results are in the order of the configuration.
+    pub async fn check_article(&self, message_id: &str) -> Vec<ArticleCheck> {
+        let Some(article) = ArticleId::parse(message_id) else {
+            return Vec::new();
+        };
+        let deadline = self.inner.tuning.article_deadline_floor;
+        let mut checks = JoinSet::new();
+        for server in &self.inner.servers {
+            let (id, connector, article) =
+                (server.id, Arc::clone(&server.connector), article.clone());
+            checks.spawn(async move {
+                let started = Instant::now();
+                let outcome = fetch_body(&connector, &article, deadline).await;
+                ArticleCheck {
+                    server: id,
+                    outcome,
+                    elapsed: started.elapsed(),
+                }
+            });
+        }
+        let mut found = Vec::with_capacity(self.inner.servers.len());
+        while let Some(done) = checks.join_next().await {
+            if let Ok(check) = done {
+                found.push(check);
+            }
+        }
+        found.sort_by_key(|check| check.server);
+        found
+    }
+
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
+    ///
+    /// Connections are closed at once, without waiting for the articles in flight, so a rerun
+    /// fetches those again and nothing else that was written.
     pub async fn shutdown(self) {
         self.inner.shutdown.send_replace(true);
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// Asks the server for the article's body on a connection of its own and throws it away.
+/// `Ok(true)` if it arrived whole within `deadline`, `Ok(false)` if the server does not have it.
+async fn fetch_body(
+    connector: &Connector,
+    article: &ArticleId,
+    deadline: Duration,
+) -> Result<bool, ServerFailure> {
+    let mut connection = connector
+        .connect()
+        .await
+        .map_err(|error| failure_from(&error))?;
+    let fetched = tokio::time::timeout(
+        deadline,
+        connection.body(article, None, &mut DiscardBody::new()),
+    )
+    .await;
+    let outcome = match fetched {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(BodyError::Nntp(error))) if error.kind == ErrorKind::ArticleMissing => Ok(false),
+        Ok(Err(BodyError::Nntp(error))) => Err(failure_from(&error)),
+        Ok(Err(BodyError::Sink(never))) => match never {},
+        Err(_) => Err(ServerFailure::Unreachable(format!(
+            "the article took longer than {deadline:?}"
+        ))),
+    };
+    if outcome.is_ok() {
+        let _ = connection.quit().await;
+    }
+    outcome
 }
 
 /// What opening a job's work directory needs, gathered so the blocking part owns it.
@@ -399,7 +539,8 @@ struct Preparing {
 enum Prepared {
     /// A job to run: its directory, its journal, and what an earlier run left.
     Resumable(WorkDir, Journal, Resume),
-    /// An earlier run put these files in the output directory and died while it cleaned up.
+    /// An earlier run put these files in the output directory, and its caller has not
+    /// acknowledged the job.
     Finished(Vec<Published>),
 }
 
@@ -434,6 +575,7 @@ fn finished_earlier(
         to: JobState::Completed,
     });
     let (control, _) = mpsc::channel(1);
+    let control = JobControl::new(control);
     let (outcome_tx, outcome) = oneshot::channel();
     let _ = outcome_tx.send(Ok(JobReport {
         id,
@@ -473,20 +615,22 @@ fn finished_earlier(
     }
 }
 
-/// Recognises a job an earlier run finished, else refuses an occupied output directory, opens
-/// the work directory, takes the journal's lock, and works out what an earlier run left that is
-/// still good.
+/// Recognises a job an earlier run finished, else refuses an occupied output directory, clears
+/// a finished run's record that no longer holds, opens the work directory, takes the journal's
+/// lock, and works out what an earlier run left that is still good.
 fn prepare(preparing: &Preparing, nzb_bytes: &[u8]) -> Result<Prepared, SubmitError> {
     if let Some(files) = WorkDir::finished(&preparing.work_dir, preparing.id, &preparing.target) {
-        if let Err(error) = WorkDir::clear_finished(&preparing.work_dir, preparing.id) {
-            tracing::warn!(%error, "could not remove what the finished job left");
-        }
         return Ok(Prepared::Finished(files));
     }
     WorkDir::sweep(&preparing.work_dir);
     let root = preparing.work_dir.join(preparing.id.to_string());
     if !WorkDir::was_publishing(&root, &preparing.target) {
         refuse_occupied(&preparing.target)?;
+    }
+    // A run begins, so a record of an earlier finish that no longer holds, because its output
+    // was deleted or is elsewhere, goes: the new run leaves a record of its own in its place.
+    if let Err(error) = WorkDir::clear_finished(&preparing.work_dir, preparing.id) {
+        tracing::warn!(%error, "could not remove what an earlier finished run left");
     }
     let work = WorkDir::open(&preparing.work_dir, preparing.id, nzb_bytes)?;
     let identity = Identity {
@@ -602,7 +746,100 @@ fn physical_cores() -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
+
+    use crate::config::{ServerConfig, TlsMode};
+    use crate::options::PostProcess;
+
     use super::*;
+
+    /// What the job's id was doing the moment its outcome woke whoever waited for it.
+    struct IdWhenWoken {
+        running: Arc<Mutex<HashSet<JobId>>>,
+        id: JobId,
+        woken: AtomicBool,
+        still_claimed: AtomicBool,
+    }
+
+    impl Wake for IdWhenWoken {
+        fn wake(self: Arc<Self>) {
+            let claimed = locked(&self.running).contains(&self.id);
+            self.still_claimed.store(claimed, Ordering::SeqCst);
+            self.woken.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `wait` returning must mean the job's id is free, which a retry that resubmits at once
+    /// relies on. A submit parses its NZB on the blocking pool before it claims the id, which
+    /// hides an outcome sent while the id is still held; this test wakes the outcome's
+    /// receiver on the thread that sends it, so the order shows.
+    #[tokio::test]
+    async fn the_job_id_is_free_before_the_outcome_wakes_its_waiter() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), vec![7; 500_000])],
+            part_size: 100_000,
+        };
+        let server = TestServer::start(ServerSetup {
+            faults: Faults {
+                slow_bytes_per_sec: Some(1_000_000),
+                ..Faults::default()
+            },
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("fusenet-engine-id-free-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let engine = Engine::new(Config::new(vec![setup], root.join("work"))).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let handle = engine
+            .submit(source.nzb("news.test").into_bytes(), options)
+            .await
+            .unwrap();
+
+        let probe = Arc::new(IdWhenWoken {
+            running: Arc::clone(&engine.inner.running),
+            id: handle.id,
+            woken: AtomicBool::new(false),
+            still_claimed: AtomicBool::new(true),
+        });
+        let waker = Waker::from(Arc::clone(&probe));
+        let mut context = Context::from_waker(&waker);
+        let mut outcome = handle.outcome;
+        assert!(
+            Pin::new(&mut outcome).poll(&mut context).is_pending(),
+            "the job ended before the test could wait for it"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while !probe.woken.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the outcome never arrived");
+        assert!(
+            !probe.still_claimed.load(Ordering::SeqCst),
+            "the outcome was sent while the job's id was still claimed"
+        );
+        assert!(matches!(
+            Pin::new(&mut outcome).poll(&mut context),
+            std::task::Poll::Ready(Ok(Ok(_)))
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_post_pool_has_a_thread_per_core_and_no_more_than_the_logical_cpus() {

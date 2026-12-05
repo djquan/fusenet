@@ -30,7 +30,7 @@ fn within(gap: Duration, nominal: Duration) -> bool {
 }
 
 fn tuning(initial: u64, max: u64) -> Tuning {
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.backoff_initial = Duration::from_millis(initial);
     tuning.backoff_max = Duration::from_millis(max);
     tuning.penalty_after = 1000;
@@ -102,7 +102,7 @@ async fn the_backoff_starts_over_once_an_article_comes_back() {
 
 #[tokio::test]
 async fn five_failures_in_a_row_leave_a_server_that_has_answered_alone_for_the_penalty() {
-    let mut penalised = quick();
+    let mut penalised = Tuning::quick();
     penalised.penalty = Duration::from_millis(500);
     penalised.stall_limit = Duration::from_secs(30);
     let farm = Farm::start(
@@ -152,7 +152,7 @@ async fn five_failures_in_a_row_leave_a_server_that_has_answered_alone_for_the_p
 /// tick fall due together, whichever the engine then serves first.
 #[tokio::test]
 async fn a_server_leaves_the_penalty_box_even_when_the_engine_is_late_to_notice() {
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.backoff_initial = Duration::from_millis(1);
     tuning.backoff_max = Duration::from_millis(1);
     tuning.penalty = Duration::from_millis(100);
@@ -208,7 +208,7 @@ async fn until(what: &str, mut condition: impl FnMut() -> bool) {
 
 #[tokio::test]
 async fn a_penalised_primary_hands_the_work_to_the_backup_and_nothing_is_lost() {
-    let mut penalised = quick();
+    let mut penalised = Tuning::quick();
     penalised.penalty = Duration::from_secs(3);
     let farm = Farm::start(
         small_post(60),
@@ -245,7 +245,7 @@ async fn a_penalised_primary_hands_the_work_to_the_backup_and_nothing_is_lost() 
 
 #[tokio::test]
 async fn a_server_that_fails_every_request_for_too_long_fails_the_job_instead_of_looping() {
-    let mut stalled = quick();
+    let mut stalled = Tuning::quick();
     stalled.stall_limit = Duration::from_millis(1500);
     stalled.penalty = Duration::from_millis(300);
     let farm = Farm::start(
@@ -277,7 +277,13 @@ async fn a_server_that_fails_every_request_for_too_long_fails_the_job_instead_of
 #[tokio::test]
 async fn a_full_server_costs_one_connection_per_refusal_and_never_the_last_one() {
     let source = files_source(&[("a.bin", 1_200_000)], 50_000);
-    let farm = Farm::start_limited(source, vec![(Faults::default(), Some(2))], 6, quick()).await;
+    let farm = Farm::start_limited(
+        source,
+        vec![(Faults::default(), Some(2))],
+        6,
+        Tuning::quick(),
+    )
+    .await;
     let (result, events) = farm.run().await;
     let report = result.unwrap();
     assert!(report.missing.is_empty());
@@ -306,7 +312,7 @@ async fn a_server_that_allows_no_connection_at_all_is_given_up_not_waited_for() 
             ..Faults::default()
         }],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, _) = farm.run().await;
@@ -360,10 +366,10 @@ async fn an_article_that_drips_past_its_deadline_is_cut_off_even_though_bytes_ke
 #[tokio::test]
 async fn a_backup_hangs_up_when_the_job_has_nothing_more_for_it_and_the_primary_goes_on() {
     let source = files_source(&[("a.bin", 2_400_000)], 40_000);
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, Tuning::quick()).await;
     let first = probe.every_id()[0].clone();
     drop(probe);
-    let mut impatient = quick();
+    let mut impatient = Tuning::quick();
     impatient.backup_idle_hangup = Duration::from_millis(300);
     let farm = Farm::start(
         source,
@@ -449,7 +455,7 @@ async fn run_behind_busy_front(source: &ArticleSource, refuse: u32) -> Result<Jo
     setup.credentials = Some(Credentials::new(USER, PASSWORD));
     setup.max_connections = 10;
     let mut config = Config::new(vec![setup], scratch.work());
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
     let options = JobOptions {
         name: Some("job".into()),
@@ -485,7 +491,7 @@ async fn a_server_that_only_ever_says_it_is_busy_ends_the_job_long_before_the_st
         other => panic!("{other:?}"),
     }
     let elapsed = started.elapsed();
-    assert!(elapsed < quick().stall_limit / 2, "{elapsed:?}");
+    assert!(elapsed < Tuning::quick().stall_limit / 2, "{elapsed:?}");
 }
 
 /// Nothing listens at the address: no backoff could change that, so the job does not wait one
@@ -501,7 +507,7 @@ async fn a_server_whose_port_refuses_every_connection_fails_the_job_without_wait
     setup.tls = TlsMode::None;
     setup.max_connections = 5;
     let mut config = Config::new(vec![setup], scratch.work());
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     config.tuning.backoff_initial = Duration::from_secs(5);
     config.tuning.backoff_max = Duration::from_secs(5);
     let engine = Engine::new(config).unwrap();

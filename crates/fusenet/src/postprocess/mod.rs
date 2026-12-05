@@ -366,6 +366,7 @@ impl PostProcessor {
             return Ok(outcome);
         }
         self.check_every_file_is_vouched_for(observe)?;
+        crash_point!("mid_post");
 
         let unpacked = if self.mode == PostProcess::Unpack {
             self.unpack(observe)?

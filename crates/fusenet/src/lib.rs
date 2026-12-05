@@ -2,6 +2,9 @@
 
 #![deny(missing_docs)]
 
+#[macro_use]
+mod crash;
+
 mod buffers;
 mod config;
 mod connection;
@@ -44,7 +47,8 @@ pub use config::{
 };
 pub use engine::Engine;
 pub use error::{
-    ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure, SubmitError,
+    DiscardError, ExtractFailure, FailureKind, JobError, RarCorruption, RarUnsupported,
+    RepairFailure, SubmitError, SubmitKind,
 };
 pub use events::{
     CorruptReason, DirectUnpackDiscard, JobEvent, JobWarning, MissingReason, Progress,
@@ -53,11 +57,12 @@ pub use events::{
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
-pub use job::{EventReceiver, JobHandle};
+pub use job::{EventReceiver, JobControl, JobHandle};
+pub use names::{MAX_FOLDER_BYTES, folder_name};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
-    ArchiveFormat, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive, RepairReport,
-    ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,
+    ArchiveFormat, ArticleCheck, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive,
+    RepairReport, ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,
 };
 pub use state::{IllegalTransition, JobState};
 pub use text::human_size;

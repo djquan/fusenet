@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use fusenet::{
     DirectUnpackDiscard, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
-    PostProcess, Progress,
+    PostProcess, Progress, Tuning,
 };
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
@@ -457,7 +457,7 @@ async fn a_volume_is_unpacked_while_its_own_articles_are_still_downloading() {
         stall: [held.clone()].into(),
         ..slow()
     };
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.read_idle_timeout = Duration::from_secs(3);
     tuning.stall_limit = Duration::from_secs(30);
     let farm = Farm::start(source, vec![holding], 4, tuning).await;
@@ -538,7 +538,7 @@ async fn bytes_another_server_writes_again_after_they_were_read_discard_the_set(
         wrong_name: [(odd.clone(), "other.bin".to_owned())].into(),
         ..slow()
     };
-    let farm = Farm::start(source, vec![primary, slow()], 4, quick()).await;
+    let farm = Farm::start(source, vec![primary, slow()], 4, Tuning::quick()).await;
     let handle = farm
         .engine
         .submit(

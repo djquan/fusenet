@@ -12,6 +12,10 @@
 //!   publishing  the output directory the job has begun to fill, once it has
 //!   placed      the files a publish into that directory has put there, one by one
 //!   published   the output directory and what the job put in it, once it is all there
+//!
+//! <work_dir>/<job-id>.removing/
+//!   published   what is left of a job whose results are all in the output directory: the
+//!               record that finds the job finished, until the caller clears it
 //! ```
 
 use std::collections::HashSet;
@@ -19,8 +23,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::error::SubmitError;
+use crate::error::{DiscardError, SubmitError};
 use crate::ids::{FileIndex, JobId};
+
+const JOURNAL: &str = "journal";
 
 const PUBLISHING: &str = "publishing";
 
@@ -96,7 +102,7 @@ impl WorkDir {
         let dir = Self {
             partial: root.join("partial"),
             files: root.join("files"),
-            journal: root.join("journal"),
+            journal: root.join(JOURNAL),
             root,
             fresh,
         };
@@ -171,9 +177,9 @@ impl WorkDir {
     }
 
     /// What the job whose NZB has id `id` put in `target`, if an earlier run of it finished:
-    /// its directory is being deleted, its record names `target`, and every file the record
-    /// lists is in `target` with its size. A job that is not being deleted is not finished,
-    /// and nothing another job or the user made is ever taken for this job's output.
+    /// its directory is gone, its record names `target`, and every file the record lists is in
+    /// `target` with its size. A job whose directory is there is not finished, and nothing
+    /// another job or the user made is ever taken for this job's output.
     pub(crate) fn finished(work_dir: &Path, id: JobId, target: &Path) -> Option<Vec<Published>> {
         let root = work_dir.join(id.to_string());
         if fs::symlink_metadata(&root).is_ok() {
@@ -188,26 +194,49 @@ impl WorkDir {
         whole.then_some(files)
     }
 
-    /// Deletes everything of the job. The directory is renamed first, so a run that dies while
-    /// the files go leaves no job directory for the next run to take for a job it can resume.
-    /// The record of a finished publish goes last, so until the directory is gone a rerun can
-    /// still tell that the job finished.
+    /// Deletes everything of the job but the record of a finished publish. The directory is
+    /// renamed first, so a run that dies while the files go leaves no job directory for the
+    /// next run to take for a job it can resume. The record stays in the renamed directory, so
+    /// that a rerun can tell the job finished until [`clear_finished`](Self::clear_finished).
     pub(crate) fn remove(&self) -> io::Result<()> {
-        let condemned = condemned(&self.root);
-        let doomed = match fs::rename(&self.root, &condemned) {
-            Ok(()) => &condemned,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => &self.root,
+        condemn(&self.root)
+    }
+
+    /// Deletes everything of the job in `work_dir` whose id is `id`, the record of a finished
+    /// publish included, as a caller that gives the job up wants. A job another process holds
+    /// is refused untouched: the journal's lock says whether one does. A job that is not there
+    /// is success.
+    pub(crate) fn discard(work_dir: &Path, id: JobId) -> Result<(), DiscardError> {
+        let root = work_dir.join(id.to_string());
+        let _holding = hold_journal(&root)?;
+        Self::clear_finished(work_dir, id).map_err(|source| DiscardError::Io {
+            path: condemned(&root),
+            source,
+        })?;
+        condemn(&root).map_err(|source| DiscardError::Io { path: root, source })
+    }
+
+    /// The jobs that have a directory in `work_dir`, in the order of their ids. A directory
+    /// that a removal has condemned is not a job's, and neither is anything that is not named
+    /// as a job id is.
+    pub(crate) fn job_dirs(work_dir: &Path) -> io::Result<Vec<JobId>> {
+        let entries = match fs::read_dir(work_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
         };
-        match demolish(doomed, false) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
+        let mut jobs: Vec<JobId> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| JobId::from_hex(entry.file_name().to_str()?))
+            .collect();
+        jobs.sort();
+        Ok(jobs)
     }
 
     /// Deletes what a run that died in [`remove`](Self::remove) left of other jobs. Best effort.
-    /// The record of a finished publish stays, a few hundred bytes, until that job runs again
-    /// and finds it.
+    /// The record of a finished publish stays, a few hundred bytes, until the caller clears it
+    /// or the job runs again.
     pub(crate) fn sweep(work_dir: &Path) {
         let Ok(entries) = fs::read_dir(work_dir) else {
             return;
@@ -219,27 +248,67 @@ impl WorkDir {
         }
     }
 
-    /// Deletes what is left of a finished job that [`finished`](Self::finished) recognised.
+    /// Deletes what is left of a finished job, its record last. Nothing left is success.
     pub(crate) fn clear_finished(work_dir: &Path, id: JobId) -> io::Result<()> {
-        match fs::remove_dir_all(condemned(&work_dir.join(id.to_string()))) {
+        match demolish(&condemned(&work_dir.join(id.to_string())), false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
     }
 }
 
+/// Renames the job directory `root` to its condemned name and deletes what is in it but the
+/// record of a finished publish. A `root` that is not there is success.
+fn condemn(root: &Path) -> io::Result<()> {
+    let condemned = condemned(root);
+    let (doomed, keep_record) = match fs::rename(root, &condemned) {
+        Ok(()) => (condemned.as_path(), true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        // With no renamed directory to leave it in, a record would make this one look like a
+        // job to resume.
+        Err(_) => (root, false),
+    };
+    match demolish(doomed, keep_record) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Takes the lock of the journal in `root`, which the run that has the job holds. `None` when
+/// there is no journal to lock. The lock lasts as long as the file does.
+fn hold_journal(root: &Path) -> Result<Option<fs::File>, DiscardError> {
+    let path = root.join(JOURNAL);
+    let file = match fs::OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(DiscardError::Io { path, source }),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Err(DiscardError::InUse {
+            path: root.to_owned(),
+        }),
+        Err(fs::TryLockError::Error(source)) => Err(DiscardError::Io { path, source }),
+    }
+}
+
 /// Deletes `dir` and what is in it, the record of a finished publish last. With `keep_record`
-/// a directory that holds one is left with only the record in it.
+/// a directory that holds one is left with only the record in it. What another deleter has
+/// removed first is not an error.
 fn demolish(dir: &Path, keep_record: bool) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_name() == PUBLISHED {
             continue;
         }
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
-        } else {
-            fs::remove_file(entry.path())?;
+        let gone = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(entry.path()),
+            Ok(_) => fs::remove_file(entry.path()),
+            Err(error) => Err(error),
+        };
+        match gone {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
     }
     let record = dir.join(PUBLISHED);
@@ -594,9 +663,53 @@ mod tests {
         );
 
         let dir = WorkDir::open(&base.join("job"), id, b"nzb").unwrap();
+        fs::write(dir.files.join("big"), b"data").unwrap();
         assert!(dir.mark_published(&target, &[]).unwrap());
         dir.remove().unwrap();
+        let left: Vec<_> = fs::read_dir(condemned(&dir.root))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [PUBLISHED],
+            "removing a job that published keeps the record until the caller clears it"
+        );
+        assert!(!dir.root.exists());
+        WorkDir::clear_finished(&base.join("job"), id).unwrap();
         assert_eq!(fs::read_dir(base.join("job")).unwrap().count(), 0);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A sweep that another job's submit starts and a clear that the caller asks for can run on
+    /// the same condemned directory at once. The sweep keeps the record, so a clear that gives
+    /// up when the sweep has taken a file first would answer success and leave it.
+    #[test]
+    fn a_clear_that_races_a_sweep_still_removes_the_record() {
+        let base = scratch("clear-races-sweep");
+        let target = base.join("out");
+        let files = published(&[(Some(0), "a.bin", 4)]);
+        let work = base.join("work");
+        for round in 0..50 {
+            let died = died_while_removing(&work, &target, &files);
+            let leftover = condemned(&work.join(died.to_string()));
+            fs::create_dir_all(leftover.join("partial")).unwrap();
+            for file in 0..1_500 {
+                fs::write(leftover.join(format!("partial/file-{file}")), b"x").unwrap();
+            }
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    WorkDir::sweep(&work);
+                });
+                scope.spawn(|| {
+                    start.wait();
+                    WorkDir::clear_finished(&work, died).unwrap();
+                });
+            });
+            assert!(!leftover.exists(), "round {round}");
+        }
         fs::remove_dir_all(&base).unwrap();
     }
 

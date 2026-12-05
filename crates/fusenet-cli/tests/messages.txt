@@ -274,6 +274,16 @@ exit 3 server_failure
 fusenet: no server could be used; server 1: unreachable: connection refused; server 2: connection limit reached: 502 too many connections
   run `fusenet config check` to test each server in the config file
 
+## ServersFailed, one server
+exit 3 server_failure
+fusenet: 200 segments were lost to failing connections, not to articles the servers lack (server 1: unreachable: connection refused); as fetched, the job fails: 200 of 200 segments are missing and no PAR2 data covers the loss, so it cannot be repaired; the partial files are in /work/0123abcd
+  the connections failed while fetching the lost articles; the files that did arrive are kept in the work directory, and a rerun asks the servers for those articles again
+
+## ServersFailed, one segment, no server failure on record
+exit 3 server_failure
+fusenet: 1 segment was lost to failing connections, not to articles the servers lack; as fetched, the job fails: repair needs 19 recovery blocks and the post offers 15
+  the connections failed while fetching the lost articles; the files that did arrive are kept in the work directory, and a rerun asks the servers for those articles again
+
 ## DiskFull
 exit 7 disk_full
 fusenet: the disk is full while writing /work/0123abcd/partial/file-0

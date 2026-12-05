@@ -67,9 +67,19 @@ pub(crate) fn generated_file_name(index: usize) -> String {
     format!("file-{index}")
 }
 
-/// Makes `text` usable as one directory name, replacing what cannot appear in one. `None` if
-/// nothing usable is left.
-fn directory_name(text: &str) -> Option<String> {
+/// The longest name [`folder_name`] returns, in bytes: the 255 a filesystem takes, less 16 of
+/// room. A job named by its caller is cut to this length, so a caller that numbers its folders
+/// keeps the whole name, number included, within it.
+pub const MAX_FOLDER_BYTES: usize = MAX_NAME_BYTES - 16;
+
+/// The engine's own rule for turning text into one directory name: control characters and path
+/// separators become `_`, the ends are trimmed, and the name is cut to [`MAX_FOLDER_BYTES`] at a
+/// character boundary. `None` when nothing usable is left: the text is empty, `.` or `..`, or
+/// holds nothing but `_`.
+///
+/// A job named by its caller gets exactly this name, so a caller that picks folders itself can
+/// ask here and the engine never renames one.
+pub fn folder_name(text: &str) -> Option<String> {
     let replaced: String = text
         .chars()
         .map(|c| {
@@ -81,7 +91,7 @@ fn directory_name(text: &str) -> Option<String> {
         })
         .collect();
     let mut name = replaced.trim().to_owned();
-    while name.len() > MAX_NAME_BYTES - 16 {
+    while name.len() > MAX_FOLDER_BYTES {
         name.pop();
     }
     let name = name.trim_end().to_owned();
@@ -105,7 +115,7 @@ pub(crate) fn job_name(
     [given, title, stem.as_deref()]
         .into_iter()
         .flatten()
-        .find_map(directory_name)
+        .find_map(folder_name)
         .unwrap_or_else(|| format!("job-{}", &id.to_string()[..12]))
 }
 
@@ -174,6 +184,8 @@ pub(crate) fn candidate_passwords(
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
+
     use super::*;
 
     fn id() -> JobId {
@@ -262,6 +274,84 @@ mod tests {
         let name = job_name(Some(&long), None, None, id());
         assert!(name.len() <= 255 - 16);
         assert!(name.chars().all(|c| c == 'x'));
+    }
+
+    #[test]
+    fn folder_names_replace_separators_and_controls_and_trim() {
+        assert_eq!(folder_name("movie").as_deref(), Some("movie"));
+        assert_eq!(folder_name("  padded  ").as_deref(), Some("padded"));
+        assert_eq!(folder_name("AC/DC: Live").as_deref(), Some("AC_DC: Live"));
+        assert_eq!(folder_name("../../x").as_deref(), Some(".._.._x"));
+        assert_eq!(folder_name("a\\b\tc\0d").as_deref(), Some("a_b_c_d"));
+    }
+
+    #[test]
+    fn a_text_with_nothing_usable_in_it_has_no_folder_name() {
+        for text in [
+            "", " ", "  \t ", ".", "..", "/", "///", "\0\0", "_", "___", " _ ",
+        ] {
+            assert_eq!(folder_name(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_name_stops_at_the_most_bytes_a_filesystem_leaves_room_for() {
+        assert_eq!(MAX_FOLDER_BYTES, 255 - 16);
+        let exact = "x".repeat(MAX_FOLDER_BYTES);
+        assert_eq!(folder_name(&exact), Some(exact.clone()));
+        let one_over = "x".repeat(MAX_FOLDER_BYTES + 1);
+        assert_eq!(folder_name(&one_over), Some(exact));
+        let wide = "\u{e9}".repeat(400);
+        let cut = folder_name(&wide).unwrap();
+        assert_eq!(cut.len(), MAX_FOLDER_BYTES - 1, "cut at a character");
+        assert!(cut.chars().all(|c| c == '\u{e9}'));
+        let spaced = format!("{} y", "x".repeat(MAX_FOLDER_BYTES - 1));
+        assert_eq!(
+            folder_name(&spaced),
+            Some("x".repeat(MAX_FOLDER_BYTES - 1)),
+            "a space the cut leaves at the end goes too"
+        );
+    }
+
+    fn hostile_text() -> impl Strategy<Value = String> {
+        let character = prop_oneof![
+            Just('/'),
+            Just('\\'),
+            Just('\0'),
+            Just('\n'),
+            Just(' '),
+            Just('.'),
+            Just('_'),
+            Just(':'),
+            Just('a'),
+            Just('\u{e9}'),
+            Just('\u{6f22}'),
+            Just('\u{1f600}'),
+            any::<char>(),
+        ];
+        proptest::collection::vec(character, 0..400).prop_map(|text| text.into_iter().collect())
+    }
+
+    proptest! {
+        #[test]
+        fn a_job_named_by_the_caller_gets_the_folder_name_of_that_name(text in hostile_text()) {
+            let job = job_name(Some(&text), Some("title"), Some("source.nzb"), id());
+            match folder_name(&text) {
+                Some(folder) => prop_assert_eq!(job, folder),
+                None => prop_assert_eq!(job, "title"),
+            }
+        }
+
+        #[test]
+        fn a_folder_name_is_one_short_plain_component_that_names_itself(text in hostile_text()) {
+            if let Some(folder) = folder_name(&text) {
+                prop_assert!(folder.len() <= MAX_FOLDER_BYTES);
+                prop_assert!(is_one_component(&folder));
+                prop_assert!(!folder.chars().any(|c| c.is_control() || matches!(c, '/' | '\\')));
+                prop_assert_eq!(folder.trim(), folder.as_str());
+                prop_assert_eq!(folder_name(&folder), Some(folder));
+            }
+        }
     }
 
     #[test]

@@ -50,7 +50,7 @@ fn total_asked(farm: &Farm) -> u64 {
 #[tokio::test]
 async fn every_depth_downloads_the_source_and_fills_the_pipeline_to_its_depth() {
     for depth in DEPTHS {
-        let farm = farm(Faults::default(), depth, quick()).await;
+        let farm = farm(Faults::default(), depth, Tuning::quick()).await;
         let (result, _) = farm.run().await;
         let report = result.unwrap();
         assert!(report.missing.is_empty(), "depth {depth}");
@@ -79,7 +79,7 @@ async fn each_doubling_of_the_depth_nearly_halves_the_time_over_a_slow_link() {
             vec![(over_a_link(Faults::default()), None)],
             1,
             depth,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let started = Instant::now();
@@ -109,7 +109,7 @@ async fn a_connection_dropped_in_the_middle_of_a_pipeline_costs_one_more_request
                 ..Faults::default()
             },
             depth,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -137,7 +137,7 @@ async fn a_missing_article_in_the_middle_of_a_pipeline_is_missing_and_nothing_el
                 ..Faults::default()
             },
             depth,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -171,7 +171,7 @@ async fn an_article_that_stalls_in_the_middle_of_a_pipeline_is_given_up_after_it
                 ..Faults::default()
             },
             depth,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -204,7 +204,7 @@ async fn a_server_that_wants_a_group_gets_one_in_the_middle_of_a_pipeline() {
                 ..Faults::default()
             },
             depth,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let (result, _) = farm.run().await;
@@ -232,7 +232,7 @@ async fn cancelling_with_full_pipelines_stops_at_once_and_removes_the_work() {
         )],
         CONNECTIONS,
         8,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let handle = farm
@@ -273,7 +273,7 @@ async fn a_pipelined_job_shut_down_midway_resumes_without_fetching_what_it_wrote
         )],
         CONNECTIONS,
         8,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let handle = farm
@@ -296,7 +296,7 @@ async fn a_pipelined_job_shut_down_midway_resumes_without_fetching_what_it_wrote
 
     let mut config = engine_config(&farm.servers[0], false, farm.scratch.work(), CONNECTIONS);
     config.servers[0].pipeline_depth = 8;
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
     let report = patiently(
         engine
@@ -338,7 +338,7 @@ async fn a_connection_that_fails_waits_out_its_backoff_before_it_asks_again() {
         .map(|part| (source.message_id(0, part + 3), 1))
         .collect();
     let backoff = Duration::from_millis(400);
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.backoff_initial = backoff;
     tuning.backoff_max = backoff;
     let farm = Farm::start_pipelined(
