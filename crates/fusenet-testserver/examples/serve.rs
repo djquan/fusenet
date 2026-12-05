@@ -125,9 +125,10 @@ fn read_files(dir: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
 fn write_stats(server: &TestServer, path: &Path) -> std::io::Result<()> {
     let stats = server.stats();
     let mut text = format!(
-        "connections_opened={}\npeak_connections={}\nauth_successes={}\nquits={}\nbodies={}\npeak_unanswered={}\n",
+        "connections_opened={}\npeak_connections={}\nopen_connections={}\nauth_successes={}\nquits={}\nbodies={}\npeak_unanswered={}\n",
         stats.connections_opened,
         stats.peak_connections,
+        server.open_sessions(),
         stats.auth_successes,
         stats.quits,
         stats.total_bodies(),
