@@ -1,6 +1,6 @@
-# Spikes S1 (suspend), S7 (outage hold), S2 (shape comparator) and S3 (dispatch table)
+# Spikes S1 (suspend), S7 (outage hold), S2 (shape comparator), S3 (dispatch table), S4 (store) and S5 (footprint)
 
-This file records the spikes that [the web server plan](plan.md) ran before building. S1 and S7 are the two engine spikes of M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use their results. S2 and S3 are the two correctness spikes of [M1](plan.md#m1-spikes-that-need-the-new-crates), which links the crates the operator signed off. [HP6](plan.md#hp6-the-api-path-collision), [HP8](plan.md#hp8-auth-first-run-and-exposure), [URL dispatch](plan.md#url-dispatch) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) use theirs.
+This file records the spikes that [the web server plan](plan.md) ran before building. S1 and S7 are the two engine spikes of M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use their results. S2 to S5 are the four spikes of [M1](plan.md#m1-spikes-that-need-the-new-crates), which links the crates the operator signed off; S2 and S3 are correctness spikes, S4 and S5 measure. [HP2](plan.md#hp2-queue-ownership-and-crash-safety), [Process model](plan.md#process-model) and [Performance and footprint budgets](plan.md#performance-and-footprint-budgets) use S4 and S5. [HP6](plan.md#hp6-the-api-path-collision), [HP8](plan.md#hp8-auth-first-run-and-exposure), [URL dispatch](plan.md#url-dispatch) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) use theirs.
 
 Spike code is throwaway, on the local branch `spike-engine` (commits `0fabcd4`, `7899724` and `cc102f3` on base `b4dd295`, never pushed). Every number below was measured on the development machine (Ryzen, 24 threads, NVMe, `/tmp` on tmpfs) against `fusenet-testserver` in the same process, with `nice -n 10`. Labels: **measured** (printed by a run cited here), **read** (seen in code), **inferred**.
 
@@ -455,3 +455,174 @@ Four such callers at once (the plan's slot count) would hold about 4 x 50 MiB (*
 ### What M2 can lift
 
 `shape.rs`, `mutate.rs`, `fixtures.rs`, `curl.rs`, `rawhttp.rs`, `corpus.rs` and `client-requests/*.toml` lift as they are into `crates/fusenet-server/tests/` (`corpus_dir()` points at `tests/client-requests`; the fixtures path `../../fixtures/sabnzbd-api` is the same depth). `body.rs` is the body rule to build on. `routes.rs` is the table skeleton, `pick_row` and `validate_url_base`; its handlers return a family and are not the real ones. `tests/s2_shape.rs`, `s3_routes.rs`, `s3_body.rs` and `s3_memory.rs` adapt to the real router.
+
+## S4. Store
+
+### Question
+
+Does a store with one SQLite writer thread, WAL, `synchronous=FULL` and group commit keep every acknowledged add through a SIGKILL at any point, acknowledge an add only after the disk has the row, and acknowledge it within 10 ms at the 99th percentile on this machine's NVMe? The criteria are the plan's M1 row for S4: no acknowledged row lost, `integrity_check` ok, add-ack p99 under 10 ms on NVMe (under 100 ms on a spinning disk).
+
+### What was built (`src/store.rs`, `src/bin/s4.rs`, `scripts/s4_*`, about 1,550 lines with tests, commits `b0a8c5d` and `71dd0c6` on branch `spike-m1`)
+
+- **Store.** One thread owns the only writing connection (rusqlite 0.43 `bundled`, SQLite 3.54.1; `journal_mode=WAL`, `synchronous=FULL`, `cache_size=-512`, foreign keys on). It blocks on a channel, drains what is queued (up to 256 commands) and runs them in one `BEGIN IMMEDIATE` transaction, then answers every command after `COMMIT` returns. The schema is the plan's `job` and `release` tables, copied. Four read-only connections serve reads. The schema goes to `user_version` 1 in one transaction.
+- **Add.** The HP2 order. The client writes the NZB (50,000 random bytes) to `nzb/tmp/<name>` and fsyncs it. The writer renames the staged files of the whole batch to `nzb/<sha256 of content>.nzb`, fsyncs `nzb/` once, inserts the rows, commits, and only then answers. An NZB whose content is already published is removed instead of renamed.
+- **Policies.** `full`: every transaction at `FULL`. `bulk-normal`, the plan's fallback: a transaction with a job row in it runs at `FULL`, a transaction of release upserts only runs at `NORMAL`. `PRAGMA synchronous` is switched between transactions on the one connection.
+- **Load.** `s4 child` runs 2 add clients (each: stage, add, wait for the ack, sleep 10 to 30 ms), 3 pollers at 1 Hz (`SELECT ... FROM job WHERE phase != 'finished' ORDER BY priority DESC, position LIMIT 1000` on a reader), and one upsert of 100 `release` rows each second (5,000 guids, so inserts and updates mix). After each acknowledged add it appends `nzo_id`, content hash and latencies to `acks.log` with one `write`, which survives a SIGKILL.
+- **Crash driver.** `s4 drive` starts a child, kills it with SIGKILL after a random 20 to 600 ms (from process start, so kills also land in startup and recovery), and after every kill opens the database and checks: `PRAGMA integrity_check` is `ok`, `foreign_key_check` is empty, every `nzo_id` in `acks.log` is a row, and every acknowledged job's NZB file exists. It starts the next child, which recovers the WAL and carries on, until 1,000 adds are acknowledged.
+- **Sync order.** `s4 child --marker` makes the client call `openat("/fusenet-ack-marker/<nzo_id>/<staged name>")` (it fails with `ENOENT`) right after it sees an ack, so the ack is a system call. `scripts/s4_sync_order.py` reads an `strace -f -tt -e trace=fsync,fdatasync,rename,openat,close,pwrite64` of the child and requires, for each marker, in the order the tracer saw the calls return: fsync of the staged file, rename, fsync of `nzb/`, `pwrite64` to the WAL, fsync of the WAL, marker. The rename, the directory fsync and the WAL calls must come from the one writer thread.
+
+Tests (`tests/s4_store.rs`, `store::tests`): a kill run of 150 adds, the same under `bulk-normal`, a 16-client run that must share transactions, the `strace` order check (skips without `strace`), a duplicate that fails alone inside a batch, and the policy's `FULL` and `NORMAL` choice. All use real child processes, a real database and a real disk.
+
+### Setup
+
+Every run below is the release build at `b0a8c5d`, on `~/fusenet-spike-s45` (ext4, `relatime`, on the WD_BLACK SN850X 4 TB NVMe; `/tmp` is tmpfs here and was not used). Each configuration ran 5 times with seeds 1 to 5, each on a fresh directory. Rust 1.100.1, Linux 7.0.0-44, Ryzen with 24 threads. State recorded beside each run by `scripts/s4_runs.sh`: governor `powersave` (`amd-pstate-epp`, preference `balance_performance`), AC online (`ACAD` 1, USB-C port 4 charging; the battery read "Not charging" at 59 to 60 %), 1 minute load average 0.8 to 3.3. The load was other agents' builds and runs on the same machine, so it was not quiet; the runs were `nice -n 5`. The raw lines are on the machine, in `~/fusenet-spike-s45/results/`. Latencies are in milliseconds, as median (range) over the 5 runs of each run's own percentile.
+
+### Numbers: no acknowledged row lost
+
+| Configuration (5 runs each) | Adds acknowledged | SIGKILLs | Checks after a kill | Rows lost | NZB files missing | `integrity_check` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `full`, 2 clients, think 10 to 30 ms | 5 x 1,000 | 180 (34 to 38 per run) | 185 | **0** | **0** | ok every time |
+| `full`, 16 clients, think 0 to 2 ms, upsert burst every 100 ms, kills after 10 to 80 ms | 5 x 1,000 | 44 (7 to 11 per run) | 47 | **0** | **0** | ok every time |
+| `bulk-normal`, 2 clients, think 10 to 30 ms | 5 x 1,000 | 179 (34 to 37 per run) | 184 | **0** | **0** | ok every time |
+
+403 kills in all. What a kill leaves that is not a loss, **measured**:
+
+| Left behind | 2 clients (`full`) | 16 clients (`full`) | Meaning in the plan |
+| --- | --- | --- | --- |
+| Rows committed whose ack the client never wrote down, at the end of a run | 1 (0 to 3) | 12 (8 to 32) | `after_add_commit`: row `waiting`, no reply. The client retries and gets a second row |
+| NZB files published with no row | 1 (0 to 3) | 21 (12 to 38) | `after_nzb_rename`: the hourly prune deletes it |
+
+`SIGKILL` leaves the page cache intact, so this table proves recovery and the commit-then-ack order only against a process crash. It cannot see a missing `fsync`: a store at `synchronous=OFF` would pass it. The next section is the check for that.
+
+### Numbers: the sync order
+
+`s4_sync_order.py` on a trace of 60 adds from 8 clients, so transactions of 1 to 8 adds: **60 of 60 acknowledgements have the order**, and `tests/s4_store.rs` runs the same on 40. One add, from the trace (thread ids dropped; the WAL took 12 `pwrite64` calls, a frame header and a 4,096-byte page for each of 6 pages, because `job` has an `AUTOINCREMENT` counter and four indexes):
+
+```text
+openat(nzb/tmp/<staged>) -> fsync(<staged>)                    client, blocking pool
+rename(nzb/tmp/<staged>, nzb/<sha256>.nzb)                     writer thread
+openat(nzb/) -> fsync(nzb/)                                    writer, once per batch
+pwrite64(fusenet.db-wal, 24) + pwrite64(.., 4096)  x 6         writer, the transaction
+fsync(fusenet.db-wal)                                          writer, COMMIT at synchronous=FULL
+openat("/fusenet-ack-marker/<nzo_id>/<staged>") = ENOENT       client sees the ack
+```
+
+An add costs 3 fsyncs, one of them the client's own before the writer sees the add. The check can fail: with each of the three fsyncs removed from the trace in turn (the staged file, `nzb/`, the WAL) it reports all 60 acknowledgements broken, **measured**. SQLite calls `fsync`, not `fdatasync`, here.
+
+### Numbers: add latency
+
+"Stage to ack" is what a handler sees: write and fsync the NZB, send, wait for the answer. "Send to ack" is the writer's share: queue wait, rename, `nzb/` fsync, transaction. The criterion is judged on the longer, stage to ack.
+
+| Configuration | Add, stage to ack p50 | **p99** | max | Add, send to ack p99 | Adds per transaction |
+| --- | --- | --- | --- | --- | --- |
+| `full`, kills, 1,000 adds | 2.16 (2.12 to 2.26) | **5.13 (4.87 to 5.31)** | 7.05 (5.85 to 19.06) | 3.56 (3.44 to 4.28) | 1.05 |
+| `full`, no kills, 1,000 adds | 2.03 (1.99 to 2.04) | **4.56 (4.26 to 4.68)** | 6.29 (6.00 to 7.61) | 3.05 (2.91 to 3.48) | 1.02 |
+| `full`, no kills, 10,000 adds | 2.16 (2.10 to 2.20) | **5.02 (4.87 to 5.25)** | 9.24 (7.70 to 82.20) | 3.97 (3.76 to 4.07) | 1.03 |
+| `full`, 16 clients, kills | 3.18 (3.10 to 3.73) | **6.48 (5.70 to 6.95)** | 6.69 (5.94 to 7.35) | 5.50 (4.82 to 6.20) | 5.25 |
+| `full`, 16 clients, no kills | 2.88 (2.85 to 2.96) | **5.73 (4.57 to 7.23)** | 6.75 (5.35 to 7.81) | 4.31 (3.60 to 6.24) | 5.00 |
+| `bulk-normal`, kills | 2.17 (2.07 to 2.26) | **5.14 (4.95 to 5.55)** | 6.69 (6.29 to 9.31) | 3.97 (3.67 to 4.25) | 1.05 |
+| `bulk-normal`, no kills | 2.03 (1.95 to 2.05) | **4.53 (4.22 to 5.05)** | 6.64 (5.49 to 9.24) | 3.11 (2.97 to 3.64) | 1.01 |
+
+Beside the adds, same runs: the add transaction's commit (rename to end of `COMMIT`) is 1.25 (1.22 to 1.29) at p50 and 3.08 (3.04 to 3.29) at p99 in the kill run. A poll of the queue (3 pollers at 1 Hz) is 0.57 (0.51 to 0.60) at p50 and 1.25 (1.21 to 1.49) at p99 with up to 1,000 rows, and 2.20 (2.08 to 2.52) at p99 when the table grows to 10,000 rows (the query returns 1,000). A 100-row upsert is 1.24 (1.16 to 1.50) at p50 and 2.56 (2.22 to 3.23) at p99 without kills; with kills its p50 reads 3.00 because most bursts are a new child's first, on a cold cache (the burst timer fires at start), **inferred**.
+
+### What limits the number
+
+- **Three fsyncs, measured around.** A 4 KiB overwrite plus `fsync` on this disk takes 0.16 ms at p50 and 0.42 ms at p99; a new 50 KB file plus `fsync` takes 0.42 ms at p50 and 1.51 ms at p99 (a 2,000-sample and a 500-sample probe, `fsync` max 32 ms). An add does a new-file fsync, a directory fsync and a WAL fsync, so about 1 to 1.5 ms of waiting at p50 and 2 to 3 ms at p99, plus the rename, 6 WAL pages and two thread hops. That fits the 2.0 to 2.2 ms p50 and 4.5 to 5.1 ms p99 (**inferred**: the sum of the probes; the spike did not time the fsyncs inside the run).
+- **Group commit works, and costs nothing at one client.** With 2 clients and 10 to 30 ms of think time, adds almost never overlap (1.02 to 1.05 per transaction). With 16 clients adds share transactions (5.0 to 5.25 per transaction, **measured**), and a transaction costs the same 1.3 to 1.5 ms at p50, so 3,000 adds a second still acknowledge in about 3 ms at p50.
+- **The fallback buys nothing here.** `bulk-normal` leaves the add p99 where it was (5.14 against 5.13 with kills, 4.53 against 4.56 without). It saves about 0.3 ms on a 100-row upsert (0.94 against 1.24 at p50, no kills). Adds do not wait behind upserts often: a burst each second occupies the writer for about 1.5 ms, 0.15 % of the time.
+- **Rare long stalls are not at p99.** The largest single add over 50,000 acknowledgements was 82 ms, once, **inferred** to be an fsync stall (the probe saw 32 ms) or a WAL checkpoint, which runs on the writer after 1,000 pages of WAL (4 MB). With 1 in 10,000 it does not move p99.
+
+### Not run
+
+The spinning disk or Unraid user share: **not run**. The brief said not to touch the Unraid box, and there is no spinning disk on this machine. The plan's 100 ms budget there is untested. The count matters: every add does 3 fsyncs, and a spinning disk's fsync is typically 5 to 20 ms (**guess**, not measured here), so an add would take about 15 to 60 ms (**inferred** from 3 fsyncs, not measured), and the client's own staging fsync and the `nzb/` fsync are not helped by group commit. Run S4 again on the real target at M3, before the add path is called done.
+
+### Verdict against the plan's S4 criteria
+
+| Criterion | Result |
+| --- | --- |
+| No acknowledged row lost | **Passes.** 0 lost in 403 SIGKILLs over 15 runs of 1,000 adds, in 3 configurations, with every acknowledged NZB file present |
+| `integrity_check` ok | **Passes.** `ok` after every one of 416 checks, and `foreign_key_check` empty |
+| An add is acknowledged only after the WAL fsync | **Passes.** 60 of 60 acknowledgements in the trace, after the staged-file fsync, the rename, the `nzb/` fsync and the WAL fsync; the check fails when any of the three is removed |
+| Add-ack p99 under 10 ms on NVMe | **Passes.** Every run's p99 is 4.2 to 5.6 ms at 2 clients and 4.6 to 7.2 ms at 16 clients, measured from the start of the NZB write |
+| Under 100 ms on a spinning disk | **Not run** |
+| Fallback | Tried: `bulk-normal` is as safe in 179 kills and changes no add latency. **Keep `FULL` everywhere**; the fallback is not needed on NVMe |
+
+**S4 passes on NVMe**, with one criterion not run.
+
+### Findings: what the plan needs
+
+1. **The crash suite must check sync order, not only kills.** [HP2](plan.md#hp2-queue-ownership-and-crash-safety) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) test crashes with kills from outside. A SIGKILL cannot catch a missing `fsync`, as above. Add the `strace` order check (`s4_sync_order.py` and its marker) to the crash suite for the add and for the `Moving` step's syncs, and keep its negative control (a trace with one fsync removed must fail).
+2. **Say that an add is 3 fsyncs and the first is the handler's.** The plan's group commit keeps "one fsync per wake" for the WAL. The staged file's fsync happens in the handler, before the writer sees the add, and is not grouped. On a slow disk this is the cost to watch.
+3. **Keep one policy, `FULL`.** The M1 row's fallback (bulk writes at `NORMAL`) is not needed. Keep the switch as a design note only: `PRAGMA synchronous` can change between transactions on one connection, and a bulk-only transaction at `NORMAL` becomes durable with the next `FULL` commit.
+4. **The `after_add_commit` and `after_nzb_rename` windows are real and frequent.** A kill left committed-but-unacknowledged rows in 13 of the 15 kill runs and published NZB files with no row in 12 of them. Both are in the plan's crash-point table with the right startup action; a test should assert them (a retry after `after_add_commit` adds a second row).
+5. **A duplicate NZB must still be acknowledged after its content is durable.** Identical content shares one file; the writer removes the second staged copy. The spike's first run hid renames behind this (two clients drew the same random bytes), so the trace check counts renames per marker. Keep the case in the crash suite: an add whose content was published in the same batch.
+
+### What M2 can lift
+
+The writer loop in `store.rs` (drain, publish, one transaction, answer after commit), `Readers`, `check` and `verify` in `s4.rs` for the crash suite, and `s4_sync_order.py`. The schema file is a copy of the plan's tables and should be replaced by the real migrations.
+
+## S5. Footprint
+
+### Question
+
+Does a process shaped like `fusenet serve` stay under 16 MB resident when idle after 200 requests, with an SSE client connected, and does its stripped binary grow by under 6 MB over today's `fusenet`? The criteria are the plan's M1 row for S5. The spike also measures what the plan's dependency table marks "not measured": askama.
+
+### What was built (`spikes/m1/footprint/`, `fusenet-cli.patch`, `scripts/s5_measure.py`, about 130 lines of server)
+
+- **The stack, linked and running.** tokio with 4 worker threads; axum 0.8 with `http1` and `tokio` only, behind a hyper-util accept loop (`TokioTimer`, a header-read timeout, `TowerToHyperService`); rusqlite `bundled` with a database opened in WAL and a row written; reqwest 0.13 with `rustls` and `gzip` and no default features, with a client built; askama 0.16 with one template of one line; serde_json; getrandom 0.4 for a key; futures-util for the SSE stream.
+- **Served.** `/ping` answers `pong`. `/api?mode=version` answers `{"version":"4.5.0","fusenet_version":...}`. `/hello` renders the template. `/events` is one SSE stream of a `tick` event each second with the default keep-alive. No handler does more.
+- **Two binaries from the one `web.rs`.** `footprint/` is a standalone project (its own `[workspace]`, `Cargo.lock` copied from the workspace's so shared crates keep their versions): the stack alone, no engine. `fusenet-cli.patch` adds the same stack to the real `fusenet-cli` behind a feature `serve-spike` and a hidden `serve-spike` subcommand that also builds and holds a `fusenet::Engine`, as `fusenet serve` will. It is applied to a scratch copy of the repository, never to this tree. Built with and without the feature, it gives the growth over today's binary with every shared crate (tokio, rustls, aws-lc-rs, the platform verifier, serde) linked once. A first attempt that linked the engine into the standalone project understated the engine, because the linker drops code nothing calls; the patch route avoids that.
+- **The measurement.** `s5_measure.py` starts a fresh process on a fresh data directory, opens the SSE stream and waits for a tick, sends 200 requests (100 `/ping`, 50 `mode=version`, 50 `/hello`, each on its own connection, each answer checked), waits 2 s, checks the SSE client still gets ticks, and reads `VmRSS`, `RssAnon`, `RssFile`, `VmHWM` and `Threads` from `/proc`.
+
+### Numbers
+
+All builds are `cargo build --release` with the workspace's profile (the defaults: `opt-level` 3, no LTO, 16 codegen units, `panic = unwind`), stripped with GNU `strip` 2.46. `fusenet` is the `fusenet-cli` binary built in this tree at `8e2fa79`'s crates; an identical build of it in the scratch copy has the same size, 8,786,856 bytes.
+
+| Binary (stripped) | Bytes | Over today's `fusenet` |
+| --- | --- | --- |
+| `fusenet`, today (`cargo build --release -p fusenet-cli`) | 8,786,856 | |
+| `fusenet` plus the stack and a held `Engine` (`serve-spike`) | 12,380,984 | **+3,594,128 (+3.59 MB)** |
+| The standalone spike, stack only, no engine | 7,888,168 | not comparable (no engine, no CLI) |
+
+Where the 3.59 MB goes, from builds of the `serve-spike` binary with one part's code removed, in the real binary where TLS is shared (**measured**, one build each; parts are not exactly additive):
+
+| Removed | Binary | Part's cost |
+| --- | --- | --- |
+| rusqlite (bundled SQLite) | 10,266,600 | **2.11 MB** |
+| reqwest (rustls, gzip) | 11,525,432 | **0.86 MB** (the TLS stack is the engine's) |
+| askama (one template) | 12,380,600 | **0.4 KB** (a template is code in the handler; each real one will cost its own) |
+| the rest: axum, hyper, hyper-util, futures-util, serde_json, getrandom, the handlers | | **0.62 MB** |
+
+In the standalone project, where nothing else links TLS, reqwest alone is 4.49 MB (7,888,168 against 3,399,248), SQLite is 2.14 MB (against 5,749,648) and askama 1.4 KB. The research's sample measured the same three crates at +4.84 MB over a base that had TLS, with reqwest alone at +2.30 MB (Rust 1.98, thin LTO, reqwest's `socks` feature on). Here reqwest is +0.86 MB in the real binary. The difference is not traced (**guess**: the LTO setting and `socks`).
+
+Idle memory, after 200 requests, one SSE client connected, 5 runs each, 1 minute load 1.0 to 2.0, governor `powersave`, AC online, battery "Not charging" at 59 % (**measured**, `VmRSS`, KiB):
+
+| Process | `VmRSS` median (range) | `RssAnon` | `RssFile` | Threads |
+| --- | --- | --- | --- | --- |
+| Standalone stack, no engine | **8,284 (8,244 to 8,328)** = 8.1 MiB | 948 | 7,344 | 5 |
+| `fusenet serve-spike` without the engine | 9,404 (9,240 to 9,476) | 1,036 | 8,368 | 5 |
+| `fusenet serve-spike`, `Engine` held and idle | **10,380 (10,248 to 10,520)** = 10.1 MiB | 1,392 | 8,980 | 17 |
+
+`VmHWM` equals `VmRSS` in every run, so memory did not peak during the 200 requests.
+
+### What limits the number
+
+- **Code pages, not heap.** `RssAnon` is 0.9 to 1.4 MB. The other 7.3 to 9.0 MB is file-backed pages of the binary and shared libraries that the process touched (the proportional size is 5.4 to 7.6 MB). So idle RSS follows the binary's size and how much of it the first requests touch, not what the handlers allocate (**inferred** from the split, not tested by shrinking the binary).
+- **The engine adds 1.0 MB and 12 threads.** `Engine::new` starts a rayon post-processing pool of one thread per physical core (`post_threads`, `engine.rs:568`; 12 here), whose stacks are mapped but mostly untouched. The cost in RSS is about 0.4 MB of anonymous memory and 0.6 MB of file pages (`RssAnon` 1,036 to 1,392, `RssFile` 8,368 to 8,980, against the same binary without the engine). The thread count depends on the machine.
+- **The spike is a floor.** It has no real handlers, no templates beyond one line, no tracing, no config, no caches, no indexers and no jobs. The plan's own budget (20 MB idle with 5 indexers and 1 SSE client) is for the finished server; this measures the fixed cost of the stack.
+
+### Verdict against the plan's S5 criteria
+
+| Criterion | Result |
+| --- | --- |
+| Idle RSS under 16 MB after 200 requests with one SSE client | **Passes.** 8.1 MiB without the engine, 10.1 MiB with it. That leaves 5.9 MiB of the 16 MB, which holds the plan's 4 MB for assets and caches |
+| Stripped growth under 6 MB over today's `fusenet` | **Passes.** +3.59 MB, 2.41 MB under the limit |
+
+**S5 passes.** No crate needs cutting. The cut to make first, if later code uses the room, is not a crate: SQLite is 59 % of the growth and is signed off.
+
+### Findings: what the plan needs
+
+1. **Fill the sign-off table's cost column** with the figures above: rusqlite +2.11 MB, reqwest +0.86 MB (TLS shared with the engine), askama 0.4 KB for a one-line template (re-measure at M2 with `/setup`'s real template), and the rest of the stack 0.62 MB, +3.59 MB in all, against the +4.84 MB the research's sample measured (reqwest +2.30 MB there, +0.86 MB here, not traced).
+2. **The axum features are `http1` and `tokio`, and no more.** SSE (`axum::response::sse`), `RawQuery`, `State` and routing built with those two. This repeats S3's finding. `json` is not needed while handlers build their JSON with `serde_json`. The sign-off row for axum can say `http1`, `tokio`.
+3. **The 16 MB idle bound leaves room.** Keep the plan's 16 MB bound for the spike and 20 MB for the finished server; the measured 10.1 MiB with the engine means the server's own state, 5 indexers' caches and the UI assets have about 9.9 MiB of the 20 MB. The M12 `serve-idle` bench re-measures it.
+4. **Say which profile the 6 MB is under.** The figures use the default release profile. `lto = "thin"` or `codegen-units = 1` would shrink both binaries and was not tried.
