@@ -873,6 +873,7 @@ mod links {
             .add_url(&origin.url("/x.nzb"), &wanted(), Credential::Full)
             .await;
         rig.until(&id, PhaseKind::Waiting).await;
+        // timing: the retry waits out `Retry-After` from a try made after `started`; load only adds.
         assert!(
             started.elapsed() >= Duration::from_secs(1),
             "{:?}",

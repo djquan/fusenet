@@ -234,8 +234,8 @@ async fn a_keep_alive_connection_idles_out_counted_from_its_last_answer() {
     closed_after(&mut stream, WAIT)
         .await
         .expect("the connection idles out");
-    // timing: counted from the first answer the close comes before `second` + idle; counted
-    // from the second answer it comes after, and load only makes it later.
+    // Counted from the first answer, the close would come before `second` + idle.
+    // timing: the clock restarts at the second answer, after `second`; load only delays the close.
     assert!(
         second.elapsed() >= idle,
         "{:?}: the clock did not restart at the second answer",

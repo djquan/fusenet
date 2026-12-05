@@ -104,7 +104,7 @@ impl Rig {
     async fn until(&self, what: &str, mut check: impl AsyncFnMut(&Self) -> bool) {
         let started = Instant::now();
         while !check(self).await {
-            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }

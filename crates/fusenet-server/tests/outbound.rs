@@ -143,12 +143,22 @@ async fn metadata_and_other_never_addresses_are_refused_for_every_purpose_withou
             },
             Purpose::App,
         ] {
+            // A connection to an address that does not answer waits out the 120 s connect clock.
+            let client = Outbound::with_timeouts(
+                purpose,
+                Redactor::new(),
+                Timeouts {
+                    connect: Duration::from_secs(120),
+                    ..Timeouts::default()
+                },
+            )
+            .unwrap();
             let started = Instant::now();
-            let refused = refusal(client(purpose).get(url, BodyCap::Nzb).await);
+            let refused = refusal(client.get(url, BodyCap::Nzb).await);
             assert!(matches!(refused, Refusal::Never { .. }), "{url}: {refused}");
             assert_eq!(refused.setting(), None, "{url}");
             assert!(
-                started.elapsed() < Duration::from_secs(5),
+                started.elapsed() < Duration::from_secs(30),
                 "{url}: it tried to connect"
             );
         }
