@@ -6,6 +6,7 @@ use super::sab::{
     self, Facts, HistoryRequest, HistoryView, LiveProgress, QueueQuery, QueueView, SabAnswer,
     Totals,
 };
+use crate::domain::stats::Calendar;
 use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Timestamp};
 use crate::store::{HistoryQuery, Store, StoreError};
 
@@ -42,6 +43,14 @@ pub async fn history(
     live: &LiveProgress,
 ) -> Result<SabAnswer, StoreError> {
     let counter = store.history_counter().await?;
+    let now = Timestamp::now();
+    let sizes = store.server_sums(Calendar::of(now)).await?;
+    let totals = Totals {
+        total: sizes.total,
+        month: sizes.month,
+        week: sizes.week,
+        day: sizes.day,
+    };
     let answer = |page: &[JobRow], total: u64, active: &[JobRow]| {
         sab::history::answer(
             facts,
@@ -52,8 +61,8 @@ pub async fn history(
                 active,
                 live,
                 counter,
-                now: Timestamp::now(),
-                totals: Totals::default(),
+                now,
+                totals,
             },
         )
     };

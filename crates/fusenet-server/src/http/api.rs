@@ -15,6 +15,7 @@ use super::{measure, read};
 use crate::add::{Credential, Wanted};
 use crate::app::AppState;
 use crate::dispatch::{DispatchError, Files};
+use crate::domain::stats::{self, Calendar};
 use crate::domain::{NzoId, Priority, Timestamp};
 use crate::settings::{Snapshot, set_rate_limit};
 use crate::store::{Removal, StoreError};
@@ -66,6 +67,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::AddFile(wanted) => add_file(call, &wanted).await,
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
         Need::Act(action) => self::act(call, action).await,
+        Need::ServerStats => server_stats(call).await,
     }
 }
 
@@ -93,6 +95,24 @@ fn live(call: &Call<'_>) -> LiveProgress {
 fn failed(error: &StoreError) -> SabAnswer {
     tracing::warn!(%error, "the SABnzbd API could not read the store");
     SabAnswer::internal_error()
+}
+
+/// `server_stats`: every row of `server_day`, and the servers the settings name, so that one that
+/// has sent nothing has today at zero.
+async fn server_stats(call: &Call<'_>) -> SabAnswer {
+    let rows = match call.app.store().server_days().await {
+        Ok(rows) => rows,
+        Err(error) => return failed(&error),
+    };
+    let configured: Vec<String> = call
+        .snap
+        .settings
+        .servers
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    let calendar = Calendar::of(Timestamp::now());
+    sab::stats::answer(&stats::server_stats(&rows, &configured, &calendar))
 }
 
 async fn queue(call: &Call<'_>, query: &QueueQuery) -> SabAnswer {

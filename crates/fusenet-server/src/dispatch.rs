@@ -583,6 +583,7 @@ impl Actor {
             handle,
             removing: Arc::clone(&removing),
             rules: Arc::clone(&self.rules),
+            stats_flush: self.timing.stats_flush,
         }));
         self.run = Some(Run::Following(Following {
             nzo,

@@ -32,6 +32,7 @@ pub mod live;
 pub mod queue;
 pub mod slot;
 pub mod speed;
+pub mod stats;
 pub mod status;
 
 mod access;
@@ -100,6 +101,8 @@ pub enum Need {
     AddUrl { url: String, wanted: Wanted },
     /// A change to the queue or the history, which the dispatcher makes.
     Act(Action),
+    /// `server_stats`: what each server sent, by day.
+    ServerStats,
 }
 
 /// What a request comes to once its key is checked.
@@ -148,5 +151,6 @@ pub fn plan(
         SabRequest::AddFile(wanted) => return need(Need::AddFile(wanted)),
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
         SabRequest::Act(action) => return need(Need::Act(action)),
+        SabRequest::ServerStats => return need(Need::ServerStats),
     })
 }
