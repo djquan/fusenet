@@ -69,6 +69,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 - Write unit tests or real end-to-end tests. Do not mock. A test that needs a server starts `fusenet-testserver`, a real NNTP server on a real socket, with its `Faults` for failure cases. Tests read real files from `fixtures/`, made by the real tools.
 - A behaviour change lands as two commits: first `Tests: ...`, which fails without the change, then the change. For example, `e96378d` then `959b20c`, and `5a7b6ae` then `a5c3fb1`.
 - A test must not depend on the machine's CPU count or speed. The fixes merged in `2fe58a0` made two tests pass on the 4-CPU CI runner.
+- A test must not depend on the free space of a filesystem that other tests share. One that needs a disk that cannot hold a job takes a `fusenet_testserver::DiskFiller` (one filler on the machine at a time, and a job size read after the filling), and a verify journey that reads a server counter or the indexer's request file waits for it with `stats_idle`, `stats_quiet` or `indexer_synced` from `scripts/common.sh`, never with `sleep`.
 - Kernel tests run every kernel that `is_supported()` on the machine and skip the rest without failing. A pass on a CPU without AVX-512 or GFNI says nothing about those kernels. The GitHub runner has neither.
 
 | To run | Command |

@@ -14,6 +14,7 @@ The crate is `publish = false`. The project's tests use it instead of mocks: a c
 | `Faults` | Missing, corrupt, truncated or stalled articles, bad CRCs, wrong headers, slow or chunked output, latency, refused logins, connection limits, dropped connections, and more. `TestServer::set_faults` changes them while the server runs |
 | `Stats` | What the server saw: connections, logins, how many times each article was asked for, and the bytes of the bodies it sent |
 | `DeadAddress` | An address where nothing answers, for unreachable-server tests |
+| `DiskFiller::fill(shared, dir)` | Takes the lock that keeps every other filler off the filesystem of `shared` (a directory on it, such as `/dev/shm`), then writes `filler.bin` in `dir` with the smaller of `MOST_FILLED` (768 MiB) and a quarter of the free space. `claim()` is what a job must list to be too big while the filler exists and to fit once `release()` removes it: the free space with the filler plus half of the filler. Dropping it removes the file and gives the lock back. For a test that needs a disk that cannot hold a job, with no mock: the check that holds the job is the real free-space check |
 | `test_ca_der()` | The CA certificate that signs the server's TLS certificate, from `fixtures/nntp/tls/` |
 
 Message-ids are `<file>.<part>@fusenet.test`, with a 0-based file index and a 1-based part number (`ArticleSource::message_id`).
@@ -118,11 +119,11 @@ async fn main() -> std::io::Result<()> {
 cargo run -p fusenet-testserver --example serve -- --synthetic demo.bin:5000000 --nzb /tmp/demo.nzb
 ```
 
-Run it with no arguments to list its options. The [`verify`](../../.claude/skills/verify/SKILL.md) skill and `bench/run.py` both drive it.
+`--stats-file FILE` rewrites FILE with the counters every 100 ms, `open_connections` (the sessions open when it was written) among them, which a script can use to know that a client that ended has been counted in full. Run it with no arguments to list its options. The [`verify`](../../.claude/skills/verify/SKILL.md) skill and `bench/run.py` both drive it.
 
 ## Standalone indexer
 
-`examples/serve-indexer.rs` runs an `IndexerServer` on its own so a person, an agent or a journey can point Sonarr, Prowlarr or `curl` at it. It lists episodes of one show, each of which downloads the same NZB (`--nzb FILE`, or one that no news server serves), prints `listening <addr>`, and serves until it is killed. Every fault is a flag, and `--faults-file FILE` is read again whenever it changes, one `flag value` per line, so a script can switch faults while it runs. `--requests-file FILE` gets a line for each request as it comes (`caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query), within 100 ms, so a script can count what the indexer was asked:
+`examples/serve-indexer.rs` runs an `IndexerServer` on its own so a person, an agent or a journey can point Sonarr, Prowlarr or `curl` at it. It lists episodes of one show, each of which downloads the same NZB (`--nzb FILE`, or one that no news server serves), prints `listening <addr>`, and serves until it is killed. Every fault is a flag, and `--faults-file FILE` is read again whenever it changes, one `flag value` per line, so a script can switch faults while it runs. `--requests-file FILE` gets a line for each request as it comes (`caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query), within 100 ms, so a script can count what the indexer was asked. Each 100 ms tick applies the faults file before it writes the requests, so a request that shows in the file was seen after the faults written before it were applied: a script that sends one more request and waits for it in the file knows both the counts and the faults are current (`indexer_synced` in the `verify` skill's `common.sh`):
 
 ```sh
 cargo run -p fusenet-testserver --example serve-indexer -- --releases 50 --faults-file /tmp/faults &
@@ -135,5 +136,7 @@ Run it with an unknown flag to list the options.
 ## Tests
 
 `tests/protocol.rs` speaks NNTP to the server by hand over a plain socket and holds it to RFC 3977, RFC 4643 and its faults. It uses no client crate.
+
+`tests/disk.rs` runs `DiskFiller` on a real filesystem: what it holds, that its claim is too big with it and fits without it, that dropping it removes its file, and that a second filler waits for the first.
 
 `tests/indexer.rs` speaks HTTP to the fake indexer by hand and reads its answers with `fusenet-newznab`. It covers caps, search by text, category, ids, season and episode, paging, every link style, every fault, the faults changing while the server runs, a shutdown that does not wait for a delayed answer, and a grab that downloads the NZB and then the articles it names from a `TestServer`. The flag parsing of `serve-indexer` has unit tests in the example.

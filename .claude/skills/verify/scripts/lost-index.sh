@@ -35,7 +35,7 @@ expect "inspect counts the $((files * 3)) segment numbers the subjects add as un
   grep -qx "  unlisted segments: $((files * 3))" "$i/stdout.txt"
 
 "$here/capture.sh" lost-index -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$overstated"
-sleep 0.5
+stats_idle
 d=$RUN/evidence/lost-index
 cp "$RUN/stats" "$d/server-stats.txt"
 out=$RUN/out/overstated

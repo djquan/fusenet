@@ -183,6 +183,11 @@ impl TestServer {
         self.shared.record(|stats| stats.clone())
     }
 
+    /// How many sessions are open now.
+    pub fn open_sessions(&self) -> u64 {
+        self.shared.open_sessions()
+    }
+
     /// Replaces the faults. Sessions that are already open see the new set on their next command.
     pub fn set_faults(&self, faults: Faults) {
         let mut slot = self

@@ -22,12 +22,12 @@ sed 's/^port = .*/port = 1/' "$CONFIG" > "$RUN/dead-port.toml"
 printf 'work_dir = "%s"\n' "$RUN/work" > "$RUN/no-server.toml"
 chmod 600 "$RUN/wrong-password.toml" "$RUN/dead-port.toml" "$RUN/no-server.toml"
 
-sleep 0.3
+stats_idle
 auth_before=$(counter auth_successes)
 quits_before=$(counter quits)
 "$here/capture.sh" config-check -- "$FUSENET" config check --config "$CONFIG"
 "$here/capture.sh" config-check-json -- "$FUSENET" config check --json --config "$CONFIG"
-sleep 0.5
+stats_idle
 d=$RUN/evidence/config-check
 j=$RUN/evidence/config-check-json
 cp "$RUN/stats" "$d/server-stats.txt"

@@ -76,8 +76,8 @@ pub fn hurried() -> Tuning {
     tuning
 }
 
-/// Where the work and complete directories go. Free space on a tmpfs is what only the test
-/// changes, which the disk-hold test needs.
+/// Where the work and complete directories go: a tmpfs when there is one, which the disk-hold test
+/// fills. It is also where `DiskFiller` takes its lock, so that no other test fills it too.
 pub fn scratch_root() -> PathBuf {
     let shm = Path::new("/dev/shm");
     if shm.is_dir() && std::fs::metadata(shm).is_ok_and(|meta| !meta.permissions().readonly()) {

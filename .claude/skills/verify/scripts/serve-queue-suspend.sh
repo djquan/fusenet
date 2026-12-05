@@ -48,14 +48,11 @@ status_of() { sab mode=queue | jq -r --arg id "$1" '.queue.slots[] | select(.nzo
 queue_is() { [ "$(status_of "$1")" = "$2" ]; }
 answer_is() { [ "$(jq -c . <<< "$1")" = "$2" ]; }
 bodies() { counter bodies; }
-stops() { # SECONDS: after a second for what was in flight to land, the server's BODY counter stays where it is
-  local before after
-  sleep 1.2
-  before=$(bodies)
-  sleep "$1"
-  after=$(bodies)
-  echo "bodies: $before then $after after ${1} s" >> "$d/counters.txt"
-  [ "$before" = "$after" ]
+# stops SECONDS: the server's BODY counter holds one value for SECONDS, once what was in flight has landed.
+stops() {
+  local began=$SECONDS
+  stats_quiet "$1" || { echo "bodies: still moving $((SECONDS - began)) s after the pause (wanted $1 s quiet)" >> "$d/counters.txt"; return 1; }
+  echo "bodies: $(bodies), quiet for ${1} s after $((SECONDS - began - $1)) s for what was in flight to land" >> "$d/counters.txt"
 }
 # fetched_over N: the server has had more than N requests for A's articles
 fetched_over() { [ "$(fetched_of a-big.bin)" -gt "$1" ]; }

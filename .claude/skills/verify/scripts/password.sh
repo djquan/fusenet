@@ -55,7 +55,7 @@ expect "wrong password: the files are still in the work directory" test "$(kept_
 
 download password-flag "$NZB" --json --password "$secret"
 d=$RUN/evidence/password-flag
-sleep 0.5
+stats_idle
 cp "$RUN/stats" "$d/server-stats.txt"
 expect "--password: exit 0" exit_is "$d" 0
 expect "--password: the files kept by the failed runs are resumed, not fetched again" \

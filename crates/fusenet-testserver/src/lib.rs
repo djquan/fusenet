@@ -7,6 +7,7 @@
 //! under test.
 
 mod dead;
+mod disk;
 mod faults;
 mod indexer;
 mod server;
@@ -17,6 +18,7 @@ mod tamper;
 mod tls;
 
 pub use dead::DeadAddress;
+pub use disk::{DiskFiller, MOST_FILLED};
 pub use faults::{BODY_ORDER_LIMIT, CONNECTION_TIMES_LIMIT, Faults, Stats};
 pub use indexer::{
     ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed, Release, SeenKind,

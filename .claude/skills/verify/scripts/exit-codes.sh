@@ -88,11 +88,11 @@ awk -v free_kib="$free_kib" 'BEGIN {
   for (n = 1; n <= segments; n++) printf "<segment bytes=\"%d\" number=\"%d\">%d@larger-than-the-disk</segment>\n", size, n, n
   print "</segments></file></nzb>"
 }' > "$RUN/huge.nzb"
-sleep 0.3
+stats_idle
 connections_before=$(counter connections_opened)
 bodies_before=$(counter bodies)
 case_ disk-full 7 disk_full download --json --config "$CONFIG" -o "$RUN/out" "$RUN/huge.nzb"
-sleep 0.3
+stats_idle
 f=$d/exit-disk-full/stdout.txt
 expect "disk-full: the only event is failed, so no job event came before the refusal" \
   jq -es 'length == 1 and .[0].event == "failed"' "$f"

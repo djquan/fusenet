@@ -815,6 +815,7 @@ name = "fusenet-testserver"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "fs4",
  "fusenet-newznab",
  "fusenet-nzb",
  "fusenet-yenc",

@@ -42,7 +42,7 @@ expected_count=$(wc -l < "$RUN/expected.sha256" | tr -d ' ')
 
 run extract
 d=$RUN/evidence/extract
-sleep 0.5
+stats_idle
 cp "$RUN/stats" "$d/server-stats.txt"
 unpacked=$(find "$out" -type f -exec cat {} + | wc -c | tr -d ' ')
 want_bodies=0
