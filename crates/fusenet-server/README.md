@@ -885,6 +885,7 @@ Decisions the plan left open:
 - **`history_retention` has one value in the file and two settings in 4.5.4.** The option keeps the count the file has (of either kind) and the number keeps the kind it has, so `days-delete` after `number:50` is `days:50`. With `all` in the file there is no count to keep, and a made-up one would let go of history, so the option and the number are `invalid value` there until one request gives both with the old single text (`history_retention=30d`). 4.5.4's options that archive a job instead of deleting it, and `all-delete`, are not retentions here and are `invalid value`.
 - **A new category writes only the keys the request named,** so `dir` is its name when none is given, as the file's rule says, and `priority=-100` writes `priority = "default"`.
 - **Not every refused `value` is out of the log.** A key the server holds and `password=` are masked by `redact.rs` in the debug request line. A `value=` the server has never held, sent for a keyword it refuses, is in that line like any other parameter, since `value` is not one of the names `redact.rs` blanks (HP21 lists `set_config` values for password keywords, which the name rules do not do).
+
 ## The queue and job edits (M9)
 
 `queue` `rename`, `sort`, `purge` and `change_complete_action`, and `switch`, `change_cat`, `change_opts` and `change_script`, answer as `api.py`, `nzbqueue.py` and `nzbstuff.py` of 4.5.4 do. `http/sab/edit.rs` reads a request into a `JobEdit` and writes the answers, and `http/edit.rs` does the edit.
