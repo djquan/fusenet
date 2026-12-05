@@ -179,6 +179,16 @@ Usage: fusenet [OPTIONS] <COMMAND>
 
 For more information, try '--help'.
 
+## fusenet serve --listen 127.0.0.1:0 (exit 2)
+error: invalid value '127.0.0.1:0' for '--listen <ADDRESS>': `127.0.0.1:0` has port 0, which the system would answer with another port at every start; give the port to listen on, like 0.0.0.0:7272
+
+For more information, try '--help'.
+
+## fusenet serve --listen everywhere (exit 2)
+error: invalid value 'everywhere' for '--listen <ADDRESS>': `everywhere` is not an address with a port like 0.0.0.0:7272
+
+For more information, try '--help'.
+
 ## --rate fast
 exit 2 usage
 fusenet: --rate: `fast` is not a rate like 50MB/s

@@ -478,7 +478,7 @@ fn each_refusal_names_the_table_and_the_key() {
         (
             "a listen on port 0",
             "[web]\nlisten = \"0.0.0.0:0\"\n".into(),
-            &["in [web], listen:"],
+            &["in [web], listen:", "`0.0.0.0:0` has port 0"],
         ),
         (
             "a base with no slash",
