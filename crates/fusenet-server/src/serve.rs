@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fusenet_config::{ConfigError, ConfigFile, Env, UrlBase, WriteError};
+use fusenet_config::{ByteSize, ConfigError, ConfigFile, Env, UrlBase, WriteError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -24,7 +24,7 @@ use tracing::Level;
 use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
-use crate::dispatch::{self, Dispatcher, Inputs, Timing};
+use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ServerLabel, Timing};
 use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
@@ -37,6 +37,7 @@ use crate::logging::Logs;
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
 use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError, record_listen};
+use crate::watch::Watcher;
 
 /// How long a stop waits for the engine before it goes on.
 const ENGINE_DEADLINE: Duration = Duration::from_secs(8);
@@ -292,6 +293,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     ));
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
+    Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone()).spawn();
     tracing::info!(%listen, "listening");
 
     let mut terminate =
@@ -357,14 +359,37 @@ fn make_or_open(
 /// Starts the dispatcher on the store and the live settings' engine slot. The power-loss rule runs
 /// before it returns, and the queue after.
 async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher, ServeError> {
-    let complete_dir = {
+    let rules = {
         let live = Arc::clone(live);
-        Arc::new(move || live.snapshot().dirs.complete.clone())
+        Arc::new(move || {
+            let snapshot = live.snapshot();
+            DownloadRules {
+                complete_dir: snapshot.dirs.complete.clone(),
+                permissions: snapshot.settings.downloads.permissions,
+                download_free: snapshot
+                    .settings
+                    .downloads
+                    .download_free
+                    .map(ByteSize::bytes),
+                servers: snapshot
+                    .settings
+                    .servers
+                    .iter()
+                    .filter(|server| server.enabled)
+                    .map(|server| ServerLabel {
+                        host: server.host.clone(),
+                        port: server.port,
+                        name: server.name.clone(),
+                    })
+                    .collect(),
+                history_retention: snapshot.settings.downloads.history_retention,
+            }
+        })
     };
     Ok(Dispatcher::start(Inputs {
         store: store.clone(),
         engine: live.engine().clone(),
-        complete_dir,
+        rules,
         timing: Timing::for_process(),
     })
     .await?)

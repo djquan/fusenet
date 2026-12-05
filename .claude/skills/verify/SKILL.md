@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the queue and history, holds, restarts after a crash, the Newznab feeds and downloads of an indexer, the aggregate feed, `/api/v1/search` and the grab of a release) needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the watched folder, passwords, duplicates, the queue and history, the names and permissions of a finished job, what each news server sent, holds, restarts after a crash, the speed limit and a timed pause, the Newznab feeds and downloads of an indexer, the aggregate feed, `/api/v1/search` and the grab of a release) needs evidence from the real binary.
 ---
 
 # Verify fusenet
@@ -9,7 +9,15 @@ The surface is a CLI: `fusenet download <nzb>` (config file, `--json` line event
 
 Features that exist today are in [features/](features/README.md); what has no journey is listed at its end. Do not call anything verified through this skill that the map does not list.
 
-Requires `cargo`, `jq`, `shasum`, `lsof`, `cmp`, `curl` (the `serve` journeys), `python3` (the link server of `serve-add`: `python3 -I -m http.server`, started and stopped by the script; and the XML and SQLite reads of `serve-newznab-feed` and `serve-newznab-grab`, which use its standard library), `fallocate`, `flock` and a writable `/dev/shm` (the disk hold of `serve-hold`, which says SKIP without them), `openssl` (TLS doctor check only), run from inside the repo or a worktree of it. No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
+Requires, run from inside the repo or a worktree of it:
+
+- `cargo`, `jq`, `shasum`, `lsof` and `cmp`.
+- `curl` for the `serve` journeys.
+- `python3` for the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), and for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords` and `serve-dupes`, which use its standard library.
+- `fallocate`, `flock` and a writable `/dev/shm` for the disk hold of `serve-hold`, which says SKIP without them.
+- `openssl` for the TLS doctor check only.
+
+No external PAR2 or RAR tool is needed or wanted: the journeys that unpack run `fusenet` with an empty `PATH`.
 
 ## Launch
 
@@ -82,11 +90,15 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/pipeline.sh [run]` | `PAYLOAD="big.bin:8000000" launch.sh --latency-ms 100 --part-size 100000` | [pipeline](features/pipeline.md) |
 | `scripts/serve-auth.sh [run]` | `launch.sh --serve` | [serve-auth](features/serve-auth.md) |
 | `scripts/serve-add.sh [run]` | `launch.sh --serve --serve-news` | [serve-add](features/serve-add.md) |
-| `scripts/serve-history-handoff.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --serve --serve-news --slow 40000` | [serve-history-handoff](features/serve-history-handoff.md) |
-| `scripts/serve-restart.sh [run]` | `PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" launch.sh --serve --serve-news --serve-crash-points --slow 300000` | [serve-restart](features/serve-restart.md) |
+| `scripts/serve-watch.sh [run]` | `launch.sh --serve --serve-news` | [serve-watch](features/serve-watch.md) |
+| `scripts/serve-passwords.sh [run]` | `FIXTURE=dod5-password-data launch.sh --serve --serve-news`, then again with `FIXTURE=dod5-password-headers` | [serve-passwords](features/serve-passwords.md) |
+| `scripts/serve-dupes.sh [run]` | `launch.sh --serve --serve-news` | [serve-dupes](features/serve-dupes.md) |
+| `scripts/serve-history-handoff.sh [run]` | `FIXTURE=dod3-obfuscated-rar PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.mkv:2000000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.srt:30000" launch.sh --serve --serve-news --slow 150000` | [serve-history-handoff](features/serve-history-handoff.md) |
+| `scripts/serve-restart.sh [run]` | `PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.bin:900000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.nfo:300000 c.bin:12345" launch.sh --serve --serve-news --serve-crash-points --slow 300000` | [serve-restart](features/serve-restart.md) |
 | `scripts/serve-hold.sh [run]` | `launch.sh --serve --serve-news --serve-crash-points` | [serve-hold](features/serve-hold.md) |
 | `scripts/serve-queue-control.sh [run]` | `PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" launch.sh --part-size 100000 --serve --serve-news --slow 300000` | [serve-queue-control](features/serve-queue-control.md) |
 | `scripts/serve-queue-suspend.sh [run]` | `PAYLOAD="a-big.bin:60000000 b-mid.bin:1000000 c-mid.bin:1000000" launch.sh --part-size 100000 --serve --serve-news --slow 100000` | [serve-queue-control](features/serve-queue-control.md) |
+| `scripts/serve-speedlimit.sh [run]` | `PAYLOAD="big.bin:40000000" launch.sh --part-size 50000 --serve --serve-news` | [serve-speedlimit](features/serve-speedlimit.md) |
 | `scripts/serve-newznab-feed.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-newznab-feed](features/serve-newznab-feed.md) |
 | `scripts/serve-newznab-grab.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-newznab-grab](features/serve-newznab-grab.md) |
 | `scripts/serve-newznab-aggregate.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` (the journey starts two more indexers) | [serve-newznab-aggregate](features/serve-newznab-aggregate.md) |

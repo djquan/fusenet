@@ -15,7 +15,9 @@ use super::params::SabParams;
 use super::reply::SabAnswer;
 use super::slot::{Listed, Status, classify};
 use super::{Facts, VERSION};
-use crate::domain::{JobRow, Outcome, Phase, Pp, QueueState, Source, StageEntry, Timestamp};
+use crate::domain::{
+    JobRow, Outcome, Phase, Pp, QueueState, Source, StageEntry, Timestamp, series_key,
+};
 
 /// What a request to `mode=history` asked to see.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -139,7 +141,7 @@ struct Slot {
     series: Option<&'static str>,
     md5sum: &'static str,
     password: Option<&'static str>,
-    duplicate_key: Option<&'static str>,
+    duplicate_key: Option<String>,
     archive: bool,
     time_added: i64,
     size: String,
@@ -205,9 +207,19 @@ fn slot(row: &JobRow, status: Status, work_dir: &Path, now: Timestamp) -> Slot {
         }) => (
             *finished,
             report.as_ref(),
+            // A job that never ran has no work directory yet, and SABnzbd names the one it
+            // would have had.
             storage
                 .as_ref()
-                .map(|storage| storage.to_string_lossy().into_owned()),
+                .map(|storage| storage.to_string_lossy().into_owned())
+                .or_else(|| {
+                    nzb.map(|nzb| {
+                        work_dir
+                            .join(nzb.content.to_string())
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                }),
             message.clone(),
         ),
         _ => (
@@ -261,7 +273,7 @@ fn slot(row: &JobRow, status: Status, work_dir: &Path, now: Timestamp) -> Slot {
         series: None,
         md5sum: "",
         password: None,
-        duplicate_key: None,
+        duplicate_key: series_key(&row.name),
         archive: row.archived,
         time_added: row.added.secs(),
         size: units_b(size),

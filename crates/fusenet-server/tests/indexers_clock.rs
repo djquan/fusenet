@@ -618,6 +618,7 @@ mod prune {
                 files_total: 1,
                 added: Timestamp::from_secs(1),
                 nzb: staged,
+                dupes: fusenet_config::NoDupes::Off,
             })
             .await?;
         Ok(id)

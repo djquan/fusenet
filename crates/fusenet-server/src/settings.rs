@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use fusenet::Engine;
+use fusenet::{ByteRate, Engine};
 use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
 use sha2::{Digest, Sha256};
@@ -75,6 +75,17 @@ pub fn seed_categories(document: &mut DocumentMut) {
     }
 }
 
+/// Sets the file's `rate_limit` to `rate`, or takes it out for no limit, which is what the speed
+/// limit of the SABnzbd API writes. The engine takes it up when the writer applies the file.
+pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
+    match rate {
+        Some(rate) => document["rate_limit"] = value(rate.bytes_per_second().to_string()),
+        None => {
+            document.remove("rate_limit");
+        }
+    }
+}
+
 /// The folders the setup page starts with: the Docker and Unraid layout when `/downloads`
 /// exists, else folders under the data directory.
 pub fn default_folders(data_dir: &Path) -> (PathBuf, PathBuf) {
@@ -96,6 +107,8 @@ pub struct Dirs {
     pub work: PathBuf,
     /// `[downloads] complete_dir`, where finished jobs go.
     pub complete: PathBuf,
+    /// `[downloads] watch_dir`, where NZBs are dropped to be added: `None` when the file names none.
+    pub watch: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -111,9 +124,17 @@ impl Dirs {
             .as_deref()
             .and_then(|dir| file.path_in_file(dir).ok())
             .unwrap_or(default_complete);
+        let watch = file
+            .settings()
+            .downloads
+            .watch_dir
+            .as_deref()
+            .and_then(|dir| file.path_in_file(dir).ok())
+            .map(absolute);
         Self {
             work: absolute(work),
             complete: absolute(complete),
+            watch,
         }
     }
 }

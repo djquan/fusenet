@@ -52,6 +52,9 @@ pub struct NzbFacts {
     pub bytes_total: u64,
     /// The number of files in the NZB.
     pub files_total: u32,
+    /// The password the name it got carried. It goes on the job's list after the passwords it
+    /// had, unless it is empty or already there.
+    pub password: Option<String>,
 }
 
 /// How a job completed.
@@ -108,7 +111,8 @@ impl JobRow {
         self.strikes = progress.strikes;
     }
 
-    /// Grabbing to waiting: the NZB is fetched, valid, and stored.
+    /// Grabbing to waiting: the NZB is fetched, valid, and stored. The job's passwords are the
+    /// ones it was added with, then the one its name carried when the NZB brought it.
     pub fn fetched(&mut self, nzb: Fetched, facts: NzbFacts) -> Move {
         if !matches!(self.phase, Phase::Grabbing { .. }) {
             return Err(self.wrong("a grabbing job"));
@@ -116,6 +120,12 @@ impl JobRow {
         self.name = facts.name;
         self.bytes_total = facts.bytes_total;
         self.files_total = facts.files_total;
+        if let Some(password) = facts.password
+            && !password.is_empty()
+            && !self.passwords.contains(&password)
+        {
+            self.passwords.push(password);
+        }
         self.phase = Phase::Queued {
             nzb,
             state: QueueState::Waiting,
@@ -359,6 +369,7 @@ impl JobRow {
             added: now,
             first_submit: None,
             archived: false,
+            label: None,
             phase,
             ..self.clone()
         })

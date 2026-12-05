@@ -41,7 +41,8 @@ pub fn added(id: &NzoId) -> SabAnswer {
     })
 }
 
-/// `{"status":false,"nzo_ids":[]}`: what SABnzbd says of a file it could not take as an NZB.
+/// `{"status":false,"nzo_ids":[]}`: what SABnzbd says of a file it could not take as an NZB, and
+/// of one it discarded as a duplicate. The *arr apps read it as rejected.
 pub fn not_added() -> SabAnswer {
     SabAnswer::json(&Added {
         status: false,
@@ -56,6 +57,10 @@ pub fn answer(added: Result<NzoId, AddError>) -> SabAnswer {
         Ok(id) => self::added(&id),
         Err(AddError::Invalid(error)) => {
             tracing::debug!(%error, "an upload was not an NZB");
+            not_added()
+        }
+        Err(AddError::Duplicate) => {
+            tracing::info!("an upload was discarded as a duplicate of a job that completed");
             not_added()
         }
         Err(AddError::Store(error)) => {

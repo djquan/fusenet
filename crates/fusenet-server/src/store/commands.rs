@@ -3,14 +3,18 @@
 //! stage it needs, and a job that is not in it, because another task moved it first, is
 //! [`StoreError::JobMoved`] with nothing written.
 
+use fusenet_config::HistoryRetention;
+
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause, target,
+    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, dupes, history, job, pause,
+    stats, target,
 };
+use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
     Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PauseState, PhaseKind,
-    PostInput, Priority, Progress, Target, Timestamp,
+    PostInput, Priority, Progress, Target, Timestamp, Verdict, judge,
 };
 
 impl Store {
@@ -22,6 +26,10 @@ impl Store {
     /// A grabbing job fetched its NZB: the writer publishes the file, syncs `nzb/`, and turns the
     /// row into a waiting one with the NZB's name, sizes and target, and says the folder it got
     /// (see [`Store::retarget`]).
+    ///
+    /// The job is judged as an add is (HP14), by the name and the NZB it has now. A job that
+    /// `no_dupes` would discard or fail ends as failed with `Duplicate NZB`: its id was given out
+    /// before its NZB came, so the client finds it in history and not nowhere.
     pub async fn fetched(&self, id: &NzoId, fetch: Fetch) -> Result<Target, StoreError> {
         let id = id.clone();
         let Fetch {
@@ -30,12 +38,15 @@ impl Store {
             target,
             bytes_total,
             files_total,
+            password,
+            dupes: policy,
         } = fetch;
         let content = nzb.content();
         let facts = NzbFacts {
             name,
             bytes_total,
             files_total,
+            password,
         };
         self.write(|reply| {
             Command::Sql(Sql::new(Some(nzb), reply, move |conn| {
@@ -44,7 +55,19 @@ impl Store {
                     content,
                     target: target.clone(),
                 };
-                job::apply(conn, &id, |row| row.fetched(stored, facts))?;
+                let found = dupes::find(conn, policy, &facts.name, content, Some(&id))?;
+                job::apply(conn, &id, |row| {
+                    row.fetched(stored, facts)?;
+                    match judge(policy, row.priority, found) {
+                        Verdict::Fail | Verdict::Discard => {
+                            row.fail(job::duplicate_failure(Timestamp::now()))
+                        }
+                        verdict => {
+                            job::mark(row, verdict);
+                            Ok(())
+                        }
+                    }
+                })?;
                 Ok(target)
             }))
         })
@@ -249,6 +272,39 @@ impl Store {
     /// The disk watchdog pauses downloading or lifts its pause, and says the new state.
     pub async fn set_disk_pause(&self, on: bool) -> Result<PauseState, StoreError> {
         self.sql(move |conn| pause::change(conn, |state| state.set_disk(on)))
+            .await
+    }
+
+    /// Adds what each server sent in one run to its row of `server_day`, for the day each count
+    /// names. A run's share is added, never compared with what is there: the engine counts each
+    /// run from zero.
+    pub async fn add_server_days(&self, counts: Vec<DayCount>) -> Result<(), StoreError> {
+        self.sql(move |conn| stats::add(conn, &counts)).await
+    }
+
+    /// Every row of `server_day`, oldest day first.
+    pub async fn server_days(&self) -> Result<Vec<DayCount>, StoreError> {
+        self.inner.readers.read(stats::days).await
+    }
+
+    /// Deletes the finished jobs that `retention` lets go, archived or not, oldest first, and gives
+    /// back what it deleted so the caller can clean what the engine left. `Days(n)` lets go of
+    /// those that finished more than `n` days before `now`, and `Number(n)` of all but the `n` that
+    /// finished last (ties go to the one added last). A job that is not finished is never touched.
+    pub async fn retain_history(
+        &self,
+        retention: HistoryRetention,
+        now: Timestamp,
+    ) -> Result<Vec<Removed>, StoreError> {
+        self.sql(move |conn| moves::retain(conn, retention, now))
+            .await
+    }
+
+    /// The bytes all servers sent, for all time and for this month, week and day.
+    pub async fn server_sums(&self, calendar: Calendar) -> Result<Sums, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| stats::sums(conn, &calendar))
             .await
     }
 }

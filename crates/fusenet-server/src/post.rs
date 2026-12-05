@@ -12,6 +12,9 @@
 //! a sync is a sync. M5 adds the planner of deobfuscation and permissions; the seam is [`plan`],
 //! which today plans no rename.
 
+pub mod deobfuscate;
+pub mod permissions;
+
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
@@ -19,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fusenet::{Engine, JobId, JobOptions, JobReport, PostProcess, human_size};
+use fusenet_config::FileMode;
 
 use crate::domain::{
     Completion, JobRow, LiveStage, NzoId, PostInput, Pp, Rename, Report, Source, StageEntry,
@@ -110,12 +114,18 @@ pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
     }
 }
 
-/// The input of the server step for a job the engine finished: the files it published. M5 adds the
-/// renames of deobfuscation here, from the file list and the folder name.
-pub fn plan(report: &JobReport) -> PostInput {
+/// The input of the server step for a job the engine finished: the files it published, and the
+/// renames that give an obfuscated post its folder's name ([`deobfuscate`]). It is stored before
+/// the first rename is made, so a restart makes what is left of exactly this plan.
+pub fn plan(report: &JobReport, folder: &str) -> PostInput {
+    let files: Vec<(PathBuf, u64)> = report
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.size))
+        .collect();
     PostInput {
-        files: report.files.iter().map(|file| file.path.clone()).collect(),
-        renames: Vec::new(),
+        renames: deobfuscate::renames(&files, folder),
+        files: files.into_iter().map(|(path, _)| path).collect(),
     }
 }
 
@@ -212,9 +222,15 @@ fn sync_all<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<(), Post
     paths.into_iter().try_for_each(|path| sync(path))
 }
 
-/// Makes the renames, then syncs every file, every directory it sits in, the job folder and its
-/// parents, so that what the next commit says is on the disk. Blocking.
-fn apply(input: &PostInput, folder: &Path, output_dir: &Path) -> Result<(), PostError> {
+/// Makes the renames, sets the permissions, then syncs every file, every directory it sits in, the
+/// job folder and its parents, so that what the next commit says is on the disk. Blocking. What
+/// the permissions could not be set on is the answer, for a warning.
+fn apply(
+    input: &PostInput,
+    folder: &Path,
+    output_dir: &Path,
+    permissions: Option<FileMode>,
+) -> Result<permissions::Refused, PostError> {
     for rename in &input.renames {
         match rename_step(rename, rename.from.exists(), rename.to.exists())? {
             RenameStep::Do => {
@@ -224,9 +240,11 @@ fn apply(input: &PostInput, folder: &Path, output_dir: &Path) -> Result<(), Post
         }
         crash_point!("mid_rename");
     }
+    let refused = permissions.map(|mode| permissions::apply(folder, mode));
     let finals = final_paths(&input.files, &input.renames);
     sync_all(&finals)?;
-    sync_all(&dirs_to_sync(&finals, &input.renames, folder, output_dir))
+    sync_all(&dirs_to_sync(&finals, &input.renames, folder, output_dir))?;
+    Ok(refused.unwrap_or_default())
 }
 
 /// Seconds as history shows a duration.
@@ -241,6 +259,7 @@ pub fn stage_log(
     source: &Source,
     report: &JobReport,
     notes: &[String],
+    renames: &[Rename],
     moving: Duration,
 ) -> Vec<StageEntry> {
     let mut log = vec![StageEntry {
@@ -326,9 +345,22 @@ pub fn stage_log(
     }
     log.push(StageEntry {
         name: "Moving".into(),
-        actions: vec![format!("Finished in {}", seconds(moving))],
+        actions: moving_actions(renames, format!("Finished in {}", seconds(moving))),
     });
     log
+}
+
+/// What the `Moving` stage did: each rename, then `last`.
+fn moving_actions(renames: &[Rename], last: String) -> Vec<String> {
+    let name = |path: &Path| {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    renames
+        .iter()
+        .map(|rename| format!("Renamed {} to {}", name(&rename.from), name(&rename.to)))
+        .chain(std::iter::once(last))
+        .collect()
 }
 
 /// What history shows of how a job went.
@@ -354,6 +386,8 @@ pub(crate) struct Step<'a> {
     pub nzo: &'a NzoId,
     pub content: JobId,
     pub target: &'a Target,
+    /// `[downloads] permissions`, as the settings said when the step began.
+    pub permissions: Option<FileMode>,
 }
 
 impl Step<'_> {
@@ -370,23 +404,31 @@ impl Step<'_> {
         notes: &[String],
     ) -> Result<(), PostError> {
         let started = Instant::now();
-        let input = plan(report);
-        let files = input.files.clone();
+        let input = plan(report, &self.target.folder);
+        let (files, renames) = (input.files.clone(), input.renames.clone());
         blocking(move || sync_all(&files)).await?;
         self.store.begin_moving(self.nzo, input.clone()).await?;
         crash_point!("after_post_step_commit");
         self.run(input, started, |moving| {
-            report_of(report, stage_log(source, report, notes, moving), moving)
+            report_of(
+                report,
+                stage_log(source, report, notes, &renames, moving),
+                moving,
+            )
         })
         .await
     }
 
     /// The step for a job the engine finished in an earlier run, from the input that run stored.
     pub async fn resume(&self, input: PostInput) -> Result<(), PostError> {
+        let renames = input.renames.clone();
         self.run(input, Instant::now(), |moving| Report {
             stage_log: vec![StageEntry {
                 name: "Moving".into(),
-                actions: vec![format!("Finished after a restart in {}", seconds(moving))],
+                actions: moving_actions(
+                    &renames,
+                    format!("Finished after a restart in {}", seconds(moving)),
+                ),
             }],
             ..Report::default()
         })
@@ -406,9 +448,24 @@ impl Step<'_> {
             .map_err(PostError::Acknowledge)?;
         crash_point!("after_acknowledge");
         let (folder, output_dir) = (self.folder(), self.target.output_dir.clone());
-        {
-            let folder = folder.clone();
-            blocking(move || apply(&input, &folder, &output_dir)).await?;
+        let refused = {
+            let (folder, permissions) = (folder.clone(), self.permissions);
+            blocking(move || apply(&input, &folder, &output_dir, permissions)).await?
+        };
+        if let (Some(mode), Some(first)) = (self.permissions, &refused.first) {
+            let text = format!(
+                "permissions {mode} could not be set on {} files or folders of {}, the first {first}",
+                refused.count,
+                folder.display()
+            );
+            tracing::warn!("{text}");
+            if let Err(error) = self
+                .store
+                .add_warning(Timestamp::now(), "permissions", &text)
+                .await
+            {
+                tracing::warn!(%error, "could not write a warning row");
+            }
         }
         crash_point!("before_outcome_commit");
         self.store

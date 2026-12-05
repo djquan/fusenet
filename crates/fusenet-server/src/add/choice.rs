@@ -40,6 +40,9 @@ pub struct Chosen {
 /// SABnzbd's number for "paused", which is a flag on the job.
 const PAUSED: i64 = -2;
 
+/// SABnzbd's number for "whatever the category says".
+const DEFAULT_PRIORITY: i64 = -100;
+
 /// The settings' category of this name, without regard to case, and the name it is stored under.
 /// An unknown name is no category: it is `*`, as SABnzbd does (plan Q23).
 pub fn category<'a>(
@@ -81,6 +84,17 @@ pub fn output_dir_of(settings: &Settings, complete_dir: &Path, name: &CategoryNa
     output_dir(complete_dir, entry)
 }
 
+/// The priority a category gives, which `Default` says nothing about.
+fn category_priority(priority: fusenet_config::Priority) -> Option<Priority> {
+    match priority {
+        fusenet_config::Priority::Default => None,
+        fusenet_config::Priority::Low => Some(Priority::Low),
+        fusenet_config::Priority::Normal => Some(Priority::Normal),
+        fusenet_config::Priority::High => Some(Priority::High),
+        fusenet_config::Priority::Force => Some(Priority::Force),
+    }
+}
+
 /// The category a release goes to when nobody picked one (HP13, "Grab default"): the first
 /// `[[category]]` whose `newznab` list holds `number`, else the first whose list holds its
 /// thousand (5040 to 5000). `None` is the default category `*`, which a list never names.
@@ -98,8 +112,11 @@ pub fn grab_category(settings: &Settings, number: Option<u32>) -> Option<&str> {
 }
 
 /// Resolves `wanted`. `nzb_category` is the NZB's own `category`, which picks the category when
-/// the client named none (HP13). In M3 a priority of -100 is Normal and an absent `pp` is
-/// `[downloads] default_pp`, because the category's own priority and `pp` are M5's.
+/// the client named none (HP13).
+///
+/// A number the client sent wins. Without one, a job takes its category's `pp` and `priority`,
+/// then `*`'s, then `[downloads] default_pp` and Normal, as SABnzbd's `cat_to_opts` does. A
+/// priority of -100 is "whatever the category says", and a `pp` that is not 0 to 3 is no `pp`.
 pub fn choose(
     settings: &Settings,
     complete_dir: &Path,
@@ -112,17 +129,32 @@ pub fn choose(
         .filter(|name| !name.trim().is_empty())
         .or(nzb_category);
     let (category, entry) = category(settings, named);
+    let star = settings.categories.iter().find(|entry| entry.name == "*");
+    let inherited = || {
+        [entry, star]
+            .into_iter()
+            .flatten()
+            .find_map(|entry| category_priority(entry.priority))
+            .unwrap_or(Priority::Normal)
+    };
     let (priority, paused) = match wanted.priority {
         Some(PAUSED) => (Priority::Normal, true),
+        Some(DEFAULT_PRIORITY) | None => (inherited(), false),
         Some(number) => (
             Priority::from_number(number).unwrap_or(Priority::Normal),
             false,
         ),
-        None => (Priority::Normal, false),
     };
     let pp = wanted
         .pp
         .and_then(Pp::from_number)
+        .or_else(|| {
+            [entry, star]
+                .into_iter()
+                .flatten()
+                .find_map(|entry| entry.pp)
+                .and_then(|pp| Pp::from_number(i64::from(pp.number())))
+        })
         .or_else(|| Pp::from_number(i64::from(settings.downloads.default_pp.number())))
         .unwrap_or(Pp::UnpackDelete);
     Chosen {

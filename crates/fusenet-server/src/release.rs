@@ -95,7 +95,9 @@ pub async fn grab(
         .grabbed(snap, intake, &how, link, wanted.origin)
         .await
         .map_err(|error| match error {
-            AddError::Invalid(error) => GrabError::Failed(error.to_string()),
+            error @ (AddError::Invalid(_) | AddError::Duplicate) => {
+                GrabError::Failed(error.to_string())
+            }
             AddError::Store(error) => GrabError::Store(error.to_string()),
         })?;
     Ok(Grabbed { job, release })

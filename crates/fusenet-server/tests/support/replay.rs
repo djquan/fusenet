@@ -1,8 +1,8 @@
 //! The SABnzbd fixture replay of the plan, shared by the two ways of asking: the mapping in
 //! process (`sab_conformance.rs` and `sab_conformance_m3.rs` of this crate) and the running
 //! binary over HTTP (`fusenet-cli/tests/sab_conformance.rs`). This file picks the recorded
-//! requests that each milestone builds (M2's 28, M3's add, queue and history, and M3's Tier 1
-//! actions), reads
+//! requests that each milestone builds (M2's 28, M3's add, queue and history, M3's Tier 1
+//! actions, and M5's speed limit, timed pause and `server_stats`), reads
 //! `sab-deviations.toml`, and judges a set of answers: each fixture must match its recording by
 //! status, content type and JSON type tree, or be listed there with its reason.
 
@@ -145,6 +145,21 @@ pub const REPLAYED_ACTIONS: &[&str] = &[
     "resume_global_start",
 ];
 
+/// The recorded requests that M5 builds for the run side: the speed limit and the timed pause of
+/// `config`. They change the settings file and the queue, so only the running binary replays them.
+pub const REPLAYED_M5: &[&str] = &[
+    "config_set_pause",
+    "config_speedlimit_abs",
+    "config_speedlimit_clear",
+    "config_speedlimit_pct",
+    "server_stats",
+];
+
+/// The day the `server_stats` recording was made, and the one server it had. A replay makes its
+/// own server `RECORDED_SERVER` and says its own day to [`judge_m5`].
+pub const RECORDED_DAY: &str = "2026-12-04";
+pub const RECORDED_SERVER: &str = "unreachable.invalid";
+
 /// The actions of `queue` and of `history` that are not list views.
 const QUEUE_ACTIONS: &[&str] = &[
     "delete",
@@ -232,6 +247,27 @@ fn is_action(fixture: &Fixture, request: &CurlRequest) -> bool {
         "history" => name == "delete",
         _ => false,
     }
+}
+
+fn is_m5(fixture: &Fixture, request: &CurlRequest) -> bool {
+    let (mode, name) = mode_and_name(request);
+    if fixture.name.starts_with("err_") {
+        return false;
+    }
+    mode == "server_stats"
+        || (mode == "config" && ["speedlimit", "set_pause"].contains(&name.as_str()))
+}
+
+/// The recorded requests that M5 builds, each with its recording.
+pub fn selected_m5() -> Vec<(Fixture, CurlRequest)> {
+    fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|fixture| {
+            let request = curl::parse(&fixture.request).unwrap();
+            is_m5(&fixture, &request).then_some((fixture, request))
+        })
+        .collect()
 }
 
 /// The recorded Tier 1 actions, each with its recording.
@@ -393,7 +429,8 @@ impl Report {
             let replayed_here = self.replayed.contains(name);
             let replayed_elsewhere = REPLAYED.contains(&name.as_str())
                 || REPLAYED_M3.contains(&name.as_str())
-                || REPLAYED_ACTIONS.contains(&name.as_str());
+                || REPLAYED_ACTIONS.contains(&name.as_str())
+                || REPLAYED_M5.contains(&name.as_str());
             assert!(
                 replayed_here || replayed_elsewhere,
                 "{name} is not a replayed fixture"
@@ -415,6 +452,20 @@ pub fn judge_m3(answers: &BTreeMap<String, Response>) -> Report {
 /// As [`judge`], for the Tier 1 actions.
 pub fn judge_actions(answers: &BTreeMap<String, Response>) -> Report {
     judge_set(answers, selected_actions(), REPLAYED_ACTIONS)
+}
+
+/// As [`judge`], for the fixtures M5 builds. `today` is the UTC day the run's answers are of: the
+/// recording's day, which is a key of the `server_stats` answer, is read as that day.
+pub fn judge_m5(answers: &BTreeMap<String, Response>, today: &str) -> Report {
+    let fixtures = selected_m5()
+        .into_iter()
+        .map(|(mut fixture, request)| {
+            let body = String::from_utf8_lossy(&fixture.response.body).replace(RECORDED_DAY, today);
+            fixture.response.body = body.into_bytes();
+            (fixture, request)
+        })
+        .collect();
+    judge_set(answers, fixtures, REPLAYED_M5)
 }
 
 fn judge_set(
@@ -473,4 +524,114 @@ fn judge_set(
         }
     }
     report
+}
+
+/// The recorded requests of the duplicate policies of HP14, in the order the recording made them.
+/// `dup_set_*` set `no_dupes` through `set_config`, which this server does not answer until M11,
+/// so a replay sets the policy in its settings instead: `discard` for the first two, `pause` for
+/// `addfile_dup_pause`, `fail` for `addfile_dup_fail`, then `discard` and `fail` again for the two
+/// duplicates of a completed job.
+pub const DUPLICATE_FIXTURES: &[&str] = &[
+    "addfile_dup_first",
+    "addfile_dup_discard",
+    "addfile_dup_pause",
+    "addfile_dup_fail",
+    "queue_dups",
+    "history_dups",
+    "addfile_dup_of_history_discard",
+    "addfile_dup_of_history_fail",
+    "history_dups_after",
+];
+
+/// The duplicate fixtures by name, each with its recording.
+pub fn selected_duplicates() -> BTreeMap<String, (Fixture, CurlRequest)> {
+    let found: BTreeMap<_, _> = selected_m3()
+        .into_iter()
+        .filter(|(fixture, _)| DUPLICATE_FIXTURES.contains(&fixture.name.as_str()))
+        .map(|(fixture, request)| (fixture.name.clone(), (fixture, request)))
+        .collect();
+    assert_eq!(found.len(), DUPLICATE_FIXTURES.len());
+    found
+}
+
+/// The values the type tree leaves out and the point of a duplicate recording is: whether an add
+/// was taken, and for each slot its status, its labels and the message of a failure. Where
+/// something in a slot is this run's own (what the job downloaded), it is not listed.
+pub fn pinned(name: &str) -> Vec<String> {
+    let slots = |list: &str, count: usize, fields: &[&str]| -> Vec<String> {
+        (0..count)
+            .flat_map(|slot| {
+                fields
+                    .iter()
+                    .map(move |field| format!("/{list}/slots/{slot}/{field}"))
+            })
+            .collect()
+    };
+    let text = |pointers: &[&str]| pointers.iter().map(|p| (*p).to_owned()).collect();
+    match name {
+        "addfile_dup_first"
+        | "addfile_dup_discard"
+        | "addfile_dup_pause"
+        | "addfile_dup_fail"
+        | "addfile_dup_of_history_fail" => text(&["/status"]),
+        "addfile_dup_of_history_discard" => text(&["/status", "/nzo_ids"]),
+        "queue_dups" => {
+            let mut pointers = slots(
+                "queue",
+                4,
+                &[
+                    "status",
+                    "labels",
+                    "priority",
+                    "unpackopts",
+                    "cat",
+                    "filename",
+                ],
+            );
+            pointers.push("/queue/noofslots".to_owned());
+            pointers
+        }
+        "history_dups" => text(&["/history/noofslots", "/history/ppslots"]),
+        "history_dups_after" => {
+            let mut pointers = slots(
+                "history",
+                2,
+                &[
+                    "status",
+                    "fail_message",
+                    "category",
+                    "pp",
+                    "retry",
+                    "nzb_name",
+                ],
+            );
+            pointers.extend(text(&["/history/noofslots", "/history/ppslots"]));
+            // The failed duplicate ran nothing, so what a run reports is the recording's too.
+            pointers.extend(
+                ["downloaded", "download_time", "stage_log"]
+                    .map(|field| format!("/history/slots/0/{field}")),
+            );
+            pointers
+        }
+        other => panic!("{other} is not a duplicate fixture"),
+    }
+}
+
+/// Fails unless `ours` has, at each place [`pinned`] names for `name`, the value the recording
+/// has there.
+pub fn assert_same_values(name: &str, recorded: &Response, ours: &Response) {
+    let read = |response: &Response| -> serde_json::Value {
+        serde_json::from_slice(&response.body).unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let (recorded, ours) = (read(recorded), read(ours));
+    for pointer in pinned(name) {
+        let want = recorded
+            .pointer(&pointer)
+            .unwrap_or_else(|| panic!("{name}: the recording has no {pointer}"));
+        assert_eq!(
+            Some(want),
+            ours.pointer(&pointer),
+            "{name}: {pointer}\nours: {ours}"
+        );
+    }
 }

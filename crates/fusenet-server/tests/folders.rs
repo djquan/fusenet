@@ -28,7 +28,7 @@ async fn add(store: &Store, n: u32, wanted: Target) -> Target {
     let staged = store.stage(nzb_bytes(n)).await.unwrap();
     let mut job = new_job(nzo(n), staged);
     job.target = wanted;
-    store.add_job(job).await.unwrap()
+    store.add_job(job).await.unwrap().target().unwrap().clone()
 }
 
 async fn stored_target(store: &Store, id: &NzoId) -> Target {
@@ -213,6 +213,8 @@ async fn a_fetched_nzb_is_numbered_against_every_row_and_the_disk() {
                 target: target_in(&out, "From.Url"),
                 bytes_total: 10,
                 files_total: 1,
+                dupes: fusenet_config::NoDupes::Off,
+                password: None,
             },
         )
         .await

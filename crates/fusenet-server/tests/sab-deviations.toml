@@ -12,9 +12,12 @@
 # The M3 fixtures (`addfile_*`, `addurl_*`, the list views of `queue` and `history`) are replayed
 # by `sab_conformance_m3.rs` and by the running binary. The Tier 1 actions (pause, resume, the
 # queue's delete, pause, resume and priority, the history delete) are replayed by the running
-# binary alone, which has a dispatcher. The comparator reads types and key sets, never values, so
-# a recording whose point is a value, such as the duplicate policies of M5, matches by shape
-# alone.
+# binary alone, which has a dispatcher, and so are M5's `config` `speedlimit` and `set_pause`,
+# which change the settings file, and `server_stats`, whose recording's day is read as the run's.
+# The comparator reads types and key sets, never values, so a recording whose point is a value
+# matches by shape alone here. The duplicate policies (M5) are replayed once more in the order
+# they were recorded, with the values that matter pinned in `replay::pinned`, and match with no
+# deviation.
 #
 # At M11 the XML rows leave this file.
 
@@ -102,36 +105,6 @@ mismatches = ["content-type: ContentType"]
 fixture = "queue_with_jobs"
 reason = "The priority of a Grabbing slot is a string here, as it is in every other slot. 4.5.4 sends the int 0 for it, which Notifiarr's decoder cannot read (plan HP3, T3)."
 mismatches = ["$.queue.slots[].priority: Type"]
-
-[[deviation]]
-fixture = "history_after_retry"
-reason = "duplicate_key is null in every slot. 4.5.4 derives a series key (`show/1/1`) from the name for the duplicate detector, which is M5's (plan HP14)."
-mismatches = ["$.history.slots[].duplicate_key: Type"]
-
-[[deviation]]
-fixture = "history_after_run"
-reason = "Same as history_after_retry: duplicate_key is the duplicate detector's, which is M5's."
-mismatches = ["$.history.slots[].duplicate_key: Type"]
-
-[[deviation]]
-fixture = "history_default_view"
-reason = "Same as history_after_retry: duplicate_key is the duplicate detector's, which is M5's."
-mismatches = ["$.history.slots[].duplicate_key: Type"]
-
-[[deviation]]
-fixture = "history_last_update_unchanged"
-reason = "Same as history_after_retry: duplicate_key is the duplicate detector's, which is M5's."
-mismatches = ["$.history.slots[].duplicate_key: Type"]
-
-[[deviation]]
-fixture = "history_limit1"
-reason = "Same as history_after_retry: duplicate_key is the duplicate detector's, which is M5's."
-mismatches = ["$.history.slots[].duplicate_key: Type"]
-
-[[deviation]]
-fixture = "history_search"
-reason = "Same as history_after_retry: duplicate_key is the duplicate detector's, which is M5's."
-mismatches = ["$.history.slots[].duplicate_key: Type"]
 
 [[deviation]]
 fixture = "queue_delete_all"

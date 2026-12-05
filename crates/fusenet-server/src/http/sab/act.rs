@@ -7,6 +7,7 @@ use serde::Serialize;
 use super::error::SabError;
 use super::params::{SabParams, is_integer};
 use super::reply::SabAnswer;
+use super::speed::SpeedLimit;
 
 /// A change to the queue or the history, with the ids as the client wrote them. An id that is not
 /// shaped like one names no job, and is answered as SABnzbd answers an id it does not know.
@@ -16,6 +17,11 @@ pub enum Action {
     PauseAll,
     /// `mode=resume`.
     ResumeAll,
+    /// `config` `speedlimit`: the limit `value` asks for.
+    SetSpeedLimit(SpeedLimit),
+    /// `config` `set_pause`: pause the queue for `minutes`. Zero or less resumes it, as in
+    /// SABnzbd, where a pause for no time is the end of one.
+    PauseFor { minutes: i64 },
     /// `queue` `pause`.
     PauseJobs { ids: Vec<String> },
     /// `queue` `resume`.
@@ -65,6 +71,20 @@ pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<Action, SabError
         "priority" => priority(params, ids()),
         _ => return None,
     })
+}
+
+/// `config` `name=speedlimit` and `name=set_pause`, or `None` for any other name, which this build
+/// does not answer.
+pub(super) fn of_config(params: &SabParams<'_>) -> Option<Action> {
+    match params.name() {
+        "speedlimit" => Some(Action::SetSpeedLimit(SpeedLimit::parse(
+            params.text("value").unwrap_or("0"),
+        ))),
+        "set_pause" => Some(Action::PauseFor {
+            minutes: params.integer("value").unwrap_or(0),
+        }),
+        _ => None,
+    }
 }
 
 /// `_api_queue_priority` (`api.py:241`) checks its parameters before it looks at a job. With ids

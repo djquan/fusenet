@@ -13,8 +13,14 @@ pub struct Timing {
     pub probes: Vec<Duration>,
     /// How long a job held as busy waits before its next try.
     pub busy_retry: Duration,
-    /// How often disk holds are checked for room, besides before each dispatch.
+    /// How often the disk watchdog looks at the free space of the work and complete disks, which
+    /// is also how often a disk hold is checked for room.
     pub disk_recheck: Duration,
+    /// How often a job's follower writes what the servers sent since it last did to `server_day`.
+    pub stats_flush: Duration,
+    /// How often history is pruned to `history_retention`, besides when the setting changes and
+    /// when a job ends.
+    pub retention_every: Duration,
     /// How often the live snapshot is sent to its subscribers.
     pub broadcast: Duration,
     /// When a job of a higher priority takes the slot from the one that downloads.
@@ -23,13 +29,15 @@ pub struct Timing {
 
 impl Default for Timing {
     /// HP20's probes at 30 s, 1, 2, 5 and 10 minutes and then every 10 minutes, HP1's busy retry
-    /// of 30 s and its preemption after 30 s with over 60 s left, HP17's disk check every 60 s,
-    /// and the live snapshot once a second.
+    /// of 30 s and its preemption after 30 s with over 60 s left, HP17's watchdog every 5 s, and
+    /// the live snapshot once a second.
     fn default() -> Self {
         Self {
             probes: [30, 60, 120, 300, 600].map(Duration::from_secs).to_vec(),
             busy_retry: Duration::from_secs(30),
-            disk_recheck: Duration::from_secs(60),
+            disk_recheck: Duration::from_secs(5),
+            stats_flush: Duration::from_secs(5),
+            retention_every: Duration::from_secs(3_600),
             broadcast: Duration::from_secs(1),
             preemption: Preemption::default(),
         }
@@ -37,7 +45,7 @@ impl Default for Timing {
 }
 
 impl Timing {
-    /// Clocks short enough for a test to wait for: a second between probes and tries, the disk
+    /// Clocks short enough for a test to wait for: a second between probes and tries, the disks
     /// looked at five times a second, and a higher priority takes the slot at once. Held rows
     /// keep whole seconds, so a second is the least.
     pub fn quick() -> Self {
@@ -45,6 +53,8 @@ impl Timing {
             probes: vec![Duration::from_secs(1)],
             busy_retry: Duration::from_secs(1),
             disk_recheck: Duration::from_millis(200),
+            stats_flush: Duration::from_millis(200),
+            retention_every: Duration::from_millis(300),
             broadcast: Duration::from_millis(100),
             preemption: Preemption {
                 after: Duration::ZERO,
@@ -93,7 +103,7 @@ mod tests {
             .collect();
         assert_eq!(minutes, [0.5, 1.0, 2.0, 5.0, 10.0, 10.0, 10.0, 10.0]);
         assert_eq!(timing.busy_retry, Duration::from_secs(30));
-        assert_eq!(timing.disk_recheck, Duration::from_secs(60));
+        assert_eq!(timing.disk_recheck, Duration::from_secs(5));
         assert_eq!(timing.broadcast, Duration::from_secs(1));
     }
 

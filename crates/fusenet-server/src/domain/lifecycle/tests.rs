@@ -19,6 +19,7 @@ fn facts() -> NzbFacts {
         name: "From.The.Nzb".into(),
         bytes_total: 9_000_000,
         files_total: 12,
+        password: None,
     }
 }
 
@@ -561,5 +562,26 @@ fn a_retry_is_a_job_the_table_can_hold() {
             JobRow::from_columns(fresh.columns().unwrap()).as_ref(),
             Ok(&fresh)
         );
+    }
+}
+
+#[test]
+fn a_fetched_nzb_adds_the_password_of_its_name_after_the_ones_the_job_has() {
+    for (had, brought, expected) in [
+        (vec![], None, vec![]),
+        (vec![], Some("pw"), vec!["pw"]),
+        (vec!["first"], Some("pw"), vec!["first", "pw"]),
+        (vec!["pw"], Some("pw"), vec!["pw"]),
+        (vec!["first"], Some(""), vec!["first"]),
+        (vec!["first"], None, vec!["first"]),
+    ] {
+        let mut row = grabbing(1);
+        row.passwords = had.iter().map(|text| (*text).to_owned()).collect();
+        let facts = NzbFacts {
+            password: brought.map(str::to_owned),
+            ..facts()
+        };
+        row.fetched(fetched(), facts).unwrap();
+        assert_eq!(row.passwords, expected, "{had:?} {brought:?}");
     }
 }

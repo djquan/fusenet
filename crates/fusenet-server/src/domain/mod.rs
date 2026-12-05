@@ -3,6 +3,7 @@
 
 mod category;
 pub mod dispatch;
+mod dupes;
 mod fail_kind;
 mod job;
 mod lifecycle;
@@ -10,8 +11,11 @@ mod nzo_id;
 mod pause;
 mod phase;
 mod row;
+pub mod stats;
+pub mod watchdog;
 
 pub use category::{CategoryName, CategoryNameError};
+pub use dupes::{DUPLICATE_MESSAGE, Found, Label, Verdict, judge, series_key};
 pub use fail_kind::FailKind;
 pub use job::{GrabOrigin, PhaseKind, Pp, Priority, Source, SourceColumns, Target, Timestamp};
 pub use lifecycle::{Completion, Failure, NzbFacts, Progress, WrongStage};

@@ -31,7 +31,7 @@ Preconditions for the other script: `PAYLOAD="a-big.bin:60000000 b-mid.bin:10000
 ## Not driven yet
 
 - A pause, a higher priority or a `Force` job meeting a job past its first download pass (a recovery fetch, verifying, repairing, unpacking): the dispatcher never suspends it. The windows last under two seconds for these fixtures, so `crates/fusenet-server/tests/dispatch_suspend.rs` and `crates/fusenet-cli/tests/serve_suspend.rs` drive them against a slow server.
-- `pause_int` (a timed pause) and a pause that ends by itself: M5. `crates/fusenet-server/tests/dispatch.rs` drives a timed pause.
+- `pause_int`, the countdown of a timed pause, is driven by [serve-speedlimit](./serve-speedlimit.md) (`ssl-pause-int`). A timed pause that runs out by itself is not: the shortest is a minute, and `a_timed_pause_ends_by_itself_and_the_queue_runs` in `crates/fusenet-server/tests/dispatch.rs` drives it.
 - A history delete of a row that is still in post-processing: the window is milliseconds. `crates/fusenet-server/tests/dispatch_rule.rs` holds the rule for it, and `dispatch.rs` the deletes that can be driven.
 
 ## Gotchas

@@ -86,6 +86,36 @@ async fn a_graceful_stop_leaves_the_active_job_active_and_the_next_start_resumes
 }
 
 #[tokio::test]
+async fn a_job_in_its_server_step_gets_the_permissions_the_settings_say_when_the_start_finishes_it()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::start(&[("a.bin", 60_000)]).await;
+    let (data, places, mut setup) = rig.stop().await;
+    setup.permissions = Some("0750");
+    let store = crafted_store(&data);
+    let Moving { id, folder } = moving(
+        &store,
+        &places,
+        &source(&setup.files, setup.part_size),
+        &[("a.bin", b"payload"), ("Sub/deep.txt", b"deep")],
+        |folder| PostInput {
+            files: vec![folder.join("a.bin"), folder.join("Sub/deep.txt")],
+            renames: Vec::new(),
+        },
+    )
+    .await;
+    store.shutdown().await.unwrap();
+    let rig = Rig::reopen((data, places, setup)).await;
+    rig.completed(&id).await;
+    let bits =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(bits(&folder), 0o750);
+    assert_eq!(bits(&folder.join("Sub")), 0o750);
+    assert_eq!(bits(&folder.join("a.bin")), 0o640);
+    assert_eq!(bits(&folder.join("Sub/deep.txt")), 0o640);
+}
+
+#[tokio::test]
 async fn a_job_in_its_server_step_is_finished_from_the_input_it_stored_and_each_rename_is_made_once()
  {
     let rig = Rig::start(&[("a.bin", 60_000)]).await;

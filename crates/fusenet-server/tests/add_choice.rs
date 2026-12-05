@@ -167,15 +167,104 @@ fn a_priority_is_normal_unless_a_client_names_one_of_the_four_or_pauses_the_job(
     }
 }
 
+/// A star category that says low and `pp` 1, a category that says high and 2, one that says
+/// nothing, one that only says force, and one that says normal and 0 against the star's low.
+const INHERITING: &str = "\
+    [downloads]\ndefault_pp = 3\n\n\
+    [[category]]\nname = \"*\"\npp = 1\npriority = \"low\"\n\n\
+    [[category]]\nname = \"tv\"\ndir = \"tv\"\npp = 2\npriority = \"high\"\n\n\
+    [[category]]\nname = \"plain\"\ndir = \"plain\"\n\n\
+    [[category]]\nname = \"music\"\ndir = \"music\"\npriority = \"force\"\n\n\
+    [[category]]\nname = \"docs\"\ndir = \"docs\"\npp = 0\npriority = \"normal\"\n";
+
+fn resolved(
+    settings: &Settings,
+    cat: Option<&str>,
+    priority: Option<i64>,
+    pp: Option<i64>,
+) -> (Pp, Priority, bool) {
+    let wanted = Wanted {
+        cat: cat.map(str::to_owned),
+        priority,
+        pp,
+        ..Wanted::default()
+    };
+    let chosen = choose(settings, Path::new(COMPLETE), &wanted, None);
+    (chosen.pp, chosen.priority, chosen.paused)
+}
+
 #[test]
-fn a_category_priority_does_not_change_the_priority_until_m5() {
-    let settings = Settings::parse(
-        "[[category]]\nname = \"tv\"\ndir = \"tv\"\npriority = \"force\"\npp = 0\n",
+fn a_job_takes_the_pp_and_priority_of_its_category_then_of_the_star_category() {
+    let settings = Settings::parse(INHERITING).unwrap();
+    for (cat, expected) in [
+        (Some("tv"), (Pp::Unpack, Priority::High)),
+        (Some("TV"), (Pp::Unpack, Priority::High)),
+        (Some("plain"), (Pp::Repair, Priority::Low)),
+        (Some("music"), (Pp::Repair, Priority::Force)),
+        (Some("docs"), (Pp::Download, Priority::Normal)),
+        (None, (Pp::Repair, Priority::Low)),
+        (Some("*"), (Pp::Repair, Priority::Low)),
+        (Some("nosuchcat"), (Pp::Repair, Priority::Low)),
+    ] {
+        for priority in [None, Some(-100)] {
+            let (pp, priority, paused) = resolved(&settings, cat, priority, None);
+            assert_eq!((pp, priority), expected, "{cat:?}");
+            assert!(!paused);
+        }
+    }
+}
+
+#[test]
+fn what_a_client_sends_wins_over_every_category() {
+    let settings = Settings::parse(INHERITING).unwrap();
+    assert_eq!(
+        resolved(&settings, Some("tv"), Some(0), Some(0)),
+        (Pp::Download, Priority::Normal, false)
+    );
+    assert_eq!(
+        resolved(&settings, Some("docs"), Some(2), Some(3)),
+        (Pp::UnpackDelete, Priority::Force, false)
+    );
+    assert_eq!(
+        resolved(&settings, None, Some(-1), Some(2)),
+        (Pp::Unpack, Priority::Low, false)
+    );
+    // A number that is no priority is Normal and does not ask the category, and a pp that is no
+    // pp is none, which does.
+    assert_eq!(
+        resolved(&settings, Some("tv"), Some(9), Some(9)),
+        (Pp::Unpack, Priority::Normal, false)
+    );
+    // A pause is the flag and leaves the priority Normal, whatever the category says.
+    assert_eq!(
+        resolved(&settings, Some("tv"), Some(-2), None),
+        (Pp::Unpack, Priority::Normal, true)
+    );
+}
+
+#[test]
+fn where_the_star_category_says_nothing_default_pp_and_normal_decide() {
+    let nothing = Settings::parse(
+        "[downloads]\ndefault_pp = 2\n\n[[category]]\nname = \"tv\"\ndir = \"tv\"\n",
     )
     .unwrap();
-    let chosen = choose(&settings, Path::new(COMPLETE), &wanted(Some("tv")), None);
-    assert_eq!(chosen.priority, Priority::Normal);
-    assert_eq!(chosen.pp, Pp::UnpackDelete);
+    assert_eq!(
+        resolved(&nothing, Some("tv"), None, None),
+        (Pp::Unpack, Priority::Normal, false)
+    );
+    assert_eq!(
+        resolved(&nothing, None, Some(-100), None),
+        (Pp::Unpack, Priority::Normal, false)
+    );
+    let star_default = Settings::parse(
+        "[downloads]\ndefault_pp = 2\n\n[[category]]\nname = \"*\"\npriority = \"default\"\n\n\
+         [[category]]\nname = \"tv\"\ndir = \"tv\"\npriority = \"default\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolved(&star_default, Some("tv"), None, None),
+        (Pp::Unpack, Priority::Normal, false)
+    );
 }
 
 #[test]

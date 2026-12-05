@@ -2116,6 +2116,10 @@ async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
     }
 
     let before = [sent(0), sent(1)];
+    let asked_before = [
+        farm.servers[0].stats().total_bodies(),
+        farm.servers[1].stats().total_bodies(),
+    ];
     farm.servers[0].set_faults(Faults {
         missing: lacking,
         ..Faults::default()
@@ -2135,5 +2139,26 @@ async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
     let second = progress.borrow().server_bytes.clone();
     assert_eq!(*second, [sent(0) - before[0], sent(1) - before[1]]);
     assert!(second[1] > 0, "the backup served what the primary lacks");
+    // Every article either server was asked for in this run was answered one way or the other,
+    // and the primary's refusals are the articles it lacks.
+    let articles = progress.borrow().server_articles.clone();
+    assert_eq!(articles.len(), 2);
+    for server in 0..2 {
+        let asked = farm.servers[server].stats().total_bodies() - asked_before[server];
+        assert_eq!(
+            u64::from(articles[server].fetched + articles[server].missing),
+            asked,
+            "server {server}: {articles:?}"
+        );
+    }
+    assert!(
+        articles[0].missing > 0 && articles[0].fetched > 0,
+        "{articles:?}"
+    );
+    assert_eq!(articles[1].missing, 0, "{articles:?}");
+    assert_eq!(
+        articles[1].fetched, articles[0].missing,
+        "the backup served each article the primary did not have"
+    );
     farm.assert_identical();
 }
