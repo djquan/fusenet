@@ -16,6 +16,9 @@
 //! encoded once. A stream that falls behind sees only the newest frame, finds that it is not the
 //! one after the frame it has, and is sent the whole state: nothing is queued per client.
 //!
+//! The history counter rides along: it is read when the rows are, and a change of it is a frame, so
+//! that a stream of the History page is told (`QueueState::history`, `events::Feed`).
+//!
 //! Nothing runs while nobody watches. The tick does nothing with no stream connected, and the
 //! rows are read again only when a commit has changed a row of `job` since the last read (what the
 //! servers sent, a warning or a session do not count), so a queue that sits still costs a
