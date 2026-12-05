@@ -13,6 +13,7 @@ use fusenet_config::{ConfigError, ConfigFile, Env, Secret, SecretHome, WebSecret
 use crate::http::auth::password;
 use crate::reload::{Reloaded, ask_to_reload};
 use crate::settings::{DEFAULT_LISTEN, first_run_text};
+use crate::store::recorded_listen;
 
 /// Why a credential could not be changed.
 #[derive(Debug, thiserror::Error)]
@@ -72,7 +73,9 @@ fn change(
 ) -> Result<Changed, AdminError> {
     let path = env.config_path(flag)?;
     let (mut file, created) = open_or_create(env, &path, None)?;
-    let listen = file.settings().web.listen.unwrap_or(DEFAULT_LISTEN);
+    let listen = recorded_listen(file.data_dir())
+        .or(file.settings().web.listen)
+        .unwrap_or(DEFAULT_LISTEN);
     let url_base = file.settings().web.url_base.as_str().to_owned();
     // The key the running server knows now: the one that opens the reload, even when the change
     // is to that very key.

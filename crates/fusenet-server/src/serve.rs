@@ -35,7 +35,7 @@ use crate::http::setup;
 use crate::logging::Logs;
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
-use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError};
+use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError, record_listen};
 
 /// How long a stop waits for the engine before it goes on.
 const ENGINE_DEADLINE: Duration = Duration::from_secs(8);
@@ -199,6 +199,10 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
             address: listen,
             source,
         })?;
+    let bound = listener.local_addr().unwrap_or(listen);
+    if let Err(error) = record_listen(&data_dir, bound) {
+        tracing::warn!(%error, "could not write where the server listens; fusenet auth asks the address in the config file");
+    }
     let begun = dispatch::begin_run(&store, dispatch::current_boot_id().as_deref()).await?;
     if begun.power_loss {
         tracing::warn!(
