@@ -28,6 +28,7 @@ pub mod act;
 pub mod add;
 pub mod config;
 pub mod edit;
+pub mod files;
 pub mod format;
 pub mod history;
 pub mod info;
@@ -115,6 +116,8 @@ pub enum Need {
     ServerStats,
     /// `set_config` and `del_config`: a change to the settings file, which the config writer makes.
     EditConfig(ConfigChange),
+    /// `get_files`: the files of the job `value` names.
+    Files { value: String },
     /// `warnings`: the stored warnings, which `clear` first removes.
     Warnings { clear: bool },
 }
@@ -169,6 +172,7 @@ pub fn plan(
         SabRequest::Edit(edit) => return need(Need::Edit(edit)),
         SabRequest::ServerStats => return need(Need::ServerStats),
         SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),
+        SabRequest::Files { value } => return need(Need::Files { value }),
         SabRequest::Scripts => info::scripts(),
         SabRequest::Translate { value } => info::translate(&value),
         SabRequest::Warnings { clear } => return need(Need::Warnings { clear }),

@@ -84,6 +84,11 @@ impl Adder {
         }
     }
 
+    /// The two places for parsing an NZB, which every parse of the server shares.
+    pub fn parses(&self) -> &Parses {
+        &self.parses
+    }
+
     /// The task that fetches `addurl` jobs. Restart reconciliation asks it to
     /// [`resume_grabs`](Grabber::resume_grabs).
     pub fn grabber(&self) -> &Grabber {

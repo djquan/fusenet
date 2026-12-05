@@ -81,6 +81,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::ServerStats => server_stats(call).await,
         Need::EditConfig(change) => edit_config(call, change, level).await,
         Need::Warnings { clear } => warnings(call, clear).await,
+        Need::Files { value } => get_files(call, &value).await,
     }
 }
 
@@ -166,6 +167,19 @@ async fn server_stats(call: &Call<'_>) -> SabAnswer {
         .collect();
     let calendar = Calendar::of(Timestamp::now());
     sab::stats::answer(&stats::server_stats(&rows, &configured, &calendar))
+}
+
+/// `get_files`: the files of the NZB of the job `value` names, or none when it names no job on
+/// the queue.
+async fn get_files(call: &Call<'_>, value: &str) -> SabAnswer {
+    let Some(id) = NzoId::parse(value) else {
+        return sab::files::none();
+    };
+    let parses = call.app.adder().parses();
+    match read::files(call.app.store(), parses, &id, Timestamp::now()).await {
+        Ok(answer) => answer,
+        Err(error) => failed(&error),
+    }
 }
 
 /// `warnings`: the rows of the store, which `clear` removes first. 4.5.4 answers a clear with a

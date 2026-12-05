@@ -51,6 +51,10 @@ pub enum SabRequest {
     ServerStats,
     /// `set_config` and `del_config`, as far as the allowlist lets them go.
     EditConfig(ConfigChange),
+    /// `get_files` for the job `value` names, which may name none.
+    Files {
+        value: String,
+    },
     /// `get_scripts`.
     Scripts,
     /// `translate` with the text to translate, empty when there is none.
@@ -123,6 +127,11 @@ impl SabRequest {
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "del_config" => Self::config_edited(set_config::of_del(params)),
+            "get_files" => params
+                .text("value")
+                .map_or(Self::Error(SabError::NoValue), |value| Self::Files {
+                    value: value.to_owned(),
+                }),
             "get_scripts" => Self::Scripts,
             "translate" => Self::Translate {
                 value: params.text("value").unwrap_or_default().to_owned(),
