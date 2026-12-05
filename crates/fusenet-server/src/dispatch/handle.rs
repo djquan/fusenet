@@ -7,7 +7,7 @@ use fusenet::JobId;
 use fusenet_config::{FileMode, HistoryRetention};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-use super::{Actor, Files, Timing, reconcile};
+use super::{Actor, Files, JobChange, Timing, reconcile};
 use crate::domain::{NzoId, PauseState, Timestamp};
 use crate::live::Board;
 use crate::settings::EngineSlot;
@@ -84,6 +84,12 @@ pub(super) enum Command {
     ResumeAll {
         reply: Reply<PauseState>,
     },
+    ChangeJob {
+        id: NzoId,
+        change: JobChange,
+        work_dir: PathBuf,
+        reply: Reply<()>,
+    },
     DeleteQueued {
         ids: Vec<NzoId>,
         files: Files,
@@ -93,6 +99,10 @@ pub(super) enum Command {
         ids: Vec<NzoId>,
         how: Removal,
         files: Files,
+        reply: Reply<Vec<Removed>>,
+    },
+    MarkCompleted {
+        ids: Vec<NzoId>,
         reply: Reply<Vec<Removed>>,
     },
     Orphans {
@@ -236,6 +246,26 @@ impl Dispatcher {
         self.ask(|reply| Command::ResumeAll { reply }).await
     }
 
+    /// Renames a queued job or puts it in another category, which is a change of its folder as
+    /// well while the engine has no work directory in `work_dir` for its content, and of its name
+    /// or its category alone after that. The dispatcher decides it, because it is the one task
+    /// that starts a job, so a job cannot begin between the look and the change. A job that is not
+    /// in the queue is [`StoreError::JobMoved`] or [`StoreError::NoSuchJob`].
+    pub async fn change_job(
+        &self,
+        id: &NzoId,
+        change: JobChange,
+        work_dir: PathBuf,
+    ) -> Result<(), DispatchError> {
+        self.ask(|reply| Command::ChangeJob {
+            id: id.clone(),
+            change,
+            work_dir,
+            reply,
+        })
+        .await
+    }
+
     /// Queue delete: removes jobs that are not finished, the active one included (the engine is
     /// asked to cancel it, and the row goes once it has ended). With [`Files::Delete`] the engine's
     /// work directory goes too, and the folder of a job that finished anyway. A job that is
@@ -268,6 +298,15 @@ impl Dispatcher {
             reply,
         })
         .await
+    }
+
+    /// `mark_as_completed`: each failed job that history lists leaves the list as an archived
+    /// row, and its work directory is discarded as a history delete with files discards it (not
+    /// while another job has the same NZB). A job that is not failed, or has left the list
+    /// already, is not touched. Gives back the rows it archived.
+    pub async fn mark_completed(&self, ids: Vec<NzoId>) -> Result<Vec<Removed>, DispatchError> {
+        self.ask(|reply| Command::MarkCompleted { ids, reply })
+            .await
     }
 
     /// The engine's work directories that no job has: kept, never deleted by the server, for

@@ -1,8 +1,10 @@
 //! `get_config` and `get_cats`, built from the settings.
 //!
 //! `misc` holds the keys clients read (plan HP3), with the types of the recorded
-//! `get_config.body`. `categories` always starts with `*`, as SABnzbd's does. `servers` lists
-//! the news servers, and is left out when there are none, as SABnzbd leaves it out.
+//! `get_config.body`, and the three more that `set_config` may write: `download_free` and
+//! `bandwidth_max` as whole bytes in text, and `default_pp` as a number, which 4.5.4 keeps in the
+//! `pp` of the category `*`. `categories` always starts with `*`, as SABnzbd's does. `servers`
+//! lists the news servers, and is left out when there are none, as SABnzbd leaves it out.
 
 use std::path::Path;
 
@@ -76,6 +78,26 @@ fn misc(facts: &Facts<'_>, reveal: bool) -> Vec<(&'static str, Scalar)> {
         ("no_dupes", Scalar::Int(no_dupes)),
         ("replace_spaces", Scalar::Int(0)),
         ("replace_dots", Scalar::Int(0)),
+        (
+            "download_free",
+            text(
+                downloads
+                    .download_free
+                    .map_or_else(String::new, |size| size.bytes().to_string()),
+            ),
+        ),
+        (
+            "bandwidth_max",
+            text(
+                downloads
+                    .bandwidth_max
+                    .map_or_else(String::new, |rate| rate.bytes_per_second().to_string()),
+            ),
+        ),
+        (
+            "default_pp",
+            Scalar::Int(i64::from(downloads.default_pp.number())),
+        ),
     ];
     if !reveal {
         misc.retain(|(key, _)| !SECRET_KEYS.contains(key));

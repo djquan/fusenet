@@ -2,6 +2,9 @@
 //! hands over as a [`Need`]. Each reads what its pure function in `sab/` asks for, calls it, and
 //! turns a failure of the store into a 500 that says nothing of the store.
 
+use std::net::IpAddr;
+use std::path::Path;
+
 use super::body::StagedFile;
 use super::ctx::Ctx;
 use super::key::KeyLevel;
@@ -11,20 +14,26 @@ use super::sab::{
     self, Facts, HistoryRequest, JobProgress, LiveProgress, Need, QueueQuery, SabAnswer, SabError,
     StatusInput,
 };
-use super::{measure, read};
-use crate::add::{Credential, Wanted};
+use super::{edit, measure, read};
+use crate::add::{Credential, LocalError, Wanted};
 use crate::app::AppState;
+use crate::config_edit::{self, ConfigChange, NoCount};
+use crate::config_writer::ConfigWriterError;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::stats::{self, Calendar};
 use crate::domain::{NzoId, Priority, Timestamp};
+use crate::retry::{Retrier, RetryError};
 use crate::settings::{Snapshot, set_rate_limit};
 use crate::store::{Removal, StoreError};
+use fusenet_config::WriteError;
 
 /// What the stateful modes read of a request: the app, the settings it was judged by, and the
 /// files it carried. It is these and not the request itself, whose body is not shareable between
 /// threads, that an answer holds across an await.
 pub(super) struct Call<'a> {
     pub app: &'a AppState,
+    /// Where the request came from, for the note of a refusal.
+    pub ip: IpAddr,
     pub snap: &'a Snapshot,
     pub files: &'a [StagedFile],
 }
@@ -33,6 +42,7 @@ impl<'a> Call<'a> {
     pub(super) fn of(ctx: &'a Ctx) -> Self {
         Self {
             app: &ctx.app,
+            ip: ctx.client.ip,
             snap: &ctx.snap,
             files: &ctx.request.files,
         }
@@ -66,14 +76,19 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::History(request) => history(call, &request).await,
         Need::AddFile(wanted) => add_file(call, &wanted).await,
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
+        Need::AddLocal { path, wanted } => add_local(call, &path, &wanted).await,
         Need::Act(action) => self::act(call, action).await,
+        Need::Edit(job_edit) => edit::run(call, job_edit).await,
         Need::ServerStats => server_stats(call).await,
+        Need::EditConfig(change) => edit_config(call, change, level).await,
+        Need::Warnings { clear } => warnings(call, clear).await,
+        Need::Files { value } => get_files(call, &value).await,
     }
 }
 
 /// The engine's side of the queue, from the dispatcher's live snapshot: whether there is an
 /// engine, and the speed, stage and bytes of the job it runs.
-fn live(call: &Call<'_>) -> LiveProgress {
+pub(super) fn live(call: &Call<'_>) -> LiveProgress {
     let view = call.app.dispatcher().board().view();
     LiveProgress {
         engine: call.app.live().engine().get().is_some(),
@@ -92,9 +107,49 @@ fn live(call: &Call<'_>) -> LiveProgress {
     }
 }
 
-fn failed(error: &StoreError) -> SabAnswer {
+pub(super) fn failed(error: &StoreError) -> SabAnswer {
     tracing::warn!(%error, "the SABnzbd API could not read the store");
     SabAnswer::internal_error()
+}
+
+/// `set_config` and `del_config`: the change goes through the config writer, which edits the file as
+/// it is now, checks the result and applies it before it answers. The answer is read from the
+/// settings that are live after that, as `get_config` reads them. A value the file's own checks
+/// refuse, or a retention count with no kind to go with it, is an invalid value, and nothing is
+/// logged of it, since the text of such a refusal quotes what the request gave.
+async fn edit_config(call: &Call<'_>, change: ConfigChange, level: Option<KeyLevel>) -> SabAnswer {
+    let edit = change.clone();
+    let written = call
+        .app
+        .writer()
+        .run(move |file| {
+            let retention = file.settings().downloads.history_retention;
+            let mut refused = Ok(());
+            file.edit(|document| refused = config_edit::apply(document, retention, &edit))?;
+            Ok(refused)
+        })
+        .await;
+    match written {
+        Ok(Err(NoCount)) => SabAnswer::error(SabError::InvalidValue),
+        Ok(Ok(())) => {
+            let snap = call.app.snapshot();
+            let fresh = Call {
+                app: call.app,
+                ip: call.ip,
+                snap: &snap,
+                files: call.files,
+            };
+            let status = StatusInput::default();
+            sab::set_config::answer(&facts(&fresh, &status), level, &change)
+        }
+        Err(ConfigWriterError::Write(WriteError::Invalid(_))) => {
+            SabAnswer::error(SabError::InvalidValue)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the settings could not be changed through the SABnzbd API");
+            SabAnswer::error(SabError::NotSaved)
+        }
+    }
 }
 
 /// `server_stats`: every row of `server_day`, and the servers the settings name, so that one that
@@ -113,6 +168,34 @@ async fn server_stats(call: &Call<'_>) -> SabAnswer {
         .collect();
     let calendar = Calendar::of(Timestamp::now());
     sab::stats::answer(&stats::server_stats(&rows, &configured, &calendar))
+}
+
+/// `get_files`: the files of the NZB of the job `value` names, or none when it names no job on
+/// the queue.
+async fn get_files(call: &Call<'_>, value: &str) -> SabAnswer {
+    let Some(id) = NzoId::parse(value) else {
+        return sab::files::none();
+    };
+    let parses = call.app.adder().parses();
+    match read::files(call.app.store(), parses, &id, Timestamp::now()).await {
+        Ok(answer) => answer,
+        Err(error) => failed(&error),
+    }
+}
+
+/// `warnings`: the rows of the store, which `clear` removes first. 4.5.4 answers a clear with a
+/// bare status.
+async fn warnings(call: &Call<'_>, clear: bool) -> SabAnswer {
+    if clear {
+        return match call.app.store().clear_warnings().await {
+            Ok(_) => sab::info::cleared(),
+            Err(error) => failed(&error),
+        };
+    }
+    match read::warnings(call.app.store()).await {
+        Ok(answer) => answer,
+        Err(error) => failed(&error),
+    }
 }
 
 async fn queue(call: &Call<'_>, query: &QueueQuery) -> SabAnswer {
@@ -164,26 +247,41 @@ async fn add_url(
     )
 }
 
+/// `addlocalfile`: a path that may not be read is one answer, and one note that a request was
+/// refused, which names neither the path nor the reason.
+async fn add_local(call: &Call<'_>, path: &str, wanted: &Wanted) -> SabAnswer {
+    let added = call
+        .app
+        .adder()
+        .local(call.snap, Path::new(path), wanted)
+        .await;
+    if matches!(added, Err(LocalError::Refused)) {
+        call.app
+            .refused(call.ip, "an addlocalfile request was refused");
+    }
+    sab::add::answer_local(added)
+}
+
 /// The ids of a request that name a job. One that is not shaped like an id names none.
-fn parsed(ids: &[String]) -> Vec<NzoId> {
+pub(super) fn parsed(ids: &[String]) -> Vec<NzoId> {
     ids.iter().filter_map(|id| NzoId::parse(id)).collect()
 }
 
-fn dispatch_failed(error: &DispatchError) -> SabAnswer {
+pub(super) fn dispatch_failed(error: &DispatchError) -> SabAnswer {
     tracing::warn!(%error, "the SABnzbd API could not change the queue");
     SabAnswer::internal_error()
 }
 
 /// A job that moved on or is gone is not a failure of a pause or a priority: SABnzbd answers as
 /// it does for an id it does not know.
-fn is_gone(error: &DispatchError) -> bool {
+pub(super) fn is_gone(error: &DispatchError) -> bool {
     matches!(
         error,
         DispatchError::Store(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_))
     )
 }
 
-fn files(del_files: bool) -> Files {
+pub(super) fn files(del_files: bool) -> Files {
     if del_files {
         Files::Delete
     } else {
@@ -222,6 +320,12 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
             }
         }
         Action::SetPriority { ids, priority } => set_priority(call, &ids, priority).await,
+        Action::Retry { id, password } => retry(call, &id, password.as_deref()).await,
+        Action::RetryAll => retry_all(call).await,
+        Action::MarkCompleted { ids } => match dispatcher.mark_completed(parsed(&ids)).await {
+            Ok(_) => act::done(),
+            Err(error) => dispatch_failed(&error),
+        },
         Action::DeleteHistory {
             ids,
             del_files,
@@ -240,6 +344,50 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
                 Err(error) => dispatch_failed(&error),
             }
         }
+    }
+}
+
+fn retrier<'a>(call: &'a Call<'_>) -> Retrier<'a> {
+    let app = call.app;
+    Retrier::new(
+        app.store(),
+        app.live().engine(),
+        app.adder().grabber(),
+        app.dispatcher(),
+    )
+}
+
+/// `retry_all`: every failed job in history again, and the new ids.
+async fn retry_all(call: &Call<'_>) -> SabAnswer {
+    match retrier(call).retry_all().await {
+        Ok(ids) => sab::retry::retried_all(&ids),
+        Err(error) => failed(&error),
+    }
+}
+
+/// `retry`: the failed job becomes a new job and the answer is its id. A job that is not a
+/// failure, is gone, or has lost its NZB is `item does not exist`, as SABnzbd says of one it
+/// cannot repair. An NZB sent to replace the job's own is not built.
+async fn retry(call: &Call<'_>, id: &str, password: Option<&str>) -> SabAnswer {
+    let uploaded = call
+        .files
+        .iter()
+        .any(|file| matches!(file.field(), "name" | "nzbfile"));
+    if uploaded {
+        return SabAnswer::error(SabError::NotImplemented);
+    }
+    let Some(id) = NzoId::parse(id) else {
+        return SabAnswer::error(SabError::NoItem);
+    };
+    let retrier = retrier(call);
+    match retrier.retry(&id, password).await {
+        Ok(new) => sab::retry::retried(&new),
+        Err(RetryError::NothingToRetry(_)) => SabAnswer::error(SabError::NoItem),
+        Err(error @ (RetryError::NoEngine(_) | RetryError::Discard { .. })) => {
+            tracing::warn!(%error, "a job could not be retried");
+            SabAnswer::error(SabError::NotRetried)
+        }
+        Err(RetryError::Store(error)) => failed(&error),
     }
 }
 

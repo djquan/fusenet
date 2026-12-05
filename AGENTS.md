@@ -147,6 +147,7 @@ The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `v
 | --- | --- |
 | [`README.md`](README.md) | What fusenet is, how to build it, the quick start |
 | `crates/*/README.md` | Each crate: scope, entry points, tests, safety |
+| [`crates/fusenet-server/docs/sabnzbd-tier2.md`](crates/fusenet-server/docs/sabnzbd-tier2.md) | The SABnzbd Tier 2 modes of `fusenet serve` (M9): what each answers, what the plan left open, and the tests that hold it |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
 | [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Built milestone by milestone; `crates/fusenet-server/README.md` says what exists. `spikes.md`, `research/` and `reviews/` are its evidence |
 | [`fixtures/README.md`](fixtures/README.md) | Every fixture's provenance and how to regenerate it |

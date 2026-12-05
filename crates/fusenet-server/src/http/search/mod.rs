@@ -14,11 +14,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Method, Response, StatusCode, header};
+use axum::http::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::ctx::Ctx;
 use super::newznab::{links, who};
+use super::prowlarr::{message, not_allowed};
 use super::reply;
 use crate::app::AppState;
 use crate::domain::GrabOrigin;
@@ -39,18 +40,6 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         (true, _, true) => grab_many(&mut ctx).await,
         (bulk, _, _) => not_allowed(if bulk { "POST" } else { "GET, HEAD, POST" }),
     }
-}
-
-fn message(status: StatusCode, text: &str) -> Response<Body> {
-    reply::json(status, &json!({ "message": text }))
-}
-
-fn not_allowed(allow: &'static str) -> Response<Body> {
-    let mut response = message(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-    response
-        .headers_mut()
-        .insert(header::ALLOW, HeaderValue::from_static(allow));
-    response
 }
 
 /// `GET`: a search. The future holds none of the request, which could not be held across an
@@ -156,8 +145,9 @@ struct Wanted {
     indexer: u16,
 }
 
-/// The release a body names: an object with a `guid` and an `indexerId`, and whatever else a
-/// client sends back of the release it was given.
+/// The release a body names: an object with a `guid` and an `indexerId`, which is a number or,
+/// as Organizr sends it, the digits of one in a string, and whatever else a client sends back of
+/// the release it was given.
 fn wanted(value: &Value) -> Result<Wanted, String> {
     let object = value
         .as_object()
@@ -169,7 +159,7 @@ fn wanted(value: &Value) -> Result<Wanted, String> {
         .ok_or("the release has no guid")?;
     let indexer = object
         .get("indexerId")
-        .and_then(Value::as_u64)
+        .and_then(|id| id.as_u64().or_else(|| id.as_str()?.trim().parse().ok()))
         .and_then(|id| u16::try_from(id).ok())
         .ok_or("the release has no indexerId")?;
     Ok(Wanted {

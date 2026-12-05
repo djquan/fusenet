@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
 use super::sab::{self, Plan, StatusInput};
-use super::{api, login, native, newznab, reply, search, setup};
+use super::{api, login, metrics, native, newznab, prowlarr, reply, search, setup};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -25,7 +25,8 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Logout => login::logout(ctx).await,
         Route::Ui => login::ui(ctx).await,
         Route::Native => native::handle(ctx).await,
-        Route::ProwlarrMeta | Route::Metrics => full_key_only(&ctx, "an API request"),
+        Route::ProwlarrMeta => meta(&ctx),
+        Route::Metrics => metrics(ctx).await,
         Route::ProwlarrV1 => prowlarr_v1(ctx).await,
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
@@ -58,21 +59,27 @@ async fn sab(ctx: Ctx) -> Response<Body> {
     answer.into_response()
 }
 
-/// `/metrics` and the meta row: the full key, with 401 and no body for anyone else. Past the key
-/// there is nothing behind them yet.
-fn full_key_only(ctx: &Ctx, what: &str) -> Response<Body> {
-    refuse_without_full_key(ctx, what)
-        .unwrap_or_else(|| reply::text(StatusCode::NOT_FOUND, "not implemented"))
+/// `/metrics`: the full key, with 401 and no body for anyone else.
+async fn metrics(ctx: Ctx) -> Response<Body> {
+    if let Some(refusal) = refuse_without_full_key(&ctx, "a metrics request") {
+        return refusal;
+    }
+    metrics::scrape(&api::Call::of(&ctx)).await
 }
 
-/// `/api/v1`: the full key, and the endpoints that are built, which are the search and the grab.
+/// Row 3, `GET /api` with no mode: Prowlarr's `{"current":"v1","deprecated":[]}`, for the full key.
+fn meta(ctx: &Ctx) -> Response<Body> {
+    refuse_without_full_key(ctx, "an API request").unwrap_or_else(|| prowlarr::meta(ctx))
+}
+
+/// `/api/v1`: the full key, the search and the grab, and Tier 2's reads.
 async fn prowlarr_v1(ctx: Ctx) -> Response<Body> {
     if let Some(refusal) = refuse_without_full_key(&ctx, "an API request") {
         return refusal;
     }
     match ctx.request.path() {
         "/api/v1/search" | "/api/v1/search/bulk" => search::handle(ctx).await,
-        _ => reply::text(StatusCode::NOT_FOUND, "not implemented"),
+        _ => prowlarr::handle(ctx).await,
     }
 }
 

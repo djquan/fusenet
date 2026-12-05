@@ -4,11 +4,15 @@
 
 pub mod archives;
 pub mod arr;
+pub mod clients;
+pub mod config_edit;
 pub mod corpus;
 pub mod fleet;
 pub mod indexers;
+pub mod job_edit;
 pub mod json;
 pub mod origin;
+pub mod prowlarr;
 pub mod sab;
 pub mod serve;
 pub mod stack;

@@ -8,6 +8,7 @@ mod fail_kind;
 mod job;
 mod lifecycle;
 mod nzo_id;
+pub mod order;
 mod pause;
 mod phase;
 mod row;

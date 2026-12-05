@@ -10,7 +10,10 @@
 //! - **By name.** The value of `apikey=`, `password=`, `token=` and the other [`NAMES`] becomes
 //!   [`MASK`], in a query string, in a Debug-formatted field (`apikey="x"`) and in JSON
 //!   (`"password":"x"`). This catches a value the server never held, such as a wrong key a
-//!   client sent, or the setup token a user mistyped.
+//!   client sent, or the setup token a user mistyped. In a line that carries `mode=set_config`,
+//!   `value` is a name too: SABnzbd's `keyword=password&value=x` names the secret in one
+//!   parameter and gives it in the next, and the keywords the server refuses are the ones that
+//!   hold secrets, so no list of them can be complete.
 //!
 //! The setup token is the one secret a log must show. It is not in the value set, and its line
 //! never passes through here (see `logging::Logs::announce`).
@@ -24,6 +27,12 @@ pub const MASK: &str = "***";
 /// A secret shorter than this is not matched by value: it would turn every few letters of every
 /// line into [`MASK`], and the name rules still catch it where it is a value.
 const MIN_VALUE_LEN: usize = 4;
+
+/// The extra name of a line that carries [`SET_CONFIG`].
+const SET_CONFIG_NAME: &str = "value";
+
+/// The request that gives a setting's value in a parameter of its own.
+const SET_CONFIG: &str = "mode=set_config";
 
 /// The names whose values are blanked wherever they appear as `name=value` or `"name":"value"`,
 /// compared without regard to case. The plan's list for log lines, plus `key`, which is what
@@ -120,7 +129,8 @@ fn ends_value(byte: u8) -> bool {
         || matches!(byte, b'&' | b'"' | b'\'' | b')' | b']' | b'}' | b',' | b';')
 }
 
-/// `text` with the value of every [`NAMES`] entry replaced by [`MASK`].
+/// `text` with the value of every [`NAMES`] entry replaced by [`MASK`], and the `value` of a
+/// `mode=set_config` request.
 ///
 /// A value follows `name=` or `name":`. It is quoted (up to the closing quote, with `\"` skipped)
 /// or bare (up to a space, `&`, quote, bracket, comma or semicolon). The name must stand alone:
@@ -130,6 +140,7 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
     let mut out: Option<String> = None;
     let mut copied = 0;
     let mut i = 0;
+    let mut set_config = None;
     while i < bytes.len() {
         let separator = bytes[i] == b'=' || bytes[i] == b':';
         if !separator {
@@ -150,10 +161,13 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
             i += 1;
             continue;
         }
-        if !NAMES.iter().any(|name| {
-            name.as_bytes()
-                .eq_ignore_ascii_case(&bytes[name_start..name_end])
-        }) {
+        let name = &bytes[name_start..name_end];
+        let secret = NAMES
+            .iter()
+            .any(|known| known.as_bytes().eq_ignore_ascii_case(name))
+            || (SET_CONFIG_NAME.as_bytes().eq_ignore_ascii_case(name)
+                && *set_config.get_or_insert_with(|| is_set_config(bytes)));
+        if !secret {
             i += 1;
             continue;
         }
@@ -181,6 +195,14 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
         }
         None => Cow::Borrowed(text),
     }
+}
+
+/// Whether the line carries a `mode=set_config` request, in any case, in any order of its
+/// parameters.
+fn is_set_config(bytes: &[u8]) -> bool {
+    bytes
+        .windows(SET_CONFIG.len())
+        .any(|window| window.eq_ignore_ascii_case(SET_CONFIG.as_bytes()))
 }
 
 /// The name that ends just before the separator at `at`: for `name=` it is the run of name bytes
@@ -324,6 +346,43 @@ mod tests {
             ("password='single quoted' x", "password='***' x"),
         ] {
             assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_value_of_a_set_config_request_is_blanked_whatever_its_keyword() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=set_config&section=misc&keyword=password&value=hunter22x",
+                "GET /api?mode=set_config&section=misc&keyword=password&value=***",
+            ),
+            (
+                "GET /api?value=newsecret&section=misc&keyword=api_key&mode=set_config&output=json",
+                "GET /api?value=***&section=misc&keyword=api_key&mode=set_config&output=json",
+            ),
+            (
+                "GET /sabnzbd/api?MODE=SET_CONFIG&keyword=no_dupes&Value=3",
+                "GET /sabnzbd/api?MODE=SET_CONFIG&keyword=no_dupes&Value=***",
+            ),
+            (
+                r#"uri="/api?mode=set_config&keyword=nzb_key&value=abcdef" status=200"#,
+                r#"uri="/api?mode=set_config&keyword=nzb_key&value=***" status=200"#,
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_value_parameter_of_any_other_request_is_not_blanked() {
+        for line in [
+            "GET /api?mode=queue&value=3",
+            "GET /api?mode=get_config&section=misc&keyword=no_dupes",
+            "GET /api?mode=set_config&section=misc&keyword=no_dupes&values=3",
+            "GET /api?mode=set_config&section=misc&keyword=no_dupes&myvalue=3",
+            "GET /api?mode=set_config&section=misc&keyword=no_dupes&value=",
+        ] {
+            assert_eq!(blank_named(line), line, "{line}");
         }
     }
 

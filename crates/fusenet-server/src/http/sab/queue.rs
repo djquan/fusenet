@@ -157,7 +157,7 @@ struct Reply {
 
 /// A job's size and what is left of it. A job that is not running keeps the bytes it had when it
 /// stopped, so its progress never jumps back (HP3).
-fn sizes(row: &JobRow, live: &LiveProgress) -> (u64, u64) {
+pub(crate) fn sizes(row: &JobRow, live: &LiveProgress) -> (u64, u64) {
     let done = live
         .jobs
         .get(&row.nzo_id)

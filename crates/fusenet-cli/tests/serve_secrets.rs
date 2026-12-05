@@ -405,3 +405,59 @@ async fn the_setup_page_holds_no_secret_and_the_setup_form_is_not_logged() {
     );
     assert!(!refused.text().contains(UI_PASSWORD) && !refused.text().contains(NEWS_PASSWORD));
 }
+
+#[tokio::test]
+async fn a_value_given_to_set_config_is_not_logged_refused_or_accepted() {
+    const FRESH: &str = "fresh-passphrase-9137";
+    let mut serve = Serve::start(
+        "secrets-set-config",
+        Opts {
+            config: Some(config()),
+            verbose: 2,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let refused = serve
+        .send(
+            &Req::get(&format!(
+                "/api?mode=set_config&section=misc&keyword=password&value={FRESH}"
+            ))
+            .header("X-Api-Key", FULL),
+        )
+        .await;
+    assert!(
+        !refused.everything().contains(FRESH),
+        "the refusal says what it was given"
+    );
+    let accepted = serve
+        .send(
+            &Req::get("/api?mode=set_config&section=misc&keyword=no_dupes&value=3&output=json")
+                .header("X-Api-Key", FULL),
+        )
+        .await;
+    assert_eq!(accepted.status, 200);
+    assert_eq!(
+        accepted
+            .json()
+            .get("config")
+            .get("misc")
+            .get("no_dupes")
+            .uint(),
+        3,
+        "the change was made"
+    );
+    assert!(serve.stop().await.success());
+
+    let log = serve.log();
+    assert!(
+        log.contains("keyword=password&value=***"),
+        "the refused request is in the log, with its value blanked: {log}"
+    );
+    assert!(
+        log.contains("keyword=no_dupes&value=***&output=json"),
+        "the accepted request is in the log, with its value blanked: {log}"
+    );
+    assert!(!log.contains(FRESH), "a refused value is in the log");
+    assert!(!log.contains("value=3"), "an accepted value is in the log");
+}

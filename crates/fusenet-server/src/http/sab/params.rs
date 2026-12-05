@@ -47,6 +47,13 @@ impl<'a> SabParams<'a> {
         self.params.get(key).filter(|value| !value.is_empty())
     }
 
+    /// A parameter as it was sent, empty or not: what SABnzbd's `kwargs.get(key)` finds before any
+    /// test for truth. `set_config` tells an empty value, which clears a setting, from a value that
+    /// was not sent.
+    pub fn given(&self, key: &str) -> Option<&'a str> {
+        self.params.get(key)
+    }
+
     /// A number as Python's `int()` reads it, or none: SABnzbd takes a value that is not one for
     /// the default.
     pub fn integer(&self, key: &str) -> Option<i64> {
