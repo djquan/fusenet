@@ -1,0 +1,19 @@
+name = "sonarr-newznab-caps-indexer"
+method = "GET"
+path = "/3/api?t=caps&apikey=feedfeedfeedfeedfeedfeedfeedfeed"
+headers = [
+  ["User-Agent", "Sonarr/4.0.14.2939 (ubuntu 24.04)"],
+  ["Accept", "application/rss+xml,text/xml;q=0.9,application/xml;q=0.8,*/*;q=0.5"],
+]
+expect = "newznab-indexer"
+expect_row = 7
+
+[citation]
+client = "Sonarr"
+repo = "Sonarr/Sonarr"
+rev = "03f822c78293981e6e1459fbce59d11476b2107f"
+file = "src/NzbDrone.Core/Indexers/Newznab/NewznabCapabilitiesProvider.cs"
+line = "44-48"
+research = "docs/web-server/research/prowlarr-api.md:195-201"
+label = "read"
+note = "url = BaseUrl.TrimEnd('/') + ApiPath.TrimEnd('/') + '?t=caps', then '&apikey=' + ApiKey. BaseUrl http://fusenet:7272/3/ and ApiPath /api give /3/api (the shape Prowlarr's app sync writes)."

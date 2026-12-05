@@ -1,0 +1,27 @@
+name = "sonarr-addfile-sabnzbd-prefix"
+method = "POST"
+path = "/sabnzbd/api?mode=addfile&cat=tv&priority=-100&apikey=0123456789abcdef0123456789abcdef&output=json"
+headers = [
+  ["Accept", "application/json"],
+  ["User-Agent", "Sonarr/4.0.14.2939 (ubuntu 24.04)"],
+  ["Content-Type", "multipart/form-data; boundary=-----------------------------08de1e9a2b3c4d"],
+]
+body = """\
+-------------------------------08de1e9a2b3c4d\r\n\
+Content-Disposition: form-data; name=\"name\"; filename=\"Show.S01E01.720p.nzb\"\r\n\
+Content-Type: application/x-nzb\r\n\
+\r\n\
+<?xml version=\"1.0\" encoding=\"UTF-8\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"><file poster=\"a@fusenet.test\" date=\"1\" subject=\"s\"><groups><group>alt.binaries.test</group></groups><segments><segment bytes=\"1\" number=\"1\">a@fusenet.test</segment></segments></file></nzb>\r\n\
+-------------------------------08de1e9a2b3c4d--\r\n"""
+expect = "sab"
+expect_row = 1
+
+[citation]
+client = "Sonarr"
+repo = "Sonarr/Sonarr"
+rev = "03f822c78293981e6e1459fbce59d11476b2107f"
+file = "src/NzbDrone.Core/Download/Clients/Sabnzbd/SabnzbdProxy.cs"
+line = "38-44,46-53"
+research = "docs/web-server/research/prowlarr-api.md:222"
+label = "read"
+note = "Sonarr's URL Base setting set to /sabnzbd: GetBaseUrl combines the base with api. Dashy and many installs use this prefix."

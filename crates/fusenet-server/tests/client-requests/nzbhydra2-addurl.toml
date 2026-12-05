@@ -1,0 +1,19 @@
+name = "nzbhydra2-addurl"
+method = "POST"
+path = "/api?apikey=0123456789abcdef0123456789abcdef&output=json&mode=addurl&name=https%3A%2F%2Findexer.example%2Fgetnzb%2Fabc123.nzb&nzbname=Show.S01E01.720p.nzb&priority=-100&cat=tv"
+headers = [
+  ["User-Agent", "NZBHydra2"],
+  ["Content-Length", "0"],
+]
+expect = "sab"
+expect_row = 1
+
+[citation]
+client = "NZBHydra2"
+repo = "theotherp/nzbhydra2"
+rev = "1ab0140af38a973c2862ce3ebe88edf2d253a8d5"
+file = "core/src/main/java/org/nzbhydra/downloading/downloaders/sabnzbd/Sabnzbd.java"
+line = "93-102,104-116,119-123"
+research = "docs/web-server/research/sabnzbd-api.md:338"
+label = "inferred"
+note = "sendAddNzbLinkCommand(urlBuilder, null, HttpMethod.POST): a POST with no entity. Spring writes Content-Length: 0 and no Content-Type (inferred from the library)."

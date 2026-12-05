@@ -1,0 +1,19 @@
+name = "sonarr-download-no-key"
+method = "GET"
+path = "/3/download?link=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGw&file=Show.S01E01.720p-GRP"
+headers = [
+  ["User-Agent", "Sonarr/4.0.14.2939 (ubuntu 24.04)"],
+  ["Accept", "application/rss+xml,text/xml;q=0.9,application/xml;q=0.8,*/*;q=0.5"],
+]
+expect = "newznab-download"
+expect_row = 6
+
+[citation]
+client = "Sonarr"
+repo = "Sonarr/Sonarr"
+rev = "03f822c78293981e6e1459fbce59d11476b2107f"
+file = "src/NzbDrone.Core/Download/UsenetClientBase.cs"
+line = "40-49"
+research = "docs/web-server/plan.md:1120"
+label = "read"
+note = "The link as an old feed may hold it, with no key: routing reaches the download handler, which answers 401 or 410."

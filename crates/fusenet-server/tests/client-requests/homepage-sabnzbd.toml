@@ -1,0 +1,19 @@
+name = "homepage-sabnzbd"
+method = "GET"
+path = "/api/?apikey=0123456789abcdef0123456789abcdef&output=json&mode=queue"
+headers = [
+  ["Accept", "application/json, text/plain, */*"],
+  ["User-Agent", "homepage"],
+]
+expect = "sab"
+expect_row = 1
+
+[citation]
+client = "Homepage"
+repo = "gethomepage/homepage"
+rev = "ba7db55cb5ce0d5999d1a0d85b8b153dfd927d54"
+file = "src/widgets/sabnzbd/widget.js"
+line = "4"
+research = "docs/web-server/research/sabnzbd-api.md:336"
+label = "read"
+note = "api: {url}/api/?apikey={key}&output=json&mode={endpoint}, with the trailing slash after api. The headers are inferred."
