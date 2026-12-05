@@ -19,6 +19,14 @@
 # they were recorded, with the values that matter pinned in `replay::pinned`, and match with no
 # deviation.
 #
+# M9's Tier 2 fixtures (`REPLAYED_M9`: the edits of the queue and of a job, `retry`,
+# `mark_as_completed`, `get_files`, `get_scripts`, `translate`, `warnings`, `addlocalfile`,
+# `set_config` and `del_config`) need a dispatcher and a settings file, so the running binary alone
+# replays them, each against a job or a file made for it. 26 of the 27 match and one deviates.
+# `set_config_bad` has no entry: 4.5.4's `Config item does not exist` and fusenet's `not allowed`
+# have the same type tree. `addlocalfile` is the full key's here and level 1 in 4.5.4, which the
+# replay cannot show, since it sends the full key.
+#
 # At M11 the XML rows leave this file.
 
 [[deviation]]
@@ -110,7 +118,7 @@ mismatches = ["$.queue.slots[].priority: Type"]
 
 [[deviation]]
 fixture = "queue_delete_all"
-reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. The bulk deletes are M11's."
+reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. A value of all, failed or completed is M11's in every delete. queue purge, which also takes every job of the queue, is built (M9) and matches its recording."
 mismatches = ["$.error: ExtraKey", "$.nzo_ids: MissingKey"]
 
 [[deviation]]
@@ -123,7 +131,7 @@ fixture = "history_delete_failed"
 reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
 mismatches = ["$.error: ExtraKey"]
 
-# M9, unit config
+# M9
 
 [[deviation]]
 fixture = "set_config_server"
