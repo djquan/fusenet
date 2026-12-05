@@ -915,7 +915,8 @@ async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_se
     let conf = scratch.root.join("conf");
     let data = scratch.root.join("data");
     std::fs::create_dir_all(&conf).unwrap();
-    let addr = support::serve::free_addr();
+    let port = support::serve::reserve();
+    let addr = port.addr;
     let config = conf.join("config.toml");
     std::fs::write(
         &config,
@@ -928,18 +929,7 @@ async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_se
     support::serve::set_mode(&config, 0o400);
     support::serve::set_mode(&conf, 0o500);
     let mut serve = Serve::spawn(scratch, addr, config.clone(), Opts::default());
-    let started = Instant::now();
-    loop {
-        if tokio::net::TcpStream::connect(addr).await.is_ok() {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "{}",
-            serve.stderr_text()
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    serve.wait_ready().await;
     let secrets = data.join("secrets.toml");
     assert!(secrets.is_file(), "the keys went to secrets.toml");
     assert_eq!(support::serve::mode_of(&secrets), 0o600);
@@ -987,7 +977,12 @@ async fn a_url_base_nests_every_page_and_cookie_and_a_proxy_that_strips_it_works
     )
     .await;
     // First run: the printed URL, the redirects and the form all carry the base.
-    let printed = serve.stdout_text();
+    let printed = serve
+        .stdout_line("the first-run line", |line| {
+            line.starts_with("fusenet: first run.")
+                .then(|| line.to_owned())
+        })
+        .await;
     assert!(
         printed.contains(&format!("{}/fusenet/setup", serve.addr)),
         "{printed}"
