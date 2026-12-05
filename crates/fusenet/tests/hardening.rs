@@ -212,17 +212,23 @@ async fn a_pause_lets_the_fetches_under_way_finish_even_when_they_then_fail() {
     farm.assert_identical();
 }
 
+/// The server holds every article, and neither a held article nor a polite goodbye ends before
+/// [`PATIENCE`]: a shutdown that waited for the articles on their way, or said goodbye, would
+/// hang instead of returning.
 #[tokio::test]
 async fn a_shutdown_closes_every_connection_at_once_even_while_articles_are_on_their_way() {
     let source = files_source(&[("a.bin", 3_000_000)], 50_000);
+    let every: Vec<String> = (1..=source.part_count(0).unwrap())
+        .map(|part| source.message_id(0, part))
+        .collect();
     let farm = Farm::start(
         source,
         vec![Faults {
-            slow_bytes_per_sec: Some(20_000),
+            hold: every.into_iter().collect(),
             ..Faults::default()
         }],
         4,
-        Tuning::quick(),
+        holding(),
     )
     .await;
     let handle = farm
@@ -234,17 +240,11 @@ async fn a_shutdown_closes_every_connection_at_once_even_while_articles_are_on_t
         farm.servers[0].stats().total_bodies() >= 4
     })
     .await;
-    let started = Instant::now();
-    farm.engine.clone().shutdown().await;
+    patiently(farm.engine.clone().shutdown()).await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Interrupted { .. })
     ));
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(farm.servers[0].stats().connections_opened, 4);
 }
 
@@ -261,15 +261,14 @@ async fn a_job_that_completes_says_goodbye_on_every_connection() {
     .await;
 }
 
+/// Neither the silence nor a polite goodbye ends before [`PATIENCE`], so a shutdown that waited
+/// for the server would hang.
 #[tokio::test]
 async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
     let source = files_source(&[("a.bin", 300_000)], 50_000);
     let ids: Vec<String> = (1..=source.part_count(0).unwrap())
         .map(|part| source.message_id(0, part))
         .collect();
-    let mut tuning = Tuning::quick();
-    tuning.read_idle_timeout = Duration::from_secs(30);
-    tuning.article_deadline_floor = Duration::from_secs(60);
     let farm = Farm::start(
         source,
         vec![Faults {
@@ -277,7 +276,7 @@ async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
             ..Faults::default()
         }],
         2,
-        tuning,
+        holding(),
     )
     .await;
     let handle = farm
@@ -289,17 +288,11 @@ async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
         farm.servers[0].stats().total_bodies() >= 2
     })
     .await;
-    let started = Instant::now();
-    farm.engine.clone().shutdown().await;
+    patiently(farm.engine.clone().shutdown()).await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Interrupted { .. })
     ));
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 #[tokio::test]

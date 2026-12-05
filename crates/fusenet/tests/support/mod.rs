@@ -21,6 +21,17 @@ pub const PASSWORD: &str = "correct horse battery staple";
 /// Long enough that only a hang trips it.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
+/// Timings under which no timer of the engine lets go of a state a test holds it in: an article
+/// the server holds, a server that went silent, and a polite goodbye all outlast [`PATIENCE`],
+/// so an engine that waits for one of them fails the test instead of passing it late.
+pub fn holding() -> Tuning {
+    let mut tuning = Tuning::default();
+    tuning.read_idle_timeout = 2 * PATIENCE;
+    tuning.article_deadline_floor = 2 * PATIENCE;
+    tuning.goodbye = 2 * PATIENCE;
+    tuning
+}
+
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 /// A directory under the target directory, removed when dropped.
@@ -111,6 +122,17 @@ pub struct Rig {
 
 impl Rig {
     pub async fn start(source: ArticleSource, faults: Faults, tls: bool, connections: u16) -> Self {
+        Self::start_tuned(source, faults, tls, connections, Tuning::default()).await
+    }
+
+    /// Like [`start`](Self::start), with an engine that runs with `tuning`.
+    pub async fn start_tuned(
+        source: ArticleSource,
+        faults: Faults,
+        tls: bool,
+        connections: u16,
+        tuning: Tuning,
+    ) -> Self {
         let scratch = Scratch::new("rig");
         let server = TestServer::start(ServerSetup {
             credentials: Some((USER.into(), PASSWORD.into())),
@@ -120,7 +142,9 @@ impl Rig {
         })
         .await
         .unwrap();
-        let engine = Engine::new(engine_config(&server, tls, scratch.work(), connections)).unwrap();
+        let mut config = engine_config(&server, tls, scratch.work(), connections);
+        config.tuning = tuning;
+        let engine = Engine::new(config).unwrap();
         Self {
             server,
             source,
