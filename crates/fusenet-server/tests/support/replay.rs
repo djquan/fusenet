@@ -474,3 +474,113 @@ fn judge_set(
     }
     report
 }
+
+/// The recorded requests of the duplicate policies of HP14, in the order the recording made them.
+/// `dup_set_*` set `no_dupes` through `set_config`, which this server does not answer until M11,
+/// so a replay sets the policy in its settings instead: `discard` for the first two, `pause` for
+/// `addfile_dup_pause`, `fail` for `addfile_dup_fail`, then `discard` and `fail` again for the two
+/// duplicates of a completed job.
+pub const DUPLICATE_FIXTURES: &[&str] = &[
+    "addfile_dup_first",
+    "addfile_dup_discard",
+    "addfile_dup_pause",
+    "addfile_dup_fail",
+    "queue_dups",
+    "history_dups",
+    "addfile_dup_of_history_discard",
+    "addfile_dup_of_history_fail",
+    "history_dups_after",
+];
+
+/// The duplicate fixtures by name, each with its recording.
+pub fn selected_duplicates() -> BTreeMap<String, (Fixture, CurlRequest)> {
+    let found: BTreeMap<_, _> = selected_m3()
+        .into_iter()
+        .filter(|(fixture, _)| DUPLICATE_FIXTURES.contains(&fixture.name.as_str()))
+        .map(|(fixture, request)| (fixture.name.clone(), (fixture, request)))
+        .collect();
+    assert_eq!(found.len(), DUPLICATE_FIXTURES.len());
+    found
+}
+
+/// The values the type tree leaves out and the point of a duplicate recording is: whether an add
+/// was taken, and for each slot its status, its labels and the message of a failure. Where
+/// something in a slot is this run's own (what the job downloaded), it is not listed.
+pub fn pinned(name: &str) -> Vec<String> {
+    let slots = |list: &str, count: usize, fields: &[&str]| -> Vec<String> {
+        (0..count)
+            .flat_map(|slot| {
+                fields
+                    .iter()
+                    .map(move |field| format!("/{list}/slots/{slot}/{field}"))
+            })
+            .collect()
+    };
+    let text = |pointers: &[&str]| pointers.iter().map(|p| (*p).to_owned()).collect();
+    match name {
+        "addfile_dup_first"
+        | "addfile_dup_discard"
+        | "addfile_dup_pause"
+        | "addfile_dup_fail"
+        | "addfile_dup_of_history_fail" => text(&["/status"]),
+        "addfile_dup_of_history_discard" => text(&["/status", "/nzo_ids"]),
+        "queue_dups" => {
+            let mut pointers = slots(
+                "queue",
+                4,
+                &[
+                    "status",
+                    "labels",
+                    "priority",
+                    "unpackopts",
+                    "cat",
+                    "filename",
+                ],
+            );
+            pointers.push("/queue/noofslots".to_owned());
+            pointers
+        }
+        "history_dups" => text(&["/history/noofslots", "/history/ppslots"]),
+        "history_dups_after" => {
+            let mut pointers = slots(
+                "history",
+                2,
+                &[
+                    "status",
+                    "fail_message",
+                    "category",
+                    "pp",
+                    "retry",
+                    "nzb_name",
+                ],
+            );
+            pointers.extend(text(&["/history/noofslots", "/history/ppslots"]));
+            // The failed duplicate ran nothing, so what a run reports is the recording's too.
+            pointers.extend(
+                ["downloaded", "download_time", "stage_log"]
+                    .map(|field| format!("/history/slots/0/{field}")),
+            );
+            pointers
+        }
+        other => panic!("{other} is not a duplicate fixture"),
+    }
+}
+
+/// Fails unless `ours` has, at each place [`pinned`] names for `name`, the value the recording
+/// has there.
+pub fn assert_same_values(name: &str, recorded: &Response, ours: &Response) {
+    let read = |response: &Response| -> serde_json::Value {
+        serde_json::from_slice(&response.body).unwrap_or_else(|error| panic!("{name}: {error}"))
+    };
+    let (recorded, ours) = (read(recorded), read(ours));
+    for pointer in pinned(name) {
+        let want = recorded
+            .pointer(&pointer)
+            .unwrap_or_else(|| panic!("{name}: the recording has no {pointer}"));
+        assert_eq!(
+            Some(want),
+            ours.pointer(&pointer),
+            "{name}: {pointer}\nours: {ours}"
+        );
+    }
+}

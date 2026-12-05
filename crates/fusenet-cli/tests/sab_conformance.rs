@@ -106,6 +106,16 @@ fn swap(serve: &Serve, swaps: &Swaps, text: &str) -> String {
 }
 
 async fn answer_with(serve: &Serve, swaps: &Swaps, request: &CurlRequest) -> Response {
+    answer_with_files(serve, swaps, request, kit::curl::stand_in_file).await
+}
+
+/// As [`answer_with`], with `file` giving the bytes of each file the request uploads.
+async fn answer_with_files(
+    serve: &Serve,
+    swaps: &Swaps,
+    request: &CurlRequest,
+    file: impl Fn(&str) -> Vec<u8>,
+) -> Response {
     let mut request = request.clone();
     request.target = swap(serve, swaps, &request.target);
     for (_, value) in &mut request.headers {
@@ -119,7 +129,7 @@ async fn answer_with(serve: &Serve, swaps: &Swaps, request: &CurlRequest) -> Res
             *value = swap(serve, swaps, value);
         }
     }
-    let raw = request.to_raw();
+    let raw = request.to_raw_with(file);
     let response = rawhttp::send(serve.addr, &raw).await.unwrap();
     Response {
         status: response.status,
@@ -463,4 +473,109 @@ fn recorded_ids(text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// Sets `no_dupes` in the file the server reads, and has it read again.
+async fn set_policy(serve: &Serve, from: &str, to: &str) {
+    let text = std::fs::read_to_string(&serve.config).unwrap();
+    let from = format!("no_dupes = \"{from}\"");
+    assert!(text.contains(&from), "{text}");
+    std::fs::write(
+        &serve.config,
+        text.replace(&from, &format!("no_dupes = \"{to}\"")),
+    )
+    .unwrap();
+    assert_eq!(serve.reload().await.status, 200);
+}
+
+/// Sends the recorded request `name`, uploading `nzb` where the recording uploaded a file, and
+/// says the recording and our answer after the type trees, the status and the content type are
+/// found to be the same.
+async fn replay_one(
+    serve: &Serve,
+    recorded: &BTreeMap<String, (kit::fixtures::Fixture, CurlRequest)>,
+    nzb: &[u8],
+    name: &str,
+) -> (Response, Response) {
+    let (fixture, request) = &recorded[name];
+    let answer = answer_with_files(serve, &Swaps::default(), request, |_| nzb.to_vec()).await;
+    let found: Vec<String> =
+        kit::shape::compare(&fixture.response, &answer, kit::shape::Mode::Exact)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+    assert!(found.is_empty(), "{name}: {found:?}");
+    (fixture.response.clone(), answer)
+}
+
+/// The one id an add answered.
+fn id_of(answer: &Response) -> String {
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    body["nzo_ids"][0].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_through_the_binary() {
+    let post = files_source(
+        &[
+            ("Show.S01E01.720p.mkv", 300_000),
+            ("Show.S01E01.nfo", 1_200),
+        ],
+        50_000,
+    );
+    let nzb = post.nzb("news.test").into_bytes();
+    let news = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults::default(),
+        ..ServerConfig::new(post)
+    })
+    .await
+    .unwrap();
+    let serve = start(&news, "no_dupes = \"discard\"\n").await;
+    let recorded = replay::selected_duplicates();
+    let send = |name: &'static str| replay_one(&serve, &recorded, &nzb, name);
+
+    // A queued job, and a duplicate of it under each of the three policies that hold it back.
+    let (recording, answer) = send("addfile_dup_first").await;
+    replay::assert_same_values("addfile_dup_first", &recording, &answer);
+    let first = id_of(&answer);
+    let (recording, answer) = send("addfile_dup_discard").await;
+    replay::assert_same_values("addfile_dup_discard", &recording, &answer);
+    let second = id_of(&answer);
+    set_policy(&serve, "discard", "pause").await;
+    let (recording, answer) = send("addfile_dup_pause").await;
+    replay::assert_same_values("addfile_dup_pause", &recording, &answer);
+    let third = id_of(&answer);
+    set_policy(&serve, "pause", "fail").await;
+    let (recording, answer) = send("addfile_dup_fail").await;
+    replay::assert_same_values("addfile_dup_fail", &recording, &answer);
+    let fourth = id_of(&answer);
+    let (recording, answer) = send("queue_dups").await;
+    replay::assert_same_values("queue_dups", &recording, &answer);
+
+    // With the alternatives gone and the first job run, a duplicate of a completed job is
+    // judged by the policy: discarded under discard, failed under fail.
+    let gone = call(
+        &serve,
+        &format!("mode=queue&name=delete&value={second},{third},{fourth}"),
+    )
+    .await;
+    assert!(gone.get("status").bool());
+    let (recording, answer) = send("history_dups").await;
+    replay::assert_same_values("history_dups", &recording, &answer);
+    let resumed = call(&serve, &format!("mode=queue&name=resume&value={first}")).await;
+    assert!(resumed.get("status").bool());
+    finished(&serve, &first, "Completed").await;
+
+    set_policy(&serve, "fail", "discard").await;
+    let (recording, answer) = send("addfile_dup_of_history_discard").await;
+    replay::assert_same_values("addfile_dup_of_history_discard", &recording, &answer);
+    set_policy(&serve, "discard", "fail").await;
+    let (recording, answer) = send("addfile_dup_of_history_fail").await;
+    replay::assert_same_values("addfile_dup_of_history_fail", &recording, &answer);
+    finished(&serve, &id_of(&answer), "Failed").await;
+
+    // The failed duplicate is the newest row, with its message and no run behind it.
+    let (recording, answer) = send("history_dups_after").await;
+    replay::assert_same_values("history_dups_after", &recording, &answer);
 }

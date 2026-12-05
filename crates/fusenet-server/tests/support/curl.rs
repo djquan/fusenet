@@ -194,6 +194,12 @@ fn curl_encode(value: &str) -> String {
 impl CurlRequest {
     /// The request curl would send, with `/api` and the rest of the path unchanged.
     pub fn to_raw(&self) -> RawRequest {
+        self.to_raw_with(stand_in_file)
+    }
+
+    /// As [`to_raw`](Self::to_raw), with `file` giving the bytes of the file at each path a part
+    /// uploads, for a replay that needs a file the server can really use.
+    pub fn to_raw_with(&self, file: impl Fn(&str) -> Vec<u8>) -> RawRequest {
         let mut headers = vec![
             ("User-Agent".to_owned(), "curl/8.18.0".to_owned()),
             ("Accept".to_owned(), "*/*".to_owned()),
@@ -204,7 +210,7 @@ impl CurlRequest {
                 "Content-Type".into(),
                 format!("multipart/form-data; boundary={BOUNDARY}"),
             ));
-            multipart(&self.form)
+            multipart(&self.form, &file)
         } else if self.has_data {
             headers.push((
                 "Content-Type".into(),
@@ -228,7 +234,7 @@ impl CurlRequest {
     }
 }
 
-fn multipart(parts: &[FormPart]) -> Vec<u8> {
+fn multipart(parts: &[FormPart], file: &impl Fn(&str) -> Vec<u8>) -> Vec<u8> {
     let mut out = Vec::new();
     for part in parts {
         out.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
@@ -251,7 +257,7 @@ fn multipart(parts: &[FormPart]) -> Vec<u8> {
                     )
                     .as_bytes(),
                 );
-                out.extend_from_slice(&stand_in_file(path));
+                out.extend_from_slice(&file(path));
                 out.extend_from_slice(b"\r\n");
             }
         }
