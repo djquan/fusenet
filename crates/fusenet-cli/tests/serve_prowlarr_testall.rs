@@ -261,31 +261,50 @@ async fn a_test_counts_against_no_limit_and_is_an_auth_query_in_the_history() {
 
 #[tokio::test]
 async fn the_indexers_are_tested_at_once_and_not_one_after_the_other() {
-    let slow = IndexerFaults {
-        api_delay: Some(Duration::from_millis(600)),
-        ..IndexerFaults::default()
-    };
     let fleet = Fleet::start(
         "prowlarr-testall-parallel",
         vec![
-            Spec::new(1, "Alpha", 1001).faults(slow.clone()),
-            Spec::new(2, "Beta", 1002).faults(slow.clone()),
-            Spec::new(3, "Gamma", 1003).faults(slow),
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002),
+            Spec::new(3, "Gamma", 1003),
         ],
     )
     .await;
-    let started = Instant::now();
-    let response = post(&fleet.stack.serve, PATH).await;
-    let took = started.elapsed();
+    // Each indexer holds what it is asked until the test lets it go. A test of one indexer after
+    // the other asks the second only once the first has answered, or once its 30 s read timeout
+    // has given up on it, so only a test of all at once reaches all three within 25 s.
+    let held = IndexerFaults {
+        hold_api: true,
+        ..IndexerFaults::default()
+    };
+    let before: Vec<usize> = fleet
+        .indexers
+        .iter()
+        .map(|indexer| {
+            indexer.set_faults(held.clone());
+            indexer.requests().len()
+        })
+        .collect();
+    let all_asked = async {
+        let started = Instant::now();
+        while fleet
+            .indexers
+            .iter()
+            .zip(&before)
+            .any(|(indexer, before)| indexer.requests().len() == *before)
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(25),
+                "not every indexer was asked while the others held their answers"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        for indexer in &fleet.indexers {
+            indexer.set_faults(IndexerFaults::default());
+        }
+    };
+    let (response, ()) = tokio::join!(post(&fleet.stack.serve, PATH), all_asked);
     assert_eq!(response.status, 200, "{}", response.text());
-    assert!(
-        took >= Duration::from_millis(600),
-        "the indexers were asked: {took:?}"
-    );
-    assert!(
-        took < Duration::from_millis(1500),
-        "three tests of 600 ms one after the other would take 1,800 ms: {took:?}"
-    );
 }
 
 #[tokio::test]
