@@ -65,6 +65,7 @@ pub struct Chrome {
     /// What every link starts with: the `url_base` when the request carried it, else nothing.
     pub base: String,
     pub css: String,
+    pub icon: String,
     pub htmx: String,
     pub htmx_sse: String,
     pub script: String,
@@ -85,6 +86,7 @@ impl Chrome {
         Self {
             base: ctx.prefix().to_owned(),
             css: Self::asset(ctx, File::Css),
+            icon: Self::asset(ctx, File::Icon),
             htmx: String::new(),
             htmx_sse: String::new(),
             script: String::new(),
@@ -94,8 +96,9 @@ impl Chrome {
         }
     }
 
-    /// A page of the signed-in site, with `current` marked in the navigation.
-    pub fn app(ctx: &Ctx, entry: &Entry, current: Nav) -> Self {
+    /// A page of the signed-in site, with `current` marked in the navigation, or nothing marked
+    /// for a page that is no entry of it.
+    pub fn app(ctx: &Ctx, entry: &Entry, current: Option<Nav>) -> Self {
         let mut chrome = Self::bare(ctx);
         chrome.htmx = Self::asset(ctx, File::Htmx);
         chrome.htmx_sse = Self::asset(ctx, File::HtmxSse);
@@ -107,7 +110,7 @@ impl Chrome {
             .map(|nav| NavEntry {
                 label: nav.label(),
                 href: ctx.at(nav.path()),
-                current: *nav == current,
+                current: Some(*nav) == current,
             })
             .collect();
         chrome

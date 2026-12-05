@@ -1,5 +1,5 @@
-//! The files `GET /static/{name}` serves (router row 12): the stylesheet, the page script and the
-//! two vendored htmx files, built into the binary.
+//! The files `GET /static/{name}` serves (router row 12): the stylesheet, the page script, the
+//! icon and the two vendored htmx files, built into the binary.
 //!
 //! A file is served under a name that holds a hash of its content, so a page that links it never
 //! sees a stale copy and the browser may keep it for a year. `Assets::get` is how a template
@@ -25,6 +25,7 @@ pub enum File {
     Htmx,
     HtmxSse,
     Script,
+    Icon,
 }
 
 struct Source {
@@ -35,7 +36,7 @@ struct Source {
     bytes: &'static [u8],
 }
 
-const SOURCES: [Source; 4] = [
+const SOURCES: [Source; 5] = [
     Source {
         file: File::Css,
         stem: "app",
@@ -63,6 +64,13 @@ const SOURCES: [Source; 4] = [
         extension: "js",
         kind: "text/javascript; charset=utf-8",
         bytes: include_bytes!("../../../static/app.js"),
+    },
+    Source {
+        file: File::Icon,
+        stem: "icon",
+        extension: "svg",
+        kind: "image/svg+xml",
+        bytes: include_bytes!("../../../static/icon.svg"),
     },
 ];
 

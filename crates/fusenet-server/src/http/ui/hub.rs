@@ -117,6 +117,13 @@ impl Frame {
     pub fn header_numbers(&self) -> Bytes {
         numbers(&self.state, &[])
     }
+
+    /// The header's numbers and every row's, for a stream whose page already has the list: the
+    /// numbers are all that can differ.
+    pub fn all_numbers(&self) -> Bytes {
+        let rows: Vec<usize> = (0..self.state.rows.len()).collect();
+        numbers(&self.state, &rows)
+    }
 }
 
 /// The free space on the disk of `path`, or of the nearest folder above it that exists.

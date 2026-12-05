@@ -13,6 +13,8 @@ use crate::http::ui::Chrome;
 pub struct Page<'a> {
     pub chrome: &'a Chrome,
     pub state: &'a QueueState,
+    /// The digest of `state`, which the stream's request carries back.
+    pub rev: String,
 }
 
 #[derive(Template)]

@@ -101,6 +101,7 @@ mod tests {
         Chrome {
             base: String::new(),
             css: "/static/app.0123456789abcdef.css".into(),
+            icon: "/static/icon.0123456789abcdef.svg".into(),
             htmx: String::new(),
             htmx_sse: String::new(),
             script: String::new(),

@@ -17,7 +17,9 @@
 //! Everything here is pure: the hub reads the world and calls [`build`], and the tests write any
 //! world they like.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use crate::domain::dispatch::pause_over;
 use crate::domain::{
@@ -31,7 +33,7 @@ use crate::live::View;
 use super::super::fmt;
 
 /// What a row shows that changes rarely: a change sends the row's markup again.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fixed {
     pub name: String,
     pub category: String,
@@ -187,14 +189,14 @@ impl Header {
 }
 
 /// Jobs the queue holds back for one cause.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Held {
     pub why: &'static str,
     pub jobs: usize,
 }
 
 /// What the pause button and the notices say, which change when the user or the disk does.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Controls {
     /// Whether a news server is configured.
     pub engine: bool,
@@ -207,8 +209,8 @@ pub struct Controls {
     pub holds: Vec<Held>,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
-    /// How many jobs the queue has.
-    pub jobs: usize,
+    /// Whether the queue has any job, which the notice about a missing server needs.
+    pub has_jobs: bool,
 }
 
 impl Controls {
@@ -247,13 +249,27 @@ impl QueueState {
                 disk_paused: false,
                 holds: Vec::new(),
                 limit: None,
-                jobs: 0,
+                has_jobs: false,
             },
         }
     }
 
     pub fn row(&self, id: &NzoId) -> Option<&Row> {
         self.rows.iter().find(|row| &row.id == id)
+    }
+
+    /// A number that is the same for two queues that show the same markup: the same jobs in the
+    /// same order, each shown the same way, and the same controls. The numbers that move every
+    /// second are not in it. A page carries the number of the queue it was rendered from, so a
+    /// stream that connects can tell whether the list the page has is the list now.
+    pub fn digest(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for row in &self.rows {
+            row.id.hash(&mut hasher);
+            row.fixed.hash(&mut hasher);
+        }
+        self.controls.hash(&mut hasher);
+        hasher.finish()
     }
 }
 
@@ -409,7 +425,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 })
                 .collect(),
             limit: inputs.limit,
-            jobs: rows.len(),
+            has_jobs: !rows.is_empty(),
         },
         rows,
     }
@@ -700,6 +716,39 @@ mod tests {
     fn rows_of(ids: &[u32]) -> QueueState {
         let rows: Vec<JobRow> = ids.iter().map(|n| waiting(*n, 1000)).collect();
         state(&rows, &View::default(), true)
+    }
+
+    #[test]
+    fn the_digest_is_the_same_for_the_same_markup_and_not_for_any_other() {
+        let rows = |paused: bool| {
+            let mut rows = vec![waiting(1, 1000), waiting(2, 1000)];
+            rows[1].paused = paused;
+            rows
+        };
+        let a = state(&rows(false), &View::default(), true);
+        assert_eq!(
+            a.digest(),
+            state(&rows(false), &View::default(), true).digest()
+        );
+        let moved = state(&rows(false), &running(1, 500, 50), true);
+        let still = state(&rows(false), &running(1, 600, 70), true);
+        assert_eq!(
+            moved.digest(),
+            still.digest(),
+            "numbers that move are not markup"
+        );
+        for other in [
+            state(&rows(true), &View::default(), true),
+            state(&rows(false), &View::default(), false),
+            state(&[waiting(1, 1000)], &View::default(), true),
+            state(
+                &[waiting(2, 1000), waiting(1, 1000)],
+                &View::default(),
+                true,
+            ),
+        ] {
+            assert_ne!(other.digest(), a.digest());
+        }
     }
 
     #[test]

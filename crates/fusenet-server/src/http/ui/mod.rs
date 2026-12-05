@@ -115,11 +115,11 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
 async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
     match pages::of(ctx.request.path()) {
         Page::Queue => {
-            let chrome = Chrome::app(&ctx, &entry, Nav::Queue);
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Queue));
             queue::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Stub(stub) => {
-            let chrome = Chrome::app(&ctx, &entry, stub.nav);
+            let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));
             show(
                 StatusCode::OK,
                 &StubPage {
@@ -131,7 +131,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             )
         }
         Page::NotFound => {
-            let chrome = Chrome::app(&ctx, &entry, Nav::Queue);
+            let chrome = Chrome::app(&ctx, &entry, None);
             show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome })
         }
     }

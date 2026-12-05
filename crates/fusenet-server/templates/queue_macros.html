@@ -67,7 +67,7 @@
 {%- if c.disk_paused -%}
 <p class="alert">Downloading is paused because the disk is nearly full. It starts again when space is free.</p>
 {%- endif -%}
-{%- if !c.engine && c.jobs > 0 -%}
+{%- if !c.engine && c.has_jobs -%}
 <p class="alert alert--info">There is no news server, so these downloads wait. Add one in Settings.</p>
 {%- endif -%}
 {%- for held in c.holds -%}

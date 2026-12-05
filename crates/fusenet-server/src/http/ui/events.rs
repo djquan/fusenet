@@ -1,7 +1,7 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
-//! A stream starts with the whole queue, then sends each frame the hub makes, and only what
-//! changed in it. Three kinds of event:
+//! A stream starts with the whole queue (or, for a page that has the list it would send, only the
+//! numbers), then sends each frame the hub makes, and only what changed in it. Three kinds of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
@@ -155,14 +155,22 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
 }
 
 /// The stream, for a request that has been let in.
-pub async fn stream(app: AppState, base: String, gate: Gate) -> Response<Body> {
+///
+/// `rev` is the digest of the queue the client's page was rendered from. When it is still the
+/// queue's, the client has the list and the controls, and is sent only the numbers; otherwise it
+/// is sent the whole state.
+pub async fn stream(app: AppState, base: String, gate: Gate, rev: Option<u64>) -> Response<Body> {
     let hub = app.hub();
     let mut frames = hub.subscribe();
     let stop = hub.stopped();
     hub.refresh().await;
     let first = Arc::clone(&frames.borrow_and_update());
     let mut pending = VecDeque::from([Bytes::from_static(b": connected\n\n")]);
-    pending.extend(messages(&first, u64::MAX, &base));
+    if rev == Some(first.state.digest()) {
+        pending.push_back(numbers_event(&first.all_numbers()));
+    } else {
+        pending.extend(messages(&first, u64::MAX, &base));
+    }
     let start = Instant::now();
     let client = Client {
         app: app.clone(),

@@ -2,7 +2,7 @@
 {% import "queue_macros.html" as q %}
 {% block title %}Queue - fusenet{% endblock %}
 {% block content %}
-<div id="queue-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events">
+<div id="queue-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?rev={{ rev }}">
 <i sse-swap="queue" hx-swap="none" hidden></i><i sse-swap="controls" hx-swap="none" hidden></i><i sse-swap="numbers" hx-swap="none" hidden></i>
 <h1>Queue</h1>
 <dl class="readouts" id="queue-readouts">
