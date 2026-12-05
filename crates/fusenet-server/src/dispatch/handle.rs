@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fusenet::JobId;
+use fusenet_config::FileMode;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::{Actor, Files, Timing, reconcile};
@@ -12,8 +13,18 @@ use crate::live::Board;
 use crate::settings::EngineSlot;
 use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
 
-/// A way to read where finished jobs go, which the settings can change while the server runs.
-pub type CompleteDir = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+/// The settings the dispatcher reads each time it needs one, because the file can change while
+/// the server runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRules {
+    /// `[downloads] complete_dir`: a folder is deleted only from inside it.
+    pub complete_dir: PathBuf,
+    /// `[downloads] permissions`, for the folder of a finished job and everything in it.
+    pub permissions: Option<FileMode>,
+}
+
+/// A way to read [`DownloadRules`].
+pub type Rules = Arc<dyn Fn() -> DownloadRules + Send + Sync>;
 
 /// What the dispatcher is built on.
 pub struct Inputs {
@@ -21,8 +32,8 @@ pub struct Inputs {
     pub store: Store,
     /// The engine, once the settings hold an enabled server.
     pub engine: EngineSlot,
-    /// `[downloads] complete_dir`: a folder is deleted only from inside it.
-    pub complete_dir: CompleteDir,
+    /// The settings of `[downloads]` that it acts on.
+    pub rules: Rules,
     /// The clocks of holds and probes.
     pub timing: Timing,
 }
@@ -95,7 +106,7 @@ impl Dispatcher {
         let Inputs {
             store,
             engine: slot,
-            complete_dir,
+            rules,
             timing,
         } = inputs;
         let mut power_loss_owed = store.meta(MetaKey::PowerLoss).await?.is_some();
@@ -119,7 +130,7 @@ impl Dispatcher {
             engine_changes: slot.subscribe(),
             servers_changes: slot.subscribe_servers(),
             slot,
-            complete_dir,
+            rules,
             timing,
             board: board.clone(),
             wake: Arc::clone(&wake),

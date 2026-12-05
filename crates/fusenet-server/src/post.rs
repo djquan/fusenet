@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use fusenet::{Engine, JobId, JobOptions, JobReport, PostProcess, human_size};
+use fusenet_config::FileMode;
 
 use crate::domain::{
     Completion, JobRow, LiveStage, NzoId, PostInput, Pp, Rename, Report, Source, StageEntry,
@@ -221,9 +222,15 @@ fn sync_all<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> Result<(), Post
     paths.into_iter().try_for_each(|path| sync(path))
 }
 
-/// Makes the renames, then syncs every file, every directory it sits in, the job folder and its
-/// parents, so that what the next commit says is on the disk. Blocking.
-fn apply(input: &PostInput, folder: &Path, output_dir: &Path) -> Result<(), PostError> {
+/// Makes the renames, sets the permissions, then syncs every file, every directory it sits in, the
+/// job folder and its parents, so that what the next commit says is on the disk. Blocking. What
+/// the permissions could not be set on is the answer, for a warning.
+fn apply(
+    input: &PostInput,
+    folder: &Path,
+    output_dir: &Path,
+    permissions: Option<FileMode>,
+) -> Result<permissions::Refused, PostError> {
     for rename in &input.renames {
         match rename_step(rename, rename.from.exists(), rename.to.exists())? {
             RenameStep::Do => {
@@ -233,9 +240,11 @@ fn apply(input: &PostInput, folder: &Path, output_dir: &Path) -> Result<(), Post
         }
         crash_point!("mid_rename");
     }
+    let refused = permissions.map(|mode| permissions::apply(folder, mode));
     let finals = final_paths(&input.files, &input.renames);
     sync_all(&finals)?;
-    sync_all(&dirs_to_sync(&finals, &input.renames, folder, output_dir))
+    sync_all(&dirs_to_sync(&finals, &input.renames, folder, output_dir))?;
+    Ok(refused.unwrap_or_default())
 }
 
 /// Seconds as history shows a duration.
@@ -377,6 +386,8 @@ pub(crate) struct Step<'a> {
     pub nzo: &'a NzoId,
     pub content: JobId,
     pub target: &'a Target,
+    /// `[downloads] permissions`, as the settings said when the step began.
+    pub permissions: Option<FileMode>,
 }
 
 impl Step<'_> {
@@ -437,9 +448,24 @@ impl Step<'_> {
             .map_err(PostError::Acknowledge)?;
         crash_point!("after_acknowledge");
         let (folder, output_dir) = (self.folder(), self.target.output_dir.clone());
-        {
-            let folder = folder.clone();
-            blocking(move || apply(&input, &folder, &output_dir)).await?;
+        let refused = {
+            let (folder, permissions) = (folder.clone(), self.permissions);
+            blocking(move || apply(&input, &folder, &output_dir, permissions)).await?
+        };
+        if let (Some(mode), Some(first)) = (self.permissions, &refused.first) {
+            let text = format!(
+                "permissions {mode} could not be set on {} files or folders of {}, the first {first}",
+                refused.count,
+                folder.display()
+            );
+            tracing::warn!("{text}");
+            if let Err(error) = self
+                .store
+                .add_warning(Timestamp::now(), "permissions", &text)
+                .await
+            {
+                tracing::warn!(%error, "could not write a warning row");
+            }
         }
         crash_point!("before_outcome_commit");
         self.store

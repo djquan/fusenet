@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fusenet::{Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, ServerId};
 
+use crate::dispatch::Rules;
 use crate::domain::{JobRow, Target, Timestamp};
 use crate::live::Board;
 use crate::post::{PostError, Step};
@@ -36,6 +37,8 @@ pub(crate) struct Follow {
     /// Set by the dispatcher before it cancels the job to delete it: a job that finished anyway is
     /// then left as the engine made it, for the dispatcher to remove.
     pub removing: Arc<AtomicBool>,
+    /// The settings the server step reads when it runs.
+    pub rules: Rules,
 }
 
 /// How the job ended, as far as the follower can tell.
@@ -110,6 +113,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         content,
         handle,
         removing,
+        rules,
     } = job;
     let nzo = row.nzo_id.clone();
     let mut events = handle.events();
@@ -157,6 +161,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         nzo: &nzo,
         content,
         target: &target,
+        permissions: rules().permissions,
     };
     match step.finish(&row.source, &report, &notes.lines).await {
         Ok(()) => Followed::Completed,

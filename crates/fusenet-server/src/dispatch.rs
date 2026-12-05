@@ -45,7 +45,7 @@ use tokio::time::Instant;
 
 pub use crate::domain::dispatch::Files;
 use handle::Command;
-pub use handle::{CompleteDir, DispatchError, Dispatcher, Inputs};
+pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules};
 pub use reconcile::{RunStart, begin_run, current_boot_id};
 pub use timing::Timing;
 
@@ -179,7 +179,7 @@ struct Actor {
     engine_changes: watch::Receiver<Option<Engine>>,
     /// Changes when the settings give the engine other servers.
     servers_changes: watch::Receiver<u64>,
-    complete_dir: CompleteDir,
+    rules: Rules,
     timing: Timing,
     board: Board,
     wake: Arc<Notify>,
@@ -577,6 +577,7 @@ impl Actor {
             content,
             handle,
             removing: Arc::clone(&removing),
+            rules: Arc::clone(&self.rules),
         }));
         self.run = Some(Run::Following(Following {
             nzo,
@@ -596,11 +597,12 @@ impl Actor {
         let Some(nzb) = row.nzb().cloned() else {
             return;
         };
-        let (store, engine, board, nzo) = (
+        let (store, engine, board, nzo, rules) = (
             self.store.clone(),
             engine.clone(),
             self.board.clone(),
             row.nzo_id.clone(),
+            Arc::clone(&self.rules),
         );
         self.board.begin(&nzo, row.bytes_total);
         self.board.stage(&nzo, crate::domain::LiveStage::Moving);
@@ -614,6 +616,7 @@ impl Actor {
                     nzo: &nzo,
                     content: nzb.content,
                     target: &nzb.target,
+                    permissions: rules().permissions,
                 }
                 .resume(input)
                 .await

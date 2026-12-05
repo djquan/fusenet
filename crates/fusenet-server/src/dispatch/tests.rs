@@ -7,7 +7,7 @@ use std::time::Duration;
 use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
-use super::{CompleteDir, Dispatcher, Inputs, Timing, begin_run};
+use super::{Dispatcher, DownloadRules, Inputs, Rules, Timing, begin_run};
 use crate::domain::{
     CategoryName, FailKind, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source, Target,
     Timestamp,
@@ -83,14 +83,17 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
     let slot = EngineSlot::default();
     assert!(slot.fill(engine.clone()));
     let complete = places.path().join("complete");
-    let complete_dir: CompleteDir = {
+    let rules: Rules = {
         let complete = complete.clone();
-        Arc::new(move || complete.clone())
+        Arc::new(move || DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: None,
+        })
     };
     let dispatcher = Dispatcher::start(Inputs {
         store: store.clone(),
         engine: slot,
-        complete_dir,
+        rules,
         timing: Timing::quick(),
     })
     .await

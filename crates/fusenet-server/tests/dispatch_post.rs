@@ -119,3 +119,20 @@ async fn the_second_of_two_jobs_with_one_obfuscated_name_is_named_for_its_own_fo
     assert_eq!(names_in(&rig.folder(1)), ["Job.1.mkv"]);
     assert_eq!(names_in(&rig.folder(2)), ["Job.2.mkv"]);
 }
+
+#[tokio::test]
+async fn permissions_in_the_settings_are_on_the_folder_and_its_files_when_history_says_completed() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::with(Setup {
+        permissions: Some("0770"),
+        ..Setup::new(&[("a.bin", 120_000), ("b.nfo", 500)])
+    })
+    .await;
+    let id = add_all(&rig, 1).await;
+    rig.completed(&id).await;
+    let bits =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(bits(&rig.folder(1)), 0o770);
+    assert_eq!(bits(&rig.folder(1).join("a.bin")), 0o660);
+    assert_eq!(bits(&rig.folder(1).join("b.nfo")), 0o660);
+}

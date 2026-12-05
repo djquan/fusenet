@@ -24,7 +24,7 @@ use tracing::Level;
 use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
-use crate::dispatch::{self, Dispatcher, Inputs, Timing};
+use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, Timing};
 use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
@@ -357,14 +357,20 @@ fn make_or_open(
 /// Starts the dispatcher on the store and the live settings' engine slot. The power-loss rule runs
 /// before it returns, and the queue after.
 async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher, ServeError> {
-    let complete_dir = {
+    let rules = {
         let live = Arc::clone(live);
-        Arc::new(move || live.snapshot().dirs.complete.clone())
+        Arc::new(move || {
+            let snapshot = live.snapshot();
+            DownloadRules {
+                complete_dir: snapshot.dirs.complete.clone(),
+                permissions: snapshot.settings.downloads.permissions,
+            }
+        })
     };
     Ok(Dispatcher::start(Inputs {
         store: store.clone(),
         engine: live.engine().clone(),
-        complete_dir,
+        rules,
         timing: Timing::for_process(),
     })
     .await?)

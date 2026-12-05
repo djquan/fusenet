@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
-use fusenet_server::dispatch::{CompleteDir, Dispatcher, Inputs, Timing, begin_run};
+use fusenet_server::dispatch::{Dispatcher, DownloadRules, Inputs, Rules, Timing, begin_run};
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{DataDirLock, NewJob, Store};
@@ -100,6 +100,8 @@ pub struct Setup {
     pub timing: Timing,
     /// The articles the server has, when they are not `files` made of noise.
     pub source: Option<ArticleSource>,
+    /// `[downloads] permissions`, like `"0750"`.
+    pub permissions: Option<&'static str>,
 }
 
 impl Setup {
@@ -113,6 +115,7 @@ impl Setup {
             boot: "boot-1",
             timing: Timing::quick(),
             source: None,
+            permissions: None,
         }
     }
 }
@@ -203,7 +206,7 @@ impl Rig {
         if setup.engine {
             assert!(slot.fill(engine.clone()));
         }
-        let dispatcher = Self::dispatcher(&store, &slot, &complete, setup.timing.clone()).await;
+        let dispatcher = Self::dispatcher(&store, &slot, &complete, &setup).await;
         Self {
             data,
             places,
@@ -223,17 +226,20 @@ impl Rig {
         store: &Store,
         slot: &EngineSlot,
         complete: &Path,
-        timing: Timing,
+        setup: &Setup,
     ) -> Dispatcher {
-        let complete: CompleteDir = {
-            let complete = complete.to_owned();
-            Arc::new(move || complete.clone())
+        let rules: Rules = {
+            let rules = DownloadRules {
+                complete_dir: complete.to_owned(),
+                permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
+            };
+            Arc::new(move || rules.clone())
         };
         Dispatcher::start(Inputs {
             store: store.clone(),
             engine: slot.clone(),
-            complete_dir: complete,
-            timing,
+            rules,
+            timing: setup.timing.clone(),
         })
         .await
         .unwrap()
