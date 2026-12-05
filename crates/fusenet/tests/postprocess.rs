@@ -370,24 +370,24 @@ async fn until_exists(path: &Path) {
     }
 }
 
-/// Runs `case`, dod2-repair as posted or obfuscated, slowly enough that the files after
-/// alpha.bin are still on their way when alpha.bin is finished as `posted_as`, and flips a byte
-/// of it then, behind the engine's back. With `keep_time` the file keeps its modification time.
+/// Runs `case`, dod2-repair as posted or obfuscated, with the server holding the first article
+/// of the file fetched after alpha.bin, so the job is still downloading when alpha.bin is
+/// finished as `posted_as`, and flips a byte of it then, behind the engine's back, before it
+/// lifts the hold. With `keep_time` the file keeps its modification time.
 async fn alpha_changed_after_its_download(
     case: &str,
     posted_as: &str,
     keep_time: bool,
 ) -> (Rig, fusenet::JobReport) {
-    let rig = Rig::start(
-        fixture(case, &[]),
-        Faults {
-            slow_bytes_per_sec: Some(200_000),
-            ..Faults::default()
-        },
-        false,
-        1,
-    )
-    .await;
+    let source = fixture(case, &[]);
+    let alpha_file = (0..source.file_count())
+        .find(|&file| source.file_name(file) == Some(posted_as))
+        .unwrap();
+    let held = Faults {
+        hold: [source.message_id(alpha_file + 1, 1)].into(),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, held, false, 1).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::Repair))
@@ -415,6 +415,7 @@ async fn alpha_changed_after_its_download(
         .unwrap()
         .set_modified(time)
         .unwrap();
+    rig.server.set_faults(Faults::default());
     let report = patiently(handle.wait()).await.unwrap();
     (rig, report)
 }
