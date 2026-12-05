@@ -315,6 +315,11 @@ impl Store {
             .await
     }
 
+    /// Removes every row of the `warning` table, and says how many there were.
+    pub async fn clear_warnings(&self) -> Result<u64, StoreError> {
+        self.sql(session::clear_warnings).await
+    }
+
     /// What the writer has done so far.
     pub fn stats(&self) -> WriterStats {
         WriterStats {

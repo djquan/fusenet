@@ -2,13 +2,14 @@
 //! read as the answer's pure function takes them. The handler calls these with the live store,
 //! and the conformance tests call the same functions with a store they filled.
 
+use super::measure;
 use super::sab::{
     self, Facts, HistoryRequest, HistoryView, LiveProgress, QueueQuery, QueueView, SabAnswer,
     Totals,
 };
 use crate::domain::stats::Calendar;
 use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Timestamp};
-use crate::store::{HistoryQuery, Store, StoreError};
+use crate::store::{HistoryQuery, Store, StoreError, WARNING_KEEP};
 
 /// The answer to `mode=queue`: every job that is not finished, filtered and paged by `query`.
 pub async fn queue(
@@ -97,6 +98,14 @@ pub async fn history(
         })
         .await?;
     Ok(answer(&page.jobs, page.total, &page.active))
+}
+
+/// The answer to `mode=warnings`: every warning the store keeps, oldest first.
+pub async fn warnings(store: &Store) -> Result<SabAnswer, StoreError> {
+    let kept = u32::try_from(WARNING_KEEP).unwrap_or(u32::MAX);
+    let rows = store.recent_warnings(kept).await?;
+    let list: Vec<_> = rows.into_iter().map(measure::warning).collect();
+    Ok(sab::info::warnings(&list))
 }
 
 #[cfg(test)]

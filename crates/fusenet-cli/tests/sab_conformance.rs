@@ -495,6 +495,10 @@ async fn every_tier_2_fixture_matches_its_recording_or_deviates_on_purpose_throu
         small_nzb("Local.Add", None),
     )
     .unwrap();
+    // The `warnings` recording lists some. A percent speed limit with no `bandwidth_max` changes
+    // nothing and writes a warning before it answers, so the list has an entry whatever else
+    // the server wrote down.
+    call(&world.serve, "mode=config&name=speedlimit&value=50").await;
     let mut answers = BTreeMap::new();
     for (fixture, mut request) in replay::selected_m9() {
         // The job each recorded id stood for, made for this request to act on: one that

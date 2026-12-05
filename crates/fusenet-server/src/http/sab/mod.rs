@@ -30,6 +30,7 @@ pub mod config;
 pub mod edit;
 pub mod format;
 pub mod history;
+pub mod info;
 pub mod live;
 pub mod queue;
 pub mod set_config;
@@ -114,6 +115,8 @@ pub enum Need {
     ServerStats,
     /// `set_config` and `del_config`: a change to the settings file, which the config writer makes.
     EditConfig(ConfigChange),
+    /// `warnings`: the stored warnings, which `clear` first removes.
+    Warnings { clear: bool },
 }
 
 /// What a request comes to once its key is checked.
@@ -166,5 +169,8 @@ pub fn plan(
         SabRequest::Edit(edit) => return need(Need::Edit(edit)),
         SabRequest::ServerStats => return need(Need::ServerStats),
         SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),
+        SabRequest::Scripts => info::scripts(),
+        SabRequest::Translate { value } => info::translate(&value),
+        SabRequest::Warnings { clear } => return need(Need::Warnings { clear }),
     })
 }

@@ -51,6 +51,16 @@ pub enum SabRequest {
     ServerStats,
     /// `set_config` and `del_config`, as far as the allowlist lets them go.
     EditConfig(ConfigChange),
+    /// `get_scripts`.
+    Scripts,
+    /// `translate` with the text to translate, empty when there is none.
+    Translate {
+        value: String,
+    },
+    /// `warnings`: the list, or with `name=clear` the list emptied.
+    Warnings {
+        clear: bool,
+    },
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
@@ -113,6 +123,15 @@ impl SabRequest {
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "del_config" => Self::config_edited(set_config::of_del(params)),
+            "get_scripts" => Self::Scripts,
+            "translate" => Self::Translate {
+                value: params.text("value").unwrap_or_default().to_owned(),
+            },
+            "warnings" => match params.name() {
+                "" | "show" => Self::Warnings { clear: false },
+                "clear" => Self::Warnings { clear: true },
+                _ => Self::Error(SabError::NotImplemented),
+            },
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
             "switch" => Self::edited(edit::switch(params)),

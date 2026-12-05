@@ -53,7 +53,7 @@ pub(super) fn user_pause(pause: &PauseState, now: Timestamp) -> (bool, Option<Du
     (paused, left)
 }
 
-fn warning(row: WarningRow) -> Warning {
+pub(super) fn warning(row: WarningRow) -> Warning {
     Warning {
         kind: WarningKind::Warning,
         text: row.text,

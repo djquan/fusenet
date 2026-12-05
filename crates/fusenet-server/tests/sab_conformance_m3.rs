@@ -406,7 +406,8 @@ impl Rig {
                 | Need::Act(_)
                 | Need::Edit(_)
                 | Need::ServerStats
-                | Need::EditConfig(_) => panic!("not an M3 fixture"),
+                | Need::EditConfig(_)
+                | Need::Warnings { .. } => panic!("not an M3 fixture"),
             },
         };
         Response {

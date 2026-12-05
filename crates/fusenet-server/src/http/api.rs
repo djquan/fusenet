@@ -80,6 +80,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::Edit(job_edit) => edit::run(call, job_edit).await,
         Need::ServerStats => server_stats(call).await,
         Need::EditConfig(change) => edit_config(call, change, level).await,
+        Need::Warnings { clear } => warnings(call, clear).await,
     }
 }
 
@@ -165,6 +166,21 @@ async fn server_stats(call: &Call<'_>) -> SabAnswer {
         .collect();
     let calendar = Calendar::of(Timestamp::now());
     sab::stats::answer(&stats::server_stats(&rows, &configured, &calendar))
+}
+
+/// `warnings`: the rows of the store, which `clear` removes first. 4.5.4 answers a clear with a
+/// bare status.
+async fn warnings(call: &Call<'_>, clear: bool) -> SabAnswer {
+    if clear {
+        return match call.app.store().clear_warnings().await {
+            Ok(_) => sab::info::cleared(),
+            Err(error) => failed(&error),
+        };
+    }
+    match read::warnings(call.app.store()).await {
+        Ok(answer) => answer,
+        Err(error) => failed(&error),
+    }
 }
 
 async fn queue(call: &Call<'_>, query: &QueueQuery) -> SabAnswer {
