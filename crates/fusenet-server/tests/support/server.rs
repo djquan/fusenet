@@ -183,7 +183,15 @@ pub struct Served {
     pub counters: Arc<Counters>,
     /// Where the router streams file parts.
     pub uploads: TempDir,
+    router: Router<Probe>,
     task: JoinHandle<()>,
+}
+
+impl Served {
+    /// How many of the keyless body slots a request holds right now.
+    pub fn keyless_slots_taken(&self) -> usize {
+        self.router.keyless_slots_taken()
+    }
 }
 
 impl Drop for Served {
@@ -212,7 +220,7 @@ pub async fn start_with(options: Options) -> Served {
     let router = Router::new(config, Arc::new(TestKeys), Probe);
     let task = tokio::spawn(accept::serve(
         listener,
-        router,
+        router.clone(),
         options.accept,
         Arc::new(|_| false),
         std::future::pending(),
@@ -221,6 +229,7 @@ pub async fn start_with(options: Options) -> Served {
         addr,
         counters,
         uploads,
+        router,
         task,
     }
 }

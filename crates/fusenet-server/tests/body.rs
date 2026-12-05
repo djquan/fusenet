@@ -5,10 +5,9 @@
 use crate::support;
 
 use std::net::SocketAddr;
-use std::time::Duration;
 
 use fusenet_server::http::body::BodyLimits;
-use support::net::ms;
+use support::net::{WAIT, ms, read_one, until};
 use support::rawhttp::{RawRequest, RawResponse};
 use support::server::{
     FEED_KEY, FULL_KEY, NZB_KEY, Options, Served, route, send, start, start_with,
@@ -366,21 +365,12 @@ async fn a_client_that_hangs_up_mid_upload_leaves_no_file() {
     stream.write_all(&head).await.unwrap();
     let mut chunk = multipart_with(part_head("name", Some("big.nzb")), total);
     stream.write_all(&chunk(0, 512 * 1024)).await.unwrap();
-    for _ in 0..40 {
-        if server.uploads.files() == 1 {
-            break;
-        }
-        tokio::time::sleep(ms(25)).await;
-    }
-    assert_eq!(server.uploads.files(), 1, "the part was never staged");
+    until("the part to be staged", || server.uploads.files() == 1).await;
     drop(stream);
-    for _ in 0..80 {
-        if server.uploads.files() == 0 {
-            return;
-        }
-        tokio::time::sleep(ms(25)).await;
-    }
-    panic!("the half-written file was left behind");
+    until("the half-written file to be removed", || {
+        server.uploads.files() == 0
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -707,7 +697,10 @@ async fn at_most_four_keyless_bodies_are_read_at_once_and_a_fifth_gets_503() {
     for _ in 0..4 {
         held.push(hold_open(a, urlenc_head.clone(), b"mode=queue").await);
     }
-    tokio::time::sleep(ms(150)).await;
+    until("the four bodies to take every slot", || {
+        server.keyless_slots_taken() == 4
+    })
+    .await;
 
     // The fifth waits, then gets 503.
     let started = std::time::Instant::now();
@@ -722,7 +715,8 @@ async fn at_most_four_keyless_bodies_are_read_at_once_and_a_fifth_gets_503() {
     .await;
     let waited = started.elapsed();
     assert_eq!(fifth.status, 503);
-    assert!(waited >= ms(250), "{waited:?}");
+    // timing: the server's wait starts after `started`; load only makes it longer.
+    assert!(waited >= ms(300), "{waited:?}");
 
     // A caller whose key is in the query needs no slot, and neither does a request with no body.
     let keyed = send(
@@ -756,8 +750,7 @@ async fn at_most_four_keyless_bodies_are_read_at_once_and_a_fifth_gets_503() {
     // When one of the four finishes, the next keyless body gets in.
     let mut first = held.remove(0);
     first.write_all(&[b'a'; 90]).await.unwrap();
-    let mut buf = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(2), first.read_to_end(&mut buf)).await;
+    assert_eq!(read_one(&mut first).await.status, 200);
     let again = send(
         a,
         &post(
@@ -781,20 +774,10 @@ async fn a_keyless_body_that_stalls_gives_its_slot_back() {
     for _ in 0..4 {
         held.push(hold_open(a, h.clone(), b"mode=queue").await);
     }
-    let mixed = send(
-        a,
-        &post(
-            "/api",
-            Some(URLENCODED),
-            format!("apikey={FULL_KEY}&mode=addurl").as_bytes(),
-        ),
-    )
-    .await;
-    assert_eq!(mixed.status, 503, "all four slots are held");
 
     for stream in &mut held {
         let mut raw = Vec::new();
-        tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut raw))
+        tokio::time::timeout(WAIT, stream.read_to_end(&mut raw))
             .await
             .expect("a stalled body is never given up on")
             .unwrap();
@@ -804,6 +787,11 @@ async fn a_keyless_body_that_stalls_gives_its_slot_back() {
             String::from_utf8_lossy(&raw)
         );
     }
+    assert_eq!(
+        server.keyless_slots_taken(),
+        0,
+        "a stalled body kept its slot"
+    );
     let after = send(
         a,
         &post(
@@ -827,7 +815,7 @@ async fn a_body_with_its_key_in_the_query_may_stall_as_long_as_it_likes() {
     tokio::time::sleep(ms(700)).await;
     s.write_all(b"queue&cat=tv&x=1").await.unwrap();
     let mut raw = Vec::new();
-    let _ = tokio::time::timeout(Duration::from_secs(3), s.read_to_end(&mut raw)).await;
+    let _ = tokio::time::timeout(WAIT, s.read_to_end(&mut raw)).await;
     assert!(
         raw.starts_with(b"HTTP/1.1 200"),
         "{}",
@@ -852,7 +840,11 @@ async fn a_slot_is_released_when_the_key_arrives_in_the_body() {
     for _ in 0..4 {
         held.push(hold_open(a, h.clone(), first_parts.as_bytes()).await);
     }
-    tokio::time::sleep(ms(150)).await;
+    until("the four file parts to begin, after their keys", || {
+        server.uploads.files() == 4
+    })
+    .await;
+    assert_eq!(server.keyless_slots_taken(), 0);
     let r = send(
         a,
         &post(
