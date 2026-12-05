@@ -1018,6 +1018,11 @@ impl Scheduler {
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
             stage_fraction: self.stage_fraction,
             first_pass: self.first_pass,
+            server_bytes: self
+                .servers
+                .iter()
+                .map(|server| server.stats.bytes_fetched)
+                .collect(),
         };
         self.progress.send_replace(snapshot);
     }

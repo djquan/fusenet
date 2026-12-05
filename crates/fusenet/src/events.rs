@@ -1,5 +1,6 @@
 //! What a running job tells its observers: a progress snapshot and a stream of events.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use fusenet_nzb::FileKind;
@@ -38,10 +39,20 @@ pub struct Progress {
     /// the moment that download is over: through post-processing and any recovery volumes it
     /// fetches, which also show as [`Downloading`](JobState::Downloading).
     pub first_pass: bool,
+    /// Bytes read from each server in this run, by the position of the server in
+    /// [`JobHandle::servers`](crate::JobHandle::servers): every answer to a `BODY` request after
+    /// its status line, whether the article arrived, was rejected, or broke off. A resumed job
+    /// starts again at zero, so a caller that keeps totals adds each run's counts.
+    pub server_bytes: Arc<[u64]>,
 }
 
 impl Progress {
-    pub(crate) fn new(state: JobState, bytes_total: u64, segments_total: u32) -> Self {
+    pub(crate) fn new(
+        state: JobState,
+        bytes_total: u64,
+        segments_total: u32,
+        servers: usize,
+    ) -> Self {
         Self {
             state,
             bytes_total,
@@ -53,6 +64,7 @@ impl Progress {
             connections_active: 0,
             stage_fraction: None,
             first_pass: true,
+            server_bytes: vec![0; servers].into(),
         }
     }
 }
@@ -401,9 +413,11 @@ mod tests {
 
     #[test]
     fn a_new_progress_has_done_nothing() {
-        let progress = Progress::new(JobState::Queued, 10, 2);
+        let progress = Progress::new(JobState::Queued, 10, 2, 3);
         assert_eq!((progress.bytes_total, progress.segments_total), (10, 2));
         assert_eq!(progress.bytes_done + u64::from(progress.segments_done), 0);
         assert_eq!(progress.stage_fraction, None);
+        assert_eq!(*progress.server_bytes, [0, 0, 0]);
+        assert!(progress.first_pass);
     }
 }

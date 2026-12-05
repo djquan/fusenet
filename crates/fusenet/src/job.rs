@@ -46,7 +46,7 @@ impl JobHandle {
 
     /// The servers the job runs with, in the order of their ids: the engine's list when the job
     /// was submitted, whatever [`Engine::set_servers`](crate::Engine::set_servers) did since.
-    /// The job's report counts by these positions.
+    /// [`Progress::server_bytes`] and the job's report count by these positions.
     pub fn servers(&self) -> &[ServerConfig] {
         &self.servers
     }

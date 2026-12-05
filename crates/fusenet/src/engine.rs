@@ -278,10 +278,11 @@ impl Engine {
         (inbox_tx, inbox): (mpsc::Sender<Inbound>, mpsc::Receiver<Inbound>),
     ) -> Result<JobHandle, SubmitError> {
         let (events, first_events) = broadcast::channel(EVENT_BACKLOG);
-        let initial = crate::events::Progress::new(
-            crate::state::JobState::Queued,
+        let initial = Progress::new(
+            JobState::Queued,
             job.plan.bytes_estimate,
             job.plan.segments_total,
+            servers.runtimes.len(),
         );
         let (progress, progress_rx) = watch::channel(initial);
         if !nzb.warnings.is_empty() {
@@ -599,7 +600,7 @@ fn finished_earlier(
         })
         .collect();
     let bytes = files.iter().map(|file| file.size).sum();
-    let mut progress = Progress::new(JobState::Completed, bytes, 0);
+    let mut progress = Progress::new(JobState::Completed, bytes, 0, servers.len());
     progress.bytes_done = bytes;
     progress.first_pass = false;
     let (_, progress) = watch::channel(progress);
