@@ -54,6 +54,7 @@ pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
 pub use job::{EventReceiver, JobHandle};
+pub use names::{MAX_FOLDER_BYTES, folder_name};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
     ArchiveFormat, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive, RepairReport,

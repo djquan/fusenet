@@ -67,9 +67,19 @@ pub(crate) fn generated_file_name(index: usize) -> String {
     format!("file-{index}")
 }
 
-/// Makes `text` usable as one directory name, replacing what cannot appear in one. `None` if
-/// nothing usable is left.
-fn directory_name(text: &str) -> Option<String> {
+/// The longest name [`folder_name`] returns, in bytes: the 255 a filesystem takes, less 16 of
+/// room. A job named by its caller is cut to this length, so a caller that numbers its folders
+/// keeps the whole name, number included, within it.
+pub const MAX_FOLDER_BYTES: usize = MAX_NAME_BYTES - 16;
+
+/// The engine's own rule for turning text into one directory name: control characters and path
+/// separators become `_`, the ends are trimmed, and the name is cut to [`MAX_FOLDER_BYTES`] at a
+/// character boundary. `None` when nothing usable is left: the text is empty, `.` or `..`, or
+/// holds nothing but `_`.
+///
+/// A job named by its caller gets exactly this name, so a caller that picks folders itself can
+/// ask here and the engine never renames one.
+pub fn folder_name(text: &str) -> Option<String> {
     let replaced: String = text
         .chars()
         .map(|c| {
@@ -81,7 +91,7 @@ fn directory_name(text: &str) -> Option<String> {
         })
         .collect();
     let mut name = replaced.trim().to_owned();
-    while name.len() > MAX_NAME_BYTES - 16 {
+    while name.len() > MAX_FOLDER_BYTES {
         name.pop();
     }
     let name = name.trim_end().to_owned();
@@ -105,7 +115,7 @@ pub(crate) fn job_name(
     [given, title, stem.as_deref()]
         .into_iter()
         .flatten()
-        .find_map(directory_name)
+        .find_map(folder_name)
         .unwrap_or_else(|| format!("job-{}", &id.to_string()[..12]))
 }
 
