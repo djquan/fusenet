@@ -321,6 +321,7 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
         }
         Action::SetPriority { ids, priority } => set_priority(call, &ids, priority).await,
         Action::Retry { id, password } => retry(call, &id, password.as_deref()).await,
+        Action::RetryAll => retry_all(call).await,
         Action::DeleteHistory {
             ids,
             del_files,
@@ -342,6 +343,24 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
     }
 }
 
+fn retrier<'a>(call: &'a Call<'_>) -> Retrier<'a> {
+    let app = call.app;
+    Retrier::new(
+        app.store(),
+        app.live().engine(),
+        app.adder().grabber(),
+        app.dispatcher(),
+    )
+}
+
+/// `retry_all`: every failed job in history again, and the new ids.
+async fn retry_all(call: &Call<'_>) -> SabAnswer {
+    match retrier(call).retry_all().await {
+        Ok(ids) => sab::retry::retried_all(&ids),
+        Err(error) => failed(&error),
+    }
+}
+
 /// `retry`: the failed job becomes a new job and the answer is its id. A job that is not a
 /// failure, is gone, or has lost its NZB is `item does not exist`, as SABnzbd says of one it
 /// cannot repair. An NZB sent to replace the job's own is not built.
@@ -356,13 +375,7 @@ async fn retry(call: &Call<'_>, id: &str, password: Option<&str>) -> SabAnswer {
     let Some(id) = NzoId::parse(id) else {
         return SabAnswer::error(SabError::NoItem);
     };
-    let app = call.app;
-    let retrier = Retrier::new(
-        app.store(),
-        app.live().engine(),
-        app.adder().grabber(),
-        app.dispatcher(),
-    );
+    let retrier = retrier(call);
     match retrier.retry(&id, password).await {
         Ok(new) => sab::retry::retried(&new),
         Err(RetryError::NothingToRetry(_)) => SabAnswer::error(SabError::NoItem),

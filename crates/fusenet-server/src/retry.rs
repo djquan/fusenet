@@ -19,7 +19,7 @@ use crate::add::Grabber;
 use crate::dispatch::Dispatcher;
 use crate::domain::{NzoId, Outcome, Phase, PhaseKind, Timestamp};
 use crate::settings::EngineSlot;
-use crate::store::{Store, StoreError};
+use crate::store::{HISTORY_LIMIT, HistoryQuery, Store, StoreError};
 
 /// Why a job was not retried. In each of these but the last the store is as it was.
 #[derive(Debug, thiserror::Error)]
@@ -118,6 +118,38 @@ impl<'a> Retrier<'a> {
             self.grabber.spawn(new.clone());
         }
         Ok(new)
+    }
+
+    /// Retries every failed job that history lists (the archived ones are not listed), the one
+    /// that failed last first, and says the new ids. A job that cannot be retried is passed over
+    /// and the rest go on. A store that fails ends it, with the jobs retried so far retried.
+    pub async fn retry_all(&self) -> Result<Vec<NzoId>, StoreError> {
+        let mut failed = Vec::new();
+        loop {
+            let page = self
+                .store
+                .history(HistoryQuery {
+                    start: u32::try_from(failed.len()).unwrap_or(u32::MAX),
+                    limit: HISTORY_LIMIT,
+                    failed_only: true,
+                    ..HistoryQuery::default()
+                })
+                .await?;
+            failed.extend(page.jobs.into_iter().map(|row| row.nzo_id));
+            if page.total <= failed.len() as u64 {
+                break;
+            }
+        }
+        let mut retried = Vec::with_capacity(failed.len());
+        for old in &failed {
+            match self.retry(old, None).await {
+                Ok(new) => retried.push(new),
+                Err(RetryError::Store(error)) => return Err(error),
+                Err(RetryError::NothingToRetry(_)) => {}
+                Err(error) => tracing::warn!(%error, "a failed job was passed over by retry_all"),
+            }
+        }
+        Ok(retried)
     }
 
     async fn discard(&self, job: &NzoId, content: JobId) -> Result<(), RetryError> {

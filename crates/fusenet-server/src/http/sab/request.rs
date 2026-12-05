@@ -129,6 +129,7 @@ impl SabRequest {
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "del_config" => Self::config_edited(set_config::of_del(params)),
             "retry" => Self::acted(retry::of_retry(params)),
+            "retry_all" => Self::Act(Action::RetryAll),
             "get_files" => params
                 .text("value")
                 .map_or(Self::Error(SabError::NoValue), |value| Self::Files {

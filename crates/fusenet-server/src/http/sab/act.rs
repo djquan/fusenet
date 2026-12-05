@@ -42,6 +42,8 @@ pub enum Action {
         id: String,
         password: Option<String>,
     },
+    /// `retry_all`: every failed job in history, again.
+    RetryAll,
 }
 
 /// The words that stand for many jobs in `value`. SABnzbd deletes every job they match, and this

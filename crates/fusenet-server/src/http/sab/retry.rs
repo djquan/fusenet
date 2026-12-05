@@ -33,3 +33,16 @@ pub fn retried(id: &NzoId) -> SabAnswer {
         nzo_id: id.as_str(),
     })
 }
+
+#[derive(Serialize)]
+struct RetriedAll<'a> {
+    status: Vec<&'a str>,
+}
+
+/// What `retry_all` answers in 4.5.4: `report(keyword="status", data=nzo_ids)`, so the new ids
+/// are the list `status` holds, and no job to retry is `{"status":[]}`.
+pub fn retried_all(ids: &[NzoId]) -> SabAnswer {
+    SabAnswer::json(&RetriedAll {
+        status: ids.iter().map(NzoId::as_str).collect(),
+    })
+}
