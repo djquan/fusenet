@@ -167,9 +167,9 @@ async fn a_file_being_written_is_not_taken_until_a_poll_finds_it_unchanged() {
     let rig = Rig::new("");
     let bytes = nzb("slow");
     let path = rig.watch().join("Slow.nzb");
-    // A poll every 200 ms, and a copy that adds a piece every 20 ms for 320 ms: a poll between
-    // two pieces needs a stall of the test's own thread as long as the poll to see no change.
-    let watcher = rig.watcher().every(Duration::from_millis(200)).spawn();
+    // The test runs each poll itself: one after every piece of a copy in sixteen pieces, so every
+    // poll finds the file changed since the one before.
+    let mut watcher = rig.watcher().stepped();
     let chunk = bytes.len().div_ceil(16);
     for piece in bytes.chunks(chunk) {
         let mut file = std::fs::OpenOptions::new()
@@ -179,15 +179,18 @@ async fn a_file_being_written_is_not_taken_until_a_poll_finds_it_unchanged() {
             .unwrap();
         file.write_all(piece).unwrap();
         drop(file);
-        assert!(rig.jobs().await.is_empty());
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(watcher.poll().await);
+        assert!(
+            rig.jobs().await.is_empty(),
+            "a file that changed since the last poll was taken"
+        );
     }
-    rig.until("the whole file is added", async |rig| {
-        !rig.jobs().await.is_empty()
-    })
-    .await;
-    watcher.abort();
-    assert_eq!(rig.jobs().await.len(), 1);
+    assert!(watcher.poll().await);
+    assert_eq!(
+        rig.jobs().await.len(),
+        1,
+        "the first poll that finds the file unchanged takes it"
+    );
     assert!(
         rig.warnings().await.is_empty(),
         "a half-written file was read: {:?}",
