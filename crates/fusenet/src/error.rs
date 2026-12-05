@@ -801,9 +801,16 @@ mod tests {
             ),
             (JobError::Cancelled, FailureKind::Cancelled, "cancelled"),
             (
-                JobError::Interrupted { work_dir: path },
+                JobError::Interrupted {
+                    work_dir: path.clone(),
+                },
                 FailureKind::Interrupted,
                 "interrupted",
+            ),
+            (
+                JobError::Suspended { work_dir: path },
+                FailureKind::Suspended,
+                "suspended",
             ),
             (
                 JobError::Internal("bug".into()),
@@ -825,7 +832,7 @@ mod tests {
             );
             assert_eq!(*kind_of_name.entry(name).or_insert(kind), kind, "{name}");
         }
-        assert_eq!(kind_of_name.len(), 14, "one name for each kind");
+        assert_eq!(kind_of_name.len(), 15, "one name for each kind");
     }
 
     #[test]
@@ -889,7 +896,10 @@ mod tests {
         for (error, kind, _) in every_job_error() {
             let transient = matches!(
                 kind,
-                FailureKind::ServerFailure | FailureKind::DiskFull | FailureKind::Interrupted
+                FailureKind::ServerFailure
+                    | FailureKind::DiskFull
+                    | FailureKind::Interrupted
+                    | FailureKind::Suspended
             );
             assert_eq!(error.is_transient(), transient, "{error}");
         }
