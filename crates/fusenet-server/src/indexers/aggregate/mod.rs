@@ -14,9 +14,12 @@
 //!
 //! The rules are modules of their own and need no socket: [`route`] says what an indexer is
 //! asked, [`fold()`] folds a post two indexers list, [`Merged`] keeps the order and the horizon,
-//! and [`union_caps`] writes the caps.
+//! and [`union_caps`] writes the caps. `find.rs` is the part that fetches, and `feed.rs` writes
+//! what an app reads.
 
 mod caps;
+mod feed;
+mod find;
 mod fold;
 mod merge;
 mod route;
@@ -24,6 +27,8 @@ mod route;
 use fusenet_newznab::Item;
 
 pub use caps::union_caps;
+pub use feed::AggregateCall;
+pub use find::{Found, Scope, Search};
 pub use fold::{fold, normalized, same_post};
 pub use merge::{Lane, MAX_FETCHED, MAX_PAGES, Merged};
 pub use route::route;

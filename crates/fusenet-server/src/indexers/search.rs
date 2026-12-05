@@ -21,7 +21,10 @@ use crate::store::{EventKind, NewEvent, NewRelease};
 /// request from the release's id.
 #[derive(Debug)]
 pub(super) struct Page {
-    items: Vec<(Item, i64)>,
+    pub items: Vec<(Item, i64)>,
+    /// How many `<item>`s the document held, those that were unusable too. A page that holds as
+    /// many as were asked for may be followed by another.
+    pub in_document: usize,
 }
 
 impl Page {
@@ -92,21 +95,21 @@ impl Indexers {
                 Err(failure) => Answer::failure(&failure),
             };
         }
-        match self.search(&view, &request, &call).await {
+        match self.page(&view, &request, &call.who).await {
             Ok(page) => Answer::rss(self.write_page(&view, &page, call.links)),
             Err(failure) => Answer::failure(&failure),
         }
     }
 
     /// The releases for a request: from the cache, or from the indexer.
-    async fn search(
+    pub(super) async fn page(
         &self,
         view: &View<'_>,
         request: &Request,
-        call: &FeedCall<'_>,
+        who: &Who,
     ) -> Result<Arc<Page>, Failure> {
         self.blocked(view)?;
-        let caps = self.caps(view, &call.who).await?;
+        let caps = self.caps(view, who).await?;
         let shaped = upstream::shape(request, Some(&caps.caps));
         let pairs = shaped.to_pairs();
         let cache_key = upstream::cache_key(view.id(), &pairs, &view.cfg.additional_parameters);
@@ -134,8 +137,8 @@ impl Indexers {
             },
             ok,
             millis: Some(fetched.millis),
-            user_agent: call.who.user_agent.clone(),
-            host: call.who.host.clone(),
+            user_agent: who.user_agent.clone(),
+            host: who.host.clone(),
             error,
         };
         match self.judge(&fetched, read_feed) {
@@ -148,6 +151,7 @@ impl Indexers {
                 Err(judged.failure)
             }
             Ok(feed) => {
+                let in_document = feed.items_in_document();
                 let Feed {
                     items, api_limits, ..
                 } = feed;
@@ -176,6 +180,7 @@ impl Indexers {
                         .zip(ids)
                         .map(|(prepared, id)| (prepared.item, id))
                         .collect(),
+                    in_document,
                 };
                 let bytes = page.bytes();
                 Ok(lock(&self.inner.pages).put(cache_key, page, bytes, now))
@@ -186,18 +191,11 @@ impl Indexers {
     /// The page as RSS, with a link of fusenet's own on each item. The links are made for this
     /// request, from the release ids, and never held in the cache.
     fn write_page(&self, view: &View<'_>, page: &Page, links: &Links) -> String {
-        let issued = u32::try_from(self.now().secs() / 86_400 * 86_400).unwrap_or(0);
         let items = page
             .items
             .iter()
             .map(|(item, release)| Item {
-                download_url: links.link(
-                    &self.inner.secret,
-                    view.id(),
-                    *release,
-                    issued,
-                    &item.title,
-                ),
+                download_url: self.link(links, view.id(), *release, &item.title),
                 ..item.clone()
             })
             .collect();
@@ -206,6 +204,14 @@ impl Indexers {
             items,
             ..Feed::default()
         })
+    }
+}
+
+impl Indexers {
+    /// The link of fusenet's own for a release, which is the same all day.
+    pub fn link(&self, links: &Links, indexer: u16, release: i64, title: &str) -> String {
+        let issued = u32::try_from(self.now().secs() / 86_400 * 86_400).unwrap_or(0);
+        links.link(&self.inner.secret, indexer, release, issued, title)
     }
 }
 

@@ -30,7 +30,7 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         }
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
-        Route::AggregateViaApi | Route::Aggregate => feed_key_only(&ctx),
+        Route::AggregateViaApi | Route::Aggregate => newznab::aggregate(ctx).await,
         Route::Static => reply::text(StatusCode::NOT_FOUND, "not found"),
     }
 }
@@ -70,13 +70,6 @@ fn full_key_only(ctx: &Ctx, what: &str) -> Response<Body> {
         &format!("{what} without the full key was refused"),
     );
     reply::empty(StatusCode::UNAUTHORIZED)
-}
-
-/// The aggregate feed, which has no handler yet: a feed key or the full key, and Newznab's error
-/// 100 for anyone else.
-fn feed_key_only(ctx: &Ctx) -> Response<Body> {
-    refuse_without_feed_key(ctx)
-        .unwrap_or_else(|| reply::text(StatusCode::NOT_FOUND, "not implemented"))
 }
 
 /// The Newznab feeds: a feed key or the full key, and Newznab's error 100 for anyone else.
