@@ -43,6 +43,7 @@ Other top-level directories:
 - `clippy.toml` allows `unwrap`, `expect` and `panic` inside `#[test]` code. Integration tests, benches and examples outside that scope put `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` at the top of the file. Library code never does, apart from the hidden `fuzzing` modules.
 - `fusenet` has `#![deny(missing_docs)]`: every public item has a doc comment.
 - The `fuzzing` features of `fusenet`, `fusenet-par2` and `fusenet-rar` expose internals to `fuzz/` and to tests (`src/fuzzing.rs`, `#[doc(hidden)]`). They are not a supported API.
+- The `crash-points` feature of `fusenet` is for tests and off in releases (`src/crash.rs`). `crash_point!("name")` aborts the process when `FUSENET_CRASH_AT` is `name`, and `FUSENET_TEST_TUNING=quick` makes the engine take `Tuning::quick()`. Without the feature the first expands to nothing and the second is ignored. The points are `mid_post` (after repair, before unpack) and `mid_publish` (after the first file is placed in the output).
 - Libraries return `thiserror` errors. Only `fusenet-cli` uses `anyhow`.
 - Input from an NZB, a server, a PAR2 file or a RAR archive is hostile. Check a length against the real input before you allocate for it. Turn an outside name into a path only through `crates/fusenet/src/names.rs` (engine) or `EntryPath` (`crates/fusenet-rar/src/path.rs`).
 - The Rust examples in the `README.md` of `fusenet`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
@@ -72,11 +73,12 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | Everything CI runs | `cargo test --workspace` |
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
+| The crash points | `cargo test -p fusenet --features crash-points --test crash` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 
 `scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a fresh target directory and `TMPDIR` on disk under `~/fusenet-ci-local`. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests.
 
-Five tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`.
+Five tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`. The two `child_` tests of `crates/fusenet/tests/crash.rs` are `#[ignore]`d too: they are the processes the other tests of that file start, and a plain run leaves them alone.
 
 ## Project skills
 
@@ -113,8 +115,8 @@ Five tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | Job | Runs |
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
-| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` |
-| `test` | `cargo test --workspace` |
+| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points` |
+| `test` | `cargo test --workspace`, and `cargo test -p fusenet --features crash-points --test crash` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 

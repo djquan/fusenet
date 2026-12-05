@@ -37,7 +37,7 @@ fn dripping_then_silent() -> Faults {
 }
 
 fn patient_but_stall_aware(read_idle: Duration) -> Tuning {
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.stall_limit = Duration::from_secs(1);
     tuning.read_idle_timeout = read_idle;
     tuning.article_deadline_floor = Duration::from_secs(30);
@@ -122,7 +122,7 @@ async fn a_connection_that_goes_silent_mid_article_ends_the_job_a_stall_limit_af
 
 #[tokio::test]
 async fn a_connection_that_goes_silent_mid_article_is_cut_at_the_read_idle_timeout() {
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.read_idle_timeout = Duration::from_millis(300);
     tuning.article_deadline_floor = Duration::from_secs(30);
     tuning.stall_limit = Duration::from_secs(30);

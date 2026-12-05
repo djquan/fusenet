@@ -2,6 +2,9 @@
 
 #![deny(missing_docs)]
 
+#[macro_use]
+mod crash;
+
 mod buffers;
 mod config;
 mod connection;

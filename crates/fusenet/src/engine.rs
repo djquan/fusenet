@@ -94,8 +94,9 @@ impl std::fmt::Debug for Engine {
 
 impl Engine {
     /// Checks the configuration and prepares the servers. Nothing connects yet.
-    pub fn new(config: Config) -> Result<Engine, ConfigError> {
+    pub fn new(mut config: Config) -> Result<Engine, ConfigError> {
         config.validate()?;
+        config.tuning = crate::crash::tuned(config.tuning);
         let mut servers = Vec::with_capacity(config.servers.len());
         for (position, server) in config.servers.iter().enumerate() {
             let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));

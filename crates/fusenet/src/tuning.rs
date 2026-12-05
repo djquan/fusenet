@@ -80,6 +80,28 @@ impl Default for Tuning {
 }
 
 impl Tuning {
+    /// Timings short enough that a test need not wait a minute for a backoff or a penalty: a
+    /// stall limit of 4 s, a penalty and a read-idle timeout of 400 ms, and backoffs from 20 ms
+    /// to 160 ms. Counts, such as the retries, are the defaults.
+    ///
+    /// For tests. With the `crash-points` feature, `FUSENET_TEST_TUNING=quick` in the
+    /// environment makes an engine use this whatever its [`Config`](crate::Config) says.
+    pub fn quick() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(2),
+            tls_timeout: Duration::from_secs(2),
+            read_idle_timeout: Duration::from_millis(400),
+            article_deadline_floor: Duration::from_secs(10),
+            backoff_initial: Duration::from_millis(20),
+            backoff_max: Duration::from_millis(160),
+            penalty: Duration::from_millis(400),
+            idle_hangup: Duration::from_secs(5),
+            backup_idle_hangup: Duration::from_secs(5),
+            stall_limit: Duration::from_secs(4),
+            ..Self::default()
+        }
+    }
+
     /// How long an article of `listed` bytes may take from the request to its last byte.
     pub(crate) fn article_deadline(&self, listed: u64) -> Duration {
         let rate = self.article_min_rate.max(1);

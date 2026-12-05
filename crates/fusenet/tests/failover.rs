@@ -8,7 +8,7 @@ mod support;
 use std::collections::HashSet;
 
 use fusenet::{
-    CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure, ServerId,
+    CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure, ServerId, Tuning,
 };
 use fusenet_testserver::{ArticleSource, DeadAddress, Faults};
 use support::*;
@@ -44,7 +44,7 @@ fn missing_events(events: &[JobEvent]) -> usize {
 #[tokio::test]
 async fn the_backup_serves_exactly_what_the_primary_lacks() {
     let source = post();
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let lacking = set(probe.every_id().into_iter().step_by(3));
     drop(probe);
     let farm = Farm::start(
@@ -57,7 +57,7 @@ async fn the_backup_serves_exactly_what_the_primary_lacks() {
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -86,7 +86,7 @@ async fn a_backup_that_is_never_needed_is_never_connected_to() {
         post(),
         vec![Faults::default(), Faults::default()],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let report = farm.run().await.0.unwrap();
@@ -99,7 +99,7 @@ async fn a_backup_that_is_never_needed_is_never_connected_to() {
 #[tokio::test]
 async fn a_backup_opens_only_as_many_connections_as_it_has_articles_to_fetch_at_once() {
     let source = post();
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let ids = probe.every_id();
     drop(probe);
     let farm = Farm::start(
@@ -112,7 +112,7 @@ async fn a_backup_opens_only_as_many_connections_as_it_has_articles_to_fetch_at_
             Faults::default(),
         ],
         6,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     farm.run().await.0.unwrap();
@@ -124,7 +124,7 @@ async fn a_backup_opens_only_as_many_connections_as_it_has_articles_to_fetch_at_
 #[tokio::test]
 async fn a_segment_missing_everywhere_is_reported_once_with_the_last_servers_reason() {
     let source = post();
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let ids = probe.every_id();
     drop(probe);
     let (gone_then_corrupt, corrupt_then_gone) = (ids[1].clone(), ids[4].clone());
@@ -143,7 +143,7 @@ async fn a_segment_missing_everywhere_is_reported_once_with_the_last_servers_rea
             },
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -169,7 +169,7 @@ async fn a_segment_missing_everywhere_is_reported_once_with_the_last_servers_rea
 #[tokio::test]
 async fn a_failure_that_passes_is_retried_on_the_same_server_and_the_backup_never_hears_of_it() {
     let source = post();
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let id = probe.every_id()[3].clone();
     drop(probe);
     let farm = Farm::start(
@@ -182,7 +182,7 @@ async fn a_failure_that_passes_is_retried_on_the_same_server_and_the_backup_neve
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let report = farm.run().await.0.unwrap();
@@ -197,7 +197,7 @@ async fn a_failure_that_passes_is_retried_on_the_same_server_and_the_backup_neve
 #[tokio::test]
 async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_then_the_backup() {
     let source = post();
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let id = probe.every_id()[5].clone();
     drop(probe);
     let farm = Farm::start(
@@ -210,7 +210,7 @@ async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_the
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -230,7 +230,7 @@ async fn an_article_that_always_fails_is_tried_four_times_on_the_primary_and_the
 #[tokio::test]
 async fn articles_that_fail_halfway_to_disk_leave_nothing_once_fetched_again() {
     let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 900_000)], 400_000);
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, Tuning::quick()).await;
     let ids = probe.every_id();
     drop(probe);
     let (damaged, cut) = (ids[1].clone(), ids[6].clone());
@@ -245,7 +245,7 @@ async fn articles_that_fail_halfway_to_disk_leave_nothing_once_fetched_again() {
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -297,7 +297,7 @@ async fn a_wrong_article_cut_off_halfway_leaves_the_article_already_in_its_place
             source.clone(),
             vec![misplaced_and_cut(&ids, &served), Faults::default()],
             1,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let (result, events) = farm.run().await;
@@ -331,7 +331,7 @@ async fn a_wrong_article_cut_off_halfway_leaves_an_article_an_earlier_run_wrote_
                 Faults::default(),
             ],
             1,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let handle = farm
@@ -409,7 +409,13 @@ async fn a_wrong_article_that_arrives_whole_over_an_article_in_its_place_never_r
     let (source, ids) = three_parts();
     let a_bin = posted(&source, 0);
     for backup in [true, false] {
-        let farm = Farm::start(source.clone(), wrong_and_whole(&ids, backup), 1, quick()).await;
+        let farm = Farm::start(
+            source.clone(),
+            wrong_and_whole(&ids, backup),
+            1,
+            Tuning::quick(),
+        )
+        .await;
         let (result, events) = farm.run().await;
         let report = result.unwrap();
         let asked = farm.servers[0].stats().body_order;
@@ -456,7 +462,7 @@ async fn a_wrong_article_that_arrives_whole_never_reaches_an_article_an_earlier_
             Faults::default(),
         ],
         1,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let handle = farm
@@ -508,7 +514,7 @@ async fn an_article_that_a_wrong_one_got_to_first_is_fetched_again_once_that_one
         } else {
             vec![wrong.clone()]
         };
-        let farm = Farm::start(source.clone(), servers, 1, quick()).await;
+        let farm = Farm::start(source.clone(), servers, 1, Tuning::quick()).await;
         let (result, events) = farm.run().await;
         let report = result.unwrap();
         if backup {
@@ -553,7 +559,7 @@ async fn a_rerun_after_a_wrong_article_was_rejected_never_trusts_its_bytes() {
             },
         ],
         1,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let handle = farm
@@ -600,7 +606,7 @@ async fn with_par2_a_wrong_article_that_arrives_whole_costs_only_the_part_it_sta
             ..Faults::default()
         },
     ] {
-        let farm = Farm::start(source.clone(), vec![faults], 1, quick()).await;
+        let farm = Farm::start(source.clone(), vec![faults], 1, Tuning::quick()).await;
         let options = fusenet::JobOptions {
             post_process: fusenet::PostProcess::Repair,
             ..farm.options()
@@ -629,10 +635,10 @@ async fn with_par2_a_wrong_article_that_arrives_whole_costs_only_the_part_it_sta
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_gets_its_own_retries_after_the_primary_is_penalised() {
     for (connections, penalty_after) in [(1u16, 3u32), (2, 5), (2, 5), (2, 5), (2, 5), (2, 5)] {
-        let mut tuning = quick();
+        let mut tuning = Tuning::quick();
         tuning.penalty_after = penalty_after;
         let source = files_source(&[("a.bin", 400_000)], 50_000);
-        let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+        let probe = Farm::start(source.clone(), vec![Faults::default()], 1, Tuning::quick()).await;
         let ids = probe.every_id();
         drop(probe);
         let drop_each = |times: u32| Faults {
@@ -676,7 +682,7 @@ async fn a_primary_that_refuses_the_login_is_given_up_and_the_backup_does_all_of
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -705,7 +711,7 @@ async fn when_every_server_refuses_the_login_the_job_fails_naming_each_server() 
         auth_fail: true,
         ..Faults::default()
     };
-    let farm = Farm::start(post(), vec![refusing(), refusing()], 3, quick()).await;
+    let farm = Farm::start(post(), vec![refusing(), refusing()], 3, Tuning::quick()).await;
     let (result, events) = farm.run().await;
     match result.unwrap_err() {
         JobError::AllServersFailed { failures } => {
@@ -738,7 +744,7 @@ async fn a_primary_that_never_answers_is_given_up_once_a_connection_fails_five_t
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -767,7 +773,7 @@ async fn a_primary_that_never_answers_is_given_up_once_a_connection_fails_five_t
 #[tokio::test]
 async fn a_primary_where_nothing_answers_is_given_up_in_about_one_connect_timeout() {
     let dead_address = DeadAddress::start().await.unwrap();
-    let farm = Farm::start(post(), vec![Faults::default()], 5, quick()).await;
+    let farm = Farm::start(post(), vec![Faults::default()], 5, Tuning::quick()).await;
     let port = dead_address.addr().unwrap().port();
     let mut dead = fusenet::ServerConfig::new("127.0.0.1", port);
     dead.tls = fusenet::TlsMode::None;
@@ -775,7 +781,7 @@ async fn a_primary_where_nothing_answers_is_given_up_in_about_one_connect_timeou
     let mut backup = peer(&farm, 5);
     backup.priority = 1;
     let mut config = fusenet::Config::new(vec![dead, backup], farm.scratch.work());
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     config.tuning.connect_timeout = std::time::Duration::from_secs(1);
     config.tuning.stall_limit = std::time::Duration::from_secs(30);
     let engine = fusenet::Engine::new(config).unwrap();
@@ -804,7 +810,7 @@ async fn a_single_server_that_never_answers_fails_the_job_in_seconds() {
             ..Faults::default()
         }],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let started = std::time::Instant::now();
@@ -822,7 +828,7 @@ async fn a_single_server_that_never_answers_fails_the_job_in_seconds() {
 #[tokio::test]
 async fn an_outvoted_article_is_fetched_again_from_the_backup() {
     let source = files_source(&[("a.bin", 500_000)], 100_000);
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let liar = probe.every_id()[2].clone();
     drop(probe);
     let farm = Farm::start(
@@ -835,7 +841,7 @@ async fn an_outvoted_article_is_fetched_again_from_the_backup() {
             Faults::default(),
         ],
         3,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let (result, events) = farm.run().await;
@@ -855,14 +861,14 @@ async fn an_outvoted_article_is_fetched_again_from_the_backup() {
 #[tokio::test]
 async fn an_outvoted_article_that_the_backup_also_gets_wrong_is_missing_once() {
     let source = files_source(&[("a.bin", 500_000)], 100_000);
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let liar = probe.every_id()[2].clone();
     drop(probe);
     let lying = || Faults {
         wrong_name: [(liar.clone(), "other.bin".to_owned())].into(),
         ..Faults::default()
     };
-    let farm = Farm::start(source, vec![lying(), lying()], 3, quick()).await;
+    let farm = Farm::start(source, vec![lying(), lying()], 3, Tuning::quick()).await;
     let (result, events) = farm.run().await;
     let report = result.unwrap();
     assert_eq!(report.missing.len(), 1);
@@ -877,7 +883,7 @@ async fn an_outvoted_article_that_the_backup_also_gets_wrong_is_missing_once() {
 #[tokio::test]
 async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other() {
     let source = post();
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, Tuning::quick()).await;
     let lacking_on_first = set(probe.every_id().into_iter().step_by(4));
     drop(probe);
     let first = Farm::start(
@@ -887,15 +893,15 @@ async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other(
             ..Faults::default()
         }],
         2,
-        quick(),
+        Tuning::quick(),
     )
     .await;
-    let second = Farm::start(source.clone(), vec![Faults::default()], 2, quick()).await;
+    let second = Farm::start(source.clone(), vec![Faults::default()], 2, Tuning::quick()).await;
     let mut config = fusenet::Config::new(
         vec![peer(&first, 2), peer(&second, 2)],
         first.scratch.work(),
     );
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     let engine = fusenet::Engine::new(config).unwrap();
     let handle = engine.submit(first.nzb(), first.options()).await.unwrap();
     let report = patiently(handle.wait()).await.unwrap();
@@ -923,20 +929,20 @@ async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other(
 #[tokio::test]
 async fn an_article_that_servers_of_equal_priority_both_fail_is_missing_soon() {
     let source = files_source(&[("a.bin", 300_000)], 100_000);
-    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, quick()).await;
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 1, Tuning::quick()).await;
     let id = probe.every_id()[1].clone();
     drop(probe);
     let dropping = || Faults {
         disconnect_mid_body: set([id.clone()]),
         ..Faults::default()
     };
-    let first = Farm::start(source.clone(), vec![dropping()], 1, quick()).await;
-    let second = Farm::start(source, vec![dropping()], 1, quick()).await;
+    let first = Farm::start(source.clone(), vec![dropping()], 1, Tuning::quick()).await;
+    let second = Farm::start(source, vec![dropping()], 1, Tuning::quick()).await;
     let mut config = fusenet::Config::new(
         vec![peer(&first, 1), peer(&second, 1)],
         first.scratch.work(),
     );
-    config.tuning = quick();
+    config.tuning = Tuning::quick();
     config.tuning.stall_limit = std::time::Duration::from_secs(30);
     let engine = fusenet::Engine::new(config).unwrap();
     let handle = engine.submit(first.nzb(), first.options()).await.unwrap();

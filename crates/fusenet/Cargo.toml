@@ -13,6 +13,11 @@ categories = ["network-programming"]
 # Exposes the resume journal decoder to the fuzz targets, which sit outside the crate. Not a
 # supported API.
 fuzzing = []
+# Lets a test choose where the process dies and how patient the engine is, through the
+# environment: `FUSENET_CRASH_AT=<point>` aborts at that `crash_point!`, and
+# `FUSENET_TEST_TUNING=quick` makes the engine take `Tuning::quick()`. For test builds; off in
+# releases.
+crash-points = []
 
 [dependencies]
 fusenet-nzb.workspace = true

@@ -21,7 +21,7 @@ fn failing() -> Faults {
 }
 
 fn patient(backoff: Duration, penalty: Duration) -> Tuning {
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.backoff_initial = backoff;
     tuning.backoff_max = backoff * 4;
     tuning.penalty = penalty;
@@ -233,7 +233,7 @@ async fn a_shutdown_says_goodbye_on_every_connection_and_keeps_the_job_resumable
             ..Faults::default()
         }],
         4,
-        quick(),
+        Tuning::quick(),
     )
     .await;
     let handle = farm
@@ -265,7 +265,7 @@ async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
     let ids: Vec<String> = (1..=source.part_count(0).unwrap())
         .map(|part| source.message_id(0, part))
         .collect();
-    let mut tuning = quick();
+    let mut tuning = Tuning::quick();
     tuning.read_idle_timeout = Duration::from_secs(30);
     tuning.article_deadline_floor = Duration::from_secs(60);
     let farm = Farm::start(
@@ -309,7 +309,7 @@ async fn a_cancel_as_the_download_ends_leaves_a_whole_output_or_none_and_never_a
             files_source(&borrowed, 1000),
             vec![Faults::default()],
             4,
-            quick(),
+            Tuning::quick(),
         )
         .await;
         let options = fusenet::JobOptions {

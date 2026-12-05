@@ -14,7 +14,9 @@ cargo fmt --all --check
 cargo fmt --manifest-path fuzz/Cargo.toml --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
+cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p fusenet --features crash-points --test crash
 cargo bench --workspace --no-run
 ```
 

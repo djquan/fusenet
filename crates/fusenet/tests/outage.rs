@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use fusenet::{
     FailureKind, JobError, JobOptions, JobReport, MissingReason, PostProcess, ServerFailure,
-    ServerId,
+    ServerId, Tuning,
 };
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
@@ -33,10 +33,10 @@ fn set(ids: impl IntoIterator<Item = String>) -> HashSet<String> {
     ids.into_iter().collect()
 }
 
-/// `quick()` with a penalty short enough that a server that fails every article is given up on
+/// `Tuning::quick()` with a penalty short enough that a server that fails every article is given up on
 /// by the segments in a second or two.
-fn hurried() -> fusenet::Tuning {
-    let mut tuning = quick();
+fn hurried() -> Tuning {
+    let mut tuning = Tuning::quick();
     tuning.penalty = Duration::from_millis(100);
     tuning
 }

@@ -49,6 +49,7 @@ A job's files live in `<work_dir>/<job id>/` until they are finished, and only t
 ## Tests
 
 - `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause and cancel (`control.rs`, `hardening.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
+- `tests/crash.rs` runs a job in a child process that dies at a named point: the `crash-points` feature aborts the process where `FUSENET_CRASH_AT` says (`mid_post`, `mid_publish`), and `FUSENET_TEST_TUNING=quick` gives the engine `Tuning::quick()`. It runs with `cargo test -p fusenet --features crash-points --test crash`.
 - Unit tests sit beside the code, `src/postprocess/tests/` among them.
 - `benches/download.rs` times whole downloads from an in-process test server.
 - The `journal_replay` fuzz target ([`fuzz/README.md`](../../fuzz/README.md)) replays arbitrary bytes as the resume journal, through the hidden `fuzzing` feature.

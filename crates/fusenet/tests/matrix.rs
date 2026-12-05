@@ -178,13 +178,13 @@ fn only(id: &str) -> std::collections::HashSet<String> {
 }
 
 fn short_reads() -> Tuning {
-    quick()
+    Tuning::quick()
 }
 
 cells! {
     missing {
         faults: |id: &str| Faults { missing: only(id), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::ArticleNotFound, true);
             assert_eq!(cell.asked(0), 1, "a 430 is an answer, so it is asked once");
@@ -194,7 +194,7 @@ cells! {
     }
     corrupt {
         faults: |id: &str| Faults { corrupt: only(id), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::Corrupt(CorruptReason::CrcMismatch), true);
             assert_eq!(cell.asked(0), 1, "a damaged article is not asked for again");
@@ -203,7 +203,7 @@ cells! {
     }
     bad_crc {
         faults: |id: &str| Faults { bad_crc: only(id), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::Corrupt(CorruptReason::CrcMismatch), false);
             assert_eq!(cell.asked(0), 1);
@@ -212,7 +212,7 @@ cells! {
     }
     truncate {
         faults: |id: &str| Faults { truncate: only(id), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             let lost = cell.lost();
             assert_eq!(lost.len(), 1);
@@ -227,7 +227,7 @@ cells! {
     }
     disconnect_mid_body {
         faults: |id: &str| Faults { disconnect_mid_body: only(id), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::ServerFailed, true);
             assert_eq!(cell.asked(0), 4, "one try and three retries");
@@ -249,7 +249,7 @@ cells! {
     }
     slow_bytes_per_sec {
         faults: |_: &str| Faults { slow_bytes_per_sec: Some(600_000), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_whole();
             assert_eq!(cell.report().servers[0].retries, 0, "slow is not failing");
@@ -262,7 +262,7 @@ cells! {
     }
     auth_fail {
         faults: |_: &str| Faults { auth_fail: true, ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             match cell.outcome.0.as_ref().unwrap_err() {
                 JobError::AllServersFailed { failures } => {
@@ -286,7 +286,7 @@ cells! {
     }
     too_many_connections_after {
         faults: |_: &str| Faults { too_many_connections_after: Some(1), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_whole();
             let limits: Vec<u16> = warnings(cell.events())
@@ -307,7 +307,7 @@ cells! {
     }
     transient_400_every {
         faults: |_: &str| Faults { transient_400_every: Some(4), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_whole();
             let report = cell.report();
@@ -323,7 +323,7 @@ cells! {
     }
     wrong_file_size {
         faults: |id: &str| Faults { wrong_file_size: [(id.to_owned(), 5_000_000)].into(), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::Outlier, false);
             assert_eq!(cell.asked(0), 1);
@@ -333,7 +333,7 @@ cells! {
     }
     wrong_name {
         faults: |id: &str| Faults { wrong_name: [(id.to_owned(), "other.bin".to_owned())].into(), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::Outlier, false);
             assert_eq!(cell.asked(0), 1);
@@ -342,7 +342,7 @@ cells! {
     }
     pad_body {
         faults: |id: &str| Faults { pad_body: [(id.to_owned(), 2_000_000)].into(), ..Faults::default() },
-        tuning: quick(),
+        tuning: Tuning::quick(),
         single: |cell: &Cell| {
             cell.assert_one_article_lost(MissingReason::Corrupt(CorruptReason::TooLarge), true);
             assert_eq!(cell.asked(0), 1);
