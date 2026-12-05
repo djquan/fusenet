@@ -25,11 +25,13 @@
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
 //! run, the power-loss rule and the NZBs that went missing in `reconcile.rs`.
 
+mod bulk;
 mod edit;
 mod handle;
 mod hold;
 mod reconcile;
 mod remove;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -46,6 +48,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 pub use crate::domain::dispatch::Files;
+pub use bulk::{HistoryBulk, Which, delete_history as delete_history_bulk};
 pub use edit::JobChange;
 use handle::Command;
 pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ServerLabel};
@@ -972,6 +975,7 @@ impl Actor {
                 };
                 let _ = reply.send(result.map_err(DispatchError::from));
             }
+            Command::Surface(command) => self.surface(command).await,
             Command::Stop { reply } => {
                 self.stopping = true;
                 if let Some(probe) = self.probe.take() {

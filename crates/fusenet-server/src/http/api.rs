@@ -14,7 +14,7 @@ use super::sab::{
     self, Facts, HistoryRequest, JobProgress, LiveProgress, Need, QueueQuery, SabAnswer, SabError,
     StatusInput,
 };
-use super::{backup, edit, measure, read, rotate, server_test};
+use super::{backup, edit, measure, read, rotate, server_test, surface};
 use crate::add::{Credential, LocalError, Wanted};
 use crate::app::AppState;
 use crate::config_edit::{self, ConfigChange, NoCount};
@@ -79,6 +79,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
         Need::AddLocal { path, wanted } => add_local(call, &path, &wanted).await,
         Need::Act(action) => self::act(call, action).await,
+        Need::Surface(mode) => surface::run(call, mode).await,
         Need::Edit(job_edit) => edit::run(call, job_edit).await,
         Need::ServerStats => server_stats(call).await,
         Need::EditConfig(change) => edit_config(call, change, level).await,

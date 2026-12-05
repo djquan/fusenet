@@ -11,6 +11,7 @@ use super::queue::QueueQuery;
 use super::retry;
 use super::server_test::ServerTest;
 use super::set_config;
+use super::surface::{self, Surface};
 use crate::add::Wanted;
 use crate::config_edit::ConfigChange;
 
@@ -49,6 +50,8 @@ pub enum SabRequest {
     History(HistoryRequest),
     /// A change to the queue or the history.
     Act(Action),
+    /// A mode that acts on the history as a whole, the engine's folders or work in progress.
+    Surface(Surface),
     /// An edit of the queue's order or of a job in it.
     Edit(JobEdit),
     /// `server_stats`.
@@ -157,21 +160,34 @@ impl SabRequest {
             "change_cat" => Self::edited(edit::change_category(params)),
             "change_opts" => Self::edited(edit::change_opts(params)),
             "change_script" => Self::edited(edit::change_script(params)),
-            "queue" => match (act::of_queue(params), edit::of_queue(params)) {
-                (Some(acted), _) => Self::acted(acted),
-                (None, Some(edited)) => Self::edited(edited),
-                (None, None) if QUEUE_ACTIONS.contains(&params.name()) => {
-                    Self::Error(SabError::NotImplemented)
-                }
-                (None, None) => Self::Queue(QueueQuery::parse(params)),
-            },
-            "history" if params.name() == "delete" => Self::acted(act::history_delete(params)),
+            "queue" => Self::of_queue(params),
+            "history" if params.name() == "delete" => {
+                surface::history_delete_bulk(params, act::archive_wanted(params))
+                    .map_or_else(|| Self::acted(act::history_delete(params)), Self::Surface)
+            }
             "history" if params.name() == "mark_as_completed" => {
                 Self::acted(retry::of_mark_completed(params))
             }
             "history" => Self::History(HistoryRequest::parse(params)),
             mode => Inert::of(mode, params.name())
                 .map_or(Self::Error(SabError::NotImplemented), Self::Inert),
+        }
+    }
+
+    /// `mode=queue`: the action `name` says, or the list.
+    fn of_queue(params: &SabParams<'_>) -> Self {
+        if params.name() == "delete"
+            && let Some(purge) = surface::queue_delete_all(params)
+        {
+            return Self::Edit(purge);
+        }
+        match (act::of_queue(params), edit::of_queue(params)) {
+            (Some(acted), _) => Self::acted(acted),
+            (None, Some(edited)) => Self::edited(edited),
+            (None, None) if QUEUE_ACTIONS.contains(&params.name()) => {
+                Self::Error(SabError::NotImplemented)
+            }
+            (None, None) => Self::Queue(QueueQuery::parse(params)),
         }
     }
 

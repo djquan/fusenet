@@ -96,21 +96,6 @@ fixture = "queue_with_jobs"
 reason = "The priority of a Grabbing slot is a string here, as it is in every other slot. 4.5.4 sends the int 0 for it, which Notifiarr's decoder cannot read (plan HP3, T3)."
 mismatches = ["$.queue.slots[].priority: Type"]
 
-[[deviation]]
-fixture = "queue_delete_all"
-reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. A value of all, failed or completed is M11's in every delete. queue purge, which also takes every job of the queue, is built (M9) and matches its recording."
-mismatches = ["$.error: ExtraKey", "$.nzo_ids: MissingKey"]
-
-[[deviation]]
-fixture = "history_delete_all"
-reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
-mismatches = ["$.error: ExtraKey"]
-
-[[deviation]]
-fixture = "history_delete_failed"
-reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
-mismatches = ["$.error: ExtraKey"]
-
 # M9
 
 [[deviation]]

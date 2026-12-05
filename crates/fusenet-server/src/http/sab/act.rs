@@ -1,6 +1,7 @@
 //! The modes that change the queue: pause and resume of the whole queue or of jobs, the queue
-//! delete, a priority, and the history delete. What each reads of a request, and the answer of
-//! each, are here. Doing them is the dispatcher's, in `http/api.rs`.
+//! delete of ids, a priority, and the history delete of ids. What each reads of a request, and the
+//! answer of each, are here. Doing them is the dispatcher's, in `http/api.rs`. `all` for the queue
+//! and the three words of the history are in `surface.rs`.
 
 use serde::Serialize;
 
@@ -48,10 +49,6 @@ pub enum Action {
     MarkCompleted { ids: Vec<String> },
 }
 
-/// The words that stand for many jobs in `value`. SABnzbd deletes every job they match, and this
-/// build does not yet, so it says so instead of reading a word as an id that names nothing.
-const BULK: [&str; 3] = ["all", "failed", "completed"];
-
 /// `queue` `name=<action>`, or `None` when `name` is not one of the four this module does.
 pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<Action, SabError>> {
     let ids = || {
@@ -66,8 +63,6 @@ pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<Action, SabError
             let ids: Vec<String> = ids();
             if ids.is_empty() {
                 Err(SabError::NoValue)
-            } else if ids.iter().any(|id| is_bulk(id)) {
-                Err(SabError::NotImplemented)
             } else {
                 Ok(Action::DeleteQueued {
                     ids,
@@ -119,18 +114,16 @@ pub(super) fn history_delete(params: &SabParams<'_>) -> Result<Action, SabError>
     if ids.is_empty() {
         return Err(SabError::NoValue);
     }
-    if ids.iter().any(|id| is_bulk(id)) {
-        return Err(SabError::NotImplemented);
-    }
     Ok(Action::DeleteHistory {
         ids,
         del_files: params.flag("del_files"),
-        archive: params.text("archive").is_none() || params.flag("archive"),
+        archive: archive_wanted(params),
     })
 }
 
-fn is_bulk(id: &str) -> bool {
-    BULK.iter().any(|word| id.eq_ignore_ascii_case(word))
+/// Whether a history delete archives the rows, which it does unless the client said `archive=0`.
+pub(super) fn archive_wanted(params: &SabParams<'_>) -> bool {
+    params.text("archive").is_none() || params.flag("archive")
 }
 
 #[derive(Serialize)]

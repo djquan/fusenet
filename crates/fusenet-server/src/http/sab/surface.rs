@@ -1,0 +1,43 @@
+//! The modes of 4.5.4 that act on the history as a whole, on the engine's folders and on work in
+//! progress: what each reads of a request (`api.py`) and what it answers. Doing them is
+//! `http/surface.rs`.
+
+use super::edit::JobEdit;
+use super::params::SabParams;
+use crate::dispatch::{HistoryBulk, Which};
+
+/// A request of one of these modes, with its values as the client wrote them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Surface {
+    /// `history` `delete` with `all`, `failed` or `completed` for `value`.
+    HistoryBulk(HistoryBulk),
+}
+
+/// `queue` `delete` with `all` for `value`, which is `purge` here. 4.5.4 reads `value.lower() ==
+/// "all"` before it reads a list, so `all` is the whole value and `all,a` is two ids that name
+/// nothing.
+pub(super) fn queue_delete_all(params: &SabParams<'_>) -> Option<JobEdit> {
+    params
+        .given("value")
+        .is_some_and(|value| value.eq_ignore_ascii_case("all"))
+        .then(|| JobEdit::Purge {
+            search: params.text("search").map(str::to_lowercase),
+            del_files: params.flag("del_files"),
+        })
+}
+
+/// `history` `delete` when `value`, in any case and as a whole, is one of the three words.
+pub(super) fn history_delete_bulk(params: &SabParams<'_>, archive: bool) -> Option<Surface> {
+    let which = match params.given("value")?.to_lowercase().as_str() {
+        "all" => Which::All,
+        "failed" => Which::Failed,
+        "completed" => Which::Completed,
+        _ => return None,
+    };
+    Some(Surface::HistoryBulk(HistoryBulk {
+        which,
+        search: params.text("search").map(str::to_owned),
+        archive,
+        del_files: params.flag("del_files"),
+    }))
+}

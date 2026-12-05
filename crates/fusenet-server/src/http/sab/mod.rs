@@ -48,6 +48,7 @@ pub mod slot;
 pub mod speed;
 pub mod stats;
 pub mod status;
+pub mod surface;
 pub mod xml;
 
 mod access;
@@ -80,6 +81,7 @@ pub use reply::SabAnswer;
 pub use request::SabRequest;
 pub use server_test::ServerTest;
 pub use status::{DiskSpace, StatusInput, Warning, WarningKind};
+pub use surface::Surface;
 
 /// What `mode=version` says. It is numeric and dotted, because Mylar parses it as PEP 440 and
 /// CouchPotato splits it on dots, and no lower than the 3.2.0 Mylar needs for `nzo_ids` polling
@@ -126,6 +128,8 @@ pub enum Need {
     AddLocal { path: String, wanted: Wanted },
     /// A change to the queue or the history, which the dispatcher makes.
     Act(Action),
+    /// A mode that acts on the history as a whole, the engine's folders or work in progress.
+    Surface(Surface),
     /// An edit of the queue's order or of a job in it.
     Edit(JobEdit),
     /// `server_stats`: what each server sent, by day.
@@ -192,6 +196,7 @@ pub fn plan(
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
         SabRequest::AddLocal { path, wanted } => return need(Need::AddLocal { path, wanted }),
         SabRequest::Act(action) => return need(Need::Act(action)),
+        SabRequest::Surface(surface) => return need(Need::Surface(surface)),
         SabRequest::Edit(edit) => return need(Need::Edit(edit)),
         SabRequest::ServerStats => return need(Need::ServerStats),
         SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),

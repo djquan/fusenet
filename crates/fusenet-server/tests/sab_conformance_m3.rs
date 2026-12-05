@@ -404,6 +404,7 @@ impl Rig {
                 Need::FullStatus { .. }
                 | Need::AddLocal { .. }
                 | Need::Act(_)
+                | Need::Surface(_)
                 | Need::Edit(_)
                 | Need::ServerStats
                 | Need::EditConfig(_)

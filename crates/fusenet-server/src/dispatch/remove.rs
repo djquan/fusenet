@@ -259,7 +259,7 @@ impl Actor {
 
     /// Does what removing the job leaves to do on the disk. A failure is logged and goes no
     /// further: the row is gone, and a folder nothing points at is the safe way to be wrong.
-    async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
+    pub(super) async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
         let complete_dir = (self.rules)().complete_dir;
         let shared = Shared {
             target: removed.target_shared,
