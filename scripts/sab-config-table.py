@@ -53,6 +53,12 @@ SETTINGS = {
     ],
 }
 
+# Keys whose recorded value says a feature is on that fusenet does not have: the session that made
+# the recording had desktop notifications enabled, and fusenet never sends one.
+NOT_BUILT = {
+    ("ntfosd", "ntfosd_enable"): 0,
+}
+
 # The keys of fusenet's that the recording does not have, after the recorded ones.
 EXTRA_SETTINGS = {
     "misc": ["default_pp"],
@@ -95,7 +101,14 @@ def read_sections():
             continue
         if not isinstance(body, dict):
             sys.exit(f"{name} is not an object of keys")
-        sections.append((name, body))
+        sections.append((name, dict(body)))
+    for (section, key), value in NOT_BUILT.items():
+        recorded = dict(sections).get(section)
+        if recorded is None or key not in recorded:
+            sys.exit(f"NOT_BUILT names {section}.{key}, which the recording lacks")
+        if type(recorded[key]) is not type(value):
+            sys.exit(f"NOT_BUILT gives {section}.{key} another JSON type than the recording")
+        recorded[key] = value
     return sections
 
 

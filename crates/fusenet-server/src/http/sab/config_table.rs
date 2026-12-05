@@ -317,7 +317,7 @@ pub(super) const SECTIONS: &[(&str, &[Slot])] = &[
     (
         "ntfosd",
         &[
-            Slot::Const("ntfosd_enable", Const::Int(1)),
+            Slot::Const("ntfosd_enable", Const::Int(0)),
             Slot::Const("ntfosd_cats", Const::List(&["*"])),
             Slot::Const("ntfosd_prio_startup", Const::Int(0)),
             Slot::Const("ntfosd_prio_download", Const::Int(0)),
