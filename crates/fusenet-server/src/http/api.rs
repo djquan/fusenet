@@ -14,7 +14,7 @@ use super::sab::{
 use super::{measure, read};
 use crate::add::{Credential, Wanted};
 use crate::app::AppState;
-use crate::config_edit::{self, ConfigChange};
+use crate::config_edit::{self, ConfigChange, NoCount};
 use crate::config_writer::ConfigWriterError;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::stats::{self, Calendar};
@@ -104,17 +104,23 @@ fn failed(error: &StoreError) -> SabAnswer {
 /// `set_config` and `del_config`: the change goes through the config writer, which edits the file as
 /// it is now, checks the result and applies it before it answers. The answer is read from the
 /// settings that are live after that, as `get_config` reads them. A value the file's own checks
-/// refuse is an invalid value, and nothing is logged of it, since the text of such a refusal quotes
-/// what the request gave.
+/// refuse, or a retention count with no kind to go with it, is an invalid value, and nothing is
+/// logged of it, since the text of such a refusal quotes what the request gave.
 async fn edit_config(call: &Call<'_>, change: ConfigChange, level: Option<KeyLevel>) -> SabAnswer {
     let edit = change.clone();
-    match call
+    let written = call
         .app
         .writer()
-        .edit(move |document| config_edit::apply(document, &edit))
-        .await
-    {
-        Ok(()) => {
+        .run(move |file| {
+            let retention = file.settings().downloads.history_retention;
+            let mut refused = Ok(());
+            file.edit(|document| refused = config_edit::apply(document, retention, &edit))?;
+            Ok(refused)
+        })
+        .await;
+    match written {
+        Ok(Err(NoCount)) => SabAnswer::error(SabError::InvalidValue),
+        Ok(Ok(())) => {
             let snap = call.app.snapshot();
             let fresh = Call {
                 app: call.app,

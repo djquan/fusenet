@@ -68,13 +68,15 @@ mismatches = ["content-type: ContentType"]
 
 [[deviation]]
 fixture = "get_config"
-reason = "The pinned misc keys, the categories and the servers, not SABnzbd's 158 misc keys and its other sections (plan HP3, C-m1). M11 adds the rest."
+reason = "The pinned misc keys, the categories and the servers, not SABnzbd's 158 misc keys and its other sections (plan HP3, C-m1). M11 adds the rest. One key is fusenet's own: default_pp, the level a job gets when its category says none (4.5.4 keeps that in the pp of the category *), which set_config may write."
 compare = "subset"
+mismatches = ["$.config.misc.default_pp: ExtraKey"]
 
 [[deviation]]
 fixture = "get_config_full"
 reason = "Same as get_config."
 compare = "subset"
+mismatches = ["$.config.misc.default_pp: ExtraKey"]
 
 [[deviation]]
 fixture = "get_config_servers"

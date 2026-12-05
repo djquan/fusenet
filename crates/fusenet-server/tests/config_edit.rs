@@ -9,9 +9,12 @@ use std::sync::Arc;
 
 use common::TempDir;
 use fusenet_config::toml_edit::DocumentMut;
-use fusenet_config::{ConfigFile, Env, Pp, Priority, Settings, WriteError};
+use fusenet_config::{
+    ConfigFile, Env, HistoryRetention, NoDupes, Pp, Priority, Settings, WriteError,
+};
 use fusenet_server::config_edit::{
-    CategorySet, ConfigChange, Deletable, Field, RelativeDir, apply,
+    CategorySet, ConfigChange, Deletable, Field, NoCount, RelativeDir, RetentionChange,
+    RetentionKind, apply,
 };
 use fusenet_server::config_writer::{ConfigWriter, ConfigWriterError};
 use fusenet_server::redact::Redactor;
@@ -29,11 +32,16 @@ fn set(name: &str) -> CategorySet {
 }
 
 fn applied(text: &str, change: ConfigChange) -> String {
+    applied_to(text, HistoryRetention::All, change).unwrap()
+}
+
+/// The document `change` makes of `text` when the file's retention is `now`.
+fn applied_to(text: &str, now: HistoryRetention, change: ConfigChange) -> Result<String, NoCount> {
     let mut document: DocumentMut = text.parse().unwrap();
-    apply(&mut document, &change);
+    apply(&mut document, now, &change)?;
     let after = document.to_string();
     Settings::parse(&after).unwrap_or_else(|error| panic!("{error}\n{after}"));
-    after
+    Ok(after)
 }
 
 const FILE: &str = "\
@@ -235,7 +243,12 @@ mod set_category {
             &"n".repeat(65),
         ] {
             let mut document: DocumentMut = FILE.parse().unwrap();
-            apply(&mut document, &ConfigChange::SetCategory(set(name)));
+            apply(
+                &mut document,
+                HistoryRetention::All,
+                &ConfigChange::SetCategory(set(name)),
+            )
+            .unwrap();
             assert!(Settings::parse(&document.to_string()).is_err(), "{name:?}");
         }
     }
@@ -289,6 +302,160 @@ mod delete_category {
     }
 }
 
+const DOWNLOADS: &str = "\
+# kept
+[downloads]
+complete_dir = \"/c\"   # the big disk
+# how long
+history_retention = \"days:30\"   # a month
+no_dupes = \"pause\"
+";
+
+mod downloads {
+    use super::*;
+
+    fn downloads_of(text: &str) -> fusenet_config::Downloads {
+        Settings::parse(text).unwrap().downloads
+    }
+
+    #[test]
+    fn a_key_in_place_keeps_its_comment_and_a_key_that_is_not_there_is_added_to_the_table() {
+        let after = applied(DOWNLOADS, ConfigChange::SetNoDupes(NoDupes::Fail));
+        assert_eq!(after, DOWNLOADS.replace("\"pause\"", "\"fail\""));
+        let after = applied(DOWNLOADS, ConfigChange::SetDefaultPp(Pp::Repair));
+        assert_eq!(after, format!("{DOWNLOADS}default_pp = 1\n"));
+        assert_eq!(downloads_of(&after).default_pp, Pp::Repair);
+    }
+
+    #[test]
+    fn a_table_that_is_not_there_is_made_after_everything_else() {
+        let text = "# kept\n[web]\nlisten = \"127.0.0.1:7272\"\n";
+        let after = applied(text, ConfigChange::SetNoDupes(NoDupes::Tag));
+        assert!(after.starts_with(text));
+        assert!(
+            after.ends_with("[downloads]\nno_dupes = \"tag\"\n"),
+            "{after}"
+        );
+    }
+
+    #[test]
+    fn setting_what_is_there_already_changes_no_byte() {
+        for change in [
+            ConfigChange::SetNoDupes(NoDupes::Pause),
+            ConfigChange::SetRetention(RetentionChange::Whole(HistoryRetention::Days(30))),
+            ConfigChange::SetRetention(RetentionChange::Count(30)),
+            ConfigChange::SetRetention(RetentionChange::Kind(RetentionKind::Days)),
+            ConfigChange::SetDownloadFree(None),
+            ConfigChange::SetBandwidthMax(None),
+        ] {
+            let now = HistoryRetention::Days(30);
+            assert_eq!(
+                applied_to(DOWNLOADS, now, change.clone()).unwrap(),
+                DOWNLOADS,
+                "{change:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sizes_and_rates_are_written_as_whole_bytes_and_none_takes_the_key_out() {
+        let size = fusenet_config::parse_size("10GiB").unwrap();
+        let rate = fusenet_config::parse_rate("50MB/s").unwrap();
+        let after = applied(DOWNLOADS, ConfigChange::SetDownloadFree(Some(size)));
+        assert!(
+            after.ends_with("download_free = \"10737418240\"\n"),
+            "{after}"
+        );
+        let after = applied(&after, ConfigChange::SetBandwidthMax(Some(rate)));
+        assert!(after.ends_with("bandwidth_max = \"50000000\"\n"), "{after}");
+        let settings = downloads_of(&after);
+        assert_eq!(settings.download_free, Some(size));
+        assert_eq!(settings.bandwidth_max, Some(rate));
+        let after = applied(&after, ConfigChange::SetDownloadFree(None));
+        let after = applied(&after, ConfigChange::SetBandwidthMax(None));
+        assert_eq!(after, DOWNLOADS);
+    }
+
+    #[test]
+    fn taking_a_key_out_of_a_file_with_no_downloads_table_makes_none() {
+        let text = "[web]\nlisten = \"127.0.0.1:7272\"\n";
+        assert_eq!(applied(text, ConfigChange::SetDownloadFree(None)), text);
+    }
+
+    #[test]
+    fn a_retention_is_the_kind_and_the_count_the_file_has_and_all_has_no_count() {
+        use HistoryRetention::{All, Days, Number};
+        let text = |now: HistoryRetention| match now {
+            All => "[downloads]\nhistory_retention = \"all\"\n".to_owned(),
+            Days(n) => format!("[downloads]\nhistory_retention = \"days:{n}\"\n"),
+            Number(n) => format!("[downloads]\nhistory_retention = \"number:{n}\"\n"),
+        };
+        let kind = |kind| ConfigChange::SetRetention(RetentionChange::Kind(kind));
+        let count = |n| ConfigChange::SetRetention(RetentionChange::Count(n));
+        let whole = |r| ConfigChange::SetRetention(RetentionChange::Whole(r));
+        for (now, change, then) in [
+            (Days(30), kind(RetentionKind::All), Ok(All)),
+            (Number(5), kind(RetentionKind::All), Ok(All)),
+            (All, kind(RetentionKind::All), Ok(All)),
+            (Days(30), kind(RetentionKind::Number), Ok(Number(30))),
+            (Number(5), kind(RetentionKind::Days), Ok(Days(5))),
+            (Days(30), kind(RetentionKind::Days), Ok(Days(30))),
+            (Days(30), count(7), Ok(Days(7))),
+            (Number(5), count(7), Ok(Number(7))),
+            (All, whole(Days(12)), Ok(Days(12))),
+            (Days(30), whole(Number(500)), Ok(Number(500))),
+            (Number(5), whole(Days(1)), Ok(Days(1))),
+            (All, kind(RetentionKind::Days), Err(NoCount)),
+            (All, kind(RetentionKind::Number), Err(NoCount)),
+            (All, count(7), Err(NoCount)),
+        ] {
+            let before = text(now);
+            let after = applied_to(&before, now, change.clone());
+            match then {
+                Ok(retention) => {
+                    let after = after.unwrap();
+                    assert_eq!(
+                        downloads_of(&after).history_retention,
+                        retention,
+                        "{now:?} {change:?}"
+                    );
+                }
+                Err(NoCount) => {
+                    assert_eq!(after, Err(NoCount), "{now:?} {change:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_that_is_refused_leaves_the_document_as_it_was() {
+        let mut document: DocumentMut = "[downloads]\nhistory_retention = \"all\"\n"
+            .parse()
+            .unwrap();
+        let before = document.to_string();
+        let change = ConfigChange::SetRetention(RetentionChange::Count(7));
+        assert_eq!(
+            apply(&mut document, HistoryRetention::All, &change),
+            Err(NoCount)
+        );
+        assert_eq!(document.to_string(), before);
+    }
+
+    #[test]
+    fn the_downloads_table_written_dotted_or_inline_is_edited_where_it_is() {
+        let dotted = "downloads.no_dupes = \"pause\"\n";
+        let after = applied(dotted, ConfigChange::SetNoDupes(NoDupes::Discard));
+        assert_eq!(after, "downloads.no_dupes = \"discard\"\n");
+        let inline = "downloads = { no_dupes = \"pause\" }\n";
+        let after = applied(inline, ConfigChange::SetDefaultPp(Pp::Download));
+        let settings = downloads_of(&after);
+        assert_eq!(
+            (settings.no_dupes, settings.default_pp),
+            (NoDupes::Pause, Pp::Download)
+        );
+    }
+}
+
 mod on_a_real_file {
     use super::*;
 
@@ -316,7 +483,7 @@ mod on_a_real_file {
 
     async fn edit(rig: &Rig, change: ConfigChange) -> Result<(), ConfigWriterError> {
         rig.writer
-            .edit(move |document| apply(document, &change))
+            .edit(move |document| apply(document, HistoryRetention::All, &change).unwrap())
             .await
     }
 
@@ -394,7 +561,9 @@ mod on_a_real_file {
                     pp: Field::Set(Pp::from_number(n % 4).unwrap()),
                     ..set(&format!("c{n}"))
                 });
-                writer.edit(move |document| apply(document, &change)).await
+                writer
+                    .edit(move |document| apply(document, HistoryRetention::All, &change).unwrap())
+                    .await
             }));
         }
         for task in tasks {

@@ -2,16 +2,18 @@
 //! make: the allowlist of the plan's "SABnzbd API tiers" as a type.
 //!
 //! A [`ConfigChange`] can name only a category's `name`, `dir`, `pp`, `priority` and `newznab`,
-//! and the deletion of a category other than `*`. Nothing else of the file can be said in it, so
-//! a request cannot write a path outside the category rule, a script name, a key or a server:
-//! `sab::set_config` turns a request into one or refuses it, and [`apply`] is the only place
-//! that edits the document for it. The caller runs [`apply`] on the config writer, which checks
-//! the result with `Settings::parse` before the file is replaced.
+//! the deletion of a category other than `*`, and the `[downloads]` keys `no_dupes`,
+//! `history_retention`, `download_free`, `bandwidth_max` and `default_pp`. Nothing else of the
+//! file can be said in it, so a request cannot write a path outside the category rule, a script
+//! name, a key or a server. `sab::set_config` turns a request into one or refuses it, and
+//! [`apply`] is the only place that edits the document for it. The caller runs [`apply`] on the
+//! config writer, which checks the result with `Settings::parse` before the file is replaced.
 
+use fusenet::ByteRate;
 use fusenet_config::toml_edit::{
     Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value, value,
 };
-use fusenet_config::{Pp, Priority};
+use fusenet_config::{ByteSize, HistoryRetention, NoDupes, Pp, Priority};
 
 /// What a change does to one key of a table: leaves it, takes it out, or gives it a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +86,52 @@ pub struct CategorySet {
     pub newznab: Option<Vec<i64>>,
 }
 
+/// The kind of limit `history_retention` puts on history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionKind {
+    /// Nothing is let go.
+    All,
+    /// Jobs older than a number of days.
+    Days,
+    /// All but a number of the last jobs.
+    Number,
+}
+
+/// What `set_config` says of `history_retention`, which the file holds as one value, `all`,
+/// `days:N` or `number:N`, and 4.5.4 holds as two settings (the kind and the number) and, before
+/// 4.5, as one text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetentionChange {
+    /// The kind of limit, with the count the file has now, of either kind.
+    Kind(RetentionKind),
+    /// The count, of the kind the file has now.
+    Count(u32),
+    /// Both at once, as `30d` or `500`.
+    Whole(HistoryRetention),
+}
+
+/// A kind of retention that needs a count, or a count that needs a kind, when the file holds
+/// `all`, which has neither: there is nothing to take it from, and a made-up one would let go of
+/// history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoCount;
+
+impl RetentionChange {
+    /// What the file should say, given what it says now.
+    fn resolve(self, now: HistoryRetention) -> Result<HistoryRetention, NoCount> {
+        use HistoryRetention::{All, Days, Number};
+        match (self, now) {
+            (Self::Whole(retention), _) => Ok(retention),
+            (Self::Kind(RetentionKind::All), _) => Ok(All),
+            (Self::Kind(RetentionKind::Days), Days(n) | Number(n)) => Ok(Days(n)),
+            (Self::Kind(RetentionKind::Number), Days(n) | Number(n)) => Ok(Number(n)),
+            (Self::Count(n), Days(_)) => Ok(Days(n)),
+            (Self::Count(n), Number(_)) => Ok(Number(n)),
+            (Self::Kind(_) | Self::Count(_), All) => Err(NoCount),
+        }
+    }
+}
+
 /// A change to the settings file, which `set_config` or `del_config` asked for and the allowlist
 /// lets through.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,11 +140,26 @@ pub enum ConfigChange {
     SetCategory(CategorySet),
     /// `del_config` on a category. A category that is not there is already deleted.
     DeleteCategory(Deletable),
+    /// `[downloads] no_dupes`.
+    SetNoDupes(NoDupes),
+    /// `[downloads] history_retention`.
+    SetRetention(RetentionChange),
+    /// `[downloads] download_free`. None takes the setting out.
+    SetDownloadFree(Option<ByteSize>),
+    /// `[downloads] bandwidth_max`. None takes the setting out.
+    SetBandwidthMax(Option<ByteRate>),
+    /// `[downloads] default_pp`.
+    SetDefaultPp(Pp),
 }
 
 /// Edits `document` as `change` says, keeping its comments and order, and every key it does not
-/// name. The result is not checked here: `ConfigFile::edit` does that before it writes.
-pub fn apply(document: &mut DocumentMut, change: &ConfigChange) {
+/// name. `retention` is the `history_retention` the file has now. The result is not checked here:
+/// `ConfigFile::edit` does that before it writes. On an error `document` is as it was.
+pub fn apply(
+    document: &mut DocumentMut,
+    retention: HistoryRetention,
+    change: &ConfigChange,
+) -> Result<(), NoCount> {
     match change {
         ConfigChange::SetCategory(set) => {
             if let Some(tables) = categories(document, true) {
@@ -107,6 +170,60 @@ pub fn apply(document: &mut DocumentMut, change: &ConfigChange) {
             if let Some(tables) = categories(document, false) {
                 let wanted = name.as_str().to_lowercase();
                 tables.retain(|table| !is_named(table, &wanted));
+            }
+        }
+        ConfigChange::SetNoDupes(policy) => {
+            set_download(document, "no_dupes", Some(Value::from(policy.name())));
+        }
+        ConfigChange::SetRetention(change) => {
+            let text = retention_text(change.resolve(retention)?);
+            set_download(document, "history_retention", Some(Value::from(text)));
+        }
+        ConfigChange::SetDownloadFree(size) => {
+            let text = size.map(|size| Value::from(size.bytes().to_string()));
+            set_download(document, "download_free", text);
+        }
+        ConfigChange::SetBandwidthMax(rate) => {
+            let text = rate.map(|rate| Value::from(rate.bytes_per_second().to_string()));
+            set_download(document, "bandwidth_max", text);
+        }
+        ConfigChange::SetDefaultPp(pp) => {
+            set_download(
+                document,
+                "default_pp",
+                Some(Value::from(i64::from(pp.number()))),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// How the file writes a retention.
+fn retention_text(retention: HistoryRetention) -> String {
+    match retention {
+        HistoryRetention::All => "all".to_owned(),
+        HistoryRetention::Days(n) => format!("days:{n}"),
+        HistoryRetention::Number(n) => format!("number:{n}"),
+    }
+}
+
+/// Gives `[downloads] key` the value `new`, or takes the key out when there is none.
+fn set_download(document: &mut DocumentMut, key: &str, new: Option<Value>) {
+    match new {
+        Some(new) => {
+            let item = document
+                .entry("downloads")
+                .or_insert_with(|| Item::Table(Table::new()));
+            if let Some(table) = item.as_table_like_mut() {
+                put(table, key, new);
+            }
+        }
+        None => {
+            if let Some(table) = document
+                .get_mut("downloads")
+                .and_then(Item::as_table_like_mut)
+            {
+                table.remove(key);
             }
         }
     }
