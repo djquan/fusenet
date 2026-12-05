@@ -3,6 +3,8 @@
 
 use std::time::Duration;
 
+use crate::domain::dispatch::Preemption;
+
 /// The dispatcher's clocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Timing {
@@ -15,30 +17,40 @@ pub struct Timing {
     pub disk_recheck: Duration,
     /// How often the live snapshot is sent to its subscribers.
     pub broadcast: Duration,
+    /// When a job of a higher priority takes the slot from the one that downloads.
+    pub preemption: Preemption,
 }
 
 impl Default for Timing {
     /// HP20's probes at 30 s, 1, 2, 5 and 10 minutes and then every 10 minutes, HP1's busy retry
-    /// of 30 s, HP17's disk check every 60 s, and the live snapshot once a second.
+    /// of 30 s and its preemption after 30 s with over 60 s left, HP17's disk check every 60 s,
+    /// and the live snapshot once a second.
     fn default() -> Self {
         Self {
             probes: [30, 60, 120, 300, 600].map(Duration::from_secs).to_vec(),
             busy_retry: Duration::from_secs(30),
             disk_recheck: Duration::from_secs(60),
             broadcast: Duration::from_secs(1),
+            preemption: Preemption::default(),
         }
     }
 }
 
 impl Timing {
     /// Clocks short enough for a test to wait for: a second between probes and tries, the disk
-    /// looked at five times a second. Held rows keep whole seconds, so a second is the least.
+    /// looked at five times a second, and a higher priority takes the slot at once. Held rows
+    /// keep whole seconds, so a second is the least.
     pub fn quick() -> Self {
         Self {
             probes: vec![Duration::from_secs(1)],
             busy_retry: Duration::from_secs(1),
             disk_recheck: Duration::from_millis(200),
             broadcast: Duration::from_millis(100),
+            preemption: Preemption {
+                after: Duration::ZERO,
+                unless_left: Duration::ZERO,
+                recheck: Duration::from_millis(100),
+            },
         }
     }
 

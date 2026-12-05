@@ -190,36 +190,6 @@ async fn the_queue_runs_one_job_at_a_time_by_priority_and_then_position() {
 }
 
 #[tokio::test]
-async fn pausing_the_active_job_keeps_the_engines_slot_and_resuming_it_runs_it_on() {
-    let rig = slow_rig(&[("big.bin", 600_000), ("small.bin", 40_000)]).await;
-    let big = rig.add(1, 0).await;
-    let small = rig.add(2, 1).await;
-    rig.eventually("the first job downloads", async || done_of(&rig, &big) > 0)
-        .await;
-    rig.dispatcher.pause_job(&big).await.unwrap();
-    rig.eventually("it is paused in place", async || {
-        stage_of(&rig, &big) == Some(LiveStage::PausedInPlace)
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let frozen = done_of(&rig, &big);
-    tokio::time::sleep(Duration::from_millis(1_000)).await;
-    assert_eq!(done_of(&rig, &big), frozen, "a paused job fetches nothing");
-    let row = rig.row(&big).await;
-    assert!(
-        is_active(&row) && row.paused,
-        "it keeps its place as the active job: {row:?}"
-    );
-    assert_eq!(rig.bodies_of(1), 0, "the job behind it is not started");
-    assert!(is_waiting(&rig.row(&small).await));
-    rig.dispatcher.resume_job(&big).await.unwrap();
-    rig.completed(&big).await;
-    rig.completed(&small).await;
-    rig.assert_delivered(1, 0);
-    rig.assert_delivered(2, 1);
-}
-
-#[tokio::test]
 async fn the_global_pause_pauses_the_active_job_in_place_and_a_resume_runs_it_on() {
     let rig = slow_rig(&[("big.bin", 600_000), ("small.bin", 40_000)]).await;
     let big = rig.add(1, 0).await;
@@ -261,8 +231,11 @@ async fn resuming_the_queue_leaves_a_job_its_user_paused_paused() {
     rig.dispatcher.pause_job(&big).await.unwrap();
     rig.dispatcher.pause_all(None).await.unwrap();
     rig.dispatcher.resume_all().await.unwrap();
+    let asked = rig.bodies_of(0);
     tokio::time::sleep(Duration::from_millis(2_500)).await;
-    assert_eq!(stage_of(&rig, &big), Some(LiveStage::PausedInPlace));
+    let row = rig.row(&big).await;
+    assert!(is_waiting(&row) && row.paused, "{row:?}");
+    assert_eq!(rig.bodies_of(0), asked, "it was not started again");
     rig.dispatcher.resume_job(&big).await.unwrap();
     rig.completed(&big).await;
 }
@@ -345,12 +318,12 @@ async fn a_queue_delete_of_the_active_job_cancels_it_and_removes_its_row_and_wor
 }
 
 #[tokio::test]
-async fn a_queue_delete_of_a_paused_active_job_cancels_it_with_or_without_files() {
+async fn a_queue_delete_of_an_active_job_paused_in_place_cancels_it_with_or_without_files() {
     let rig = slow_rig(&[("big.bin", 600_000)]).await;
     let big = rig.add(1, 0).await;
     rig.eventually("the job downloads", async || done_of(&rig, &big) > 0)
         .await;
-    rig.dispatcher.pause_job(&big).await.unwrap();
+    rig.dispatcher.pause_all(None).await.unwrap();
     rig.eventually("it is paused", async || {
         stage_of(&rig, &big) == Some(LiveStage::PausedInPlace)
     })

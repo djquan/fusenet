@@ -96,6 +96,10 @@ pub struct Setup {
     pub engine: bool,
     /// The boot id the run claims, as `fusenet serve` reads it.
     pub boot: &'static str,
+    /// The clocks of the dispatcher.
+    pub timing: Timing,
+    /// The articles the server has, when they are not `files` made of noise.
+    pub source: Option<ArticleSource>,
 }
 
 impl Setup {
@@ -107,6 +111,8 @@ impl Setup {
             tuning: Tuning::quick(),
             engine: true,
             boot: "boot-1",
+            timing: Timing::quick(),
+            source: None,
         }
     }
 }
@@ -173,7 +179,10 @@ impl Rig {
     pub async fn open(data: TempDir, places: Places, setup: Setup) -> Self {
         let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
         begin_run(&store, Some(setup.boot)).await.unwrap();
-        let source = source(&setup.files, setup.part_size);
+        let source = setup
+            .source
+            .clone()
+            .unwrap_or_else(|| source(&setup.files, setup.part_size));
         let server = TestServer::start(ServerSetup {
             credentials: Some((USER.into(), PASSWORD.into())),
             faults: setup.faults.clone(),
@@ -194,7 +203,7 @@ impl Rig {
         if setup.engine {
             assert!(slot.fill(engine.clone()));
         }
-        let dispatcher = Self::dispatcher(&store, &slot, &complete).await;
+        let dispatcher = Self::dispatcher(&store, &slot, &complete, setup.timing.clone()).await;
         Self {
             data,
             places,
@@ -210,7 +219,12 @@ impl Rig {
         }
     }
 
-    async fn dispatcher(store: &Store, slot: &EngineSlot, complete: &Path) -> Dispatcher {
+    async fn dispatcher(
+        store: &Store,
+        slot: &EngineSlot,
+        complete: &Path,
+        timing: Timing,
+    ) -> Dispatcher {
         let complete: CompleteDir = {
             let complete = complete.to_owned();
             Arc::new(move || complete.clone())
@@ -219,7 +233,7 @@ impl Rig {
             store: store.clone(),
             engine: slot.clone(),
             complete_dir: complete,
-            timing: Timing::quick(),
+            timing,
         })
         .await
         .unwrap()

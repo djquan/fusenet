@@ -36,7 +36,7 @@ const SIGABRT: i32 = 6;
 
 fn setup(scenario: &str, boot: &'static str, first: bool) -> Setup {
     match scenario {
-        "power" => Setup {
+        "power" | "suspend" => Setup {
             part_size: 20_000,
             faults: if first {
                 Faults {
@@ -103,6 +103,23 @@ async fn crash_child() {
     }
     let rig = Rig::open(data, places, setup).await;
     match scenario.as_str() {
+        "suspend" => {
+            if first {
+                rig.add(1, 0).await;
+                rig.eventually("the job has fetched something", async || {
+                    rig.dispatcher
+                        .board()
+                        .view()
+                        .job(&nzo(1))
+                        .is_some_and(|job| job.bytes_done > 0)
+                })
+                .await;
+                rig.dispatcher.pause_job(&nzo(1)).await.unwrap();
+            } else {
+                rig.dispatcher.resume_job(&nzo(1)).await.unwrap();
+                rig.completed(&nzo(1)).await;
+            }
+        }
         "job" | "power" | "moving" => {
             if first && scenario != "moving" {
                 rig.add(1, 0).await;
@@ -349,6 +366,42 @@ async fn a_crash_after_the_completed_commit_leaves_a_completed_row_and_the_start
         assert!(scene.folder().join("a.bin").is_file());
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_crash_after_the_suspend_commit_leaves_a_waiting_paused_row_with_its_work_and_the_resume_completes_it()
+ {
+    let scene = Scene::new("after_suspend_commit");
+    died_at(
+        &scene.child("suspend", "boot-1", true, Some("after_suspend_commit")),
+        "after_suspend_commit",
+    );
+    let row = row_of(&scene).await.expect("the row is there");
+    assert!(
+        matches!(
+            row.phase,
+            Phase::Queued {
+                state: QueueState::Waiting,
+                ..
+            }
+        ),
+        "{row:?}"
+    );
+    assert!(row.paused, "the user's pause was committed with it");
+    assert!(row.bytes_done > 0, "{row:?}");
+    assert_eq!(scene.work_dirs(), 1, "the work stays for the resume");
+
+    lived(
+        &scene.child("suspend", "boot-1", false, None),
+        "the start after it",
+    );
+    let row = row_of(&scene).await.unwrap();
+    assert_eq!(row.nzo_id, nzo(1), "the same id");
+    assert!(completed(&row), "{row:?}");
+    let all = source(&[("a.bin", 400_000)], 20_000);
+    let bytes = std::fs::read(scene.folder().join("a.bin")).unwrap();
+    assert_eq!(sha256(&bytes), all.expected_sha256(0).unwrap());
+    assert_eq!(scene.work_dirs(), 0);
 }
 
 #[tokio::test]
