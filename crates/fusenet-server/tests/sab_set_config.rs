@@ -345,3 +345,286 @@ mod categories {
         }
     }
 }
+
+mod misc {
+    use super::*;
+
+    fn set(keyword: &str, value: &str) -> String {
+        format!("mode=set_config&section=misc&keyword={keyword}&value={value}")
+    }
+
+    #[test]
+    fn only_the_full_key_may_set_a_misc_keyword() {
+        let query = set("no_dupes", "1");
+        allowed(&query);
+        for (presented, body) in [
+            (Presented::Nothing, "API Key Required"),
+            (Presented::Wrong, "API Key Incorrect"),
+            (Presented::Key(KeyLevel::Nzb), "API Key Incorrect"),
+            (Presented::Key(KeyLevel::Feed), "API Key Incorrect"),
+        ] {
+            let Plan::Answer(answer) = planned(&query, presented) else {
+                panic!("needs something for {body}");
+            };
+            assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+            assert_eq!(answer.body(), body.as_bytes());
+        }
+    }
+
+    #[test]
+    fn the_keywords_of_the_allowlist_take_the_values_sabnzbd_writes() {
+        for (keyword, values) in [
+            ("no_dupes", &["0", "1", "2", "3", "4", " 3 "][..]),
+            (
+                "history_retention_option",
+                &["all", "days-delete", "number-delete"][..],
+            ),
+            (
+                "history_retention_number",
+                &["1", "30", "4294967295", " 7 "][..],
+            ),
+            ("history_retention", &["30d", "1d", "500", "1", " 9d "][..]),
+            (
+                "download_free",
+                &[
+                    "",
+                    "0",
+                    "10G",
+                    "500M",
+                    "1.5G",
+                    "2048K",
+                    "10g",
+                    "10GB",
+                    "10GiB",
+                    "500MB",
+                    "1073741824",
+                    "  1G  ",
+                ][..],
+            ),
+            (
+                "bandwidth_max",
+                &[
+                    "",
+                    "100M",
+                    "1.5M",
+                    "512K",
+                    "10G",
+                    "50MB/s",
+                    "50MiB/s",
+                    "100000000",
+                ][..],
+            ),
+            ("default_pp", &["0", "1", "2", "3", " 2 "][..]),
+        ] {
+            for value in values {
+                allowed(&set(keyword, &value.replace(' ', "%20")));
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_the_setting_does_not_take_is_an_invalid_value_that_does_not_repeat_it() {
+        for (keyword, values) in [
+            (
+                "no_dupes",
+                &[
+                    "5",
+                    "-1",
+                    "9",
+                    "x",
+                    "",
+                    "1.5",
+                    "99999999999999999999",
+                    "off",
+                ][..],
+            ),
+            (
+                "history_retention_option",
+                &[
+                    "",
+                    "x",
+                    "ALL",
+                    "Days-Delete",
+                    "all-archive",
+                    "all-delete",
+                    "days-archive",
+                    "number-archive",
+                    "days",
+                    "number",
+                    "days-delete ",
+                ][..],
+            ),
+            (
+                "history_retention_number",
+                &["0", "-1", "x", "", "1.5", "4294967296", "1d"][..],
+            ),
+            (
+                "history_retention",
+                &[
+                    "",
+                    "0",
+                    "-1",
+                    "d",
+                    "0d",
+                    "x",
+                    "1.5d",
+                    "30D",
+                    "30 days",
+                    "4294967296d",
+                    "4294967296",
+                ][..],
+            ),
+            (
+                "download_free",
+                &["x", "-1", "10Gb", "10T", "1e3", "10 gigs", "1,5G", "G"][..],
+            ),
+            (
+                "bandwidth_max",
+                &["x", "0", "-1", "100Mbit", "10T", "50Mbps", "G"][..],
+            ),
+            (
+                "default_pp",
+                &["4", "-1", "x", "", "1.5", "R", "99999999999999999999"][..],
+            ),
+        ] {
+            for value in values {
+                let query = set(keyword, &value.replace(' ', "%20"));
+                let body = answered(&query);
+                assert_eq!(body, INVALID, "{query}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_allowed_keyword_with_no_value_expects_one_parameter() {
+        for keyword in [
+            "no_dupes",
+            "history_retention_option",
+            "history_retention_number",
+            "history_retention",
+            "download_free",
+            "bandwidth_max",
+            "default_pp",
+        ] {
+            let query = format!("mode=set_config&section=misc&keyword={keyword}");
+            assert_eq!(answered(&query), NO_VALUE, "{query}");
+        }
+    }
+
+    #[test]
+    fn every_other_keyword_is_not_allowed_with_a_value_and_without() {
+        for keyword in [
+            "complete_dir",
+            "download_dir",
+            "work_dir",
+            "scripts_dir",
+            "script_dir",
+            "local_roots",
+            "watch_dir",
+            "dirscan_dir",
+            "admin_dir",
+            "log_dir",
+            "addurl_allowed_hosts",
+            "api_key",
+            "nzb_key",
+            "feed_key",
+            "prowlarr_api_key",
+            "password",
+            "username",
+            "password_hash",
+            "auth",
+            "auth_header",
+            "host",
+            "port",
+            "https_port",
+            "html_login",
+            "permissions",
+            "url_base",
+            "host_whitelist",
+            "local_ranges",
+            "trusted_proxies",
+            "rate_limit",
+            "speedlimit",
+            "pre_check",
+            "replace_spaces",
+            "replace_dots",
+            "no_such_key",
+            "history_retention_foo",
+            "history_retention_",
+            "history",
+            "download",
+            "default",
+            "pp",
+            "tv_categories",
+            "",
+        ] {
+            for query in [
+                set(keyword, "1"),
+                format!("mode=set_config&section=misc&keyword={keyword}"),
+            ] {
+                assert_eq!(answered(&query), NOT_ALLOWED, "{query}");
+            }
+        }
+        assert_eq!(
+            answered("mode=set_config&section=misc&value=1"),
+            NOT_ALLOWED
+        );
+        assert_eq!(answered("mode=set_config&section=misc"), NOT_ALLOWED);
+    }
+
+    #[test]
+    fn a_keyword_is_matched_exactly_so_another_case_or_a_space_is_not_allowed() {
+        for keyword in [
+            "No_Dupes",
+            "NO_DUPES",
+            "%20no_dupes",
+            "no_dupes%20",
+            "no_dupes%00",
+            "History_Retention_Option",
+            "DEFAULT_PP",
+            "Download_Free",
+            "bandwidth_MAX",
+        ] {
+            assert_eq!(answered(&set(keyword, "1")), NOT_ALLOWED, "{keyword}");
+        }
+    }
+
+    #[test]
+    fn the_first_of_a_repeated_keyword_or_value_counts() {
+        allowed("mode=set_config&section=misc&keyword=no_dupes&keyword=api_key&value=1");
+        assert_eq!(
+            answered("mode=set_config&section=misc&keyword=api_key&keyword=no_dupes&value=1"),
+            NOT_ALLOWED
+        );
+        allowed("mode=set_config&section=misc&keyword=no_dupes&value=1&value=9");
+        assert_eq!(
+            answered("mode=set_config&section=misc&keyword=no_dupes&value=9&value=1"),
+            INVALID
+        );
+        allowed("mode=set_config&section=misc&section=servers&keyword=no_dupes&value=1");
+        assert_eq!(
+            answered("mode=set_config&section=servers&section=misc&keyword=no_dupes&value=1"),
+            NOT_ALLOWED
+        );
+    }
+
+    #[test]
+    fn a_value_goes_with_the_keyword_so_a_field_that_means_another_setting_is_ignored() {
+        allowed("mode=set_config&section=misc&keyword=no_dupes&value=1&script=x&dir=..&pp=x");
+    }
+
+    #[test]
+    fn what_a_refusal_was_given_is_not_in_its_answer() {
+        for query in [
+            set("api_key", "hunter2hunter2"),
+            set("download_dir", "/hunter2"),
+            set("no_dupes", "hunter2"),
+            set("history_retention", "hunter2"),
+            set("download_free", "hunter2"),
+            set("hunter2", "hunter2"),
+        ] {
+            let body = answered(&query);
+            assert!(!body.contains("hunter2"), "{query}: {body}");
+        }
+    }
+}

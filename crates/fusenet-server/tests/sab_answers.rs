@@ -306,6 +306,9 @@ mod config {
             "no_dupes": 2,
             "replace_spaces": 0,
             "replace_dots": 0,
+            "download_free": "",
+            "bandwidth_max": "100000000",
+            "default_pp": 3,
         })
     }
 
@@ -350,6 +353,9 @@ mod config {
             ("replace_spaces", json!(0)),
             ("replace_dots", json!(0)),
             ("history_retention", json!("")),
+            ("download_free", json!("")),
+            ("bandwidth_max", json!("100000000")),
+            ("default_pp", json!(3)),
         ] {
             assert_eq!(
                 get(&format!("mode=get_config&section=misc&keyword={keyword}")),
@@ -540,6 +546,37 @@ name = "x"
             FULL_KEY,
         ));
         assert_eq!(value["config"]["misc"]["history_retention_option"], "all");
+    }
+
+    #[test]
+    fn the_free_space_and_the_line_speed_are_whole_bytes_as_text_and_the_default_level_a_number() {
+        for (downloads, free, max, pp) in [
+            ("", "", "", 3),
+            (
+                "download_free = \"10GB\"\nbandwidth_max = \"50MB/s\"\ndefault_pp = 1\n",
+                "10000000000",
+                "50000000",
+                1,
+            ),
+            (
+                "download_free = \"1GiB\"\nbandwidth_max = \"1MiB/s\"\ndefault_pp = 0\n",
+                "1073741824",
+                "1048576",
+                0,
+            ),
+            ("download_free = \"0\"\n", "0", "", 3),
+        ] {
+            let world = World::new(&format!("[downloads]\n{downloads}"));
+            let value = json_of(&answer_for(
+                &world,
+                "mode=get_config&section=misc",
+                FULL_KEY,
+            ));
+            let misc = &value["config"]["misc"];
+            assert_eq!(misc["download_free"], free, "{downloads}");
+            assert_eq!(misc["bandwidth_max"], max, "{downloads}");
+            assert_eq!(misc["default_pp"], pp, "{downloads}");
+        }
     }
 }
 
