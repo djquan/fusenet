@@ -10,7 +10,7 @@ use crate::domain::Timestamp;
 /// Where "now" comes from. Cloning shares a manual clock, so every holder sees one time.
 #[derive(Debug, Clone, Default)]
 pub struct Clock {
-    skew: Option<Arc<AtomicI64>>,
+    manual: Option<Arc<AtomicI64>>,
 }
 
 impl Clock {
@@ -19,26 +19,26 @@ impl Clock {
         Self::default()
     }
 
-    /// The system's time plus a skew that [`advance`](Self::advance) grows. Only a test needs it.
+    /// A clock that starts at the system's time and moves only when [`advance`](Self::advance)
+    /// moves it, so a test can stop a second short of a deadline. Only a test needs it.
     pub fn manual() -> Self {
         Self {
-            skew: Some(Arc::new(AtomicI64::new(0))),
+            manual: Some(Arc::new(AtomicI64::new(Timestamp::now().secs()))),
         }
     }
 
     /// The time now.
     pub fn now(&self) -> Timestamp {
-        let skew = self
-            .skew
-            .as_ref()
-            .map_or(0, |skew| skew.load(Ordering::Relaxed));
-        Timestamp::from_secs(Timestamp::now().secs().saturating_add(skew))
+        match &self.manual {
+            Some(secs) => Timestamp::from_secs(secs.load(Ordering::Relaxed)),
+            None => Timestamp::now(),
+        }
     }
 
     /// Moves a manual clock forward. A system clock does not move, so this does nothing to it.
     pub fn advance(&self, secs: i64) {
-        if let Some(skew) = &self.skew {
-            skew.fetch_add(secs, Ordering::Relaxed);
+        if let Some(manual) = &self.manual {
+            manual.fetch_add(secs, Ordering::Relaxed);
         }
     }
 }
