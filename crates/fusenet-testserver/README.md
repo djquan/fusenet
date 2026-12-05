@@ -11,7 +11,7 @@ The crate is `publish = false`. The project's tests use it instead of mocks: a c
 | `TestServer::start(ServerConfig)` | Binds a free port and serves until `shutdown()`. `addr()` gives the address. Several servers can run at once |
 | `ServerConfig` | The articles, an optional login, TLS, a session limit, faults, and whether to cache encoded articles |
 | `ArticleSource` | `Files` (real bytes, split into parts) or `Synthetic` (seeded pseudo-random files of any size, which need no storage). `nzb()` writes the matching NZB, and `expected_sha256()` gives each file's hash |
-| `Faults` | Missing, corrupt, truncated or stalled articles, bad CRCs, wrong headers, slow or chunked output, latency, refused logins, connection limits, dropped connections, and more. `TestServer::set_faults` changes them while the server runs |
+| `Faults` | Missing, corrupt, truncated or stalled articles, bad CRCs, wrong headers, slow or chunked output, latency, held replies, refused logins, connection limits, dropped connections, and more. `TestServer::set_faults` changes them while the server runs |
 | `Stats` | What the server saw: connections, logins, how many times each article was asked for, and the bytes of the bodies it sent |
 | `DeadAddress` | An address where nothing answers, for unreachable-server tests |
 | `DiskFiller::fill(shared, dir)` | Takes the lock that keeps every other filler off the filesystem of `shared` (a directory on it, such as `/dev/shm`), then writes `filler.bin` in `dir` with the smaller of `MOST_FILLED` (768 MiB) and a quarter of the free space. `claim()` is what a job must list to be too big while the filler exists and to fit once `release()` removes it: the free space with the filler plus half of the filler. Dropping it removes the file and gives the lock back. For a test that needs a disk that cannot hold a job, with no mock: the check that holds the job is the real free-space check |
@@ -56,6 +56,7 @@ This example and the one below run as doctests (`cargo test -p fusenet-testserve
 | --- | --- |
 | `IndexerServer::start(IndexerConfig)` | Binds a free port and serves until `shutdown()`. `addr()`, `url()` and `api_url()` say where |
 | `IndexerConfig::new(key, releases)` | The key, `api_path` (default `/api`), the `caps` (default `full_caps()`: `q`, `season`, `ep` and every TV id for `tvsearch`, `imdbid` and `tmdbid` for `movie`, the standard categories, pages of 100) and the first faults |
+| `IndexerConfig { tls: true, .. }` | HTTPS with the certificate of `fixtures/nntp/tls` (for `127.0.0.1` and `localhost`), so a client that trusts `test_ca_der()` can speak to it, and links that start with `https://`. `serve-indexer --tls` does the same for a person or a script |
 | `Release` | An `Item` as the indexer lists it, plus the NZB bytes a download returns. `Release::new`, `Release::episode`, and `dated_episodes` for a run of them with dates `step_seconds` apart, so three indexers can have interleaved, dense and short date ranges |
 | `IndexerFaults` | `set_faults` swaps the whole set while the server runs; the next request sees it. See below |
 | `set_releases`, `requests()` | Replace the catalog; every request seen, with its method, path, query and a `SeenKind` (caps, a search function, the download of a guid, other) |

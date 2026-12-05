@@ -12,7 +12,7 @@ use crate::env::Env;
 use crate::error::{ConfigError, FileKind, WriteError};
 use crate::raw::parse_secrets;
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash, generate_key};
-use crate::settings::Settings;
+use crate::settings::{Settings, WebTls};
 use crate::sys;
 use crate::write::{self, Disk};
 
@@ -166,6 +166,22 @@ impl ConfigFile {
     /// config file.
     pub fn path_in_file(&self, path: &Path) -> Result<PathBuf, String> {
         in_config_dir(&self.env, &self.path, path)
+    }
+
+    /// The files of the server's own HTTPS, as paths to open: `~` is the home directory and a
+    /// relative path is relative to the config file. `None` when the file names none.
+    pub fn web_tls(&self) -> Result<Option<WebTls>, ConfigError> {
+        let Some(tls) = &self.settings.web.tls else {
+            return Ok(None);
+        };
+        let resolve = |key: &str, path: &Path| {
+            self.path_in_file(path)
+                .map_err(|reason| self.invalid("[web]", format!("`{key}`: {reason}")))
+        };
+        Ok(Some(WebTls {
+            cert_file: resolve("tls_cert_file", &tls.cert_file)?,
+            key_file: resolve("tls_key_file", &tls.key_file)?,
+        }))
     }
 
     fn invalid(&self, at: &str, reason: String) -> ConfigError {
@@ -513,6 +529,14 @@ impl ConfigFile {
                     self.path.display()
                 ));
             }
+        }
+        if let Ok(Some(tls)) = self.web_tls()
+            && readable(&tls.key_file)
+        {
+            warnings.push(format!(
+                "`tls_key_file` {} holds a private key and other users can read it; run `chmod 600` on it",
+                tls.key_file.display()
+            ));
         }
         if self.secrets_disk.is_some() && readable(&self.secrets_path) {
             warnings.push(format!(

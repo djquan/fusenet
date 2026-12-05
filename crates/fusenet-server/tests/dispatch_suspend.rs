@@ -9,6 +9,7 @@
 mod common;
 mod dispatch_kit;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -400,9 +401,9 @@ async fn a_force_job_that_has_the_slot_when_the_queue_pauses_keeps_downloading_a
 
 /// The fixture `dod2-repair` (three files and a PAR2 set), with six of the 15 articles of
 /// `alpha.bin` missing, so that its repair fetches recovery volumes after its first pass, and a
-/// file the post does not hold, which another job can be. The server answers each command after
-/// 600 ms, so the recovery fetch lasts a couple of seconds (the engine waits 5 s for a reply, not
-/// the 400 ms of its quick tuning).
+/// file the post does not hold, which another job can be. The server holds every article of the
+/// recovery volumes, so the job stays in its recovery fetch until the test calls
+/// [`end_recovery_fetch`] (the engine waits 30 s for a reply, not the 400 ms of its quick tuning).
 fn repair_rig_setup(timing: Timing) -> Setup {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/e2e/dod2-repair");
     let mut names: Vec<String> = std::fs::read_dir(&dir)
@@ -420,22 +421,43 @@ fn repair_rig_setup(timing: Timing) -> Setup {
         files,
         part_size: 10_000,
     };
-    let missing = [2, 4, 6, 8, 10, 12]
-        .map(|part| source.message_id(0, part))
-        .into();
     let mut tuning = Tuning::quick();
-    tuning.read_idle_timeout = Duration::from_secs(5);
+    tuning.read_idle_timeout = Duration::from_secs(30);
     Setup {
         faults: Faults {
-            missing,
-            latency: Some(Duration::from_millis(600)),
-            ..Faults::default()
+            hold: recovery_articles(&source),
+            ..repair_faults(&source)
         },
         tuning,
         timing,
         source: Some(source),
         ..Setup::new(&[])
     }
+}
+
+/// Six of the 15 articles of `alpha.bin` are missing.
+fn repair_faults(source: &ArticleSource) -> Faults {
+    Faults {
+        missing: [2, 4, 6, 8, 10, 12]
+            .map(|part| source.message_id(0, part))
+            .into(),
+        ..Faults::default()
+    }
+}
+
+/// Every article of the post's recovery volumes.
+fn recovery_articles(source: &ArticleSource) -> HashSet<String> {
+    (0..source.file_count())
+        .filter(|&file| source.file_name(file).unwrap().contains(".vol"))
+        .flat_map(|file| {
+            (1..=source.part_count(file).unwrap()).map(move |part| source.message_id(file, part))
+        })
+        .collect()
+}
+
+/// Lifts the server's hold on the recovery volumes, so the job's recovery fetch can end.
+fn end_recovery_fetch(rig: &Rig) {
+    rig.server.set_faults(repair_faults(&rig.source));
 }
 
 /// The NZB of the post alone: every file of the source but the extra one.
@@ -499,6 +521,7 @@ async fn a_pause_of_a_job_past_its_first_pass_is_only_committed_and_the_job_fini
         is_active(&row) && row.paused,
         "paused, and still the active job: {row:?}"
     );
+    end_recovery_fetch(&rig);
     rig.completed(&id).await;
     assert_repaired(&rig, 1);
     assert_eq!(
@@ -530,6 +553,7 @@ async fn a_higher_priority_does_not_take_the_slot_from_a_job_past_its_first_pass
         is_active(&rig.row(&id).await),
         "it is in a recovery fetch, which a suspend would throw away"
     );
+    end_recovery_fetch(&rig);
     rig.completed(&id).await;
     rig.completed(&high).await;
     assert_repaired(&rig, 1);
@@ -572,6 +596,7 @@ async fn a_force_job_under_the_global_pause_does_not_suspend_a_job_past_its_firs
         "the Force job waits behind it"
     );
     rig.dispatcher.resume_all().await.unwrap();
+    end_recovery_fetch(&rig);
     rig.completed(&id).await;
     rig.completed(&force).await;
     assert_repaired(&rig, 1);

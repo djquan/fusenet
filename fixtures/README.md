@@ -5,8 +5,9 @@ Checked-in test inputs, so tests never need `par2`, `rar` or `unrar` at run time
 ## Layout
 
 `fixtures/<crate-suffix>/<case-name>/`, one directory per case. The crate suffix
-is the crate name without `fusenet-` (`nzb`, `newznab`, `yenc`, `nntp`, `par2`, `rar`). The exception is
-`fixtures/e2e/`, which serves the post-processing in the engine crate.
+is the crate name without `fusenet-` (`nzb`, `newznab`, `yenc`, `nntp`, `par2`, `rar`). The exceptions are
+`fixtures/e2e/`, which serves the post-processing in the engine crate, and `fixtures/web/`, which serves
+`fusenet-server` and `fusenet-cli`.
 Case names are kebab-case, for example `fixtures/par2/two-files-damaged/`.
 
 ## Rule
@@ -643,3 +644,32 @@ Made with the LibreSSL 3.3.6 that ships with macOS (`/usr/bin/openssl`); OpenSSL
 same commands. The window starts in 2024 so a CI clock that is behind the generating machine's still
 accepts the files. The named-curve option matters: LibreSSL writes explicit curve parameters
 otherwise, which rustls rejects.
+
+## Web server TLS fixtures
+
+`fixtures/web/tls/` holds the certificates `fusenet serve` is given for its built-in HTTPS (`tls_cert_file`
+and `tls_key_file` under `[web]`) in the tests of `fusenet-server` and `fusenet-cli`, and that the same
+tests trust as a root. They are test material: every key is public on purpose, and nothing outside the
+test suite should ever trust the CA. The CA is not the one of `fixtures/nntp/tls/`.
+
+| File | Content |
+|---|---|
+| `ca.pem` | Self-signed test CA (`CN = fusenet web test CA`), EC P-256, `CA:TRUE, pathlen:0`, valid 2024-01-01 to 2124-01-01 |
+| `server.pem` | Server certificate signed by that CA, `CN = localhost`, SAN `DNS:localhost, DNS:fusenet.test, IP:127.0.0.1, IP:::1`, EKU `serverAuth`, same validity window |
+| `server.key` | Its private key, PKCS#8 (`BEGIN PRIVATE KEY`), EC P-256 with a named curve |
+| `server-sec1.key` | The same key in SEC1 form (`BEGIN EC PRIVATE KEY`), the form `certbot --key-type ecdsa` writes |
+| `fullchain.pem` | `server.pem` followed by `ca.pem`, the shape of a `fullchain.pem` from an ACME client |
+| `other.key` | An unrelated EC P-256 key in PKCS#8, which belongs to no certificate here, for the test of a key that does not match |
+
+The CA key is not kept: `sh fixtures/scripts/web/make-tls.sh <repo root>` makes everything again with a
+fresh CA and fresh keys, so regenerating means replacing all six files. It runs the `openssl` commands of
+`fixtures/scripts/nntp/make-tls.sh` with the CA name and the subject alternative names above, then:
+
+```sh
+openssl ec -in fixtures/web/tls/server.key -out fixtures/web/tls/server-sec1.key
+cat fixtures/web/tls/server.pem fixtures/web/tls/ca.pem > fixtures/web/tls/fullchain.pem
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -out fixtures/web/tls/other.key
+```
+
+Made with OpenSSL 3.5.5 on Linux. The window starts in 2024 so a CI clock that is behind the generating
+machine's still accepts the files.

@@ -19,6 +19,7 @@ pub mod sab;
 pub mod serve;
 pub mod sse;
 pub mod stack;
+pub mod tls;
 pub mod ui;
 
 use std::collections::BTreeMap;

@@ -25,6 +25,7 @@ pub mod retry;
 pub mod serve;
 pub mod settings;
 pub mod store;
+pub mod tls;
 pub mod watch;
 
 pub use serve::{Kind, ServeError, ServeOptions, run};

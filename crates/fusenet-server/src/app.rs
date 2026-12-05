@@ -24,7 +24,7 @@ use crate::store::Store;
 const FORWARDED_FOR: Duration = Duration::from_secs(3600);
 
 /// What the process was started with and cannot change while it runs (HP15: `listen`,
-/// `url_base`, `data_dir`).
+/// `url_base`, `data_dir`, the TLS files).
 #[derive(Debug, Clone)]
 pub struct Startup {
     /// The config file in use.
@@ -33,6 +33,8 @@ pub struct Startup {
     pub listen: SocketAddr,
     /// The base every route is nested under.
     pub url_base: UrlBase,
+    /// Whether the listener speaks TLS itself (`tls_cert_file` and `tls_key_file`).
+    pub tls: bool,
     /// The data directory: the lock, the database, the NZB files, the log.
     pub data_dir: PathBuf,
     /// When the process began to start, which `fullstatus` counts its uptime from.

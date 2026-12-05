@@ -139,6 +139,9 @@ impl Ctx {
 
     /// Whether the site is served over HTTPS, so its cookie is `Secure`.
     pub fn secure(&self) -> bool {
+        if self.app.startup().tls {
+            return true;
+        }
         if let Some(url) = &self.snap.settings.web.public_url {
             return url.is_https();
         }

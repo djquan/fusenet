@@ -1,0 +1,7 @@
+# What `docker build` needs is Cargo.toml, Cargo.lock and crates/. Everything else stays out of
+# the build context, so editing a doc or a fixture does not rebuild the image.
+**
+!Cargo.toml
+!Cargo.lock
+!crates
+crates/**/target

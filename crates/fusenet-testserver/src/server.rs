@@ -3,7 +3,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
@@ -54,7 +54,7 @@ pub(crate) struct Shared {
     pub(crate) credentials: Option<(String, String)>,
     pub(crate) acceptor: Option<TlsAcceptor>,
     pub(crate) max_connections: Option<u16>,
-    faults: RwLock<Arc<Faults>>,
+    faults: watch::Sender<Arc<Faults>>,
     stats: Mutex<Stats>,
     open: AtomicU64,
     bodies_requested: AtomicU64,
@@ -73,7 +73,7 @@ impl Shared {
             credentials: config.credentials,
             acceptor,
             max_connections: config.max_connections,
-            faults: RwLock::new(Arc::new(config.faults)),
+            faults: watch::Sender::new(Arc::new(config.faults)),
             stats: Mutex::new(Stats::default()),
             open: AtomicU64::new(0),
             bodies_requested: AtomicU64::new(0),
@@ -88,8 +88,16 @@ impl Shared {
     }
 
     pub(crate) fn faults(&self) -> Arc<Faults> {
-        let guard = self.faults.read().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&guard)
+        Arc::clone(&self.faults.borrow())
+    }
+
+    /// Waits until the faults hold `id` no more, and returns the set in force then.
+    pub(crate) async fn unheld(&self, id: &str) -> Arc<Faults> {
+        let mut changes = self.faults.subscribe();
+        match changes.wait_for(|faults| !faults.hold.contains(id)).await {
+            Ok(faults) => Arc::clone(&faults),
+            Err(_) => self.faults(),
+        }
     }
 
     pub(crate) fn record<R>(&self, update: impl FnOnce(&mut Stats) -> R) -> R {
@@ -188,14 +196,10 @@ impl TestServer {
         self.shared.open_sessions()
     }
 
-    /// Replaces the faults. Sessions that are already open see the new set on their next command.
+    /// Replaces the faults. Sessions that are already open see the new set on their next command,
+    /// and a request the old set held at once.
     pub fn set_faults(&self, faults: Faults) {
-        let mut slot = self
-            .shared
-            .faults
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = Arc::new(faults);
+        self.shared.faults.send_replace(Arc::new(faults));
     }
 
     /// Stops listening, closes every session and waits until they have finished.

@@ -9,7 +9,7 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fusenet::{JobError, JobEvent, JobState, PostProcess};
+use fusenet::{FileStage, JobError, JobEvent, JobState, PostProcess};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -358,36 +358,33 @@ fn dod2_sha256(name: &str) -> [u8; 32] {
     )
 }
 
-async fn until_exists(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "{} never appeared",
-            path.display()
-        );
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
-}
-
-/// Runs `case`, dod2-repair as posted or obfuscated, slowly enough that the files after
-/// alpha.bin are still on their way when alpha.bin is finished as `posted_as`, and flips a byte
-/// of it then, behind the engine's back. With `keep_time` the file keeps its modification time.
+/// Runs `case`, dod2-repair as posted or obfuscated, with the server holding the first article
+/// of the file fetched after alpha.bin, so the job is still downloading when alpha.bin is
+/// finished as `posted_as`, and puts a copy of it with one byte flipped in its place then, behind
+/// the engine's back, before it lifts the hold. The server is slow, so the pool hashes most
+/// slices while they arrive. Finished means the job lists the file as done: by then the writer
+/// has moved it into place and taken its length and modification time. With `keep_time` the
+/// copy keeps that modification time.
+///
+/// The copy is renamed over the file rather than the file changed: when the job lists the file
+/// as done the pool may still be reading its last slices back through the writer's handle, and
+/// a byte flipped in that file could land in its hashes. The handle keeps the bytes the download
+/// wrote, so only a read of the path sees the flip.
 async fn alpha_changed_after_its_download(
     case: &str,
     posted_as: &str,
     keep_time: bool,
 ) -> (Rig, fusenet::JobReport) {
-    let rig = Rig::start(
-        fixture(case, &[]),
-        Faults {
-            slow_bytes_per_sec: Some(200_000),
-            ..Faults::default()
-        },
-        false,
-        1,
-    )
-    .await;
+    let source = fixture(case, &[]);
+    let alpha_file = (0..source.file_count())
+        .find(|&file| source.file_name(file) == Some(posted_as))
+        .unwrap();
+    let held = Faults {
+        hold: [source.message_id(alpha_file + 1, 1)].into(),
+        slow_bytes_per_sec: Some(200_000),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, held, false, 1).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::Repair))
@@ -399,11 +396,22 @@ async fn alpha_changed_after_its_download(
         .join(handle.id().to_string())
         .join("files")
         .join(posted_as);
-    until_exists(&alpha).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !handle
+        .files()
+        .await
+        .unwrap()
+        .iter()
+        .any(|file| file.name == posted_as && file.stage == FileStage::Done)
+    {
+        assert!(Instant::now() < deadline, "{posted_as} never finished");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     let modified = std::fs::metadata(&alpha).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(&alpha).unwrap();
     bytes[77_777] ^= 0x5a;
-    std::fs::write(&alpha, bytes).unwrap();
+    let copy = rig.scratch.work().join(format!("{posted_as}.changed"));
+    std::fs::write(&copy, bytes).unwrap();
     let time = if keep_time {
         modified
     } else {
@@ -411,10 +419,12 @@ async fn alpha_changed_after_its_download(
     };
     std::fs::File::options()
         .write(true)
-        .open(&alpha)
+        .open(&copy)
         .unwrap()
         .set_modified(time)
         .unwrap();
+    std::fs::rename(&copy, &alpha).unwrap();
+    rig.server.set_faults(Faults::default());
     let report = patiently(handle.wait()).await.unwrap();
     (rig, report)
 }

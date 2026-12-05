@@ -90,6 +90,7 @@ run unrepairable.sh FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" -- --slow 2000
 run config-check.sh
 run config-check-auth.sh -- --backup --auth-fail
 run serve-auth.sh -- --serve
+run serve-https.sh -- --serve
 run serve-add.sh -- --serve --serve-news
 run serve-watch.sh -- --serve --serve-news
 run serve-dupes.sh -- --serve --serve-news

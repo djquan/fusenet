@@ -23,7 +23,8 @@ The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs]
 flowchart TB
   p["config path rule"] --> l["lock the data dir"]
   l --> c["open the config, or make it with its keys"]
-  c --> s["open the store, sweep nzb/tmp"]
+  c --> t["read the certificate and key, if the config names them"]
+  t --> s["open the store, sweep nzb/tmp"]
   s --> b["bind the listener"]
   b --> m["begin the run: boot_id, clean_exit 0, the power-loss marker"]
   m --> live["live settings, engine if a server is enabled"]
@@ -48,12 +49,13 @@ flowchart TB
 | `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
 | `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check and the CSRF gate), the answer of each route of the table, the pages with no visitor (askama templates in `templates/`), the request log |
 | `http/ui/`, `static/`, `templates/` | [The UI](#the-ui): the assets (row 12), the shell, the pages, the Queue page and its buttons, the live hub and the stream (`/native/v1/events`) |
-| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, and the blocking request that tells a running server to reload. It goes to the address the server recorded in `fusenet.lock` while its pid is alive, else to the file's `listen` |
+| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, `fusenet health`, and the blocking requests they make of a running server: `ask_to_reload` and `ping`. They go to the address the server recorded in `fusenet.lock` while its pid is alive, else to the file's `listen`, over TLS to a server that has its own certificate |
+| `tls.rs` | The server's own HTTPS: `acceptor` reads `tls_cert_file` and `tls_key_file`, and `TlsListener` gives the accept loop connections whose handshake runs in their own tasks ([HTTPS](#https)) |
 | `crash.rs` | `crash_point!`, from the `crash-points` feature |
 
 Decisions the plan left open:
 
-- **Live apply.** `[web]` keys, `password_hash`, `auth`, `allowed_hosts`, `trusted_proxies`, `local_networks` and `auth_header` apply at once, because each request reads the `Live` snapshot (an `RwLock<Arc<Snapshot>>`). `listen`, `url_base` and `data_dir` apply after a restart, as HP15 says, so the router keeps the `url_base` it was built with. The first enabled `[[server]]` builds the engine into the slot. After that, `rate_limit` reaches the engine at once (`Engine::set_rate_limit`, which the running job follows within two seconds), and a change to the enabled servers, their logins included, goes to `Engine::set_servers`, which the next job takes while the running one keeps its list. A queue held for the servers is probed at once with the new list (`EngineSlot::servers_changed`), not at its next probe. `work_dir` is the one setting the engine fixes at `new`: a file that names another directory is saved and `Live::restart_pending` is true (`/native/v1/status` shows it) until the file names the directory the engine works in. Servers the engine refuses (none enabled, a CA file it cannot read) are saved too, with the old list in force, the reason in `engine.error` of the status, and `restart_pending` true until the file is right.
+- **Live apply.** `[web]` keys, `password_hash`, `auth`, `allowed_hosts`, `trusted_proxies`, `local_networks` and `auth_header` apply at once, because each request reads the `Live` snapshot (an `RwLock<Arc<Snapshot>>`). `listen`, `url_base`, `data_dir` and the TLS files apply after a restart, as HP15 says, so the router keeps the `url_base` it was built with. The first enabled `[[server]]` builds the engine into the slot. After that, `rate_limit` reaches the engine at once (`Engine::set_rate_limit`, which the running job follows within two seconds), and a change to the enabled servers, their logins included, goes to `Engine::set_servers`, which the next job takes while the running one keeps its list. A queue held for the servers is probed at once with the new list (`EngineSlot::servers_changed`), not at its next probe. `work_dir` is the one setting the engine fixes at `new`: a file that names another directory is saved and `Live::restart_pending` is true (`/native/v1/status` shows it) until the file names the directory the engine works in. Servers the engine refuses (none enabled, a CA file it cannot read) are saved too, with the old list in force, the reason in `engine.error` of the status, and `restart_pending` true until the file is right.
 - **No password, `auth = external`.** A request through a trusted proxy that names a user in `auth_header` reaches the UI with no password set. Every other request goes to `/setup`.
 - **Setup.** The news server is optional on the page (an empty host saves none). A config file that cannot be replaced still takes the password, in `secrets.toml`; the server and folders are then not saved, and a log line and a `warning` row say so.
 - **A Host with a dot.** The machine's name is the kernel's hostname (`/proc/sys/kernel/hostname`) and `$HOSTNAME`. A fully qualified name the kernel does not know goes in `allowed_hosts`.
@@ -82,12 +84,22 @@ Row 4, an `/api` request with parameters and no `mode` and no `t`, is `Route::Sa
 | Item | Role |
 | --- | --- |
 | `http::accept::serve(acceptor, service, limits, exempt, shutdown)` | The accept loop of HP8. Closes a connection that idles 60 s, takes 10 s over a request head, or is the 33rd from its address; at 256 connections it closes the idlest one with no request in flight from the busiest address. Stops listening when `shutdown` resolves, and lets requests in flight finish |
-| `Acceptor`, `Serve` | The loop is generic over where connections come from (a `TcpListener`, or a test's wrapper) and over what answers them. `Serve::serve` gets the peer's address, which no header can carry |
+| `tls::TlsListener`, `tls::acceptor(cert_file, key_file)` | The server's own HTTPS. `TlsListener` wraps an `Acceptor` and gives the loop a connection whose handshake has not run: it runs inside the connection's task, on its first read or write, under a 10 s clock, so a client that says nothing holds a slot of its address's cap but never the accept loop. `acceptor` reads the PEM files and refuses with a `TlsError` that names the setting and the path (no file, no certificate, no key, a key of another certificate). It offers `http/1.1` only, so a browser that offers `h2` first is answered in HTTP/1.1 |
+  c --> t["read the certificate and key, if the config names them"]
+  t --> s["open the store, sweep nzb/tmp"] `Serve::serve` gets the peer's address, which no header can carry |
 | `http::router::Router::new(config, credentials, handlers)` | The dispatch table over `Serve`. `RouterConfig` holds the `fusenet_config::UrlBase`, the directory file parts stream to, and `BodyLimits` |
 | `Handlers::handle(route, routed)` | The one entry point behind the router. A `Route` is a row of the table (`Sab`, `Aggregate`, `Download(IndexerId)`, `ProwlarrV1`, `Ui`, ...); a `Routed` holds the peer, the request head, the merged `Params`, what the caller `Presented`, the staged `files` and the unread `body`. `Unimplemented` answers every route with a 404, until the real handlers replace it |
 | `Credentials::level(key, source)` | The router's only question to auth: is this key valid where it was shown, and at what `KeyLevel` (`Full`, `Nzb`, `Feed`) |
 | `fusenet_config::UrlBase` | Validates `url_base`. Its reserved names are `RESERVED_URL_BASES`, and a test holds that list to the first segments of the router's table |
 | `http::body::ApiReader`, `StagedFile` | The body rule. A file part streams to a file of mode 0600 in the upload directory, synced, and is removed when its `StagedFile` drops unless a handler calls `keep` |
+
+### HTTPS
+
+With `tls_cert_file` and `tls_key_file` under `[web]`, `fusenet serve` answers HTTPS on its listen address and does not answer cleartext there. The plan's default stays a reverse proxy in front of plain HTTP ([Q27](../../docs/web-server/plan.md#other-questions)); this is for a server that is reached directly. The files are read at start, before the store opens, so a pair that cannot be used stops the start with exit code 2 and no database made. A key that other users can read earns a warning. A new certificate (an ACME renewal) takes a restart.
+
+- **The session cookie is `Secure`** and the first-run line names an `https://` address, because `Startup::tls` is set. A proxy in front that sets `X-Forwarded-Proto` still decides it when the server has no certificate of its own.
+- **`fusenet auth` trusts one certificate.** They reach the server on the loopback address, which the certificate is not for, so they accept exactly the first certificate of `tls_cert_file` and verify the handshake's signature against it (`reload::Pinned`), and no other.
+- **The accept loop does not change.** The per-address cap, the total cap, the eviction and the clocks of HP8 count a TLS connection from its TCP connect, as before.
 
 The router answers one thing itself, `GET /ping`. Everything else goes to `Handlers::handle`, row 4 (`Route::SabNoMode`) included.
 
@@ -108,6 +120,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 `cargo test -p fusenet-server` runs everything. The tests use real sockets and no mocks; some need Linux loopback's whole `127.0.0.0/8`, and `a_poll_gets_through_a_flood_of_idle_sockets` needs `ulimit -n` of at least 8,512.
 
 - `tests/accept.rs` drives the accept loop with a test service: the two clocks, the per-address cap and the exemption, who is evicted at the total cap, a head over the limit, a failing accept, a stop, and HP8's flood of 2,000 idle sockets with a poll behind them.
+- `tests/tls.rs` runs the accept loop over `TlsListener` with the certificates of `fixtures/web/tls`: a silent connection neither holds up the next client nor outlives its handshake clock, it counts against its address's cap, a cleartext request is not answered in HTTP, a client that trusts another CA refuses the server, `fusenet auth`'s pinned client trusts the file's certificate and no other, and each way the files can be wrong has its own `TlsError`.
 - `tests/routes.rs` pins every row of the table and the order they match in, with no base, with a base, and with a base a proxy strips. It routes the 150 recorded SABnzbd requests and the 19 entries of the client request corpus (`tests/client-requests/`, each with a citation from the client's source).
 - `tests/body.rs` pushes 50 MiB bodies of every shape through the rule and checks the answer, the bytes the server read from the socket (under 128 KiB when it refuses), and that no staged file is left. It also covers where a key has to be, the four slots, and the stall clock.
 - `tests/memory.rs` reads the peak resident set: a 50 MiB file part streams in a few MiB, an endless part header is not held, and with the pre-key cap off it is.

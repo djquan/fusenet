@@ -28,7 +28,7 @@ pub struct ConfigArg {
     /// `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when
     /// `XDG_CONFIG_HOME` is not set. A file that does not exist is made, with its keys.
     #[arg(long)]
-    config: Option<PathBuf>,
+    pub(crate) config: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

@@ -1,0 +1,82 @@
+# Packaging `fusenet serve`
+
+Three ways to run the server, and the tests that run each. The text for a user is in the root [README](../README.md#running-fusenet-serve); this file says what is in the files and what was shown to work.
+
+| Path | What it is |
+| --- | --- |
+| [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore) | A multi-stage build: the pinned toolchain compiles a release `fusenet`, and the image is distroless `cc-debian12` plus that binary |
+| [`systemd/fusenet.service`](systemd/fusenet.service), [`systemd/sysusers.conf`](systemd/sysusers.conf) | A hardened unit and the user it runs as |
+| [`systemd/test-unit.sh`](systemd/test-unit.sh) | Runs the unit's settings on a real post, as root |
+| [`unraid/fusenet.xml`](unraid/fusenet.xml) | A template for Unraid's Docker tab, for the same image |
+| [`test-image.sh`](test-image.sh) | Builds the image and runs it four ways |
+
+## The image
+
+```text
+rust:1.100.1-bookworm  ──cargo build --release -p fusenet-cli──►  /usr/local/bin/fusenet (stripped)
+gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
+```
+
+- **Size.** 65.3 MB as `docker image ls` lists it, 17.8 MB as the registry would send it (`docker save`). The distroless base is 37.2 MB of that.
+- **What is in it.** glibc, libgcc, the CA bundle (`/etc/ssl/certs/ca-certificates.crt`, which `rustls-platform-verifier` reads, for HTTPS indexers and for TLS news servers that have no `ca_file`), the user `nonroot` (65532), and `fusenet`. No shell, no `curl`, no package manager.
+- **How it starts.** `ENTRYPOINT ["fusenet"]`, `CMD ["serve"]`, `FUSENET_CONFIG=/config/config.toml`, `VOLUME /config`, `EXPOSE 7272`, `USER 65532:65532`. With no config file, the first run makes `/config/config.toml`, its keys and the default categories, and listens on `0.0.0.0:7272`. Arguments after the image name go to `fusenet`, so `docker run fusenet serve --listen 127.0.0.1:9000` and `docker run fusenet auth rotate-key` work.
+- **Health check.** `HEALTHCHECK CMD ["fusenet", "health"]` every 30 s. With no shell there is nothing to run `curl` in, so `fusenet health` reads the config file, asks the server for `/ping`, and for a server with its own certificate trusts that certificate. It exits 0 only on a 200.
+- **Build arguments.** `RUST_VERSION` (default 1.100.1, which `test-image.sh` checks against `rust-toolchain.toml`) and `CARGO_BUILD_JOBS`. The build does not use BuildKit, so it works with the classic builder and with `buildx`. It takes 2 min 26 s from nothing on four pinned cores of the Framework 13 (`docker build --no-cache --cpuset-cpus 0-3 --build-arg CARGO_BUILD_JOBS=4 .`, with other builds running on the machine), plus the first pull of the 2.2 GB Rust image.
+- **Files and users.** `/config` is owned by 65532 and mode 0755, because `COPY` makes its destination directory with that mode whatever the source's. Everything the server writes inside it is 0600, and its directories 0700 (`logs/`, `nzb/`). A bind mount takes the host folder's owner and mode instead, so run the container as that owner (`--user "$(id -u):$(id -g)"`) or `chown` the folder to 65532.
+- **Open files.** Docker 29 starts a container with a soft limit of 1,024 files. `--ulimit nofile=65536:65536` removes the server's warning about it (the Unraid template and the Compose example set it).
+- **Stopping.** `docker stop` sends SIGTERM. The server stops listening, stops dispatching, gives the engine 8 s and the followers 5 s, writes the clean-exit flag and exits 0, inside Docker's 10 s.
+
+### What `test-image.sh` shows
+
+`packaging/test-image.sh [--no-build] [--offline]` needs Docker, `cargo` (it builds `fusenet-testserver`'s `serve` and `serve-indexer` examples on the host), `curl`, `jq` and `tar`. On the Framework 13 it takes 3 to 5 minutes with a build (130 s on a quiet machine, 263 s while other builds ran, then about 100 s of checks) and about 100 s with `--no-build`. It prints one `PASS` or `FAIL` line for each of 34 checks and ends with `RESULT: pass`.
+
+| Run | Set up | What it shows |
+| --- | --- | --- |
+| A, first run | A named volume, no config file, a published port | The container turns healthy by the image's own `HEALTHCHECK`; it runs as 65532; it made `/config/config.toml` (mode 0600, owned by 65532) with the three keys, and printed a setup token and a first-run line; `/ping` answers and `/` goes to `/setup`; `docker exec` runs `fusenet health` by hand; the image holds over 100 public roots; `docker stop` ends it with exit 0 and a `stopped` line; after `docker start` the volume still holds the config, and it was made once |
+| B, TLS NNTP and an HTTPS indexer | The host network, the caller's user, a config that names a news server (`fusenet-testserver serve --tls`, with its CA as `ca_file`) and an indexer (`serve-indexer --tls`, whose CA reaches the container through `SSL_CERT_FILE`) | A search through the HTTPS indexer returns its 3 releases; the grab of one fetches its NZB over HTTPS and the articles over TLS NNTP with a login; the job completes and the file has the SHA-256 the news server was made from; the indexer's and the news server's own logs show the requests |
+| C, public HTTPS | The same image, no `SSL_CERT_FILE`, two indexers | `https://example.com` is answered and its certificate verified by the image's own CA bundle (the server says `No such item`, the 404, not `The indexer is not answering`, which is what a certificate it cannot verify earns). The control: the fake indexer, signed by a CA the image does not hold, is `not answering`. Skipped by `--offline` |
+| D, built-in HTTPS | `tls_cert_file` and `tls_key_file` from `fixtures/web/tls` | The container turns healthy, so `fusenet health` reached the server through its certificate; `curl` trusting only the fixture CA gets `/ping` over HTTPS; a cleartext request gets no HTTP answer; the log says it serves HTTPS |
+
+### Why there is no CI job
+
+`.github/workflows/ci.yml` runs on every push and every pull request, and each of its jobs takes a few minutes. This one would not: the image build is 2.5 min on four fast cores here and would be longer on a runner's four slower ones (**inferred**, not measured there), with the pull of the Rust image, the build of the test servers and the four runs after it. The tests it adds beyond `cargo test` (the image's `HEALTHCHECK`, the CA bundle, a non-root volume, the stop) change only when the Dockerfile does. Run it by hand when the Dockerfile or `fusenet health` changes. A job that runs only for a change to `Dockerfile`, `packaging/**` or `crates/fusenet-cli/src/health.rs` is the way to add it if the operator wants one.
+
+## Unraid
+
+[`unraid/fusenet.xml`](unraid/fusenet.xml) is a Community Applications style template (`<Container version="2">`) with the WebUI port 7272, `/config` at `/mnt/user/appdata/fusenet`, `/downloads` at `/mnt/user/downloads`, and `ExtraParams` of `--user 99:100 --ulimit nofile=65536:65536`. The plan says the template uses the Docker image unchanged, and it does. It sets no environment variable.
+
+- **`--user 99:100`** is `nobody:users`, who owns Unraid's shares and what the other containers write, so Sonarr and Radarr can import what fusenet finishes and the appdata folder needs no `chown`. The image's own user (65532) would own files that nothing else on the server can change.
+- **No console.** The image has no shell, so the container's Console button has nothing to run. `docker exec -i fusenet fusenet auth set-password` runs a command with no shell, with the password on standard input.
+- **The image name** `ghcr.io/djquan/fusenet:latest` is where the repository's owner would publish it. Nothing publishes it yet, so the template does not install until it exists; `docker build -t fusenet .` on the server and the **Repository** `fusenet` work now.
+- **Appdata on the array** is slower for the database than a cache pool (**inferred**). `/mnt/cache/appdata/fusenet` is the faster path, and the same container uses it.
+- **Not run here.** There is no Unraid server to try the template on. It is checked as XML, and its image, paths, user and ulimit are what run A, B and D use.
+
+## systemd
+
+[`systemd/fusenet.service`](systemd/fusenet.service) runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet` (made by `sysusers.conf`). `StateDirectory=fusenet` creates `/var/lib/fusenet` (mode 0700, owned by that user), which is also the data directory, so the config writer can replace `config.toml` under `ProtectSystem=strict`.
+
+| Setting | Why |
+| --- | --- |
+| `LimitNOFILE=65536` | The server keeps up to 256 connections and a job's articles open, and warns below 4,096 |
+| `TimeoutStopSec=30` | A stop is graceful and takes at most about 13 s |
+| `ExecReload=/bin/kill -HUP $MAINPID` | `systemctl reload` reads the config file again, as SIGHUP does |
+| `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp`, `PrivateDevices` | The server writes only to its state directory and its downloads folders |
+| `ReadWritePaths=-/srv/downloads` | Where a download may be written. The `-` lets the unit start when the folder does not exist. Edit it, or set it in a drop-in |
+| `NoNewPrivileges`, `CapabilityBoundingSet=`, `RestrictSUIDSGID`, `LockPersonality`, `RestrictRealtime`, `RestrictNamespaces`, `RemoveIPC`, `SystemCallArchitectures=native` | Nothing the server does needs them |
+| `ProtectKernel*`, `ProtectControlGroups`, `ProtectClock`, `ProtectHostname` | The server reads `/proc/sys/kernel/hostname` and `boot_id`, which `ProtectKernelTunables` leaves readable |
+| `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX` | `AF_UNIX` is for the system resolver |
+| `SystemCallFilter=@system-service`, `SystemCallErrorNumber=EPERM` | The standard set for a service |
+
+Left out on purpose: `MemoryDenyWriteExecute` and a narrower `SystemCallFilter`, because the post-processing scripts of a later milestone run as children of the server and inherit both. `ProcSubset=pid` is out too, because it hides `/proc/sys`, which the Host check reads. `systemd-analyze security` rates the unit 1.7 OK (offline; the remaining exposure is the network, which a downloader needs).
+
+`systemd/test-unit.sh` (as root, with the binaries built) runs the unit's 25 settings from the file as a transient service with a dynamic user, and shows: the first run on an empty state directory (config mode 0600, directory 0700, no open-file warning), a SIGTERM that logs `stopped`, a start on a config that names a news server, a 3 MB post that downloads and completes with the news server's SHA-256, a SIGHUP that reloads, and a stop. It changes nothing that it does not remove: a directory under `/opt` and the state directory. It ran green on this machine (systemd 259). It does not test the `User=fusenet` line (a dynamic user stands in), the `ExecStart` path, or `sysusers.conf`; `systemd-analyze verify` accepts the file.
+
+To listen on a port under 1024, such as 443 for the built-in HTTPS, a drop-in adds `AmbientCapabilities=CAP_NET_BIND_SERVICE` and `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`.
+
+## Decisions the plan left open
+
+- **Where the Dockerfile lives.** At the repository root, with a `.dockerignore` that admits only `Cargo.toml`, `Cargo.lock` and `crates/`, so an edit to a document or a fixture does not rebuild the image. `docker build .` is then the whole instruction.
+- **The base image.** `gcr.io/distroless/cc-debian12:nonroot`, not `static`: the binary links glibc and `libgcc`. The plan defers musl builds "if the glibc image meets the budgets".
+- **The health check** is a subcommand of the binary, `fusenet health`, because a distroless image has nothing else to run. It is not hidden: it is in `fusenet --help`.
+- **The registry.** None is chosen. The template and the README name `ghcr.io/djquan/fusenet` as the place; nothing is pushed.
+- **No CI job** for the image test, for the reason above.
