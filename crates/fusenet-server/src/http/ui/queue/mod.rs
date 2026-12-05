@@ -15,7 +15,7 @@ pub mod model;
 pub mod view;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Response, StatusCode};
+use axum::http::{Response, StatusCode};
 
 use super::{Chrome, Visit};
 use crate::add::Wanted;
@@ -226,18 +226,12 @@ async fn add(visit: &Visit, link: &str) -> Response<Body> {
         .url(&visit.snap, link, &Wanted::default(), Credential::Full)
         .await
     {
-        Ok(_) if visit.htmx => {
-            let mut response = reply::html(
-                StatusCode::OK,
-                render(&view::Added {
-                    message: "Added. The job appears in the queue in a moment.",
-                }),
-            );
-            response
-                .headers_mut()
-                .insert("hx-trigger", HeaderValue::from_static("fusenet:added"));
-            response
-        }
+        Ok(_) if visit.htmx => reply::html(
+            StatusCode::OK,
+            render(&view::Added {
+                message: "Added. The job appears in the queue in a moment.",
+            }),
+        ),
         Ok(_) => back(visit),
         Err(error) => failed(&error),
     }

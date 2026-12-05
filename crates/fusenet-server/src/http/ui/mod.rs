@@ -100,16 +100,29 @@ fn signed_out(ctx: &Ctx) -> Response<Body> {
     reply::redirect(&to)
 }
 
+/// A button of a page, as the path it posts to names it. A page lane adds a variant, the arm of
+/// [`button`] that parses its paths, and the arm of [`post`] that runs it.
+enum Button {
+    Queue(queue::Action),
+}
+
+fn button(path: &str) -> Option<Button> {
+    queue::parse(path).map(Button::Queue)
+}
+
 /// A button: the gate (the same site, the visitor's token), then what the button asks.
 async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
-    let Some(action) = queue::parse(ctx.request.path()) else {
+    let Some(button) = button(ctx.request.path()) else {
         return reply::text(StatusCode::NOT_FOUND, "not found");
     };
     let fields = match ctx.guarded_post(&entry).await {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
-    queue::run(&Visit::of(&ctx), action, &fields).await
+    let visit = Visit::of(&ctx);
+    match button {
+        Button::Queue(action) => queue::run(&visit, action, &fields).await,
+    }
 }
 
 async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
