@@ -359,6 +359,7 @@ impl JobRow {
             added: now,
             first_submit: None,
             archived: false,
+            label: None,
             phase,
             ..self.clone()
         })

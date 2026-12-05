@@ -56,6 +56,7 @@ fn row(n: u32, state: QueueState) -> JobRow {
             },
             state,
         },
+        label: None,
     }
 }
 

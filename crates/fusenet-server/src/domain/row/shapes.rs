@@ -88,6 +88,7 @@ pub(crate) fn job(n: u32, phase: Phase) -> JobRow {
         first_submit: None,
         archived: false,
         phase,
+        label: None,
     }
 }
 

@@ -126,6 +126,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             files_total: 1,
             added: Timestamp::now(),
             nzb,
+            dupes: fusenet_config::NoDupes::Off,
         })
         .await
         .unwrap();

@@ -361,7 +361,9 @@ impl World {
             .await;
         finished(&self.serve, &from_url, "Completed").await;
         self.ids.insert("vjooqceu".into(), from_url);
-        let dup = self.add_post("Dup.Test", "").await;
+        // The newest row of the history, which `limit=1` shows: an episode, as the recording's
+        // was, so that its series key is a string there and here.
+        let dup = self.add_post("Show.S01E01.720p", "").await;
         finished(&self.serve, &dup, "Completed").await;
         let archived = self
             .add_link("/Show.S01E01.720p.nzb", "Archived.Job", "&cat=tv")

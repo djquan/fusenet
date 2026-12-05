@@ -303,6 +303,7 @@ impl Grabber {
             target,
             bytes_total: facts.bytes_total,
             files_total: facts.files_total,
+            dupes: snap.settings.downloads.no_dupes,
         };
         match self.inner.store.fetched(&row.nzo_id, fetch).await {
             Ok(_) => self.inner.wake.wake(),

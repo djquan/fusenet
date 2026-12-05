@@ -70,6 +70,7 @@ fn row(n: u32, priority: Priority, position: i64, state: QueueState) -> JobRow {
             },
             state,
         },
+        label: None,
     }
 }
 

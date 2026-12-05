@@ -15,7 +15,7 @@ use super::name::{
 use super::{Parses, Wake};
 use crate::domain::{Credential, FetchUrl, NzoId, ReleaseLink, Source, Target, Timestamp};
 use crate::settings::{Live, Snapshot};
-use crate::store::{NewGrab, NewJob, Store, StoreError};
+use crate::store::{Added, NewGrab, NewJob, Store, StoreError};
 
 /// Why a job was not added.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +24,10 @@ pub enum AddError {
     /// false and no ids, and so does the API.
     #[error("{0}")]
     Invalid(#[from] IntakeError),
+    /// `no_dupes` is `discard` and the NZB is a duplicate of a job that completed. Nothing was
+    /// added, and SABnzbd answers as it does for a file that is no NZB.
+    #[error("a duplicate of a job that completed, discarded")]
+    Duplicate,
     /// The store could not take the job, or could not make it an id.
     #[error("the job could not be stored: {0}")]
     Store(#[from] StoreError),
@@ -125,10 +129,13 @@ impl Adder {
             bytes_total: facts.bytes_total,
             files_total: facts.files_total,
             added: Timestamp::now(),
+            dupes: snap.settings.downloads.no_dupes,
             nzb: staged,
         };
         let id = job.nzo_id.clone();
-        self.store.add_job(job).await?;
+        if self.store.add_job(job).await? == Added::Discarded {
+            return Err(AddError::Duplicate);
+        }
         self.link_release(snap, &id, content).await;
         self.wake.wake();
         Ok(id)

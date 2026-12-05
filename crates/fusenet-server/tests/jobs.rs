@@ -107,6 +107,7 @@ async fn an_added_job_reads_back_with_everything_it_was_given_and_its_file_is_pu
                 },
                 state: QueueState::Waiting,
             },
+            label: None,
         }
     );
     assert_eq!(std::fs::read(store.nzb_path(&content)).unwrap(), bytes);
@@ -209,8 +210,8 @@ async fn adding_a_job_with_a_taken_id_is_refused_and_leaves_the_rest_of_its_batc
 
     let again = new_job(nzo(1), store.stage(nzb_bytes(100)).await.unwrap());
     let other = new_job(nzo(2), store.stage(nzb_bytes(2)).await.unwrap());
-    let mut refused: Pending<'_, Target> = Box::pin(store.add_job(again));
-    let mut accepted: Pending<'_, Target> = Box::pin(store.add_job(other));
+    let mut refused: Pending<'_, fusenet_server::store::Added> = Box::pin(store.add_job(again));
+    let mut accepted: Pending<'_, fusenet_server::store::Added> = Box::pin(store.add_job(other));
     assert!(poll_once(&mut refused).await.is_pending());
     assert!(poll_once(&mut accepted).await.is_pending());
     blocker.execute_batch("ROLLBACK").unwrap();
@@ -249,7 +250,7 @@ async fn identical_nzbs_share_one_file_whether_added_apart_or_in_one_batch() {
     let mut together = Vec::new();
     for n in [9, 10] {
         let job = new_job(nzo(n), store.stage(bytes.clone()).await.unwrap());
-        let mut pending: Pending<'_, Target> = Box::pin(store.add_job(job));
+        let mut pending: Pending<'_, fusenet_server::store::Added> = Box::pin(store.add_job(job));
         assert!(poll_once(&mut pending).await.is_pending());
         together.push(pending);
     }

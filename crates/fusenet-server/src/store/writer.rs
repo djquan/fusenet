@@ -10,11 +10,11 @@ use rusqlite::{Connection, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
 use super::files::{self, Layout};
-use super::job::{self, NewJob};
+use super::job::{self, Added, NewJob};
 use super::meta::{self, MetaKey};
 use super::session;
 use super::{DataDirLock, StagedNzb, StoreError, nzb};
-use crate::domain::{Target, Timestamp};
+use crate::domain::Timestamp;
 
 /// The most commands one transaction takes. What is queued behind a slow commit drains in a few
 /// wakes.
@@ -34,7 +34,8 @@ pub(super) enum Message {
 ///
 /// A command touches the database with one statement, so a failure leaves nothing behind. A
 /// command with several statements wraps them in a savepoint, so one failing command never undoes
-/// its neighbours in the batch. An add publishes its NZB file before the transaction opens.
+/// its neighbours in the batch: an add reads what it may duplicate, then writes the row. An add
+/// publishes its NZB file before the transaction opens.
 pub(super) enum Command {
     SetMeta {
         key: MetaKey,
@@ -47,7 +48,7 @@ pub(super) enum Command {
     },
     AddJob {
         job: Box<NewJob>,
-        reply: Reply<Target>,
+        reply: Reply<Added>,
     },
     CreateSession {
         token_hash: [u8; 32],
@@ -185,9 +186,10 @@ impl Command {
                 Settled::new(reply, meta::set(conn, key, &value))
             }
             Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
-            Self::AddJob { job, reply } => {
-                Settled::new(reply, published.and_then(|()| job::add(conn, &job)))
-            }
+            Self::AddJob { job, reply } => Settled::new(
+                reply,
+                published.and_then(|()| atomically(conn, || job::add(conn, &job))),
+            ),
             Self::CreateSession {
                 token_hash,
                 now,

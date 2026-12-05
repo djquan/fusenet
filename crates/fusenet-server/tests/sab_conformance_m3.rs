@@ -174,6 +174,7 @@ impl Rig {
                 files_total: 2,
                 added: Timestamp::now(),
                 nzb: staged,
+                dupes: fusenet_config::NoDupes::Off,
             })
             .await
             .unwrap();
@@ -310,7 +311,9 @@ impl Rig {
         self.finish(&dup_ok, None).await;
         let from_url = self.add_linked("vjooqceu", "From.Url", "tv", 7).await;
         self.finish(&from_url, None).await;
-        let dup_again = self.add("dupagain", "Dup.Test", "*", 11).await;
+        // The newest row of the history, which `limit=1` shows: an episode, as the recording's
+        // was, so that its series key is a string there and here.
+        let dup_again = self.add("dupagain", "Show.S01E01.720p", "*", 11).await;
         self.finish(&dup_again, None).await;
         let archived = self.add_linked("archive0", "Archived.Job", "*", 12).await;
         self.finish(&archived, None).await;

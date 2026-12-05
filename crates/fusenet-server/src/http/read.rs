@@ -129,6 +129,7 @@ pub(crate) mod tests {
                 files_total: 1,
                 added: Timestamp::from_secs(1_800_000_000),
                 nzb,
+                dupes: fusenet_config::NoDupes::Off,
             })
             .await
             .unwrap();

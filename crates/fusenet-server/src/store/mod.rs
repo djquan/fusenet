@@ -13,6 +13,7 @@
 //! ```
 
 mod commands;
+mod dupes;
 mod error;
 mod files;
 mod history;
@@ -45,14 +46,14 @@ pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabOrigin, GrabRecord, NZB_KEEP_SECS, NewEvent,
     NewRelease, Pruned, RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
-pub use job::{Fetch, NewGrab, NewJob};
+pub use job::{Added, Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
 pub use meta::MetaKey;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{JobRow, NzoId, Target, Timestamp};
+use crate::domain::{JobRow, NzoId, Timestamp};
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Sql, Writer};
@@ -138,13 +139,14 @@ impl Store {
             .map_err(StoreError::from)
     }
 
-    /// Adds a job to the end of its priority in the queue, and says the folder it got. The writer
-    /// renames the job's staged NZB to `nzb/<content>.nzb`, syncs `nzb/`, picks the first free
-    /// folder at or after the one the job asked for (see [`Store::retarget`]), commits the row,
-    /// and only then answers, so an answer of `Ok` means the job and its file survive a power
-    /// cut. A job whose id is taken fails with [`StoreError::DuplicateNzoId`] and leaves the rest
-    /// of its batch alone.
-    pub async fn add_job(&self, job: NewJob) -> Result<Target, StoreError> {
+    /// Adds a job to the end of its priority in the queue, and says what came of it. The writer
+    /// renames the job's staged NZB to `nzb/<content>.nzb`, syncs `nzb/`, looks for a job the new
+    /// one duplicates and applies `dupes` (HP14), picks the first free folder at or after the one
+    /// the job asked for (see [`Store::retarget`]), commits the row, and only then answers, so an
+    /// answer of `Ok` means the job and its file survive a power cut. [`Added::Discarded`] writes
+    /// no row, and its file waits for the prune. A job whose id is taken fails with
+    /// [`StoreError::DuplicateNzoId`] and leaves the rest of its batch alone.
+    pub async fn add_job(&self, job: NewJob) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
             reply,

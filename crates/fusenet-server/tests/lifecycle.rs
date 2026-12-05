@@ -70,6 +70,7 @@ impl Step {
                             target: target(500),
                             bytes_total: 1,
                             files_total: 1,
+                            dupes: fusenet_config::NoDupes::Off,
                         },
                     )
                     .await
@@ -540,6 +541,7 @@ async fn fetched_publishes_the_nzb_even_when_the_job_has_moved_and_leaves_no_sta
                 target: target(2),
                 bytes_total: 1,
                 files_total: 1,
+                dupes: fusenet_config::NoDupes::Off,
             },
         )
         .await
@@ -578,6 +580,7 @@ async fn a_fetched_nzb_whose_file_cannot_be_published_changes_nothing() {
                 target: target(1),
                 bytes_total: 1,
                 files_total: 1,
+                dupes: fusenet_config::NoDupes::Off,
             },
         )
         .await

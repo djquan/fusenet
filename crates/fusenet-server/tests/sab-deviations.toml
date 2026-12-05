@@ -13,8 +13,9 @@
 # by `sab_conformance_m3.rs` and by the running binary. The Tier 1 actions (pause, resume, the
 # queue's delete, pause, resume and priority, the history delete) are replayed by the running
 # binary alone, which has a dispatcher. The comparator reads types and key sets, never values, so
-# a recording whose point is a value, such as the duplicate policies of M5, matches by shape
-# alone.
+# a recording whose point is a value matches by shape alone here. The duplicate policies (M5)
+# are replayed once more in the order they were recorded, with the values that matter pinned in
+# `replay::pinned`, and match with no deviation.
 #
 # At M11 the XML rows leave this file.
 
