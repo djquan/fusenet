@@ -225,6 +225,20 @@ pub struct ServerCheck {
     pub elapsed: Duration,
 }
 
+/// What asking one server for one article found, from
+/// [`Engine::check_article`](crate::Engine::check_article).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ArticleCheck {
+    /// The server.
+    pub server: ServerId,
+    /// `Ok(true)`: the body arrived whole. `Ok(false)`: the server answered that it does not
+    /// have the article. `Err`: connecting, logging in or reading the body failed.
+    pub outcome: Result<bool, ServerFailure>,
+    /// How long connecting, logging in and fetching the body took, or took to fail.
+    pub elapsed: Duration,
+}
+
 /// What the buffers articles pass through on their way to disk cost, to show that the download
 /// reuses its memory: each connection has a few small ones, whatever the size of its articles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

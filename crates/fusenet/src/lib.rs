@@ -57,8 +57,8 @@ pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
 pub use job::{EventReceiver, JobControl, JobHandle};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
-    ArchiveFormat, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive, RepairReport,
-    ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,
+    ArchiveFormat, ArticleCheck, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive,
+    RepairReport, ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,
 };
 pub use state::{IllegalTransition, JobState};
 pub use text::human_size;

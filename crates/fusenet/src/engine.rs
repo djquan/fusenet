@@ -5,9 +5,9 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use fusenet_nntp::{Connector, ServerAddr, Timeouts};
+use fusenet_nntp::{ArticleId, BodyError, Connector, DiscardBody, ErrorKind, ServerAddr, Timeouts};
 use fusenet_nzb::Nzb;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 use crate::config::{ByteRate, Config, ConfigError};
 use crate::connection::failure_from;
 use crate::error::{DiscardError, SubmitError};
-use crate::events::{JobEvent, JobWarning, Progress};
+use crate::events::{JobEvent, JobWarning, Progress, ServerFailure};
 use crate::ids::{JobId, ServerId};
 use crate::job::{JobControl, JobHandle};
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
@@ -23,7 +23,7 @@ use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
-use crate::report::{JobReport, OutputFile, ServerCheck, StageTimings};
+use crate::report::{ArticleCheck, JobReport, OutputFile, ServerCheck, StageTimings};
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::ServerRuntime;
@@ -437,6 +437,48 @@ impl Engine {
         found
     }
 
+    /// Connects to every configured server at once, logs in, and fetches one article's body,
+    /// which it throws away. A server that lets a client in and then cannot deliver, which
+    /// [`check_servers`](Self::check_servers) does not see, fails here. Nothing is stored, and
+    /// no job is started or disturbed: the check opens connections of its own, with the job's
+    /// credentials and timeouts, and a body that takes longer than
+    /// [`Tuning::article_deadline_floor`] is a failure.
+    ///
+    /// `message_id` is the id as the NZB gives it, without the angle brackets. An id that
+    /// cannot be sent to a server, because it is empty, longer than 248 bytes, or holds a
+    /// space, a control character, a non-ASCII character or a bracket, is asked of no server,
+    /// and the result is empty. An engine always has a server, so an empty result means that.
+    ///
+    /// The results are in the order of the configuration.
+    pub async fn check_article(&self, message_id: &str) -> Vec<ArticleCheck> {
+        let Some(article) = ArticleId::parse(message_id) else {
+            return Vec::new();
+        };
+        let deadline = self.inner.tuning.article_deadline_floor;
+        let mut checks = JoinSet::new();
+        for server in &self.inner.servers {
+            let (id, connector, article) =
+                (server.id, Arc::clone(&server.connector), article.clone());
+            checks.spawn(async move {
+                let started = Instant::now();
+                let outcome = fetch_body(&connector, &article, deadline).await;
+                ArticleCheck {
+                    server: id,
+                    outcome,
+                    elapsed: started.elapsed(),
+                }
+            });
+        }
+        let mut found = Vec::with_capacity(self.inner.servers.len());
+        while let Some(done) = checks.join_next().await {
+            if let Ok(check) = done {
+                found.push(check);
+            }
+        }
+        found.sort_by_key(|check| check.server);
+        found
+    }
+
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
@@ -445,6 +487,37 @@ impl Engine {
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
         while tasks.join_next().await.is_some() {}
     }
+}
+
+/// Asks the server for the article's body on a connection of its own and throws it away.
+/// `Ok(true)` if it arrived whole within `deadline`, `Ok(false)` if the server does not have it.
+async fn fetch_body(
+    connector: &Connector,
+    article: &ArticleId,
+    deadline: Duration,
+) -> Result<bool, ServerFailure> {
+    let mut connection = connector
+        .connect()
+        .await
+        .map_err(|error| failure_from(&error))?;
+    let fetched = tokio::time::timeout(
+        deadline,
+        connection.body(article, None, &mut DiscardBody::new()),
+    )
+    .await;
+    let outcome = match fetched {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(BodyError::Nntp(error))) if error.kind == ErrorKind::ArticleMissing => Ok(false),
+        Ok(Err(BodyError::Nntp(error))) => Err(failure_from(&error)),
+        Ok(Err(BodyError::Sink(never))) => match never {},
+        Err(_) => Err(ServerFailure::Unreachable(format!(
+            "the article took longer than {deadline:?}"
+        ))),
+    };
+    if outcome.is_ok() {
+        let _ = connection.quit().await;
+    }
+    outcome
 }
 
 /// What opening a job's work directory needs, gathered so the blocking part owns it.
