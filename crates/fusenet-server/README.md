@@ -1,0 +1,77 @@
+# fusenet-server
+
+The server behind `fusenet serve`: one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md).
+
+## Store
+
+`src/store/` is the server's state on disk: the data-directory lock, the SQLite database, and the NZB files beside it. `src/domain/` holds the types its columns parse into: `NzoId`, `Priority`, `Pp`, `CategoryName`, `PhaseKind`, `Source`, `Target` and `Timestamp`.
+
+```mermaid
+flowchart LR
+  h["add handler"] -->|"stage: write, fsync"| tmp["nzb/tmp/&lt;random&gt;"]
+  h -->|"add_job"| ch{{"channel"}}
+  ch --> w["writer thread<br/>one connection, owns nzb/"]
+  w -->|"1 rename"| nzb["nzb/&lt;content&gt;.nzb"]
+  w -->|"2 fsync nzb/"| nzb
+  w -->|"3 BEGIN, rows, COMMIT = fsync of the WAL"| db[("fusenet.db, WAL")]
+  w -->|"4 answer"| h
+  r["queue, job, meta"] -->|"spawn_blocking"| pool["4 read-only connections"]
+  pool --> db
+```
+
+An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename, and the WAL. A burst of commands shares the last two, because the writer drains its channel into one `BEGIN IMMEDIATE` transaction per wake and answers only after `COMMIT` returned. A read never waits for the writer.
+
+### Entry points
+
+| Item | Role |
+| --- | --- |
+| `DataDirLock::acquire(dir)` | The first step of `run`. An exclusive `flock` on `<dir>/fusenet.lock` (creating `dir` at 0700), with this process's pid written in. A second opener gets `LockError::Held`, whose message names the holder's pid |
+| `Store::open(lock)` | Opens and migrates the database, sweeps `nzb/tmp/`, starts the writer thread, which keeps the lock until it stops. Blocking: call it at startup |
+| `Store::stage(bytes)` | Writes a decompressed, validated NZB to `nzb/tmp/` and syncs it. Returns a `StagedNzb` that knows its content id (`JobId`). Dropping one that was never added deletes the file |
+| `Store::add_job(NewJob)` | The writer publishes the file, syncs `nzb/`, commits the row, then answers. A taken id is `StoreError::DuplicateNzoId`: make a new `NzoId` and add again |
+| `Store::job(&NzoId)`, `Store::queue(start, limit)` | A job, and the jobs that are not finished in dispatch order (priority, then position), as `StoredJob` |
+| `Store::meta(key)`, `Store::set_meta(key, value)` | The `meta` table, by `MetaKey` (`LinkSecret`, `BootId`, `CleanExit`, `CategoriesSeeded`, `SetupTokenHash`, and the rest of the plan's keys). The doc of `MetaKey` says each value's format |
+| `Store::nzb_path(&JobId)` | Where the NZB of a job is |
+| `Store::stats()` | Transactions and commands the writer has run |
+| `Store::shutdown()` | Commits what was sent before it, closes the database, releases the lock, answers. Later writes get `StoreError::Closed` |
+
+Startup order, as the plan has it: lock, `Store::open` (creates the database at 0600, WAL, `synchronous=FULL`, `foreign_keys=ON`, `cache_size=-512`, runs the migrations, sweeps `nzb/tmp/`), then the rest.
+
+### On disk
+
+| Path | Mode | Written by |
+| --- | --- | --- |
+| `<data_dir>/fusenet.lock` | 0600 | `DataDirLock` |
+| `fusenet.db`, `fusenet.db-wal`, `fusenet.db-shm` | 0600 | the writer's connection. The database is created empty at 0600 first, because SQLite gives the other two its mode |
+| `nzb/`, `nzb/tmp/` | 0700 | `Store::open` |
+| `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |
+| `nzb/<content hex>.nzb` | 0600 | the writer thread only |
+| `backups/fusenet-v<N>-<epoch>.db` | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, synced, before a migration changes a database that holds data |
+
+Modes are converged at every open, so a directory an older run left looser is fixed. An existing `data_dir` keeps its mode, because `/config` belongs to the operator.
+
+### Changing it
+
+- **A migration.** Append a file to `src/store/migrations/` and its `include_str!` to `MIGRATIONS` in `migrate.rs`. Never edit one that has shipped. Each migration runs in its own transaction with the `user_version` bump. A database from a newer build is refused untouched.
+- **A write command.** Add a variant to `Command` in `writer.rs` with its `Reply`, an arm in `apply` and in `refuse`, and a public method on `Store` that calls `write`. A command is one statement, or its statements are wrapped in a savepoint, so one command's failure never undoes its neighbours in the batch.
+- **A read.** A function over `&Connection` in `job.rs` or `meta.rs`, called through `Readers::read`.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `src/domain/` unit tests | The `nzo_id` generator and parser (including every id in `fixtures/sabnzbd-api/`), the number and text conversions |
+| `src/store/migrate.rs` unit tests | The schema from empty, reopen changes nothing, a newer database is refused, an upgrade leaves a private backup, a failed migration undoes itself, and the `job` table's `CHECK`s refuse the states the plan rules out |
+| `tests/store.rs` | Open, restart, group commit (64 commands queued behind a busy writer commit in at most two transactions, with no sleep), reads while the writer is stuck, `shutdown`, file modes of the database |
+| `tests/jobs.rs` | Add and read back, queue order and paging, a taken id, identical content, the sweep, a cancelled request leaving no file, modes of `nzb/` |
+| `tests/lock.rs` | The lock against a second process (the test binary runs itself), a killed holder, the pid in the message |
+| `tests/store_crash.rs` | Real children killed with SIGKILL at random moments lose no acknowledged add and leave a database that recovers (about 2 s). Under `strace -f -y`, an add is acknowledged only after its three syncs. A kill test cannot see a missing fsync, so each of the two catches what the other cannot. The strace test skips with a message where `strace` is missing or may not trace |
+
+Run them with `cargo test -p fusenet-server`.
+
+### Not built yet
+
+- The `crash-points` of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety) (`after_tmp_write`, `after_nzb_rename`, `after_add_commit`) wait for `crash.rs`.
+- The hourly prune of `nzb/` and of old `release`, `indexer_event` and `warning` rows.
+- Commands for the other tables: holds and outcomes on `job`, `release`, `grab`, `session`, and so on. The schema has them all.
+- S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
