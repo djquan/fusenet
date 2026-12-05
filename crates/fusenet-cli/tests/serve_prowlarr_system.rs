@@ -9,21 +9,12 @@
 mod support;
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{Value, json};
-use support::prowlarr::{assert_shape, epoch, get, json_of, post, read};
+use serde_json::json;
+use support::prowlarr::{
+    assert_reads_need_the_full_key, assert_shape, epoch, get, json_of, now, post, read,
+};
 use support::serve::{Opts, Req, Serve, config_text};
-
-fn now() -> i64 {
-    i64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs(),
-    )
-    .unwrap()
-}
 
 async fn bare(name: &str) -> Serve {
     Serve::start(name, Opts::default()).await
@@ -220,36 +211,10 @@ mod tag {
     }
 }
 
-/// The endpoints this file covers.
-const READS: [&str; 2] = ["/api/v1/system/status", "/api/v1/tag"];
-
 #[tokio::test]
 async fn an_endpoint_answers_the_full_key_alone_and_takes_a_get_alone() {
     let serve = bare("prowlarr-system-access").await;
-    for path in READS {
-        for key in [
-            None,
-            Some("wrong".to_owned()),
-            Some(serve.key("feed_key")),
-            Some(serve.key("nzb_key")),
-        ] {
-            let mut request = Req::get(path);
-            if let Some(key) = &key {
-                request = request.header("X-Api-Key", key);
-            }
-            let response = serve.send(&request).await;
-            assert_eq!(response.status, 401, "{path} {key:?}");
-            assert!(response.body.is_empty(), "{path} {key:?}");
-        }
-        let full = serve.key("api_key");
-        let in_query = serve.get(&format!("{path}?apikey={full}")).await;
-        assert_eq!(in_query.status, 200, "{path}: {}", in_query.text());
-        let posted = post(&serve, path).await;
-        assert_eq!(posted.status, 405, "{path}: {}", posted.text());
-        assert_eq!(posted.header("allow"), Some("GET, HEAD"), "{path}");
-        let body: Value = serde_json::from_slice(&posted.body).unwrap();
-        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
-    }
+    assert_reads_need_the_full_key(&serve, &["/api/v1/system/status", "/api/v1/tag"]).await;
 }
 
 #[tokio::test]

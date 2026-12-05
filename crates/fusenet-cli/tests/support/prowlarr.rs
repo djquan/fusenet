@@ -4,6 +4,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fusenet_newznab::days_from_civil;
 use serde_json::Value;
@@ -81,4 +82,47 @@ pub fn epoch(text: &str) -> i64 {
     let second: i64 = text[17..19].parse().unwrap();
     assert!(text.ends_with('Z'), "{text}");
     days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
+}
+
+/// Seconds since the epoch, now.
+pub fn now() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// Each of `paths` is a read for the full key alone: no key, a wrong key, the feed key and the
+/// NZB key are 401 with no body, the full key in the query works as well as in the header, and
+/// a POST is 405 with `Allow: GET, HEAD`.
+pub async fn assert_reads_need_the_full_key(serve: &Serve, paths: &[&str]) {
+    for path in paths {
+        for key in [
+            None,
+            Some("wrong".to_owned()),
+            Some(serve.key("feed_key")),
+            Some(serve.key("nzb_key")),
+        ] {
+            let mut request = Req::get(path);
+            if let Some(key) = &key {
+                request = request.header("X-Api-Key", key);
+            }
+            let response = serve.send(&request).await;
+            assert_eq!(response.status, 401, "{path} {key:?}");
+            assert!(response.body.is_empty(), "{path} {key:?}");
+        }
+        let joiner = if path.contains('?') { '&' } else { '?' };
+        let in_query = serve
+            .get(&format!("{path}{joiner}apikey={}", serve.key("api_key")))
+            .await;
+        assert_eq!(in_query.status, 200, "{path}: {}", in_query.text());
+        let posted = post(serve, path).await;
+        assert_eq!(posted.status, 405, "{path}: {}", posted.text());
+        assert_eq!(posted.header("allow"), Some("GET, HEAD"), "{path}");
+        let body: Value = serde_json::from_slice(&posted.body).unwrap();
+        assert!(body["message"].as_str().is_some_and(|m| !m.is_empty()));
+    }
 }
