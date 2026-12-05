@@ -377,6 +377,9 @@ impl Engine {
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
+    ///
+    /// Connections are closed at once, without waiting for the articles in flight, so a rerun
+    /// fetches those again and nothing else that was written.
     pub async fn shutdown(self) {
         self.inner.shutdown.send_replace(true);
         let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));

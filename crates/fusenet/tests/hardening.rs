@@ -224,12 +224,12 @@ async fn a_pause_lets_the_fetches_under_way_finish_even_when_they_then_fail() {
 }
 
 #[tokio::test]
-async fn a_shutdown_says_goodbye_on_every_connection_and_keeps_the_job_resumable() {
+async fn a_shutdown_closes_every_connection_at_once_even_while_articles_are_on_their_way() {
     let source = files_source(&[("a.bin", 3_000_000)], 50_000);
     let farm = Farm::start(
         source,
         vec![Faults {
-            slow_bytes_per_sec: Some(600_000),
+            slow_bytes_per_sec: Some(20_000),
             ..Faults::default()
         }],
         4,
@@ -241,8 +241,10 @@ async fn a_shutdown_says_goodbye_on_every_connection_and_keeps_the_job_resumable
         .submit(farm.nzb(), farm.options())
         .await
         .unwrap();
-    let progress = handle.progress();
-    until("some bytes", || progress.borrow().bytes_done >= 300_000).await;
+    until("every connection asking", || {
+        farm.servers[0].stats().total_bodies() >= 4
+    })
+    .await;
     let started = Instant::now();
     farm.engine.clone().shutdown().await;
     assert!(matches!(
@@ -250,13 +252,24 @@ async fn a_shutdown_says_goodbye_on_every_connection_and_keeps_the_job_resumable
         Err(JobError::Interrupted { .. })
     ));
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(1),
         "{:?}",
         started.elapsed()
     );
-    let stats = farm.servers[0].stats();
-    assert_eq!(stats.connections_opened, 4);
-    assert_eq!(stats.quits, 4, "each connection said QUIT");
+    assert_eq!(farm.servers[0].stats().connections_opened, 4);
+}
+
+#[tokio::test]
+async fn a_job_that_completes_says_goodbye_on_every_connection() {
+    let source = files_source(&[("a.bin", 1_000_000)], 50_000);
+    let farm = Farm::start(source, vec![Faults::default()], 4, Tuning::quick()).await;
+    let (result, _) = farm.run().await;
+    result.unwrap();
+    until("a QUIT for every connection", || {
+        let stats = farm.servers[0].stats();
+        stats.connections_opened > 0 && stats.quits == stats.connections_opened
+    })
+    .await;
 }
 
 #[tokio::test]
