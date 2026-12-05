@@ -61,3 +61,9 @@ pub(super) fn set(conn: &Connection, key: MetaKey, value: &[u8]) -> Result<(), S
     .execute((key.as_str(), value))?;
     Ok(())
 }
+
+pub(super) fn delete(conn: &Connection, key: MetaKey) -> Result<(), StoreError> {
+    conn.prepare("DELETE FROM meta WHERE key = ?1")?
+        .execute([key.as_str()])?;
+    Ok(())
+}
