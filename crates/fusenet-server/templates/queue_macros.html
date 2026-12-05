@@ -1,0 +1,77 @@
+{#- The two pieces of the Queue page that more than one template prints: a job's row, and the
+    pause button with its notices. Both are printed whole by the page, and one at a time by the
+    stream and by the answers to the buttons (`oob` marks a piece that is sent to replace the
+    element with its id). Every value goes through askama's escaping: a job's name comes from
+    outside. -#}
+{%- macro job(row, base, oob) -%}
+<li class="job job--{{ row.look() }}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<div class="job-id">
+<span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
+<span class="job-meta"><span class="chip" data-f="status">{{ row.fixed.status.as_str() }}</span><span data-f="category">{{ row.fixed.category }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+</div>
+<div class="job-wire"><progress max="1000" value="{{ row.permille() }}" data-f="bar"></progress><b data-f="pct">{{ row.percent() }}</b></div>
+<div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"> of <span data-f="size">{{ row.size_text() }}</span></span></div>
+<div class="job-num job-num--rate"><span data-f="speed">{{ row.speed_text() }}</span><span class="of" data-f="eta">{{ row.eta_text() }}</span></div>
+<div class="job-actions">
+{%- if !row.is_post() -%}
+{%- if row.fixed.paused -%}
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/resume" hx-target="closest li" hx-swap="outerHTML">Resume</button>
+{%- else if row.can_pause() -%}
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/pause" hx-target="closest li" hx-swap="outerHTML">Pause</button>
+{%- endif -%}
+<details class="menu">
+<summary class="btn btn--quiet">More</summary>
+<div class="menu-items">
+{%- if row.can_move() -%}
+<p class="menu-title">Priority</p>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/2" hx-target="closest li" hx-swap="outerHTML">Force</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/1" hx-target="closest li" hx-swap="outerHTML">High</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/0" hx-target="closest li" hx-swap="outerHTML">Normal</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/-1" hx-target="closest li" hx-swap="outerHTML">Low</button>
+<p class="menu-title">Place</p>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/move/first" hx-target="closest li" hx-swap="outerHTML">Move to the top</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/move/last" hx-target="closest li" hx-swap="outerHTML">Move to the bottom</button>
+{%- endif -%}
+<p class="menu-title">Remove</p>
+<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/queue/{{ row.id }}/delete" hx-target="closest li" hx-swap="outerHTML">Delete the job</button>
+<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/queue/{{ row.id }}/delete/files" hx-target="closest li" hx-swap="outerHTML" hx-confirm="Delete this job and what it downloaded so far?">Delete the job and its files</button>
+</div>
+</details>
+{%- endif -%}
+</div>
+</li>
+{%- endmacro -%}
+
+{%- macro controls(c, base, oob) -%}
+<div id="queue-controls" class="controls"{% if oob %} hx-swap-oob="true"{% endif %}>
+<div class="controls-row">
+{%- if c.paused -%}
+<button class="btn btn--primary" type="button" hx-post="{{ base }}/queue/resume" hx-target="#queue-controls" hx-swap="outerHTML">Resume</button>
+<span class="state state--paused">{% if c.minutes_left.is_some() %}Paused, {{ c.left_text() }} left{% else %}Paused{% endif %}</span>
+{%- else -%}
+<button class="btn" type="button" hx-post="{{ base }}/queue/pause" hx-target="#queue-controls" hx-swap="outerHTML">Pause</button>
+<details class="menu">
+<summary class="btn btn--quiet">Pause for</summary>
+<div class="menu-items">
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/5" hx-target="#queue-controls" hx-swap="outerHTML">5 minutes</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/15" hx-target="#queue-controls" hx-swap="outerHTML">15 minutes</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/30" hx-target="#queue-controls" hx-swap="outerHTML">30 minutes</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/60" hx-target="#queue-controls" hx-swap="outerHTML">1 hour</button>
+</div>
+</details>
+{%- endif -%}
+{%- if c.limit.is_some() -%}
+<span class="state">Limit {{ c.limit_text() }}</span>
+{%- endif -%}
+</div>
+{%- if c.disk_paused -%}
+<p class="alert">Downloading is paused because the disk is nearly full. It starts again when space is free.</p>
+{%- endif -%}
+{%- if !c.engine && c.jobs > 0 -%}
+<p class="alert alert--info">There is no news server, so these downloads wait. Add one in Settings.</p>
+{%- endif -%}
+{%- for held in c.holds -%}
+<p class="alert">{{ held.jobs }} held: {{ held.why }}.</p>
+{%- endfor -%}
+</div>
+{%- endmacro -%}

@@ -144,6 +144,9 @@ fn atomically<T>(
 pub(super) struct Counters {
     pub(super) batches: AtomicU64,
     pub(super) commands: AtomicU64,
+    /// Transactions that have committed, counted after the commit: a reader that sees a count has
+    /// everything those commits wrote.
+    pub(super) commits: AtomicU64,
 }
 
 pub(super) struct Writer {
@@ -348,6 +351,9 @@ impl Writer {
                     .map(|(command, published)| command.apply(&tx, published))
                     .collect();
                 let committed = tx.commit().map_err(|error| error.to_string());
+                if committed.is_ok() {
+                    self.counters.commits.fetch_add(1, Ordering::Release);
+                }
                 crash_point!("after_add_commit", if adds && committed.is_ok());
                 for answer in settled {
                     answer.deliver(&committed);

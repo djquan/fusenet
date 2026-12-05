@@ -407,7 +407,7 @@ pub fn field<'a>(form: &'a [(String, String)], name: &str) -> &'a str {
 
 /// Whether the session with this token hash is good. A session past its limits is removed here;
 /// one not used for an hour has its time written.
-async fn lookup_session(app: &AppState, hash: [u8; 32]) -> bool {
+pub(crate) async fn lookup_session(app: &AppState, hash: [u8; 32]) -> bool {
     let Ok(Some(row)) = app.store().session(hash).await else {
         return false;
     };

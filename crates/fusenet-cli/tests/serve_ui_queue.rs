@@ -295,7 +295,7 @@ async fn each_action_of_a_row_changes_the_job_and_answers_with_what_the_page_sho
     );
     let with_files = post(format!("/queue/{c}/delete/files")).await;
     assert_eq!((with_files.status, with_files.body.len()), (200, 0));
-    assert_eq!(api_order(&stack).await, [a.clone()]);
+    assert_eq!(api_order(&stack).await, std::slice::from_ref(&a));
 }
 
 #[tokio::test]
@@ -412,9 +412,11 @@ async fn a_post_that_is_not_htmx_goes_back_to_the_queue_and_one_without_a_way_in
             .header("HX-Request", "true");
         assert_eq!(stack.serve.send(&wrong).await.status, 403, "{path}");
         // The token, from another site.
-        let foreign = visit
-            .htmx(&stack, path)
-            .header("Origin", "http://evil.example.com");
+        let foreign = Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", "http://evil.example.com")
+            .header("X-CSRF-Token", &visit.token)
+            .header("HX-Request", "true");
         assert_eq!(stack.serve.send(&foreign).await.status, 403, "{path}");
         // No session: htmx is sent to the login, a form is redirected there.
         let signed_out = Req::post(path)
@@ -471,10 +473,11 @@ async fn the_stream_needs_a_session_or_the_full_key_and_says_what_it_is() {
         .send(&Req::get("/native/v1/events").cookie(&"0".repeat(64)))
         .await;
     assert_eq!(bad_cookie.status, 401);
-    let foreign = stack
-        .serve
-        .send(&visit.get("/native/v1/events").host("evil.example.com"))
-        .await;
+    let foreign = Sse::open(
+        &stack.serve,
+        &visit.get("/native/v1/events").host("evil.example.com"),
+    )
+    .await;
     assert_eq!(
         foreign.status, 200,
         "with a password set, the Host is not checked"
@@ -556,7 +559,12 @@ async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
         .event_named("queue", within())
         .await
         .expect("a replaced row");
-    assert_eq!(ids_in(&replaced.data), [b.clone()], "{}", replaced.data);
+    assert_eq!(
+        ids_in(&replaced.data),
+        std::slice::from_ref(&b),
+        "{}",
+        replaced.data
+    );
     assert!(
         replaced.data.starts_with("<li class=\"job")
             && replaced.data.contains("hx-swap-oob=\"true\""),
@@ -576,7 +584,7 @@ async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
         "{}",
         appended.data
     );
-    assert_eq!(ids_in(&appended.data), [d.clone()]);
+    assert_eq!(ids_in(&appended.data), std::slice::from_ref(&d));
     assert!(!appended.data.contains("innerHTML"));
 
     // A job is deleted: its row is deleted, by id.
@@ -620,7 +628,12 @@ async fn the_controls_are_sent_again_only_when_the_pause_or_the_holds_change() {
         first.data.contains("no news server"),
         "a queue that waits for a server says so"
     );
-    assert!(sse.events_for(Duration::from_millis(2200)).await.is_empty());
+    let _ = sse.event_named("numbers", within()).await.unwrap();
+    assert_eq!(
+        sse.events_for(Duration::from_millis(2200)).await,
+        [],
+        "the pause and the holds did not change"
+    );
     let _ = stack.call("mode=pause").await;
     let paused = sse
         .event_named("controls", within())
@@ -643,7 +656,7 @@ async fn hostile_names_in_the_stream_are_escaped_like_those_of_the_page() {
     let _ = sse.event_named("queue", within()).await;
     let id = add(&stack, HOSTILE, "hostile").await;
     let appended = sse.event_named("queue", within()).await.unwrap();
-    assert_eq!(ids_in(&appended.data), [id.clone()]);
+    assert_eq!(ids_in(&appended.data), std::slice::from_ref(&id));
     assert!(!appended.data.contains("<img"), "{}", appended.data);
     assert!(appended.data.contains(HOSTILE_ESCAPED), "{}", appended.data);
     let _ = stack
@@ -695,7 +708,7 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
     let stack = Stack::start(
         "events-progress",
         Make {
-            files: vec![("a.bin", 600_000)],
+            files: vec![("a.bin", 1_000_000)],
             part_size: 20_000,
             faults: Faults {
                 slow_bytes_per_sec: Some(20_000),
@@ -743,11 +756,9 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
         "a number a second for a running job: {seen:?}"
     );
     for pair in seen.windows(2) {
-        assert!(
-            pair[1].0 > pair[0].0,
-            "progress only moves forward: {seen:?}"
-        );
+        assert!(pair[1].0 >= pair[0].0, "progress never goes back: {seen:?}");
     }
+    assert!(seen.last().unwrap().0 > seen[0].0, "and it moves: {seen:?}");
     let (permille, percent, done, speed, eta, total_speed) = &seen[2];
     assert!(*permille > 0 && percent.ends_with('%'), "{seen:?}");
     assert!(

@@ -255,8 +255,13 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("history")], Get, Fixed(Route::Ui)),
     entry(&[Lit("search")], Get, Fixed(Route::Ui)),
     entry(&[Lit("indexers")], Get, Fixed(Route::Ui)),
-    entry(&[Lit("settings"), Rest], Get, Fixed(Route::Ui)),
-    entry(&[Lit("system"), Rest], Get, Fixed(Route::Ui)),
+    // The buttons of each page post under it, and its fragments are read there.
+    entry(&[Lit("queue"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("history"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("search"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("indexers"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("settings"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("system"), Rest], GetPost, Fixed(Route::Ui)),
 ];
 
 impl Entry {

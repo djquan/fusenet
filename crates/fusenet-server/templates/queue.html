@@ -1,6 +1,24 @@
 {% extends "app.html" %}
+{% import "queue_macros.html" as q %}
 {% block title %}Queue - fusenet{% endblock %}
 {% block content %}
+<div id="queue-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events">
+<i sse-swap="queue" hx-swap="none" hidden></i><i sse-swap="controls" hx-swap="none" hidden></i><i sse-swap="numbers" hx-swap="none" hidden></i>
 <h1>Queue</h1>
-<p class="lede">{% if engine_running %}The download engine is running.{% else %}No news server is configured yet: downloads wait until one is saved.{% endif %}</p>
+<dl class="readouts" id="queue-readouts">
+<div class="readout readout--speed"><dt>Speed</dt><dd data-f="speed">{{ state.header.speed_text() }}</dd></div>
+<div class="readout"><dt>Time left</dt><dd data-f="left">{{ state.header.left_text() }}</dd></div>
+<div class="readout"><dt>To download</dt><dd data-f="size_left">{{ state.header.size_left_text() }}</dd></div>
+<div class="readout"><dt>Free space</dt><dd data-f="free">{{ state.header.free }}</dd></div>
+</dl>
+{% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
+<form id="add-form" class="add" method="post" action="{{ chrome.base }}/queue/add" hx-post="{{ chrome.base }}/queue/add" hx-swap="none">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label for="add-url">Add a link to an NZB</label>
+<span class="add-row"><input id="add-url" type="url" name="url" placeholder="https://indexer.example/get/abc.nzb" required><button class="btn btn--primary" type="submit">Add</button></span>
+<span id="add-result" class="hint" role="status"></span>
+</form>
+<ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
+<p class="empty">The queue is empty. Paste a link above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
+</div>
 {% endblock %}

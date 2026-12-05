@@ -237,6 +237,35 @@ const TABLE: &[Row] = &[
     ("GET", "/indexers", NO_HEADERS, Route("ui", 15)),
     ("GET", "/settings/news-servers", NO_HEADERS, Route("ui", 15)),
     ("GET", "/system/health", NO_HEADERS, Route("ui", 15)),
+    // The buttons of a page post under it.
+    ("POST", "/queue/pause", NO_HEADERS, Route("ui", 15)),
+    (
+        "POST",
+        "/queue/SABnzbd_nzo_abcd1234/pause",
+        NO_HEADERS,
+        Route("ui", 15),
+    ),
+    (
+        "POST",
+        "/queue/SABnzbd_nzo_abcd1234/delete/files",
+        NO_HEADERS,
+        Route("ui", 15),
+    ),
+    (
+        "POST",
+        "/history/SABnzbd_nzo_abcd1234/retry",
+        NO_HEADERS,
+        Route("ui", 15),
+    ),
+    ("POST", "/search/grab", NO_HEADERS, Route("ui", 15)),
+    ("POST", "/indexers/3/test", NO_HEADERS, Route("ui", 15)),
+    ("POST", "/settings/servers", NO_HEADERS, Route("ui", 15)),
+    (
+        "POST",
+        "/system/warnings/clear",
+        NO_HEADERS,
+        Route("ui", 15),
+    ),
     // A method a row does not list is a 405, and the first row whose path matches owns the path.
     ("PUT", "/api?mode=queue", NO_HEADERS, MethodNotAllowed),
     ("DELETE", "/api", NO_HEADERS, MethodNotAllowed),

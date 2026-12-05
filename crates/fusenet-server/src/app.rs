@@ -15,6 +15,7 @@ use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
 use crate::http::auth::throttle::{FailureLog, LoginThrottle};
 use crate::http::key::{Credentials, KeyLevel, KeySource};
+use crate::http::ui::Hub;
 use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
@@ -49,6 +50,7 @@ struct Inner {
     dispatcher: Dispatcher,
     indexers: Indexers,
     hasher: Hasher,
+    hub: Hub,
     logins: Mutex<LoginThrottle>,
     failures: Mutex<FailureLog>,
     startup: Startup,
@@ -71,6 +73,7 @@ impl AppState {
         let wake = Wake::new();
         let woken = dispatcher.clone();
         wake.set(Arc::new(move || woken.wake()));
+        let hub = Hub::spawn(store.clone(), dispatcher.board().clone(), Arc::clone(&live));
         Self {
             inner: Arc::new(Inner {
                 adder: Adder::new(store.clone(), Arc::clone(&live), wake),
@@ -80,6 +83,7 @@ impl AppState {
                 dispatcher,
                 indexers,
                 hasher: Hasher::default(),
+                hub,
                 logins: Mutex::default(),
                 failures: Mutex::default(),
                 startup,
@@ -121,6 +125,11 @@ impl AppState {
 
     pub fn hasher(&self) -> &Hasher {
         &self.inner.hasher
+    }
+
+    /// The live queue every browser's stream is fed from.
+    pub fn hub(&self) -> &Hub {
+        &self.inner.hub
     }
 
     pub fn startup(&self) -> &Startup {

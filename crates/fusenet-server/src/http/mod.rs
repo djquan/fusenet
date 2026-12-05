@@ -21,4 +21,4 @@ mod pages;
 mod reply;
 mod search;
 pub(crate) mod setup;
-mod ui;
+pub mod ui;

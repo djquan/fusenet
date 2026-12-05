@@ -455,3 +455,330 @@ textarea:focus-visible {
     transition: border-color 0.12s, color 0.12s;
   }
 }
+
+/* The Queue page */
+
+.readouts {
+  display: grid;
+  grid-template-columns: 1.7fr 1fr 1fr 1fr;
+  margin: 0 0 1rem;
+  border-block: 1px solid var(--rule);
+}
+
+.readout {
+  padding: 0.65rem 1rem;
+  border-left: 1px solid var(--rule);
+}
+
+.readout:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+.readout dt {
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.readout dd {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 500;
+}
+
+.readout--speed dd {
+  font-size: 2.1rem;
+  font-weight: 300;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.controls {
+  margin-bottom: 0.75rem;
+}
+
+.controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+
+.state {
+  color: var(--ink-soft);
+}
+
+.state--paused {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.add {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 40rem;
+  margin: 0 0 1.25rem;
+}
+
+.add label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.add-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.jobs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.jobs:not(:empty) + .empty {
+  display: none;
+}
+
+.empty {
+  margin: 1.5rem 0;
+  color: var(--ink-soft);
+}
+
+.job {
+  --wire: var(--ink-soft);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 13rem 9.5rem 7.5rem 7.5rem;
+  gap: 0.25rem 1.25rem;
+  align-items: center;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--rule);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3.6rem;
+}
+
+.job:has(.menu[open]) {
+  position: relative;
+  z-index: 3;
+  content-visibility: visible;
+}
+
+.job--run {
+  --wire: var(--signal);
+}
+
+.job--paused,
+.job--hold {
+  --wire: var(--amber);
+}
+
+.job--post {
+  --wire: var(--violet);
+}
+
+.job-name {
+  display: block;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.75rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.chip {
+  color: var(--wire);
+  font-weight: 600;
+}
+
+.job-note {
+  color: var(--amber);
+}
+
+.job-note:empty {
+  display: none;
+}
+
+/* The fuse: a hairline that burns up to how far the job has come. */
+
+.job-wire {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 3.6rem;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.job-wire b {
+  font-weight: 500;
+  text-align: right;
+}
+
+.job-wire progress {
+  width: 100%;
+  height: 3px;
+  border: 0;
+  border-radius: 2px;
+  background: var(--rule);
+  color: var(--wire);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.job-wire progress::-webkit-progress-bar {
+  border-radius: 2px;
+  background: var(--rule);
+}
+
+.job-wire progress::-webkit-progress-value {
+  border-radius: 2px;
+  background: var(--wire);
+}
+
+.job-wire progress::-moz-progress-bar {
+  border-radius: 2px;
+  background: var(--wire);
+}
+
+.job--run .job-wire progress::-webkit-progress-value {
+  box-shadow: 0 0 5px var(--signal);
+}
+
+.job-num {
+  display: flex;
+  flex-direction: column;
+  font-size: 0.875rem;
+}
+
+.job-num--size {
+  flex-direction: row;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.job-num--rate {
+  align-items: flex-end;
+}
+
+.of {
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.job-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.menu {
+  position: relative;
+  display: inline-block;
+}
+
+.menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu-items {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  right: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 14rem;
+  padding: 0.4rem;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+
+.controls .menu-items {
+  right: auto;
+  left: 0;
+  min-width: 9rem;
+}
+
+.menu-items .btn {
+  text-align: left;
+  white-space: nowrap;
+}
+
+.menu-title {
+  margin: 0.45rem 0.5rem 0.1rem;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+@media (max-width: 47.5rem) {
+  .readouts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .readout {
+    padding: 0.5rem 0.6rem;
+  }
+
+  .readout--speed {
+    grid-column: 1 / -1;
+    padding-left: 0;
+    border-left: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .readout:nth-child(2) {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .job {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "id actions"
+      "wire wire"
+      "size rate";
+    gap: 0.4rem 0.75rem;
+  }
+
+  .job-id {
+    grid-area: id;
+  }
+
+  .job-actions {
+    grid-area: actions;
+  }
+
+  .job-wire {
+    grid-area: wire;
+  }
+
+  .job-num--size {
+    grid-area: size;
+  }
+
+  .job-num--rate {
+    grid-area: rate;
+    flex-direction: row;
+    gap: 0.6rem;
+  }
+
+  .job-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

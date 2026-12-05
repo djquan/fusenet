@@ -311,6 +311,13 @@ impl Store {
             .await
     }
 
+    /// How many transactions have committed since the store opened. A reader that takes this
+    /// number before it reads has seen everything the commits up to it wrote, so a read that
+    /// finds the number unchanged has nothing new to find.
+    pub fn commits(&self) -> u64 {
+        self.inner.counters.commits.load(Ordering::Acquire)
+    }
+
     /// What the writer has done so far.
     pub fn stats(&self) -> WriterStats {
         WriterStats {

@@ -14,21 +14,60 @@
 pub mod assets;
 mod chrome;
 pub mod csrf;
+pub mod events;
+mod fmt;
+mod hub;
 mod pages;
+mod queue;
 
 use askama::Template;
 use axum::body::Body;
-use axum::http::{Response, StatusCode};
+use axum::http::{HeaderValue, Response, StatusCode};
 
 pub use chrome::{Chrome, Nav};
+pub use hub::Hub;
+
+use std::sync::Arc;
 
 use super::ctx::{Ctx, Entry};
 use super::pages::render;
 use super::reply;
-use pages::{NotFoundPage, Page, QueuePage, StubPage};
+use crate::app::AppState;
+use crate::settings::Snapshot;
+use pages::{NotFoundPage, Page, StubPage};
 
-/// Row 15: a page of the signed-in site. Whoever is not signed in is sent to the login, or to
-/// the first run while no password is set.
+/// What a page or a button needs of its request, owned: a page waits on the store and the
+/// dispatcher, and the request, whose body cannot be shared between threads, cannot be held
+/// while it does.
+#[derive(Clone)]
+pub struct Visit {
+    pub app: AppState,
+    /// The settings the request was judged by.
+    pub snap: Arc<Snapshot>,
+    /// What a link of the page starts with: the `url_base` when the request carried it.
+    pub base: String,
+    /// Whether htmx sent it, so it wants the piece of the page that changed and not a page.
+    pub htmx: bool,
+}
+
+impl Visit {
+    pub fn of(ctx: &Ctx) -> Self {
+        Self {
+            app: ctx.app.clone(),
+            snap: Arc::clone(&ctx.snap),
+            base: ctx.prefix().to_owned(),
+            htmx: ctx.header("hx-request") == Some("true"),
+        }
+    }
+
+    /// `path` as this client should be sent to it.
+    pub fn at(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+/// Row 15: a page of the signed-in site, or one of its buttons. Whoever is not signed in is sent
+/// to the login, or to the first run while no password is set.
 pub async fn handle(ctx: Ctx) -> Response<Body> {
     if let Some(refused) = ctx.refuse_host() {
         return refused;
@@ -37,34 +76,50 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
     if !entry.is_somebody() {
         return signed_out(&ctx);
     }
-    page(&ctx, &entry)
+    if ctx.is_post() {
+        return post(ctx, entry).await;
+    }
+    page(ctx, entry).await
 }
 
-/// Where a visitor with no way in goes.
+/// Where a visitor with no way in goes. A page of htmx is sent there by a header, because the
+/// request would follow a redirect and swap the login page into the page.
 fn signed_out(ctx: &Ctx) -> Response<Body> {
-    let to = if ctx.snap.password_set() {
+    let to = ctx.at(if ctx.snap.password_set() {
         "/login"
     } else {
         "/setup"
-    };
-    reply::redirect(&ctx.at(to))
+    });
+    if ctx.header("hx-request") == Some("true") {
+        let mut response = reply::empty(StatusCode::UNAUTHORIZED);
+        if let Ok(location) = HeaderValue::from_str(&to) {
+            response.headers_mut().insert("hx-redirect", location);
+        }
+        return response;
+    }
+    reply::redirect(&to)
 }
 
-fn page(ctx: &Ctx, entry: &Entry) -> Response<Body> {
+/// A button: the gate (the same site, the visitor's token), then what the button asks.
+async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
+    let Some(action) = queue::parse(ctx.request.path()) else {
+        return reply::text(StatusCode::NOT_FOUND, "not found");
+    };
+    let fields = match ctx.guarded_post(&entry).await {
+        Ok(fields) => fields,
+        Err(refused) => return refused,
+    };
+    queue::run(&Visit::of(&ctx), action, &fields).await
+}
+
+async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
     match pages::of(ctx.request.path()) {
         Page::Queue => {
-            let chrome = Chrome::app(ctx, entry, Nav::Queue);
-            let engine_running = ctx.app.live().engine().get().is_some();
-            show(
-                StatusCode::OK,
-                &QueuePage {
-                    chrome: &chrome,
-                    engine_running,
-                },
-            )
+            let chrome = Chrome::app(&ctx, &entry, Nav::Queue);
+            queue::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Stub(stub) => {
-            let chrome = Chrome::app(ctx, entry, stub.nav);
+            let chrome = Chrome::app(&ctx, &entry, stub.nav);
             show(
                 StatusCode::OK,
                 &StubPage {
@@ -76,7 +131,7 @@ fn page(ctx: &Ctx, entry: &Entry) -> Response<Body> {
             )
         }
         Page::NotFound => {
-            let chrome = Chrome::app(ctx, entry, Nav::Queue);
+            let chrome = Chrome::app(&ctx, &entry, Nav::Queue);
             show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome })
         }
     }

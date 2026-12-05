@@ -1,0 +1,869 @@
+//! The queue as a page shows it, and what changes between two looks at it.
+//!
+//! ```text
+//!   store rows ─┐
+//!   pause ──────┤
+//!   live view ──┼─► build ─► QueueState { rows, header, controls } ─┐
+//!   disk, limit ┘                                                   ├─► diff ─► Delta
+//!                                      the state a client has ──────┘
+//! ```
+//!
+//! A row is two things. Its [`Fixed`] part is what its markup shows and what its buttons do:
+//! name, category, priority, status, notes, the pause flag, the size. When it changes the row is
+//! sent again as markup. Its [`Live`] part is how far it has come and how fast, which changes
+//! every second and is sent as numbers the page script writes with `textContent`. The split is what
+//! lets one job download in a queue of 300 and cost the browser one small message a second.
+//!
+//! Everything here is pure: the hub reads the world and calls [`build`], and the tests write any
+//! world they like.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::domain::dispatch::pause_over;
+use crate::domain::{
+    Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Priority, QueueState as Stage,
+    Timestamp,
+};
+use crate::http::sab::live::{JobProgress, LiveProgress};
+use crate::http::sab::slot::{self, Listed, NO_SERVER_LABEL, Status};
+use crate::live::View;
+
+use super::super::fmt;
+
+/// What a row shows that changes rarely: a change sends the row's markup again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fixed {
+    pub name: String,
+    pub category: String,
+    pub priority: Priority,
+    pub status: Status,
+    /// Why the job waits, in words: a hold, a duplicate label, no server.
+    pub notes: Vec<String>,
+    /// Whether the user paused this job.
+    pub paused: bool,
+    pub size: u64,
+}
+
+/// What a row shows that changes every second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Live {
+    pub done: u64,
+    /// Bytes a second, 0 unless the job is downloading.
+    pub speed: u64,
+}
+
+/// One job of the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: NzoId,
+    pub fixed: Fixed,
+    pub live: Live,
+}
+
+impl Row {
+    /// Which colour the row's wire burns in.
+    pub fn look(&self) -> &'static str {
+        match self.fixed.status {
+            Status::Downloading | Status::Fetching => "run",
+            Status::Paused => "paused",
+            Status::Verifying
+            | Status::Repairing
+            | Status::Extracting
+            | Status::Moving
+            | Status::Running => "post",
+            Status::Grabbing | Status::Queued | Status::Completed | Status::Failed => {
+                if self.fixed.notes.iter().any(|note| note.starts_with("HELD")) {
+                    "hold"
+                } else {
+                    "wait"
+                }
+            }
+        }
+    }
+
+    pub fn permille(&self) -> u16 {
+        fmt::permille(self.live.done, self.fixed.size)
+    }
+
+    pub fn percent(&self) -> String {
+        fmt::percent(self.permille())
+    }
+
+    pub fn done_text(&self) -> String {
+        fmt::bytes(self.live.done.min(self.fixed.size))
+    }
+
+    pub fn size_text(&self) -> String {
+        fmt::bytes(self.fixed.size)
+    }
+
+    pub fn speed_text(&self) -> String {
+        if self.live.speed == 0 {
+            String::new()
+        } else {
+            fmt::rate(self.live.speed)
+        }
+    }
+
+    /// The time left at the speed it has now, or nothing when it is not downloading.
+    pub fn eta_text(&self) -> String {
+        match self
+            .fixed
+            .size
+            .saturating_sub(self.live.done)
+            .checked_div(self.live.speed)
+        {
+            Some(secs) if self.live.speed > 0 => fmt::duration(secs),
+            _ => String::new(),
+        }
+    }
+
+    pub fn priority_name(&self) -> &'static str {
+        slot::priority_name(self.fixed.priority)
+    }
+
+    pub fn note(&self) -> String {
+        self.fixed.notes.join("; ")
+    }
+
+    /// Whether the job is in the server's own steps after the download, which no button of the
+    /// queue changes.
+    pub fn is_post(&self) -> bool {
+        matches!(
+            self.fixed.status,
+            Status::Verifying
+                | Status::Repairing
+                | Status::Extracting
+                | Status::Moving
+                | Status::Running
+        )
+    }
+
+    pub fn is_grabbing(&self) -> bool {
+        self.fixed.status == Status::Grabbing
+    }
+
+    /// Whether the pause button is offered: the job is not paused and can be.
+    pub fn can_pause(&self) -> bool {
+        !self.fixed.paused
+            && matches!(
+                self.fixed.status,
+                Status::Queued | Status::Downloading | Status::Fetching | Status::Paused
+            )
+    }
+
+    /// Whether its priority and its place can be changed.
+    pub fn can_move(&self) -> bool {
+        !self.is_post() && !self.is_grabbing()
+    }
+}
+
+/// The numbers above the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Header {
+    /// What the engine fetches, in bytes a second.
+    pub speed: u64,
+    /// What the jobs that run have left, as long as something is downloading.
+    pub left_secs: Option<u64>,
+    /// What is left to download in the jobs that are not paused.
+    pub size_left: u64,
+    /// The free space of the download disk, to a tenth of the unit, so a disk that other
+    /// programs write to does not make a message of its own every second.
+    pub free: String,
+}
+
+impl Header {
+    pub fn speed_text(&self) -> String {
+        fmt::rate(self.speed)
+    }
+
+    pub fn left_text(&self) -> String {
+        self.left_secs.map_or_else(|| "-".to_owned(), fmt::duration)
+    }
+
+    pub fn size_left_text(&self) -> String {
+        fmt::bytes(self.size_left)
+    }
+}
+
+/// Jobs the queue holds back for one cause.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Held {
+    pub why: &'static str,
+    pub jobs: usize,
+}
+
+/// What the pause button and the notices say, which change when the user or the disk does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Controls {
+    /// Whether a news server is configured.
+    pub engine: bool,
+    /// Whether the user has paused the queue.
+    pub paused: bool,
+    /// How long a timed pause has left, in whole minutes, rounded up.
+    pub minutes_left: Option<u64>,
+    /// Whether the disk watchdog has paused downloading.
+    pub disk_paused: bool,
+    pub holds: Vec<Held>,
+    /// The speed limit, in bytes a second.
+    pub limit: Option<u64>,
+    /// How many jobs the queue has.
+    pub jobs: usize,
+}
+
+impl Controls {
+    pub fn limit_text(&self) -> String {
+        self.limit.map(fmt::rate).unwrap_or_default()
+    }
+
+    pub fn left_text(&self) -> String {
+        self.minutes_left.map(fmt::minutes).unwrap_or_default()
+    }
+}
+
+/// The whole queue at one moment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueState {
+    pub rows: Vec<Row>,
+    pub header: Header,
+    pub controls: Controls,
+}
+
+impl QueueState {
+    /// A queue that has nothing in it yet.
+    pub fn empty() -> Self {
+        Self {
+            rows: Vec::new(),
+            header: Header {
+                speed: 0,
+                left_secs: None,
+                size_left: 0,
+                free: fmt::bytes(0),
+            },
+            controls: Controls {
+                engine: false,
+                paused: false,
+                minutes_left: None,
+                disk_paused: false,
+                holds: Vec::new(),
+                limit: None,
+                jobs: 0,
+            },
+        }
+    }
+
+    pub fn row(&self, id: &NzoId) -> Option<&Row> {
+        self.rows.iter().find(|row| &row.id == id)
+    }
+}
+
+/// What a queue is built from.
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs<'a> {
+    /// Every job that is not finished, in the order the dispatcher runs them.
+    pub rows: &'a [JobRow],
+    pub pause: &'a PauseState,
+    pub now: Timestamp,
+    /// What the engine is doing.
+    pub view: &'a View,
+    /// Whether a news server is configured.
+    pub engine: bool,
+    /// Free bytes on the download disk.
+    pub free: u64,
+    /// The speed limit, in bytes a second.
+    pub limit: Option<u64>,
+}
+
+/// The engine's side as the SABnzbd mapping reads it, so a job has the same status in the page
+/// and in the API.
+fn progress_of(view: &View, engine: bool) -> LiveProgress {
+    LiveProgress {
+        engine,
+        speed: view.speed,
+        jobs: view
+            .jobs
+            .iter()
+            .map(|job| {
+                let progress = JobProgress {
+                    stage: job.stage,
+                    bytes_done: job.bytes_done,
+                };
+                (job.nzo_id.clone(), progress)
+            })
+            .collect(),
+    }
+}
+
+fn why(kind: HoldKind) -> &'static str {
+    match kind {
+        HoldKind::Servers => "no news server delivers articles",
+        HoldKind::Disk => "there is not enough free disk space",
+        HoldKind::Busy => "the work folder is in use",
+    }
+}
+
+fn notes_of(row: &JobRow, status: Status, engine: bool) -> Vec<String> {
+    let mut notes: Vec<String> = row
+        .label
+        .map(|label| label.as_str().to_owned())
+        .into_iter()
+        .collect();
+    match &row.phase {
+        Phase::Grabbing { attempts, .. } => notes.push(if *attempts > 0 {
+            "fetching the NZB, trying again".to_owned()
+        } else {
+            "fetching the NZB".to_owned()
+        }),
+        Phase::Queued {
+            state: Stage::Held(hold),
+            ..
+        } => notes.push(slot::hold_label(hold).to_owned()),
+        Phase::Queued {
+            state: Stage::Waiting,
+            ..
+        } if !engine && status == Status::Queued => notes.push(NO_SERVER_LABEL.to_owned()),
+        _ => {}
+    }
+    notes
+}
+
+/// The queue the inputs describe.
+pub fn build(inputs: &Inputs<'_>) -> QueueState {
+    let live = progress_of(inputs.view, inputs.engine);
+    let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
+    let mut rows = Vec::with_capacity(inputs.rows.len());
+    let mut size_left = 0u64;
+    let mut downloading_left = 0u64;
+    let mut holds: Vec<(HoldKind, usize)> = Vec::new();
+    for job in inputs.rows {
+        let status = match slot::classify(job, &live, user_paused) {
+            Listed::Queue(status) | Listed::History(status) => status,
+        };
+        let running = inputs.view.job(&job.nzo_id);
+        let done = running.map_or(job.bytes_done, |job_live| {
+            job_live.bytes_done.max(job.bytes_done)
+        });
+        let speed = match (status, running) {
+            (Status::Downloading | Status::Fetching, Some(job_live)) => job_live.bytes_per_sec,
+            _ => 0,
+        };
+        if !job.paused || job.priority == Priority::Force {
+            let left = job.bytes_total.saturating_sub(done);
+            size_left = size_left.saturating_add(left);
+            if matches!(status, Status::Downloading | Status::Fetching) {
+                downloading_left = downloading_left.saturating_add(left);
+            }
+        }
+        if let Phase::Queued {
+            state: Stage::Held(hold),
+            ..
+        } = &job.phase
+        {
+            let kind = match hold {
+                Hold::Servers { .. } => HoldKind::Servers,
+                Hold::Disk { .. } => HoldKind::Disk,
+                Hold::Busy { .. } => HoldKind::Busy,
+            };
+            match holds.iter_mut().find(|(known, _)| *known == kind) {
+                Some((_, count)) => *count += 1,
+                None => holds.push((kind, 1)),
+            }
+        }
+        rows.push(Row {
+            id: job.nzo_id.clone(),
+            fixed: Fixed {
+                name: job.name.clone(),
+                category: job.category.as_str().to_owned(),
+                priority: job.priority,
+                status,
+                notes: notes_of(job, status, inputs.engine),
+                paused: job.paused,
+                size: job.bytes_total,
+            },
+            live: Live { done, speed },
+        });
+    }
+    let speed = inputs.view.speed;
+    let minutes_left = inputs.pause.until().filter(|_| user_paused).map(|until| {
+        u64::try_from(until.secs() - inputs.now.secs())
+            .unwrap_or(0)
+            .div_ceil(60)
+    });
+    QueueState {
+        header: Header {
+            speed,
+            left_secs: downloading_left.checked_div(speed).filter(|_| speed > 0),
+            size_left,
+            free: fmt::bytes(inputs.free),
+        },
+        controls: Controls {
+            engine: inputs.engine,
+            paused: user_paused,
+            minutes_left,
+            disk_paused: inputs.pause.has(PauseReason::Disk),
+            holds: holds
+                .into_iter()
+                .map(|(kind, jobs)| Held {
+                    why: why(kind),
+                    jobs,
+                })
+                .collect(),
+            limit: inputs.limit,
+            jobs: rows.len(),
+        },
+        rows,
+    }
+}
+
+/// How to get from the state a client has to a newer one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Structure {
+    /// The same jobs in the same order, each shown the same way.
+    Same,
+    /// Some rows left, some are shown differently, some joined at the end; the rest are as they
+    /// were. The numbers are positions in the new state's rows.
+    Edit {
+        delete: Vec<NzoId>,
+        replace: Vec<usize>,
+        append: Vec<usize>,
+    },
+    /// The order changed, or a row joined anywhere but the end: the whole list.
+    Whole,
+}
+
+/// What changed, as far as a client that has the old state needs to be told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Delta {
+    pub structure: Structure,
+    /// The pause button and the notices.
+    pub controls: bool,
+    /// The numbers above the list changed.
+    pub header: bool,
+    /// The rows of the new state whose numbers changed, and that the structure does not send.
+    pub moved: Vec<usize>,
+}
+
+impl Delta {
+    pub fn is_empty(&self) -> bool {
+        self.structure == Structure::Same && !self.controls && !self.header && self.moved.is_empty()
+    }
+}
+
+/// What turns `old` into `new` with the least markup: a list in the same order is edited row by
+/// row, jobs that left are deleted and jobs that joined at the end are appended, and any other
+/// change of order sends the list again.
+pub fn diff(old: &QueueState, new: &QueueState) -> Delta {
+    let by_id: HashMap<&NzoId, &Row> = old.rows.iter().map(|row| (&row.id, row)).collect();
+    let kept_ids: HashSet<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
+    let kept: Vec<&NzoId> = old
+        .rows
+        .iter()
+        .map(|row| &row.id)
+        .filter(|id| kept_ids.contains(id))
+        .collect();
+    let new_ids: Vec<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
+    let structure = if new_ids.starts_with(&kept) {
+        let delete: Vec<NzoId> = old
+            .rows
+            .iter()
+            .filter(|row| !kept_ids.contains(&row.id))
+            .map(|row| row.id.clone())
+            .collect();
+        let replace: Vec<usize> = new.rows[..kept.len()]
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| by_id.get(&row.id).is_some_and(|was| was.fixed != row.fixed))
+            .map(|(at, _)| at)
+            .collect();
+        let append: Vec<usize> = (kept.len()..new.rows.len()).collect();
+        if delete.is_empty() && replace.is_empty() && append.is_empty() {
+            Structure::Same
+        } else {
+            Structure::Edit {
+                delete,
+                replace,
+                append,
+            }
+        }
+    } else {
+        Structure::Whole
+    };
+    let sent: HashSet<usize> = match &structure {
+        Structure::Same => HashSet::new(),
+        Structure::Edit {
+            replace, append, ..
+        } => replace.iter().chain(append).copied().collect(),
+        Structure::Whole => (0..new.rows.len()).collect(),
+    };
+    let moved = new
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| !sent.contains(at))
+        .filter(|(_, row)| by_id.get(&row.id).is_some_and(|was| was.live != row.live))
+        .map(|(at, _)| at)
+        .collect();
+    Delta {
+        structure,
+        controls: old.controls != new.controls,
+        header: old.header != new.header,
+        moved,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::shapes;
+    use crate::live::JobLive;
+
+    fn id(n: u32) -> NzoId {
+        shapes::nzo(n)
+    }
+
+    fn waiting(n: u32, size: u64) -> JobRow {
+        let mut row = shapes::waiting(n);
+        row.name = format!("Job {n}");
+        row.bytes_total = size;
+        row
+    }
+
+    fn active(n: u32, size: u64) -> JobRow {
+        let mut row = shapes::active(n);
+        row.name = format!("Job {n}");
+        row.bytes_total = size;
+        row.bytes_done = 0;
+        row
+    }
+
+    fn state(rows: &[JobRow], view: &View, engine: bool) -> QueueState {
+        build(&Inputs {
+            rows,
+            pause: &PauseState::running(),
+            now: Timestamp::from_secs(1_000),
+            view,
+            engine,
+            free: 50 * 1024 * 1024 * 1024,
+            limit: None,
+        })
+    }
+
+    fn running(n: u32, done: u64, speed: u64) -> View {
+        View {
+            speed,
+            jobs: vec![JobLive {
+                nzo_id: id(n),
+                stage: crate::domain::LiveStage::Downloading,
+                bytes_done: done,
+                bytes_total: 10_000,
+                bytes_per_sec: speed,
+                stage_fraction: None,
+                segments_missing: 0,
+            }],
+            holds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_waiting_job_with_no_engine_says_it_waits_for_a_server_and_with_one_says_nothing() {
+        let rows = [waiting(1, 1000)];
+        let none = state(&rows, &View::default(), false);
+        assert_eq!(none.rows[0].fixed.notes, [NO_SERVER_LABEL]);
+        assert_eq!(none.rows[0].look(), "hold");
+        assert!(!none.controls.engine);
+        let some = state(&rows, &View::default(), true);
+        assert!(some.rows[0].fixed.notes.is_empty());
+        assert_eq!(some.rows[0].look(), "wait");
+        assert_eq!(some.rows[0].fixed.status, Status::Queued);
+    }
+
+    #[test]
+    fn the_job_the_engine_runs_has_its_live_bytes_and_speed_and_the_others_have_none() {
+        let rows = [active(1, 10_000), waiting(2, 10_000)];
+        let queue = state(&rows, &running(1, 2_500, 500), true);
+        let first = &queue.rows[0];
+        assert_eq!(first.fixed.status, Status::Downloading);
+        assert_eq!(
+            first.live,
+            Live {
+                done: 2_500,
+                speed: 500
+            }
+        );
+        assert_eq!((first.permille(), first.percent().as_str()), (250, "25.0%"));
+        assert_eq!(first.eta_text(), "0:00:15", "7,500 left at 500 a second");
+        assert_eq!(first.speed_text(), "500 B/s");
+        assert_eq!(first.look(), "run");
+        let second = &queue.rows[1];
+        assert_eq!(second.live, Live { done: 0, speed: 0 });
+        assert_eq!(
+            (second.eta_text().as_str(), second.speed_text().as_str()),
+            ("", "")
+        );
+        assert_eq!(queue.header.speed, 500);
+        assert_eq!(
+            queue.header.left_secs,
+            Some(15),
+            "what the running job has left"
+        );
+        assert_eq!(queue.header.size_left, 17_500, "what every job has left");
+    }
+
+    #[test]
+    fn progress_never_goes_back_to_the_bytes_the_row_stored() {
+        let mut stored = active(1, 10_000);
+        stored.bytes_done = 6_000;
+        let queue = state(&[stored], &running(1, 100, 10), true);
+        assert_eq!(queue.rows[0].live.done, 6_000);
+    }
+
+    #[test]
+    fn a_paused_job_is_left_out_of_what_is_left_unless_it_is_force_and_says_paused() {
+        let (mut paused, mut forced) = (waiting(1, 1000), waiting(2, 1000));
+        paused.paused = true;
+        forced.paused = true;
+        forced.priority = Priority::Force;
+        let queue = state(&[paused, forced, waiting(3, 1000)], &View::default(), true);
+        assert_eq!(queue.header.size_left, 2000);
+        assert_eq!(queue.rows[0].fixed.status, Status::Paused);
+        assert_eq!(queue.rows[0].look(), "paused");
+        assert!(!queue.rows[0].can_pause(), "it can be resumed, not paused");
+    }
+
+    #[test]
+    fn the_user_pause_and_what_is_left_of_a_timed_one_are_the_controls() {
+        let mut pause = PauseState::running();
+        pause.pause_user(Some(Timestamp::from_secs(1_000 + 14 * 60 + 1)));
+        let rows = [waiting(1, 1000)];
+        let queue = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &View::default(),
+            engine: true,
+            free: 1,
+            limit: Some(1_048_576),
+        });
+        assert!(queue.controls.paused);
+        assert_eq!(queue.controls.minutes_left, Some(15), "rounded up");
+        assert_eq!(queue.controls.left_text(), "15 minutes");
+        assert_eq!(queue.controls.limit_text(), "1.0 MB/s");
+        let ended = build(&Inputs {
+            now: Timestamp::from_secs(1_000 + 15 * 60),
+            rows: &rows,
+            pause: &pause,
+            view: &View::default(),
+            engine: true,
+            free: 1,
+            limit: None,
+        });
+        assert!(!ended.controls.paused, "a pause that has run out is over");
+        pause.set_disk(true);
+        let disk = state(&rows, &View::default(), true);
+        assert!(!disk.controls.disk_paused, "this state had no disk pause");
+        let with_disk = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &View::default(),
+            engine: true,
+            free: 1,
+            limit: None,
+        });
+        assert!(with_disk.controls.disk_paused);
+    }
+
+    #[test]
+    fn free_space_is_said_to_a_tenth_so_a_busy_disk_is_not_news_every_second() {
+        let rows = [];
+        let at = |free| {
+            build(&Inputs {
+                rows: &rows,
+                pause: &PauseState::running(),
+                now: Timestamp::from_secs(1),
+                view: &View::default(),
+                engine: true,
+                free,
+                limit: None,
+            })
+        };
+        let gb = 1024u64.pow(3);
+        assert_eq!(at(50 * gb).header.free, "50.0 GB");
+        assert_eq!(
+            at(50 * gb + 4096).header,
+            at(50 * gb).header,
+            "a few KB is not a change"
+        );
+        assert_ne!(at(50 * gb + gb / 2).header, at(50 * gb).header);
+    }
+
+    fn rows_of(ids: &[u32]) -> QueueState {
+        let rows: Vec<JobRow> = ids.iter().map(|n| waiting(*n, 1000)).collect();
+        state(&rows, &View::default(), true)
+    }
+
+    #[test]
+    fn the_same_queue_is_no_change_and_a_new_header_or_control_is_one() {
+        let one = rows_of(&[1, 2, 3]);
+        assert!(diff(&one, &one).is_empty());
+        let mut other = one.clone();
+        other.header.free = "1.0 GB".into();
+        let delta = diff(&one, &other);
+        assert!(delta.header && !delta.controls && delta.structure == Structure::Same);
+        other.controls.paused = true;
+        assert!(diff(&one, &other).controls);
+    }
+
+    #[test]
+    fn a_job_that_joins_at_the_end_is_appended_and_one_that_leaves_is_deleted() {
+        let old = rows_of(&[1, 2, 3]);
+        let appended = diff(&old, &rows_of(&[1, 2, 3, 4]));
+        assert_eq!(
+            appended.structure,
+            Structure::Edit {
+                delete: vec![],
+                replace: vec![],
+                append: vec![3]
+            }
+        );
+        let deleted = diff(&old, &rows_of(&[1, 3]));
+        assert_eq!(
+            deleted.structure,
+            Structure::Edit {
+                delete: vec![id(2)],
+                replace: vec![],
+                append: vec![]
+            }
+        );
+        let both = diff(&old, &rows_of(&[2, 3, 7, 8]));
+        assert_eq!(
+            both.structure,
+            Structure::Edit {
+                delete: vec![id(1)],
+                replace: vec![],
+                append: vec![2, 3]
+            }
+        );
+        let emptied = diff(&old, &rows_of(&[]));
+        assert_eq!(
+            emptied.structure,
+            Structure::Edit {
+                delete: vec![id(1), id(2), id(3)],
+                replace: vec![],
+                append: vec![]
+            }
+        );
+        let filled = diff(&rows_of(&[]), &old);
+        assert_eq!(
+            filled.structure,
+            Structure::Edit {
+                delete: vec![],
+                replace: vec![],
+                append: vec![0, 1, 2]
+            }
+        );
+    }
+
+    #[test]
+    fn a_reorder_and_a_job_that_joins_anywhere_but_the_end_send_the_whole_list() {
+        let old = rows_of(&[1, 2, 3]);
+        for new in [[3, 1, 2], [2, 1, 3], [1, 3, 2]] {
+            assert_eq!(
+                diff(&old, &rows_of(&new)).structure,
+                Structure::Whole,
+                "{new:?}"
+            );
+        }
+        assert_eq!(
+            diff(&old, &rows_of(&[9, 1, 2, 3])).structure,
+            Structure::Whole
+        );
+        assert_eq!(
+            diff(&old, &rows_of(&[1, 9, 2, 3])).structure,
+            Structure::Whole
+        );
+        assert_eq!(
+            diff(&old, &rows_of(&[2, 1])).structure,
+            Structure::Whole,
+            "a job that left and a reorder of those that stayed"
+        );
+    }
+
+    #[test]
+    fn a_row_shown_differently_is_replaced_and_one_whose_numbers_moved_is_not() {
+        let mut rows = vec![waiting(1, 1000), waiting(2, 1000), active(3, 1000)];
+        let old = state(&rows, &running(3, 100, 50), true);
+        rows[1].paused = true;
+        let new = state(&rows, &running(3, 400, 100), true);
+        let delta = diff(&old, &new);
+        assert_eq!(
+            delta.structure,
+            Structure::Edit {
+                delete: vec![],
+                replace: vec![1],
+                append: vec![]
+            }
+        );
+        assert_eq!(
+            delta.moved,
+            [2],
+            "the running job's numbers, not the replaced row's"
+        );
+        assert!(delta.header, "the speed moved");
+    }
+
+    #[test]
+    fn numbers_that_did_not_change_are_not_sent_and_a_whole_list_carries_its_own() {
+        let a = state(&[active(1, 10_000)], &running(1, 100, 50), true);
+        let same = diff(&a, &a);
+        assert!(same.is_empty());
+        let b = state(&[active(1, 10_000)], &running(1, 150, 50), true);
+        let delta = diff(&a, &b);
+        assert_eq!(delta.moved, [0]);
+        assert_eq!(delta.structure, Structure::Same);
+        let reordered = diff(
+            &state(
+                &[waiting(1, 1000), waiting(2, 1000)],
+                &running(1, 100, 50),
+                true,
+            ),
+            &state(
+                &[waiting(2, 1000), waiting(1, 1000)],
+                &running(1, 200, 50),
+                true,
+            ),
+        );
+        assert_eq!(reordered.structure, Structure::Whole);
+        assert!(reordered.moved.is_empty(), "the list has the numbers in it");
+    }
+
+    #[test]
+    fn jobs_held_for_a_cause_are_counted_by_cause() {
+        let mut held = waiting(1, 1000);
+        held.phase = match held.phase {
+            Phase::Queued { nzb, .. } => Phase::Queued {
+                nzb,
+                state: Stage::Held(Hold::Servers {
+                    since: Timestamp::from_secs(1),
+                    next_probe: Timestamp::from_secs(2),
+                }),
+            },
+            other => other,
+        };
+        let mut second = held.clone();
+        second.nzo_id = id(2);
+        let queue = state(&[held, second, waiting(3, 1000)], &View::default(), true);
+        assert_eq!(
+            queue.controls.holds,
+            [Held {
+                why: "no news server delivers articles",
+                jobs: 2
+            }]
+        );
+        assert_eq!(queue.rows[0].look(), "hold");
+        assert_eq!(
+            queue.rows[0].note(),
+            "HELD: no news server delivers articles"
+        );
+    }
+}

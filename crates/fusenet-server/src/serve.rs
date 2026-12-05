@@ -312,6 +312,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         }
     }
     tracing::info!("stopping");
+    app.hub().close();
     let _ = stop.send(());
     tokio::select! {
         () = shut_down(serving, &dispatcher, &live, &store) => {}

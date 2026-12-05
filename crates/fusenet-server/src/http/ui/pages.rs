@@ -120,13 +120,6 @@ pub struct StubPage<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "queue.html")]
-pub struct QueuePage<'a> {
-    pub chrome: &'a Chrome,
-    pub engine_running: bool,
-}
-
-#[derive(Template)]
 #[template(path = "not_found.html")]
 pub struct NotFoundPage<'a> {
     pub chrome: &'a Chrome,

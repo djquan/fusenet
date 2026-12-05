@@ -1,0 +1,2 @@
+{%- import "queue_macros.html" as q -%}
+<ol id="queue" hx-swap-oob="innerHTML">{% for row in state.rows %}{% call q::job(row, base, false) %}{% endcall %}{% endfor %}</ol>

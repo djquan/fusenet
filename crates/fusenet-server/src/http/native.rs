@@ -5,18 +5,20 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use serde_json::json;
 
-use super::ctx::Ctx;
+use super::ctx::{Ctx, Entry};
 use super::key::{KeyLevel, Presented};
 use super::reply;
+use super::ui::events;
 use crate::app::AppState;
 
 pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     let by_key = ctx.request.presented == Presented::Key(KeyLevel::Full);
+    let mut entry = Entry::Nobody;
     if !by_key {
         if let Some(refused) = ctx.refuse_host() {
             return refused;
         }
-        let entry = ctx.entry().await;
+        entry = ctx.entry().await;
         if !entry.is_somebody() {
             ctx.app.refused(
                 ctx.client.ip,
@@ -31,12 +33,18 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         }
     }
     match (ctx.request.path(), ctx.is_post()) {
+        ("/native/v1/events", false) => {
+            let gate = events::Gate::of(&ctx, &entry);
+            events::stream(ctx.app.clone(), ctx.prefix().to_owned(), gate).await
+        }
         ("/native/v1/reload", true) => reload(&ctx.app).await,
         ("/native/v1/status", false) => status(&ctx),
-        ("/native/v1/reload", false) | ("/native/v1/status", true) => reply::json(
-            StatusCode::METHOD_NOT_ALLOWED,
-            &json!({"error": "method not allowed"}),
-        ),
+        ("/native/v1/reload", false) | ("/native/v1/status" | "/native/v1/events", true) => {
+            reply::json(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &json!({"error": "method not allowed"}),
+            )
+        }
         _ => reply::json(StatusCode::NOT_FOUND, &json!({"error": "not found"})),
     }
 }
