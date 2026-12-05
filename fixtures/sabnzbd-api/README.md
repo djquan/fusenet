@@ -27,6 +27,7 @@ Each of the 150 fixtures is three files:
 - The API key `0123456789abcdef0123456789abcdef` and the NZB key `fedcba9876543210fedcba9876543210` were set for the capture only. `f9eae1f8e65743b9902492e3000457e8` is the key that `config_set_apikey_rotates` generated. None is used anywhere else.
 - Passwords such as `hunter2` and `abc123` are test values for archive-password fixtures.
 - The capture machine's hostname was replaced with `box1` (same length, so `Content-Length` still matches).
+- In `fullstatus.body`, the machine's addresses were replaced with documentation addresses of the same length: `localipv4` is `198.51.100.10` (RFC 5737) and `ipv6` is `2001:0db8:0000:0000:0000:0000:0000:0001` (RFC 3849).
 - Paths, epochs, ids and load averages are this run's values. Compare shapes (key sets, JSON types, status codes, content types), never values.
 
 ## Licence
