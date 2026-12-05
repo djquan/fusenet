@@ -5,12 +5,14 @@
 
 mod support;
 
-use std::fs;
-use std::io::ErrorKind;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind};
 
-use fusenet_par2::{FileState, RecoverySet, RepairError, RepairOptions, RepairStats};
+use fusenet_par2::{
+    FileDescription, FileState, RecoverySet, RepairError, RepairOptions, RepairStats, RepairStorage,
+};
 use support::bytes;
-use support::storage::World;
+use support::storage::{DirStorage, World};
 
 fn repair(world: &World, options: &RepairOptions) -> Result<RepairStats, RepairError> {
     let plan = world.set.plan_repair(&world.report())?;
@@ -398,6 +400,62 @@ fn a_volume_cut_short_after_planning_is_an_io_error() {
     let err = w
         .set
         .repair(&plan, &mut storage, &RepairOptions::default())
+        .unwrap_err();
+    assert!(
+        matches!(&err, RepairError::Io(e) if e.kind() == ErrorKind::UnexpectedEof),
+        "{err:?}"
+    );
+}
+
+/// The world's files and volumes read into memory when repair opens them; output goes to disk.
+struct InMemory(DirStorage);
+
+impl RepairStorage for InMemory {
+    type Reader = Vec<u8>;
+    type Writer = File;
+
+    fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(self.0.root.join(&file.name)) {
+            Ok(data) => Ok(Some(data)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn open_output(&mut self, file: &FileDescription) -> io::Result<File> {
+        self.0.open_output(file)
+    }
+
+    fn open_recovery(&mut self, source: usize) -> io::Result<Vec<u8>> {
+        fs::read(&self.0.volumes[source])
+    }
+}
+
+#[test]
+fn repair_reads_files_and_volumes_held_in_memory() {
+    let w = world(&[0, 1, 2, 3, 4], 2);
+    flip(&w, "a.bin", 5);
+    flip(&w, "c.bin", 8192);
+    fs::remove_file(w.path("d.bin")).unwrap();
+    let plan = w.set.plan_repair(&w.report()).unwrap();
+    let stats = w
+        .set
+        .repair(&plan, &mut InMemory(w.storage()), &RepairOptions::default())
+        .unwrap();
+    assert_eq!(stats.slices_repaired, 3);
+    assert_restored(&w);
+}
+
+#[test]
+fn a_volume_in_memory_cut_short_after_planning_is_an_io_error() {
+    let w = world(&[0], 1);
+    flip(&w, "a.bin", 100);
+    let plan = w.set.plan_repair(&w.report()).unwrap();
+    let volume = fs::read(&w.volumes[0]).unwrap();
+    fs::write(&w.volumes[0], &volume[..volume.len() - 600]).unwrap();
+    let err = w
+        .set
+        .repair(&plan, &mut InMemory(w.storage()), &RepairOptions::default())
         .unwrap_err();
     assert!(
         matches!(&err, RepairError::Io(e) if e.kind() == ErrorKind::UnexpectedEof),

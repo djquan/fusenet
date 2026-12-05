@@ -81,6 +81,33 @@ async fn interrupted_after(rig: &Rig, bytes: u64) -> fusenet::JobId {
     id
 }
 
+/// The progress a handle shows from the moment `submit` returns already counts what the
+/// earlier run wrote, as every later snapshot does. On this single-threaded runtime the job's
+/// task has not run yet when `submit` returns.
+#[tokio::test]
+async fn a_resumed_job_counts_what_the_earlier_run_wrote_before_it_starts() {
+    let rig = Rig::start(big(), slow(), false, 2).await;
+    interrupted_after(&rig, 1_000_000).await;
+    rig.server.set_faults(Faults::default());
+    let engine = second_engine(&rig);
+    let handle = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let first = handle.progress().borrow().clone();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.resumed_segments >= 20, "{report:?}");
+    assert_eq!(first.state, fusenet::JobState::Queued);
+    assert_eq!(
+        (first.segments_total, first.segments_done, first.bytes_done),
+        (
+            60,
+            report.resumed_segments,
+            u64::from(report.resumed_segments) * 50_000
+        )
+    );
+}
+
 #[tokio::test]
 async fn a_shut_down_job_resumes_in_a_new_engine_without_fetching_what_it_wrote() {
     let rig = Rig::start(big(), slow(), false, 2).await;

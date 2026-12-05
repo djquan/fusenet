@@ -14,12 +14,12 @@ const MAGIC: &[u8; 8] = b"PAR2\0PKT";
 struct Zeros<'a>(&'a [u8]);
 
 impl RepairStorage for Zeros<'_> {
-    type Reader = Cursor<Vec<u8>>;
+    type Reader = Vec<u8>;
     type Writer = Cursor<Vec<u8>>;
 
     fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Self::Reader>> {
         let length = usize::try_from(file.length).unwrap_or(0);
-        Ok(Some(Cursor::new(vec![0; length])))
+        Ok(Some(vec![0; length]))
     }
 
     fn open_output(&mut self, file: &FileDescription) -> io::Result<Self::Writer> {
@@ -28,7 +28,7 @@ impl RepairStorage for Zeros<'_> {
     }
 
     fn open_recovery(&mut self, _source: usize) -> io::Result<Self::Reader> {
-        Ok(Cursor::new(self.0.to_vec()))
+        Ok(self.0.to_vec())
     }
 }
 
