@@ -97,6 +97,76 @@ articles_of() { ids_of "$1" | wc -l | tr -d ' '; }
 # The server's own counter, from the stats file, which refreshes every 100 ms.
 counter() { sed -n "s/^$1=//p" "${2:-$RUN/stats}"; }
 
+# fail MESSAGE: records a failed assertion, as `expect` does for a command that fails.
+fail() {
+  echo "FAIL  $1" | tee -a "$RESULT"
+  FAILED=1
+}
+
+# stats_fresh [FILE...]: waits until each stats file (default $RUN/stats) has been rewritten twice since
+# the call. The server rewrites it every 100 ms, so what it says afterwards is the server's state now and
+# not a snapshot from before the call. Records a failure and returns 1 after 10 s.
+stats_fresh() {
+  local file last now seen end=$((SECONDS + 10))
+  for file in "${@:-$RUN/stats}"; do
+    last=$(stat -c %y "$file") seen=0
+    while [ "$seen" -lt 2 ]; do
+      if [ "$SECONDS" -ge "$end" ]; then
+        fail "the server did not rewrite its stats file $file twice in 10 s"
+        return 1
+      fi
+      sleep 0.02
+      now=$(stat -c %y "$file") || continue
+      if [ "$now" != "$last" ]; then last=$now seen=$((seen + 1)); fi
+    done
+  done
+}
+
+# stats_idle [FILE...]: stats_fresh, and then until each file says the server has no session open. A
+# client that has ended has then been counted in full: its logins, its goodbye, its BODY requests. Use it
+# after a client that ends, before a baseline is read and before the counters are. Records a failure
+# naming the open sessions and returns 1 after 10 s.
+stats_idle() {
+  local file end=$((SECONDS + 10))
+  for file in "${@:-$RUN/stats}"; do
+    stats_fresh "$file" || return 1
+    until [ "$(counter open_connections "$file")" = 0 ]; do
+      if [ "$SECONDS" -ge "$end" ]; then
+        fail "$(counter open_connections "$file") sessions were still open on the server of $file 10 s after the client ended"
+        return 1
+      fi
+      sleep 0.05
+    done
+  done
+}
+
+# stats_quiet SECONDS [FILE]: waits until the server's BODY counter has held one value for SECONDS, which
+# is how a paused or held queue shows that it asks for nothing: what was in flight lands first and starts
+# the count again. Fails, as a command, when no stretch that long comes in SECONDS + 30.
+stats_quiet() {
+  local file=${2:-$RUN/stats} last="" now still=0 polls=$(( $1 * 10 )) end=$((SECONDS + $1 + 30))
+  while [ "$SECONDS" -lt "$end" ]; do
+    now=$(counter bodies "$file")
+    if [ "$now" = "$last" ]; then still=$((still + 1)); else last=$now still=0; fi
+    [ "$still" -ge "$polls" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+# indexer_synced: waits until the fake indexer's request file ($INDEXER_REQUESTS) holds every request made
+# so far and the faults file ($INDEXER_FAULTS) has been applied. The indexer applies its faults before it
+# writes the requests of a tick, so a request of ours that shows in the file is behind both. Records a
+# failure and returns 1 after 10 s.
+indexer_synced() {
+  local marker=/fence-$RANDOM$RANDOM
+  curl -s -m 10 -o /dev/null "$INDEXER_URL$marker"
+  if ! wait_until 10 grep -qF "$marker" "$INDEXER_REQUESTS"; then
+    fail "the indexer's request file did not show $marker in 10 s"
+    return 1
+  fi
+}
+
 # expect_path EVENTS-FILE "queued>downloading>completed" [LABEL]: the job's state events chain exactly so.
 expect_path() {
   expect "${3:+$3: }the job's state path is $2" jq -es --arg path "$2" '

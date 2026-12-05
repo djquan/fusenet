@@ -15,12 +15,12 @@ begin download-clean
 expect "doctor passes before driving" test $? -eq 0
 "$here/reset.sh" "$RUN"
 
-sleep 0.3
+stats_idle
 bodies_before=$(counter bodies)
 auth_before=$(counter auth_successes)
 "$here/capture.sh" download-clean-inspect -- "$FUSENET" inspect "$NZB"
 "$here/capture.sh" download-clean -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB"
-sleep 0.5
+stats_idle
 
 d=$RUN/evidence/download-clean
 i=$RUN/evidence/download-clean-inspect

@@ -14,7 +14,7 @@ begin failover-auth
 
 d=$RUN/evidence/failover-auth
 "$here/capture.sh" failover-auth -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
-sleep 0.5
+stats_idle "$RUN/stats" "$RUN/backup-stats"
 cp "$RUN/stats" "$d/primary-stats.txt"
 cp "$RUN/backup-stats" "$d/backup-stats.txt"
 segments=$(grep -c '<segment ' "$NZB")

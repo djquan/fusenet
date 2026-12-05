@@ -18,7 +18,7 @@ expect "doctor passes before driving" test $? -eq 0
 "$here/reset.sh" "$RUN"
 
 "$here/capture.sh" repair -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$NZB"
-sleep 0.5
+stats_idle
 d=$RUN/evidence/repair
 cp "$RUN/stats" "$d/server-stats.txt"
 stats=$d/server-stats.txt

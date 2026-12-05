@@ -8,14 +8,13 @@
 mod common;
 mod dispatch_kit;
 
-use std::io::Write;
 use std::time::Duration;
 
 use dispatch_kit::*;
 use fusenet::{Credentials, JobOptions, PostProcess, ServerConfig, TlsMode};
 use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, QueueState};
-use fusenet_testserver::{Faults, ServerConfig as ServerSetup, TestServer};
+use fusenet_testserver::{DiskFiller, Faults, ServerConfig as ServerSetup, TestServer};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
 
@@ -220,17 +219,14 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
  {
     let rig = Rig::with(Setup::new(&[("small.bin", 40_000)])).await;
     std::fs::create_dir_all(&rig.work).unwrap();
-    let free = fs4::available_space(&rig.work).unwrap();
-    let claim = free - (128 << 20);
-    let filler = rig.places.path().join("filler.bin");
-    {
-        let mut file = std::fs::File::create(&filler).unwrap();
-        let block = vec![1u8; 1 << 20];
-        for _ in 0..512 {
-            file.write_all(&block).unwrap();
-        }
-        file.sync_all().unwrap();
-    }
+    let filler = {
+        let dir = rig.places.path().to_owned();
+        tokio::task::spawn_blocking(move || DiskFiller::fill(&scratch_root(), &dir))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let claim = filler.claim();
     let big = rig.add_nzb(1, listing(claim, "disk.test"), |_| {}).await;
     let small = rig.add(2, 0).await;
     let held = rig.until(&big, "held", is_held).await;
@@ -258,7 +254,7 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
         "it stays held while the disk is short"
     );
     assert!(warned(&rig, "disk").await);
-    std::fs::remove_file(&filler).unwrap();
+    filler.release().unwrap();
     rig.eventually("the job is submitted again", async || {
         rig.server
             .stats()

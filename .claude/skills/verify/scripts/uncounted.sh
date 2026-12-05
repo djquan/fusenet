@@ -40,7 +40,7 @@ expect "inspect's totals say no name gives a count" \
   grep -qx "  par2 recovery blocks: unknown, in 4 volumes whose names do not say how many blocks" "$i/stdout.txt"
 
 "$here/capture.sh" uncounted -- "$FUSENET" download --json --config "$CONFIG" -o "$RUN/out" "$uncounted"
-sleep 0.5
+stats_idle
 d=$RUN/evidence/uncounted
 cp "$RUN/stats" "$d/server-stats.txt"
 out=$RUN/out/uncounted

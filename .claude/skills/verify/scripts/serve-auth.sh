@@ -156,10 +156,10 @@ setup_fields=(--data-urlencode "setup_token=$token" --data-urlencode "password=$
   --data-urlencode "server_host=127.0.0.1" --data-urlencode "server_port=$PORT" --data-urlencode "server_username=$USER_NAME"
   --data-urlencode "server_password=$USER_PASSWORD" --data-urlencode "work_dir=$WEB_DIR/downloads/incomplete"
   --data-urlencode "complete_dir=$WEB_DIR/downloads/complete")
-sleep 0.3
+stats_idle
 auth_before=$(counter auth_successes)
 get setup-test "${setup_fields[@]}" --data-urlencode "action=test" "$WEB_URL/setup"
-sleep 0.5
+stats_idle
 expect "Test says the news server accepted the login" body_has setup-test 'accepted the connection and the login'
 expect "the news server counted that login" test "$(( $(counter auth_successes) - auth_before ))" -ge 1
 expect "Test saved nothing" test "$(status_json | jq -r .auth.password_set)" = false

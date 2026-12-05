@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 axum.workspace = true
+fs4.workspace = true
 fusenet-newznab.workspace = true
 fusenet-yenc.workspace = true
 rustls.workspace = true

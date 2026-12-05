@@ -33,7 +33,7 @@ expect "bytes were flowing before the interrupt" test "$moved" = yes
 kill -INT "$pid"
 wait "$pid"
 echo $? > "$d/exit-code.txt"
-sleep 0.5
+stats_idle
 cp "$RUN/stats" "$d/server-stats.txt"
 
 expect "exit code is 130" test "$(cat "$d/exit-code.txt")" = 130

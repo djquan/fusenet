@@ -19,7 +19,7 @@ stat_of() { sed -n "s/^$1=//p" "$RUN/stats"; }
 articles=$(ids_of big.bin | wc -l | tr -d ' ')
 
 "$here/capture.sh" pipeline-depth-1 -- "$FUSENET" download --json --download-only --config "$CONFIG" -o "$RUN/out" "$NZB" > /dev/null
-sleep 0.3
+stats_idle
 serial=$(jq -es '.[-1].seconds' "$RUN/evidence/pipeline-depth-1/stdout.txt")
 expect "depth 1: exit code is 0" test "$(cat "$RUN/evidence/pipeline-depth-1/exit-code.txt")" = 0
 expect "depth 1: the output is byte-identical" sh -c "cd '$RUN/out/post' && shasum -a 256 -c '$RUN/expected.sha256'"
@@ -32,7 +32,7 @@ deep=$d/config.toml
 chmod 600 "$deep"
 expect "the deep config sets pipeline_depth = 4" grep -qx 'pipeline_depth = 4' "$deep"
 "$here/capture.sh" pipeline-depth-4 -- "$FUSENET" download --json --download-only --config "$deep" -o "$RUN/out" "$NZB" > /dev/null
-sleep 0.3
+stats_idle
 piped=$(jq -es '.[-1].seconds' "$RUN/evidence/pipeline-depth-4/stdout.txt")
 expect "depth 4: exit code is 0" test "$(cat "$RUN/evidence/pipeline-depth-4/exit-code.txt")" = 0
 expect "depth 4: the output is byte-identical" sh -c "cd '$RUN/out/post' && shasum -a 256 -c '$RUN/expected.sha256'"

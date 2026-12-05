@@ -54,6 +54,8 @@ wait_until 20 curl -fs -m 2 -o /dev/null "http://127.0.0.1:$links_port/Plain.S01
 expect "the link server answers on 127.0.0.1:$links_port" curl -fs -m 2 -o /dev/null "http://127.0.0.1:$links_port/Plain.S01E06.nzb"
 : > "$RUN/links.err"
 link() { echo "http://127.0.0.1:$links_port/$1.nzb"; }
+# links_asked N: the link server has logged N requests. It logs one after it has answered it.
+links_asked() { [ "$(grep -c '"GET ' "$RUN/links.err")" = "$1" ]; }
 
 # --- uploads
 gzip -c "$RUN/post.nzb" > "$RUN/Gzipped.nzb.gz"
@@ -87,7 +89,7 @@ expect "addurl, a urlencoded form body (Mylar): one id" answers_one_id url-mylar
 expect "addurl, a plain GET: one id" answers_one_id url-get
 
 # --- what is no NZB leaves nothing behind
-sleep 0.5
+expect "the link server has been asked for the three links" wait_until 20 links_asked 3
 rows_before="$(history_total) $(queue_total) $(nzb_files)"
 printf 'this is not an NZB\n' > "$RUN/not-an-nzb.txt"
 printf 'not gzip either' > "$RUN/broken.nzb.gz"
@@ -129,7 +131,6 @@ for n in "${!ids[@]}"; do
 done
 expect "the queue is empty" test "$(queue_total)" = 0
 expect "no work directory is left" test -z "$(ls -A "$WEB_WORK")"
-sleep 0.3
 expect "the link server was asked for each link once, and for nothing else" \
   test "$(sed -n 's/.*"GET \([^ ]*\) HTTP.*/\1/p' "$RUN/links.err" | sort | tr '\n' ' ')" = '/Mylar.S01E05.nzb /Plain.S01E06.nzb /Prowlarr.S01E04.nzb '
 finish

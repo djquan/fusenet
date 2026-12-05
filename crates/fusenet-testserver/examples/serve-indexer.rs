@@ -34,7 +34,9 @@ usage: serve-indexer [options]
   --requests-file FILE   write one line for each request the server gets, as it gets it:
                          `caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query
   --faults-file FILE     read the faults below from this file, one `flag value` per line, and
-                         again whenever it changes. An empty file means no faults
+                         again whenever it changes, every 100 ms, before the requests of that tick are
+                         written: a request that shows in --requests-file was seen after the faults
+                         written before it were applied. An empty file means no faults
 
 faults, each of which is also a flag:
   --api-delay-ms MS             answer caps and searches MS late
@@ -293,21 +295,21 @@ fn run() -> Result<Infallible, String> {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         loop {
             tick.tick().await;
+            if let Some(path) = &options.faults_file {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                if applied.as_ref() != Some(&text) {
+                    match faults_from_text(&text) {
+                        Ok(faults) => server.set_faults(faults),
+                        Err(message) => {
+                            eprintln!("serve-indexer: {}: {message}", path.display());
+                        }
+                    }
+                    applied = Some(text);
+                }
+            }
             if let Some(path) = &options.requests_file {
                 written += append_requests(path, &server.requests()[written..]);
             }
-            let Some(path) = &options.faults_file else {
-                continue;
-            };
-            let text = std::fs::read_to_string(path).unwrap_or_default();
-            if applied.as_ref() == Some(&text) {
-                continue;
-            }
-            match faults_from_text(&text) {
-                Ok(faults) => server.set_faults(faults),
-                Err(message) => eprintln!("serve-indexer: {}: {message}", path.display()),
-            }
-            applied = Some(text);
         }
     })
 }
