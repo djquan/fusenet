@@ -122,7 +122,7 @@ Run it with no arguments to list its options. The [`verify`](../../.claude/skill
 
 ## Standalone indexer
 
-`examples/serve-indexer.rs` runs an `IndexerServer` on its own so a person, an agent or a journey can point Sonarr, Prowlarr or `curl` at it. It lists episodes of one show, each of which downloads the same NZB (`--nzb FILE`, or one that no news server serves), prints `listening <addr>`, and serves until it is killed. Every fault is a flag, and `--faults-file FILE` is read again whenever it changes, one `flag value` per line, so a script can switch faults while it runs:
+`examples/serve-indexer.rs` runs an `IndexerServer` on its own so a person, an agent or a journey can point Sonarr, Prowlarr or `curl` at it. It lists episodes of one show, each of which downloads the same NZB (`--nzb FILE`, or one that no news server serves), prints `listening <addr>`, and serves until it is killed. Every fault is a flag, and `--faults-file FILE` is read again whenever it changes, one `flag value` per line, so a script can switch faults while it runs. `--requests-file FILE` gets a line for each request as it comes (`caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query), within 100 ms, so a script can count what the indexer was asked:
 
 ```sh
 cargo run -p fusenet-testserver --example serve-indexer -- --releases 50 --faults-file /tmp/faults &

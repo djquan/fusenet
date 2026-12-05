@@ -16,7 +16,7 @@ use std::time::Duration;
 use fusenet_newznab::ApiLimits;
 use fusenet_testserver::{
     ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed,
-    Takedown, dated_episodes,
+    SeenKind, SeenRequest, Takedown, dated_episodes,
 };
 
 const USAGE: &str = "\
@@ -31,6 +31,8 @@ usage: serve-indexer [options]
   --releases N           how many episodes (default 25)
   --newest EPOCH         when the newest was posted (default 1700000000)
   --step-seconds N       how long before the one before each of the others was posted (default 3600)
+  --requests-file FILE   write one line for each request the server gets, as it gets it:
+                         `caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query
   --faults-file FILE     read the faults below from this file, one `flag value` per line, and
                          again whenever it changes. An empty file means no faults
 
@@ -64,6 +66,7 @@ struct Options {
     newest: i64,
     step_seconds: i64,
     faults_file: Option<PathBuf>,
+    requests_file: Option<PathBuf>,
     faults: IndexerFaults,
 }
 
@@ -194,6 +197,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
         newest: 1_700_000_000,
         step_seconds: 3600,
         faults_file: None,
+        requests_file: None,
         faults: IndexerFaults::default(),
     };
     while let Some(flag) = raw.next() {
@@ -211,10 +215,40 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
             "--newest" => options.newest = number(&flag, &value()?)?,
             "--step-seconds" => options.step_seconds = number(&flag, &value()?)?,
             "--faults-file" => options.faults_file = Some(value()?.into()),
+            "--requests-file" => options.requests_file = Some(value()?.into()),
             other => return Err(format!("unknown option {other}")),
         }
     }
     Ok(options)
+}
+
+/// Appends a line for each request to `path`, and says how many it wrote.
+fn append_requests(path: &std::path::Path, seen: &[SeenRequest]) -> usize {
+    if seen.is_empty() {
+        return 0;
+    }
+    let mut text = String::new();
+    for request in seen {
+        let what = match &request.kind {
+            SeenKind::Caps => "caps".to_owned(),
+            SeenKind::Search(function) => format!("search {}", function.as_str()),
+            SeenKind::Download { guid } => format!("download {guid}"),
+            SeenKind::Other => "other".to_owned(),
+        };
+        text.push_str(&format!("{what} {}?{}\n", request.path, request.query));
+    }
+    let wrote = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    match wrote {
+        Ok(()) => seen.len(),
+        Err(error) => {
+            eprintln!("serve-indexer: {}: {error}", path.display());
+            0
+        }
+    }
 }
 
 fn run() -> Result<Infallible, String> {
@@ -255,9 +289,13 @@ fn run() -> Result<Infallible, String> {
         println!("listening {}", server.addr());
         std::io::stdout().flush().map_err(|e| e.to_string())?;
         let mut applied = None;
+        let mut written = 0;
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         loop {
             tick.tick().await;
+            if let Some(path) = &options.requests_file {
+                written += append_requests(path, &server.requests()[written..]);
+            }
             let Some(path) = &options.faults_file else {
                 continue;
             };

@@ -26,6 +26,14 @@
 #              with --serve: write $RUN/web/config.toml first, with the test server as its one news
 #              server and its work and complete folders at $RUN/web-work and $RUN/web-complete, so the
 #              server downloads from the start. `fusenet serve` adds the keys and the categories itself.
+#   --serve-indexer
+#              with --serve and --serve-news: also start the fake Newznab indexer
+#              (crates/fusenet-testserver/examples/serve-indexer.rs) on a free loopback port, with
+#              8 episodes of Show that each download this run's post, and list it in
+#              $RUN/web/config.toml as indexer 3 ("Fake", allow_private, grab_limit = 3).
+#              $RUN/indexer.faults is its faults file (an empty file means none; write
+#              `--takedown tvdb81189s1e2:404` or `--rate-limit 60` to it while it runs) and
+#              $RUN/indexer.requests has a line for each request it gets.
 #   --serve-crash-points
 #              with --serve: run a second build of fusenet (target/crash-points, `--features
 #              crash-points`) as the server, and as $FUSENET for the run. It reads FUSENET_CRASH_AT,
@@ -37,6 +45,7 @@ set -euo pipefail
 cd "$ROOT"
 cargo build -p fusenet-cli
 cargo build -p fusenet-testserver --example serve
+case " $* " in *" --serve-indexer "*) cargo build -p fusenet-testserver --example serve-indexer ;; esac
 crash=0
 case " $* " in *" --serve-crash-points "*) crash=1 ;; esac
 if [ "$crash" = 1 ]; then
@@ -63,20 +72,26 @@ case " $* " in *" --tls "*) tls=1 ;; esac
 backup=0
 web=0
 web_news=0
+web_indexer=0
 serve_args=()
 while [ $# -gt 0 ]; do
   case $1 in
     --backup) backup=1 ;;
     --serve) web=1 ;;
     --serve-news) web_news=1 ;;
+    --serve-indexer) web_indexer=1 ;;
     --serve-crash-points) ;;
     --part-size) part_size=$2; shift ;;
     *) serve_args+=("$1") ;;
   esac
   shift
 done
-if [ "$web" = 0 ] && [ "$web_news$crash" != 00 ]; then
-  echo "--serve-news and --serve-crash-points need --serve" >&2
+if [ "$web" = 0 ] && [ "$web_news$web_indexer$crash" != 000 ]; then
+  echo "--serve-news, --serve-indexer and --serve-crash-points need --serve" >&2
+  exit 2
+fi
+if [ "$web_indexer" = 1 ] && [ "$web_news" = 0 ]; then
+  echo "--serve-indexer needs --serve-news" >&2
   exit 2
 fi
 
@@ -181,6 +196,8 @@ fi
 chmod 600 "$RUN/config.toml"
 
 web_port=0
+indexer_port=0
+indexer_key=
 web_env=()
 if [ "$crash" = 1 ]; then web_env=(FUSENET_TEST_TUNING=quick FUSENET_BOOT_ID=boot-1); fi
 if [ "$web" = 1 ]; then
@@ -203,6 +220,28 @@ if [ "$web" = 1 ]; then
       echo "connections = 4"
     } > "$RUN/web/config.toml"
     chmod 600 "$RUN/web/config.toml"
+  fi
+  if [ "$web_indexer" = 1 ]; then
+    indexer_key=verify-indexer-key-0123456789abcdef0123
+    : > "$RUN/indexer.faults"
+    : > "$RUN/indexer.requests"
+    nohup "$INDEXER" --nzb "$RUN/post.nzb" --api-key "$indexer_key" --releases 8 \
+      --faults-file "$RUN/indexer.faults" --requests-file "$RUN/indexer.requests" \
+      > "$RUN/indexer.out" 2> "$RUN/indexer.err" &
+    echo $! > "$RUN/indexer.pid"
+    disown
+    indexer_port=$(wait_listening "$RUN/indexer.out" "$RUN/indexer.err" "$RUN/indexer.pid") || exit 1
+    [ -n "$indexer_port" ] || { echo "the indexer never reported its address" >&2; exit 1; }
+    {
+      echo
+      echo "[[indexer]]"
+      echo "id = 3"
+      echo 'name = "Fake"'
+      echo "url = \"http://127.0.0.1:$indexer_port\""
+      echo "api_key = \"$indexer_key\""
+      echo "allow_private = true"
+      echo "grab_limit = 3"
+    } >> "$RUN/web/config.toml"
   fi
   nohup env ${web_env[@]+"${web_env[@]}"} "$FUSENET" serve --config "$RUN/web/config.toml" --listen "127.0.0.1:$web_port" \
     > "$RUN/web.out" 2> "$RUN/web.err" &
@@ -233,6 +272,11 @@ export WEB_COMPLETE="$WEB_COMPLETE"
 export WEB_OUT="$RUN/web.out"
 export WEB_ERR="$RUN/web.err"
 export WEB_URL=http://127.0.0.1:$web_port
+export INDEXER_PORT=$indexer_port
+export INDEXER_KEY="$indexer_key"
+export INDEXER_URL=http://127.0.0.1:$indexer_port
+export INDEXER_FAULTS="$RUN/indexer.faults"
+export INDEXER_REQUESTS="$RUN/indexer.requests"
 ENV
 ln -sfn "$RUN" "$EVIDENCE/latest"
 echo "RUN=$RUN"

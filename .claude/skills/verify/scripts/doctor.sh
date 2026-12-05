@@ -31,11 +31,18 @@ if [ "${WEB_PORT:-0}" != 0 ]; then
   check "fusenet serve pid $web_pid owns port $WEB_PORT" sh -c "lsof -nP -a -p $web_pid -iTCP:$WEB_PORT -sTCP:LISTEN"
   check "fusenet serve answers /ping" sh -c "curl -fs $WEB_URL/ping | grep -q '\"status\":\"OK\"'"
 fi
+if [ "${INDEXER_PORT:-0}" != 0 ]; then
+  indexer_pid=$(cat "$RUN/indexer.pid" 2> /dev/null || echo 0)
+  check "the fake indexer process $indexer_pid is alive and is serve-indexer" sh -c \
+    "kill -0 $indexer_pid && ps -p $indexer_pid -o command= | grep -q '$INDEXER'"
+  check "the fake indexer pid $indexer_pid owns port $INDEXER_PORT" sh -c "lsof -nP -a -p $indexer_pid -iTCP:$INDEXER_PORT -sTCP:LISTEN"
+  check "the fake indexer answers t=caps" sh -c "curl -fs '$INDEXER_URL/api?t=caps' | grep -q '<caps>'"
+fi
 check "fusenet binary exists" test -x "$FUSENET"
 check "fusenet is newer than the sources it is built from" sh -c \
   "! find '$ROOT/crates' -name '*.rs' -not -path '*/fusenet-testserver/*' -not -path '*/tests/*' -not -path '*/benches/*' -newer '$FUSENET' | grep -q ."
 check "serve is newer than the test server and yEnc sources" sh -c \
-  "! find '$ROOT/crates/fusenet-testserver' '$ROOT/crates/fusenet-yenc' -name '*.rs' -not -path '*/tests/*' -not -path '*/benches/*' -newer '$SERVE' | grep -q ."
+  "! find '$ROOT/crates/fusenet-testserver' '$ROOT/crates/fusenet-yenc' -name '*.rs' -not -name serve-indexer.rs -not -path '*/tests/*' -not -path '*/benches/*' -newer '$SERVE' | grep -q ."
 check "the NZB parses" "$FUSENET" inspect "$NZB"
 check "config is not readable by others" sh -c "[ \$(stat -c %a '$CONFIG' 2>/dev/null || stat -f %Lp '$CONFIG') = 600 ]"
 if [ "$TLS" = 1 ]; then
