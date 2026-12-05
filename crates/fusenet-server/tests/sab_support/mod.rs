@@ -103,12 +103,14 @@ pub fn settings(text: &str) -> Settings {
 pub struct World {
     pub settings: Settings,
     pub status: StatusInput,
+    pub password_set: bool,
 }
 
 impl World {
     pub fn new(config: &str) -> Self {
         Self {
             settings: settings(config),
+            password_set: false,
             status: StatusInput {
                 uptime: Duration::from_secs(4 * 60 + 9),
                 pid: 4242,
@@ -145,6 +147,7 @@ impl World {
             settings: &self.settings,
             api_key: FULL,
             nzb_key: NZB,
+            password_set: self.password_set,
             work_dir: Path::new("/data/incomplete"),
             complete_dir: Path::new("/data/complete"),
             data_dir: Path::new("/data"),

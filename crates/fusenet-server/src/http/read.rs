@@ -225,6 +225,7 @@ pub(crate) mod tests {
             settings: &settings,
             api_key: "",
             nzb_key: "",
+            password_set: false,
             work_dir: Path::new("/data/incomplete"),
             complete_dir: Path::new("/data/complete"),
             data_dir: Path::new("/data"),

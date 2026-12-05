@@ -57,6 +57,7 @@ pub(super) fn facts<'a>(call: &Call<'a>, status: &'a StatusInput) -> Facts<'a> {
         settings: &call.snap.settings,
         api_key: call.snap.keys.api_key(),
         nzb_key: call.snap.keys.nzb_key(),
+        password_set: call.snap.password_set(),
         work_dir: &call.snap.dirs.work,
         complete_dir: &call.snap.dirs.complete,
         data_dir: &startup.data_dir,

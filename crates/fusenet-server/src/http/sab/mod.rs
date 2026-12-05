@@ -85,6 +85,9 @@ pub struct Facts<'a> {
     pub api_key: &'a str,
     /// The NZB key, resolved.
     pub nzb_key: &'a str,
+    /// Whether a UI password is set, wherever its hash is kept. `get_config` shows that and never
+    /// the hash.
+    pub password_set: bool,
     /// Where jobs in progress live: `download_dir`, as an absolute path.
     pub work_dir: &'a Path,
     /// Where finished jobs go, as an absolute path, so the arrs never need `fullstatus` for it.
