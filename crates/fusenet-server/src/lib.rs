@@ -20,6 +20,7 @@ pub mod post;
 pub mod redact;
 pub mod release;
 pub mod reload;
+pub mod retry;
 pub mod serve;
 pub mod settings;
 pub mod store;

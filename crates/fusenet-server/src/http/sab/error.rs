@@ -13,7 +13,8 @@ pub enum SabError {
     ExpectsInteger,
     /// An action that needs a `value` and a `value2` lacks one.
     ExpectsTwoParameters,
-    /// The item a mode names is not one it can act on.
+    /// The item a mode names is not one it can act on: a job to retry that is not there or is not a
+    /// failure that can be retried.
     NoItem,
     /// `output=xml`, until M11.
     FormatNotSupported,
@@ -23,6 +24,9 @@ pub enum SabError {
     NotAllowed,
     /// A value of an allowed keyword that its setting does not take. The answer never repeats it.
     InvalidValue,
+    /// A retry that could not begin, because the work folder of its job could not be discarded
+    /// first. Not a text of SABnzbd's.
+    NotRetried,
     /// A change that lives in the settings file, which could not be written: a read-only mount, a
     /// file that changed behind the server's back. Not a text of SABnzbd's.
     NotSaved,
@@ -40,6 +44,9 @@ impl SabError {
             Self::FormatNotSupported => "Format not supported",
             Self::NotAllowed => "not allowed",
             Self::InvalidValue => "invalid value",
+            Self::NotRetried => {
+                "the work folder of the job could not be discarded, so it was not retried"
+            }
             Self::NotSaved => "the settings file could not be written",
         }
     }

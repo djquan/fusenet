@@ -7,6 +7,7 @@ use super::history::HistoryRequest;
 use super::params::SabParams;
 use super::queue::QueueQuery;
 use super::set_config;
+use super::retry;
 use crate::add::Wanted;
 use crate::config_edit::ConfigChange;
 
@@ -127,6 +128,7 @@ impl SabRequest {
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "del_config" => Self::config_edited(set_config::of_del(params)),
+            "retry" => Self::acted(retry::of_retry(params)),
             "get_files" => params
                 .text("value")
                 .map_or(Self::Error(SabError::NoValue), |value| Self::Files {

@@ -198,7 +198,7 @@ async fn live(store: &Store, acks: &std::fs::File, n: u32) {
                 .await
                 .unwrap();
             done(acks);
-            store.retry(&id, new_id(n), at(3)).await.unwrap();
+            store.retry(&id, new_id(n), at(3), None).await.unwrap();
             ack(acks, format!("retried {id}"));
         }
     }

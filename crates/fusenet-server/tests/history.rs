@@ -370,7 +370,7 @@ async fn the_counter_counts_each_change_of_history_and_no_other() {
     assert_eq!(now, seen + 1);
     seen = now;
 
-    store.retry(&doomed, nzo(3), at(9)).await.unwrap();
+    store.retry(&doomed, nzo(3), at(9), None).await.unwrap();
     let now = store.history_counter().await.unwrap();
     assert_eq!(now, seen + 1, "a retry takes a row out of history");
     seen = now;
@@ -592,7 +592,7 @@ async fn a_retry_makes_the_new_row_last_and_a_taken_id_leaves_the_old_row_in_his
     }
     let before = read(&store, &bad).await;
 
-    let taken = store.retry(&bad, nzo(2), at(1)).await.unwrap_err();
+    let taken = store.retry(&bad, nzo(2), at(1), None).await.unwrap_err();
     assert!(matches!(taken, StoreError::DuplicateNzoId(id) if id == nzo(2)));
     assert_eq!(
         read(&store, &bad).await,
@@ -600,7 +600,7 @@ async fn a_retry_makes_the_new_row_last_and_a_taken_id_leaves_the_old_row_in_his
         "the old row is still there"
     );
 
-    store.retry(&bad, nzo(4), at(100)).await.unwrap();
+    store.retry(&bad, nzo(4), at(100), None).await.unwrap();
     assert_eq!(store.job(&bad).await.unwrap(), None);
     let fresh = read(&store, &nzo(4)).await;
     assert_eq!(fresh.kind(), PhaseKind::Waiting);
@@ -640,8 +640,8 @@ async fn a_retry_resumes_from_what_was_fetched_unless_the_journal_is_untrusted()
             .unwrap();
         id
     };
-    store.retry(&nzo(1), nzo(11), at(5)).await.unwrap();
-    store.retry(&trusted, nzo(14), at(5)).await.unwrap();
+    store.retry(&nzo(1), nzo(11), at(5), None).await.unwrap();
+    store.retry(&trusted, nzo(14), at(5), None).await.unwrap();
     assert_eq!(
         read(&store, &nzo(11)).await.bytes_done,
         0,

@@ -43,18 +43,23 @@ pub struct Removed {
 }
 
 /// Makes a new job of the failed `old` and removes `old`, in one transaction: no row is both
-/// there and gone. The new row is last in the queue. A taken `new` is
-/// [`StoreError::DuplicateNzoId`], and the old row is still there then.
+/// there and gone. The new row is last in the queue, and a `password` goes first in its list. A
+/// taken `new` is [`StoreError::DuplicateNzoId`], and the old row is still there then.
 pub(super) fn retry(
     conn: &Connection,
     old: &NzoId,
     new: NzoId,
     now: Timestamp,
+    password: Option<&str>,
 ) -> Result<(), StoreError> {
     let row = job::by_nzo_id(conn, old)?.ok_or_else(|| StoreError::NoSuchJob(old.clone()))?;
-    let fresh = row
+    let mut fresh = row
         .retried(new, now)
         .map_err(|wrong| job::moved(old, wrong))?;
+    if let Some(password) = password.filter(|password| !password.is_empty()) {
+        fresh.passwords.retain(|have| have != password);
+        fresh.passwords.insert(0, password.to_owned());
+    }
     job::delete(conn, old)?;
     job::insert(conn, &fresh)?;
     history::touch(conn)

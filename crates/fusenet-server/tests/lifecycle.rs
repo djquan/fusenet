@@ -111,7 +111,11 @@ impl Step {
             Self::SetPaused => store.set_paused(id, true).await,
             Self::SetPriority => store.set_priority(id, Priority::High).await.map(drop),
             Self::MoveJob => store.move_job(id, Place::Last).await,
-            Self::Retry => store.retry(id, NzoId::generate().unwrap(), at(30)).await,
+            Self::Retry => {
+                store
+                    .retry(id, NzoId::generate().unwrap(), at(30), None)
+                    .await
+            }
         }
     }
 
@@ -317,7 +321,7 @@ async fn a_failed_fetch_keeps_its_url_and_a_retry_fetches_it_again_under_a_new_i
     assert_eq!(kind, FailKind::FetchFailed);
     let _ = storage;
 
-    store.retry(&id, nzo(2), at(100)).await.unwrap();
+    store.retry(&id, nzo(2), at(100), None).await.unwrap();
     assert_eq!(store.job(&id).await.unwrap(), None, "the old id is gone");
     let again = read(&store, &nzo(2)).await;
     assert_eq!(

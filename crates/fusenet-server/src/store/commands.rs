@@ -174,11 +174,19 @@ impl Store {
 
     /// Makes the failed job `old` into a new job `new`, last in the queue, in one transaction.
     /// The new job has the same NZB and target and waits, or fetches again if the old one failed
-    /// to fetch. When the old job's journal is untrusted, discard its work directory before the
-    /// new job is submitted. A taken `new` is [`StoreError::DuplicateNzoId`] and the old row stays.
-    pub async fn retry(&self, old: &NzoId, new: NzoId, now: Timestamp) -> Result<(), StoreError> {
+    /// to fetch. A `password` that is not empty goes first in its list. When the old job's
+    /// journal is untrusted, discard its work directory before the new job is submitted. A taken
+    /// `new` is [`StoreError::DuplicateNzoId`] and the old row stays.
+    pub async fn retry(
+        &self,
+        old: &NzoId,
+        new: NzoId,
+        now: Timestamp,
+        password: Option<&str>,
+    ) -> Result<(), StoreError> {
         let old = old.clone();
-        self.sql(move |conn| moves::retry(conn, &old, new, now))
+        let password = password.map(str::to_owned);
+        self.sql(move |conn| moves::retry(conn, &old, new, now, password.as_deref()))
             .await
     }
 

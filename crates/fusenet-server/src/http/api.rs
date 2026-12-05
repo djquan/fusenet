@@ -22,6 +22,7 @@ use crate::config_writer::ConfigWriterError;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::stats::{self, Calendar};
 use crate::domain::{NzoId, Priority, Timestamp};
+use crate::retry::{Retrier, RetryError};
 use crate::settings::{Snapshot, set_rate_limit};
 use crate::store::{Removal, StoreError};
 use fusenet_config::WriteError;
@@ -319,6 +320,7 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
             }
         }
         Action::SetPriority { ids, priority } => set_priority(call, &ids, priority).await,
+        Action::Retry { id, password } => retry(call, &id, password.as_deref()).await,
         Action::DeleteHistory {
             ids,
             del_files,
@@ -337,6 +339,38 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
                 Err(error) => dispatch_failed(&error),
             }
         }
+    }
+}
+
+/// `retry`: the failed job becomes a new job and the answer is its id. A job that is not a
+/// failure, is gone, or has lost its NZB is `item does not exist`, as SABnzbd says of one it
+/// cannot repair. An NZB sent to replace the job's own is not built.
+async fn retry(call: &Call<'_>, id: &str, password: Option<&str>) -> SabAnswer {
+    let uploaded = call
+        .files
+        .iter()
+        .any(|file| matches!(file.field(), "name" | "nzbfile"));
+    if uploaded {
+        return SabAnswer::error(SabError::NotImplemented);
+    }
+    let Some(id) = NzoId::parse(id) else {
+        return SabAnswer::error(SabError::NoItem);
+    };
+    let app = call.app;
+    let retrier = Retrier::new(
+        app.store(),
+        app.live().engine(),
+        app.adder().grabber(),
+        app.dispatcher(),
+    );
+    match retrier.retry(&id, password).await {
+        Ok(new) => sab::retry::retried(&new),
+        Err(RetryError::NothingToRetry(_)) => SabAnswer::error(SabError::NoItem),
+        Err(error @ (RetryError::NoEngine(_) | RetryError::Discard { .. })) => {
+            tracing::warn!(%error, "a job could not be retried");
+            SabAnswer::error(SabError::NotRetried)
+        }
+        Err(RetryError::Store(error)) => failed(&error),
     }
 }
 

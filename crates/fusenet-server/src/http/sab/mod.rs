@@ -35,6 +35,7 @@ pub mod info;
 pub mod live;
 pub mod queue;
 pub mod set_config;
+pub mod retry;
 pub mod slot;
 pub mod speed;
 pub mod stats;

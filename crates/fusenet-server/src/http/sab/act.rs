@@ -37,6 +37,11 @@ pub enum Action {
         del_files: bool,
         archive: bool,
     },
+    /// `retry`: the failed job `id` again, as a new job, with `password` tried first.
+    Retry {
+        id: String,
+        password: Option<String>,
+    },
 }
 
 /// The words that stand for many jobs in `value`. SABnzbd deletes every job they match, and this

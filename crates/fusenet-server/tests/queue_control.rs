@@ -261,7 +261,10 @@ async fn a_grabbing_job_is_in_the_queue_and_a_failed_fetch_leaves_it_until_it_is
         .await
         .unwrap();
     assert_eq!(order(&store).await, [nzo(2)]);
-    store.retry(&nzo(1), nzo(3), jobs_kit::at(5)).await.unwrap();
+    store
+        .retry(&nzo(1), nzo(3), jobs_kit::at(5), None)
+        .await
+        .unwrap();
     assert_eq!(order(&store).await, [nzo(2), nzo(3)]);
     store.shutdown().await.unwrap();
 }
