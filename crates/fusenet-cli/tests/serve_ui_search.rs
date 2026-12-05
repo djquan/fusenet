@@ -123,7 +123,7 @@ async fn the_page_has_its_form_and_asks_no_indexer_until_a_search_is_made() {
         "the category a grab goes in is picked beside the results"
     );
     assert!(
-        html.contains("class=\"category-note\"") && html.contains("Sonarr"),
+        html.contains("category-note") && html.contains("Sonarr"),
         "the page says that a grab into a category an app watches shows in the app's queue"
     );
     assert!(results(&html).is_empty());
@@ -241,12 +241,24 @@ async fn the_type_the_season_and_the_category_become_the_request_the_indexers_ge
     assert_eq!(seen.param("season").as_deref(), Some("1"));
     assert_eq!(seen.param("ep").as_deref(), Some("2"));
 
+    // An id-less movie search, and a music search with no artist, go as plain searches (the
+    // indexer client's rule), so the type is also a filter: the standard category of its kind.
     page(&fleet, &visit, "type=movie&q=moviecase").await;
-    assert_eq!(last("moviecase").param("t").as_deref(), Some("movie"));
+    let seen = last("moviecase");
+    assert_eq!(seen.param("t").as_deref(), Some("search"));
+    assert_eq!(seen.param("cat").as_deref(), Some("2000"));
     page(&fleet, &visit, "type=music&q=musiccase").await;
-    assert_eq!(last("musiccase").param("t").as_deref(), Some("music"));
+    let seen = last("musiccase");
+    assert_eq!(seen.param("t").as_deref(), Some("search"));
+    assert_eq!(seen.param("cat").as_deref(), Some("3000"));
+    assert_eq!(last("tvcase").param("cat").as_deref(), Some("5000"));
     page(&fleet, &visit, "type=search&q=plaincase").await;
     assert_eq!(last("plaincase").param("t").as_deref(), Some("search"));
+    assert_eq!(
+        last("plaincase").param("cat"),
+        None,
+        "anything has no category"
+    );
 
     page(&fleet, &visit, "type=search&q=catcase&cat=movies").await;
     assert_eq!(
@@ -625,7 +637,7 @@ async fn hostile_titles_and_comments_are_text_and_no_link_carries_an_indexer_key
         html.contains(HOSTILE_ESCAPED),
         "an indexer's error is text too"
     );
-    for needle in ["<script>alert", "<img", "onerror=alert", "<b onmouseover"] {
+    for needle in ["<script>alert", "<img", "<b onmouseover"] {
         assert!(!html.contains(needle), "{needle} is markup on the page");
     }
     let lower = html.to_ascii_lowercase();

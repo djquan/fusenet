@@ -17,8 +17,10 @@ pub mod csrf;
 pub mod events;
 mod fmt;
 mod hub;
+mod indexers;
 mod pages;
 mod queue;
+mod search;
 
 use askama::Template;
 use axum::body::Body;
@@ -29,6 +31,7 @@ pub use hub::Hub;
 
 use std::sync::Arc;
 
+use super::body::Params;
 use super::ctx::{Ctx, Entry};
 use super::pages::render;
 use super::reply;
@@ -48,6 +51,8 @@ pub struct Visit {
     pub base: String,
     /// Whether htmx sent it, so it wants the piece of the page that changed and not a page.
     pub htmx: bool,
+    /// The query string of the request: what a page that is a search or a filter reads.
+    pub params: Params,
 }
 
 impl Visit {
@@ -57,6 +62,7 @@ impl Visit {
             snap: Arc::clone(&ctx.snap),
             base: ctx.prefix().to_owned(),
             htmx: ctx.header("hx-request") == Some("true"),
+            params: ctx.request.params.clone(),
         }
     }
 
@@ -104,10 +110,15 @@ fn signed_out(ctx: &Ctx) -> Response<Body> {
 /// [`button`] that parses its paths, and the arm of [`post`] that runs it.
 enum Button {
     Queue(queue::Action),
+    Search(search::Action),
+    Indexers(indexers::Action),
 }
 
 fn button(path: &str) -> Option<Button> {
-    queue::parse(path).map(Button::Queue)
+    queue::parse(path)
+        .map(Button::Queue)
+        .or_else(|| search::parse(path).map(Button::Search))
+        .or_else(|| indexers::parse(path).map(Button::Indexers))
 }
 
 /// A button: the gate (the same site, the visitor's token), then what the button asks.
@@ -122,6 +133,8 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
     let visit = Visit::of(&ctx);
     match button {
         Button::Queue(action) => queue::run(&visit, action, &fields).await,
+        Button::Search(action) => search::run(&visit, action, &fields).await,
+        Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
     }
 }
 
@@ -130,6 +143,15 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Queue => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::Queue));
             queue::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Search => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Search));
+            search::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
+        Page::Indexers => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Indexers));
+            indexers::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Stub(stub) => {
             let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));

@@ -1,0 +1,235 @@
+//! Which releases a job already has, for the Search page's marks. A job has a release when it
+//! was grabbed from it (`release_id`), when it holds the NZB that was served for it (`content`),
+//! or when it is called what the release is called, in any case, as an app that fetched the NZB
+//! through a link and uploaded it names its job (HP14's notion of the same thing).
+
+use std::collections::HashMap;
+
+use super::{Store, StoreError};
+use crate::domain::NzoId;
+
+/// How far a job that has a release has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// In the queue, or being post-processed: not finished.
+    Open,
+    /// Finished and completed.
+    Completed,
+    /// Finished and failed.
+    Failed,
+}
+
+/// The job that stands for a release on the Search page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseMark {
+    /// The job.
+    pub job: NzoId,
+    /// How far it has come.
+    pub standing: Standing,
+}
+
+impl Store {
+    /// The job for each release of `ids` that has one. When several do, the one that is not
+    /// finished, else the one that completed, else the newest that failed.
+    pub async fn release_marks(
+        &self,
+        ids: &[i64],
+    ) -> Result<HashMap<i64, ReleaseMark>, StoreError> {
+        let ids = serde_json::to_string(ids).unwrap_or_default();
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT r.id, j.nzo_id, j.phase, j.outcome FROM release r \
+                     JOIN job j ON j.release_id = r.id \
+                        OR (r.content IS NOT NULL AND j.content = r.content) \
+                        OR j.name = r.title COLLATE NOCASE \
+                     WHERE r.id IN (SELECT value FROM json_each(?1)) \
+                     ORDER BY r.id, \
+                        CASE WHEN j.phase != 'finished' THEN 0 \
+                             WHEN j.outcome = 'completed' THEN 1 ELSE 2 END, \
+                        j.id DESC",
+                )?;
+                let rows = statement.query_map([ids], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })?;
+                let mut marks = HashMap::new();
+                for row in rows {
+                    let (release, nzo, phase, outcome) = row?;
+                    let Some(job) = NzoId::parse(&nzo) else {
+                        continue;
+                    };
+                    let standing = match (phase.as_str(), outcome.as_deref()) {
+                        ("finished", Some("completed")) => Standing::Completed,
+                        ("finished", _) => Standing::Failed,
+                        _ => Standing::Open,
+                    };
+                    marks
+                        .entry(release)
+                        .or_insert(ReleaseMark { job, standing });
+                }
+                Ok(marks)
+            })
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::params;
+
+    use super::*;
+    use crate::domain::Timestamp;
+    use crate::store::testing::TempDir;
+    use crate::store::{DataDirLock, EventKind, NewEvent, NewRelease};
+
+    struct Rig {
+        store: Store,
+        _dir: TempDir,
+    }
+
+    async fn rig() -> Rig {
+        let dir = TempDir::new("marks");
+        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        Rig { store, _dir: dir }
+    }
+
+    impl Rig {
+        async fn release(&self, guid: &str, title: &str, content: Option<[u8; 32]>) -> i64 {
+            let event = NewEvent {
+                indexer_id: 1,
+                at: Timestamp::from_secs(1_800_000_000),
+                kind: EventKind::Query,
+                ok: true,
+                millis: None,
+                user_agent: None,
+                host: None,
+                error: None,
+            };
+            let release = NewRelease {
+                guid: guid.to_owned(),
+                title: title.to_owned(),
+                size: None,
+                posted: None,
+                category: None,
+                upstream_url: "http://x.example/get".to_owned(),
+                info_url: None,
+            };
+            let id = self
+                .store
+                .record_search(event, vec![release])
+                .await
+                .unwrap()[0];
+            if let Some(content) = content {
+                self.store
+                    .sql(move |conn| {
+                        conn.execute(
+                            "UPDATE release SET content = ?1 WHERE id = ?2",
+                            params![content.to_vec(), id],
+                        )?;
+                        Ok(())
+                    })
+                    .await
+                    .unwrap();
+            }
+            id
+        }
+
+        /// A job row with the columns the marks read, by raw SQL: the store's own commands need
+        /// a staged NZB for each, which says nothing about what is under test.
+        async fn job(
+            &self,
+            n: u32,
+            name: &str,
+            state: &str,
+            release: Option<i64>,
+            content: [u8; 32],
+        ) {
+            let (phase, outcome) = match state {
+                "open" => ("waiting", None),
+                "completed" => ("finished", Some("completed")),
+                _ => ("finished", Some("failed")),
+            };
+            let (nzo, name, content) = (
+                format!("SABnzbd_nzo_{n:08}"),
+                name.to_owned(),
+                content.to_vec(),
+            );
+            self.store
+                .sql(move |conn| {
+                    conn.execute(
+                        "INSERT INTO job (nzo_id, content, name, folder, output_dir, category, \
+                         priority, position, pp, source, added, phase, outcome, storage, \
+                         release_id) VALUES (?1, ?2, ?3, ?3, '/c', 'tv', 0, ?4, 3, 'upload', 1, \
+                         ?5, ?6, '/c/x', ?7)",
+                        params![nzo, content, name, n, phase, outcome, release],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    }
+
+    fn nzo(n: u32) -> NzoId {
+        NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_release_is_had_by_the_job_that_grabbed_it_by_the_job_with_its_nzb_and_by_a_job_of_its_name()
+     {
+        let rig = rig().await;
+        let linked = rig.release("g1", "Linked.S01E01", None).await;
+        let served = rig.release("g2", "Served.S01E01", Some([7; 32])).await;
+        let named = rig.release("g3", "Named.S01E01", None).await;
+        let nobody = rig.release("g4", "Nobody.S01E01", None).await;
+        rig.job(1, "whatever", "open", Some(linked), [1; 32]).await;
+        rig.job(2, "another name", "open", None, [7; 32]).await;
+        rig.job(3, "NAMED.s01e01", "completed", None, [3; 32]).await;
+        let marks = rig
+            .store
+            .release_marks(&[linked, served, named, nobody, 9_999])
+            .await
+            .unwrap();
+        assert_eq!(marks[&linked].job, nzo(1));
+        assert_eq!(marks[&served].job, nzo(2));
+        assert_eq!(marks[&named].job, nzo(3), "a name matches in any case");
+        assert_eq!(marks[&named].standing, Standing::Completed);
+        assert!(!marks.contains_key(&nobody));
+        assert!(!marks.contains_key(&9_999));
+        assert_eq!(rig.store.release_marks(&[]).await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn of_several_jobs_the_one_not_finished_comes_first_then_the_completed_then_the_newest_failed()
+     {
+        let rig = rig().await;
+        let release = rig.release("g1", "Same.S01E01", None).await;
+        rig.job(1, "x", "failed", Some(release), [1; 32]).await;
+        rig.job(2, "y", "failed", Some(release), [2; 32]).await;
+        let first = rig.store.release_marks(&[release]).await.unwrap();
+        assert_eq!(
+            (first[&release].job.clone(), first[&release].standing),
+            (nzo(2), Standing::Failed),
+            "the newest of the failed"
+        );
+        rig.job(3, "z", "completed", Some(release), [3; 32]).await;
+        let second = rig.store.release_marks(&[release]).await.unwrap();
+        assert_eq!(
+            (second[&release].job.clone(), second[&release].standing),
+            (nzo(3), Standing::Completed)
+        );
+        rig.job(4, "w", "open", Some(release), [4; 32]).await;
+        let third = rig.store.release_marks(&[release]).await.unwrap();
+        assert_eq!(
+            (third[&release].job.clone(), third[&release].standing),
+            (nzo(4), Standing::Open),
+            "a job that is running is the one the row follows"
+        );
+    }
+}

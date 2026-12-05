@@ -10,7 +10,7 @@ mod support;
 use fusenet_testserver::{ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
-use support::markup::{IndexerRow, indexers, results, unescape};
+use support::markup::{IndexerRow, indexers, notes, results, unescape};
 use support::serve::{Req, Resp};
 use support::stack::{Make, Stack};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
@@ -502,13 +502,24 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
         &table_of(&config(&fleet), 2),
         &format!("api_key = \"{typed}\"")
     ));
-    let response = act(&fleet, &visit, "/indexers/2/test", &[]).await;
-    let tested = row(&response.text(), 2);
+    let found = fleet
+        .stack
+        .serve
+        .send(&visit.get("/search?type=search&q=S01E02&indexer=2"))
+        .await
+        .text();
+    let named = notes(&found);
     assert_eq!(
-        tested.status, "Key refused",
-        "the indexer was asked with the new key: {}",
-        tested.html
+        named.len(),
+        1,
+        "the indexer was asked with the new key and refused it: {found}"
     );
+    assert!(
+        named[0].1.contains("Renamed") && named[0].1.contains("credentials"),
+        "{named:?}"
+    );
+    let html = page(&fleet, &visit).await;
+    assert_eq!(row(&html, 2).status, "Key refused");
 }
 
 #[tokio::test]

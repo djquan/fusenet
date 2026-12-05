@@ -6,12 +6,20 @@
 use askama::Template;
 
 use super::chrome::{Chrome, Nav};
+use super::search;
 
 /// What a path of row 15 shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     /// The queue, which is also the home page.
     Queue,
+    /// A search of every indexer, and its results.
+    Search,
+    /// The state of one release's row on the Search page, which the row asks for until its job is
+    /// done.
+    SearchState(i64),
+    /// The indexers, with their health and the forms that change them.
+    Indexers,
     /// A page that another lane builds: its section, its name and what it is for.
     Stub(Stub),
     /// A path of row 15 that is no page.
@@ -91,18 +99,15 @@ pub fn of(path: &str) -> Page {
             Nav::History,
             "Finished jobs: how each ended, its size, how long it took and where it went.",
         ),
-        "/search" => stub(
-            Nav::Search,
-            "Search every indexer at once and grab a release.",
-        ),
-        "/indexers" => stub(
-            Nav::Indexers,
-            "Each indexer's health, the limits it has used today and how fast it answers.",
-        ),
+        "/search" => Page::Search,
+        "/indexers" => Page::Indexers,
         other => match other
             .split_once('/')
             .and_then(|(_, rest)| rest.split_once('/'))
         {
+            Some(("search", rest)) => {
+                search::fragment(rest).map_or(Page::NotFound, Page::SearchState)
+            }
             Some(("settings", name)) => sub_page(Nav::Settings, &SETTINGS, name),
             Some(("system", name)) => sub_page(Nav::System, &SYSTEM, name),
             _ => Page::NotFound,
@@ -136,7 +141,9 @@ mod tests {
         for nav in Nav::ALL {
             let page = of(nav.path());
             match (nav, page) {
-                (Nav::Queue, Page::Queue) => {}
+                (Nav::Queue, Page::Queue)
+                | (Nav::Search, Page::Search)
+                | (Nav::Indexers, Page::Indexers) => {}
                 (_, Page::Stub(stub)) => assert_eq!(stub.nav, nav, "{}", nav.path()),
                 (_, other) => panic!("{} is {other:?}", nav.path()),
             }

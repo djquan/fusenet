@@ -1,0 +1,53 @@
+{% extends "app.html" %}
+{% import "search_macros.html" as s %}
+{% block title %}Search - fusenet{% endblock %}
+{% block content %}
+<h1>Search</h1>
+<form id="search-form" class="search" method="get" action="{{ chrome.base }}/search">
+<div class="search-main">
+<label class="sr-only" for="search-q">What to look for</label>
+<input id="search-q" type="search" name="q" value="{{ form.text }}" placeholder="A title, a show or an artist" autocomplete="off">
+<button class="btn btn--primary" type="submit">Search</button>
+</div>
+<div class="search-options">
+<div class="field"><label for="search-type">Type</label>
+<select id="search-type" name="type">{% for kind in form.kinds %}<option value="{{ kind.value }}"{% if kind.selected %} selected{% endif %}>{{ kind.label }}</option>{% endfor %}</select></div>
+<div class="field field--short"><label for="search-season">Season</label>
+<input id="search-season" type="text" name="season" value="{{ form.season }}" inputmode="numeric" placeholder="TV only"></div>
+<div class="field field--short"><label for="search-ep">Episode</label>
+<input id="search-ep" type="text" name="ep" value="{{ form.episode }}" inputmode="numeric" placeholder="TV only"></div>
+<div class="field"><label for="search-cat">Category</label>
+<select id="search-cat" name="cat">{% for choice in form.categories %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
+<div class="field"><label for="search-indexer">Indexer</label>
+<select id="search-indexer" name="indexer">{% for choice in form.indexers %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
+</div>
+</form>
+<div class="grab-into">
+<div class="field"><label for="grab-into">Put a grab in</label>
+<select id="grab-into" name="category">{% for choice in grab_into %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
+<p class="category-note hint">Sonarr, Radarr and Lidarr list every job in their own category. A grab into tv shows in Sonarr's queue, and Sonarr tries to import it. Pick a category no app watches to keep a grab out of the apps.</p>
+</div>
+{% match outcome %}
+{% when Outcome::Blank %}
+<p class="empty">Search every indexer at once. Leave the text empty to list the newest releases.</p>
+{% when Outcome::Problem with (problem) %}
+<p class="alert" role="alert" data-f="problem">{{ problem }}</p>
+{% when Outcome::Found with (found) %}
+<div id="search-notes">{% for note in found.notes %}<p class="alert" data-indexer="{{ note.indexer }}">{{ note.text }}</p>
+{% endfor %}</div>
+{% if found.rows.is_empty() %}<p class="empty">{{ found.empty }}</p>
+{% else %}<p class="result-count" data-f="count">{{ found.count }}</p>
+<ol id="results" class="results">
+{% for row in found.rows %}<li class="result" id="release-{{ row.id }}">
+<div class="result-id">
+<span class="result-title" data-f="title">{{ row.title }}</span>
+<span class="result-meta"><span data-f="indexer">{{ row.indexer }}</span><span data-f="size">{{ row.size }}</span><span data-f="age">{{ row.age }}</span><span data-f="category">{{ row.category }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Page</a>{% endif %}</span>
+</div>
+<div class="result-lands">Goes in <b data-f="lands">{{ row.lands }}</b></div>
+{% call s::state(chrome.base, row.id, row.mark) %}{% endcall %}
+</li>
+{% endfor %}</ol>
+<nav class="pages" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">Newer</a>{% endif %}{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">Older</a>{% endif %}</nav>
+{% endif %}
+{% endmatch %}
+{% endblock %}

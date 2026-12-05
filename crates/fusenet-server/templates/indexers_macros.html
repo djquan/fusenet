@@ -1,0 +1,93 @@
+{#- The two pieces of the Indexers page that more than one template prints: an indexer's row, and
+    the list with the forms that add one. The page prints them whole; the answer to a button
+    prints the row it changed, or the list. `csrf` is the visitor's token in the page and empty in
+    an answer, where the request's header carries it. Every value goes through askama's escaping,
+    and no template prints a key: a field that has one holds the mask. -#}
+{%- macro warning() -%}
+<p class="hint indexer-warning">Lets this indexer, and every link it sends, reach addresses on your own network: this machine, your LAN and your tailnet. Tick it only for an indexer you run yourself, such as NZBHydra2. A public indexer that has it ticked can make fusenet send requests to devices on your network.</p>
+{%- endmacro -%}
+
+{%- macro indexer_row(base, csrf, r) -%}
+<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.auto_test %} hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-trigger="load" hx-target="this" hx-swap="outerHTML"{% endif %}>
+<div class="indexer-id">
+<span class="indexer-name" data-f="name">{{ r.name }}</span>
+<span class="indexer-url" data-f="url">{{ r.url }}</span>
+</div>
+<div class="indexer-health">
+<span class="chip chip--{{ r.look }}" data-f="status">{{ r.status }}</span>
+{%- if !r.error.is_empty() -%}<span class="indexer-error" data-f="error">{{ r.error }}</span>{%- endif -%}
+</div>
+<div class="indexer-limits" data-f="limits">{{ r.limits }}</div>
+<div class="indexer-actions">
+<button class="btn btn--quiet" type="button" data-act="test" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="closest li" hx-swap="outerHTML">Test</button>
+{%- if r.enabled -%}
+<button class="btn btn--quiet" type="button" data-act="disable" hx-post="{{ base }}/indexers/{{ r.id }}/disable" hx-target="closest li" hx-swap="outerHTML">Turn off</button>
+{%- else -%}
+<button class="btn btn--quiet" type="button" data-act="enable" hx-post="{{ base }}/indexers/{{ r.id }}/enable" hx-target="closest li" hx-swap="outerHTML">Turn on</button>
+{%- endif -%}
+<button class="btn btn--quiet btn--danger" type="button" data-act="delete" hx-post="{{ base }}/indexers/{{ r.id }}/delete" hx-confirm="Delete this indexer? Its number is not used again." hx-target="closest li" hx-swap="outerHTML">Delete</button>
+</div>
+{%- if let Some(tested) = r.tested -%}
+<p class="indexer-result{% if !tested.ok %} indexer-result--bad{% endif %}" role="status" data-f="result">{{ tested.text }}</p>
+{%- endif -%}
+<details class="indexer-edit-box">
+<summary class="btn btn--quiet">Edit</summary>
+<form class="indexer-edit" method="post" action="{{ base }}/indexers/{{ r.id }}/save" hx-post="{{ base }}/indexers/{{ r.id }}/save" hx-target="closest li" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field"><label for="name-{{ r.id }}">Name</label><input id="name-{{ r.id }}" type="text" name="name" value="{{ r.name }}"></div>
+<div class="field"><label for="url-{{ r.id }}">Address</label><input id="url-{{ r.id }}" type="url" name="url" value="{{ r.url }}"></div>
+<div class="field field--short"><label for="path-{{ r.id }}">API path</label><input id="path-{{ r.id }}" type="text" name="api_path" value="{{ r.api_path }}"></div>
+<div class="field"><label for="key-{{ r.id }}">API key</label>
+{%- if r.key_note.is_empty() -%}
+<input id="key-{{ r.id }}" type="password" name="api_key" value="{{ r.key_value }}" autocomplete="off">
+<span class="hint">Leave it as it is to keep the key.</span>
+{%- else -%}
+<input id="key-{{ r.id }}" type="password" name="api_key" value="{{ r.key_value }}" disabled>
+<span class="hint">{{ r.key_note }}</span>
+{%- endif -%}
+</div>
+<div class="field field--short"><label for="priority-{{ r.id }}">Priority</label><input id="priority-{{ r.id }}" type="text" inputmode="numeric" name="priority" value="{{ r.priority }}"><span class="hint">1 to 50. A lower number is asked first.</span></div>
+<div class="field field--short"><label for="searches-{{ r.id }}">Search limit</label><input id="searches-{{ r.id }}" type="text" inputmode="numeric" name="query_limit" value="{{ r.query_limit }}" placeholder="None"></div>
+<div class="field field--short"><label for="grabs-{{ r.id }}">Grab limit</label><input id="grabs-{{ r.id }}" type="text" inputmode="numeric" name="grab_limit" value="{{ r.grab_limit }}" placeholder="None"></div>
+<div class="field field--short"><label for="unit-{{ r.id }}">Limits count per</label><select id="unit-{{ r.id }}" name="limits_unit"><option value="day"{% if !r.hourly %} selected{% endif %}>Day</option><option value="hour"{% if r.hourly %} selected{% endif %}>Hour</option></select></div>
+<div class="field check"><label><input type="checkbox" name="allow_private" value="on"{% if r.allow_private %} checked{% endif %}> Allow private address</label>
+{% call warning() %}{% endcall %}</div>
+<div class="actions"><button class="btn btn--primary" type="submit">Save</button></div>
+</form>
+</details>
+</li>
+{%- endmacro -%}
+
+{%- macro panel(base, csrf, p) -%}
+<section id="indexers-panel" class="indexers-panel">
+{%- if let Some(notice) = p.notice -%}<p class="alert alert--info" role="status" data-f="notice">{{ notice }}</p>{%- endif -%}
+{%- if p.rows.is_empty() -%}
+<p class="empty">No indexer yet. Add one below, and fusenet reads what it can search for.</p>
+{%- else -%}
+<ul id="indexers" class="indexers">
+{%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}
+</ul>
+{%- endif -%}
+<div class="indexer-add">
+<h2>Add an indexer</h2>
+<form id="add-preset" class="indexer-form" method="post" action="{{ base }}/indexers/add" hx-post="{{ base }}/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<h3>From the list</h3>
+<div class="field"><label for="preset">Indexer</label><select id="preset" name="preset">{% for name in p.presets %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
+<div class="field"><label for="preset-key">API key</label><input id="preset-key" type="password" name="api_key" autocomplete="off" placeholder="From the indexer's account page"></div>
+<div class="actions"><button class="btn btn--primary" type="submit">Add</button></div>
+</form>
+<form id="add-url" class="indexer-form" method="post" action="{{ base }}/indexers/add" hx-post="{{ base }}/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<h3>By its address</h3>
+<div class="field"><label for="add-name">Name</label><input id="add-name" type="text" name="name" placeholder="NZBHydra2"></div>
+<div class="field"><label for="add-url-field">Address</label><input id="add-url-field" type="url" name="url" placeholder="https://indexer.example"></div>
+<div class="field field--short"><label for="add-path">API path</label><input id="add-path" type="text" name="api_path" value="/api"></div>
+<div class="field"><label for="add-key">API key</label><input id="add-key" type="password" name="api_key" autocomplete="off"></div>
+<div class="field check"><label><input type="checkbox" name="allow_private" value="on"> Allow private address</label>
+{% call warning() %}{% endcall %}</div>
+<div class="actions"><button class="btn btn--primary" type="submit">Add</button></div>
+</form>
+</div>
+</section>
+{%- endmacro -%}

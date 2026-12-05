@@ -22,6 +22,13 @@ pub struct Overview {
     pub hold: Option<Blocked>,
     /// The failures that led to the hold, from the events the store has.
     pub failures: Option<FailureSpan>,
+    /// What went wrong at the last request that did, until a request goes right: the text the
+    /// events keep, with no key in it.
+    pub last_error: Option<String>,
+    /// The searches and caps requests that reached it in its limit's window.
+    pub queries_used: u32,
+    /// The downloads that reached it in its limit's window.
+    pub grabs_used: u32,
 }
 
 impl Indexers {
@@ -37,12 +44,16 @@ impl Indexers {
             let view = View { cfg, key };
             self.ready(&view).await;
             let now = self.now().secs();
-            let (caps, held) = self.with(view.id(), |runtime| {
-                (
-                    runtime.caps.as_ref().map(|entry| entry.caps.clone()),
-                    runtime.health.blocked(now),
-                )
-            });
+            let (caps, held, last_error, queries_used, grabs_used) =
+                self.with(view.id(), |runtime| {
+                    (
+                        runtime.caps.as_ref().map(|entry| entry.caps.clone()),
+                        runtime.health.blocked(now),
+                        runtime.health.last_error.clone(),
+                        count(runtime.queries.count(now, cfg.limits_unit)),
+                        count(runtime.grabs.count(now, cfg.limits_unit)),
+                    )
+                });
             let hold = held.filter(|_| cfg.enabled);
             let failures = match hold {
                 Some(_) => self
@@ -61,8 +72,15 @@ impl Indexers {
                 caps,
                 hold,
                 failures,
+                last_error,
+                queries_used,
+                grabs_used,
             });
         }
         all
     }
+}
+
+fn count(used: usize) -> u32 {
+    u32::try_from(used).unwrap_or(u32::MAX)
 }

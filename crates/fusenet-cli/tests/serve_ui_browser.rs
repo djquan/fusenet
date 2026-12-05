@@ -677,6 +677,25 @@ fn assert_search_text_only(dom: &Value, what: &str) {
     );
 }
 
+/// Clicks the element once htmx has set it up. A swap shows its markup first and sets it up some
+/// milliseconds later, which no person is fast enough to meet and a script is.
+async fn wait_ready(browser: &Browser, selector: &str) {
+    browser
+        .wait_for(
+            &format!(
+                "(() => {{ const e = document.querySelector({}); return e !== null && Object.getOwnPropertyNames(e).some((k) => k.includes('htmx')); }})()",
+                serde_json::to_string(selector).unwrap()
+            ),
+            15,
+        )
+        .await;
+}
+
+async fn click_when_ready(browser: &Browser, selector: &str) {
+    wait_ready(browser, selector).await;
+    browser.click(selector).await;
+}
+
 /// The row of the Search page titled `title`, as an expression.
 fn result_of(title: &str) -> String {
     format!(
@@ -858,9 +877,9 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     // Add by address.
     browser
         .eval(&format!(
-            "const f = document.querySelector('#add-url'); f.querySelector('[name=name]').value = 'Delta'; \
+            "(() => {{ const f = document.querySelector('#add-url'); f.querySelector('[name=name]').value = 'Delta'; \
              f.querySelector('[name=url]').value = {}; f.querySelector('[name=api_key]').value = 'extra-key-0123456789abcdef'; \
-             f.querySelector('[name=allow_private]').checked = true; f.requestSubmit(); true",
+             f.querySelector('[name=allow_private]').checked = true; f.requestSubmit(); return true; }})()",
             serde_json::to_string(&extra.url()).unwrap()
         ))
         .await;
@@ -878,18 +897,19 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     );
 
     // Off and on.
-    browser.click("#indexer-3 button[data-act=disable]").await;
+    click_when_ready(&browser, "#indexer-3 button[data-act=disable]").await;
     browser
         .wait_for(&format!("{} === 'Off'", status(3)), 15)
         .await;
-    browser.click("#indexer-3 button[data-act=enable]").await;
+    click_when_ready(&browser, "#indexer-3 button[data-act=enable]").await;
     browser
         .wait_for(&format!("{} !== 'Off'", status(3)), 15)
         .await;
 
     // A bad edit says what is wrong in the notice and keeps the form as it was typed.
+    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
     browser
-        .eval("const f = document.querySelector('#indexer-3 form.indexer-edit'); f.closest('details').open = true; f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); true")
+        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.closest('details').open = true; f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
     browser
         .wait_for("document.getElementById('notice').hidden === false && document.getElementById('notice').textContent.includes('riority')", 15)
@@ -902,7 +922,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         "the form keeps what was typed"
     );
     browser
-        .eval("const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); true")
+        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
         .await;
     browser
         .wait_for(
@@ -914,7 +934,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     assert!(file.contains("priority = 7"), "{file}");
 
     // Delete: the browser says yes.
-    browser.click("#indexer-3 button[data-act=delete]").await;
+    click_when_ready(&browser, "#indexer-3 button[data-act=delete]").await;
     browser
         .wait_for("document.querySelector('#indexer-3') === null", 15)
         .await;
@@ -924,6 +944,6 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
             .contains("Delta 7")
     );
     browser
-        .assert_clean_but("the Indexers page", &["status of 422"])
+        .assert_clean_but("the Indexers page", &["status of 422", "Error Code 422"])
         .await;
 }
