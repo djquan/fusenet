@@ -85,10 +85,6 @@ pub enum SabRequest {
     Error(SabError),
 }
 
-/// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them and
-/// none of those it does lists the queue, as in SABnzbd.
-const QUEUE_ACTIONS: [&str; 1] = ["delete_nzf"];
-
 impl SabRequest {
     pub fn parse(params: &SabParams<'_>) -> Self {
         let owned = |key: &str| params.text(key).map(str::to_owned);
@@ -145,6 +141,11 @@ impl SabRequest {
                 "clear" => Self::Warnings { clear: true },
                 _ => Self::Error(SabError::NotImplemented),
             },
+            "move_nzf_bulk" => {
+                surface::move_nzf_bulk(params).map_or_else(Self::Error, Self::Surface)
+            }
+            "cancel_pp" => surface::cancel_pp(params).map_or_else(Self::Error, Self::Surface),
+            "pause_pp" | "resume_pp" => Self::Error(SabError::NotImplemented),
             "disconnect" => Self::Surface(Surface::Disconnect),
             "watched_now" => Self::Surface(Surface::WatchedNow),
             "pause" => Self::Act(Action::PauseAll),
@@ -174,12 +175,12 @@ impl SabRequest {
         {
             return Self::Edit(purge);
         }
+        if let Some(nzf) = surface::delete_nzf(params) {
+            return nzf.map_or_else(Self::Error, Self::Surface);
+        }
         match (act::of_queue(params), edit::of_queue(params)) {
             (Some(acted), _) => Self::acted(acted),
             (None, Some(edited)) => Self::edited(edited),
-            (None, None) if QUEUE_ACTIONS.contains(&params.name()) => {
-                Self::Error(SabError::NotImplemented)
-            }
             (None, None) => Self::Queue(QueueQuery::parse(params)),
         }
     }

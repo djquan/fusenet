@@ -43,7 +43,7 @@ fn is_active(row: &JobRow) -> bool {
     )
 }
 
-fn in_server_step(row: &JobRow) -> bool {
+pub(super) fn in_server_step(row: &JobRow) -> bool {
     matches!(
         row.phase,
         Phase::Queued {
@@ -120,7 +120,7 @@ impl Actor {
     }
 
     /// Whether the engine is verifying, repairing or unpacking the row, which history lists.
-    fn after_download(&self, row: &JobRow) -> bool {
+    pub(super) fn after_download(&self, row: &JobRow) -> bool {
         is_active(row)
             && self.board.view().job(&row.nzo_id).is_some_and(|job| {
                 matches!(

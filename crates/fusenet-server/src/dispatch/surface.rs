@@ -11,12 +11,14 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use fusenet::{Engine, JobId};
+use fusenet::{Engine, JobError, JobId};
 
 use super::handle::{Command, Reply};
-use super::{Actor, DispatchError, Dispatcher, Files, held_for};
-use crate::domain::dispatch::Gone;
-use crate::domain::{HoldKind, NzoId, Outcome, Phase, PhaseKind};
+use super::remove::in_server_step;
+use super::{Actor, DispatchError, Dispatcher, Files, Run, held_for};
+use crate::domain::dispatch::{Failing, Gone};
+use crate::domain::{FailKind, HoldKind, NzoId, Outcome, Phase, PhaseKind};
+use crate::follow::Followed;
 use crate::store::StoreError;
 
 /// The NZB the engine keeps in the work directory of a job (`workdir.rs`), which is the bytes
@@ -36,6 +38,19 @@ pub struct Discarded {
     pub refused: Vec<JobId>,
 }
 
+/// What a cancel of post-processing found of one job.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostCancel {
+    /// The engine was verifying, repairing or unpacking the job, and it stopped there: the job
+    /// failed as cancelled, with its work directory kept for a retry.
+    Cancelled,
+    /// The job is not in post-processing: there is no such job, it is in the queue, it is
+    /// finished, or it finished while the cancel was made.
+    NotPostProcessing,
+    /// The server is doing its step with the job's files, which a cancel does not stop.
+    InServerStep,
+}
+
 pub(super) enum Surface {
     CleanFailed {
         ids: Vec<NzoId>,
@@ -51,6 +66,10 @@ pub(super) enum Surface {
     },
     UnblockServers {
         reply: Reply<bool>,
+    },
+    CancelPost {
+        ids: Vec<NzoId>,
+        reply: Reply<Vec<(NzoId, PostCancel)>>,
     },
 }
 
@@ -90,6 +109,21 @@ impl Dispatcher {
     }
 }
 
+impl Dispatcher {
+    /// Stops the post-processing of each job among `ids`: the engine verifying, repairing or
+    /// unpacking it is stopped at its next checkpoint, and the job ends as failed, cancelled, with
+    /// its work directory kept so that a retry resumes it. A job in the server's step, which
+    /// moves files and cannot be stopped without losing them, is said so, and a job in no
+    /// post-processing is said so too and left as it is. Each id is answered, in order.
+    pub async fn cancel_post(
+        &self,
+        ids: Vec<NzoId>,
+    ) -> Result<Vec<(NzoId, PostCancel)>, DispatchError> {
+        self.ask(|reply| Command::Surface(Surface::CancelPost { ids, reply }))
+            .await
+    }
+}
+
 impl Actor {
     pub(super) async fn surface(&mut self, command: Surface) {
         match command {
@@ -103,6 +137,11 @@ impl Actor {
             }
             Surface::OrphanNzb { id, reply } => {
                 let done = self.orphan_nzb(id).await;
+                let _ = reply.send(done.map_err(DispatchError::from));
+            }
+            Surface::CancelPost { ids, reply } => {
+                let done = self.cancel_posts(ids).await;
+                self.tick().await;
                 let _ = reply.send(done.map_err(DispatchError::from));
             }
             Surface::UnblockServers { reply } => {
@@ -192,5 +231,63 @@ impl Actor {
             self.failed_probes = 0;
         }
         Ok(held)
+    }
+}
+
+impl Actor {
+    async fn cancel_posts(
+        &mut self,
+        ids: Vec<NzoId>,
+    ) -> Result<Vec<(NzoId, PostCancel)>, StoreError> {
+        let mut said = Vec::with_capacity(ids.len());
+        for id in ids {
+            let found = self.cancel_post(&id).await?;
+            said.push((id, found));
+        }
+        Ok(said)
+    }
+
+    /// The engine's own post-processing is what the live board calls verifying, repairing or
+    /// extracting, the stages history lists a job in. The job is stopped as the dispatcher stops
+    /// one that is suspended, which keeps its work directory, and the row is ended here: the
+    /// engine's `cancel` would delete the directory, and a retry could not resume it. A job that
+    /// ends another way meanwhile is handled as the dispatcher handles any job that ended.
+    async fn cancel_post(&mut self, nzo: &NzoId) -> Result<PostCancel, StoreError> {
+        let Some(row) = self.store.job(nzo).await? else {
+            return Ok(PostCancel::NotPostProcessing);
+        };
+        if in_server_step(&row) {
+            return Ok(PostCancel::InServerStep);
+        }
+        if !self.after_download(&row) {
+            return Ok(PostCancel::NotPostProcessing);
+        }
+        let Some(Run::Following(mut run)) = self
+            .run
+            .take_if(|run| matches!(run, Run::Following(following) if following.nzo == *nzo))
+        else {
+            return Ok(PostCancel::NotPostProcessing);
+        };
+        run.control.suspend().await;
+        let joined = (&mut run.task).await;
+        self.board.end(nzo);
+        let Ok(Followed::Ended {
+            error: JobError::Suspended { .. },
+            bytes_done,
+        }) = joined
+        else {
+            self.followed(run.nzo, joined).await?;
+            return Ok(PostCancel::NotPostProcessing);
+        };
+        let Some(row) = self.store.job(nzo).await? else {
+            return Ok(PostCancel::Cancelled);
+        };
+        self.record(&row, bytes_done).await?;
+        let failing = Failing {
+            kind: FailKind::Cancelled,
+            message: "post-processing was cancelled".into(),
+        };
+        self.fail(&row, failing).await?;
+        Ok(PostCancel::Cancelled)
     }
 }

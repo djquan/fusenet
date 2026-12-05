@@ -3,11 +3,14 @@
 
 use fusenet::JobId;
 
-use super::api::{Call, dispatch_failed};
+use super::api::{Call, dispatch_failed, parsed};
+use super::read;
 use super::sab::act;
+use super::sab::surface::no_file_changed;
 use super::sab::{SabAnswer, SabError, Surface};
 use crate::add::AddError;
-use crate::dispatch::{self, DispatchError};
+use crate::dispatch::{self, DispatchError, PostCancel};
+use crate::domain::NzoId;
 
 /// How many work directories one command of the dispatcher discards, so that discarding a great
 /// many is never one long hold of its task.
@@ -24,6 +27,10 @@ pub(super) async fn run(call: &Call<'_>, surface: Surface) -> SabAnswer {
         Surface::UnblockServer => unblock_server(call).await,
         Surface::Disconnect => Ok(disconnect()),
         Surface::WatchedNow => Ok(watched_now(call)),
+        Surface::CancelPost(ids) => cancel_post(call, &ids).await,
+        Surface::DeleteNzf { job, nzf_ids } | Surface::MoveNzf { job, nzf_ids } => {
+            change_files(call, &job, &nzf_ids).await
+        }
     };
     done.unwrap_or_else(|error| dispatch_failed(&error))
 }
@@ -128,4 +135,54 @@ fn disconnect() -> SabAnswer {
 fn watched_now(call: &Call<'_>) -> SabAnswer {
     call.app.scan_now().ask();
     act::done()
+}
+
+/// `cancel_pp`: the jobs the engine is verifying, repairing or unpacking are stopped, and the
+/// answer says which, as `{"status":true,"nzo_ids":[...]}`. 4.5.4 says every id it was given, and
+/// looks at the first job of its post-processing queue only. When none was stopped the answer is
+/// `item does not exist`, as 4.5.4's is for a job that is not in post-processing, or
+/// `not implemented` when a job is in the server's step, which is post-processing that this
+/// does not stop.
+async fn cancel_post(call: &Call<'_>, ids: &[String]) -> Result<SabAnswer, DispatchError> {
+    let said = call.app.dispatcher().cancel_post(parsed(ids)).await?;
+    let cancelled: Vec<String> = said
+        .iter()
+        .filter(|(_, found)| *found == PostCancel::Cancelled)
+        .map(|(id, _)| id.to_string())
+        .collect();
+    if !cancelled.is_empty() {
+        return Ok(act::handled(&cancelled));
+    }
+    let stuck = said
+        .iter()
+        .any(|(_, found)| *found == PostCancel::InServerStep);
+    Ok(SabAnswer::error(if stuck {
+        SabError::NotImplemented
+    } else {
+        SabError::NoItem
+    }))
+}
+
+/// `queue` `delete_nzf` and `move_nzf_bulk`. The files of an NZB are not entries of the queue:
+/// the engine runs one job and pipelines its files, and the files `get_files` lists are the
+/// NZB's own, with ids from its digest, which is the job's identity. Taking one out or putting it
+/// elsewhere would be a change to the NZB, so for a job on the queue that has a file asked about
+/// it is `not implemented`. Anything else asked about, a job that is not on the queue or ids that
+/// are none of its files, changes nothing and says so in the shape of `delete_nzf`'s answer, where
+/// `move_nzf_bulk` of 4.5.4 says `true` for any ids after moving none.
+async fn change_files(
+    call: &Call<'_>,
+    job: &str,
+    nzf_ids: &[String],
+) -> Result<SabAnswer, DispatchError> {
+    let Some(id) = NzoId::parse(job) else {
+        return Ok(no_file_changed());
+    };
+    let files = read::file_ids(call.app.store(), call.app.adder().parses(), &id).await?;
+    let named = nzf_ids.iter().any(|asked| files.contains(asked));
+    Ok(if named {
+        SabAnswer::error(SabError::NotImplemented)
+    } else {
+        no_file_changed()
+    })
 }

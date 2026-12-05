@@ -120,17 +120,16 @@ fn listed_from(row: &JobRow) -> Option<JobId> {
     }
 }
 
-/// The answer to `mode=get_files`: the files of the job's stored NZB, parsed in one of the two
-/// places `parses` gives. A job that is not on the queue, an NZB file that is gone and one that
-/// does not parse (which only a file changed behind the server's back can be) have none.
-pub async fn files(
+/// The files of the NZB of the job `id` and its digest, parsed in one of the two places `parses`
+/// gives. A job that is not on the queue, an NZB file that is gone and one that does not parse
+/// (which only a file changed behind the server's back can be) have none.
+async fn files_of(
     store: &Store,
     parses: &Parses,
     id: &NzoId,
-    now: Timestamp,
-) -> Result<SabAnswer, StoreError> {
+) -> Result<Option<(JobId, Vec<NzbFile>)>, StoreError> {
     let Some(content) = store.job(id).await?.as_ref().and_then(listed_from) else {
-        return Ok(sab::files::none());
+        return Ok(None);
     };
     let path = store.nzb_path(&content);
     let parsed = parses
@@ -145,13 +144,43 @@ pub async fn files(
         })
         .await;
     Ok(match parsed {
-        Some(Ok(files)) => sab::files::answer(&content, &files, now),
+        Some(Ok(files)) => Some((content, files)),
         Some(Err(error)) => {
-            tracing::warn!(%error, job = %id, "the NZB of a job could not be read for get_files");
-            sab::files::none()
+            tracing::warn!(%error, job = %id, "the NZB of a job could not be read for its files");
+            None
         }
+        None => None,
+    })
+}
+
+/// The answer to `mode=get_files`: the files of the job's stored NZB.
+pub async fn files(
+    store: &Store,
+    parses: &Parses,
+    id: &NzoId,
+    now: Timestamp,
+) -> Result<SabAnswer, StoreError> {
+    Ok(match files_of(store, parses, id).await? {
+        Some((content, files)) => sab::files::answer(&content, &files, now),
         None => sab::files::none(),
     })
+}
+
+/// The ids `get_files` gives the files of the job `id`, in the NZB's order, or none for a job it
+/// lists no files of.
+pub async fn file_ids(
+    store: &Store,
+    parses: &Parses,
+    id: &NzoId,
+) -> Result<Vec<String>, StoreError> {
+    Ok(files_of(store, parses, id)
+        .await?
+        .map(|(content, files)| {
+            (0..files.len())
+                .map(|index| sab::files::nzf_id(&content, index))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 /// The answer to `mode=warnings`: every warning the store keeps, oldest first.

@@ -53,7 +53,7 @@ pub use edit::JobChange;
 use handle::Command;
 pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ServerLabel};
 pub use reconcile::{RunStart, begin_run, current_boot_id};
-pub use surface::Discarded;
+pub use surface::{Discarded, PostCancel};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{

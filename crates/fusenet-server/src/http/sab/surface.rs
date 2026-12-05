@@ -5,6 +5,7 @@
 use super::edit::JobEdit;
 use super::error::SabError;
 use super::params::SabParams;
+use super::reply::SabAnswer;
 use crate::dispatch::{HistoryBulk, Which};
 
 /// A request of one of these modes, with its values as the client wrote them.
@@ -26,6 +27,13 @@ pub enum Surface {
     Disconnect,
     /// `watched_now`.
     WatchedNow,
+    /// `cancel_pp`: the jobs whose post-processing is to stop.
+    CancelPost(Vec<String>),
+    /// `queue` `delete_nzf`: files of the job to take out of it.
+    DeleteNzf { job: String, nzf_ids: Vec<String> },
+    /// `move_nzf_bulk`: files of the job to put elsewhere in it. Where to is checked and not
+    /// kept, because no answer depends on it.
+    MoveNzf { job: String, nzf_ids: Vec<String> },
 }
 
 /// `queue` `delete` with `all` for `value`, which is `purge` here. 4.5.4 reads `value.lower() ==
@@ -76,4 +84,68 @@ pub(super) fn of_status(params: &SabParams<'_>) -> Option<Result<Surface, SabErr
         "unblock_server" => Ok(Surface::UnblockServer),
         _ => return None,
     })
+}
+
+/// `queue` `delete_nzf`, or `None` for any other `name`. `_api_queue_delete_nzf` wants the job in
+/// `value` and a list of files in `value2`, and says it wants two parameters when either is empty.
+pub(super) fn delete_nzf(params: &SabParams<'_>) -> Option<Result<Surface, SabError>> {
+    (params.name() == "delete_nzf").then(|| {
+        match (params.text("value"), params.list(&["value2"])) {
+            (Some(job), nzf_ids) if !nzf_ids.is_empty() => Ok(Surface::DeleteNzf {
+                job: job.to_owned(),
+                nzf_ids: nzf_ids.into_iter().map(str::to_owned).collect(),
+            }),
+            _ => Err(SabError::ExpectsTwoParameters),
+        }
+    })
+}
+
+/// `move_nzf_bulk`: `_api_move_nzf_bulk` moves nothing, and says it wants one parameter, unless it
+/// has a job in `value`, files in `nzf_ids` and a way in `name`: `top` or `bottom`, or `up` or
+/// `down` with a `size` that is a number but not zero.
+pub(super) fn move_nzf_bulk(params: &SabParams<'_>) -> Result<Surface, SabError> {
+    let nzf_ids = params.list(&["nzf_ids"]);
+    let way = params.name().to_ascii_lowercase();
+    let sized = params.integer("size").is_some_and(|size| size != 0);
+    let known = match way.as_str() {
+        "top" | "bottom" => true,
+        "up" | "down" => sized,
+        _ => false,
+    };
+    match params.text("value") {
+        Some(job) if known && !nzf_ids.is_empty() => Ok(Surface::MoveNzf {
+            job: job.to_owned(),
+            nzf_ids: nzf_ids.into_iter().map(str::to_owned).collect(),
+        }),
+        _ => Err(SabError::NoValue),
+    }
+}
+
+/// `cancel_pp`: a list of jobs in `value`, or else the item does not exist.
+pub(super) fn cancel_pp(params: &SabParams<'_>) -> Result<Surface, SabError> {
+    let ids: Vec<String> = params
+        .list(&["value"])
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if ids.is_empty() {
+        Err(SabError::NoItem)
+    } else {
+        Ok(Surface::CancelPost(ids))
+    }
+}
+
+/// `{"status":false,"nzf_ids":[]}`: what `delete_nzf` answers when it took no file, in 4.5.4's
+/// shape, and what `move_nzf_bulk` answers here when there was no file of the job to move.
+pub fn no_file_changed() -> SabAnswer {
+    SabAnswer::json(&NoFile {
+        status: false,
+        nzf_ids: &[],
+    })
+}
+
+#[derive(serde::Serialize)]
+struct NoFile<'a> {
+    status: bool,
+    nzf_ids: &'a [String],
 }
