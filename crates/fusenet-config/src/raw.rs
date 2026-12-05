@@ -5,7 +5,6 @@
 //! the message can name the table and the key.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ use crate::settings::{
     IndexerId, LimitsUnit, NoDupes, Pp, Priority, Server, Settings, SyncMode, Web,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
-use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase};
+use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
 
 /// `password = 12345` is refused with an error that does not quote the value, since an unquoted
 /// password is still a password.
@@ -457,18 +456,7 @@ fn list<T>(
 fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
     const TABLE: &str = "[web]";
     let listen = match set(raw.listen) {
-        Some(text) => {
-            let address = text
-                .parse::<SocketAddr>()
-                .ok()
-                .filter(|address| address.port() != 0);
-            Some(address.ok_or_else(|| {
-                ConfigError::invalid(
-                    "[web], listen",
-                    format!("`{text}` is not an address with a port like 0.0.0.0:7272"),
-                )
-            })?)
-        }
+        Some(text) => Some(value(TABLE, "listen", parse_listen(&text))?),
         None => None,
     };
     let url_base = match set(raw.url_base) {

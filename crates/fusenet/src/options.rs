@@ -32,9 +32,9 @@ pub struct JobOptions {
     pub name: Option<String>,
     /// The NZB's file name, if it has one. It supplies the job name and a `{{password}}`.
     pub source_name: Option<String>,
-    /// The archive password. It is tried first; then the NZB's `password` metas, in order, and
-    /// last a `{{password}}` in the file name.
-    pub password: Option<String>,
+    /// Archive passwords, tried in order before the NZB's `password` metas, which come in
+    /// their order, and last a `{{password}}` in the file name.
+    pub passwords: Vec<String>,
     /// How far to take the job.
     pub post_process: PostProcess,
     /// Keep the intermediate files (PAR2 data, archive volumes) in the output.
@@ -54,7 +54,7 @@ impl JobOptions {
             output_dir: output_dir.into(),
             name: None,
             source_name: None,
-            password: None,
+            passwords: Vec::new(),
             post_process: PostProcess::default(),
             keep_intermediates: false,
             direct_unpack: true,

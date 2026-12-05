@@ -417,6 +417,46 @@ async fn after_a_power_loss_every_unfinished_job_downloads_again_from_nothing_an
 }
 
 #[tokio::test]
+async fn after_a_power_loss_a_job_a_user_pause_suspended_loses_its_files_and_downloads_again_when_resumed()
+ {
+    let rig = Rig::with(Setup {
+        faults: slow(),
+        part_size: 20_000,
+        ..Setup::new(&[("big.bin", 400_000)])
+    })
+    .await;
+    let parts = 20;
+    let id = rig.add(1, 0).await;
+    downloading(&rig, &id).await;
+    rig.dispatcher.pause_job(&id).await.unwrap();
+    let suspended = rig.row(&id).await;
+    assert!(is_waiting(&suspended) && suspended.paused);
+    assert!(suspended.bytes_done > 0, "{suspended:?}");
+    let work = rig.work_dir_of(&id).await;
+    assert!(work.is_dir(), "the suspend kept its work");
+
+    let (data, places, mut setup) = rig.stop().await;
+    setup.faults = Faults::default();
+    setup.boot = "boot-2";
+    let rig = Rig::reopen((data, places, setup)).await;
+    assert_eq!(rig.store.meta(MetaKey::PowerLoss).await.unwrap(), None);
+    let row = rig.row(&id).await;
+    assert!(
+        is_waiting(&row) && row.paused,
+        "it is still the user's pause: {row:?}"
+    );
+    assert_eq!(row.bytes_done, 0, "the progress went with the files");
+    assert!(
+        !work.exists(),
+        "the journal of a suspended job cannot be trusted either"
+    );
+    rig.dispatcher.resume_job(&id).await.unwrap();
+    rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
+    assert_eq!(rig.bodies_of(0), parts, "every article was fetched again");
+}
+
+#[tokio::test]
 async fn after_a_clean_stop_and_a_reboot_the_unfinished_jobs_resume_and_nothing_is_discarded() {
     let wreck = wreck().await;
     let (data, places, mut setup) = wreck.stopped;

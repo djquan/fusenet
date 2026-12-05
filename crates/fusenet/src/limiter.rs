@@ -49,6 +49,15 @@ impl TokenBucket {
         self.level -= bytes as f64;
     }
 
+    /// The limit becomes `rate` at `now`. What was spent beyond the old rate is still owed and is
+    /// paid back at the new one; what was saved is kept up to a second of the new rate.
+    pub(crate) fn retune(&mut self, rate: ByteRate, now: Instant) {
+        self.refill(now);
+        self.rate = rate.bytes_per_second() as f64;
+        self.capacity = self.rate;
+        self.level = self.level.min(self.capacity);
+    }
+
     /// An article that was charged `charged` bytes cost `actual` on the wire.
     pub(crate) fn settle(&mut self, charged: u64, actual: u64) {
         self.level += charged as f64 - actual as f64;
@@ -125,6 +134,44 @@ mod tests {
             (2_000_000.0..=2_000_000.0 * 20.0 / 19.0 + 1.0).contains(&average),
             "{average}"
         );
+    }
+
+    #[test]
+    fn a_new_rate_keeps_what_was_spent_and_pays_it_back_at_the_new_rate() {
+        let start = Instant::now();
+        let mut bucket = TokenBucket::new(rate(1_000_000), start);
+        bucket.take(500_000);
+        assert_eq!(bucket.wait(start), Some(Duration::from_millis(500)));
+        bucket.retune(rate(2_000_000), after(start, 100));
+        assert_eq!(
+            bucket.wait(after(start, 100)),
+            Some(Duration::from_millis(200)),
+            "the 400 KB still owed at the old rate are paid at the new one"
+        );
+        bucket.retune(rate(100_000), after(start, 300));
+        assert_eq!(bucket.wait(after(start, 300)), None);
+        bucket.take(50_000);
+        assert_eq!(
+            bucket.wait(after(start, 300)),
+            Some(Duration::from_millis(500)),
+            "nothing was saved up to spend"
+        );
+    }
+
+    #[test]
+    fn a_lower_rate_caps_what_an_idle_bucket_saved_at_a_second_of_it() {
+        let start = Instant::now();
+        let mut bucket = TokenBucket::new(rate(1_000_000), start);
+        let later = after(start, 5_000);
+        bucket.retune(rate(10_000), later);
+        bucket.take(10_000);
+        assert_eq!(
+            bucket.wait(later),
+            None,
+            "a second of the new rate was kept"
+        );
+        bucket.take(1_000);
+        assert_eq!(bucket.wait(later), Some(Duration::from_millis(100)));
     }
 
     #[test]

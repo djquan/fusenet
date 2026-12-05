@@ -7,9 +7,10 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use fusenet_nntp::Connector;
+use fusenet_nntp::{Connector, ServerAddr, Timeouts};
 use tokio::time::{Duration, Instant};
 
+use crate::config::{ConfigError, ServerConfig, validate_servers};
 use crate::events::ServerFailure;
 use crate::ids::ServerId;
 use crate::messages::{ConnId, Phase};
@@ -25,6 +26,66 @@ pub(crate) struct ServerRuntime {
     pub(crate) max_connections: u16,
     /// Requests each connection may have in flight.
     pub(crate) pipeline_depth: usize,
+}
+
+/// The servers a job is submitted with: the caller's settings, and a runtime for each, by server
+/// id, which is the server's position in the list.
+#[derive(Clone)]
+pub(crate) struct ServerList {
+    pub(crate) configs: Arc<[ServerConfig]>,
+    pub(crate) runtimes: Vec<ServerRuntime>,
+}
+
+impl ServerList {
+    /// Checks the list as [`Engine::new`](crate::Engine::new) does and makes a connector for each
+    /// server. Nothing connects yet.
+    pub(crate) fn new(configs: Vec<ServerConfig>, tuning: &Tuning) -> Result<Self, ConfigError> {
+        validate_servers(&configs)?;
+        let runtimes = configs
+            .iter()
+            .enumerate()
+            .map(|(position, server)| {
+                let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
+                Ok(ServerRuntime {
+                    id,
+                    priority: server.priority,
+                    connector: Arc::new(connector(id, server, tuning)?),
+                    max_connections: server.max_connections,
+                    pipeline_depth: usize::from(server.pipeline_depth),
+                })
+            })
+            .collect::<Result<_, ConfigError>>()?;
+        Ok(Self {
+            configs: configs.into(),
+            runtimes,
+        })
+    }
+}
+
+/// What opens connections to `server`, with the timeouts of `tuning`. `id` names the server in
+/// the error.
+pub(crate) fn connector(
+    id: ServerId,
+    server: &ServerConfig,
+    tuning: &Tuning,
+) -> Result<Connector, ConfigError> {
+    let address = ServerAddr {
+        host: server.host.clone(),
+        port: server.port,
+        tls: server.tls,
+        tls_roots: server.tls_roots.clone(),
+    };
+    let timeouts = Timeouts {
+        connect: tuning.connect_timeout,
+        tls: tuning.tls_timeout,
+        read_idle: tuning.read_idle_timeout,
+    };
+    Connector::new(address, server.credentials.clone(), timeouts).map_err(|error| {
+        ConfigError::Tls {
+            server: id,
+            reason: error.text,
+        }
+    })
 }
 
 /// Whether the job can use a server at all.

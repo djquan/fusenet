@@ -9,7 +9,7 @@ use std::process::{Child, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::{TempDir, rerun_as_child};
-use fusenet_server::store::{DataDirLock, LOCK_FILE, LockError};
+use fusenet_server::store::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
 
 const CHILD_DIR: &str = "FUSENET_TEST_LOCK_DIR";
 
@@ -156,4 +156,82 @@ fn an_unusable_data_dir_is_an_io_error_naming_it() {
         error.to_string().contains(&file.display().to_string()),
         "{error}"
     );
+}
+
+#[test]
+fn a_server_records_where_it_listens_and_the_pid_stays_on_the_first_line() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-listen");
+    let lock = DataDirLock::acquire(dir.path()).unwrap();
+    assert_eq!(
+        recorded_listen(dir.path()),
+        None,
+        "nothing is recorded before the server has bound"
+    );
+    let address = "127.0.0.1:9123".parse().unwrap();
+    record_listen(dir.path(), address).unwrap();
+    assert_eq!(recorded_listen(dir.path()), Some(address));
+    let written = std::fs::read_to_string(dir.path().join(LOCK_FILE)).unwrap();
+    assert_eq!(written, format!("{}\n127.0.0.1:9123\n", std::process::id()));
+
+    let error = DataDirLock::acquire(dir.path()).unwrap_err();
+    assert!(
+        matches!(error, LockError::Held { pid: Some(pid), .. } if pid == std::process::id()),
+        "a second opener is still told the pid: {error:?}"
+    );
+    assert_eq!(
+        recorded_listen(dir.path()),
+        Some(address),
+        "and wipes nothing"
+    );
+
+    let other = "[::1]:7272".parse().unwrap();
+    record_listen(dir.path(), other).unwrap();
+    assert_eq!(
+        recorded_listen(dir.path()),
+        Some(other),
+        "the last word stands"
+    );
+    drop(lock);
+}
+
+#[test]
+fn a_new_holder_forgets_what_the_one_before_recorded() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-forget");
+    let first = DataDirLock::acquire(dir.path()).unwrap();
+    record_listen(dir.path(), "127.0.0.1:9123".parse().unwrap()).unwrap();
+    drop(first);
+    let _second = DataDirLock::acquire(dir.path()).unwrap();
+    assert_eq!(recorded_listen(dir.path()), None);
+}
+
+#[test]
+fn an_address_is_found_only_when_its_holder_is_alive_and_the_file_is_whole() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-stale");
+    let file = dir.path().join(LOCK_FILE);
+    let alive = std::process::id();
+    let cases = [
+        (format!("{alive}\n127.0.0.1:9123\n"), Some("127.0.0.1:9123")),
+        (
+            "4294967295\n127.0.0.1:9123\n".to_owned(),
+            None, // a process that cannot exist: the server died and left its file
+        ),
+        (format!("{alive}\n"), None),
+        (format!("{alive}\nnot an address\n"), None),
+        (format!("{alive}\n127.0.0.1\n"), None),
+        ("not a pid\n127.0.0.1:9123\n".to_owned(), None),
+        (String::new(), None),
+    ];
+    for (text, expected) in cases {
+        std::fs::write(&file, &text).unwrap();
+        assert_eq!(
+            recorded_listen(dir.path()).map(|address| address.to_string()),
+            expected.map(str::to_owned),
+            "{text:?}"
+        );
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(recorded_listen(dir.path()), None, "no lock file at all");
 }

@@ -163,42 +163,40 @@ pub enum ConfigError {
     },
 }
 
-impl Config {
-    /// Checks everything that does not need the network.
-    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
-        match self.servers.len() {
-            0 => return Err(ConfigError::NoServers),
-            count if count > MAX_SERVERS => {
-                return Err(ConfigError::TooManyServers {
-                    count,
-                    max: MAX_SERVERS,
-                });
-            }
-            _ => {}
+/// Checks a list of servers as a job would use it, without the network.
+pub(crate) fn validate_servers(servers: &[ServerConfig]) -> Result<(), ConfigError> {
+    match servers.len() {
+        0 => return Err(ConfigError::NoServers),
+        count if count > MAX_SERVERS => {
+            return Err(ConfigError::TooManyServers {
+                count,
+                max: MAX_SERVERS,
+            });
         }
-        for (position, server) in self.servers.iter().enumerate() {
-            let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
-            if server.host.trim().is_empty() {
-                return Err(ConfigError::NoHost { server: id });
-            }
-            if server.max_connections == 0 {
-                return Err(ConfigError::NoConnections { server: id });
-            }
-            if !(1..=MAX_PIPELINE_DEPTH).contains(&server.pipeline_depth) {
-                return Err(ConfigError::PipelineDepth {
-                    server: id,
-                    depth: server.pipeline_depth,
-                });
-            }
-            let control = |text: &str| text.chars().any(char::is_control);
-            if let Some(login) = &server.credentials
-                && (control(&login.username) || control(&login.password))
-            {
-                return Err(ConfigError::InvalidCredentials { server: id });
-            }
-        }
-        Ok(())
+        _ => {}
     }
+    for (position, server) in servers.iter().enumerate() {
+        let id = ServerId::new(u32::try_from(position).unwrap_or(u32::MAX));
+        if server.host.trim().is_empty() {
+            return Err(ConfigError::NoHost { server: id });
+        }
+        if server.max_connections == 0 {
+            return Err(ConfigError::NoConnections { server: id });
+        }
+        if !(1..=MAX_PIPELINE_DEPTH).contains(&server.pipeline_depth) {
+            return Err(ConfigError::PipelineDepth {
+                server: id,
+                depth: server.pipeline_depth,
+            });
+        }
+        let control = |text: &str| text.chars().any(char::is_control);
+        if let Some(login) = &server.credentials
+            && (control(&login.username) || control(&login.password))
+        {
+            return Err(ConfigError::InvalidCredentials { server: id });
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -209,13 +207,17 @@ mod tests {
         Config::new(servers, "work")
     }
 
+    fn validate(servers: Vec<ServerConfig>) -> Result<(), ConfigError> {
+        validate_servers(&servers)
+    }
+
     fn server() -> ServerConfig {
         ServerConfig::new("news.example", 563)
     }
 
     #[test]
     fn a_single_plain_server_is_valid() {
-        assert_eq!(config(vec![server()]).validate(), Ok(()));
+        assert_eq!(validate(vec![server()]), Ok(()));
     }
 
     #[test]
@@ -223,11 +225,11 @@ mod tests {
         let with = |change: fn(&mut ServerConfig)| {
             let mut s = server();
             change(&mut s);
-            config(vec![s]).validate()
+            validate(vec![s])
         };
-        assert_eq!(config(vec![]).validate(), Err(ConfigError::NoServers));
+        assert_eq!(validate(vec![]), Err(ConfigError::NoServers));
         assert_eq!(
-            config(vec![server(); 17]).validate(),
+            validate(vec![server(); 17]),
             Err(ConfigError::TooManyServers { count: 17, max: 16 })
         );
         assert_eq!(
@@ -239,7 +241,7 @@ mod tests {
         let deep = |depth| {
             let mut s = server();
             s.pipeline_depth = depth;
-            config(vec![s]).validate()
+            validate(vec![s])
         };
         for depth in [1, 4, MAX_PIPELINE_DEPTH] {
             assert_eq!(deep(depth), Ok(()), "{depth}");
@@ -265,21 +267,14 @@ mod tests {
                 server: ServerId::new(0)
             })
         );
-        let mut limited = config(vec![server()]);
-        limited.rate_limit = ByteRate::new(1_000_000);
-        assert_eq!(
-            limited.validate(),
-            Ok(()),
-            "a rate limit is a setting like any other"
-        );
     }
 
     #[test]
     fn several_servers_with_any_priorities_are_valid_up_to_sixteen() {
         let mut backup = server();
         backup.priority = 3;
-        assert_eq!(config(vec![server(), backup.clone()]).validate(), Ok(()));
-        assert_eq!(config(vec![backup; 16]).validate(), Ok(()));
+        assert_eq!(validate(vec![server(), backup.clone()]), Ok(()));
+        assert_eq!(validate(vec![backup; 16]), Ok(()));
     }
 
     #[test]

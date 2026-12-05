@@ -730,6 +730,92 @@ async fn fusenet_auth_set_password_against_a_running_server_changes_the_login_an
 }
 
 #[tokio::test]
+async fn fusenet_auth_reaches_a_server_started_with_listen_when_the_file_names_another_address() {
+    // The file says port 9, where nothing listens; the server was started with --listen.
+    let mut serve = Serve::start(
+        "auth-listen-flag",
+        Opts {
+            config: Some("[web]\nlisten = \"127.0.0.1:9\"\n".to_owned()),
+            password: Some(PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let old_session = serve
+        .send(&login(&serve, PASSWORD))
+        .await
+        .session_cookie()
+        .unwrap();
+
+    let output = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("a password for the running one\n"),
+        &serve.scratch.root,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("the running server reloaded"),
+        "it found the server where it listens, not where the file says: {stderr}"
+    );
+    assert_eq!(serve.send(&login(&serve, PASSWORD)).await.status, 401);
+    assert!(is_redirect_to(
+        &serve
+            .send(&login(&serve, "a password for the running one"))
+            .await,
+        "/"
+    ));
+    assert!(
+        is_redirect_to(
+            &serve.send(&Req::get("/").cookie(&old_session)).await,
+            "/login"
+        ),
+        "and the sessions ended"
+    );
+
+    let old_key = serve.key("api_key");
+    let rotated = fusenet(
+        &[
+            "auth",
+            "rotate-key",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        None,
+        &serve.scratch.root,
+    );
+    let stderr = String::from_utf8_lossy(&rotated.stderr);
+    assert!(rotated.status.success(), "{stderr}");
+    assert!(stderr.contains("the running server reloaded"), "{stderr}");
+    let refused = serve
+        .send(&sab(&serve, &format!("mode=queue&apikey={old_key}")))
+        .await;
+    assert_eq!(refused.status, 403, "the old key stopped working at once");
+
+    // A server that stopped leaves its address behind, and the command does not mistake it for
+    // one that runs.
+    assert!(serve.stop().await.success());
+    let after = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("a password for nobody\n"),
+        &serve.scratch.root,
+    );
+    let stderr = String::from_utf8_lossy(&after.stderr);
+    assert!(after.status.success(), "{stderr}");
+    assert!(!stderr.contains("the running server reloaded"), "{stderr}");
+}
+
+#[tokio::test]
 async fn fusenet_auth_set_password_refuses_a_short_password_and_with_no_server_says_so() {
     let serve = Serve::start("set-password-short", with_password("")).await;
     let short = fusenet(

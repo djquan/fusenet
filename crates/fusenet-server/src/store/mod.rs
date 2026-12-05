@@ -46,7 +46,7 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Fetch, NewGrab, NewJob};
-pub use lock::{DataDirLock, LOCK_FILE, LockError};
+pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
 pub use meta::MetaKey;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;

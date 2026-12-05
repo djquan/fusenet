@@ -5,13 +5,16 @@
 //!   ConfigFile ──apply──► Snapshot (keys, password hash, Host list, Settings) ──► RwLock<Arc<_>>
 //!        │                      │
 //!        │                      └─► Redactor: every secret value
-//!        └─ an enabled server ──► Engine::new ──► EngineSlot (once, for the process's life)
+//!        ├─ an enabled server ──► Engine::new ──► EngineSlot (once, for the process's life)
+//!        └─ a changed server list or rate_limit ──► Engine::set_servers, set_rate_limit
 //! ```
 //!
-//! The security keys of `[web]` apply at once, because a request reads the snapshot. `listen`,
-//! `url_base` and `data_dir` are fixed when the process starts, and so are `work_dir` and the
-//! servers once an engine exists (HP15): a change to them is saved, and [`Live::restart_pending`]
-//! says the process has not caught up.
+//! The security keys of `[web]` apply at once, because a request reads the snapshot, and so do the
+//! servers and `rate_limit` of an engine that exists (`Engine::set_servers`, `set_rate_limit`:
+//! the next job takes the servers, the running one keeps the list it was given). `listen`,
+//! `url_base` and `data_dir` are fixed when the process starts, and so is `work_dir` once an
+//! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
+//! [`Live::restart_pending`] says the process has not caught up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -225,12 +228,15 @@ fn machine_names() -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct EngineSlot {
     slot: Arc<watch::Sender<Option<Engine>>>,
+    /// Counts the times the engine's servers were replaced.
+    servers: Arc<watch::Sender<u64>>,
 }
 
 impl Default for EngineSlot {
     fn default() -> Self {
         Self {
             slot: Arc::new(watch::Sender::new(None)),
+            servers: Arc::new(watch::Sender::new(0)),
         }
     }
 }
@@ -239,6 +245,18 @@ impl EngineSlot {
     /// The engine, if there is one.
     pub fn get(&self) -> Option<Engine> {
         self.slot.borrow().clone()
+    }
+
+    /// Says the engine's servers were replaced. The dispatcher probes a queue that is held for
+    /// the servers at once, with the new list.
+    pub fn servers_changed(&self) {
+        self.servers
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// A receiver that wakes each time [`servers_changed`](Self::servers_changed) is called.
+    pub fn subscribe_servers(&self) -> watch::Receiver<u64> {
+        self.servers.subscribe()
     }
 
     /// A receiver that wakes when the engine arrives, for the dispatcher to wait on.
@@ -276,7 +294,8 @@ pub struct Live {
     redactor: Redactor,
     engine: EngineSlot,
     engine_error: Mutex<Option<String>>,
-    started_with: Mutex<Option<[u8; 32]>>,
+    /// A digest of the servers the engine has: what it was built with or last given.
+    servers_with: Mutex<Option<[u8; 32]>>,
     restart_pending: AtomicBool,
 }
 
@@ -290,7 +309,7 @@ impl Live {
             redactor,
             engine: EngineSlot::default(),
             engine_error: Mutex::new(None),
-            started_with: Mutex::new(None),
+            servers_with: Mutex::new(None),
             restart_pending: AtomicBool::new(false),
         };
         live.redactor.replace(secret_values(file));
@@ -313,7 +332,8 @@ impl Live {
         &self.engine
     }
 
-    /// Why the engine could not be built from the settings, if that is why it is empty.
+    /// Why the engine could not be built from the settings, if that is why it is empty, or why the
+    /// engine could not take what the file says now.
     pub fn engine_error(&self) -> Option<String> {
         self.engine_error
             .lock()
@@ -321,8 +341,8 @@ impl Live {
             .clone()
     }
 
-    /// Whether the file now says something the running process cannot take up: other servers,
-    /// or another `work_dir` or `rate_limit`, than its engine was built with.
+    /// Whether the file now says something the running process cannot take up: another
+    /// `work_dir` than its engine works in, or servers the engine refused.
     pub fn restart_pending(&self) -> bool {
         self.restart_pending.load(Ordering::Relaxed)
     }
@@ -339,16 +359,8 @@ impl Live {
             Arc::clone(&next),
         );
         let engine_started = self.fill_engine(file);
-        if !engine_started
-            && self.engine.get().is_some()
-            && let Ok(now) = engine_inputs(file)
-        {
-            let built_with = *self
-                .started_with
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            self.restart_pending
-                .store(built_with != Some(now), Ordering::Relaxed);
+        if !engine_started && let Some(engine) = self.engine.get() {
+            self.follow(file, &engine);
         }
         Ok(Applied {
             credentials_changed: previous.credentials != next.credentials,
@@ -374,9 +386,9 @@ impl Live {
             Ok(engine) => {
                 *error = None;
                 *self
-                    .started_with
+                    .servers_with
                     .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = engine_inputs(file).ok();
+                    .unwrap_or_else(PoisonError::into_inner) = servers_digest(file).ok();
                 self.restart_pending.store(false, Ordering::Relaxed);
                 self.engine.fill(engine)
             }
@@ -386,6 +398,50 @@ impl Live {
                 false
             }
         }
+    }
+
+    /// Gives an engine that exists what the file says now: its `rate_limit` at once, and, when the
+    /// enabled servers differ from the ones it has, the new list for the next job. What it cannot
+    /// take is saved all the same, with the reason in [`engine_error`](Self::engine_error), and
+    /// waits for a restart as `work_dir` does.
+    fn follow(&self, file: &ConfigFile, engine: &Engine) {
+        let (mut pending, mut problem) = match file.work_dir() {
+            Ok(dir) => (dir != engine.work_dir(), None),
+            Err(error) => (true, Some(error.to_string())),
+        };
+        let limit = file.settings().rate_limit;
+        if engine.rate_limit() != limit {
+            engine.set_rate_limit(limit);
+        }
+        match (file.engine_config(), servers_digest(file)) {
+            (Ok(config), Ok(digest)) => {
+                let mut have = self
+                    .servers_with
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if *have != Some(digest) {
+                    match engine.set_servers(config.config.servers) {
+                        Ok(()) => {
+                            *have = Some(digest);
+                            self.engine.servers_changed();
+                        }
+                        Err(error) => {
+                            pending = true;
+                            problem.get_or_insert_with(|| error.to_string());
+                        }
+                    }
+                }
+            }
+            (Err(error), _) | (_, Err(error)) => {
+                pending = true;
+                problem.get_or_insert_with(|| error.to_string());
+            }
+        }
+        *self
+            .engine_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = problem;
+        self.restart_pending.store(pending, Ordering::Relaxed);
     }
 }
 
@@ -417,21 +473,16 @@ fn secret_values(file: &ConfigFile) -> Vec<String> {
     values
 }
 
-/// A digest of what the engine is built from: `work_dir`, `rate_limit` and every enabled server
-/// with its resolved password. Two applies with the same digest need no restart.
-fn engine_inputs(file: &ConfigFile) -> Result<[u8; 32], ConfigError> {
-    let settings = file.settings();
+/// A digest of the enabled servers with their resolved passwords: two applies with the same
+/// digest give the engine the same list.
+fn servers_digest(file: &ConfigFile) -> Result<[u8; 32], ConfigError> {
     let mut digest = Sha256::new();
     let mut put = |text: &str| {
         digest.update(text.len().to_le_bytes());
         digest.update(text.as_bytes());
     };
-    put(&format!("{:?}", settings.work_dir));
-    put(&format!(
-        "{:?}",
-        settings.rate_limit.map(|rate| rate.bytes_per_second())
-    ));
-    for (position, server) in settings
+    for (position, server) in file
+        .settings()
         .servers
         .iter()
         .enumerate()

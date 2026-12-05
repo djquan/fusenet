@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Args;
+use fusenet_config::parse_listen;
 use fusenet_server::{Kind, ServeError, ServeOptions};
 
 use crate::exit::{self, Failure};
@@ -19,8 +20,14 @@ pub struct ServeArgs {
     pub config: Option<PathBuf>,
     /// The address to listen on, instead of `listen` under `[web]` in the config file (which is
     /// 0.0.0.0:7272 in a file a first run makes). A first run writes it into the file it makes.
-    #[arg(long, value_name = "ADDRESS")]
+    /// The port cannot be 0, as in the file.
+    #[arg(long, value_name = "ADDRESS", value_parser = listen_address)]
     pub listen: Option<SocketAddr>,
+}
+
+/// The `--listen` rule is the file's: an address with a port that is not 0.
+fn listen_address(text: &str) -> Result<SocketAddr, String> {
+    parse_listen(text).map_err(|error| error.to_string())
 }
 
 /// What a failure to start looks like to the person who ran it.

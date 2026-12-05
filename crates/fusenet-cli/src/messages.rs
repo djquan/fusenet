@@ -256,6 +256,8 @@ fn usage_cases(list: &mut List) {
         ],
         &["fusenet", "download", "a.nzb", "--bogus"],
         &["fusenet", "frobnicate"],
+        &["fusenet", "serve", "--listen", "127.0.0.1:0"],
+        &["fusenet", "serve", "--listen", "everywhere"],
     ] {
         let error = crate::Cli::try_parse_from(args).err().unwrap();
         list.line(

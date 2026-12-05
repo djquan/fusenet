@@ -10,16 +10,21 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | --- | --- |
 | `Engine::new(Config)` | Checks the config and starts the engine. It runs one job at a time and queues the rest, so it never opens more connections than a server allows. Clones share one engine |
 | `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
-| `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, and `wait()` for the `JobReport` or a `JobError` |
-| `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()` and `cancel()`, so one task can `wait()` while another controls the job |
+| `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, `suspend()`, `files()`, and `wait()` for the `JobReport` or a `JobError` |
+| `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()`, `cancel()`, `suspend()` and `files()`, so one task can `wait()` while another controls the job |
+| `JobControl::files()` | A snapshot of every file of the job, in the NZB's order, with its name, size, segments and stage (`Skipped`, `Queued`, `Downloading`, `Done`, `Missing`), answered in every phase; `None` once the job has ended |
+| `JobControl::suspend()` | Stops the job as a shutdown does and keeps its work directory, and returns once the job's task has ended, so the engine is free for the next job. Submitting the same NZB again continues it. `Suspension::Suspended` when `wait()` gives `JobError::Suspended`, else `Ended`: a job that is publishing finishes first |
 | `Engine::work_dir()` | The directory the jobs' work directories are in, as the configuration gave it |
 | `Engine::acknowledge(job)` | Drops the record a completed job leaves in the work directory. Until then, submitting the same job again returns `finished_earlier` with its files, so a caller that dies between `wait()` and saving the result finds the job finished |
 | `Engine::leftovers()`, `Engine::discard(job)` | Lists the job directories in the work directory that no job of the engine owns, and deletes one by the engine's own removal protocol. A running job is refused, and so is one another process holds |
+| `Engine::set_rate_limit(limit)`, `Engine::rate_limit()` | Changes the speed limit for the running job, within a moment, and for every job after it |
+| `Engine::set_servers(list)`, `JobHandle::servers()` | Replaces the servers for every job submitted after the call, checked as `Engine::new` checks them. A submitted job keeps the list it was submitted with, which `servers()` returns |
 | `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
+| `check_server(server, tuning)` | Connects and logs in to one server that need not be configured yet |
 | `Engine::check_article(message_id)` | Logs in to each server and fetches one body, which it discards, so it also sees a server that lets a client in and then cannot deliver. It opens connections of its own and leaves running jobs alone |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
-| `JobOptions`, `PostProcess` | Output directory, password, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
-| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends |
+| `JobOptions`, `PostProcess` | Output directory, the passwords to try in order, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
+| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends. `Progress` also says whether the job is in its first download (`first_pass`) and how many bytes each server sent in this run (`server_bytes`) |
 
 `fusenet::nzb` re-exports [`fusenet-nzb`](../fusenet-nzb/README.md). Run `cargo doc -p fusenet --open` for the full API.
 
@@ -53,7 +58,7 @@ A job's files live in `<work_dir>/<job id>/` until they are finished, and only t
 
 ## Tests
 
-- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause and cancel (`control.rs`, `hardening.rs`), what a job leaves in the work directory and discarding it (`leftovers.rs`), whether a server delivers an article (`article_check.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
+- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause, cancel and suspend (`control.rs`, `hardening.rs`, and `suspend_leak.rs`, which counts descriptors, threads and tasks in a process of its own), what a job leaves in the work directory and discarding it (`leftovers.rs`), whether a server delivers an article (`article_check.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
 - `tests/crash.rs` runs a job in a child process that dies at a named point: the `crash-points` feature aborts the process where `FUSENET_CRASH_AT` says (`mid_post`, `mid_publish`), and `FUSENET_TEST_TUNING=quick` gives the engine `Tuning::quick()`. It runs with `cargo test -p fusenet --features crash-points --test crash`.
 - Unit tests sit beside the code, `src/postprocess/tests/` among them.
 - `benches/download.rs` times whole downloads from an in-process test server.

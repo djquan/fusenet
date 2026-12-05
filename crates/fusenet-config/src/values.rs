@@ -2,10 +2,27 @@
 //! patterns, URLs, the base URL and file modes.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::str::FromStr;
 
 use crate::error::ValueError;
+
+/// The address and port the server listens on, like `0.0.0.0:7272` or `[::]:7272`: the `listen`
+/// of `[web]`, and the `--listen` flag. Port 0 is refused: the system would give another port at
+/// every start, and nothing could be told where the server is.
+pub fn parse_listen(text: &str) -> Result<SocketAddr, ValueError> {
+    let address: SocketAddr = text.parse().map_err(|_| {
+        ValueError::new(format!(
+            "`{text}` is not an address with a port like 0.0.0.0:7272"
+        ))
+    })?;
+    if address.port() == 0 {
+        return Err(ValueError::new(format!(
+            "`{text}` has port 0, which the system would answer with another port at every start; give the port to listen on, like 0.0.0.0:7272"
+        )));
+    }
+    Ok(address)
+}
 
 /// An address range like `192.168.1.0/24`, or one address (a range of one). The network is kept
 /// with the host bits cleared, so `192.168.1.5/24` is `192.168.1.0/24`.
@@ -397,6 +414,30 @@ impl fmt::Display for FileMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listen_address_has_a_port_that_is_not_zero_and_says_what_it_wants() {
+        for ok in ["0.0.0.0:7272", "127.0.0.1:1", "[::]:7272", "[::1]:65535"] {
+            assert_eq!(parse_listen(ok).unwrap().to_string(), ok);
+        }
+        for no_port in ["0.0.0.0", "everywhere", "", ":7272", "127.0.0.1:70000"] {
+            let error = parse_listen(no_port).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("`{no_port}` is not an address with a port like 0.0.0.0:7272")
+            );
+        }
+        for zero in ["127.0.0.1:0", "0.0.0.0:0", "[::]:0"] {
+            let error = parse_listen(zero).unwrap_err().to_string();
+            assert!(
+                error.starts_with(&format!("`{zero}` "))
+                    && error.contains("port 0")
+                    && error.contains("another port at every start")
+                    && error.contains("like 0.0.0.0:7272"),
+                "{error}"
+            );
+        }
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()

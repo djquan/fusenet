@@ -25,7 +25,9 @@ use crate::buffers::{CHUNK, CHUNKS_PER_CONNECTION};
 use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
-use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
+use crate::events::{
+    FileStage, FileStatus, JobEvent, JobWarning, MissingReason, Progress, ServerFailure,
+};
 use crate::finish::{self, PublishError};
 use crate::hashing::Ranges;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
@@ -82,7 +84,8 @@ pub(crate) struct Resources {
     pub(crate) turn: Arc<Semaphore>,
     pub(crate) shutdown: watch::Receiver<bool>,
     pub(crate) tuning: Tuning,
-    pub(crate) rate_limit: Option<ByteRate>,
+    /// The speed limit, which the caller may change while the job runs.
+    pub(crate) rate_limit: watch::Receiver<Option<ByteRate>>,
     /// The threads that verify, repair and unpack: never the async runtime's.
     pub(crate) pool: Arc<rayon::ThreadPool>,
     /// The largest RAR dictionary unpacking allocates.
@@ -121,6 +124,7 @@ enum Stop {
     Failed(JobError),
     Cancelled,
     Interrupted,
+    Suspended,
 }
 
 impl From<BadMove> for Stop {
@@ -166,6 +170,10 @@ struct FileState {
     inconsistent: bool,
     /// What the file adds to `bytes_total` right now.
     counted_bytes: u64,
+    /// What the file adds to `bytes_done`.
+    bytes_done: u64,
+    /// The name its writer gave it when it was finalized.
+    name: Option<String>,
     /// Where every decoded article of the file was written, to check the file is whole.
     placed: Vec<Placed>,
     output: Option<FinalFile>,
@@ -271,6 +279,12 @@ pub(crate) struct Scheduler {
     heard_seen: u64,
     /// The caller cancelled while the job was closing, which `complete` then honours.
     cancel_requested: bool,
+    /// The caller suspended while the job post-processed, which stops it at the next
+    /// checkpoint. One that comes once post-processing is over is too late: the job publishes.
+    suspend_requested: bool,
+    /// The job has not finished its first download yet: what it fetches is what it was given,
+    /// not recovery volumes post-processing asked for.
+    first_pass: bool,
     journal: Journal,
     /// Files whose records from an earlier run are void.
     journal_lost: Vec<FileIndex>,
@@ -295,7 +309,12 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring, journal: Journal) -> Self {
+    pub(crate) fn new(
+        job: Job,
+        mut resources: Resources,
+        wiring: Wiring,
+        journal: Journal,
+    ) -> Self {
         let plan = &job.plan;
         let mut table = SegmentTable::new(&plan.segment_counts);
         let mut files: Vec<FileState> = plan.files.iter().map(|_| FileState::default()).collect();
@@ -352,6 +371,7 @@ impl Scheduler {
         let tuning = resources.tuning.clone();
         let limiter = resources
             .rate_limit
+            .borrow_and_update()
             .map(|rate| TokenBucket::new(rate, Instant::now()));
         let fast = hope::FailFast::new(&job.plan.nzb, job.post_process);
         let direct = Direct::of(&job);
@@ -387,6 +407,8 @@ impl Scheduler {
             heard: Arc::new(AtomicU64::new(0)),
             heard_seen: 0,
             cancel_requested: false,
+            suspend_requested: false,
+            first_pass: true,
             journal,
             journal_lost: Vec::new(),
             resumed: 0,
@@ -468,6 +490,10 @@ impl Scheduler {
                         return Err(Stop::Interrupted);
                     }
                 }
+                Ok(()) = self.resources.rate_limit.changed() => {
+                    self.retune_limit();
+                    self.assign()?;
+                }
                 () = sleep_until(wake) => self.assign()?,
             }
         }
@@ -500,6 +526,10 @@ impl Scheduler {
                     Some(Inbound::Control(Control::Resume(ack))) => {
                         paused = false;
                         let _ = ack.send(());
+                    }
+                    Some(Inbound::Control(Control::Suspend)) => return Err(Stop::Suspended),
+                    Some(Inbound::Control(Control::Files(ask))) => {
+                        let _ = ask.send(self.file_statuses());
                     }
                     Some(_) => {}
                     None => return Err(internal("the job's inbox closed")),
@@ -706,8 +736,89 @@ impl Scheduler {
                 let _ = ack.send(());
                 return Err(Stop::Cancelled);
             }
+            Control::Suspend => return Err(Stop::Suspended),
+            Control::Files(ask) => {
+                let _ = ask.send(self.file_statuses());
+            }
         }
         Ok(())
+    }
+
+    /// Every file of the job as the scheduler knows it.
+    pub(crate) fn file_statuses(&self) -> Vec<FileStatus> {
+        let plan = &self.job.plan;
+        plan.files
+            .iter()
+            .zip(&self.files)
+            .enumerate()
+            .map(|(position, (entry, state))| {
+                let file = FileIndex::new(position as u32);
+                let listed = &plan.nzb.files[position];
+                let segments = self.table.file(file);
+                let count = |wanted: fn(&SegmentState) -> bool| {
+                    u32::try_from(segments.iter().filter(|state| wanted(state)).count())
+                        .unwrap_or(u32::MAX)
+                };
+                let done = count(|state| matches!(state, SegmentState::Done { .. }));
+                let lost = count(|state| matches!(state, SegmentState::Missing { .. }));
+                let untouched = count(|state| matches!(state, SegmentState::Pending(_)));
+                let stage = if !entry.scheduled {
+                    FileStage::Skipped
+                } else if state.output.is_some() {
+                    FileStage::Done
+                } else if state.remaining == 0 && !state.finalizing {
+                    FileStage::Missing
+                } else if untouched == entry.segments {
+                    FileStage::Queued
+                } else {
+                    FileStage::Downloading
+                };
+                let name = state
+                    .name
+                    .clone()
+                    .or_else(|| {
+                        state
+                            .tally
+                            .leader()
+                            .and_then(|(_, claim)| claim.facts.name.clone())
+                    })
+                    .or_else(|| listed.name_guess.clone())
+                    .unwrap_or_else(|| generated_file_name(position));
+                FileStatus {
+                    file,
+                    name,
+                    kind: listed.kind,
+                    bytes: if entry.scheduled {
+                        state.counted_bytes
+                    } else {
+                        entry.estimated_bytes
+                    },
+                    bytes_done: state.bytes_done,
+                    segments: entry.segments.saturating_add(entry.gaps),
+                    segments_done: done,
+                    segments_missing: if entry.scheduled {
+                        lost.saturating_add(entry.gaps)
+                    } else {
+                        0
+                    },
+                    stage,
+                }
+            })
+            .collect()
+    }
+
+    /// Takes the speed limit the caller set last.
+    fn retune_limit(&mut self) {
+        let now = Instant::now();
+        let limit = *self.resources.rate_limit.borrow_and_update();
+        self.limiter = match (self.limiter.take(), limit) {
+            (_, None) => None,
+            (Some(mut bucket), Some(rate)) => {
+                bucket.retune(rate, now);
+                Some(bucket)
+            }
+            (None, Some(rate)) => Some(TokenBucket::new(rate, now)),
+        };
     }
 
     /// Works out which servers can be given work and which outrank which.
@@ -906,6 +1017,12 @@ impl Scheduler {
             segments_missing: counters.segments_missing,
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
             stage_fraction: self.stage_fraction,
+            first_pass: self.first_pass,
+            server_bytes: self
+                .servers
+                .iter()
+                .map(|server| server.stats.bytes_fetched)
+                .collect(),
         };
         self.progress.send_replace(snapshot);
     }

@@ -12,10 +12,10 @@ use std::io::Write;
 use std::time::Duration;
 
 use dispatch_kit::*;
-use fusenet::{JobOptions, PostProcess};
-use fusenet_server::dispatch::Files;
+use fusenet::{Credentials, JobOptions, PostProcess, ServerConfig, TlsMode};
+use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, QueueState};
-use fusenet_testserver::Faults;
+use fusenet_testserver::{Faults, ServerConfig as ServerSetup, TestServer};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
 
@@ -329,4 +329,52 @@ async fn a_job_whose_work_directory_another_owner_has_is_held_as_busy_and_tried_
     rig.completed(&id).await;
     rig.assert_delivered(1, 0);
     assert_eq!(rig.row(&id).await.strikes, 0);
+}
+
+#[tokio::test]
+async fn a_queue_held_for_the_servers_is_probed_at_once_with_the_new_list_when_the_servers_change()
+{
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            auth_fail: true,
+            ..Faults::default()
+        },
+        tuning: hurried(),
+        timing: Timing {
+            probes: vec![Duration::from_secs(3_600)],
+            ..Timing::quick()
+        },
+        ..Setup::new(&FILES)
+    })
+    .await;
+    let id = rig.add(1, 0).await;
+    let held = rig.until(&id, "held", is_held).await;
+    let Some(Hold::Servers { since, next_probe }) = hold_of(&held) else {
+        panic!("{held:?}");
+    };
+    assert!(
+        next_probe.secs() - since.secs() >= 3_599,
+        "the next probe is an hour away: {held:?}"
+    );
+
+    let better = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerSetup::new(rig.source.clone())
+    })
+    .await
+    .unwrap();
+    let mut config = ServerConfig::new("127.0.0.1", better.addr().port());
+    config.credentials = Some(Credentials::new(USER, PASSWORD));
+    config.tls = TlsMode::None;
+    config.max_connections = 4;
+    rig.engine.set_servers(vec![config]).unwrap();
+    rig.slot.servers_changed();
+
+    rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
+    assert!(
+        better.stats().total_bodies() > 0,
+        "the job came from the server the list names now"
+    );
+    assert_eq!(rig.server.stats().total_bodies(), 0);
 }

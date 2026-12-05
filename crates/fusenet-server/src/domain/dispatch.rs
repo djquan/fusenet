@@ -1,14 +1,15 @@
-//! What the dispatcher decides, as pure functions: which job runs next ([`next`]), whether the
-//! engine's job is paused in place ([`paused_in_place`]), what a refusal at submit
-//! ([`on_refused`]) or the end of a job ([`on_ended`]) does to its row, and what a strike costs
-//! ([`settle`]). `dispatch.rs` reads the world, asks these, and does what they say.
+//! What the dispatcher decides, as pure functions: which job runs next, or whether the active one
+//! is suspended ([`next`]), whether the engine's job is paused in place ([`paused_in_place`]),
+//! what a refusal at submit ([`on_refused`]) or the end of a job ([`on_ended`]) does to its row,
+//! and what a strike costs ([`settle`]). `dispatch.rs` reads the world, asks these, and does what
+//! they say.
 //!
-//! They are the M3 column of HP1's table, HP1's `SubmitError` table and HP20's outcome table in
-//! `docs/web-server/plan.md`. Each branch of a `match` here is one row of those tables, and
-//! `tests/dispatch_rule.rs` has a case for every row.
+//! They are the "From M4" column of HP1's table, HP1's `SubmitError` table and HP20's outcome
+//! table in `docs/web-server/plan.md`. Each branch of a `match` here is one row of those tables,
+//! and `tests/dispatch_rule.rs` has a case for every row.
 //!
 //! ```text
-//!   rows + pause + engine ──next──▶ Submit(id) | Wait(why)
+//!   rows + pause + engine + the job's progress ──next──▶ Submit(id) | Suspend(why) | Wait(why)
 //!   SubmitError ──on_refused──▶ Leave | Repick | Stop(cause) | Fail
 //!   JobError    ──on_ended────▶ Leave | Stop(cause) | AskServers(cause) | Fail
 //!   Stopped + progress ──settle──▶ Keep(progress) | Fail      (the third strike fails)
@@ -16,6 +17,7 @@
 
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use fusenet::nzb::Nzb;
 use fusenet::{JobError, JobId, SubmitError};
@@ -32,6 +34,41 @@ pub const STRIKES: u8 = 3;
 /// a failed download, so it does not blocklist a good release for a full disk (HP3).
 pub const DISK_FULL_TEXT: &str = "Unpacking failed, write error or disk is full?";
 
+/// What the dispatcher knows of the engine's job for the active row, from the engine's own
+/// progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Running {
+    /// Whether the job is still in its first download pass: queued, downloading or paused for the
+    /// first time. A suspend there loses nothing the job made.
+    pub first_pass: bool,
+    /// How long ago this process submitted the job.
+    pub age: Duration,
+    /// How long the bytes it has left take at its speed now, or `None` when it has no speed.
+    pub time_left: Option<Duration>,
+}
+
+/// When a job of a higher priority may take the slot from one that downloads (HP1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preemption {
+    /// The job has run at least this long.
+    pub after: Duration,
+    /// The job has more than this left to fetch.
+    pub unless_left: Duration,
+    /// How often to look again while the job fails the rule only by its time left.
+    pub recheck: Duration,
+}
+
+impl Default for Preemption {
+    /// HP1: started over 30 s ago, with over 60 s left; looked at again every 5 s.
+    fn default() -> Self {
+        Self {
+            after: Duration::from_secs(30),
+            unless_left: Duration::from_secs(60),
+            recheck: Duration::from_secs(5),
+        }
+    }
+}
+
 /// What `next` reads.
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
@@ -43,6 +80,11 @@ pub struct World<'a> {
     pub engine: bool,
     /// The NZBs the engine runs or is closing, which are not submitted again meanwhile.
     pub owned: &'a [JobId],
+    /// The engine's job for the active row, when this process follows it and the row is not in
+    /// its server step.
+    pub running: Option<Running>,
+    /// When a higher priority takes the slot.
+    pub preemption: Preemption,
 }
 
 /// What the dispatcher does about the head of the queue.
@@ -50,15 +92,31 @@ pub struct World<'a> {
 pub enum Next {
     /// Submit this job.
     Submit(NzoId),
+    /// Suspend the active job, which frees the engine for the head.
+    Suspend(Suspend),
     /// Submit nothing.
     Wait(Wait),
+}
+
+/// Why the active job is suspended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suspend {
+    /// Its user paused it.
+    Paused,
+    /// A job of a strictly higher priority is waiting, and the timing rule allows it.
+    Preempted,
+    /// A `Force` job is waiting under the global pause.
+    Forced,
 }
 
 /// Why nothing is submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
-    /// A job is with the engine. A higher priority behind it does not preempt it before M4.
+    /// A job is with the engine, and nothing asks it to stop.
     Active,
+    /// A job of a higher priority waits for the active one, which has not run long enough or has
+    /// too little left to stop. Look again in this long.
+    Preempting(Duration),
     /// A job is held because no server delivers, so no other job would either.
     ServersHeld,
     /// There is no engine until the settings hold an enabled server.
@@ -69,20 +127,25 @@ pub enum Wait {
     NothingToRun,
 }
 
-/// The M3 column of HP1's table, for the rows that are not an event: with no active job, an
-/// engine in the slot and no row held for `servers`, the head is the waiting job of the highest
-/// priority and then the lowest position that is not paused and whose NZB the engine does not
-/// own. Under the global pause nothing is submitted. A job of a higher priority than the active
-/// one, or a reorder inside a priority, changes nothing until the active job is done.
+/// HP1's table, from M4, for the rows that are not an event.
+///
+/// With no active job, an engine in the slot and no row held for `servers`, the head is the
+/// waiting job of the highest priority and then the lowest position that is not paused and whose
+/// NZB the engine does not own. Under the global pause only a `Force` job is a head.
+///
+/// With an active job the rule says when to suspend it ([`suspending`]), and otherwise that it
+/// keeps the slot: a reorder inside a priority changes nothing until the active job is done.
 pub fn next(world: World<'_>) -> Next {
+    let mut active: Option<&JobRow> = None;
     let mut head: Option<&JobRow> = None;
     let mut held_for_servers = false;
+    let paused = world.pause.is_paused();
     for row in world.rows {
         match &row.phase {
             Phase::Queued {
                 state: QueueState::Active { .. },
                 ..
-            } => return Next::Wait(Wait::Active),
+            } => active = active.or(Some(row)),
             Phase::Queued {
                 state: QueueState::Held(Hold::Servers { .. }),
                 ..
@@ -90,7 +153,10 @@ pub fn next(world: World<'_>) -> Next {
             Phase::Queued {
                 nzb,
                 state: QueueState::Waiting,
-            } if !row.paused && !world.owned.contains(&nzb.content) => {
+            } if !row.paused
+                && !world.owned.contains(&nzb.content)
+                && (!paused || row.priority == Priority::Force) =>
+            {
                 let better = head.is_none_or(|best| order(row) < order(best));
                 if better {
                     head = Some(row);
@@ -99,16 +165,74 @@ pub fn next(world: World<'_>) -> Next {
             _ => {}
         }
     }
+    if let Some(active) = active {
+        return suspending(&world, active, head, held_for_servers);
+    }
     if held_for_servers {
         Next::Wait(Wait::ServersHeld)
     } else if !world.engine {
         Next::Wait(Wait::NoEngine)
-    } else if world.pause.is_paused() {
+    } else if let Some(row) = head {
+        Next::Submit(row.nzo_id.clone())
+    } else if paused {
         Next::Wait(Wait::Paused)
     } else {
-        head.map_or(Next::Wait(Wait::NothingToRun), |row| {
-            Next::Submit(row.nzo_id.clone())
-        })
+        Next::Wait(Wait::NothingToRun)
+    }
+}
+
+/// The rows of HP1's table that stop the active job. Only a job in its first download pass is
+/// suspended: past it a suspend throws away the slice hashes and the stage's work.
+///
+/// - Its user paused it: suspended at once, with no timing rule.
+/// - A `Force` job waits under the global pause: suspended at once, because the job is paused in
+///   place and has nothing to lose by it.
+/// - A job of a strictly higher priority waits: suspended once the job has run for
+///   [`Preemption::after`] and has more than [`Preemption::unless_left`] to fetch. Until then
+///   the answer says when to look again.
+///
+/// Nothing is suspended while a row is held for the servers, because no other job would be
+/// delivered either.
+fn suspending(
+    world: &World<'_>,
+    active: &JobRow,
+    head: Option<&JobRow>,
+    held_for_servers: bool,
+) -> Next {
+    let in_server_step = matches!(
+        active.phase,
+        Phase::Queued {
+            state: QueueState::Active { post: Some(_) },
+            ..
+        }
+    );
+    let Some(running) = world
+        .running
+        .filter(|run| run.first_pass && !in_server_step)
+    else {
+        return Next::Wait(Wait::Active);
+    };
+    if active.paused {
+        return Next::Suspend(Suspend::Paused);
+    }
+    let outranked = head.is_some_and(|head| head.priority > active.priority);
+    if !outranked || held_for_servers {
+        return Next::Wait(Wait::Active);
+    }
+    if world.pause.is_paused() {
+        return Next::Suspend(Suspend::Forced);
+    }
+    let Preemption {
+        after,
+        unless_left,
+        recheck,
+    } = world.preemption;
+    if running.age < after {
+        Next::Wait(Wait::Preempting(after - running.age))
+    } else if running.time_left.is_some_and(|left| left <= unless_left) {
+        Next::Wait(Wait::Preempting(recheck))
+    } else {
+        Next::Suspend(Suspend::Preempted)
     }
 }
 
@@ -118,10 +242,11 @@ fn order(row: &JobRow) -> (Reverse<Priority>, i64) {
     (Reverse(row.priority), row.position)
 }
 
-/// Whether the active job is paused in the engine, keeping its slot: its user paused it, or the
-/// whole queue is paused. Resuming the one while the other still holds leaves it paused.
+/// Whether the active job is paused in the engine, keeping its slot: the whole queue is paused and
+/// the job is not `Force`. A user's pause of one job is not here: a job in its first pass is
+/// suspended, and one past it runs on with its pause committed (HP1).
 pub fn paused_in_place(row: &JobRow, pause: &PauseState) -> bool {
-    row.paused || pause.is_paused()
+    pause.is_paused() && row.priority != Priority::Force
 }
 
 /// Whether a timed user pause has run out.
@@ -290,6 +415,8 @@ pub enum Ended {
     /// hold as `Stopped` says; if one does, the servers work and the losses belong to this job, so
     /// submit it again with a strike.
     AskServers(Stopped),
+    /// The dispatcher suspended the job and committed its row first: write nothing.
+    Suspended,
     /// End the job.
     Fail(Failing),
 }
@@ -314,6 +441,7 @@ pub fn on_ended(error: &JobError, left: u64) -> Ended {
             _ => Ended::Fail(Failing::of_job(error)),
         },
         JobError::Interrupted { .. } => Ended::Leave,
+        JobError::Suspended { .. } => Ended::Suspended,
         other => Ended::Fail(Failing::of_job(other)),
     }
 }

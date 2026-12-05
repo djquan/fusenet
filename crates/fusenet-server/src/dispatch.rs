@@ -16,7 +16,10 @@
 //! Every pass reads the rows and the pause from the store, so it is safe to run as often as an
 //! event asks, and a restart is the same pass: an active row that nothing in this process runs is
 //! submitted again (the engine resumes from its journal) or, when it is in its server step,
-//! finished from the input it stored.
+//! finished from the input it stored. The same pass suspends the active job when the rule says so
+//! (its user paused it, a higher priority or a `Force` job under the pause waits): the row is
+//! committed as waiting first, then the engine's job is stopped and the slot is free for the
+//! next head.
 //!
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
@@ -47,8 +50,8 @@ pub use reconcile::{RunStart, begin_run, current_boot_id};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{
-    Cause, Ended, Failing, Next, Refused, Settled, Stopped, World, next, on_ended, on_refused,
-    pause_over, paused_in_place, settle,
+    Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World, next,
+    on_ended, on_refused, pause_over, paused_in_place, settle,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -79,6 +82,10 @@ struct Following {
     nzo: NzoId,
     content: JobId,
     control: JobControl,
+    /// What the engine says of the job, which the rule reads for its first pass and its speed.
+    progress: watch::Receiver<fusenet::Progress>,
+    /// When this process submitted the job to the engine.
+    started: Instant,
     /// Whether the engine's job was last told to pause.
     paused: bool,
     /// Tells the follower to leave a job that finished as the engine made it.
@@ -162,6 +169,7 @@ enum Event {
     Probed(Result<Probed, JoinError>),
     Wake,
     Engine,
+    Servers,
     Timer,
 }
 
@@ -169,6 +177,8 @@ struct Actor {
     store: Store,
     slot: EngineSlot,
     engine_changes: watch::Receiver<Option<Engine>>,
+    /// Changes when the settings give the engine other servers.
+    servers_changes: watch::Receiver<u64>,
     complete_dir: CompleteDir,
     timing: Timing,
     board: Board,
@@ -178,6 +188,9 @@ struct Actor {
     probe: Option<Probe>,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
+    /// The engine has other servers since the held ones were last asked, so they are asked at
+    /// once, with the new list.
+    probe_now: bool,
     deadline: Option<Instant>,
     /// Whether some handle can still send a command.
     commands_open: bool,
@@ -200,6 +213,7 @@ impl Actor {
                 answer = probed(&mut self.probe) => Event::Probed(answer),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
+                _ = self.servers_changes.changed() => Event::Servers,
                 () = nap(self.deadline) => Event::Timer,
             };
             let handled = match event {
@@ -211,6 +225,10 @@ impl Actor {
                 }
                 Event::Ran(done) => self.ran(done).await,
                 Event::Probed(answer) => self.probed(answer).await,
+                Event::Servers => {
+                    self.servers_replaced();
+                    Ok(())
+                }
                 Event::Wake | Event::Engine | Event::Timer => Ok(()),
             };
             if let Err(error) = handled {
@@ -226,6 +244,19 @@ impl Actor {
         }
         self.broadcaster.abort();
         let _ = self.stopped.send(true);
+    }
+
+    /// The engine has other servers: a probe in flight asked the old ones, so it is dropped, and
+    /// the held queue is probed again at once.
+    fn servers_replaced(&mut self) {
+        if let Some(probe) = self
+            .probe
+            .take_if(|probe| matches!(probe.why, Why::Held(_)))
+        {
+            probe.task.abort();
+        }
+        self.probe_now = true;
+        self.failed_probes = 0;
     }
 
     fn store_failed(&mut self, error: &StoreError) {
@@ -288,11 +319,12 @@ impl Actor {
                 .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])
                 .await?;
             self.board.holds(hold::held(&rows));
-            if let Some(active) = rows.iter().find(|row| row.kind() == PhaseKind::Active) {
-                self.keep(active, &pause, engine.as_ref()).await?;
-                return Ok(self.nap_for(&rows, &pause, now));
-            }
-            if self.release_due(&rows, now, engine.as_ref()).await? {
+            let active = rows.iter().find(|row| row.kind() == PhaseKind::Active);
+            if let Some(active) = active {
+                if self.keep(active, &pause, engine.as_ref()).await? {
+                    continue;
+                }
+            } else if self.release_due(&rows, now, engine.as_ref()).await? {
                 continue;
             }
             let owned: Vec<JobId> = self.run.iter().map(Run::content).collect();
@@ -301,30 +333,44 @@ impl Actor {
                 pause: &pause,
                 engine: engine.is_some(),
                 owned: &owned,
+                running: active.and_then(|row| self.running(row)),
+                preemption: self.timing.preemption,
             };
-            let id = match next(world) {
-                Next::Submit(id) => id,
+            match next(world) {
+                Next::Submit(id) => {
+                    let (Some(row), Some(engine)) =
+                        (rows.iter().find(|row| row.nzo_id == id), &engine)
+                    else {
+                        return Ok(None);
+                    };
+                    self.submit(row, engine).await?;
+                }
+                Next::Suspend(why) => {
+                    if !self.suspend(why).await? {
+                        return Ok(self.nap_for(&rows, &pause, now, None));
+                    }
+                }
                 Next::Wait(why) => {
                     tracing::trace!(?why, "nothing to submit");
-                    return Ok(self.nap_for(&rows, &pause, now));
+                    let again = match why {
+                        Wait::Preempting(look_again) => Some(look_again),
+                        _ => None,
+                    };
+                    return Ok(self.nap_for(&rows, &pause, now, again));
                 }
-            };
-            let (Some(row), Some(engine)) = (rows.iter().find(|row| row.nzo_id == id), &engine)
-            else {
-                return Ok(None);
-            };
-            self.submit(row, engine).await?;
+            }
         }
     }
 
-    /// The active row: keep its engine job paused as the pauses say, or give it a job if none
-    /// runs it in this process.
+    /// The active row: keep its engine job paused as the queue's pause says, or give it a job if
+    /// none runs it in this process. Says whether it started a run, which the rule must read
+    /// again with.
     async fn keep(
         &mut self,
         row: &JobRow,
         pause: &PauseState,
         engine: Option<&Engine>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         if self.owns(&row.nzo_id) {
             if let Some(Run::Following(run)) = &mut self.run
                 && run.nzo == row.nzo_id
@@ -339,10 +385,10 @@ impl Actor {
                     run.paused = want;
                 }
             }
-            return Ok(());
+            return Ok(false);
         }
         let Some(engine) = engine else {
-            return Ok(());
+            return Ok(false);
         };
         match &row.phase {
             Phase::Queued {
@@ -353,10 +399,58 @@ impl Actor {
                 ..
             } => {
                 self.finish_moving(row, input.clone(), engine);
-                Ok(())
+                Ok(false)
             }
-            _ => self.launch(row.clone(), engine).await,
+            _ => {
+                self.launch(row.clone(), engine).await?;
+                Ok(self.run.is_some())
+            }
         }
+    }
+
+    /// What the engine's job for the active row `row` is doing, when this process follows it.
+    fn running(&self, row: &JobRow) -> Option<Running> {
+        let Some(Run::Following(run)) = &self.run else {
+            return None;
+        };
+        if run.nzo != row.nzo_id {
+            return None;
+        }
+        let progress = run.progress.borrow();
+        let left = progress.bytes_total.saturating_sub(progress.bytes_done);
+        Some(Running {
+            first_pass: progress.first_pass,
+            age: run.started.elapsed(),
+            time_left: (progress.bytes_per_sec > 0)
+                .then(|| Duration::from_secs(left / progress.bytes_per_sec)),
+        })
+    }
+
+    /// Stops the engine's job for the active row, as the rule says, and frees the slot. The row is
+    /// committed first (waiting, with the bytes the job fetched), so a crash after the commit
+    /// leaves a queued job with its work kept, and the end of the job writes nothing. Says whether
+    /// it stopped one: a job that had moved on meanwhile (its server step, a hold) is not stopped.
+    async fn suspend(&mut self, why: Suspend) -> Result<bool, StoreError> {
+        let Some(Run::Following(mut run)) =
+            self.run.take_if(|run| matches!(run, Run::Following(_)))
+        else {
+            return Ok(false);
+        };
+        let bytes_done = run.progress.borrow().bytes_done;
+        if let Err(error) = self.store.suspend(&run.nzo, bytes_done).await {
+            self.run = Some(Run::Following(run));
+            return match error {
+                StoreError::JobMoved { .. } | StoreError::NoSuchJob(_) => Ok(false),
+                other => Err(other),
+            };
+        }
+        tracing::debug!(job = %run.nzo, ?why, bytes_done, "suspending the job");
+        crash_point!("after_suspend_commit");
+        run.control.suspend().await;
+        let joined = (&mut run.task).await;
+        self.board.end(&run.nzo);
+        self.followed(run.nzo, joined).await?;
+        Ok(true)
     }
 
     /// Whether something in this process runs, or is deciding about, the active row `nzo`.
@@ -471,6 +565,7 @@ impl Actor {
         }
         let removing = Arc::new(AtomicBool::new(false));
         let control = handle.controller();
+        let progress = handle.progress();
         self.board.begin(&row.nzo_id, row.bytes_total);
         let nzo = row.nzo_id.clone();
         let task = tokio::spawn(follow(Follow {
@@ -487,6 +582,8 @@ impl Actor {
             nzo,
             content,
             control,
+            progress,
+            started: Instant::now(),
             paused: false,
             removing,
             task,
@@ -537,7 +634,7 @@ impl Actor {
         };
         let nzo = run.nzo().clone();
         let result = match (run, done) {
-            (Run::Following(run), Done::Followed(joined)) => self.followed(run, joined).await,
+            (Run::Following(run), Done::Followed(joined)) => self.followed(run.nzo, joined).await,
             (Run::Finishing(run), Done::Finished(joined)) => {
                 self.finished_moving(&run.nzo, joined).await
             }
@@ -549,10 +646,9 @@ impl Actor {
 
     async fn followed(
         &mut self,
-        run: Following,
+        nzo: NzoId,
         joined: Result<Followed, JoinError>,
     ) -> Result<(), StoreError> {
-        let nzo = run.nzo;
         let followed = match joined {
             Ok(followed) => followed,
             Err(error) => {
@@ -602,6 +698,7 @@ impl Actor {
                         self.judge(&row, stopped, bytes_done);
                         Ok(())
                     }
+                    Ended::Suspended => Ok(()),
                     Ended::Fail(failing) => {
                         self.record(&row, bytes_done).await?;
                         self.fail(&row, failing).await
