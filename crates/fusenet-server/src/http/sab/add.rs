@@ -8,7 +8,7 @@ use serde::Serialize;
 use super::params::SabParams;
 use super::reply::SabAnswer;
 use crate::add::name::without_nzb_extension;
-use crate::add::{AddError, Wanted};
+use crate::add::{AddError, LocalError, Wanted};
 use crate::domain::NzoId;
 
 impl Wanted {
@@ -68,4 +68,10 @@ pub fn answer(added: Result<NzoId, AddError>) -> SabAnswer {
             SabAnswer::internal_error()
         }
     }
+}
+
+/// The answer to an `addlocalfile`: as `answer` for a file that was read, and one error for every
+/// path that may not be.
+pub fn answer_local(_added: Result<NzoId, LocalError>) -> SabAnswer {
+    not_added()
 }

@@ -102,19 +102,19 @@ mod who_may_add {
     }
 
     #[test]
-    fn xml_is_refused_after_the_key_and_addlocalfile_is_not_built() {
+    fn xml_is_refused_after_the_key() {
         let xml = answered("mode=addfile&output=xml", Presented::Key(KeyLevel::Nzb));
         assert_eq!(
             json_of(&xml),
             json!({"status": false, "error": "Format not supported"})
         );
         let local = answered(
-            "mode=addlocalfile&name=/x.nzb",
+            "mode=addlocalfile&name=/x.nzb&output=xml",
             Presented::Key(KeyLevel::Full),
         );
         assert_eq!(
             json_of(&local),
-            json!({"status": false, "error": "not implemented"})
+            json!({"status": false, "error": "Format not supported"})
         );
     }
 

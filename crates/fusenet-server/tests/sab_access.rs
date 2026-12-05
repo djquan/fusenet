@@ -16,7 +16,8 @@ use fusenet_server::http::sab::{
 use sab_support::{Keys, World};
 
 /// `_api_table` of 4.5.4 (`api.py:1011`): each mode and the level it declares. Level 1 is the
-/// NZB key's, 2 and 3 are the full key's.
+/// NZB key's, 2 and 3 are the full key's. `addlocalfile` is level 1 there and needs the full key
+/// here: it reads a path the caller chose, so the key that may only add is not enough (plan S-B15).
 const API_TABLE: &[(&str, u8)] = &[
     ("server_stats", 2),
     ("get_config", 3),
@@ -80,6 +81,7 @@ mod levels {
         for &(mode, level) in API_TABLE {
             let expected = match (mode, level) {
                 ("version" | "auth", _) => Access::Open,
+                ("addlocalfile", _) => Access::Full,
                 (_, 1) => Access::Nzb,
                 _ => Access::Full,
             };
@@ -416,7 +418,6 @@ mod parameters {
             "mode=qstatus",
             "mode=queue&name=delete&value=all",
             "mode=history&name=delete&value=all",
-            "mode=addlocalfile&name=/x.nzb",
             "mode=config&name=set_apikey",
             "mode=config&name=regenerate_certs",
             "mode=config",

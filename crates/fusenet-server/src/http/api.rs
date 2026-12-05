@@ -69,6 +69,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::History(request) => history(call, &request).await,
         Need::AddFile(wanted) => add_file(call, &wanted).await,
         Need::AddUrl { url, wanted } => add_url(call, &url, &wanted, level).await,
+        Need::AddLocal { .. } => SabAnswer::error(SabError::NotImplemented),
         Need::Act(action) => self::act(call, action).await,
         Need::ServerStats => server_stats(call).await,
         Need::EditConfig(change) => edit_config(call, change, level).await,

@@ -33,6 +33,11 @@ pub enum SabRequest {
         url: String,
         wanted: Wanted,
     },
+    /// `addlocalfile` with its path.
+    AddLocal {
+        path: String,
+        wanted: Wanted,
+    },
     /// `queue` with no action: the list.
     Queue(QueueQuery),
     /// `history` with no action: the list.

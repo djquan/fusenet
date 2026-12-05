@@ -7,6 +7,8 @@ pub enum SabError {
     NotImplemented,
     /// A mode that needs a value, a file or a link, got none.
     NoValue,
+    /// A path that may not be read, which is every reason a path may not be, and says none.
+    NoPath,
     /// A value that has to be a number is not.
     ExpectsInteger,
     /// An action that needs a `value` and a `value2` lacks one.
@@ -29,6 +31,7 @@ impl SabError {
         match self {
             Self::NotImplemented => "not implemented",
             Self::NoValue => "expects one parameter",
+            Self::NoPath => "file does not exist",
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
             Self::FormatNotSupported => "Format not supported",

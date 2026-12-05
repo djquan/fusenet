@@ -36,7 +36,18 @@ pub enum AddError {
     Store(#[from] StoreError),
 }
 
-/// What the SABnzbd API's `addfile` and `addurl` call.
+/// Why `addlocalfile` added nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum LocalError {
+    /// The path may not be read. This is every reason there is, and it says none of them.
+    #[error("the file may not be read")]
+    Refused,
+    /// The file could be read, and the add that followed failed as any other does.
+    #[error(transparent)]
+    Add(#[from] AddError),
+}
+
+/// What the SABnzbd API's `addfile`, `addurl` and `addlocalfile` call.
 #[derive(Clone)]
 pub struct Adder {
     store: Store,
@@ -102,6 +113,17 @@ impl Adder {
         };
         self.add_file(snap, path, file_name, &Wanted::default(), source)
             .await
+    }
+
+    /// Adds the NZB in the file `requested`, which must be a regular file under one of
+    /// `[downloads] local_roots`. The file is the caller's: it is never moved or removed.
+    pub async fn local(
+        &self,
+        _snap: &Snapshot,
+        _requested: &Path,
+        _wanted: &Wanted,
+    ) -> Result<NzoId, LocalError> {
+        Err(LocalError::Refused)
     }
 
     async fn add_file(

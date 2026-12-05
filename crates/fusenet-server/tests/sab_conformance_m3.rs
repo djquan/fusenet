@@ -402,6 +402,7 @@ impl Rig {
                         .await,
                 ),
                 Need::FullStatus { .. }
+                | Need::AddLocal { .. }
                 | Need::Act(_)
                 | Need::ServerStats
                 | Need::EditConfig(_) => panic!("not an M3 fixture"),

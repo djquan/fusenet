@@ -102,6 +102,8 @@ pub enum Need {
     AddFile(Wanted),
     /// `addurl`: the link.
     AddUrl { url: String, wanted: Wanted },
+    /// `addlocalfile`: the path.
+    AddLocal { path: String, wanted: Wanted },
     /// A change to the queue or the history, which the dispatcher makes.
     Act(Action),
     /// `server_stats`: what each server sent, by day.
@@ -155,6 +157,7 @@ pub fn plan(
         SabRequest::History(request) => return need(Need::History(request)),
         SabRequest::AddFile(wanted) => return need(Need::AddFile(wanted)),
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
+        SabRequest::AddLocal { path, wanted } => return need(Need::AddLocal { path, wanted }),
         SabRequest::Act(action) => return need(Need::Act(action)),
         SabRequest::ServerStats => return need(Need::ServerStats),
         SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),

@@ -20,6 +20,7 @@ mod adder;
 pub mod choice;
 mod grab;
 pub mod intake;
+pub mod local;
 pub mod name;
 
 use std::sync::{Arc, OnceLock};
@@ -27,7 +28,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
 pub use crate::domain::Credential;
-pub use adder::{AddError, Adder};
+pub use adder::{AddError, Adder, LocalError};
 pub use choice::{Chosen, Wanted};
 pub use grab::{Grabber, RetryPolicy};
 pub use intake::{Facts, Intake, IntakeError, NZB_CAP};
