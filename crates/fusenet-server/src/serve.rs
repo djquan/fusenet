@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fusenet_config::{ConfigError, ConfigFile, Env, UrlBase, WriteError};
+use fusenet_config::{ByteSize, ConfigError, ConfigFile, Env, UrlBase, WriteError};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -364,6 +364,11 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
             DownloadRules {
                 complete_dir: snapshot.dirs.complete.clone(),
                 permissions: snapshot.settings.downloads.permissions,
+                download_free: snapshot
+                    .settings
+                    .downloads
+                    .download_free
+                    .map(ByteSize::bytes),
             }
         })
     };

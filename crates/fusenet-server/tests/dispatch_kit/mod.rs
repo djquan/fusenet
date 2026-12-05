@@ -5,7 +5,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
@@ -102,6 +102,8 @@ pub struct Setup {
     pub source: Option<ArticleSource>,
     /// `[downloads] permissions`, like `"0750"`.
     pub permissions: Option<&'static str>,
+    /// `[downloads] download_free` in bytes.
+    pub download_free: Option<u64>,
 }
 
 impl Setup {
@@ -116,11 +118,14 @@ impl Setup {
             timing: Timing::quick(),
             source: None,
             permissions: None,
+            download_free: None,
         }
     }
 }
 
 pub struct Rig {
+    /// What the dispatcher reads of `[downloads]`, which a test changes as a user edits the file.
+    pub rules: Arc<Mutex<DownloadRules>>,
     pub data: TempDir,
     pub places: Places,
     pub store: Store,
@@ -206,8 +211,14 @@ impl Rig {
         if setup.engine {
             assert!(slot.fill(engine.clone()));
         }
-        let dispatcher = Self::dispatcher(&store, &slot, &complete, &setup).await;
+        let rules = Arc::new(Mutex::new(DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
+            download_free: setup.download_free,
+        }));
+        let dispatcher = Self::dispatcher(&store, &slot, &rules, &setup).await;
         Self {
+            rules,
             data,
             places,
             store,
@@ -225,16 +236,11 @@ impl Rig {
     async fn dispatcher(
         store: &Store,
         slot: &EngineSlot,
-        complete: &Path,
+        rules: &Arc<Mutex<DownloadRules>>,
         setup: &Setup,
     ) -> Dispatcher {
-        let rules: Rules = {
-            let rules = DownloadRules {
-                complete_dir: complete.to_owned(),
-                permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
-            };
-            Arc::new(move || rules.clone())
-        };
+        let shared = Arc::clone(rules);
+        let rules: Rules = Arc::new(move || shared.lock().unwrap().clone());
         Dispatcher::start(Inputs {
             store: store.clone(),
             engine: slot.clone(),
@@ -293,6 +299,16 @@ impl Rig {
         self.store.add_job(job).await.unwrap();
         self.dispatcher.wake();
         nzo(n)
+    }
+
+    /// Edits `download_free` as a user edits the settings file: the next look at the disks reads it.
+    pub fn set_download_free(&self, bytes: Option<u64>) {
+        self.rules.lock().unwrap().download_free = bytes;
+    }
+
+    /// Bytes free on the disk the rig's folders are on, as the watchdog reads them.
+    pub fn free_bytes(&self) -> u64 {
+        fs4::available_space(self.places.path()).unwrap()
     }
 
     pub async fn row(&self, id: &NzoId) -> JobRow {

@@ -21,6 +21,9 @@ pub struct DownloadRules {
     pub complete_dir: PathBuf,
     /// `[downloads] permissions`, for the folder of a finished job and everything in it.
     pub permissions: Option<FileMode>,
+    /// `[downloads] download_free` in bytes: the disk watchdog pauses downloading below it, and
+    /// a disk hold is released only when its disk has the room the job needs on top of it.
+    pub download_free: Option<u64>,
 }
 
 /// A way to read [`DownloadRules`].

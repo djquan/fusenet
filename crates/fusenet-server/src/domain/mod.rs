@@ -10,6 +10,7 @@ mod nzo_id;
 mod pause;
 mod phase;
 mod row;
+pub mod watchdog;
 
 pub use category::{CategoryName, CategoryNameError};
 pub use fail_kind::FailKind;
