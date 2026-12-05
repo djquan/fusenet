@@ -70,6 +70,17 @@ What the crashes were:
   `nntp_response` below); the same input survives twelve 6 s stops. The last row is a plain
   `-jobs=2` run of the fixed target, 2026-12-02, load average from 41 down to 4.
 
+Short runs of the Newznab targets, 2026-12-05, on a Framework 13 (24 threads, a 27 W charger, other
+work running), one worker, 300 seconds each with `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`,
+from the corpora seeded as below and kept from a first 300 second run of the same targets on the
+code before the last change to `read_feed` (a cut inside a tag is `Truncated`). These are smoke
+runs, not long ones:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `newznab_rss` | 1,351,239 | 3349 | 15811 | 2770 | 0 |
+| `newznab_caps` | 4,035,235 | 2738 | 11840 | 2647 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -288,3 +299,48 @@ senseless record instead of stopping, `Reset` keeping a moved file, a CRC that i
 a torn tail kept in `valid_len`, and `Facts` accepted out of order. It does not catch a reader
 that accepts payloads longer than `MAX_PAYLOAD`: the writer never makes one, and the raw modes
 have no model to say what such a record should mean.
+
+## newznab_rss
+
+Reads arbitrary bytes as an indexer's RSS answer with `fusenet_newznab::read_feed`. When it reads,
+every item has a title, a download URL and a guid, no item has a size of 0, none has more than
+`MAX_ITEM_CATEGORIES` categories, and the document's item count is at least the number of items
+kept. The feed is then written with `write_feed` and read again: the second read must have no
+problems, and writing it must give the same bytes. That checks the reader's repairs (a skipped
+item, a cut tail, entities, dropped control characters) against the writer's escaping.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run newznab_rss -- -max_total_time=300 -rss_limit_mb=512 -max_len=65536
+```
+
+Seed the corpus from the fixtures (every feed, and the block page):
+
+```sh
+mkdir -p fuzz/corpus/newznab_rss
+for f in fixtures/newznab/*/feed.xml fixtures/newznab/html-block-page/page.html; do
+  cp "$f" "fuzz/corpus/newznab_rss/$(basename "$(dirname "$f")").xml"
+done
+```
+
+## newznab_caps
+
+Reads arbitrary bytes as a caps document with `read_caps`; what reads is written with `write_caps`
+and read again, and writing that must give the same bytes. Text that is valid UTF-8 also goes to
+`parse_rfc822` (a date that parses must format and parse back to the same time) and, split at `&`
+and `=`, to `Request::from_pairs` (a request that parses must write with `to_pairs` and read back
+to the same pairs). Those are tiny parsers with their own tests, so they share this target.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run newznab_caps -- -max_total_time=300 -rss_limit_mb=512 -max_len=16384
+```
+
+Seed the corpus from the fixtures (every caps document, and the block page):
+
+```sh
+mkdir -p fuzz/corpus/newznab_caps
+for f in fixtures/newznab/*/caps.xml fixtures/newznab/html-block-page/page.html; do
+  cp "$f" "fuzz/corpus/newznab_caps/$(basename "$(dirname "$f")").xml"
+done
+```
