@@ -341,13 +341,26 @@ async fn remember_credentials(
     Ok(())
 }
 
-/// Adds `tv`, `movies` and `music` once per data directory.
+/// Adds `tv`, `movies` and `music` once per data directory. A settings file that cannot be
+/// replaced is left as it is, with a warning, and the next start tries again.
 async fn seed_default_categories(store: &Store, writer: &ConfigWriter) -> Result<(), ServeError> {
-    if store.meta(MetaKey::CategoriesSeeded).await?.is_none() {
-        writer.edit(seed_categories).await?;
-        store.set_meta(MetaKey::CategoriesSeeded, "1").await?;
-        tracing::info!("the default categories tv, movies and music were added");
+    if store.meta(MetaKey::CategoriesSeeded).await?.is_some() {
+        return Ok(());
     }
+    match writer.edit(seed_categories).await {
+        Ok(()) => {}
+        Err(
+            error @ ConfigWriterError::Write(
+                WriteError::DirNotWritable { .. } | WriteError::MountPoint { .. },
+            ),
+        ) => {
+            tracing::warn!(%error, "the default categories were not added; add tv, movies and music to the config file by hand");
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    store.set_meta(MetaKey::CategoriesSeeded, "1").await?;
+    tracing::info!("the default categories tv, movies and music were added");
     Ok(())
 }
 
