@@ -119,11 +119,6 @@ mod gate {
             json_of(&answer),
             json!({"status": false, "error": "not implemented"})
         );
-        let answer = answer_for(&world, "mode=queue&name=delete&value=all", FULL_KEY);
-        assert_eq!(
-            json_of(&answer),
-            json!({"status": false, "error": "not implemented"})
-        );
         let answer = answer_for(&world, "mode=bogus", Presented::Nothing);
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     }

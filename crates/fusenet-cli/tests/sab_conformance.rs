@@ -360,6 +360,10 @@ async fn every_tier_1_action_matches_its_recording_or_deviates_on_purpose_throug
             };
             swaps.ids.insert(recorded, id);
         }
+        // `value=all` names no id, so the job it takes is made here: the recording took four.
+        if fixture.name == "queue_delete_all" {
+            world.add_waiting("For.all", "").await;
+        }
         answers.insert(
             fixture.name.clone(),
             answer_with(&world.serve, &swaps, &request).await,

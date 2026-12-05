@@ -412,8 +412,6 @@ mod parameters {
             "mode=bogus",
             "mode=Version",
             "mode=qstatus",
-            "mode=queue&name=delete&value=all",
-            "mode=history&name=delete&value=all",
             "mode=config",
         ] {
             assert_eq!(
