@@ -598,3 +598,243 @@ async fn a_category_change_after_the_engine_begins_changes_the_category_and_not_
         "the folder the engine began stays in the directory of the old category"
     );
 }
+
+/// An NZB of one file with one article of `bytes` bytes, so that the jobs of a queue differ in size.
+fn sized_nzb(tag: &str, bytes: u32) -> Vec<u8> {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\
+         <file poster=\"a@b.test\" date=\"1\" subject=\"{tag} - &quot;{tag}.bin&quot; yEnc (1/1)\">\
+         <groups><group>alt.binaries.test</group></groups>\
+         <segments><segment bytes=\"{bytes}\" number=\"1\">{tag}.1@x.test</segment></segments>\
+         </file></nzb>\n"
+    )
+    .into_bytes()
+}
+
+/// Adds a waiting job of `bytes` bytes named `name`, and says its id.
+async fn add_sized(serve: &Serve, name: &str, bytes: u32, query: &str) -> String {
+    added(
+        &upload(
+            serve,
+            &format!("mode=addfile&nzbname={name}{query}"),
+            &serve.key("nzb_key"),
+            &[("name", &format!("{name}.nzb"), &sized_nzb(name, bytes))],
+        )
+        .await,
+    )
+}
+
+/// The ids of the queue, in its order.
+async fn order(serve: &Serve) -> Vec<String> {
+    queue(serve)
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("nzo_id").str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn sort_orders_the_queue_by_name_and_size_and_a_job_of_a_higher_priority_stays_ahead() {
+    let serve = start("edit-sort").await;
+    let banana = add_sized(&serve, "banana", 3_000, "&priority=0").await;
+    let apple = add_sized(&serve, "Apple", 1_000, "&priority=0").await;
+    let cherry = add_sized(&serve, "cherry", 2_000, "&priority=0").await;
+    let zulu = add_sized(&serve, "zulu", 500, "&priority=1").await;
+    let sorted = |ids: [&String; 4]| ids.map(String::clone).to_vec();
+    assert_eq!(
+        order(&serve).await,
+        sorted([&zulu, &banana, &apple, &cherry])
+    );
+
+    let answer = call(&serve, "mode=queue&name=sort&sort=name&dir=asc").await;
+    assert_status(&answer, true);
+    assert_eq!(
+        order(&serve).await,
+        sorted([&zulu, &apple, &banana, &cherry])
+    );
+    let answer = call(&serve, "mode=queue&name=sort&sort=name&dir=desc").await;
+    assert_status(&answer, true);
+    assert_eq!(
+        order(&serve).await,
+        sorted([&zulu, &cherry, &banana, &apple])
+    );
+
+    assert_status(&call(&serve, "mode=queue&name=sort&sort=size").await, true);
+    assert_eq!(
+        order(&serve).await,
+        sorted([&zulu, &apple, &cherry, &banana])
+    );
+    assert_status(
+        &call(&serve, "mode=queue&name=sort&sort=size&dir=DESC").await,
+        true,
+    );
+    assert_eq!(
+        order(&serve).await,
+        sorted([&zulu, &banana, &cherry, &apple])
+    );
+
+    for query in [
+        "mode=queue&name=sort&sort=avg_age&dir=desc",
+        "mode=queue&name=sort&sort=remaining",
+        "mode=queue&name=sort&sort=no-such-key",
+    ] {
+        let before = order(&serve).await;
+        assert_status(&call(&serve, query).await, true);
+        assert_eq!(
+            order(&serve).await,
+            before,
+            "{query}: the age of the posts is not kept, and a key SABnzbd does not know sorts nothing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn sort_with_no_key_expects_two_parameters_and_the_nzb_key_is_refused() {
+    let serve = start("edit-sort-refused").await;
+    let first = add_sized(&serve, "b", 100, "").await;
+    let second = add_sized(&serve, "a", 100, "").await;
+    for query in [
+        "mode=queue&name=sort",
+        "mode=queue&name=sort&sort=&dir=desc",
+    ] {
+        assert_refused(&call(&serve, query).await, "expects two parameters");
+    }
+    assert_nzb_key_is_refused(&serve, "mode=queue&name=sort&sort=name").await;
+    assert_eq!(order(&serve).await, [first, second]);
+}
+
+#[tokio::test]
+async fn sort_does_not_stop_the_job_the_engine_is_downloading() {
+    let stack = Stack::start("edit-sort-running", news(&["a.bin", "b.bin"])).await;
+    stack.call("mode=pause").await;
+    let first = stack.add_nzb("Zeta", &stack.nzb_of(0), "").await;
+    let second = stack.add_nzb("Alpha", &stack.nzb_of(1), "").await;
+    let answer = stack.call("mode=queue&name=sort&sort=name&dir=asc").await;
+    assert_status(&answer, true);
+    let listed = stack.call("mode=queue").await;
+    let ids: Vec<&str> = listed
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("nzo_id").str())
+        .collect();
+    assert_eq!(ids, [second.as_str(), first.as_str()]);
+    stack.call("mode=resume").await;
+    stack.completed(&first).await;
+    stack.completed(&second).await;
+}
+
+#[tokio::test]
+async fn switch_puts_a_job_in_the_place_of_another_and_says_where_and_with_what_priority() {
+    let serve = start("edit-switch").await;
+    let force = add_sized(&serve, "force", 100, "&priority=2").await;
+    let first = add_sized(&serve, "first", 100, "&priority=0").await;
+    let second = add_sized(&serve, "second", 100, "&priority=0").await;
+    let third = add_sized(&serve, "third", 100, "&priority=0").await;
+    let low = add_sized(&serve, "low", 100, "&priority=-1").await;
+    let ids = |names: [&String; 5]| names.map(String::clone).to_vec();
+    assert_eq!(
+        order(&serve).await,
+        ids([&force, &first, &second, &third, &low])
+    );
+
+    let answer = call(&serve, &format!("mode=switch&value={third}&value2={first}")).await;
+    assert_eq!(
+        answer.get("result").get("position").uint(),
+        1,
+        "{}",
+        raw(&answer)
+    );
+    assert_eq!(answer.get("result").get("priority").num(), 0.0);
+    assert!(
+        !answer.has("status") && !answer.has("error"),
+        "{}",
+        raw(&answer)
+    );
+    assert_eq!(
+        order(&serve).await,
+        ids([&force, &third, &first, &second, &low])
+    );
+
+    let answer = call(&serve, &format!("mode=switch&value={second}&value2=0")).await;
+    assert_eq!(
+        answer.get("result").get("position").uint(),
+        0,
+        "{}",
+        raw(&answer)
+    );
+    assert_eq!(
+        answer.get("result").get("priority").num(),
+        2.0,
+        "it takes the priority of the place, Force, as the recording does"
+    );
+    assert_eq!(
+        order(&serve).await,
+        ids([&second, &force, &third, &first, &low])
+    );
+    assert_eq!(
+        slot(&queue(&serve).await, &second).get("priority").str(),
+        "Force"
+    );
+
+    let answer = call(&serve, &format!("mode=switch&value={second}&value2={low}")).await;
+    assert_eq!(
+        answer.get("result").get("position").uint(),
+        4,
+        "{}",
+        raw(&answer)
+    );
+    assert_eq!(answer.get("result").get("priority").num(), -1.0);
+    assert_eq!(
+        order(&serve).await,
+        ids([&force, &third, &first, &low, &second])
+    );
+    assert_eq!(
+        slot(&queue(&serve).await, &second).get("priority").str(),
+        "Low"
+    );
+}
+
+#[tokio::test]
+async fn a_switch_that_names_no_job_or_no_place_answers_minus_one_and_zero_and_changes_nothing() {
+    let serve = start("edit-switch-none").await;
+    let first = add_sized(&serve, "first", 100, "").await;
+    let second = add_sized(&serve, "second", 100, "").await;
+    let before = order(&serve).await;
+    for (value, value2) in [
+        (STRANGER, first.as_str()),
+        (first.as_str(), STRANGER),
+        (first.as_str(), first.as_str()),
+        (first.as_str(), "0"),
+        (first.as_str(), "2"),
+        (first.as_str(), "-1"),
+        (first.as_str(), "99999999999999999999"),
+        ("not-an-id", second.as_str()),
+    ] {
+        let answer = call(
+            &serve,
+            &format!("mode=switch&value={value}&value2={value2}"),
+        )
+        .await;
+        assert_eq!(
+            (
+                answer.get("result").get("position").num(),
+                answer.get("result").get("priority").num()
+            ),
+            (-1.0, 0.0),
+            "{value} {value2}: {}",
+            raw(&answer)
+        );
+        assert_eq!(order(&serve).await, before, "{value} {value2}");
+    }
+    for query in ["mode=switch", "mode=switch&value=a", "mode=switch&value2=b"] {
+        assert_refused(&call(&serve, query).await, "expects two parameters");
+    }
+    assert_nzb_key_is_refused(&serve, &format!("mode=switch&value={second}&value2=0")).await;
+    assert_eq!(order(&serve).await, before);
+}

@@ -4,9 +4,10 @@
 //! `queue_sort_name`, `queue_purge`, `queue_change_complete_action`, `switch_*`, `change_*`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fusenet_server::domain::Pp;
+use fusenet_server::domain::order::{Direction, SortKey};
+use fusenet_server::domain::{Pp, Priority};
 use fusenet_server::http::body::Params;
-use fusenet_server::http::sab::edit;
+use fusenet_server::http::sab::edit::{self, Second};
 use fusenet_server::http::sab::{JobEdit, SabAnswer, SabError, SabParams, SabRequest};
 
 fn request(query: &str) -> SabRequest {
@@ -247,5 +248,126 @@ fn change_cat_with_no_ids_or_no_category_expects_one_parameter() {
         "mode=change_cat&value=,&value2=tv",
     ] {
         assert_eq!(refused(query), SabError::NoValue, "{query}");
+    }
+}
+
+#[test]
+fn the_answer_of_a_switch_is_the_place_and_the_priority_or_minus_one_and_zero() {
+    assert_eq!(
+        body(&edit::switched(Some((1, Priority::Normal)))),
+        r#"{"result":{"position":1,"priority":0}}"#,
+        "fixtures/sabnzbd-api/switch_jobs"
+    );
+    assert_eq!(
+        body(&edit::switched(Some((0, Priority::Force)))),
+        r#"{"result":{"position":0,"priority":2}}"#,
+        "fixtures/sabnzbd-api/switch_to_index"
+    );
+    assert_eq!(
+        body(&edit::switched(Some((4, Priority::Low)))),
+        r#"{"result":{"position":4,"priority":-1}}"#
+    );
+    assert_eq!(
+        body(&edit::switched(None)),
+        r#"{"result":{"position":-1,"priority":0}}"#
+    );
+}
+
+#[test]
+fn sort_reads_a_key_and_a_direction_and_a_key_it_does_not_know_sorts_nothing() {
+    for (query, key, direction) in [
+        (
+            "sort=name&dir=asc",
+            Some(SortKey::Name),
+            Direction::Ascending,
+        ),
+        (
+            "sort=NAME&dir=DESC",
+            Some(SortKey::Name),
+            Direction::Descending,
+        ),
+        ("sort=size", Some(SortKey::Size), Direction::Ascending),
+        (
+            "sort=bytes&dir=desc",
+            Some(SortKey::Size),
+            Direction::Descending,
+        ),
+        (
+            "sort=avg_age&dir=desc",
+            Some(SortKey::AvgAge),
+            Direction::Descending,
+        ),
+        (
+            "sort=remaining&dir=",
+            Some(SortKey::Remaining),
+            Direction::Ascending,
+        ),
+        (
+            "sort=name&dir=sideways",
+            Some(SortKey::Name),
+            Direction::Ascending,
+        ),
+        ("sort=bogus&dir=desc", None, Direction::Descending),
+    ] {
+        assert_eq!(
+            edited(&format!("mode=queue&name=sort&{query}")),
+            JobEdit::Sort { key, direction },
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn sort_with_no_key_expects_two_parameters() {
+    for query in [
+        "mode=queue&name=sort",
+        "mode=queue&name=sort&sort=",
+        "mode=queue&name=sort&dir=desc",
+    ] {
+        assert_eq!(refused(query), SabError::ExpectsTwoParameters, "{query}");
+    }
+}
+
+#[test]
+fn switch_reads_the_job_and_a_place_that_is_an_index_when_it_is_a_number() {
+    for (value2, second) in [
+        (
+            "SABnzbd_nzo_63jseyib",
+            Second::Job("SABnzbd_nzo_63jseyib".into()),
+        ),
+        ("0", Second::Index(0)),
+        ("12", Second::Index(12)),
+        ("-1", Second::Index(-1)),
+        ("%202%20", Second::Index(2)),
+        ("%2B3", Second::Index(3)),
+        ("1.5", Second::Job("1.5".into())),
+        (
+            "99999999999999999999",
+            Second::Job("99999999999999999999".into()),
+        ),
+    ] {
+        assert_eq!(
+            edited(&format!(
+                "mode=switch&value=SABnzbd_nzo_yayctsxv&value2={value2}"
+            )),
+            JobEdit::Switch {
+                first: "SABnzbd_nzo_yayctsxv".into(),
+                second
+            },
+            "{value2}"
+        );
+    }
+}
+
+#[test]
+fn switch_with_no_job_or_no_place_expects_two_parameters() {
+    for query in [
+        "mode=switch",
+        "mode=switch&value=a",
+        "mode=switch&value2=b",
+        "mode=switch&value=&value2=b",
+        "mode=switch&value=a&value2=",
+    ] {
+        assert_eq!(refused(query), SabError::ExpectsTwoParameters, "{query}");
     }
 }

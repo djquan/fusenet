@@ -7,6 +7,7 @@ mod common;
 mod jobs_kit;
 
 use common::{TempDir, nzo};
+use fusenet_server::domain::order::{Direction, SortKey, SwitchTo, sort, switch};
 use fusenet_server::domain::{CategoryName, JobRow, NzoId, PhaseKind, Pp, Priority, Target};
 use fusenet_server::store::{CategoryChange, Store, StoreError};
 use jobs_kit::{Stage, add_waiting, open, reach, read};
@@ -351,5 +352,218 @@ async fn a_job_that_changes_priority_with_its_category_goes_where_set_priority_p
         [nzo(3), nzo(1), nzo(4), nzo(5), nzo(2)],
         "the priority a job has is not a change, and it keeps its place"
     );
+    store.shutdown().await.unwrap();
+}
+
+/// Five waiting jobs named for their numbers, backwards, so that a sort by name reverses them.
+async fn five_named(store: &Store) {
+    for n in 1..=5 {
+        let id = add_waiting(store, n).await;
+        store
+            .rename(&id, format!("job.{}", 6 - n), None, None)
+            .await
+            .unwrap();
+    }
+}
+
+async fn by_name(store: &Store, direction: Direction) -> Option<()> {
+    store
+        .reorder(move |rows| Some((sort(rows, SortKey::Name, direction), ())))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_sort_writes_the_new_order_in_one_command_and_the_positions_follow_it() {
+    let dir = TempDir::new("edit-sort");
+    let store = open(&dir);
+    five_named(&store).await;
+    assert_eq!(
+        order(&store).await,
+        [nzo(1), nzo(2), nzo(3), nzo(4), nzo(5)]
+    );
+    let commands = store.stats().commands;
+
+    assert_eq!(by_name(&store, Direction::Ascending).await, Some(()));
+    assert_eq!(
+        order(&store).await,
+        [nzo(5), nzo(4), nzo(3), nzo(2), nzo(1)]
+    );
+    assert_eq!(
+        store.stats().commands,
+        commands + 1,
+        "one command for the whole queue, not one for each job"
+    );
+    let positions: Vec<i64> = store
+        .queue(0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.position)
+        .collect();
+    assert_eq!(positions, [1, 2, 3, 4, 5]);
+
+    assert_eq!(by_name(&store, Direction::Descending).await, Some(()));
+    assert_eq!(
+        order(&store).await,
+        [nzo(1), nzo(2), nzo(3), nzo(4), nzo(5)]
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_sort_keeps_the_priorities_in_order_and_jobs_that_tie_in_the_order_they_had() {
+    let dir = TempDir::new("edit-sort-ties");
+    let store = open(&dir);
+    for n in 1..=5 {
+        let id = add_waiting(&store, n).await;
+        store.rename(&id, "same".into(), None, None).await.unwrap();
+    }
+    store.set_priority(&nzo(4), Priority::High).await.unwrap();
+    store.set_priority(&nzo(2), Priority::Low).await.unwrap();
+    let before = order(&store).await;
+    assert_eq!(before, [nzo(4), nzo(1), nzo(3), nzo(5), nzo(2)]);
+    for direction in [Direction::Ascending, Direction::Descending] {
+        by_name(&store, direction).await;
+        assert_eq!(order(&store).await, before, "{direction:?}");
+    }
+    let priorities: Vec<Priority> = store
+        .queue(0, 100)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.priority)
+        .collect();
+    assert_eq!(
+        priorities,
+        [
+            Priority::High,
+            Priority::Normal,
+            Priority::Normal,
+            Priority::Normal,
+            Priority::Low
+        ]
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reorder_leaves_alone_a_job_in_history_or_in_its_server_step_and_takes_in_the_rest() {
+    let dir = TempDir::new("edit-sort-stages");
+    let store = open(&dir);
+    let waiting = reach(&store, 1, Stage::Waiting).await;
+    let moving = reach(&store, 2, Stage::Moving).await;
+    let held = reach(&store, 3, Stage::HeldDisk).await;
+    let active = reach(&store, 4, Stage::Active).await;
+    let grabbing = reach(&store, 5, Stage::Grabbing).await;
+    let completed = reach(&store, 6, Stage::Completed).await;
+    for (id, name) in [
+        (&waiting, "e"),
+        (&held, "d"),
+        (&active, "c"),
+        (&grabbing, "b"),
+    ] {
+        store.rename(id, name.into(), None, None).await.unwrap();
+    }
+    let untouched = [moving.clone(), completed.clone()];
+    let before: Vec<JobRow> = {
+        let mut rows = Vec::new();
+        for id in &untouched {
+            rows.push(read(&store, id).await);
+        }
+        rows
+    };
+
+    by_name(&store, Direction::Ascending).await;
+    let listed: Vec<NzoId> = store
+        .queue(0, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.nzo_id)
+        .filter(|id| !untouched.contains(id))
+        .collect();
+    assert_eq!(listed, [grabbing, active.clone(), held, waiting]);
+    assert_eq!(read(&store, &active).await.kind(), PhaseKind::Active);
+    for (id, was) in untouched.iter().zip(before) {
+        assert_eq!(read(&store, id).await, was, "a job the queue does not list");
+    }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_plan_that_changes_nothing_writes_nothing() {
+    let dir = TempDir::new("edit-reorder-none");
+    let store = open(&dir);
+    five_named(&store).await;
+    let before = store.queue(0, 100).await.unwrap();
+    let commands = store.stats().commands;
+    let answer = store
+        .reorder(|_rows| None::<(Vec<(NzoId, Priority)>, ())>)
+        .await
+        .unwrap();
+    assert_eq!(answer, None);
+    assert_eq!(store.queue(0, 100).await.unwrap(), before);
+    assert_eq!(store.stats().commands, commands + 1);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_switch_across_priorities_moves_the_job_and_gives_it_the_priority_of_its_place() {
+    let dir = TempDir::new("edit-switch");
+    let store = open(&dir);
+    for n in 1..=6 {
+        add_waiting(&store, n).await;
+    }
+    store.set_priority(&nzo(1), Priority::Force).await.unwrap();
+    store.set_priority(&nzo(2), Priority::High).await.unwrap();
+    store.set_priority(&nzo(6), Priority::Low).await.unwrap();
+    assert_eq!(
+        order(&store).await,
+        [nzo(1), nzo(2), nzo(3), nzo(4), nzo(5), nzo(6)]
+    );
+
+    let to_front = store
+        .reorder(|rows| {
+            switch(rows, &nzo(5), &SwitchTo::Job(nzo(1))).map(|done| (done.order, done.position))
+        })
+        .await
+        .unwrap();
+    assert_eq!(to_front, Some(0));
+    assert_eq!(
+        order(&store).await,
+        [nzo(5), nzo(1), nzo(2), nzo(3), nzo(4), nzo(6)]
+    );
+    assert_eq!(read(&store, &nzo(5)).await.priority, Priority::Force);
+
+    let to_back = store
+        .reorder(|rows| {
+            switch(rows, &nzo(5), &SwitchTo::Index(5)).map(|done| (done.order, done.position))
+        })
+        .await
+        .unwrap();
+    assert_eq!(to_back, Some(5));
+    assert_eq!(
+        order(&store).await,
+        [nzo(1), nzo(2), nzo(3), nzo(4), nzo(6), nzo(5)]
+    );
+    assert_eq!(read(&store, &nzo(5)).await.priority, Priority::Low);
+    for (n, priority) in [
+        (1, Priority::Force),
+        (2, Priority::High),
+        (3, Priority::Normal),
+        (4, Priority::Normal),
+        (6, Priority::Low),
+    ] {
+        assert_eq!(read(&store, &nzo(n)).await.priority, priority, "job {n}");
+    }
+
+    let nothing = store
+        .reorder(|rows| {
+            switch(rows, &nzo(5), &SwitchTo::Job(nzo(5))).map(|done| (done.order, done.position))
+        })
+        .await
+        .unwrap();
+    assert_eq!(nothing, None);
     store.shutdown().await.unwrap();
 }

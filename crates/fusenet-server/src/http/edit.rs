@@ -4,7 +4,7 @@
 use super::api::{Call, dispatch_failed, is_gone, parsed};
 use super::sab::act;
 use super::sab::edit::status;
-use super::sab::{JobEdit, SabAnswer};
+use super::sab::{JobEdit, SabAnswer, SabError};
 use crate::add::Wanted;
 use crate::add::choice::choose;
 use crate::add::name::{name_job, password_list};
@@ -15,6 +15,9 @@ use crate::domain::{NzoId, Pp};
 pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
     let found = match edit {
         JobEdit::ClearCompleteAction => return act::done(),
+        JobEdit::Sort { .. } | JobEdit::Switch { .. } => {
+            return SabAnswer::error(SabError::NotImplemented);
+        }
         JobEdit::Rename { id, name, password } => {
             rename(call, &id, &name, password.as_deref()).await
         }

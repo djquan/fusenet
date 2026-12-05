@@ -80,4 +80,15 @@ impl Store {
         self.sql(move |conn| job::apply(conn, &id, |row: &mut JobRow| row.set_pp(pp)))
             .await
     }
+
+    /// Puts the jobs the queue lists in the order `plan` says, in one transaction. `plan` gets
+    /// them as they are, in dispatch order, and answers the order they are to have, each with the
+    /// priority it is to have, and what the caller wants to know of it; it answers none to change
+    /// nothing. A job in history or in its server step is not one of them, and is left alone.
+    pub async fn reorder<T: Send + 'static>(
+        &self,
+        _plan: impl FnOnce(&[JobRow]) -> Option<(Vec<(NzoId, Priority)>, T)> + Send + 'static,
+    ) -> Result<Option<T>, StoreError> {
+        Ok(None)
+    }
 }

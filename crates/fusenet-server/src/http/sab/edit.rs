@@ -7,7 +7,17 @@ use serde::Serialize;
 use super::error::SabError;
 use super::params::SabParams;
 use super::reply::SabAnswer;
-use crate::domain::Pp;
+use crate::domain::order::{Direction, SortKey};
+use crate::domain::{Pp, Priority};
+
+/// Where `switch` puts a job: the second parameter, which is an index when it is a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Second {
+    /// The place of the job with this id.
+    Job(String),
+    /// The place at this index of the queue.
+    Index(i64),
+}
 
 /// A change to the queue or to jobs in it, with the ids as the client wrote them. An id that is
 /// not shaped like one names no job, and is answered as SABnzbd answers an id it does not know.
@@ -22,6 +32,14 @@ pub enum JobEdit {
         name: String,
         password: Option<String>,
     },
+    /// `queue` `sort`. `key` is none for a name that SABnzbd does not sort by, which it answers as
+    /// it does a sort.
+    Sort {
+        key: Option<SortKey>,
+        direction: Direction,
+    },
+    /// `switch`: the job `first` takes the place of `second`.
+    Switch { first: String, second: Second },
     /// `change_cat`: the category's name as the client wrote it, which may be `*` or one that does
     /// not exist.
     ChangeCategory { ids: Vec<String>, category: String },
@@ -50,6 +68,28 @@ const SHUTDOWNS: [&str; 4] = [
     "standby_pc",
     "shutdown_program",
 ];
+
+#[derive(Serialize)]
+struct Place {
+    position: i64,
+    priority: i64,
+}
+
+#[derive(Serialize)]
+struct Switched {
+    result: Place,
+}
+
+/// `{"result":{"position":<n>,"priority":<p>}}`: where `switch` put the job and the priority it
+/// has there, or -1 and 0 when it put nothing anywhere.
+pub fn switched(placed: Option<(usize, Priority)>) -> SabAnswer {
+    let (position, priority) = placed.map_or((-1, 0), |(at, priority)| {
+        (i64::try_from(at).unwrap_or(i64::MAX), priority.number())
+    });
+    SabAnswer::json(&Switched {
+        result: Place { position, priority },
+    })
+}
 
 /// `queue` `name=<action>`, or `None` when `name` is none of the edits of this module.
 pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<JobEdit, SabError>> {
