@@ -10,10 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Response};
+use fusenet_config::UrlBase;
 use fusenet_server::http::accept::{self, Limits};
 use fusenet_server::http::body::BodyLimits;
 use fusenet_server::http::key::{Credentials, KeyLevel, KeySource};
-use fusenet_config::UrlBase;
 use fusenet_server::http::router::{Handlers, Route, Routed, Router, RouterConfig};
 use tokio::task::JoinHandle;
 

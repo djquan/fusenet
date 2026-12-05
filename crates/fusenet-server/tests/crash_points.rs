@@ -126,5 +126,9 @@ async fn a_crash_after_the_commit_leaves_a_waiting_row_the_client_never_heard_of
     assert_eq!(child.signal, Some(6), "aborted");
     assert!(!child.stdout.contains("acknowledged"));
     assert_eq!(nzb_files(&child), 1);
-    assert_eq!(queue_after_restart(&child).await, 1, "the row is in the queue");
+    assert_eq!(
+        queue_after_restart(&child).await,
+        1,
+        "the row is in the queue"
+    );
 }

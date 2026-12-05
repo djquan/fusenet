@@ -21,7 +21,7 @@ mod migrate;
 mod nzb;
 mod readers;
 #[cfg(test)]
-mod testing;
+pub(crate) mod testing;
 mod writer;
 
 use std::path::PathBuf;

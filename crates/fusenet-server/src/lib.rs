@@ -5,4 +5,6 @@
 mod crash;
 pub mod domain;
 pub mod http;
+pub mod logging;
+pub mod redact;
 pub mod store;

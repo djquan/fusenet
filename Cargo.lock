@@ -702,15 +702,18 @@ dependencies = [
  "hyper",
  "hyper-util",
  "multer",
+ "pbkdf2",
  "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",
  "serde_urlencoded",
+ "sha2",
  "thiserror",
  "tokio",
  "toml",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
