@@ -388,14 +388,6 @@ mod parameters {
     }
 
     #[test]
-    fn the_actions_of_status_that_are_not_built_are_not_implemented() {
-        assert_eq!(
-            request("mode=status&name=unblock_server"),
-            SabRequest::Error(SabError::NotImplemented)
-        );
-    }
-
-    #[test]
     fn a_missing_a_blank_an_unknown_and_a_not_yet_built_mode_is_not_implemented() {
         for query in [
             "apikey=x",

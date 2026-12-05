@@ -23,7 +23,7 @@ use fusenet_server::domain::{JobRow, PhaseKind, Source};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
 use fusenet_server::store::{DataDirLock, Store};
-use fusenet_server::watch::Watcher;
+use fusenet_server::watch::{ScanNow, Stamp, Tracker, Watcher};
 use jobs_kit::{completion, post_input};
 
 const POLL: Duration = Duration::from_millis(60);
@@ -468,4 +468,270 @@ async fn the_watcher_stops_when_the_store_closes() {
         .await
         .expect("the task ends")
         .unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// A look asked for (`watched_now`)
+
+fn at(
+    tracker: &mut Tracker,
+    names: &[(&str, u64)],
+    when: Instant,
+    window: Duration,
+) -> Vec<String> {
+    let listing = names
+        .iter()
+        .map(|(name, len)| {
+            (
+                PathBuf::from(format!("/watch/{name}")),
+                Stamp {
+                    len: *len,
+                    modified: Some(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(*len)),
+                },
+            )
+        })
+        .collect();
+    tracker
+        .poll(listing, when, window)
+        .into_iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn a_file_is_given_when_it_has_been_unchanged_for_the_window_at_two_looks_and_not_before() {
+    let (mut tracker, t0) = (Tracker::default(), Instant::now());
+    let window = Duration::from_secs(5);
+    assert!(
+        at(&mut tracker, &[("a.nzb", 10)], t0, window).is_empty(),
+        "first sight"
+    );
+    assert!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 10)],
+            t0 + Duration::from_secs(2),
+            window
+        )
+        .is_empty(),
+        "unchanged, but for 2 s of 5"
+    );
+    assert_eq!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 10)],
+            t0 + Duration::from_secs(5),
+            window
+        ),
+        ["a.nzb"],
+        "a look 5 s after the first sight, which the look at 2 s did not move"
+    );
+}
+
+#[test]
+fn a_look_made_soon_after_a_poll_does_not_take_what_the_poll_saw_first() {
+    let (mut tracker, t0) = (Tracker::default(), Instant::now());
+    let (poll, quick) = (Duration::from_secs(5), Duration::from_secs(1));
+    assert!(at(&mut tracker, &[("a.nzb", 10)], t0, poll).is_empty());
+    assert!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 10)],
+            t0 + Duration::from_millis(40),
+            quick
+        )
+        .is_empty(),
+        "40 ms after it was first seen is not a second of quiet"
+    );
+    assert_eq!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 10)],
+            t0 + Duration::from_millis(1_040),
+            quick
+        ),
+        ["a.nzb"],
+        "a second after the first sight is"
+    );
+}
+
+#[test]
+fn a_change_starts_the_window_again_and_a_zero_window_still_needs_two_looks() {
+    let (mut tracker, t0) = (Tracker::default(), Instant::now());
+    let window = Duration::from_secs(1);
+    assert!(at(&mut tracker, &[("a.nzb", 10)], t0, window).is_empty());
+    assert!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 11)],
+            t0 + Duration::from_millis(900),
+            window
+        )
+        .is_empty(),
+        "it grew"
+    );
+    assert!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 11)],
+            t0 + Duration::from_millis(1_800),
+            window
+        )
+        .is_empty(),
+        "900 ms since it grew"
+    );
+    assert_eq!(
+        at(
+            &mut tracker,
+            &[("a.nzb", 11)],
+            t0 + Duration::from_millis(1_900),
+            window
+        ),
+        ["a.nzb"]
+    );
+    let mut instant = Tracker::default();
+    assert!(at(&mut instant, &[("b.nzb", 1)], t0, Duration::ZERO).is_empty());
+    assert_eq!(
+        at(&mut instant, &[("b.nzb", 1)], t0, Duration::ZERO),
+        ["b.nzb"]
+    );
+}
+
+#[test]
+fn a_file_that_is_handled_stays_so_at_any_window_and_a_file_that_goes_is_forgotten() {
+    let (mut tracker, t0) = (Tracker::default(), Instant::now());
+    let window = Duration::from_secs(1);
+    at(&mut tracker, &[("a.nzb", 10)], t0, window);
+    let later = t0 + Duration::from_secs(2);
+    assert_eq!(at(&mut tracker, &[("a.nzb", 10)], later, window), ["a.nzb"]);
+    tracker.handled(Path::new("/watch/a.nzb"));
+    assert!(at(&mut tracker, &[("a.nzb", 10)], later + window * 5, window).is_empty());
+    assert!(at(&mut tracker, &[], later + window * 6, window).is_empty());
+    assert!(
+        at(&mut tracker, &[("a.nzb", 10)], later + window * 7, window).is_empty(),
+        "it was gone at a look between, so it starts again"
+    );
+}
+
+/// A watcher that polls once an hour, so that only a look asked for can take a file, and treats a
+/// file as settled after 300 ms.
+fn asked(rig: &Rig) -> (Watcher, ScanNow) {
+    let scan = ScanNow::new();
+    let watcher = rig
+        .watcher()
+        .every(Duration::from_secs(3_600))
+        .settling(Duration::from_millis(300))
+        .asked_by(scan.clone());
+    (watcher, scan)
+}
+
+#[tokio::test]
+async fn a_look_asked_for_takes_a_settled_file_without_waiting_for_the_poll_and_does_not_wait_itself()
+ {
+    let rig = Rig::new("");
+    let (watcher, scan) = asked(&rig);
+    let watcher = watcher.spawn();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    std::fs::write(rig.watch().join("Now.nzb"), nzb("now")).unwrap();
+
+    let before = Instant::now();
+    scan.ask();
+    assert!(
+        before.elapsed() < Duration::from_millis(100),
+        "asking waits for nothing"
+    );
+    assert!(
+        rig.jobs().await.is_empty(),
+        "the file has not been quiet for the window yet"
+    );
+    rig.until("the file is added", async |rig| {
+        !rig.jobs().await.is_empty()
+    })
+    .await;
+    rig.until("the file is moved", async |rig| {
+        !rig.watch().join("Now.nzb").exists()
+    })
+    .await;
+    watcher.abort();
+    assert_eq!(rig.jobs().await.len(), 1);
+    assert!(rig.warnings().await.is_empty());
+    assert_eq!(names(&rig.watch()), ["added"]);
+}
+
+#[tokio::test]
+async fn a_look_asked_for_does_not_take_a_file_that_is_still_being_written() {
+    let rig = Rig::new("");
+    let (watcher, scan) = asked(&rig);
+    let watcher = watcher.spawn();
+    let bytes = nzb("growing");
+    let path = rig.watch().join("Growing.nzb");
+    // A copy that adds a piece every 60 ms for about a second, and a look asked for every 40 ms
+    // through it. A file that changes within the 300 ms window is never quiet for it.
+    let chunk = bytes.len().div_ceil(16);
+    let mut asks = 0;
+    for piece in bytes.chunks(chunk) {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(piece).unwrap();
+        drop(file);
+        for _ in 0..2 {
+            scan.ask();
+            asks += 1;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        assert!(
+            rig.jobs().await.is_empty(),
+            "taken half written after {asks} asks"
+        );
+    }
+    assert!(
+        rig.warnings().await.is_empty(),
+        "{:?}",
+        rig.warnings().await
+    );
+    scan.ask();
+    rig.until("the whole file is added once it is quiet", async |rig| {
+        !rig.jobs().await.is_empty()
+    })
+    .await;
+    watcher.abort();
+    assert_eq!(rig.jobs().await.len(), 1);
+    assert!(
+        rig.warnings().await.is_empty(),
+        "{:?}",
+        rig.warnings().await
+    );
+}
+
+#[tokio::test]
+async fn a_look_asked_for_with_no_watched_folder_does_nothing_and_the_watcher_goes_on() {
+    let mut rig = Rig::new("");
+    rig.change(|document| document["downloads"]["watch_dir"] = value(""));
+    std::fs::write(rig.watch().join("Unwatched.nzb"), nzb("unwatched")).unwrap();
+    let (watcher, scan) = asked(&rig);
+    let watcher = watcher.spawn();
+    for _ in 0..5 {
+        scan.ask();
+    }
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(rig.jobs().await.is_empty());
+    assert!(rig.watch().join("Unwatched.nzb").exists());
+    assert!(rig.warnings().await.is_empty());
+    assert!(!watcher.is_finished(), "the task goes on");
+    watcher.abort();
+}
+
+#[tokio::test]
+async fn a_watcher_nobody_asks_for_a_look_behaves_as_before() {
+    let rig = Rig::new("");
+    let watcher = rig.watcher().asked_by(ScanNow::new()).spawn();
+    std::fs::write(rig.watch().join("Poll.nzb"), nzb("poll")).unwrap();
+    rig.until("the file is added by the poll", async |rig| {
+        !rig.jobs().await.is_empty()
+    })
+    .await;
+    watcher.abort();
 }
