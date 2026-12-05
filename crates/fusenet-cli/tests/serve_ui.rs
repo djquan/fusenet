@@ -44,17 +44,21 @@ async fn sign_in(serve: &Serve) -> String {
         .expect("the login gives a session")
 }
 
-/// Each `/static/...` path that a page links, in the order it links them.
+/// Each `href` and `src` of the page that goes to `/static/`, with whatever `url_base` is in
+/// front of it, in the order the page has them.
 fn static_links(page: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for (at, _) in page.match_indices("/static/") {
-        let end = page[at..]
-            .find(['"', '\'', '?', '#', ' ', '>'])
-            .map_or(page.len(), |n| at + n);
-        found.push(page[at..end].to_owned());
+    for attribute in ["href=\"", "src=\""] {
+        for (at, _) in page.match_indices(attribute) {
+            let value = &page[at + attribute.len()..];
+            let value = &value[..value.find('"').unwrap()];
+            if value.contains("/static/") {
+                found.push((at, value.to_owned()));
+            }
+        }
     }
-    found.dedup();
-    found
+    found.sort();
+    found.into_iter().map(|(_, value)| value).collect()
 }
 
 /// The entries of the page's main navigation: where each goes, its text, and whether it is

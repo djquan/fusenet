@@ -1,0 +1,457 @@
+/*
+  fusenet's stylesheet. One file, no framework, no web font, no inline style anywhere (the CSP
+  forbids it), so everything a page needs is a class here.
+
+  The look: a calm instrument panel. Cool slate paper, one teal signal colour for what is moving,
+  amber for what is waiting, violet for what the server is doing to a finished download. Lists
+  are rules, not cards. The one flourish is the lit fuse: a hairline that burns in teal up to
+  how far a job has come.
+*/
+
+:root {
+  color-scheme: light dark;
+  --bg: #edf0f1;
+  --panel: #f7f9f9;
+  --ink: #1b2730;
+  --ink-soft: #52616b;
+  --rule: #d0d8dc;
+  --signal: #0a7e8c;
+  --on-signal: #ffffff;
+  --amber: #93590a;
+  --red: #b42318;
+  --violet: #5b4fc7;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --rail: 11.5rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11171b;
+    --panel: #172025;
+    --ink: #e2e9ec;
+    --ink-soft: #9db0ba;
+    --rule: #26333b;
+    --signal: #47c2d1;
+    --on-signal: #08262b;
+    --amber: #e5a94a;
+    --red: #f0786e;
+    --violet: #a79bf5;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 0.9375rem/1.45 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+h1,
+h2,
+h3 {
+  margin: 0 0 0.5rem;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+
+h1 {
+  font-size: 1.375rem;
+}
+
+h2 {
+  font-size: 1.125rem;
+}
+
+p {
+  margin: 0 0 0.75rem;
+}
+
+a {
+  color: var(--signal);
+}
+
+code {
+  font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.muted,
+.hint,
+.crumb {
+  color: var(--ink-soft);
+}
+
+.hint {
+  font-size: 0.8125rem;
+}
+
+.crumb {
+  margin-top: -0.25rem;
+  text-transform: capitalize;
+}
+
+.lede {
+  max-width: 60ch;
+}
+
+/* The site: a rail on the left, the page beside it. On a phone the rail's links are the tab bar. */
+
+.shell {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+.rail {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  height: 100vh;
+  height: 100dvh;
+  padding: 1.25rem 0.75rem;
+  border-right: 1px solid var(--rule);
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.5rem;
+  color: var(--ink);
+  font-size: 1.125rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+}
+
+.brand::before {
+  content: "";
+  width: 1rem;
+  height: 2px;
+  background: linear-gradient(90deg, var(--rule), var(--signal));
+  box-shadow: 0 0 6px var(--signal);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.nav a {
+  padding: 0.4rem 0.5rem;
+  border-left: 2px solid transparent;
+  border-radius: 0 3px 3px 0;
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--ink);
+}
+
+.nav a[aria-current="page"] {
+  border-left-color: var(--signal);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.account {
+  position: relative;
+  margin-top: auto;
+}
+
+.account summary {
+  padding: 0.4rem 0.5rem;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.account-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+}
+
+.account-menu form {
+  margin: 0;
+}
+
+.account-note {
+  margin: 0.25rem 0 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.page {
+  width: 100%;
+  max-width: 74rem;
+  padding: 1.25rem 1.5rem 3rem;
+}
+
+/* Buttons and forms */
+
+.btn {
+  display: inline-block;
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: var(--ink-soft);
+}
+
+.btn--primary {
+  border-color: var(--signal);
+  background: var(--signal);
+  color: var(--on-signal);
+  font-weight: 600;
+}
+
+.btn--primary:hover {
+  border-color: var(--signal);
+  filter: brightness(1.08);
+}
+
+.btn--quiet {
+  padding-inline: 0.5rem;
+  border-color: transparent;
+  color: var(--ink-soft);
+}
+
+.btn--quiet:hover {
+  border-color: transparent;
+  color: var(--ink);
+}
+
+.btn--danger:hover {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 28rem;
+}
+
+.field label {
+  font-weight: 600;
+}
+
+input[type="text"],
+input[type="password"],
+input[type="url"],
+input[type="search"],
+input[type="number"],
+select,
+textarea {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  border-color: var(--signal);
+  outline-offset: 0;
+}
+
+.check label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.group {
+  margin: 0 0 1rem;
+  padding: 0.75rem 0 0.25rem;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
+.group legend {
+  padding: 0 0.5rem 0 0;
+  font-weight: 650;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.alert {
+  max-width: 34rem;
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid var(--red);
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+
+.alert--info {
+  border-left-color: var(--signal);
+  background: color-mix(in srgb, var(--signal) 10%, transparent);
+}
+
+/* The pages with no visitor: the login, the first run, a refused Host */
+
+.gate {
+  max-width: 24rem;
+  margin: 14vh auto 2rem;
+  padding: 0 1.25rem;
+}
+
+.gate--wide {
+  max-width: 34rem;
+  margin-top: 6vh;
+}
+
+.gate-mark {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 1.5rem;
+  font-size: 1.75rem;
+  letter-spacing: -0.03em;
+}
+
+.gate-mark::after {
+  content: "";
+  width: 3.5rem;
+  height: 2px;
+  background: linear-gradient(90deg, var(--rule), var(--signal));
+  box-shadow: 0 0 8px var(--signal);
+}
+
+/* A message the script shows when a request fails */
+
+.notice-live {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 10;
+  max-width: min(26rem, calc(100vw - 2rem));
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--red);
+  border-radius: 4px;
+  background: var(--panel);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+}
+
+.notice-live[hidden] {
+  display: none;
+}
+
+@media (max-width: 47.5rem) {
+  .shell {
+    display: block;
+  }
+
+  .rail {
+    position: static;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    height: auto;
+    padding: 0.75rem 1rem;
+    border-right: 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .brand {
+    padding: 0;
+  }
+
+  .nav {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 5;
+    flex-direction: row;
+    gap: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    border-top: 1px solid var(--rule);
+    background: var(--panel);
+  }
+
+  .nav a {
+    flex: 1 1 0;
+    padding: 0.8rem 0.25rem;
+    border-left: 0;
+    border-top: 2px solid transparent;
+    border-radius: 0;
+    font-size: 0.8125rem;
+    text-align: center;
+  }
+
+  .nav a[aria-current="page"] {
+    border-top-color: var(--signal);
+  }
+
+  .account {
+    margin-top: 0;
+  }
+
+  .account-menu {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 6;
+    width: 14rem;
+    padding: 0.5rem;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--panel);
+  }
+
+  .page {
+    padding: 1rem 1rem 5.5rem;
+  }
+
+  .notice-live {
+    bottom: 4.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .btn {
+    transition: border-color 0.12s, color 0.12s;
+  }
+}

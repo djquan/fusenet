@@ -1,8 +1,0 @@
-{% extends "layout.html" %}
-{% block title %}fusenet{% endblock %}
-{% block content %}
-<h1>fusenet</h1>
-<p>{% if engine_running %}The download engine is running.{% else %}No news server is configured yet: downloads wait until one is saved.{% endif %}</p>
-<p>The queue, history and search pages arrive in a later milestone.</p>
-{% if logout_action != "" %}<form method="post" action="{{ logout_action }}"><button type="submit">Log out</button></form>{% endif %}
-{% endblock %}

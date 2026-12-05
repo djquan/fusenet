@@ -1,0 +1,8 @@
+{% extends "app.html" %}
+{% block title %}{{ name }} - fusenet{% endblock %}
+{% block content %}
+<h1>{{ name }}</h1>
+{% if let Some(sub) = sub %}<p class="crumb">{{ sub }}</p>
+{% endif %}<p class="lede">{{ what }}</p>
+<p class="muted">This page is not built yet.</p>
+{% endblock %}

@@ -14,6 +14,7 @@ use super::auth::proxy::Client;
 use super::auth::session::{self, Standing};
 use super::reply;
 use super::router::Routed;
+use super::ui::Chrome;
 use crate::app::AppState;
 use crate::domain::Timestamp;
 use crate::settings::Snapshot;
@@ -166,7 +167,11 @@ impl Ctx {
         );
         Some(reply::html(
             StatusCode::FORBIDDEN,
-            crate::http::pages::refused(&shown, &self.app.startup().config_path),
+            crate::http::pages::refused(
+                &Chrome::bare(self),
+                &shown,
+                &self.app.startup().config_path,
+            ),
         ))
     }
 

@@ -1,4 +1,4 @@
-//! `/login` and `/logout`, and the pages behind them until the UI milestone.
+//! `/login` and `/logout`.
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -7,29 +7,7 @@ use super::auth::session;
 use super::ctx::{Ctx, Entry, field};
 use super::pages;
 use super::reply;
-
-/// The pages of rows 15: `/`, `/queue` and the rest. Until the UI milestone they are one page
-/// that says whether the engine is running; what matters here is who gets to see it.
-pub async fn ui(ctx: Ctx) -> Response<Body> {
-    if let Some(refused) = ctx.refuse_host() {
-        return refused;
-    }
-    let entry = ctx.entry().await;
-    if !entry.is_somebody() {
-        let to = if ctx.snap.password_set() {
-            "/login"
-        } else {
-            "/setup"
-        };
-        return reply::redirect(&ctx.at(to));
-    }
-    let logout = match entry {
-        Entry::Session(_) => ctx.at("/logout"),
-        _ => String::new(),
-    };
-    let engine_running = ctx.app.live().engine().get().is_some();
-    reply::html(StatusCode::OK, pages::home(engine_running, &logout))
-}
+use super::ui::Chrome;
 
 pub async fn login(mut ctx: Ctx) -> Response<Body> {
     if !ctx.snap.password_set() {
@@ -46,7 +24,10 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
         if ctx.entry().await.is_somebody() {
             return reply::redirect(&ctx.at("/"));
         }
-        return reply::html(StatusCode::OK, pages::login(&action, None));
+        return reply::html(
+            StatusCode::OK,
+            pages::login(&Chrome::bare(&ctx), &action, None),
+        );
     }
     if !ctx.same_origin() {
         return Ctx::refuse_origin();
@@ -72,7 +53,11 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
             .login_failed(ctx.client.ip, "a login with a wrong password failed");
         return reply::html(
             StatusCode::UNAUTHORIZED,
-            pages::login(&action, Some("That is not the password.")),
+            pages::login(
+                &Chrome::bare(&ctx),
+                &action,
+                Some("That is not the password."),
+            ),
         );
     }
     match ctx.app.begin_session().await {
@@ -84,7 +69,11 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
             tracing::error!(%error, "could not start a session");
             reply::html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                pages::login(&action, Some("The session could not be started.")),
+                pages::login(
+                    &Chrome::bare(&ctx),
+                    &action,
+                    Some("The session could not be started."),
+                ),
             )
         }
     }

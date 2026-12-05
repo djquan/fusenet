@@ -1,0 +1,6 @@
+{% extends "app.html" %}
+{% block title %}Queue - fusenet{% endblock %}
+{% block content %}
+<h1>Queue</h1>
+<p class="lede">{% if engine_running %}The download engine is running.{% else %}No news server is configured yet: downloads wait until one is saved.{% endif %}</p>
+{% endblock %}
