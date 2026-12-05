@@ -660,45 +660,58 @@ async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
     let serve = Serve::start("hash-vs-poll", with_password("")).await;
     let key = serve.key("api_key");
     let poll = Req::get(&format!("/api?mode=queue&apikey={key}"));
-    let sources: Vec<String> = (1..=20).map(|n| format!("127.0.3.{n}")).collect();
-    let logins: Vec<_> = sources
-        .iter()
-        .map(|source| {
+    // The server hashes the eight one after another, so between one answer and the next it is
+    // busy with a hash and has more waiting. A server that hashed them at once would give the
+    // answers together, with no time between them to poll in.
+    let logins: Vec<_> = (1..=8)
+        .map(|n| {
             let request = login(&serve, "wrong password");
-            let (addr, source) = (serve.addr, source.clone());
+            let (addr, source) = (serve.addr, format!("127.0.3.{n}"));
             tokio::spawn(async move {
-                support::serve::send(addr, Some(source.parse().unwrap()), &request)
-                    .await
-                    .status
+                let response =
+                    support::serve::send(addr, Some(source.parse().unwrap()), &request).await;
+                (response.status, Instant::now())
             })
         })
         .collect();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut times = Vec::new();
-    for _ in 0..20 {
+    let mut polls = Vec::new();
+    while logins.iter().filter(|login| login.is_finished()).count() < 4 {
         let started = Instant::now();
         let response = serve.send(&poll).await;
-        times.push(started.elapsed());
         assert_eq!(response.status, 200);
+        polls.push((started.elapsed(), Instant::now()));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let mut answered = Vec::new();
     for login in logins {
-        assert_eq!(login.await.unwrap(), 401);
+        if login.is_finished() {
+            let (status, at) = login.await.unwrap();
+            assert_eq!(status, 401);
+            answered.push(at);
+        } else {
+            login.abort();
+        }
     }
-    times.sort();
+    answered.sort();
+    let between: Vec<usize> = answered[..4]
+        .windows(2)
+        .map(|pair| {
+            polls
+                .iter()
+                .filter(|(_, at)| (pair[0]..pair[1]).contains(at))
+                .count()
+        })
+        .collect();
+    let mut took: Vec<_> = polls.iter().map(|(took, _)| *took).collect();
+    took.sort();
     println!(
-        "polls during 20 wrong logins: median {:?}, worst {:?}",
-        times[10], times[19]
+        "polls between the answers to four of eight wrong logins: {between:?}; median {:?}, worst {:?}",
+        took[took.len() / 2],
+        took[took.len() - 1]
     );
     assert!(
-        times[10] < Duration::from_millis(25),
-        "median {:?}",
-        times[10]
-    );
-    assert!(
-        times[19] < Duration::from_millis(250),
-        "worst {:?}",
-        times[19]
+        between.iter().all(|&count| count >= 2),
+        "a poll waited for a hash, or the hashes ran together: {between:?} polls between answers"
     );
 }
 
