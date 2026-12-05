@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -247,8 +248,11 @@ pub struct Serve {
     pub addr: SocketAddr,
     pub scratch: Scratch,
     pub config: PathBuf,
-    stdout: Arc<Mutex<Vec<String>>>,
-    stderr: Arc<Mutex<Vec<String>>>,
+    stdout: Lines,
+    stderr: Lines,
+    /// The threads that read `stdout` and `stderr`. A line the child printed is in `stdout` or
+    /// `stderr` only once its thread has read it, which is after the child printed it.
+    readers: Vec<JoinHandle<()>>,
     keys: Mutex<std::collections::HashMap<String, String>>,
     opts: Opts,
 }
@@ -286,7 +290,7 @@ impl Serve {
 
     /// Starts a server and returns without waiting for it, for a start that is meant to fail.
     pub fn spawn(scratch: Scratch, addr: SocketAddr, config: PathBuf, opts: Opts) -> Self {
-        let (child, stdout, stderr) = launch(&scratch, addr, &config, &opts);
+        let (child, stdout, stderr, readers) = launch(&scratch, addr, &config, &opts);
         Self {
             child: Some(child),
             addr,
@@ -294,6 +298,7 @@ impl Serve {
             config,
             stdout,
             stderr,
+            readers,
             keys: Mutex::default(),
             opts,
         }
@@ -301,10 +306,12 @@ impl Serve {
 
     /// Starts the process again on the same data directory and port, after it has exited.
     pub async fn restart(&mut self) {
-        let (child, stdout, stderr) = launch(&self.scratch, self.addr, &self.config, &self.opts);
+        let (child, stdout, stderr, readers) =
+            launch(&self.scratch, self.addr, &self.config, &self.opts);
         self.child = Some(child);
         self.stdout = stdout;
         self.stderr = stderr;
+        self.readers = readers;
         self.wait_ready().await;
         self.remember_keys();
     }
@@ -323,6 +330,7 @@ impl Serve {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                self.read_to_end();
                 panic!(
                     "fusenet serve exited with {status} before it answered\nstdout:\n{}\nstderr:\n{}",
                     self.stdout_text(),
@@ -353,10 +361,14 @@ impl Serve {
         self.config.parent().unwrap().to_owned()
     }
 
+    /// What the reader thread has taken in so far: all of it once [`Self::exit_status`] has
+    /// returned, but maybe not the latest line while the child runs. [`Self::stdout_line`] waits
+    /// for a line.
     pub fn stdout_text(&self) -> String {
         self.stdout.lock().unwrap().join("\n")
     }
 
+    /// As [`Self::stdout_text`], for stderr.
     pub fn stderr_text(&self) -> String {
         self.stderr.lock().unwrap().join("\n")
     }
@@ -368,22 +380,33 @@ impl Serve {
 
     /// The setup token the server printed, waiting for it if needed.
     pub async fn token(&self) -> String {
+        self.stdout_line("the setup token", |line| {
+            line.strip_prefix("fusenet: setup token: ")
+                .map(str::to_owned)
+        })
+        .await
+    }
+
+    /// The first line on stdout that `pick` takes, waiting for the reader thread to deliver it.
+    pub async fn stdout_line<T>(&self, what: &str, pick: impl Fn(&str) -> Option<T>) -> T {
         let started = Instant::now();
         loop {
-            if let Some(token) = self
-                .stdout
-                .lock()
-                .unwrap()
-                .iter()
-                .find_map(|line| line.strip_prefix("fusenet: setup token: "))
-            {
-                return token.to_owned();
+            if let Some(found) = self.stdout.lock().unwrap().iter().find_map(|l| pick(l)) {
+                return found;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(10),
-                "no setup token on stdout"
+                "no {what} on stdout:\n{}",
+                self.stdout_text()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits for the reader threads to take in everything the exited child printed.
+    fn read_to_end(&mut self) {
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
         }
     }
 
@@ -442,6 +465,7 @@ impl Serve {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                self.read_to_end();
                 return status;
             }
             assert!(
@@ -498,7 +522,7 @@ fn launch(
     addr: SocketAddr,
     config: &Path,
     opts: &Opts,
-) -> (Child, Lines, Lines) {
+) -> (Child, Lines, Lines, Vec<JoinHandle<()>>) {
     let mut command = Command::new(fusenet_binary());
     command.arg("serve");
     if !opts.no_config_flag {
@@ -518,20 +542,20 @@ fn launch(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    let stdout = collect(child.stdout.take().unwrap());
-    let stderr = collect(child.stderr.take().unwrap());
-    (child, stdout, stderr)
+    let (stdout, out_reader) = collect(child.stdout.take().unwrap());
+    let (stderr, err_reader) = collect(child.stderr.take().unwrap());
+    (child, stdout, stderr, vec![out_reader, err_reader])
 }
 
-fn collect(stream: impl std::io::Read + Send + 'static) -> Arc<Mutex<Vec<String>>> {
-    let lines = Arc::new(Mutex::new(Vec::new()));
+fn collect(stream: impl std::io::Read + Send + 'static) -> (Lines, JoinHandle<()>) {
+    let lines = Lines::default();
     let sink = Arc::clone(&lines);
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             sink.lock().unwrap().push(line);
         }
     });
-    lines
+    (lines, reader)
 }
 
 pub fn set_mode(path: &Path, mode: u32) {

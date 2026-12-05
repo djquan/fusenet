@@ -987,7 +987,12 @@ async fn a_url_base_nests_every_page_and_cookie_and_a_proxy_that_strips_it_works
     )
     .await;
     // First run: the printed URL, the redirects and the form all carry the base.
-    let printed = serve.stdout_text();
+    let printed = serve
+        .stdout_line("the first-run line", |line| {
+            line.starts_with("fusenet: first run.")
+                .then(|| line.to_owned())
+        })
+        .await;
     assert!(
         printed.contains(&format!("{}/fusenet/setup", serve.addr)),
         "{printed}"
