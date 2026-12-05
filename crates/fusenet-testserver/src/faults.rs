@@ -104,6 +104,9 @@ pub struct Stats {
     /// `BODY` commands read off the socket, counted as they arrive and before the server gets
     /// to them: the requests a pipelining client sent behind one the server holds count here.
     pub bodies_read: u64,
+    /// `BODY` commands the server is done with: answered, refused, or dropped by a fault.
+    /// `bodies_read` less this is how many a client is still waiting on.
+    pub bodies_finished: u64,
     /// Bytes of `BODY` answers written after their status line: the article, dot-stuffed, and
     /// its terminating line, or the part of it a fault lets out.
     pub body_bytes: u64,
