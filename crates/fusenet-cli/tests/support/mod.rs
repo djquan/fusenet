@@ -4,6 +4,7 @@
 
 pub mod archives;
 pub mod arr;
+pub mod clients;
 pub mod corpus;
 pub mod fleet;
 pub mod indexers;
