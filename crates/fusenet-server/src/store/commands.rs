@@ -6,11 +6,12 @@
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause, target,
+    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, dupes, history, job, pause,
+    target,
 };
 use crate::domain::{
     Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PauseState, PhaseKind,
-    PostInput, Priority, Progress, Target, Timestamp,
+    PostInput, Priority, Progress, Target, Timestamp, Verdict, judge,
 };
 
 impl Store {
@@ -22,6 +23,10 @@ impl Store {
     /// A grabbing job fetched its NZB: the writer publishes the file, syncs `nzb/`, and turns the
     /// row into a waiting one with the NZB's name, sizes and target, and says the folder it got
     /// (see [`Store::retarget`]).
+    ///
+    /// The job is judged as an add is (HP14), by the name and the NZB it has now. A job that
+    /// `no_dupes` would discard or fail ends as failed with `Duplicate NZB`: its id was given out
+    /// before its NZB came, so the client finds it in history and not nowhere.
     pub async fn fetched(&self, id: &NzoId, fetch: Fetch) -> Result<Target, StoreError> {
         let id = id.clone();
         let Fetch {
@@ -30,12 +35,15 @@ impl Store {
             target,
             bytes_total,
             files_total,
+            password,
+            dupes: policy,
         } = fetch;
         let content = nzb.content();
         let facts = NzbFacts {
             name,
             bytes_total,
             files_total,
+            password,
         };
         self.write(|reply| {
             Command::Sql(Sql::new(Some(nzb), reply, move |conn| {
@@ -44,7 +52,19 @@ impl Store {
                     content,
                     target: target.clone(),
                 };
-                job::apply(conn, &id, |row| row.fetched(stored, facts))?;
+                let found = dupes::find(conn, policy, &facts.name, content, Some(&id))?;
+                job::apply(conn, &id, |row| {
+                    row.fetched(stored, facts)?;
+                    match judge(policy, row.priority, found) {
+                        Verdict::Fail | Verdict::Discard => {
+                            row.fail(job::duplicate_failure(Timestamp::now()))
+                        }
+                        verdict => {
+                            job::mark(row, verdict);
+                            Ok(())
+                        }
+                    }
+                })?;
                 Ok(target)
             }))
         })

@@ -275,7 +275,7 @@ impl Grabber {
             .and_then(disposition_filename);
         let stem = from_header.as_deref().map(without_nzb_extension);
         let in_url = name_in_url(url.expose());
-        let named = if row.name == placeholder {
+        let from_nzb = if row.name == placeholder {
             name_job(
                 [stem, in_url.as_deref(), facts.title.as_deref()]
                     .into_iter()
@@ -283,8 +283,9 @@ impl Grabber {
             )
         } else {
             None
-        }
-        .map_or_else(|| row.name.clone(), |named| named.name);
+        };
+        let password = from_nzb.as_ref().and_then(|named| named.password.clone());
+        let named = from_nzb.map_or_else(|| row.name.clone(), |named| named.name);
         let target = Target {
             output_dir: output_dir_of(&snap.settings, &snap.dirs.complete, &row.category),
             folder: folder_of(
@@ -303,6 +304,8 @@ impl Grabber {
             target,
             bytes_total: facts.bytes_total,
             files_total: facts.files_total,
+            password,
+            dupes: snap.settings.downloads.no_dupes,
         };
         match self.inner.store.fetched(&row.nzo_id, fetch).await {
             Ok(_) => self.inner.wake.wake(),

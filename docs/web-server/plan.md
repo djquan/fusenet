@@ -1368,7 +1368,9 @@ Inbound payloads: uploads are capped the same way and gunzipped with a cap. `fus
 | discard | Added paused, label `ALTERNATIVE` | `{"status":false,"nzo_ids":[]}` (the arrs read this as rejected) |
 | pause | Added paused, label `ALTERNATIVE` | Added paused, label `DUPLICATE` |
 | fail | Added paused, label `ALTERNATIVE` | Id returned, row goes straight to history `Failed`, message `Duplicate NZB` |
-| tag | Added, label `DUPLICATE` | Added, label `DUPLICATE` |
+| tag | Added, label `ALTERNATIVE` | Added, label `DUPLICATE` |
+
+Under tag a duplicate of a queued job is `ALTERNATIVE`, not `DUPLICATE`, because 4.5.4 labels every duplicate of a queued job `ALTERNATIVE` (`NzbObject.labels`, `sabnzbd/nzbstuff.py` lines 1386 to 1395 and 2054 to 2058 of the 4.5.x branch) and pauses it unless `no_dupes` is 4, which is tag.
 
 The Search page marks results already in the queue or history, which helps a person more than blocking.
 

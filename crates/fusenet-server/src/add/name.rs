@@ -72,6 +72,18 @@ pub fn scan_password(name: &str) -> (String, Option<String>) {
     (name.to_owned(), None)
 }
 
+/// The passwords of a job in the order they are tried: the `password=` a client sent, then the
+/// one its name carried. One that two places give is listed once, and an empty one not at all.
+pub fn password_list(parameter: Option<&str>, from_name: Option<String>) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for password in parameter.map(str::to_owned).into_iter().chain(from_name) {
+        if !password.is_empty() && !list.contains(&password) {
+            list.push(password);
+        }
+    }
+    list
+}
+
 /// `file_name` without `.nzb` or `.nzb.gz`, whatever their case.
 pub fn without_nzb_extension(file_name: &str) -> &str {
     for extension in [".nzb.gz", ".nzb"] {

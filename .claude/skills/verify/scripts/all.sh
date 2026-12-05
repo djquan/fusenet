@@ -91,6 +91,10 @@ run config-check.sh
 run config-check-auth.sh -- --backup --auth-fail
 run serve-auth.sh -- --serve
 run serve-add.sh -- --serve --serve-news
+run serve-watch.sh -- --serve --serve-news
+run serve-dupes.sh -- --serve --serve-news
+run serve-passwords.sh FIXTURE=dod5-password-data -- --serve --serve-news
+run serve-passwords.sh FIXTURE=dod5-password-headers -- --serve --serve-news
 run serve-history-handoff.sh FIXTURE=dod3-obfuscated-rar -- --serve --serve-news --slow 40000
 run serve-restart.sh PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" -- --serve --serve-news --serve-crash-points --slow 300000
 run serve-hold.sh -- --serve --serve-news --serve-crash-points

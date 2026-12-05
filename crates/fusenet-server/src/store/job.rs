@@ -10,10 +10,13 @@ use std::sync::LazyLock;
 use rusqlite::types::{ToSql, Value};
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
-use super::{StagedNzb, StoreError, history, target};
+use fusenet_config::NoDupes;
+
+use super::{StagedNzb, StoreError, dupes, history, target};
 use crate::domain::{
-    CategoryName, FetchUrl, Fetched, HoldKind, JobColumns, JobRow, NzoId, Phase, PhaseKind, Pp,
-    Priority, QueueState, Source, Target, Timestamp, WrongStage,
+    CategoryName, DUPLICATE_MESSAGE, FailKind, Failure, FetchUrl, Fetched, HoldKind, JobColumns,
+    JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, Source, Target, Timestamp, Verdict,
+    WrongStage, judge,
 };
 
 /// A job to add: everything the table needs for a row that is waiting in the queue.
@@ -44,8 +47,32 @@ pub struct NewJob {
     pub files_total: u32,
     /// When the job was added.
     pub added: Timestamp,
+    /// What to do with the job if it duplicates another (HP14).
+    pub dupes: NoDupes,
     /// The NZB file, staged by [`Store::stage`](super::Store::stage).
     pub nzb: StagedNzb,
+}
+
+/// What an add came to. The folder is the one the job got, which can be `name.1`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Added {
+    /// The job is in the queue, labelled and paused as the policy for a duplicate says.
+    Queued(Target),
+    /// The job is in history as failed, because it duplicates a completed one and `no_dupes` is
+    /// `fail`. It keeps its NZB, so a retry can run it.
+    Failed(Target),
+    /// `no_dupes` is `discard` and the job duplicates a completed one: nothing was written.
+    Discarded,
+}
+
+impl Added {
+    /// The folder the job got, unless nothing was added.
+    pub fn target(&self) -> Option<&Target> {
+        match self {
+            Self::Queued(target) | Self::Failed(target) => Some(target),
+            Self::Discarded => None,
+        }
+    }
 }
 
 impl NewJob {
@@ -68,6 +95,7 @@ impl NewJob {
             added: self.added,
             first_submit: None,
             archived: false,
+            label: None,
             phase: Phase::Queued {
                 nzb: Fetched {
                     content: self.nzb.content(),
@@ -126,6 +154,7 @@ impl NewGrab {
             added: self.added,
             first_submit: None,
             archived: false,
+            label: None,
             phase: Phase::Grabbing {
                 url: self.fetch_url.clone(),
                 attempts: 0,
@@ -149,6 +178,10 @@ pub struct Fetch {
     pub bytes_total: u64,
     /// The number of files in the NZB.
     pub files_total: u32,
+    /// The password the job's new name carried, if it carried one.
+    pub password: Option<String>,
+    /// What to do with the job if the NZB duplicates another job (HP14).
+    pub dupes: NoDupes,
 }
 
 /// The table's columns, once: the field list of [`JobColumns`] read from a row and bound to a
@@ -213,6 +246,7 @@ job_columns!(
     stage_log,
     archived,
     journal_untrusted,
+    label,
 );
 
 /// The position a new job gets: after every job that is not finished.
@@ -289,11 +323,46 @@ pub(super) fn rows_where(
     rows(conn, &format!("WHERE {conditions}"), args)
 }
 
-/// Adds the job in the first free folder at or after the one it asked for, and says which.
-pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Target, StoreError> {
+/// How a duplicate that `no_dupes` fails ends: in history, with SABnzbd's words and no run behind
+/// it.
+pub(super) fn duplicate_failure(finished: Timestamp) -> Failure {
+    Failure {
+        kind: FailKind::Duplicate,
+        message: DUPLICATE_MESSAGE.to_owned(),
+        storage: None,
+        finished,
+        report: None,
+    }
+}
+
+/// What a verdict that keeps the job does to its row: the label, and the pause.
+pub(super) fn mark(row: &mut JobRow, verdict: Verdict) {
+    if let Verdict::Label { label, pause } = verdict {
+        row.label = Some(label);
+        row.paused |= pause;
+    }
+}
+
+/// Adds the job in the first free folder at or after the one it asked for, unless `no_dupes`
+/// refuses it, and says what came of it. Whether the job duplicates another is read in the same
+/// transaction that writes it.
+pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> {
+    let found = dupes::find(conn, job.dupes, &job.name, job.nzb.content(), None)?;
+    let verdict = judge(job.dupes, job.priority, found);
+    if verdict == Verdict::Discard {
+        return Ok(Added::Discarded);
+    }
     let target = target::free(conn, &job.target, None)?;
-    insert(conn, &job.row(target.clone()))?;
-    Ok(target)
+    let mut row = job.row(target.clone());
+    mark(&mut row, verdict);
+    insert(conn, &row)?;
+    if verdict == Verdict::Fail {
+        apply(conn, &row.nzo_id, |row| {
+            row.fail(duplicate_failure(job.added))
+        })?;
+        return Ok(Added::Failed(target));
+    }
+    Ok(Added::Queued(target))
 }
 
 pub(super) fn add_grab(conn: &Connection, grab: &NewGrab) -> Result<(), StoreError> {

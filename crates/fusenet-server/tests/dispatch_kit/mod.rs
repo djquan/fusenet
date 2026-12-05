@@ -438,7 +438,7 @@ pub async fn moving(
         output_dir: places.path().join("complete/tv"),
         folder: "Job.1".into(),
     };
-    let target = store.add_job(job).await.unwrap();
+    let target = store.add_job(job).await.unwrap().target().unwrap().clone();
     let folder = target.output_dir.join(&target.folder);
     for (path, content) in files {
         let path = folder.join(path);

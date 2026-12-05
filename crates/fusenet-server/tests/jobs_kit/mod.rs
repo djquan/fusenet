@@ -138,6 +138,8 @@ pub async fn fetch_nzb(store: &Store, id: &NzoId, n: u32) {
                 target: target(n),
                 bytes_total: 2_000_000,
                 files_total: 4,
+                dupes: fusenet_config::NoDupes::Off,
+                password: None,
             },
         )
         .await

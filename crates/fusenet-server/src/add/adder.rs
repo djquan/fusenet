@@ -10,12 +10,13 @@ use super::choice::{Wanted, choose};
 use super::grab::{Grabber, RetryPolicy};
 use super::intake::{Intake, IntakeError};
 use super::name::{
-    Named, blank_url_keys, folder_of, grab_placeholder, name_job, without_nzb_extension,
+    Named, blank_url_keys, folder_of, grab_placeholder, name_job, password_list,
+    without_nzb_extension,
 };
 use super::{Parses, Wake};
 use crate::domain::{Credential, FetchUrl, NzoId, ReleaseLink, Source, Target, Timestamp};
 use crate::settings::{Live, Snapshot};
-use crate::store::{NewGrab, NewJob, Store, StoreError};
+use crate::store::{Added, NewGrab, NewJob, Store, StoreError};
 
 /// Why a job was not added.
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +25,10 @@ pub enum AddError {
     /// false and no ids, and so does the API.
     #[error("{0}")]
     Invalid(#[from] IntakeError),
+    /// `no_dupes` is `discard` and the NZB is a duplicate of a job that completed. Nothing was
+    /// added, and SABnzbd answers as it does for a file that is no NZB.
+    #[error("a duplicate of a job that completed, discarded")]
+    Duplicate,
     /// The store could not take the job, or could not make it an id.
     #[error("the job could not be stored: {0}")]
     Store(#[from] StoreError),
@@ -75,6 +80,36 @@ impl Adder {
         file_name: &str,
         wanted: &Wanted,
     ) -> Result<NzoId, AddError> {
+        let source = Source::Upload {
+            file_name: file_name.chars().take(256).collect(),
+        };
+        self.add_file(snap, upload, file_name, wanted, source).await
+    }
+
+    /// Adds the NZB in `path`, a file of the watched folder, as `file` does for an upload: the job
+    /// is named by the file's name and is in the category the NZB names, else `*`. The file is the
+    /// watcher's to move, whatever the answer.
+    pub async fn watched(
+        &self,
+        snap: &Snapshot,
+        path: &Path,
+        file_name: &str,
+    ) -> Result<NzoId, AddError> {
+        let source = Source::Watched {
+            file_name: file_name.chars().take(256).collect(),
+        };
+        self.add_file(snap, path, file_name, &Wanted::default(), source)
+            .await
+    }
+
+    async fn add_file(
+        &self,
+        snap: &Snapshot,
+        upload: &Path,
+        file_name: &str,
+        wanted: &Wanted,
+        source: Source,
+    ) -> Result<NzoId, AddError> {
         let path = upload.to_owned();
         let intake = self
             .parses
@@ -107,10 +142,7 @@ impl Adder {
             output_dir: chosen.output_dir,
             folder: folder_of(&named.name, facts.title.as_deref(), Some(stem), content),
         };
-        let passwords = password(wanted, named.password).into_iter().collect();
-        let source = Source::Upload {
-            file_name: file_name.chars().take(256).collect(),
-        };
+        let passwords = password_list(wanted.password.as_deref(), named.password);
         let staged = self.store.stage(intake.bytes).await?;
         let job = NewJob {
             nzo_id: NzoId::generate().map_err(|_| StoreError::Closed)?,
@@ -125,10 +157,13 @@ impl Adder {
             bytes_total: facts.bytes_total,
             files_total: facts.files_total,
             added: Timestamp::now(),
+            dupes: snap.settings.downloads.no_dupes,
             nzb: staged,
         };
         let id = job.nzo_id.clone();
-        self.store.add_job(job).await?;
+        if self.store.add_job(job).await? == Added::Discarded {
+            return Err(AddError::Duplicate);
+        }
         self.link_release(snap, &id, content).await;
         self.wake.wake();
         Ok(id)
@@ -190,7 +225,7 @@ impl Adder {
                 priority: chosen.priority,
                 pp: chosen.pp,
                 paused: chosen.paused,
-                passwords: password(wanted, named.password).into_iter().collect(),
+                passwords: password_list(wanted.password.as_deref(), named.password),
                 shown_url: shown,
                 fetch_url: FetchUrl::new(url, credential),
                 added: Timestamp::now(),
@@ -199,13 +234,4 @@ impl Adder {
         self.grabber.spawn(id.clone());
         Ok(id)
     }
-}
-
-/// The job's one password: the `password=` the client sent, else the one its name carried.
-fn password(wanted: &Wanted, from_name: Option<String>) -> Option<String> {
-    wanted
-        .password
-        .clone()
-        .filter(|password| !password.is_empty())
-        .or(from_name)
 }

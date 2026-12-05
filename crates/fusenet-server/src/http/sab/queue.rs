@@ -168,7 +168,11 @@ fn sizes(row: &JobRow, live: &LiveProgress) -> (u64, u64) {
 /// What the slot of a job on the queue says of it.
 fn slot(row: &JobRow, status: Status, index: u32, view: &QueueView<'_>, speed: u64) -> Slot {
     let (total, left) = sizes(row, view.live);
-    let mut labels = Vec::new();
+    let mut labels: Vec<String> = row
+        .label
+        .map(|label| label.as_str().to_owned())
+        .into_iter()
+        .collect();
     let filename = match (&row.phase, &row.source) {
         (
             Phase::Grabbing {

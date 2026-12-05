@@ -66,6 +66,7 @@ pub fn waiting(n: u32) -> JobRow {
             nzb: fetched(n, &format!("Show.{n}")),
             state: QueueState::Waiting,
         },
+        label: None,
     }
 }
 

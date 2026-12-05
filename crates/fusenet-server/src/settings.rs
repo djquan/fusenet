@@ -96,6 +96,8 @@ pub struct Dirs {
     pub work: PathBuf,
     /// `[downloads] complete_dir`, where finished jobs go.
     pub complete: PathBuf,
+    /// `[downloads] watch_dir`, where NZBs are dropped to be added: `None` when the file names none.
+    pub watch: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -111,9 +113,17 @@ impl Dirs {
             .as_deref()
             .and_then(|dir| file.path_in_file(dir).ok())
             .unwrap_or(default_complete);
+        let watch = file
+            .settings()
+            .downloads
+            .watch_dir
+            .as_deref()
+            .and_then(|dir| file.path_in_file(dir).ok())
+            .map(absolute);
         Self {
             work: absolute(work),
             complete: absolute(complete),
+            watch,
         }
     }
 }

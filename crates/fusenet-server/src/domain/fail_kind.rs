@@ -48,11 +48,13 @@ pub enum FailKind {
     AddressRefused,
     /// The NZB file of a queued job is gone from `nzb/`.
     NzbLost,
+    /// `no_dupes` is `fail` and the job has the content or the name of one that completed.
+    Duplicate,
 }
 
 impl FailKind {
     /// Every kind.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Incomplete,
         Self::Damaged,
         Self::Unrepairable,
@@ -73,6 +75,7 @@ impl FailKind {
         Self::FetchFailed,
         Self::AddressRefused,
         Self::NzbLost,
+        Self::Duplicate,
     ];
 
     /// The text the `fail_kind` column holds.
@@ -98,6 +101,7 @@ impl FailKind {
             Self::FetchFailed => "fetch_failed",
             Self::AddressRefused => "address_refused",
             Self::NzbLost => "nzb_lost",
+            Self::Duplicate => "duplicate",
         }
     }
 

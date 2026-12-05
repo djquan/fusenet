@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use fusenet::JobId;
 
 use super::{
-    CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, HoldKind, NzoId, Outcome, Phase,
-    PhaseKind, PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report, Source, Target,
-    Timestamp,
+    CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, HoldKind, Label, NzoId, Outcome,
+    Phase, PhaseKind, PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report, Source,
+    Target, Timestamp,
 };
 
 /// Why the columns of a stored job are not a job.
@@ -64,6 +64,8 @@ pub struct JobRow {
     pub first_submit: Option<Timestamp>,
     /// Whether history hides the job in its archive. Only a finished job can be.
     pub archived: bool,
+    /// What `no_dupes` found of the job when it was added, which the queue shows.
+    pub label: Option<Label>,
     /// Where the job is in its life.
     pub phase: Phase,
 }
@@ -157,6 +159,7 @@ impl JobRow {
             added: self.added.secs(),
             first_submit: self.first_submit.map(Timestamp::secs),
             archived: self.archived,
+            label: self.label.map(|label| label.as_str().to_owned()),
             phase: self.kind().as_str().to_owned(),
             ..JobColumns::default()
         };
@@ -249,6 +252,7 @@ pub struct JobColumns {
     pub stage_log: Option<String>,
     pub archived: bool,
     pub journal_untrusted: bool,
+    pub label: Option<String>,
 }
 
 /// The URL to fetch and the key it came with, which are both there or both not.
@@ -332,6 +336,11 @@ fn decode(c: &JobColumns) -> Result<JobRow, RowError> {
         added: Timestamp::from_secs(c.added),
         first_submit: c.first_submit.map(Timestamp::from_secs),
         archived: c.archived,
+        label: c
+            .label
+            .as_deref()
+            .map(|text| Label::parse(text).ok_or(RowError("the label is not one we write")))
+            .transpose()?,
         phase,
     })
 }

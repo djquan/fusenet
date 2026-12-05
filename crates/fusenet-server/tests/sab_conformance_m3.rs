@@ -57,6 +57,7 @@ dir = "tv"
 
 struct Rig {
     dir: TempDir,
+    file: ConfigFile,
     store: Store,
     live: Arc<Live>,
     adder: Adder,
@@ -79,7 +80,8 @@ fn id(text: &str) -> NzoId {
 }
 
 impl Rig {
-    async fn new() -> Self {
+    /// The settings, the store and the adder of the recording's session, with no job in it yet.
+    async fn empty() -> Self {
         let dir = TempDir::new("conformance-m3");
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, CONFIG).unwrap();
@@ -92,8 +94,9 @@ impl Rig {
             Wake::new(),
             RetryPolicy { waits: vec![3600] },
         );
-        let mut rig = Self {
+        Self {
             dir,
+            file,
             store,
             live,
             adder,
@@ -102,9 +105,24 @@ impl Rig {
                 engine: true,
                 ..sab::LiveProgress::default()
             },
-        };
+        }
+    }
+
+    /// As [`empty`](Self::empty), with the jobs the recordings had in the queue and the history.
+    async fn new() -> Self {
+        let mut rig = Self::empty().await;
         rig.populate().await;
         rig
+    }
+
+    /// Takes `no_dupes = policy` as the settings, as a reload of the file does.
+    fn set_policy(&mut self, policy: &str) {
+        self.file
+            .edit(|document| {
+                document["downloads"]["no_dupes"] = fusenet_config::toml_edit::value(policy);
+            })
+            .unwrap();
+        self.live.apply(&self.file).unwrap();
     }
 
     /// A job as the recorded run had it: waiting, with the recorded id.
@@ -156,6 +174,7 @@ impl Rig {
                 files_total: 2,
                 added: Timestamp::now(),
                 nzb: staged,
+                dupes: fusenet_config::NoDupes::Off,
             })
             .await
             .unwrap();
@@ -292,7 +311,9 @@ impl Rig {
         self.finish(&dup_ok, None).await;
         let from_url = self.add_linked("vjooqceu", "From.Url", "tv", 7).await;
         self.finish(&from_url, None).await;
-        let dup_again = self.add("dupagain", "Dup.Test", "*", 11).await;
+        // The newest row of the history, which `limit=1` shows: an episode, as the recording's
+        // was, so that its series key is a string there and here.
+        let dup_again = self.add("dupagain", "Show.S01E01.720p", "*", 11).await;
         self.finish(&dup_again, None).await;
         let archived = self.add_linked("archive0", "Archived.Job", "*", 12).await;
         self.finish(&archived, None).await;
@@ -416,4 +437,68 @@ async fn every_m3_fixture_matches_its_recording_or_deviates_on_purpose() {
         answers.insert(fixture.name.clone(), answer);
     }
     replay::judge_m3(&answers).assert_clean("through the mapping, M3");
+}
+
+/// The one id an add answered.
+fn id_of(answer: &Response) -> NzoId {
+    let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
+    NzoId::parse(body["nzo_ids"][0].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_through_the_mapping() {
+    let mut rig = Rig::empty().await;
+    let recorded = replay::selected_duplicates();
+    let send = |name: &'static str| {
+        let (fixture, request) = recorded[name].clone();
+        (fixture, request)
+    };
+    // The same replay as the running binary's, in the same order, against a real adder and store.
+    rig.set_policy("discard");
+    let (fixture, request) = send("addfile_dup_first");
+    let answer = rig.answer(&fixture.name, &request).await;
+    judge(&fixture, &answer);
+    let first = id_of(&answer);
+    let (fixture, request) = send("addfile_dup_discard");
+    let answer = rig.answer(&fixture.name, &request).await;
+    judge(&fixture, &answer);
+    let second = id_of(&answer);
+    rig.set_policy("pause");
+    let (fixture, request) = send("addfile_dup_pause");
+    let answer = rig.answer(&fixture.name, &request).await;
+    judge(&fixture, &answer);
+    let third = id_of(&answer);
+    rig.set_policy("fail");
+    let (fixture, request) = send("addfile_dup_fail");
+    let answer = rig.answer(&fixture.name, &request).await;
+    judge(&fixture, &answer);
+    let fourth = id_of(&answer);
+    let (fixture, request) = send("queue_dups");
+    judge(&fixture, &rig.answer(&fixture.name, &request).await);
+
+    rig.store
+        .delete_queued(&[second, third, fourth])
+        .await
+        .unwrap();
+    let (fixture, request) = send("history_dups");
+    judge(&fixture, &rig.answer(&fixture.name, &request).await);
+    rig.store.set_paused(&first, false).await.unwrap();
+    rig.finish(&first, None).await;
+
+    rig.set_policy("discard");
+    let (fixture, request) = send("addfile_dup_of_history_discard");
+    judge(&fixture, &rig.answer(&fixture.name, &request).await);
+    rig.set_policy("fail");
+    let (fixture, request) = send("addfile_dup_of_history_fail");
+    judge(&fixture, &rig.answer(&fixture.name, &request).await);
+    let (fixture, request) = send("history_dups_after");
+    judge(&fixture, &rig.answer(&fixture.name, &request).await);
+}
+
+/// The answer has the recording's status, content type and type tree, and its values where the
+/// recording's point is a value.
+fn judge(fixture: &support::fixtures::Fixture, answer: &Response) {
+    let found = support::shape::compare(&fixture.response, answer, support::shape::Mode::Exact);
+    assert!(found.is_empty(), "{}: {found:?}", fixture.name);
+    replay::assert_same_values(&fixture.name, &fixture.response, answer);
 }
