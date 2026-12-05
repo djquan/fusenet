@@ -358,6 +358,27 @@ fn a_feed_cut_off_in_an_item_keeps_the_whole_items_before_it() {
 }
 
 #[test]
+fn a_feed_cut_inside_a_tag_a_comment_or_a_cdata_section_is_truncated_not_a_syntax_error() {
+    let head = "<rss><channel><item><title>whole</title><link>http://h/1</link></item><item><title>cut</title>";
+    for tail in [
+        "<link",
+        "<link>http://h/2</li",
+        "<enclosure url=\"http://h/",
+        "<newznab:attr name=\"x\" value=\"1\"",
+        "<!-- never closed",
+        "<![CDATA[ never closed",
+    ] {
+        let feed = read_feed(format!("{head}{tail}").as_bytes()).unwrap();
+        assert_eq!(feed.items.len(), 1, "{tail}");
+        assert_eq!(
+            feed.problems,
+            [problem(1, ProblemKind::Truncated)],
+            "{tail}"
+        );
+    }
+}
+
+#[test]
 fn a_feed_cut_off_between_items_or_before_them_is_noted_once() {
     let whole = fixture("rss-typical", "feed.xml");
     let at_channel = std::str::from_utf8(&whole).unwrap().find("<item>").unwrap();
