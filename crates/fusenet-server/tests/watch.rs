@@ -299,12 +299,12 @@ async fn a_file_that_is_no_nzb_is_left_with_one_warning_and_read_again_when_it_c
     assert!(rig.jobs().await.is_empty());
 
     std::fs::write(&path, nzb("now")).unwrap();
-    rig.until("the file is added", async |rig| {
-        !rig.jobs().await.is_empty()
-    })
-    .await;
+    // The watcher adds the job and then moves the file, so the move is the last thing it does.
+    rig.until("the file is moved", async |_| !path.exists())
+        .await;
     watcher.abort();
     assert_eq!(names(&rig.watch()), ["added"]);
+    assert_eq!(rig.jobs().await.len(), 1);
     assert_eq!(rig.warnings().await.len(), 1);
 }
 
@@ -450,12 +450,13 @@ async fn a_poll_looks_at_a_bounded_number_of_files_and_the_rest_wait_their_turn(
         .unwrap();
     }
     let watcher = rig.watcher().looking_at(3).spawn();
-    rig.until("every file is added", async |rig| {
-        rig.jobs().await.len() == 9
+    rig.until("every file is moved", async |rig| {
+        names(&rig.watch()) == ["added"]
     })
     .await;
     watcher.abort();
-    assert_eq!(names(&rig.watch()), ["added"]);
+    assert_eq!(rig.jobs().await.len(), 9);
+    assert_eq!(names(&rig.watch().join("added")).len(), 9);
 }
 
 #[tokio::test]

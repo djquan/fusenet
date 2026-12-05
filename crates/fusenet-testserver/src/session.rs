@@ -311,6 +311,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             *count += 1;
             *count
         });
+        let lifted;
+        let faults = if faults.hold.contains(id) {
+            lifted = self.shared.unheld(id).await;
+            &*lifted
+        } else {
+            faults
+        };
         if body {
             let number = self.shared.next_body_number();
             if faults

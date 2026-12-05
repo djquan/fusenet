@@ -473,6 +473,59 @@ async fn closed_new_sessions_answer_nothing_and_a_session_that_began_earlier_is_
 }
 
 #[tokio::test]
+async fn a_held_id_is_counted_and_answered_only_once_the_hold_is_lifted_under_the_new_faults() {
+    let source = files();
+    let (held, free) = (source.message_id(0, 1), source.message_id(0, 2));
+    let server = start(ServerConfig {
+        faults: Faults {
+            hold: [held.clone()].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(source)
+    })
+    .await;
+    let mut waiting = Client::connect(&server).await;
+    waiting.status().await;
+    waiting.send(&format!("BODY <{held}>")).await;
+    let started = Instant::now();
+    while server.stats().body_count(&held) == 0 {
+        assert!(started.elapsed() < WAIT, "the held BODY never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut other = Client::connect(&server).await;
+    other.status().await;
+    assert_eq!(
+        other.code(&format!("BODY <{free}>")).await,
+        222,
+        "another id is served while one is held"
+    );
+    other.block().await;
+    let mut line = String::new();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            waiting.reader.read_line(&mut line)
+        )
+        .await
+        .is_err(),
+        "the held BODY is not answered: {line:?}"
+    );
+
+    server.set_faults(Faults {
+        missing: [held.clone()].into(),
+        ..Faults::default()
+    });
+    assert_eq!(
+        waiting.status().await.0,
+        430,
+        "answered once lifted, under the faults that lifted it"
+    );
+    assert_eq!(server.stats().body_count(&held), 1);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn sessions_and_bodies_are_stamped_with_the_time_since_the_server_started() {
     let server = open().await;
     let source = files();
