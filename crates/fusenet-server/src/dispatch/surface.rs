@@ -14,9 +14,9 @@ use std::path::PathBuf;
 use fusenet::{Engine, JobId};
 
 use super::handle::{Command, Reply};
-use super::{Actor, DispatchError, Dispatcher, Files};
+use super::{Actor, DispatchError, Dispatcher, Files, held_for};
 use crate::domain::dispatch::Gone;
-use crate::domain::{NzoId, Outcome, Phase};
+use crate::domain::{HoldKind, NzoId, Outcome, Phase, PhaseKind};
 use crate::store::StoreError;
 
 /// The NZB the engine keeps in the work directory of a job (`workdir.rs`), which is the bytes
@@ -49,6 +49,9 @@ pub(super) enum Surface {
         id: JobId,
         reply: Reply<Option<PathBuf>>,
     },
+    UnblockServers {
+        reply: Reply<bool>,
+    },
 }
 
 impl Dispatcher {
@@ -77,6 +80,16 @@ impl Dispatcher {
     }
 }
 
+impl Dispatcher {
+    /// Asks the servers at once about the queue that is held because none of them logs in, and
+    /// does not wait for the next probe, which comes later each time. Says whether a job was
+    /// held for the servers: when none was, there is nothing to ask and nothing changes.
+    pub async fn unblock_servers(&self) -> Result<bool, DispatchError> {
+        self.ask(|reply| Command::Surface(Surface::UnblockServers { reply }))
+            .await
+    }
+}
+
 impl Actor {
     pub(super) async fn surface(&mut self, command: Surface) {
         match command {
@@ -90,6 +103,11 @@ impl Actor {
             }
             Surface::OrphanNzb { id, reply } => {
                 let done = self.orphan_nzb(id).await;
+                let _ = reply.send(done.map_err(DispatchError::from));
+            }
+            Surface::UnblockServers { reply } => {
+                let done = self.unblock_servers().await;
+                self.tick().await;
                 let _ = reply.send(done.map_err(DispatchError::from));
             }
         }
@@ -156,5 +174,23 @@ impl Actor {
             .await
             .is_ok_and(|meta| meta.is_file());
         Ok(held.then_some(path))
+    }
+}
+
+impl Actor {
+    /// A queue held for the servers is probed at the next pass, and the delays of the probes that
+    /// failed start from the first again.
+    async fn unblock_servers(&mut self) -> Result<bool, StoreError> {
+        let held = self
+            .store
+            .jobs_in(&[PhaseKind::Held])
+            .await?
+            .iter()
+            .any(|row| held_for(row, HoldKind::Servers).is_some());
+        if held {
+            self.probe_now = true;
+            self.failed_probes = 0;
+        }
+        Ok(held)
     }
 }

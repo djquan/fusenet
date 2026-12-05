@@ -295,7 +295,9 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     ));
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
-    Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone()).spawn();
+    Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
+        .asked_by(app.scan_now().clone())
+        .spawn();
     tracing::info!(%listen, "listening");
 
     let mut terminate =

@@ -20,6 +20,7 @@ use crate::http::sab::server_test::AT_ONCE;
 use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
+use crate::watch::ScanNow;
 
 /// What the process was started with and cannot change while it runs (HP15: `listen`,
 /// `url_base`, `data_dir`).
@@ -57,6 +58,8 @@ struct Inner {
     failures: Mutex<FailureLog>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
+    /// What `watched_now` asks the watcher of the watched folder with.
+    scan_now: ScanNow,
     startup: Startup,
 }
 
@@ -89,6 +92,7 @@ impl AppState {
                 logins: Mutex::default(),
                 failures: Mutex::default(),
                 server_tests: Semaphore::new(AT_ONCE),
+                scan_now: ScanNow::new(),
                 startup,
             }),
         }
@@ -134,6 +138,12 @@ impl AppState {
     /// none is told so.
     pub fn server_tests(&self) -> &Semaphore {
         &self.inner.server_tests
+    }
+
+    /// The way to ask the watcher of the watched folder for a look now, which the watcher is
+    /// given when it starts.
+    pub fn scan_now(&self) -> &ScanNow {
+        &self.inner.scan_now
     }
 
     pub fn startup(&self) -> &Startup {

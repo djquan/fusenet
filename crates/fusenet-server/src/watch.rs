@@ -2,26 +2,33 @@
 //! file is moved to `watch_dir/added/`.
 //!
 //! ```text
-//!   every 5 s:  list the folder ──► Tracker: the same size and time as the poll before?
+//!   every 5 s:  list the folder ──► Tracker: the same size and time as when it was first seen,
+//!                                   and that long ago?
 //!                                      │ no: wait, and look again at the next poll
 //!                                      └ yes ──► Adder::watched ──► move to added/
+//!
+//!   watched_now: list now ──► the same Tracker, with a window of 1 s ──► list again 1 s later
 //! ```
 //!
-//! A file that is still being copied changes between two polls, so it is taken only once it has
-//! been quiet for a whole poll. Only a file whose name ends in `.nzb` or `.nzb.gz` is a candidate:
-//! not a hidden file (what a copy tool writes under a temporary name starts with a dot), not a
-//! directory and not a link. The name is a stranger's text and goes through the add path's rules,
-//! as an upload's file name does. The folder is read at every poll from the live settings, so
-//! changing it applies without a restart.
+//! A file that is still being copied changes between two looks, so it is taken only once it has
+//! been unchanged for a whole window: the poll interval for a poll, and one second for the look
+//! that `watched_now` asks for, which is 4.5.4's wait for a file to be stable. The window is
+//! counted from when the file was first seen at its size and time, so a look made soon after a
+//! poll takes only what has been quiet for the window and not what the poll saw a moment ago.
+//! Only a file whose name ends in `.nzb` or `.nzb.gz` is a candidate: not a hidden file (what a
+//! copy tool writes under a temporary name starts with a dot), not a directory and not a link. The
+//! name is a stranger's text and goes through the add path's rules, as an upload's file name does.
+//! The folder is read at every look from the live settings, so changing it applies without a
+//! restart.
 //!
-//! What a poll does with each file that was quiet:
+//! What a look does with each file that was quiet:
 //!
 //! | The add says | The file |
 //! | --- | --- |
 //! | a job | moved to `added/` |
 //! | a duplicate that `no_dupes = discard` refused | moved to `added/` too: it was handled, and the policy said no |
 //! | it is no NZB | left where it is, one `warning` row, and read again only when it changes |
-//! | the store could not take it | left, and tried again at the next poll |
+//! | the store could not take it | left, and tried again at the next look |
 //!
 //! A crash between the add and the move adds the file again at the next start, which `no_dupes`
 //! is for.
@@ -29,10 +36,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::add::name::without_nzb_extension;
 use crate::add::{AddError, Adder};
+use tokio::sync::Notify;
+
 use crate::domain::Timestamp;
 use crate::settings::Live;
 use crate::store::{Store, StoreError};
@@ -43,6 +52,9 @@ pub const POLL: Duration = Duration::from_secs(5);
 /// The most candidates one poll looks at, so a folder with a million names is not held in memory.
 /// What it leaves is looked at once the files before it have gone.
 pub const MOST_FILES: usize = 4096;
+
+/// How long a file must have been unchanged for the look that `watched_now` asks for to take it.
+pub const SETTLE: Duration = Duration::from_secs(1);
 
 /// The folder inside the watched one that takes a file once its job is added.
 pub const ADDED: &str = "added";
@@ -64,38 +76,63 @@ pub struct Stamp {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// Seen at this stamp once.
+    /// Seen at this stamp, and not yet for the whole window.
     Seen,
-    /// Seen at this stamp at two polls in a row, and not handled yet.
+    /// Seen at this stamp for the whole window, and not handled yet.
     Quiet,
     /// Handled at this stamp. Nothing more happens to the file until it changes.
     Handled,
 }
 
-/// Which files have been unchanged for two polls. It holds what the last poll saw and nothing
+/// What looks have seen of a file.
+#[derive(Clone, Copy, Debug)]
+struct Sighting {
+    stamp: Stamp,
+    /// When a look first saw the file at this stamp.
+    since: Instant,
+    state: State,
+}
+
+/// Which files have been unchanged for a whole window. It holds what the last look saw and nothing
 /// else, so a file that goes is forgotten.
 #[derive(Debug, Default)]
 pub struct Tracker {
-    files: HashMap<PathBuf, (Stamp, State)>,
+    files: HashMap<PathBuf, Sighting>,
 }
 
 impl Tracker {
-    /// Takes what a poll saw. Gives the files that were seen at the same stamp at this poll and
-    /// the one before, and have not been [handled](Self::handled): the files to add. A file that
-    /// is given and not handled is given again at the next poll.
-    pub fn poll(&mut self, listing: Vec<(PathBuf, Stamp)>) -> Vec<PathBuf> {
+    /// Takes what a look made at `now` saw. Gives the files that have been at the same stamp since
+    /// a look at least `window` before `now`, and have not been [handled](Self::handled): the files
+    /// to add. A file that is given and not handled is given again at the next look. A window of
+    /// zero still needs a look before the one that gives the file.
+    pub fn poll(
+        &mut self,
+        listing: Vec<(PathBuf, Stamp)>,
+        now: Instant,
+        window: Duration,
+    ) -> Vec<PathBuf> {
         let mut quiet = Vec::new();
         let mut next = HashMap::with_capacity(listing.len());
         for (path, stamp) in listing {
-            let state = match self.files.get(&path) {
-                Some((before, State::Seen | State::Quiet)) if *before == stamp => {
-                    quiet.push(path.clone());
-                    State::Quiet
-                }
-                Some((before, State::Handled)) if *before == stamp => State::Handled,
-                _ => State::Seen,
+            let seen = match self.files.get(&path) {
+                Some(before) if before.stamp == stamp => match before.state {
+                    State::Handled => *before,
+                    _ if now.saturating_duration_since(before.since) >= window => {
+                        quiet.push(path.clone());
+                        Sighting {
+                            state: State::Quiet,
+                            ..*before
+                        }
+                    }
+                    _ => *before,
+                },
+                _ => Sighting {
+                    stamp,
+                    since: now,
+                    state: State::Seen,
+                },
             };
-            next.insert(path, (stamp, state));
+            next.insert(path, seen);
         }
         self.files = next;
         quiet.sort();
@@ -105,8 +142,8 @@ impl Tracker {
     /// The file `path` was dealt with, whatever came of it: it is left alone until it changes
     /// or goes.
     pub fn handled(&mut self, path: &Path) {
-        if let Some((_, state)) = self.files.get_mut(path) {
-            *state = State::Handled;
+        if let Some(seen) = self.files.get_mut(path) {
+            seen.state = State::Handled;
         }
     }
 
@@ -197,12 +234,31 @@ pub fn poll_for_process() -> Duration {
     POLL
 }
 
+/// A way to ask the watcher for a look now. Clones ask the same watcher, and asking while a look
+/// is under way asks for one more look, however many times it is asked.
+#[derive(Clone, Debug, Default)]
+pub struct ScanNow(Arc<Notify>);
+
+impl ScanNow {
+    /// A request line that no watcher listens to yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks for a look now. It does not wait for the look.
+    pub fn ask(&self) {
+        self.0.notify_one();
+    }
+}
+
 /// The task that watches the folder.
 pub struct Watcher {
     live: Arc<Live>,
     adder: Adder,
     store: Store,
     interval: Duration,
+    settle: Duration,
+    scan: ScanNow,
     most: usize,
 }
 
@@ -218,6 +274,8 @@ impl Watcher {
             adder,
             store,
             interval: poll_for_process(),
+            settle: SETTLE,
+            scan: ScanNow::new(),
             most: MOST_FILES,
         }
     }
@@ -226,6 +284,21 @@ impl Watcher {
     #[must_use]
     pub fn every(mut self, interval: Duration) -> Self {
         self.interval = interval;
+        self
+    }
+
+    /// Takes a file for a look that was asked for when it has been unchanged for `settle`, and not
+    /// for one second.
+    #[must_use]
+    pub fn settling(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
+    }
+
+    /// Looks when `scan` is asked to, as well as at every poll.
+    #[must_use]
+    pub fn asked_by(mut self, scan: ScanNow) -> Self {
+        self.scan = scan;
         self
     }
 
@@ -241,19 +314,48 @@ impl Watcher {
         tokio::spawn(async move { self.run().await })
     }
 
+    /// A look every `interval`, and when asked, one now and one `settle` later, after which the
+    /// polls go on from there. A file that a poll saw a moment ago is not taken by the look that
+    /// is asked for before it has been quiet for `settle`, and one the look sees first is taken by
+    /// the second look.
     async fn run(self) {
         let mut tracker = Tracker::default();
         let mut said: Option<String> = None;
+        if self
+            .poll(&mut tracker, &mut said, self.interval)
+            .await
+            .is_err()
+        {
+            return;
+        }
         loop {
-            if self.poll(&mut tracker, &mut said).await.is_err() {
-                return;
+            tokio::select! {
+                () = tokio::time::sleep(self.interval) => {
+                    if self.poll(&mut tracker, &mut said, self.interval).await.is_err() {
+                        return;
+                    }
+                }
+                () = self.scan.0.notified() => {
+                    if self.poll(&mut tracker, &mut said, self.settle).await.is_err() {
+                        return;
+                    }
+                    tokio::time::sleep(self.settle).await;
+                    if self.poll(&mut tracker, &mut said, self.settle).await.is_err() {
+                        return;
+                    }
+                }
             }
-            tokio::time::sleep(self.interval).await;
         }
     }
 
-    /// One poll: read the folder, and deal with each file that has been quiet.
-    async fn poll(&self, tracker: &mut Tracker, said: &mut Option<String>) -> Result<(), Stopped> {
+    /// One look: read the folder, and deal with each file that has been unchanged for `window`.
+    async fn poll(
+        &self,
+        tracker: &mut Tracker,
+        said: &mut Option<String>,
+        window: Duration,
+    ) -> Result<(), Stopped> {
+        let now = Instant::now();
         let snap = self.live.snapshot();
         let Some(dir) = snap.dirs.watch.clone() else {
             tracker.clear();
@@ -282,7 +384,7 @@ impl Watcher {
                 return Ok(());
             }
         };
-        for path in tracker.poll(listing) {
+        for path in tracker.poll(listing, now, window) {
             let Some(name) = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -380,6 +482,37 @@ fn shown(name: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A tracker looked at every `WINDOW`, as the poll looks at it: what the old rule called two
+    /// polls in a row.
+    struct Polls {
+        tracker: Tracker,
+        now: Instant,
+    }
+
+    const WINDOW: Duration = Duration::from_secs(5);
+
+    impl Polls {
+        fn new() -> Self {
+            Self {
+                tracker: Tracker::default(),
+                now: Instant::now(),
+            }
+        }
+
+        fn poll(&mut self, listing: Vec<(PathBuf, Stamp)>) -> Vec<PathBuf> {
+            self.now += WINDOW;
+            self.tracker.poll(listing, self.now, WINDOW)
+        }
+
+        fn handled(&mut self, path: &Path) {
+            self.tracker.handled(path);
+        }
+
+        fn clear(&mut self) {
+            self.tracker.clear();
+        }
+    }
+
     fn at(len: u64) -> Stamp {
         Stamp {
             len,
@@ -400,14 +533,14 @@ mod tests {
 
     #[test]
     fn a_file_is_given_at_the_second_poll_that_sees_it_unchanged() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         assert!(tracker.poll(vec![file("a.nzb", 10)]).is_empty());
         assert_eq!(tracker.poll(vec![file("a.nzb", 10)]), paths(&["a.nzb"]));
     }
 
     #[test]
     fn a_file_that_changes_between_polls_starts_again() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         assert!(tracker.poll(vec![file("a.nzb", 10)]).is_empty());
         assert!(tracker.poll(vec![file("a.nzb", 20)]).is_empty());
         assert!(tracker.poll(vec![file("a.nzb", 30)]).is_empty());
@@ -416,7 +549,7 @@ mod tests {
 
     #[test]
     fn the_same_size_at_another_time_is_a_change() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         let first = (
             PathBuf::from("/watch/a.nzb"),
             Stamp {
@@ -438,7 +571,7 @@ mod tests {
 
     #[test]
     fn a_file_not_handled_is_given_again_and_one_handled_is_not_until_it_changes() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         tracker.poll(vec![file("a.nzb", 10)]);
         assert_eq!(tracker.poll(vec![file("a.nzb", 10)]), paths(&["a.nzb"]));
         assert_eq!(
@@ -455,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_file_that_goes_is_forgotten_and_a_new_one_of_its_name_starts_again() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         tracker.poll(vec![file("a.nzb", 10)]);
         assert!(tracker.poll(vec![]).is_empty());
         assert!(
@@ -467,7 +600,7 @@ mod tests {
 
     #[test]
     fn files_are_judged_each_on_its_own_and_come_out_in_order() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         tracker.poll(vec![file("b.nzb", 1), file("a.nzb", 1), file("c.nzb", 1)]);
         let given = tracker.poll(vec![file("b.nzb", 1), file("a.nzb", 2), file("c.nzb", 1)]);
         assert_eq!(given, paths(&["b.nzb", "c.nzb"]));
@@ -475,7 +608,7 @@ mod tests {
 
     #[test]
     fn clearing_forgets_everything() {
-        let mut tracker = Tracker::default();
+        let mut tracker = Polls::new();
         tracker.poll(vec![file("a.nzb", 1)]);
         tracker.clear();
         assert!(tracker.poll(vec![file("a.nzb", 1)]).is_empty());

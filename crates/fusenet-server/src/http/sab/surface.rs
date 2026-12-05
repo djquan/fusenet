@@ -20,6 +20,12 @@ pub enum Surface {
     AddOrphan(String),
     /// `status` `add_all_orphan`.
     AddAllOrphans,
+    /// `status` `unblock_server`: the servers are asked now about a queue held for them.
+    UnblockServer,
+    /// `disconnect`.
+    Disconnect,
+    /// `watched_now`.
+    WatchedNow,
 }
 
 /// `queue` `delete` with `all` for `value`, which is `purge` here. 4.5.4 reads `value.lower() ==
@@ -67,6 +73,7 @@ pub(super) fn of_status(params: &SabParams<'_>) -> Option<Result<Surface, SabErr
         "delete_all_orphan" => Ok(Surface::DeleteAllOrphans),
         "add_orphan" => named().map(Surface::AddOrphan),
         "add_all_orphan" => Ok(Surface::AddAllOrphans),
+        "unblock_server" => Ok(Surface::UnblockServer),
         _ => return None,
     })
 }

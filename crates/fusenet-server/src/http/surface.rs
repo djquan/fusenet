@@ -21,6 +21,9 @@ pub(super) async fn run(call: &Call<'_>, surface: Surface) -> SabAnswer {
         Surface::DeleteAllOrphans => delete_all_orphans(call).await,
         Surface::AddOrphan(name) => add_orphan(call, &name).await,
         Surface::AddAllOrphans => add_all_orphans(call).await,
+        Surface::UnblockServer => unblock_server(call).await,
+        Surface::Disconnect => Ok(disconnect()),
+        Surface::WatchedNow => Ok(watched_now(call)),
     };
     done.unwrap_or_else(|error| dispatch_failed(&error))
 }
@@ -101,4 +104,28 @@ async fn add_all_orphans(call: &Call<'_>) -> Result<SabAnswer, DispatchError> {
         readd(call, id).await?;
     }
     Ok(act::done())
+}
+
+/// `status` `unblock_server`: 4.5.4 takes the name of a server and tries it again at once, and
+/// says `true` for any name. The servers here are not blocked one by one: a job that fails every
+/// server is held, and the dispatcher probes the servers for it later each time. This asks them
+/// now, for every server and whatever name was given, and does nothing when nothing is held.
+async fn unblock_server(call: &Call<'_>) -> Result<SabAnswer, DispatchError> {
+    let held = call.app.dispatcher().unblock_servers().await?;
+    tracing::debug!(held, "the servers were asked about a held queue");
+    Ok(act::done())
+}
+
+/// `disconnect`: 4.5.4 closes the connections it keeps open between jobs. The engine opens its
+/// connections for a job and closes them when the job ends, and keeps none idle, so there is
+/// nothing to close, and the connections of a job that runs are the job's.
+fn disconnect() -> SabAnswer {
+    act::done()
+}
+
+/// `watched_now`: the watcher looks at the folder now. The answer does not wait for the look,
+/// as 4.5.4's does not, and with no watched folder the look finds nothing to do.
+fn watched_now(call: &Call<'_>) -> SabAnswer {
+    call.app.scan_now().ask();
+    act::done()
 }

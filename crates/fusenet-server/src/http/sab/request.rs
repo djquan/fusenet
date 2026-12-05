@@ -89,10 +89,6 @@ pub enum SabRequest {
 /// none of those it does lists the queue, as in SABnzbd.
 const QUEUE_ACTIONS: [&str; 1] = ["delete_nzf"];
 
-/// The actions of `mode=status` this build does not answer yet. Any other name that
-/// `surface::of_status` does not read is `fullstatus`.
-const STATUS_ACTIONS: [&str; 1] = ["unblock_server"];
-
 impl SabRequest {
     pub fn parse(params: &SabParams<'_>) -> Self {
         let owned = |key: &str| params.text(key).map(str::to_owned);
@@ -105,9 +101,6 @@ impl SabRequest {
             },
             "get_cats" => Self::GetCats,
             "fullstatus" => Self::full_status(params),
-            "status" if STATUS_ACTIONS.contains(&params.name()) => {
-                Self::Error(SabError::NotImplemented)
-            }
             "status" => surface::of_status(params).map_or_else(
                 || Self::full_status(params),
                 |parsed| parsed.map_or_else(Self::Error, Self::Surface),
@@ -152,6 +145,8 @@ impl SabRequest {
                 "clear" => Self::Warnings { clear: true },
                 _ => Self::Error(SabError::NotImplemented),
             },
+            "disconnect" => Self::Surface(Surface::Disconnect),
+            "watched_now" => Self::Surface(Surface::WatchedNow),
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
             "switch" => Self::edited(edit::switch(params)),
