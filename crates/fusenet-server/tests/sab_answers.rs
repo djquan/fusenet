@@ -113,7 +113,7 @@ mod gate {
     #[test]
     fn a_mode_that_is_not_built_yet_answers_not_implemented_after_the_key_check() {
         let world = World::default();
-        let answer = answer_for(&world, "mode=retry_all", FULL_KEY);
+        let answer = answer_for(&world, "mode=rss_now", FULL_KEY);
         assert_eq!(
             json_of(&answer),
             json!({"status": false, "error": "not implemented"})
@@ -123,7 +123,7 @@ mod gate {
             json_of(&answer),
             json!({"status": false, "error": "not implemented"})
         );
-        let answer = answer_for(&world, "mode=retry_all", Presented::Nothing);
+        let answer = answer_for(&world, "mode=rss_now", Presented::Nothing);
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     }
 

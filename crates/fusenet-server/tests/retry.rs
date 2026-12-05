@@ -659,3 +659,214 @@ mod a_failed_fetch {
         );
     }
 }
+
+mod retry_all {
+    use super::*;
+
+    /// Six files whose second article the server lacks, each the NZB of a job that fails.
+    async fn six_failures() -> (Rig, Vec<NzoId>) {
+        let files: Vec<(&'static str, usize)> = vec![
+            ("a.bin", 40_000),
+            ("b.bin", 40_000),
+            ("c.bin", 40_000),
+            ("d.bin", 40_000),
+            ("e.bin", 40_000),
+            ("f.bin", 40_000),
+        ];
+        let all = source(&files, 20_000);
+        let lost = (0..files.len())
+            .map(|file| all.message_id(file, 2))
+            .collect();
+        let rig = Rig::with(Setup {
+            faults: Faults {
+                missing: lost,
+                ..Faults::default()
+            },
+            part_size: 20_000,
+            ..Setup::new(&files)
+        })
+        .await;
+        let mut ids = Vec::new();
+        for file in 0..files.len() {
+            let id = rig.add(u32::try_from(file).unwrap() + 1, file).await;
+            rig.failed(&id).await;
+            ids.push(id);
+        }
+        (rig, ids)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retries_every_failed_job_newest_first_and_says_the_new_ids() {
+        let (rig, ids) = six_failures().await;
+        let links = links(&rig, "");
+        clear(&rig);
+
+        let new = retrier(&rig, &links).retry_all().await.unwrap();
+        assert_eq!(new.len(), 6);
+        for id in &ids {
+            assert!(
+                rig.store.job(id).await.unwrap().is_none(),
+                "{id} was replaced"
+            );
+        }
+        let names: Vec<String> = {
+            let mut names = Vec::new();
+            for id in &new {
+                names.push(rig.row(id).await.name);
+            }
+            names
+        };
+        assert_eq!(
+            names,
+            ["Job.6", "Job.5", "Job.4", "Job.3", "Job.2", "Job.1"],
+            "history's order: the job that failed last is retried first"
+        );
+        for (n, id) in new.iter().enumerate() {
+            rig.completed(id).await;
+            rig.assert_delivered(u32::try_from(6 - n).unwrap(), 5 - n);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn with_nothing_failed_retries_nothing() {
+        let rig = Rig::start(&[("f.bin", 40_000)]).await;
+        let links = links(&rig, "");
+        assert_eq!(retrier(&rig, &links).retry_all().await.unwrap(), []);
+        let done = rig.add(1, 0).await;
+        rig.completed(&done).await;
+        assert_eq!(retrier(&rig, &links).retry_all().await.unwrap(), []);
+        assert!(rig.store.job(&done).await.unwrap().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn skips_what_cannot_be_retried_and_goes_on_with_the_rest() {
+        let (rig, ids) = six_failures().await;
+        let links = links(&rig, "");
+        clear(&rig);
+
+        // Job 1: its NZB file is gone. Job 2: archived. Job 3: its work directory is in use.
+        let first = rig.row(&ids[0]).await;
+        std::fs::remove_file(rig.store.nzb_path(&first.nzb().unwrap().content)).unwrap();
+        rig.store
+            .delete_history(
+                std::slice::from_ref(&ids[1]),
+                fusenet_server::store::Removal::Archive,
+            )
+            .await
+            .unwrap();
+        rig.store.distrust_journals().await.unwrap();
+        let third = rig.work_dir_of(&ids[2]).await;
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(third.join("journal"))
+            .unwrap();
+        holder.try_lock().unwrap();
+
+        let new = retrier(&rig, &links).retry_all().await.unwrap();
+        assert_eq!(new.len(), 3, "jobs 4, 5 and 6: {new:?}");
+        for skipped in &ids[..3] {
+            let row = rig.row(skipped).await;
+            assert_eq!(
+                row.kind(),
+                PhaseKind::Finished,
+                "{skipped} is still a failure"
+            );
+        }
+        for id in &new {
+            rig.completed(id).await;
+        }
+        drop(holder);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn takes_a_failed_fetch_back_to_its_link_with_the_failed_downloads() {
+        let rig = failing_rig().await;
+        let links = links(&rig, "");
+        let up = Arc::new(AtomicBool::new(false));
+        let nzb = rig.source.nzb("news.test").into_bytes();
+        let origin = {
+            let up = Arc::clone(&up);
+            Origin::start(move |_| {
+                if up.load(Ordering::SeqCst) {
+                    Answer::ok(nzb.clone())
+                } else {
+                    Answer::status(404, "not here")
+                }
+            })
+        };
+        let download = rig.add(1, 0).await;
+        rig.failed(&download).await;
+        let link = links
+            .adder
+            .url(
+                &links.live.snapshot(),
+                &origin.url("/post.nzb"),
+                &Wanted {
+                    nzbname: Some("Linked.Job".into()),
+                    ..Wanted::default()
+                },
+                Credential::Full,
+            )
+            .await
+            .unwrap();
+        rig.failed(&link).await;
+        clear(&rig);
+        up.store(true, Ordering::SeqCst);
+
+        let new = retrier(&rig, &links).retry_all().await.unwrap();
+        assert_eq!(new.len(), 2);
+        for id in &new {
+            rig.completed(id).await;
+        }
+        assert_eq!(origin.seen().len(), 2, "the link was fetched again");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reads_every_failed_job_and_not_only_the_first_page_of_history() {
+        let rig = Rig::with(Setup {
+            engine: false,
+            ..Setup::new(&[("f.bin", 40_000)])
+        })
+        .await;
+        let links = links(&rig, "");
+        let total = 1_005u32;
+        let mut next = 1;
+        while next <= total {
+            let batch = next..(next + 64).min(total + 1);
+            futures_util::future::join_all(batch.map(|n| {
+                let rig = &rig;
+                async move {
+                    let id = rig.add(n, 0).await;
+                    rig.store
+                        .fail(&id, failure(FailKind::Incomplete))
+                        .await
+                        .unwrap();
+                }
+            }))
+            .await;
+            next += 64;
+        }
+        let page = rig
+            .store
+            .history(fusenet_server::store::HistoryQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(page.total, u64::from(total));
+
+        let new = retrier(&rig, &links).retry_all().await.unwrap();
+        assert_eq!(new.len(), total as usize);
+        assert_eq!(
+            rig.store
+                .history(fusenet_server::store::HistoryQuery::default())
+                .await
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            rig.store.queue(0, 2_000).await.unwrap().len(),
+            total as usize
+        );
+    }
+}

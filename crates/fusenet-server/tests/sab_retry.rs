@@ -82,6 +82,13 @@ mod retry_request {
     fn the_item_does_not_exist_error_is_4_5_4s_words() {
         assert_eq!(SabError::NoItem.text(), "item does not exist");
     }
+
+    #[test]
+    fn retry_all_takes_no_parameter() {
+        for query in ["mode=retry_all", "mode=retry_all&value=a&name=b&password=c"] {
+            assert_eq!(request(query), SabRequest::Act(Action::RetryAll), "{query}");
+        }
+    }
 }
 
 mod answers {
@@ -107,5 +114,17 @@ mod answers {
             )),
             r#"{"status":false,"error":"item does not exist"}"#
         );
+    }
+
+    #[test]
+    fn retry_all_lists_the_new_ids_under_status_and_none_is_an_empty_list() {
+        assert_eq!(
+            body(&retry::retried_all(&[
+                id("SABnzbd_nzo_aaaaaaaa"),
+                id("SABnzbd_nzo_bbbbbbbb")
+            ])),
+            r#"{"status":["SABnzbd_nzo_aaaaaaaa","SABnzbd_nzo_bbbbbbbb"]}"#
+        );
+        assert_eq!(body(&retry::retried_all(&[])), r#"{"status":[]}"#);
     }
 }

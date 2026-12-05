@@ -264,3 +264,117 @@ async fn an_nzb_uploaded_with_a_retry_is_not_implemented_and_nothing_is_retried(
     assert_eq!(answer.get("error").str(), "not implemented");
     stack.failed(&id).await;
 }
+
+/// What `mode=retry_all` answers, the new ids.
+fn listed(answer: &Json) -> Vec<String> {
+    answer
+        .get("status")
+        .arr()
+        .iter()
+        .map(|id| id.str().to_owned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_all_retries_every_failed_job_and_lists_the_new_ids_under_status() {
+    let files = [("alpha.bin", 100_000), ("beta.bin", 60_000)];
+    let source = files_source(&files, PART);
+    let stack = Stack::start(
+        "retry-all",
+        Make {
+            files: files.to_vec(),
+            part_size: PART,
+            faults: Faults {
+                missing: [source.message_id(0, 2), source.message_id(1, 2)].into(),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    let alpha = stack.add_nzb("Alpha", &stack.nzb_of(0), "").await;
+    stack.failed(&alpha).await;
+    let beta = stack.add_nzb("Beta", &stack.nzb_of(1), "").await;
+    stack.failed(&beta).await;
+    mend(&stack);
+
+    let answer = stack.call("mode=retry_all").await;
+    let new = listed(&answer);
+    assert_eq!(new.len(), 2, "{answer:?}");
+    assert!(new.iter().all(|id| id.starts_with("SABnzbd_nzo_")));
+    assert!(!new.contains(&alpha) && !new.contains(&beta));
+    for id in &new {
+        stack.completed(id).await;
+    }
+    let history = stack.call("mode=history&limit=0").await;
+    let statuses: Vec<&str> = history
+        .get("history")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("status").str())
+        .collect();
+    assert_eq!(statuses, ["Completed", "Completed"], "{history:?}");
+    assert!(stack.find(&alpha).await.is_none() && stack.find(&beta).await.is_none());
+    assert!(stack.folder("Alpha").is_dir() && stack.folder("Beta").is_dir());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_all_with_nothing_failed_answers_an_empty_list_and_leaves_history_alone() {
+    let stack = start("retry-all-none", "").await;
+    mend(&stack);
+    let done = stack.add("Finished.Job").await;
+    stack.completed(&done).await;
+
+    let answer = stack.call("mode=retry_all").await;
+    assert_eq!(answer, Json::parse(r#"{"status":[]}"#));
+    assert!(stack.find(&done).await.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry_all_takes_a_failed_fetch_back_to_its_link_and_skips_a_job_whose_nzb_is_gone() {
+    let files = [("alpha.bin", 100_000), ("beta.bin", 60_000)];
+    let source = files_source(&files, PART);
+    let stack = Stack::start(
+        "retry-all-mixed",
+        Make {
+            files: files.to_vec(),
+            part_size: PART,
+            faults: Faults {
+                missing: [source.message_id(0, 2), source.message_id(1, 2)].into(),
+                ..Faults::default()
+            },
+            downloads: "addurl_allowed_hosts = [\"127.0.0.1\"]\n".into(),
+            ..Make::default()
+        },
+    )
+    .await;
+    let lost = stack.add_nzb("Lost.Nzb", &stack.nzb_of(0), "").await;
+    stack.failed(&lost).await;
+    for entry in std::fs::read_dir(stack.serve.data_dir().join("nzb")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "nzb") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let origin = Origin::start().await;
+    let query = format!(
+        "mode=addurl&name={}&nzbname=Linked.Job&cat=tv",
+        support::sab::urlencode(&origin.url("/post.nzb"))
+    );
+    let link = support::sab::added(&stack.call(&query).await);
+    stack.failed(&link).await;
+    mend(&stack);
+    origin.set("/post.nzb", Page::ok(stack.nzb_of(1)));
+
+    let new = listed(&stack.call("mode=retry_all").await);
+    assert_eq!(new.len(), 1, "only the failed fetch could be retried");
+    stack.completed(&new[0]).await;
+    assert_eq!(origin.requests().len(), 2);
+    let kept = stack.failed(&lost).await;
+    assert_eq!(
+        kept.get("nzo_id").str(),
+        lost.as_str(),
+        "the other stays a failure"
+    );
+}
