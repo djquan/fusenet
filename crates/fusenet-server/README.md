@@ -4,7 +4,7 @@
 
 ## What exists
 
-The HTTP layer of the M2 skeleton: a bounded accept loop, and a router that applies the plan's dispatch table and the rule for reading an `/api` request. No handler is behind it yet, and there is no auth and no `run`. The [store](#store) is below.
+The HTTP layer of the M2 skeleton: a bounded accept loop, a router that applies the plan's dispatch table and the rule for reading an `/api` request, and the [SABnzbd mapping](#sabnzbd-mapping) that answers its first modes. No handler is behind the router yet, and there is no auth and no `run`. The [store](#store) is below.
 
 | Item | Role |
 | --- | --- |
@@ -38,8 +38,26 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 - `tests/routes.rs` pins every row of the table and the order they match in, with no base, with a base, and with a base a proxy strips. It routes the 150 recorded SABnzbd requests and the 19 entries of the client request corpus (`tests/client-requests/`, each with a citation from the client's source).
 - `tests/body.rs` pushes 50 MiB bodies of every shape through the rule and checks the answer, the bytes the server read from the socket (under 128 KiB when it refuses), and that no staged file is left. It also covers where a key has to be, the four slots, and the stall clock.
 - `tests/memory.rs` reads the peak resident set: a 50 MiB file part streams in a few MiB, an endless part header is not held, and with the pre-key cap off it is.
+- `tests/sab_conformance.rs` replays the 28 recorded requests whose mode is built (`version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status`, and every `err_*`) through `sab::answer`: 16 match their recording, and 12 deviate, each listed with its reason in `tests/sab-deviations.toml`. A deviation with no reason, or one that no longer deviates, fails the suite.
+- `tests/sab_access.rs`, `tests/sab_answers.rs` and `tests/sab_format.rs` hold the level of every mode of 4.5.4's `_api_table`, the `(access, credential)` grid with the feed key, each refusal and error body, the values of every M2 answer, that a secret is absent for every credential but the full key, and the formatters against numbers 4.5.4's own functions printed.
 - `tests/shape.rs` and `tests/harness.rs` test the harness itself. The shape comparator (`tests/support/shape.rs`) is what the SABnzbd conformance tests will use: 150 of 150 recorded answers match themselves, and no single mutation that changes a type tree gets by.
 - Unit tests in `src/http/` cover the credential grid, the table's matching and `UrlBase`, and, on a body that arrives chunk by chunk, that the rule pulls at most 64 KiB and one chunk before a key.
+
+## SABnzbd mapping
+
+`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus` and `status` with no action; every other mode is `{"status":false,"error":"not implemented"}` until its milestone.
+
+| Item | Role |
+| --- | --- |
+| `sab::answer(params, presented, credentials, facts) -> SabAnswer` | The whole of it for the handler behind row 1: key check, then `output=xml` (refused until M11), then the mode. `SabAnswer::into_response()` adds the headers SABnzbd sends |
+| `SabParams`, `Output` | Mode, name, output and flags as `api.py` reads them. Only `output=xml` is XML; `text` is JSON |
+| `required_access(mode)`, `authorize(access, presented)` | The level table as data: `version` and `auth` need no key, `addfile`, `addurl` and `addlocalfile` take the NZB key, and every other mode, a mode 4.5.4 lacks included, needs the full key. A missing key is `Denial::Required`, anything else that does not open the mode (the NZB key on a full mode, the feed key) is `Incorrect`. Both are 403, `text/html`, a plain body |
+| `SabRequest::parse` | The typed request. `status` with any action but the five orphan and server ones is `fullstatus`. A queue priority that is not an integer is `expects integer value` before any job is read |
+| `Facts` | The settings, the two keys resolved (the settings hold where a secret comes from, not its value), the absolute work and complete directories, and a `StatusInput` of uptime, pid, pause, the two disks and the warnings |
+| `config::get_config`, `config::get_cats`, `status::full_status` | One answer each, with the credential's `KeyLevel`: `api_key`, `nzb_key`, `fullstatus.apikey` and a server's password are in an answer only for the full key, and a password is `**********`, or empty when there is none |
+| `format::{units, units_b, gib2, age}` | `to_units`, `"%.2f"` of GiB and `calc_age`, as `sabnzbd.misc` writes them |
+
+`get_config` answers the twelve pinned `misc` keys with the fixture's types, `categories` with `*` first (from the file when it has one), and `servers`, which is left out when there is none, as SABnzbd leaves it out. A keyword is matched exactly. A section it lacks is `{"config":{}}`.
 
 ## Plugging in
 
