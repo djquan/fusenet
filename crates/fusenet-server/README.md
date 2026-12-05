@@ -1,6 +1,6 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton, and the first pieces of M3. The [server](#the-server) runs, with auth, a first run and `/setup`, and takes no jobs yet. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton, and the first pieces of M3. The [server](#the-server) runs, with auth, a first run and `/setup`. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store), [the outbound client](#the-outbound-client) and [the dispatcher](#the-dispatcher), which runs the jobs the store holds, are below it.
 
 ## The server
 
@@ -12,13 +12,14 @@ flowchart TB
   l --> c["open the config, or make it with its keys"]
   c --> s["open the store, sweep nzb/tmp"]
   s --> b["bind the listener"]
-  b --> m["meta: clean_exit 0, boot_id"]
+  b --> m["begin the run: boot_id, clean_exit 0, the power-loss marker"]
   m --> live["live settings, engine if a server is enabled"]
   live --> w["config writer thread"]
   w --> seed["seed tv, movies, music once"]
-  seed --> t["setup token while no password is set"]
+  seed --> d["dispatcher: power-loss rule, NZBs lost, then the queue"]
+  d --> t["setup token while no password is set"]
   t --> serve["accept loop, router, handlers"]
-  serve -->|"SIGTERM, SIGINT"| stop["stop listening, engine.shutdown 8 s, clean_exit 1, store"]
+  serve -->|"SIGTERM, SIGINT"| stop["stop listening, stop dispatching, engine.shutdown 8 s, followers finish 5 s, clean_exit 1, store"]
   serve -->|"SIGHUP, POST /native/v1/reload"| reload["reread the config"]
 ```
 
@@ -28,6 +29,7 @@ flowchart TB
 | `settings.rs` | `Live`: the snapshot every request reads (keys, password hash, `Host` list), the engine slot (`EngineSlot`, a `watch` that holds the one `Engine` once an enabled server exists), live apply of a changed file, the default categories |
 | `config_writer.rs` | `ConfigWriter`: one thread that owns the `ConfigFile`. Every edit, reload and secret store runs on it, one at a time, and is applied to `Live` before the caller hears of it. A key or password change ends every session |
 | `app.rs` | `AppState`: what a handler reaches (settings, store, writer, hasher, the login limits) |
+| `dispatch.rs`, `follow.rs`, `post.rs`, `live.rs` | The dispatcher, the follower of each job the engine runs, the server step after the engine, and the live snapshot. [The dispatcher](#the-dispatcher) below |
 | `redact.rs`, `logging.rs` | The secret-value set and the name rules (`apikey=`, `password=`, ...) that every log line passes through; the log on stderr and in `logs/fusenet.log`; `Logs::announce`, the one way to print a line unredacted (the setup token) |
 | `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
 | `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check), the answer of each route of the table, the pages (askama templates in `templates/`), the request log |
@@ -336,10 +338,97 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- The crash points after the add (`after_first_submit_commit` and the rest of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety)) come with the dispatcher, which is the caller that sits between a commit and the engine. `after_tmp_write`, `after_nzb_rename` and `after_add_commit` exist.
 - The hourly prune of `nzb/` and of old `release`, `indexer_event` and `warning` rows. Nothing deletes an NZB file when a job finishes or is deleted, so the files wait for the prune.
 - A reader for the folder numbering of [HP4](../../docs/web-server/plan.md#hp4-folder-layout-and-the-completed-download-handoff). A caller that picks a folder before `add_job` can race another add. `Removed` answers the delete side only.
 - The history header's `total_size`, `month_size`, `week_size` and `day_size`, and `queue` `sort`, `switch` and the bulk deletes (`all`, `failed`, `completed`).
 - `Active` to `Waiting` for `suspend` (M4), and the `Moving` to `Running` step with a script (M11).
 - Commands for the other tables: `release`, `grab`, `indexer_event`, `server_day`, `app_remote`. The schema has them all.
 - S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
+
+## The dispatcher
+
+One task decides what the engine runs. It is the only caller of `Engine::submit`, and the only sender of `pause`, `resume` and `cancel` to a job. Handlers send it commands and wake it, and it answers after the change is in the store. The rule it follows is pure and sits in [`domain/dispatch.rs`](src/domain/dispatch.rs): one `match` branch for each row of HP1's M3 column, HP1's `SubmitError` table and HP20's outcome table.
+
+```mermaid
+flowchart TB
+  h["handlers: wake(), pause_job, pause_all, delete_queued, delete_history"] --> d
+  slot["engine slot"] --> d
+  d["Dispatcher task: read rows and pause, ask the rule, act"] -->|"store.submit, then Engine::submit"| f["follower task per job: wait(), events(), progress()"]
+  f -->|"Ok: sync, begin_moving, acknowledge, renames, sync, complete"| st[("store")]
+  f -->|"Err: Followed::Ended"| d
+  d -->|"hold, record_progress, fail"| st
+  d -->|"check_article, one at a time"| p["probe task"]
+  p --> d
+  f --> b["Board: live snapshot, 1 Hz broadcast"]
+```
+
+Every pass reads the rows and the pause from the store and decides again, so a pass is safe to run as often as an event asks, and a restart is the same pass: an active row that nothing in this process runs is submitted again (the engine resumes from its journal), or finished from its stored input when it is in its server step.
+
+| Item | Role |
+| --- | --- |
+| `Dispatcher::start(Inputs { store, engine: EngineSlot, complete_dir, timing })` | Runs the power-loss rule if it is owed and an engine exists, fails queued jobs whose NZB file is gone, logs the orphans, and starts the task. Returns the handle. A grabbing row is not its to touch: the fetcher reads `Store::jobs_in(&[PhaseKind::Grabbing])` itself |
+| `wake()` | After an add, a fetched NZB, a priority or a position. Cheap, and many calls make one pass |
+| `pause_job(&id)`, `resume_job(&id)` | The store's `set_paused`, then the engine's job paused in place or resumed. A job stays paused in place while its own pause or the queue's holds |
+| `pause_all(until)`, `resume_all()` | The store's global pause (`until` is `pause_int`), and the engine's job with it. A timed pause ends by itself |
+| `delete_queued(ids, Files)` | A job that is not finished: waiting and held rows go with their work directory (`Files::Delete`); the active one is cancelled, its follower awaited, and then its row goes, and its folder if it finished anyway. A row in its server step is left to `delete_history` |
+| `delete_history(ids, Removal, Files)` | A finished row is deleted or archived, with the folder of a completed job (only from inside `complete_dir`, and not when another row names it) or the work directory of a failed one (not when another job has its NZB) with `Files::Delete`. A row in its server step is waited for; one the engine is verifying, repairing or unpacking is cancelled |
+| `orphans()` | The engine's work directories that no job has, for `/native/v1/orphans`. They are logged at start and never deleted |
+| `board()` | The live snapshot: `view()` is the speed, the engine's job with its stage and bytes, and the holds; `subscribe()` gets a new view at most every second and only after a change |
+| `stop()`, `stopped()` | `stop` before `Engine::shutdown`: nothing more is submitted or held. `stopped` after: the followers have committed what finished. A job that ends `Interrupted` stays `active` |
+| `begin_run(&store, boot_id)` | The start of a run, which `serve::run` calls first: stores `clean_exit = 0` and the boot id, and the power-loss marker when the machine rebooted after an unclean stop |
+
+`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. M5's deobfuscation and permissions go into `post::plan`, which plans no rename today.
+
+### What an end or a refusal does
+
+| What happened | The row |
+| --- | --- |
+| `wait()` is `Ok` | The server step, then `Completed` |
+| `AllServersFailed` | Held for `servers`. Probed after 30 s, 1, 2, 5 and 10 minutes, then every 10, by `check_article` on the first segment of the largest file of the first held job. A server that answers, with a body or a `430`, releases every `servers` hold |
+| `ServersFailed` | Probe at once, with the job still `active`. No answer: held for `servers`. An answer: submit again with a strike |
+| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room, looked at on every pass and every 60 s |
+| `Io` with `EIO`, `SubmitError::Io` | Held as `busy` with a strike and a warning, tried again after 30 s |
+| `SubmitError::AlreadyRunning`, `WorkDirInUse` | Held as `busy`, no strike, tried again after 30 s |
+| `SubmitError::DiskFull` | Held for `disk`, and the next head that fits is dispatched |
+| `SubmitError::OutputExists` | With no work directory for the NZB: the next free folder number is committed and the job submitted again. With one: failed, "output folder occupied" |
+| `Interrupted`, `SubmitError::EngineShutDown` | Nothing. The row stays `active` for the next start |
+| anything else | Failed with the error's kind and text |
+
+A strike is an end with no new bytes since the last: one, two, and the third fails the job with what the cause says (the verdict's kind and text for `ServersFailed`, SABnzbd's disk text for a disk). An end with new bytes starts the count again at that end, so a job that makes progress through a flapping server is never failed. Nothing writes a failed row while a hold lasts.
+
+### The start of a run
+
+1. `begin_run` runs before the settings build the engine. A reboot after an unclean stop writes the `power_loss` marker in `meta` first, then `clean_exit = 0` and the new boot id, so no crash leaves the new boot id without the marker.
+2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, because its files were synced before the step was stored.
+3. Queued jobs whose NZB file is gone are failed `nzb_lost`. Work directories that no row has are logged and listed by `orphans()`.
+4. The first pass: the active row is submitted again, or, when it is in its server step, `post::Step::resume` runs from its stored input. Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
+
+The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_step_commit`, `after_acknowledge`, `mid_rename`, `before_outcome_commit`, `after_complete_commit`, `mid_delete` and `mid_power_loss`; the engine's `mid_post` and `mid_publish` are reached in the same process.
+
+### Decisions the plan left open
+
+- **A stop with no new bytes counts from the first end.** The plan's e2e says two resubmits and then Failed, so the third end fails the job, whether or not the first one fetched something. New bytes start the count at 1.
+- **A servers hold costs a strike**, as any other end does. A night of failing probes costs nothing, because no job ends meanwhile.
+- **Orphans are listed and kept**, as the plan's restart sequence says, not discarded.
+- **The power-loss marker** (`MetaKey::PowerLoss`) lets the rule wait for an engine that does not exist yet and survive a crash in the middle. A job in its server step is left out of it.
+- **Files are synced before `post_input` is committed**, so a row in its server step after a power loss has data that reached the disk, and only directory entries can be missing, which the redo makes. The plan syncs after the commit.
+- **`output_dir`'s parent is synced as well**, in case a category's folder was made for the job.
+- **A queue delete of the active job removes its work directory** with or without `del_files`, because the engine's `cancel()` does. M4's `suspend` can stop a job and keep it.
+- **`OutputExists` re-pick** takes `folder.1`, `folder.2` and so on, the first that is not on the disk, and commits it with `Store::retarget`; the store moves it on if another row has it.
+- **A server step that fails** (a file lost, a rename that would replace one, an I/O error) fails the job `io`, with its folder as `storage`.
+- **The live view** carries what the store does not: stage, bytes, speed. The holds in it come from the same read of the store the dispatcher decided on.
+- **`Engine::work_dir()`** is new: the dispatcher needs the directory the engine was built with to name where a failed job's files are and to tell whether the engine has begun a job.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/dispatch_rule.rs` | One case for every row of HP1's M3 column, HP1's `SubmitError` table and HP20's outcome table, the strike count, the numbered folder, and the probe's article |
+| `tests/dispatch_cleanup.rs` | What a delete leaves to remove from the disk: for a queued, a cancelled, a finished-anyway, a completed and a failed job, with and without `del_files`, with a folder or an NZB another row shares, and the folders a delete may never touch |
+| `src/live.rs`, `src/post.rs`, `src/dispatch/timing.rs` unit tests | Stage mapping and the one message for a burst of changes; the rename rule, the directories to sync, the `pp` mapping; the plan's probe schedule |
+| `tests/dispatch.rs` | A job runs to `Completed` with files that match the post and nothing left in the work directory; history never shows `Completed` before the folder is whole; priority and position order with two jobs never at once; pause in place keeps the slot (job and queue, and each alone); a timed pause; no engine, then an engine with no restart; queue delete of the active job; history deletes with and without `del_files`; the live view |
+| `tests/dispatch_holds.rs` | Three queued jobs under a refused login, under a server that drops every body and under one that closes every session: all held under their ids, history empty, all complete when the fault clears. A job whose own articles fail while the servers answer: two resubmits, then Failed `incomplete`, never held. A disk hold released when the room returns while a job that fits runs. A busy hold with no strike. A held job deleted with its work directory |
+| `tests/dispatch_restart.rs` | A graceful stop and a start resume the active job under its id. A job in its server step finishes from its stored input, with each rename made once, and fails rather than replace or lose a file. A lost NZB file. Orphans are kept. `begin_run` for each combination of clean exit and boot id. The power-loss rule: every article fetched again, strikes and progress gone, a failed job's files kept and its journal marked; not applied after a clean stop; waiting for an engine |
+| `tests/dispatch_crash.rs` (feature `crash-points`) | A child process aborts at each point above, the parent reads the state the plan's table gives, a second child ends the job `Completed` under the same id with files that match, one history row and no work directory. `mid_delete` leaves a folder and no row. `mid_power_loss` leaves the marker, and the third run downloads from nothing |
+
+Run the crash suite with `cargo test -p fusenet-server --features crash-points --test dispatch_crash`. The tests in `dispatch_holds.rs` and `dispatch.rs` use `/dev/shm` for the work and complete folders when it exists, because the disk-hold test fills the disk and needs one that only it writes.

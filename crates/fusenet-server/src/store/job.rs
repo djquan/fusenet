@@ -458,6 +458,13 @@ pub(super) fn content_shared(conn: &Connection, row: &JobRow) -> Result<bool, St
         )?)
 }
 
+/// Whether any job, in any stage and archived or not, has this NZB.
+pub(super) fn has_content(conn: &Connection, content: &fusenet::JobId) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare("SELECT EXISTS (SELECT 1 FROM job WHERE content = ?1)")?
+        .query_row([content.as_bytes().as_slice()], |found| found.get(0))?)
+}
+
 /// Writes `columns` as they are, in no order: the unit tests of the table and of the shapes use
 /// it to see what the table takes.
 #[cfg(test)]
