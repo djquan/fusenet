@@ -9,6 +9,7 @@ pub mod json;
 pub mod origin;
 pub mod sab;
 pub mod serve;
+pub mod stack;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
