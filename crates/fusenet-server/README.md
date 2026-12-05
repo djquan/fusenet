@@ -313,7 +313,7 @@ Decisions the plan left open:
 - **A disabled indexer.** Its feed is 503 with error 910; its downloads are 410.
 - **Which job names a release.** `Adder::file` asks `release_for_content` for the newest successful grab of the bytes' SHA-256 and writes the release into the job's `release_*` columns (`Store::link_release`), so a job that nobody grabbed has none.
 - **The prune.** `Store::prune` runs on the writer after every other command of its batch, so a file an add published a moment ago has its row. It deletes `nzb/<content>.nzb` when no job that is not completed has the content and no grab of it is under a day old, releases older than 30 days that no job points at, events older than 90 days and warnings past 1,000. `Indexers::spawn_upkeep` runs it a minute after start and every hour, and refreshes the caps that are a day old.
-- **Not built yet.** The indexer forms and the search page (M8). The `[[indexer]]` table is read from the file only; Prowlarr's `/api/v1/indexer` is a read of it ([Tier 2](#prowlarrs-tier-2)).
+- **Where the table is written.** The `[[indexer]]` table is written by the Indexers page ([the Search and Indexers pages](#the-search-and-indexers-pages)) through the config writer, and by hand; Prowlarr's `/api/v1/indexer` is a read of it ([Tier 2](#prowlarrs-tier-2)).
 
 ### Tests
 
@@ -440,7 +440,7 @@ Decisions the plan left open: a slot's `script` is `None`, because there is no s
 
 ## The UI
 
-The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 200 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History is the second page. Search, Indexers, Settings and System are stubs that say so, for the page lanes.
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 200 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History is built, and so are Search and Indexers ([below](#the-search-and-indexers-pages)); the other pages are stubs that say so, for the page lanes.
 
 ```mermaid
 flowchart LR
@@ -463,6 +463,7 @@ flowchart LR
 | `http/ui/chrome.rs` | `Chrome`: what every template reads of the site around its page (links' prefix, the file names, the navigation with the current entry marked, the token) |
 | `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
 | `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs |
+| `http/ui/search/`, `http/ui/indexers/` | The Search and Indexers pages: [below](#the-search-and-indexers-pages) |
 | `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/history/` | The History page: `model.rs` (`Filter`, `Entry`, `Listing`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
@@ -545,6 +546,52 @@ Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` w
 | unit tests in `src/http/ui/` | `build` and `diff` over any state, every piece of markup (hostile text, no whitespace between rows, no inline style), the button paths, the token, the formatting, the asset names and the vendored checksums |
 
 The browser tests skip, with a message, on a machine with no Chrome and no Node 22. `FUSENET_REQUIRE_BROWSER=1` turns that into a failure: CI sets it, and so does `scripts/ci-local/run.sh`. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
+
+### The Search and Indexers pages
+
+```mermaid
+flowchart LR
+  q["GET /search?q=&type=&cat="] --> form["form::read: checked, or a sentence"]
+  form --> find["Indexers::search: the aggregate's rules, each failure by indexer"]
+  find --> rows["rows: size, age, category, lands in"]
+  marks["Store::release_marks: a job has it?"] --> rows
+  hub["Hub: that job's state"] --> rows
+  rows -->|"Grab: POST /search/grab/N"| grab["release::grab, origin ui"]
+  grab --> cell["state cell: asks again every 2 s until the job is done"]
+  ix["POST /indexers/..."] --> change["indexer_edit::Change"] --> writer["ConfigWriter: file replaced, settings live"]
+```
+
+| Where | Owns |
+| --- | --- |
+| `http/ui/search/form.rs` | The query string of the page as a checked `Asked` or a sentence (type, text, season and episode of a TV search, category, indexer, offset); the `Request` every indexer is sent a form of; the link to another page |
+| `http/ui/search/mod.rs`, `view.rs` | The page, `POST /search/grab/N` and `GET /search/state/N`, and the rows' markup |
+| `Indexers::search` (`indexers/aggregate/find.rs`) | `find`, and which indexer failed with what, for the notes |
+| `store/marks.rs` | `Store::release_marks`: for each release of a page, the job that has it |
+| `indexer_edit.rs` | `Change` (add, update, switch, delete an `[[indexer]]`) and `apply` to the document; `Fields::from_form`, the one place a form's text becomes a value |
+| `http/ui/indexers/` | The page, its row and its list, and the buttons |
+
+Decisions the plan left open:
+
+- **A search is a GET.** The address holds the query, so it can be bookmarked and the back button works; there is no stream per indexer: the page is answered when every indexer has (the aggregate's bounds, each indexer's timeout). A page is 50 releases, with Newer and Older links.
+- **The type is also a filter.** An id-less movie search and a music search with no artist go to an indexer as a plain `t=search` (the indexer client's rule), so with no category picked a TV, movie or music search carries the standard 5000, 2000 or 3000. A category picked sends its `newznab` list instead (HP13).
+- **A release is marked** when a job has it by its `release_id`, by the NZB served for it (`release.content`), or by its name in any case, as an app that fetched the NZB through a link and uploaded it names its job. The job that stands for a release is the one not finished, else the one that completed, else the newest that failed.
+- **The state cell follows the job by polling**, every 2 s, until the job is done: Queued, Downloading with a percent and the server's own steps come from the live queue, Completed and Failed from the row. A failed job's row offers Grab again.
+- **A grab's category** is the one the release's number picks, or the name the picker beside the results holds (`*` is Default); a name the settings do not have is 400 and no job. A release that was pruned, or never listed, is 404 "search again"; one that cannot be had is 409 with the indexer's own words.
+- **The comments link** is shown as Page only when it is an http or https address with no key in it (`scrub::prepare` has already dropped one that had); an item's NZB link is never on the page.
+- **An indexer's row is its own piece.** Test, Turn on and off and Save answer with the row; Add answers with the list; Delete answers with nothing, and the row goes. A refusal is a sentence the script shows in its notice, and the form keeps what was typed.
+- **An indexer nobody has asked tests itself** when the page loads it (`hx-trigger="load"`), which fetches its caps. One that was never asked, is on and has no error or hold is the only kind; a failed test holds it, so it does not test itself again. Test lifts a hold first, as Prowlarr's `testall` does.
+- **Keys.** A key is typed only for a new indexer or to replace one. The field of an existing one holds `**********`, and that or an empty field keeps the stored key. A key that comes from `api_key_env` or `api_key_file` is not edited here: its field is disabled and says where it is, and a typed one is 422.
+- **What the form can change** is the name, the address, the API path, the key, the priority, the search and grab limits with their unit, and `allow_private`. `timeout`, `additional_parameters` and `download` stay as the file has them. A new indexer's table has only what is not the default.
+- **An id is never given twice**: the page makes the client record the ids in the settings before it picks the next free one and before every write, so a delete followed at once by an add gets a new number.
+
+### Tests of the Search and Indexers pages
+
+| File | What it proves |
+| --- | --- |
+| `fusenet-cli`'s `tests/serve_ui_search.rs` | Three fake indexers behind the real server: the form, no indexer asked before a search, the rows against `GET /api/v1/search`, each row's size, age, category and landing category, the type, season and category as the request each indexer gets, paging, a grab and the state that follows it to Completed, a category picked, marks by release, NZB and name, a release that cannot be had, an indexer that fails and all of them, hostile titles and errors and no key on the page, the token, the same site and a signed-out visitor |
+| `fusenet-cli`'s `tests/serve_ui_indexers.rs` | The list and its health, a hold and Test, a refused key, adding by address and from a preset (the file differs by one table, live at once), ids never reused, an edit that keeps the key and applies at once, a private address and its warning, a key from the environment, off and on, every sentence of what is wrong and that nothing was written, an indexer that is not there, the token on every button, hostile names and a valid file, no key in any answer |
+| `fusenet-cli`'s `tests/serve_ui_browser.rs` | Hostile titles from an indexer as text in the DOM, and a grab from the browser to Completed; the Indexers page testing itself, adding, editing (a refusal in the notice), switching and deleting |
+| unit tests | `form.rs` (every way a query is wrong), the markup of both pages and their escaping, `indexer_edit.rs` (every change, on a file with comments and an inline list), `store/marks.rs` (which job stands for a release) |
 
 ### The numbers of the UI
 

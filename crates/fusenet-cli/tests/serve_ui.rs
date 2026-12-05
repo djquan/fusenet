@@ -325,8 +325,6 @@ async fn the_pages_that_other_lanes_build_say_so_and_the_nav_reaches_them() {
     let serve = Serve::start("ui-stubs", with_password("")).await;
     let session = sign_in(&serve).await;
     for (path, name) in [
-        ("/search", "Search"),
-        ("/indexers", "Indexers"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),
     ] {

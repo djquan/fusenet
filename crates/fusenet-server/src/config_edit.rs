@@ -233,11 +233,20 @@ fn set_download(document: &mut DocumentMut, key: &str, new: Option<Value>) {
 /// turned into tables so that it can be edited in place. With `create` false a file with no
 /// category has none.
 fn categories(document: &mut DocumentMut, create: bool) -> Option<&mut ArrayOfTables> {
-    if !create && !document.contains_key("category") {
+    array_of_tables(document, "category", create)
+}
+
+/// The file's `[[key]]` tables, as [`categories`] has them for `[[category]]`.
+pub(crate) fn array_of_tables<'a>(
+    document: &'a mut DocumentMut,
+    key: &str,
+    create: bool,
+) -> Option<&'a mut ArrayOfTables> {
+    if !create && !document.contains_key(key) {
         return None;
     }
     let item = document
-        .entry("category")
+        .entry(key)
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
     if item.is_value() {
         let tables = std::mem::take(item)
@@ -299,7 +308,7 @@ fn set_category(tables: &mut ArrayOfTables, set: &CategorySet) {
 
 /// Gives `key` of `table` the value `new`. A key that is there keeps its place and the comment
 /// after its value; one that is not is added after the others.
-fn put(table: &mut dyn TableLike, key: &str, mut new: Value) {
+pub(crate) fn put(table: &mut dyn TableLike, key: &str, mut new: Value) {
     match table.get_mut(key) {
         Some(Item::Value(old)) => {
             *new.decor_mut() = old.decor().clone();

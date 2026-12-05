@@ -28,7 +28,7 @@ use fusenet_newznab::Item;
 
 pub use caps::union_caps;
 pub use feed::AggregateCall;
-pub use find::{Found, Scope, Search};
+pub use find::{Found, Scope, Search, Searched};
 pub use fold::{fold, normalized, same_post};
 pub use merge::{Lane, MAX_FETCHED, MAX_PAGES, Merged};
 pub use route::route;

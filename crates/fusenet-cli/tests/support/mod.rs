@@ -12,6 +12,7 @@ pub mod fleet;
 pub mod indexers;
 pub mod job_edit;
 pub mod json;
+pub mod markup;
 pub mod origin;
 pub mod prowlarr;
 pub mod sab;
