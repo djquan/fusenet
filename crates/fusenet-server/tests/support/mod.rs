@@ -7,5 +7,6 @@ pub mod corpus;
 pub mod curl;
 pub mod fixtures;
 pub mod mutate;
+pub mod net;
 pub mod rawhttp;
 pub mod shape;

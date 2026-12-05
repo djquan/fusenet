@@ -1,0 +1,4 @@
+//! The HTTP side of `fusenet serve`: the accept loop that bounds connections, and the router
+//! that turns a request into a family of handlers.
+
+pub mod accept;
