@@ -4,7 +4,8 @@ use super::StoreError;
 
 /// A key of the `meta` table. Each value is bytes; the format is per key.
 ///
-/// `LinkSecret` is 32 raw bytes. `SetupTokenHash` is the hash's raw bytes. Every other value is
+/// `LinkSecret` is 32 raw bytes. `SetupTokenHash` and `CredentialsDigest` are 32 raw bytes of a
+/// SHA-256. Every other value is
 /// UTF-8 text: `CleanExit` is `0` or `1`, `HistoryCounter` and `PauseUntil` are decimal numbers,
 /// `BootId` is the kernel's boot id, and `PauseReasons`, `IndexerIdsUsed` are JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +28,10 @@ pub enum MetaKey {
     IndexerIdsUsed,
     /// Set once the default categories were written for this data directory.
     CategoriesSeeded,
+    /// A digest of the API keys and the password hash as the last run saw them. When the next
+    /// start finds another, a key or the password was changed while the server was stopped, and
+    /// every session ends.
+    CredentialsDigest,
 }
 
 impl MetaKey {
@@ -42,6 +47,7 @@ impl MetaKey {
             Self::SetupTokenHash => "setup_token_hash",
             Self::IndexerIdsUsed => "indexer_ids_used",
             Self::CategoriesSeeded => "categories_seeded",
+            Self::CredentialsDigest => "credentials_digest",
         }
     }
 }

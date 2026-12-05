@@ -3,8 +3,10 @@
 
 #[macro_use]
 mod crash;
+pub mod config_writer;
 pub mod domain;
 pub mod http;
 pub mod logging;
 pub mod redact;
+pub mod settings;
 pub mod store;
