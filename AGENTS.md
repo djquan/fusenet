@@ -1,0 +1,150 @@
+# Working in fusenet
+
+This file is the working agreement for anyone who changes this repository, coding agents and people alike. `CLAUDE.md` imports it, so Claude Code reads the same rules. Each rule names the file or the commit it comes from. When a rule and the code disagree, the code wins: fix this file in the same change.
+
+## Layout
+
+The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a separate Cargo project that the workspace excludes.
+
+| Crate | Owns | Does not own |
+| --- | --- | --- |
+| `fusenet` | The engine: config, job queue, scheduler, connections, writer, resume journal, PAR2 and RAR post-processing, events, report | Any terminal output, the config file format |
+| `fusenet-cli` | The `fusenet` binary: argument parsing, the TOML config file, text and `--json` output, exit codes | Download logic. It calls the engine only |
+| `fusenet-nzb` | NZB parsing into an owned model. No IO | Deciding what to download |
+| `fusenet-yenc` | yEnc decode, fused with NNTP dot-unstuffing and the terminator, and the encoder. No IO | Sockets |
+| `fusenet-nntp` | The async NNTP client: connect, TLS, login, `BODY` streamed into a sink, pipelining | Retries, failover, server choice. The engine does those |
+| `fusenet-par2` | PAR2 scan, verify, rename by hash, repair. Sync and CPU-bound | Fetching recovery volumes |
+| `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
+| `fusenet-testserver` | A real NNTP server with fault injection, for tests and benchmarks. `publish = false` | Anything a user runs |
+
+`fusenet-cli` depends on `fusenet`, which depends on the five protocol and format crates. `fusenet-testserver` depends on `fusenet-yenc` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
+
+Other top-level directories:
+
+| Path | What it holds |
+| --- | --- |
+| `fixtures/` | Checked-in test inputs, one directory per case, with provenance in `fixtures/README.md` |
+| `fuzz/` | cargo-fuzz targets. `fuzz/README.md` has each target's command, seeds and last long run |
+| `bench/run.py` | The benchmark suite against SABnzbd and NZBGet. `docs/benchmarks.md` has its results |
+| `scripts/ci-local/run.sh` | Runs the CI jobs the way the GitHub runner does |
+| `docs/` | `benchmarks.md`, and `web-server/`, the plan for a server that is not built yet |
+| `.claude/skills/` | Project skills: `verify`, `par2-gf`, `yenc-roundtrip` |
+
+Comments that cite `PLAN 7.4` or `PLAN.md` refer to the original build plan. That file is not in this repository or its history.
+
+## Toolchain
+
+- `rust-toolchain.toml` pins Rust 1.100.1 with `rustfmt` and `clippy`. `Cargo.toml` sets edition 2024 and `rust-version = "1.100"`.
+- A tool manager can shadow the pin. mise, for example, sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Run `rustup show active-toolchain` and check that it prints `1.100.1` before you trust a build.
+- Nightly Rust is for the fuzz targets only (`cargo +nightly fuzz`). The formal checks need Kani (`cargo kani`); the `par2-gf` and `yenc-roundtrip` skills say how to run them.
+- The dev profile builds dependencies and `fusenet-rar` at `opt-level = 2`, because the RAR and crypto tests take minutes unoptimised (`Cargo.toml`). Overflow checks and debug assertions stay on.
+
+## Code rules
+
+- `[workspace.lints]` denies `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used` and `clippy::panic`. Every crate sets `[lints] workspace = true`. Return an error instead.
+- `clippy.toml` allows `unwrap`, `expect` and `panic` inside `#[test]` code. Integration tests, benches and examples outside that scope put `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` at the top of the file. Library code never does, apart from the hidden `fuzzing` modules.
+- `fusenet` has `#![deny(missing_docs)]`: every public item has a doc comment.
+- The `fuzzing` features of `fusenet`, `fusenet-par2` and `fusenet-rar` expose internals to `fuzz/` and to tests (`src/fuzzing.rs`, `#[doc(hidden)]`). They are not a supported API.
+- Libraries return `thiserror` errors. Only `fusenet-cli` uses `anyhow`.
+- Input from an NZB, a server, a PAR2 file or a RAR archive is hostile. Check a length against the real input before you allocate for it. Turn an outside name into a path only through `crates/fusenet/src/names.rs` (engine) or `EntryPath` (`crates/fusenet-rar/src/path.rs`).
+- The Rust examples in the `README.md` of `fusenet`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
+- Every failure message the CLI prints is pinned in `crates/fusenet-cli/tests/messages.txt`. After a deliberate change, run the test with `FUSENET_BLESS=1` and review the diff of that file (`crates/fusenet-cli/src/messages.rs`).
+
+### The one exception: SIMD kernels
+
+`unsafe` is allowed in three modules, and nowhere else:
+
+| Module | Allowed by | Oracle | Held to it by |
+| --- | --- | --- | --- |
+| `crates/fusenet-par2/src/gf/kernel.rs` (NEON, SSSE3, AVX2, GFNI) | `#![allow(unsafe_code)]` in the file | scalar `gf::mul_acc` | the tests at the end of `kernel.rs`, the `gf_kernels` fuzz target, the `par2-gf` skill |
+| `crates/fusenet-par2/src/md5_lanes/kernel.rs` (8 lanes on the SSE2 or NEON baseline, 16 on AVX2, 32 on AVX-512) | `#![allow(unsafe_code)]` in the file | the `md-5` crate | the tests in `md5_lanes.rs` and `kernel.rs`, the `par2_scan` fuzz target (the scan hashes recovery packets in lanes) |
+| `crates/fusenet-yenc/src/decode/simd.rs` with `simd/x86.rs` and `simd/neon.rs` | `#[allow(unsafe_code)] mod simd;` in `decode.rs` | `Kernel::Scalar` | `crates/fusenet-yenc/tests/kernels.rs`, the `yenc_decode` fuzz target |
+
+A new kernel follows the same pattern: the allow on the kernel module only, runtime feature detection before any call into code compiled for a feature, and a differential test plus a fuzz target against the scalar oracle.
+
+## Tests
+
+- Write unit tests or real end-to-end tests. Do not mock. A test that needs a server starts `fusenet-testserver`, a real NNTP server on a real socket, with its `Faults` for failure cases. Tests read real files from `fixtures/`, made by the real tools.
+- A behaviour change lands as two commits: first `Tests: ...`, which fails without the change, then the change. For example, `e96378d` then `959b20c`, and `5a7b6ae` then `a5c3fb1`.
+- A test must not depend on the machine's CPU count or speed. The fixes merged in `2fe58a0` made two tests pass on the 4-CPU CI runner.
+- Kernel tests run every kernel that `is_supported()` on the machine and skip the rest without failing. A pass on a CPU without AVX-512 or GFNI says nothing about those kernels. The GitHub runner has neither.
+
+| To run | Command |
+| --- | --- |
+| Everything CI runs | `cargo test --workspace` |
+| One crate | `cargo test -p fusenet-nzb` |
+| README examples | `cargo test --doc` |
+| CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
+
+`scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a fresh target directory and `TMPDIR` on disk under `~/fusenet-ci-local`. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests.
+
+Five tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`.
+
+## Project skills
+
+| Skill | Use it when |
+| --- | --- |
+| `.claude/skills/verify` | A change touches `fusenet-cli`, the engine's download or post-processing path, config, exit codes, `--json` events, TLS or interrupts, or you claim something about what `fusenet` does. It drives the real binary against a standalone test server and records proof under `target/verify-evidence/`. `features/README.md` lists what it covers and what it does not. |
+| `.claude/skills/par2-gf` | A change touches `crates/fusenet-par2/src/gf.rs`, `gf/kernel.rs` or the Kani harnesses in `gf/proofs.rs` |
+| `.claude/skills/yenc-roundtrip` | A change touches `crates/fusenet-yenc/src/encode.rs`, `decode.rs`, `header.rs`, `crc.rs` or the Kani harnesses in `decode/proofs.rs` |
+
+## Fuzzing
+
+`fuzz/` has nine targets: `nzb_parse`, `yenc_decode`, `nntp_response`, `par2_scan`, `gf_kernels`, `rar_open`, `rar4_unpack`, `rar5_unpack` and `journal_replay`. `fuzz/README.md` gives each one's command, corpus seeding and `-max_len`. A crash found by fuzzing gets a regression test in the crate, as the `rar4_unpack` PPMd crash got `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. Record a long run in the README's "Last long run" table.
+
+## Fixtures
+
+`fixtures/README.md` is the rule: every case directory has a row with what it exercises, the exact command that made it, and the tool and version. Do not check in a fixture without that row. Cases live in `fixtures/<crate suffix>/<case-name>/`; `fixtures/e2e/` serves the engine's post-processing tests and the `verify` skill.
+
+## Benchmarks
+
+- Criterion benches live in each crate's `benches/`: `download` (`fusenet`), `body` (`fusenet-nntp`), `decode` (`fusenet-yenc`), `gf`, `verify` and `repair` (`fusenet-par2`), and `unpack5` (`fusenet-rar`). CI compiles them with `cargo bench --workspace --no-run`.
+- The whole-job suite is `python3 -I bench/run.py suite`. `docs/benchmarks.md` says what it needs, what it runs, and holds the results. Large files go under `~/fusenet-bench/`, never into the repository.
+- Report a number only with the discipline `docs/benchmarks.md` follows:
+  - Run the old and the new build interleaved in the same session (`--base-rev REV`).
+  - Use at least 5 runs and give the median with the range.
+  - Call a difference real only when the ranges do not overlap (`bench/run.py diff` says "ranges apart").
+  - Record the load and the clock state.
+  - Name what limits the number, and label each claim measured or inferred.
+- A commit that records measurements starts with `Benchmarks:`.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every push and pull request, on `ubuntu-latest` only (`67e7f9a`):
+
+| Job | Runs |
+| --- | --- |
+| `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
+| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` |
+| `test` | `cargo test --workspace` |
+| `bench` | `cargo bench --workspace --no-run` |
+| `fuzz` | `cargo +nightly fuzz build` |
+
+## Commits
+
+Read `git log` before you write one. A subject is a plain sentence that says what the code does now, in the present tense:
+
+- `The async runtime runs at most four threads`
+- `Tests: an article that lands crowded while the job stops is fetched again by the rerun`
+- `Benchmarks: small repairs are a third faster than at 2db14ef, ...`
+- `Docs: web server plan v3, the hand-off version: ...`
+- `Merge perf-small-repair: small repairs solve in wide stripes, ...`
+
+The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `verify` skill). Do not use conventional-commit prefixes such as `feat:` or `fix:`. The body explains why and gives the evidence, measurements included.
+
+## Dependencies
+
+- A new crate needs the operator's sign-off before it lands. The web server plan applies the same gate ([Dependency sign-off](docs/web-server/plan.md#dependency-sign-off)).
+- Declare every dependency once in `[workspace.dependencies]` with `default-features = false` and only the features in use. Crates refer to it with `name.workspace = true`.
+
+## Docs map
+
+| Document | What it is |
+| --- | --- |
+| [`README.md`](README.md) | What fusenet is, how to build it, the quick start |
+| `crates/*/README.md` | Each crate: scope, entry points, tests, safety |
+| [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
+| [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Not implemented. `spikes.md`, `research/` and `reviews/` are its evidence |
+| [`fixtures/README.md`](fixtures/README.md) | Every fixture's provenance and how to regenerate it |
+| [`fuzz/README.md`](fuzz/README.md) | Fuzz targets, seeds and the last long run |
+| [`.claude/skills/verify/features/README.md`](.claude/skills/verify/features/README.md) | What the CLI does today, feature by feature, with the journey that proves it |

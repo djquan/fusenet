@@ -1,0 +1,91 @@
+# fusenet-cli
+
+The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusenet`](../fusenet/README.md) engine, and reports what happens as text or as JSON lines. It holds no download logic of its own. The [top-level README](../../README.md) has the quick start; this page is the reference.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `fusenet download <FILE>` | Downloads the post, verifies and repairs it with PAR2, and unpacks its RAR sets into `<output>/<job name>/` |
+| `fusenet inspect <FILE>` | Prints the NZB's files, sizes, PAR2 blocks, groups and warnings. It does not connect to anything |
+| `fusenet config check` | Connects and logs in to each configured server and says what each answered. Exits 0 when every server can be used, 3 when one cannot |
+
+`-v` logs what the engine does to stderr: once for info, twice for debug, three times for trace. `--help` on any command lists its flags.
+
+### `fusenet download` flags
+
+| Flag | Effect |
+| --- | --- |
+| `-o, --output <DIR>` | The directory the job's own directory is made in. Default: the current directory |
+| `--password <PW>` | The archive password. The NZB's `password` metas, then a `{{password}}` in its file name, are tried after it |
+| `--config <FILE>` | The config file to read instead of the default |
+| `--no-unpack` | Verify and repair, but leave archives packed |
+| `--download-only` | Fetch every file, PAR2 recovery volumes included, and stop. Nothing is verified, repaired or unpacked |
+| `--no-direct-unpack` | Unpack only after the download, not while the last volumes arrive |
+| `--keep` | Keep the PAR2 files and the unpacked archive volumes in the output |
+| `--rate <RATE>` | Limit the download speed, for example `50MB/s`. Overrides `rate_limit` |
+| `--json` | Print one JSON event per line on stdout instead of a progress bar |
+
+`--no-unpack` and `--download-only` cannot be used together. The job name comes from the NZB's `title` meta, then from the NZB's file name without `.nzb` and without a `{{password}}`.
+
+## Config file
+
+The default path is `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set. `--config` overrides it. An unknown key is an error, so a typo cannot turn a setting off without a word. The parser is `crates/fusenet-cli/src/config.rs`.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `work_dir` | `$XDG_STATE_HOME/fusenet/work`, else `~/.local/state/fusenet/work` | Where jobs in progress live, one directory each. `~` means the home directory |
+| `rate_limit` | none | Download speed limit, counted in bytes read from the servers |
+| `[[server]]` | at least one, at most 16 | One table per news server |
+| `host` | required | DNS name or IP address. With TLS, also the name the certificate must match |
+| `port` | 563 with TLS, 119 without | |
+| `tls` | `true` | Implicit TLS. STARTTLS is not supported |
+| `username` | none | Needs `password` or `password_env` |
+| `password` | none | A quoted string. If the file holds one and other users can read it, fusenet warns you to `chmod 600` it |
+| `password_env` | none | The name of an environment variable that holds the password. Set `password` or `password_env`, not both |
+| `connections` | 10 | Connections to open to this server. At least 1 |
+| `priority` | 0 | 0 is a primary server. A server with a higher number is asked only for articles that every server with a lower number lacks, or when those servers cannot be reached. Servers with the same number share the work |
+| `pipeline_depth` | 1 | `BODY` requests in flight per connection, 1 to 64. Raise it for a distant server |
+| `ca_file` | the platform's trusted roots | A PEM file of CA certificates that replaces the platform's roots for this server. A relative path is relative to the config file. Needs `tls = true` |
+
+Rates are written like `50MB/s`, `1.5 MiB/s`, `800k` or `1000000`. KB, MB and GB are powers of 1000; KiB, MiB and GiB are powers of 1024. A bare number is bytes per second. A lowercase `b` means bits and is refused with the rate in bytes, because `100Mbps` read as bytes would be 8 times the rate you meant.
+
+## JSON events
+
+With `--json`, `fusenet download` prints one JSON object per line on stdout, and anything meant for a person goes to stderr. Each object's `event` field is one of:
+
+`job`, `state`, `resumed`, `warning`, `server_unavailable`, `segment_missing`, `file_renamed`, `direct_unpack_started`, `direct_unpack_discarded`, `repair_planned`, `progress`, and last, exactly one `completed` or `failed`.
+
+A `state` event has `from` and `to`. A `progress` event carries `stage_fraction` while verifying, repairing or extracting runs. `failed` has `error` (a machine-readable name), `message`, an optional `hint`, and `exit_code`, which is the process's exit status. `fusenet config check --json` prints one `server` event per server, then one `checked` event.
+
+The event names are in `crates/fusenet-cli/src/download.rs` and `crates/fusenet-cli/src/check.rs`. [`json-and-exit-codes.md`](../../.claude/skills/verify/features/json-and-exit-codes.md) shows real event streams.
+
+## Exit codes
+
+From `crates/fusenet-cli/src/exit.rs`:
+
+| Code | `error` in `failed` | Meaning |
+| --- | --- | --- |
+| 0 | | The job completed. With `--no-unpack` or the default mode, the files verify, whatever had to be repaired |
+| 1 | `internal` | A bug in fusenet. Run again with `-vv` and report the output |
+| 2 | `usage`, `config`, `invalid_nzb`, `nothing_to_download`, `output_exists`, `work_dir_mismatch`, `work_dir_in_use` | Bad arguments, a bad config file or NZB, or an output directory that is not empty. fusenet never overwrites |
+| 3 | `server_failure` | No server could be used: unreachable, login refused, TLS failed. `config check` also exits 3 when a server is unusable |
+| 4 | `incomplete`, `damaged`, `unrepairable`, `repair_failed`, `extract_failed` | Articles are missing and PAR2 cannot cover them, or repair or extraction failed. The files stay in the work directory. With `--download-only`, a job that lacks segments still writes its files and ends with `completed` and exit 4 |
+| 5 | `password_required`, `wrong_password` | The archive needs a password, or none of the passwords tried worked |
+| 6 | `unsupported_archive` | The RAR set uses something fusenet cannot unpack, such as a symbolic link or RAR 4 encryption |
+| 7 | `io`, `disk_full` | A file system error, or not enough free space for the job |
+| 130 | `interrupted` | Ctrl-C. Run the same command again to resume |
+
+Every failure message, with its exit code and hint, is pinned in [`tests/messages.txt`](tests/messages.txt).
+
+## Tests
+
+The tests in `tests/` run the real `fusenet` binary as a child process against `fusenet-testserver`, with outputs compared by SHA-256:
+
+- `dod.rs` covers the project's nine definition-of-done items, one test or more each, with the post-processing fixtures in `fixtures/e2e/`.
+- `exit_codes.rs`, `config_check.rs`, `download.rs`, `failover.rs`, `resume.rs`, `direct.rs`, `passthrough.rs` and `inspect.rs` cover one area each. `scale.rs` runs a large synthetic post and an NZB of 200,000 segments.
+- `soak.rs` runs ugly NZBs with seeded faults and checks that no run panics and every failure ends well. A subset runs by default. The full soak is `#[ignore]`d: `cargo test -p fusenet-cli --test soak -- --ignored --nocapture soak_full`.
+- `memory.rs` downloads gigabytes and is `#[ignore]`d.
+- `src/messages.rs` renders every failure message and compares it with `tests/messages.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change.
+
+Run them with `cargo test -p fusenet-cli`. The [`verify`](../../.claude/skills/verify/SKILL.md) skill drives the same binary from the shell and keeps the evidence.
