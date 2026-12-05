@@ -1903,3 +1903,172 @@ async fn files_answers_while_the_job_verifies_and_repairs() {
         sha256(&post.payload)
     );
 }
+
+// The server list: a submitted job keeps the list it was submitted with, the next one takes
+// the list set since, and a server can be tried before it is in any list.
+
+fn plain_server(server: &TestServer) -> ServerConfig {
+    let mut config = ServerConfig::new("127.0.0.1", server.addr().port());
+    config.tls = TlsMode::None;
+    config.credentials = Some(Credentials::new(USER, PASSWORD));
+    config.max_connections = 2;
+    config
+}
+
+fn ports(servers: &[ServerConfig]) -> Vec<u16> {
+    servers.iter().map(|server| server.port).collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_keeps_the_servers_it_was_submitted_with_and_the_next_job_uses_the_new_ones() {
+    let source = big_source();
+    let start = |faults: Faults| {
+        TestServer::start(ServerSetup {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            faults,
+            ..ServerSetup::new(source.clone())
+        })
+    };
+    let (old, new) = (start(slow()).await.unwrap(), start(slow()).await.unwrap());
+    let scratch = Scratch::new("servers");
+    let engine = Engine::new(Config::new(vec![plain_server(&old)], scratch.work())).unwrap();
+    let nzb = source.nzb("news.test").into_bytes();
+    let first = engine
+        .submit(nzb.clone(), job_options(&scratch))
+        .await
+        .unwrap();
+    assert_eq!(ports(first.servers()), [old.addr().port()]);
+    let progress = first.progress();
+    until("the first job's bytes", || progress.borrow().bytes_done > 0).await;
+
+    engine.set_servers(vec![plain_server(&new)]).unwrap();
+    let checks = engine.check_servers().await;
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].outcome, Ok(()));
+    assert_eq!(new.stats().total_bodies(), 0, "a check fetches nothing");
+    assert_eq!(
+        new.stats().connections_opened,
+        1,
+        "the check logged in to the new list"
+    );
+    assert_eq!(ports(first.servers()), [old.addr().port()]);
+
+    let second = engine
+        .submit(
+            variant(&nzb, "second"),
+            fusenet::JobOptions {
+                name: Some("second".into()),
+                ..job_options(&scratch)
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ports(second.servers()), [new.addr().port()]);
+    old.set_faults(Faults::default());
+    new.set_faults(Faults::default());
+    let report = patiently(first.wait()).await.unwrap();
+    assert_eq!(report.servers.len(), 1);
+    let asked_old = old.stats().total_bodies();
+    assert_eq!(
+        asked_old, 30,
+        "the first job ran on the list it was submitted with"
+    );
+    assert_eq!(
+        new.stats().total_bodies(),
+        0,
+        "and nothing of it came from the new one"
+    );
+    patiently(second.wait()).await.unwrap();
+    assert_eq!(old.stats().total_bodies(), asked_old);
+    assert_eq!(
+        new.stats().total_bodies(),
+        30,
+        "the second job ran on the new list"
+    );
+    assert_eq!(
+        sha256_file(&scratch.out().join("second/a.bin")),
+        source.expected_sha256(0).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_server_list_the_engine_cannot_use_is_refused_and_the_old_one_stays() {
+    let source = files_source(&[("a.bin", 200_000)], 100_000);
+    let server = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerSetup::new(source.clone())
+    })
+    .await
+    .unwrap();
+    let scratch = Scratch::new("servers-refused");
+    let engine = Engine::new(Config::new(vec![plain_server(&server)], scratch.work())).unwrap();
+    assert_eq!(engine.set_servers(Vec::new()), Err(ConfigError::NoServers));
+    let mut closed = plain_server(&server);
+    closed.max_connections = 0;
+    assert_eq!(
+        engine.set_servers(vec![plain_server(&server), closed]),
+        Err(ConfigError::NoConnections {
+            server: ServerId::new(1)
+        })
+    );
+    let mut nameless = plain_server(&server);
+    nameless.host = String::new();
+    assert_eq!(
+        engine.set_servers(vec![nameless]),
+        Err(ConfigError::NoHost {
+            server: ServerId::new(0)
+        })
+    );
+    let handle = engine
+        .submit(source.nzb("x").into_bytes(), job_options(&scratch))
+        .await
+        .unwrap();
+    assert_eq!(ports(handle.servers()), [server.addr().port()]);
+    patiently(handle.wait()).await.unwrap();
+}
+
+#[tokio::test]
+async fn check_server_logs_in_to_a_server_no_engine_uses() {
+    let source = files_source(&[("a.bin", 1_000)], 100_000);
+    let server = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerSetup::new(source.clone())
+    })
+    .await
+    .unwrap();
+    let tuning = Tuning::default();
+
+    let good = fusenet::check_server(&plain_server(&server), &tuning)
+        .await
+        .unwrap();
+    assert_eq!(good.outcome, Ok(()));
+    assert_eq!(server.stats().auth_successes, 1);
+    assert_eq!(server.stats().total_bodies(), 0);
+
+    let mut wrong = plain_server(&server);
+    wrong.credentials = Some(Credentials::new(USER, "wrong"));
+    let refused = fusenet::check_server(&wrong, &tuning).await.unwrap();
+    assert!(
+        matches!(refused.outcome, Err(ServerFailure::AuthFailed(_))),
+        "{refused:?}"
+    );
+
+    let gone = TestServer::start(ServerSetup::new(source)).await.unwrap();
+    let mut nobody = plain_server(&gone);
+    gone.shutdown().await;
+    nobody.credentials = None;
+    let unreachable = fusenet::check_server(&nobody, &tuning).await.unwrap();
+    assert!(
+        matches!(unreachable.outcome, Err(ServerFailure::Unreachable(_))),
+        "{unreachable:?}"
+    );
+
+    let mut nameless = plain_server(&server);
+    nameless.host = " ".into();
+    assert_eq!(
+        fusenet::check_server(&nameless, &tuning).await.unwrap_err(),
+        ConfigError::NoHost {
+            server: ServerId::new(0)
+        }
+    );
+}
