@@ -12,6 +12,8 @@
 //! a sync is a sync. M5 adds the planner of deobfuscation and permissions; the seam is [`plan`],
 //! which today plans no rename.
 
+pub mod deobfuscate;
+
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;

@@ -21,7 +21,7 @@ use std::time::Duration;
 use common::{TempDir, nzo, rerun_as_child};
 use dispatch_kit::*;
 use fusenet_server::dispatch::Files;
-use fusenet_server::domain::{JobRow, Outcome, Phase, PostInput, QueueState, Rename};
+use fusenet_server::domain::{JobRow, Outcome, Phase, PostInput, PostStep, QueueState, Rename};
 use fusenet_server::store::{DataDirLock, MetaKey, Removal, Store};
 use fusenet_testserver::Faults;
 
@@ -33,6 +33,12 @@ const BOOT: &str = "FUSENET_TEST_BOOT";
 const FIRST: &str = "FUSENET_TEST_FIRST";
 
 const SIGABRT: i32 = 6;
+
+const OBFUSCATED: [(&str, usize); 3] = [
+    ("9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.mkv", 200_000),
+    ("9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.srt", 3_000),
+    ("readme.nfo", 500),
+];
 
 fn setup(scenario: &str, boot: &'static str, first: bool) -> Setup {
     match scenario {
@@ -48,6 +54,10 @@ fn setup(scenario: &str, boot: &'static str, first: bool) -> Setup {
             },
             boot,
             ..Setup::new(&[("a.bin", 400_000)])
+        },
+        "obfuscated" => Setup {
+            boot,
+            ..Setup::new(&OBFUSCATED)
         },
         _ => Setup {
             boot,
@@ -120,8 +130,11 @@ async fn crash_child() {
                 rig.completed(&nzo(1)).await;
             }
         }
-        "job" | "power" | "moving" => {
-            if first && scenario != "moving" {
+        "job" | "power" | "moving" | "obfuscated" => {
+            if first && scenario == "obfuscated" {
+                rig.add_nzb(1, rig.source.nzb("news.test").into_bytes(), |_| {})
+                    .await;
+            } else if first && scenario != "moving" {
                 rig.add(1, 0).await;
             }
             if scenario == "power" && first {
@@ -420,6 +433,58 @@ async fn a_crash_between_two_renames_leaves_one_made_and_the_start_makes_the_oth
     assert_eq!(std::fs::read(folder.join("first.bin")).unwrap(), b"one");
     assert_eq!(std::fs::read(folder.join("second.bin")).unwrap(), b"two");
     assert!(!folder.join("two.bin").exists());
+}
+
+#[tokio::test]
+async fn a_crash_between_the_renames_of_a_deobfuscation_leaves_the_whole_plan_stored_and_the_start_makes_the_rest()
+ {
+    let scene = Scene::new("mid_rename_deobfuscation");
+    died_at(
+        &scene.child("obfuscated", "boot-1", true, Some("mid_rename")),
+        "mid_rename",
+    );
+    let folder = scene.folder();
+    let row = row_of(&scene).await.unwrap();
+    let Phase::Queued {
+        state: QueueState::Active {
+            post: Some(PostStep::Moving(input)),
+        },
+        ..
+    } = &row.phase
+    else {
+        panic!("the row is in its server step: {row:?}");
+    };
+    let planned: Vec<(PathBuf, PathBuf)> = input
+        .renames
+        .iter()
+        .map(|rename| (rename.from.clone(), rename.to.clone()))
+        .collect();
+    assert_eq!(
+        planned,
+        [
+            (folder.join(OBFUSCATED[0].0), folder.join("Job.1.mkv")),
+            (folder.join(OBFUSCATED[1].0), folder.join("Job.1.srt")),
+        ],
+        "the stored input has every rename, though only the first was made"
+    );
+    assert_eq!(input.files.len(), 3);
+    assert!(folder.join("Job.1.mkv").is_file() && !folder.join(OBFUSCATED[0].0).exists());
+    assert!(folder.join(OBFUSCATED[1].0).is_file() && !folder.join("Job.1.srt").exists());
+
+    lived(
+        &scene.child("obfuscated", "boot-1", false, None),
+        "the start after it",
+    );
+    let row = row_of(&scene).await.unwrap();
+    assert_eq!(row.nzo_id, nzo(1), "the same id");
+    assert!(completed(&row), "{row:?}");
+    let all = source(&OBFUSCATED, 50_000);
+    for (name, file) in [("Job.1.mkv", 0), ("Job.1.srt", 1), ("readme.nfo", 2)] {
+        let bytes = std::fs::read(folder.join(name)).unwrap();
+        assert_eq!(sha256(&bytes), all.expected_sha256(file).unwrap(), "{name}");
+    }
+    assert!(!folder.join(OBFUSCATED[0].0).exists() && !folder.join(OBFUSCATED[1].0).exists());
+    assert_eq!(scene.work_dirs(), 0);
 }
 
 #[tokio::test]
