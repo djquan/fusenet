@@ -51,6 +51,7 @@ pub(super) fn migrate(
 /// A consistent copy of the database, synced to disk before the migration changes anything.
 fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, StoreError> {
     files::create_dir_private(dir)?;
+    files::restrict(dir, 0o700)?;
     let path = dir.join(format!("fusenet-v{version}-{}.db", Timestamp::now().secs()));
     files::create_new_private(&path)?;
     let target = path.to_str().ok_or_else(|| {
