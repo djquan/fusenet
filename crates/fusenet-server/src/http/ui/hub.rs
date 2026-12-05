@@ -16,6 +16,9 @@
 //! encoded once. A stream that falls behind sees only the newest frame, finds that it is not the
 //! one after the frame it has, and is sent the whole state: nothing is queued per client.
 //!
+//! The history counter rides along: it is read when the rows are, and a change of it is a frame, so
+//! that a stream of the History page is told (`QueueState::history`, `events::Feed`).
+//!
 //! Nothing runs while nobody watches. The tick does nothing with no stream connected, and the
 //! rows are read again only when a commit has changed a row of `job` since the last read (what the
 //! servers sent, a warning or a session do not count), so a queue that sits still costs a
@@ -63,6 +66,8 @@ pub struct Frame {
 
 struct Builder {
     rows: Vec<JobRow>,
+    /// How many times history had changed when `rows` was read.
+    history: u64,
     pause: PauseState,
     /// How many changes of job rows the store had counted when `rows` was read, or `None` before
     /// the first read.
@@ -161,6 +166,7 @@ impl Hub {
             stop,
             builder: Mutex::new(Builder {
                 rows: Vec::new(),
+                history: 0,
                 pause: PauseState::running(),
                 read_at: None,
             }),
@@ -210,6 +216,14 @@ impl Hub {
                     tracing::warn!(%error, "the queue could not be read: the page keeps what it had");
                 }
             }
+            // Every move that changes history changes a row of `job` in the same commit, so this
+            // read is needed only when the rows were read again.
+            match shared.store.history_counter().await {
+                Ok(counter) => builder.history = counter,
+                Err(error) => {
+                    tracing::warn!(%error, "history's counter could not be read: the page keeps what it had");
+                }
+            }
         }
         match shared.store.pause_state().await {
             Ok(pause) => builder.pause = pause,
@@ -228,6 +242,7 @@ impl Hub {
             engine: shared.live.engine().get().is_some(),
             free,
             limit: limit_of(&snapshot.settings),
+            history: builder.history,
         });
         let latest = self.latest();
         if *latest.state == state {

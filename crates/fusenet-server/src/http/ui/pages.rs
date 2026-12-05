@@ -12,6 +12,8 @@ use super::chrome::{Chrome, Nav};
 pub enum Page {
     /// The queue, which is also the home page.
     Queue,
+    /// The finished jobs.
+    History,
     /// A page that another lane builds: its section, its name and what it is for.
     Stub(Stub),
     /// A path of row 15 that is no page.
@@ -87,10 +89,7 @@ pub fn of(path: &str) -> Page {
     };
     match path {
         "/" | "/queue" => Page::Queue,
-        "/history" => stub(
-            Nav::History,
-            "Finished jobs: how each ended, its size, how long it took and where it went.",
-        ),
+        "/history" => Page::History,
         "/search" => stub(
             Nav::Search,
             "Search every indexer at once and grab a release.",
@@ -136,7 +135,7 @@ mod tests {
         for nav in Nav::ALL {
             let page = of(nav.path());
             match (nav, page) {
-                (Nav::Queue, Page::Queue) => {}
+                (Nav::Queue, Page::Queue) | (Nav::History, Page::History) => {}
                 (_, Page::Stub(stub)) => assert_eq!(stub.nav, nav, "{}", nav.path()),
                 (_, other) => panic!("{} is {other:?}", nav.path()),
             }

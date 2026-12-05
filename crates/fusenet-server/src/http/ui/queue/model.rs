@@ -229,6 +229,10 @@ pub struct QueueState {
     pub rows: Vec<Row>,
     pub header: Header,
     pub controls: Controls,
+    /// How many times history had changed when the rows were read. Not a part of what the queue
+    /// shows (it is not in the digest), but a change of it is a frame, so that a stream that
+    /// follows History is told.
+    pub history: u64,
 }
 
 impl QueueState {
@@ -251,6 +255,7 @@ impl QueueState {
                 limit: None,
                 has_jobs: false,
             },
+            history: 0,
         }
     }
 
@@ -288,6 +293,8 @@ pub struct Inputs<'a> {
     pub free: u64,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
+    /// How many times history had changed when the rows were read.
+    pub history: u64,
 }
 
 /// The engine's side as the SABnzbd mapping reads it, so a job has the same status in the page
@@ -428,7 +435,15 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             has_jobs: !rows.is_empty(),
         },
         rows,
+        history: inputs.history,
     }
+}
+
+/// Where a row that moved goes: after the row `after`, or first when there is none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub id: NzoId,
+    pub after: Option<NzoId>,
 }
 
 /// How to get from the state a client has to a newer one.
@@ -436,15 +451,19 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
 pub enum Structure {
     /// The same jobs in the same order, each shown the same way.
     Same,
-    /// Some rows left, some are shown differently, some joined at the end; the rest are as they
-    /// were. The numbers are positions in the new state's rows.
+    /// Some rows left, some are shown differently, some are new, some changed place; the rest
+    /// are as they were. The numbers are positions in the new state's rows.
     Edit {
         delete: Vec<NzoId>,
+        /// Rows the client has, shown differently now.
         replace: Vec<usize>,
+        /// Rows the client does not have, which it puts at the end of its list before it
+        /// places any row.
         append: Vec<usize>,
+        /// The rows that are not where the new order has them, in the order to place them: each
+        /// goes after the row that precedes it now, which is in its place by then.
+        place: Vec<Placement>,
     },
-    /// The order changed, or a row joined anywhere but the end: the whole list.
-    Whole,
 }
 
 /// What changed, as far as a client that has the old state needs to be told.
@@ -465,51 +484,125 @@ impl Delta {
     }
 }
 
-/// What turns `old` into `new` with the least markup: a list in the same order is edited row by
-/// row, jobs that left are deleted and jobs that joined at the end are appended, and any other
-/// change of order sends the list again.
-pub fn diff(old: &QueueState, new: &QueueState) -> Delta {
-    let by_id: HashMap<&NzoId, &Row> = old.rows.iter().map(|row| (&row.id, row)).collect();
-    let kept_ids: HashSet<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
-    let kept: Vec<&NzoId> = old
+/// The positions of a longest strictly increasing run of `values`, found by patience sorting in
+/// `O(n log n)`: the rows of a list that can stay where they are while the others move.
+fn longest_increasing(values: &[usize]) -> Vec<usize> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut from: Vec<Option<usize>> = vec![None; values.len()];
+    for (at, value) in values.iter().enumerate() {
+        let slot = tails.partition_point(|tail| values[*tail] < *value);
+        from[at] = slot.checked_sub(1).map(|before| tails[before]);
+        if slot == tails.len() {
+            tails.push(at);
+        } else {
+            tails[slot] = at;
+        }
+    }
+    let mut run = Vec::with_capacity(tails.len());
+    let mut at = tails.last().copied();
+    while let Some(here) = at {
+        run.push(here);
+        at = from[here];
+    }
+    run.reverse();
+    run
+}
+
+/// The placements that turn the client's list (the rows of `old` that `new` keeps, in the old
+/// order, then the rows `new` adds, in the new order) into `new`'s order. The rows of a longest
+/// run that is in the same order in both stay; each other row is placed after the row before it
+/// in `new`, which is where it must be, once the rows before it are.
+fn placements(old: &QueueState, new: &QueueState) -> Vec<Placement> {
+    let in_new: HashSet<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
+    let mut list: Vec<&NzoId> = old
         .rows
         .iter()
         .map(|row| &row.id)
-        .filter(|id| kept_ids.contains(id))
+        .filter(|id| in_new.contains(id))
         .collect();
-    let new_ids: Vec<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
-    let structure = if new_ids.starts_with(&kept) {
-        let delete: Vec<NzoId> = old
-            .rows
+    let before: HashMap<&NzoId, usize> =
+        list.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+    list.extend(
+        new.rows
             .iter()
-            .filter(|row| !kept_ids.contains(&row.id))
-            .map(|row| row.id.clone())
-            .collect();
-        let replace: Vec<usize> = new.rows[..kept.len()]
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| by_id.get(&row.id).is_some_and(|was| was.fixed != row.fixed))
-            .map(|(at, _)| at)
-            .collect();
-        let append: Vec<usize> = (kept.len()..new.rows.len()).collect();
-        if delete.is_empty() && replace.is_empty() && append.is_empty() {
+            .map(|row| &row.id)
+            .filter(|id| !before.contains_key(id)),
+    );
+    let kept: Vec<(usize, usize)> = new
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(at, row)| before.get(&row.id).map(|was| (at, *was)))
+        .collect();
+    let was: Vec<usize> = kept.iter().map(|(_, was)| *was).collect();
+    let stay: HashSet<usize> = longest_increasing(&was)
+        .into_iter()
+        .map(|at| kept[at].0)
+        .collect();
+    let mut placed = Vec::new();
+    for (at, row) in new.rows.iter().enumerate() {
+        if stay.contains(&at) {
+            continue;
+        }
+        let after = at.checked_sub(1).map(|prev| &new.rows[prev].id);
+        let Some(now) = list.iter().position(|id| **id == row.id) else {
+            continue;
+        };
+        let follows = now.checked_sub(1).map(|prev| list[prev]);
+        if follows == after {
+            continue;
+        }
+        let moved = list.remove(now);
+        let to = after.map_or(0, |after| {
+            list.iter().position(|id| *id == after).map_or(0, |p| p + 1)
+        });
+        list.insert(to, moved);
+        placed.push(Placement {
+            id: row.id.clone(),
+            after: after.cloned(),
+        });
+    }
+    placed
+}
+
+/// What turns `old` into `new` with the least markup: a row that changed is sent again, a job
+/// that joined is appended, a job that left is deleted, and a job that changed place is placed
+/// after the row before it. Nothing but the rows that changed is sent, however long the queue.
+pub fn diff(old: &QueueState, new: &QueueState) -> Delta {
+    let by_id: HashMap<&NzoId, &Row> = old.rows.iter().map(|row| (&row.id, row)).collect();
+    let in_new: HashSet<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
+    let delete: Vec<NzoId> = old
+        .rows
+        .iter()
+        .filter(|row| !in_new.contains(&row.id))
+        .map(|row| row.id.clone())
+        .collect();
+    let mut replace = Vec::new();
+    let mut append = Vec::new();
+    for (at, row) in new.rows.iter().enumerate() {
+        match by_id.get(&row.id) {
+            Some(was) if was.fixed != row.fixed => replace.push(at),
+            Some(_) => {}
+            None => append.push(at),
+        }
+    }
+    let place = placements(old, new);
+    let structure =
+        if delete.is_empty() && replace.is_empty() && append.is_empty() && place.is_empty() {
             Structure::Same
         } else {
             Structure::Edit {
                 delete,
                 replace,
                 append,
+                place,
             }
-        }
-    } else {
-        Structure::Whole
-    };
+        };
     let sent: HashSet<usize> = match &structure {
         Structure::Same => HashSet::new(),
         Structure::Edit {
             replace, append, ..
         } => replace.iter().chain(append).copied().collect(),
-        Structure::Whole => (0..new.rows.len()).collect(),
     };
     let moved = new
         .rows
@@ -561,6 +654,7 @@ mod tests {
             engine,
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
+            history: 0,
         })
     }
 
@@ -659,6 +753,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: Some(1_048_576),
+            history: 0,
         });
         assert!(queue.controls.paused);
         assert_eq!(queue.controls.minutes_left, Some(15), "rounded up");
@@ -672,6 +767,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            history: 0,
         });
         assert!(!ended.controls.paused, "a pause that has run out is over");
         pause.set_disk(true);
@@ -685,6 +781,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            history: 0,
         });
         assert!(with_disk.controls.disk_paused);
     }
@@ -701,6 +798,7 @@ mod tests {
                 engine: true,
                 free,
                 limit: None,
+                history: 0,
             })
         };
         let gb = 1024u64.pow(3);
@@ -752,6 +850,19 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_history_is_a_frame_and_no_part_of_what_the_queue_shows() {
+        let old = rows_of(&[1, 2]);
+        let mut new = old.clone();
+        new.history = 5;
+        assert_ne!(old, new, "a change of history makes a frame");
+        assert_eq!(old.digest(), new.digest(), "and the markup is the same");
+        assert!(
+            diff(&old, &new).is_empty(),
+            "so that no event is sent for it"
+        );
+    }
+
+    #[test]
     fn the_same_queue_is_no_change_and_a_new_header_or_control_is_one() {
         let one = rows_of(&[1, 2, 3]);
         assert!(diff(&one, &one).is_empty());
@@ -772,7 +883,8 @@ mod tests {
             Structure::Edit {
                 delete: vec![],
                 replace: vec![],
-                append: vec![3]
+                append: vec![3],
+                place: vec![]
             }
         );
         let deleted = diff(&old, &rows_of(&[1, 3]));
@@ -781,7 +893,8 @@ mod tests {
             Structure::Edit {
                 delete: vec![id(2)],
                 replace: vec![],
-                append: vec![]
+                append: vec![],
+                place: vec![]
             }
         );
         let both = diff(&old, &rows_of(&[2, 3, 7, 8]));
@@ -790,7 +903,8 @@ mod tests {
             Structure::Edit {
                 delete: vec![id(1)],
                 replace: vec![],
-                append: vec![2, 3]
+                append: vec![2, 3],
+                place: vec![]
             }
         );
         let emptied = diff(&old, &rows_of(&[]));
@@ -799,7 +913,8 @@ mod tests {
             Structure::Edit {
                 delete: vec![id(1), id(2), id(3)],
                 replace: vec![],
-                append: vec![]
+                append: vec![],
+                place: vec![]
             }
         );
         let filled = diff(&rows_of(&[]), &old);
@@ -808,34 +923,162 @@ mod tests {
             Structure::Edit {
                 delete: vec![],
                 replace: vec![],
-                append: vec![0, 1, 2]
+                append: vec![0, 1, 2],
+                place: vec![]
             }
         );
     }
 
-    #[test]
-    fn a_reorder_and_a_job_that_joins_anywhere_but_the_end_send_the_whole_list() {
-        let old = rows_of(&[1, 2, 3]);
-        for new in [[3, 1, 2], [2, 1, 3], [1, 3, 2]] {
-            assert_eq!(
-                diff(&old, &rows_of(&new)).structure,
-                Structure::Whole,
-                "{new:?}"
-            );
+    fn place_of(old: &[u32], new: &[u32]) -> Vec<(u32, Option<u32>)> {
+        let number = |id: &NzoId| {
+            (1..100)
+                .find(|n| &shapes::nzo(*n) == id)
+                .expect("an id of the tests")
+        };
+        match diff(&rows_of(old), &rows_of(new)).structure {
+            Structure::Edit { place, .. } => place
+                .iter()
+                .map(|step| (number(&step.id), step.after.as_ref().map(number)))
+                .collect(),
+            Structure::Same => Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_row_that_changed_place_is_placed_after_the_row_before_it_and_the_others_stay() {
+        let old = [1, 2, 3, 4, 5];
+        assert_eq!(place_of(&old, &[1, 2, 3, 4, 5]), []);
+        assert_eq!(place_of(&old, &[3, 1, 2, 4, 5]), [(3, None)], "to the top");
         assert_eq!(
-            diff(&old, &rows_of(&[9, 1, 2, 3])).structure,
-            Structure::Whole
+            place_of(&old, &[1, 2, 4, 5, 3]),
+            [(3, Some(5))],
+            "to the bottom"
+        );
+        assert_eq!(place_of(&old, &[1, 4, 2, 3, 5]), [(4, Some(1))], "up two");
+        assert_eq!(
+            place_of(&old, &[2, 1, 3, 4, 5]).len(),
+            1,
+            "a swap moves one of the two"
         );
         assert_eq!(
-            diff(&old, &rows_of(&[1, 9, 2, 3])).structure,
-            Structure::Whole
+            place_of(&old, &[5, 4, 3, 2, 1]).len(),
+            4,
+            "a reversal moves all but one"
+        );
+    }
+
+    #[test]
+    fn a_job_that_joins_anywhere_but_the_end_is_appended_and_placed() {
+        let old = [1, 2, 3];
+        assert_eq!(place_of(&old, &[9, 1, 2, 3]), [(9, None)]);
+        assert_eq!(place_of(&old, &[1, 9, 2, 3]), [(9, Some(1))]);
+        assert_eq!(
+            place_of(&old, &[1, 2, 3, 9]),
+            [],
+            "at the end it needs none"
         );
         assert_eq!(
-            diff(&old, &rows_of(&[2, 1])).structure,
-            Structure::Whole,
+            place_of(&old, &[2, 1]),
+            [(2, None)],
             "a job that left and a reorder of those that stayed"
         );
+        let delta = diff(&rows_of(&old), &rows_of(&[1, 9, 2, 3]));
+        assert_eq!(
+            delta.structure,
+            Structure::Edit {
+                delete: vec![],
+                replace: vec![],
+                append: vec![1],
+                place: vec![Placement {
+                    id: id(9),
+                    after: Some(id(1))
+                }]
+            }
+        );
+    }
+
+    /// What a client does with an edit: the rows that left go, the new rows are put at the end,
+    /// and the placements are made one by one.
+    fn applied(old: &QueueState, new: &QueueState) -> Vec<NzoId> {
+        let Structure::Edit {
+            delete,
+            append,
+            place,
+            ..
+        } = diff(old, new).structure
+        else {
+            return old.rows.iter().map(|row| row.id.clone()).collect();
+        };
+        let mut list: Vec<NzoId> = old
+            .rows
+            .iter()
+            .map(|row| row.id.clone())
+            .filter(|id| !delete.contains(id))
+            .collect();
+        list.extend(append.iter().map(|at| new.rows[*at].id.clone()));
+        for step in place {
+            list.retain(|id| *id != step.id);
+            let to = step.after.map_or(0, |after| {
+                list.iter()
+                    .position(|id| *id == after)
+                    .expect("a row to follow")
+                    + 1
+            });
+            list.insert(to, step.id);
+        }
+        list
+    }
+
+    #[test]
+    fn the_edit_of_any_two_orders_turns_the_one_into_the_other() {
+        // A deterministic spread of lists: every size, jobs that leave, jobs that join, any order.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let shuffled = |next: &mut dyn FnMut(u64) -> u64| {
+            let mut ids: Vec<u32> = (1..=14).filter(|_| next(3) != 0).collect();
+            for at in (1..ids.len()).rev() {
+                ids.swap(at, usize::try_from(next(at as u64 + 1)).unwrap());
+            }
+            ids
+        };
+        for _ in 0..3000 {
+            let (old, new) = (shuffled(&mut next), shuffled(&mut next));
+            let (old_state, new_state) = (rows_of(&old), rows_of(&new));
+            let expected: Vec<NzoId> = new.iter().map(|n| id(*n)).collect();
+            assert_eq!(
+                applied(&old_state, &new_state),
+                expected,
+                "{old:?} to {new:?}"
+            );
+            let kept = old.iter().filter(|n| new.contains(n)).count();
+            let steps = place_of(&old, &new).len();
+            assert!(
+                steps <= kept.saturating_sub(1) + new.len() - kept,
+                "{old:?} {new:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_queue_with_one_row_moved_is_one_placement() {
+        let old: Vec<u32> = (1..=300).collect();
+        for to in [0, 1, 150, 298, 299] {
+            let mut new = old.clone();
+            let moved = new.remove(200);
+            new.insert(to, moved);
+            let delta = diff(&rows_of(&old), &rows_of(&new));
+            let Structure::Edit { place, .. } = delta.structure else {
+                assert_eq!(to, 200);
+                continue;
+            };
+            assert_eq!(place.len(), 1, "to {to}");
+            assert_eq!(place[0].id, id(201));
+        }
     }
 
     #[test]
@@ -850,7 +1093,8 @@ mod tests {
             Structure::Edit {
                 delete: vec![],
                 replace: vec![1],
-                append: vec![]
+                append: vec![],
+                place: vec![]
             }
         );
         assert_eq!(
@@ -862,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn numbers_that_did_not_change_are_not_sent_and_a_whole_list_carries_its_own() {
+    fn numbers_that_did_not_change_are_not_sent_and_a_placed_row_keeps_its_own() {
         let a = state(&[active(1, 10_000)], &running(1, 100, 50), true);
         let same = diff(&a, &a);
         assert!(same.is_empty());
@@ -882,8 +1126,14 @@ mod tests {
                 true,
             ),
         );
-        assert_eq!(reordered.structure, Structure::Whole);
-        assert!(reordered.moved.is_empty(), "the list has the numbers in it");
+        assert!(
+            matches!(reordered.structure, Structure::Edit { ref place, .. } if place.len() == 1)
+        );
+        assert_eq!(
+            reordered.moved,
+            [1],
+            "the row that stayed has numbers that moved; the one that was placed has none"
+        );
     }
 
     #[test]

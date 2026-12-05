@@ -325,7 +325,6 @@ async fn the_pages_that_other_lanes_build_say_so_and_the_nav_reaches_them() {
     let serve = Serve::start("ui-stubs", with_password("")).await;
     let session = sign_in(&serve).await;
     for (path, name) in [
-        ("/history", "History"),
         ("/search", "Search"),
         ("/indexers", "Indexers"),
         ("/settings/servers", "Settings"),
@@ -391,4 +390,45 @@ async fn the_assets_and_links_keep_to_the_url_base() {
             .all(|(href, _, _)| href.starts_with("/fusenet/")),
         "{entries:?}"
     );
+}
+
+#[tokio::test]
+async fn the_history_page_keeps_every_address_it_writes_under_the_url_base() {
+    let serve = Serve::start(
+        "ui-history-base",
+        with_password("url_base = \"/fusenet\"\n"),
+    )
+    .await;
+    let attempt = Req::post("/fusenet/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .form(&[("password", PASSWORD)]);
+    let session = serve.send(&attempt).await.session_cookie().unwrap();
+    let page = serve
+        .send(&Req::get("/fusenet/history?search=x&page=1").cookie(&session))
+        .await
+        .text();
+    for address in [
+        "action=\"/fusenet/history\"",
+        "hx-get=\"/fusenet/history\"",
+        "hx-get=\"/fusenet/history?search=x\"",
+        "sse-connect=\"/fusenet/native/v1/events?page=history&amp;seen=",
+    ] {
+        assert!(page.contains(address), "{address} in {page}");
+    }
+    for attribute in [
+        "action=\"",
+        "hx-get=\"",
+        "sse-connect=\"",
+        "href=\"",
+        "src=\"",
+    ] {
+        for (at, _) in page.match_indices(attribute) {
+            let value = &page[at + attribute.len()..];
+            let value = &value[..value.find('"').unwrap()];
+            assert!(
+                !value.starts_with('/') || value.starts_with("/fusenet/"),
+                "{attribute}{value}"
+            );
+        }
+    }
 }

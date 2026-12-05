@@ -192,7 +192,7 @@ async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_t
     println!("load average before the window {load:.2}, median core clock {clock:.0} MHz");
     println!("30 s at 4x throttle, one job moving: {window}");
     println!("a job deleted and one added (delete and append): {edit}");
-    println!("a reorder (the whole list again): {reorder}");
+    println!("a reorder of one row (one row and a placement): {reorder}");
     println!(
         "{} added while watching, {gone} deleted, {moved} moved up",
         added
@@ -204,6 +204,10 @@ async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_t
     assert_eq!(
         window["overBudget"], 0,
         "no main-thread task of the page's own over 16.7 ms in 30 s: {window}"
+    );
+    assert_eq!(
+        reorder["overBudget"], 0,
+        "a reorder of one row of 300 has no main-thread task over 16.7 ms: {reorder}"
     );
     assert!(
         edit["tasks"]["maxMs"].as_f64().unwrap() < 50.0,

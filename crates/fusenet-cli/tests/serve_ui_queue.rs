@@ -527,21 +527,146 @@ async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
         "ids are not markup: {removed:?}"
     );
 
-    // A job moves up in the order: the order changed, so the whole list is sent, in order.
+    // A job moves up in the order: its row is sent as it is now, and a placement says where it
+    // goes. The list is not sent again.
     let _ = stack
         .call(&format!("mode=queue&name=priority&value={d}&value2=2"))
         .await;
-    let reordered = sse
+    let replaced = sse
         .event_named("queue", within())
         .await
-        .expect("the list again");
-    assert!(
-        reordered
-            .data
-            .starts_with("<ol id=\"queue\" hx-swap-oob=\"innerHTML\">")
+        .expect("the moved row");
+    assert_eq!(ids_in(&replaced.data), std::slice::from_ref(&d));
+    assert!(!replaced.data.contains("innerHTML"), "{}", replaced.data);
+    let placed = sse
+        .event_named("place", within())
+        .await
+        .expect("a placement");
+    assert_eq!(
+        json_of(&placed),
+        Json::parse(&format!("[[\"{d}\", null]]")),
+        "{placed:?}"
     );
-    assert_eq!(ids_in(&reordered.data), api_order(&stack).await);
-    assert_eq!(ids_in(&reordered.data)[0], d);
+    assert_eq!(api_order(&stack).await[0], d);
+}
+
+/// Applies the placements of a `place` event to the order a page has, as `app.js` does.
+fn place(order: &mut Vec<String>, placed: &Json) {
+    for step in placed.arr() {
+        let id = step.arr()[0].str().to_owned();
+        let at = order.iter().position(|known| *known == id).unwrap();
+        order.remove(at);
+        let to = match &step.arr()[1] {
+            Json::Null => 0,
+            after => order.iter().position(|known| known == after.str()).unwrap() + 1,
+        };
+        order.insert(to, id);
+    }
+}
+
+/// What a page that keeps up with the stream holds, from the events of one change: the rows it was
+/// sent, put at the end when they are new, and then placed.
+async fn follow(sse: &mut Sse, order: &mut Vec<String>, what: &str) {
+    let events = sse.events_for(Duration::from_millis(2500)).await;
+    for event in events.iter().filter(|event| event.name == "queue") {
+        assert!(
+            !event.data.contains("innerHTML"),
+            "{what}: the list is not sent again: {}",
+            event.data
+        );
+        if let Some((_, appended)) = event.data.split_once("beforeend:#queue") {
+            order.extend(ids_in(appended));
+        }
+    }
+    for event in events.iter().filter(|event| event.name == "gone") {
+        order.retain(|id| !json_of(event).arr().iter().any(|gone| gone.str() == id));
+    }
+    for event in events.iter().filter(|event| event.name == "place") {
+        place(order, &json_of(event));
+    }
+}
+
+#[tokio::test]
+async fn a_change_of_order_in_a_long_queue_sends_the_rows_that_moved_and_where_they_go() {
+    let stack = stack("events-place", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..30 {
+        ids.push(add(&stack, &format!("Job.{n:02}"), &format!("j{n}")).await);
+    }
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    sse.event_named("numbers", within())
+        .await
+        .expect("the snapshot");
+    let mut order = api_order(&stack).await;
+    assert_eq!(order, ids);
+
+    // A priority change moves one row to the top: one row of markup and one placement.
+    let _ = stack
+        .call(&format!(
+            "mode=queue&name=priority&value={}&value2=2",
+            ids[20]
+        ))
+        .await;
+    let queue = sse.event_named("queue", within()).await.expect("the row");
+    assert_eq!(ids_in(&queue.data), [ids[20].clone()], "{}", queue.data);
+    assert!(!queue.data.contains("innerHTML"), "{}", queue.data);
+    let placed = sse.event_named("place", within()).await.expect("the place");
+    assert_eq!(
+        json_of(&placed),
+        Json::parse(&format!("[[\"{}\", null]]", ids[20])),
+        "{placed:?}"
+    );
+    place(&mut order, &json_of(&placed));
+    assert_eq!(order, api_order(&stack).await);
+
+    // Move to the bottom, through the button of the page: the placement names the row it follows.
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{}/move/last", ids[3])))
+        .await;
+    assert_eq!(moved.status, 200, "{}", moved.text());
+    let placed = sse.event_named("place", within()).await.expect("the place");
+    assert_eq!(
+        json_of(&placed),
+        Json::parse(&format!("[[\"{}\", \"{}\"]]", ids[3], ids[29])),
+        "{placed:?}"
+    );
+    place(&mut order, &json_of(&placed));
+    assert_eq!(order, api_order(&stack).await);
+
+    // A job that joins in the middle is appended with the others and placed: a job of High
+    // priority goes after the Force one and before every job of Normal priority.
+    let high = stack
+        .add_nzb("High.One", &nzb("high", None), "&priority=1")
+        .await;
+    follow(&mut sse, &mut order, "a job joins at the top").await;
+    assert_eq!(order, api_order(&stack).await);
+    assert_eq!(order[1], high);
+
+    // Three rows change place in one second: still no list, and the page ends in the API's order.
+    for (id, priority) in [(&ids[10], 2), (&ids[11], 1), (&ids[12], -1)] {
+        let _ = stack
+            .call(&format!(
+                "mode=queue&name=priority&value={id}&value2={priority}"
+            ))
+            .await;
+    }
+    follow(&mut sse, &mut order, "three rows change place").await;
+    assert_eq!(order, api_order(&stack).await);
+
+    // A row that left in the same change as another moved is not a placement to follow.
+    let _ = stack
+        .call(&format!("mode=queue&name=delete&value={}", ids[5]))
+        .await;
+    let _ = stack
+        .call(&format!(
+            "mode=queue&name=priority&value={}&value2=2",
+            ids[6]
+        ))
+        .await;
+    follow(&mut sse, &mut order, "a delete and a move").await;
+    assert_eq!(order, api_order(&stack).await);
 }
 
 #[tokio::test]

@@ -35,12 +35,8 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     match (ctx.request.path(), ctx.is_post()) {
         ("/native/v1/events", false) => {
             let gate = events::Gate::of(&ctx, &entry);
-            let rev = ctx
-                .request
-                .params
-                .get("rev")
-                .and_then(|rev| u64::from_str_radix(rev, 16).ok());
-            events::stream(ctx.app.clone(), ctx.prefix().to_owned(), gate, rev).await
+            let feed = events::Feed::of(&ctx.request.params);
+            events::stream(ctx.app.clone(), ctx.prefix().to_owned(), gate, feed).await
         }
         ("/native/v1/reload", true) => reload(&ctx.app).await,
         ("/native/v1/status", false) => status(&ctx),

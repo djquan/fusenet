@@ -74,7 +74,7 @@
     if (item && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      act(`${base}/queue/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
+      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
       return;
     }
     const button = target.closest('button[data-post]');
@@ -94,6 +94,19 @@
       if (!details.contains(event.target)) details.open = false;
     }
   });
+
+  // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
+  // the page has and each one that is swapped in.
+  const localize = (root) => {
+    for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
+      const at = new Date(Number(time.dataset.ts) * 1000);
+      const text = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      if (time.textContent !== text) time.textContent = text;
+      time.title = at.toISOString();
+    }
+  };
+  localize(document);
+  body.addEventListener('htmx:load', (event) => localize(event.target));
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
@@ -118,16 +131,49 @@
     }
   };
 
-  // The numbers, and the ids of the jobs that left, are applied here, before htmx sees the
-  // message, and htmx is told not to swap it: a message that is not markup has nothing to swap,
-  // and the swap costs more than the write. A row that is already gone is nothing to remove.
+  // Rows that changed place: each goes after the row the server names (first when there is none).
+  // The row itself is moved, not made again, so a priority change in a queue of 300 costs one
+  // move. A row the page does not have, because its own Delete took it away, is skipped; a row to
+  // follow that it does not have means the page's order is not the server's, and the list is
+  // fetched again, once at a time.
+  let fetching = false;
+  const fetchList = async () => {
+    if (fetching) return;
+    fetching = true;
+    try {
+      await htmx.ajax('GET', location.href, { target: '#queue', select: '#queue', swap: 'outerHTML' });
+    } finally {
+      fetching = false;
+    }
+  };
+  const place = (steps) => {
+    const list = document.getElementById('queue');
+    if (!list) return;
+    for (const [id, after] of steps) {
+      const row = document.getElementById(`job-${id}`);
+      if (!row) continue;
+      const anchor = after === null ? null : document.getElementById(`job-${after}`);
+      if (after !== null && !anchor) {
+        fetchList();
+        return;
+      }
+      list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
+    }
+  };
+
+  // The numbers, the ids of the jobs that left and the rows that changed place are applied here,
+  // before htmx sees the message, and htmx is told not to swap it: a message that is not markup
+  // has nothing to swap, and the swap costs more than the write. A row that is already gone is
+  // nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
-    if (type !== 'numbers' && type !== 'gone') return;
+    if (type !== 'numbers' && type !== 'gone' && type !== 'place') return;
     event.preventDefault();
     try {
-      if (type === 'numbers') apply(JSON.parse(data));
-      else for (const id of JSON.parse(data)) document.getElementById(`job-${id}`)?.remove();
+      const message = JSON.parse(data);
+      if (type === 'numbers') apply(message);
+      else if (type === 'place') place(message);
+      else for (const id of message) document.getElementById(`job-${id}`)?.remove();
     } catch (error) {
       console.error(`a ${type} message that does not parse`, error);
     }

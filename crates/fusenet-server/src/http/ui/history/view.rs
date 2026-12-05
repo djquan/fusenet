@@ -1,0 +1,204 @@
+//! The History page as markup: an askama template over a [`Listing`]. Every value is printed by
+//! askama and so escaped: a job's name, its source and its failure message come from outside.
+
+use askama::Template;
+use fusenet_config::Category;
+
+use super::model::{Filter, Listing};
+use crate::http::ui::Chrome;
+
+/// One entry of the category menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategoryOption {
+    pub name: String,
+    pub label: String,
+    pub selected: bool,
+}
+
+#[derive(Template)]
+#[template(path = "history.html")]
+pub struct Page<'a> {
+    pub chrome: &'a Chrome,
+    pub filter: &'a Filter,
+    pub listing: &'a Listing,
+    /// The number of times history had changed when the list was read: the stream's start.
+    pub counter: u64,
+    /// The address of this page of the list, which a `history` event fetches again.
+    pub refresh: String,
+    pub previous: Option<String>,
+    pub next: Option<String>,
+    pub categories: Vec<CategoryOption>,
+}
+
+impl Page<'_> {
+    /// How many jobs the list has in all.
+    pub fn count_text(&self) -> String {
+        self.listing.count_text(self.filter.archived)
+    }
+
+    /// What an empty list says, by why it is empty.
+    pub fn empty_text(&self) -> &'static str {
+        if self.filter.narrows() {
+            "No finished job matches these filters."
+        } else if self.filter.archived {
+            "The archive is empty. Archive a job from its menu to keep it out of the list."
+        } else {
+            "Nothing has finished yet. A job lands here when it completes or fails."
+        }
+    }
+}
+
+/// The categories the menu offers: the ones the settings have, and the one the address asks for
+/// when it is not among them (a category that was removed, or any text the address holds).
+pub fn category_options(configured: &[Category], chosen: &str) -> Vec<CategoryOption> {
+    let option = |name: &str| CategoryOption {
+        name: name.to_owned(),
+        label: if name == "*" {
+            "No category".to_owned()
+        } else {
+            name.to_owned()
+        },
+        selected: name == chosen,
+    };
+    let mut options: Vec<CategoryOption> = configured
+        .iter()
+        .map(|category| option(&category.name))
+        .collect();
+    if !chosen.is_empty() && !options.iter().any(|known| known.name == chosen) {
+        options.push(option(chosen));
+    }
+    options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{FailKind, shapes};
+    use crate::http::ui::history::model::Entry;
+
+    const HOSTILE: &str = "<img src=x onerror=alert(1)>\"'&";
+    const HOSTILE_ESCAPED: &str = "&#60;img src=x onerror=alert(1)&#62;&#34;&#39;&#38;";
+
+    fn chrome(base: &str) -> Chrome {
+        Chrome {
+            base: base.to_owned(),
+            css: "/static/app.css".into(),
+            icon: "/static/icon.svg".into(),
+            htmx: "/static/htmx.js".into(),
+            htmx_sse: "/static/sse.js".into(),
+            script: "/static/app.js".into(),
+            csrf: "t".repeat(64),
+            session: true,
+            nav: Vec::new(),
+        }
+    }
+
+    fn listing() -> Listing {
+        let mut done = shapes::completed(1);
+        done.name = HOSTILE.to_owned();
+        let mut failed = shapes::failed(2, FailKind::Incomplete);
+        failed.name = HOSTILE.to_owned();
+        if let crate::domain::Phase::Finished(crate::domain::Outcome::Failed { message, .. }) =
+            &mut failed.phase
+        {
+            *message = HOSTILE.to_owned();
+        }
+        done.source = crate::domain::Source::Upload {
+            file_name: HOSTILE.to_owned(),
+        };
+        Listing::new(&[done, failed, shapes::completed(3)], 3, 1)
+    }
+
+    fn render_with(filter: &Filter, base: &str) -> String {
+        let chrome = chrome(base);
+        let listing = listing();
+        let page = Page {
+            chrome: &chrome,
+            refresh: filter.href(base, 1),
+            previous: None,
+            next: None,
+            filter,
+            listing: &listing,
+            counter: 7,
+            categories: category_options(&[], &filter.category),
+        };
+        crate::http::pages::render(&page)
+    }
+
+    #[test]
+    fn a_name_a_source_a_message_and_a_filter_are_text_wherever_the_page_prints_them() {
+        let filter = Filter {
+            search: HOSTILE.to_owned(),
+            category: HOSTILE.to_owned(),
+            page: 1,
+            ..Filter::default()
+        };
+        let html = render_with(&filter, "");
+        assert!(!html.contains("<img"), "{html}");
+        for place in [
+            "data-f=\"name\">",
+            "data-f=\"source\">",
+            "data-f=\"message\">",
+            "name=\"search\" value=\"",
+            "selected>",
+        ] {
+            let after = html
+                .split(place)
+                .nth(1)
+                .unwrap_or_else(|| panic!("{place}"));
+            assert!(after.starts_with(HOSTILE_ESCAPED), "{place}: {after:.80}");
+        }
+    }
+
+    #[test]
+    fn a_row_is_an_li_with_its_id_its_facts_as_text_and_buttons_that_post_under_the_base() {
+        let html = render_with(&Filter::default(), "/fusenet");
+        let rows: Vec<&str> = html.split("<li class=\"entry").skip(1).collect();
+        assert_eq!(rows.len(), 3);
+        let failed = rows[1];
+        assert!(failed.starts_with(" entry--failed\""), "{failed:.60}");
+        let id = shapes::nzo(2);
+        assert!(failed.contains(&format!("id=\"job-{id}\"")));
+        assert!(failed.contains(&format!("data-post=\"/fusenet/history/{id}/retry\"")));
+        assert!(
+            !rows[0].contains("/retry"),
+            "a completed job has nothing to retry"
+        );
+        assert!(failed.contains("data-menu") && !failed.contains("hx-post"));
+        assert!(!failed.contains(" style=\"") && !html.contains("<script>"));
+        assert!(html.contains("data-area=\"history\""));
+        assert!(html.contains("sse-connect=\"/fusenet/native/v1/events?page=history&amp;seen=7\""));
+        assert!(html.contains("hx-get=\"/fusenet/history\""));
+        let entry = Entry::of(&shapes::completed(1)).unwrap();
+        assert!(
+            rows[0].contains(&format!("datetime=\"{}\"", entry.iso())),
+            "{:.400}",
+            rows[0]
+        );
+    }
+
+    #[test]
+    fn the_menu_has_the_configured_categories_and_the_one_the_address_names() {
+        let category = |name: &str| Category {
+            name: name.to_owned(),
+            dir: std::path::PathBuf::new(),
+            pp: None,
+            priority: fusenet_config::Priority::Default,
+            script: None,
+            newznab: Vec::new(),
+        };
+        let configured = [category("*"), category("tv")];
+        let plain = category_options(&configured, "");
+        assert_eq!(
+            plain.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
+            ["No category", "tv"]
+        );
+        assert!(plain.iter().all(|option| !option.selected));
+        let chosen = category_options(&configured, "tv");
+        assert_eq!(chosen.len(), 2);
+        assert!(chosen[1].selected && !chosen[0].selected);
+        let removed = category_options(&configured, "old");
+        assert_eq!(removed.len(), 3);
+        assert!(removed[2].selected && removed[2].name == "old");
+    }
+}
