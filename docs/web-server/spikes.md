@@ -1,4 +1,4 @@
-# Spikes S1 (suspend), S7 (outage hold), S2 (shape comparator), S3 (dispatch table), S4 (store) and S5 (footprint)
+# Spikes S1 (suspend), S7 (outage hold), S2 (shape comparator), S3 (dispatch table), S4 (store), S5 (footprint) and S6 (UI bake-off)
 
 This file records the spikes that [the web server plan](plan.md) ran before building. S1 and S7 are the two engine spikes of M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use their results. S2 to S5 are the four spikes of [M1](plan.md#m1-spikes-that-need-the-new-crates), which links the crates the operator signed off; S2 and S3 are correctness spikes, S4 and S5 measure. [HP2](plan.md#hp2-queue-ownership-and-crash-safety), [Process model](plan.md#process-model) and [Performance and footprint budgets](plan.md#performance-and-footprint-budgets) use S4 and S5. [HP6](plan.md#hp6-the-api-path-collision), [HP8](plan.md#hp8-auth-first-run-and-exposure), [URL dispatch](plan.md#url-dispatch) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) use theirs.
 
@@ -626,3 +626,139 @@ Idle memory, after 200 requests, one SSE client connected, 5 runs each, 1 minute
 2. **The axum features are `http1` and `tokio`, and no more.** SSE (`axum::response::sse`), `RawQuery`, `State` and routing built with those two. This repeats S3's finding. `json` is not needed while handlers build their JSON with `serde_json`. The sign-off row for axum can say `http1`, `tokio`.
 3. **The 16 MB idle bound leaves room.** Keep the plan's 16 MB bound for the spike and 20 MB for the finished server; the measured 10.1 MiB with the engine means the server's own state, 5 indexers' caches and the UI assets have about 9.9 MiB of the 20 MB. The M12 `serve-idle` bench re-measures it.
 4. **Say which profile the 6 MB is under.** The figures use the default release profile. `lto = "thin"` or `codegen-units = 1` would shrink both binaries and was not tried.
+
+## S6. UI bake-off
+
+### Question
+
+Which stack builds the UI: askama pages with htmx 2 and its SSE extension, or Preact as a vendored prebuilt ESM file over JSON, with no bundler and no Node at build or run time for either? The criteria are the plan's [M8](plan.md#m8-ui) entry. The Queue page is built twice with 300 jobs and one update a second. htmx wins unless Preact is at least 30 % less code, or htmx shows a frame over 16.7 ms in a 30 s Chrome trace at 4x CPU throttle ([S-A10](reviews/build-security.md)). [HP18](plan.md#hp18-live-ui-without-per-client-cost) and the [Security model](plan.md#security-model) set the design and the CSP.
+
+### What was built (`spikes/s6/`, commit `99beda8` on branch `spike-s6`, never pushed)
+
+Its own Cargo project like `spikes/m1`. The server is the fixture both variants share (`main.rs`, `sim.rs`, `web/s6.css`): 300 jobs that move once a second, one broadcaster that builds a message only for a variant that has a subscriber and sends it on a `tokio::sync::broadcast`, an SSE stream that sends the whole queue first, and the plan's headers (`Content-Security-Policy: default-src 'self'; script-src 'self'; frame-ancestors 'self'`, `nosniff`, `X-Frame-Options`). The same CSS is used by both, with rows as `display: grid` and `content-visibility: auto`.
+
+- **A, htmx.** `a.rs`, `a_page.html`, `a_rows.html`, `a.js`, as HP18 describes. The page is rendered by askama. Each second the server sends the summary text, the changed rows as a JSON array of pre-formatted strings that `a.js` writes with `textContent`, and, when the order changed, out-of-band fragments (`hx-swap-oob="delete"` for rows that left, `beforeend:#queue` for rows appended). Any other change of order (a reorder, an insert in the middle) takes a whole-list swap. `htmx-config` in a `<meta>` sets `allowEval` and `includeIndicatorStyles` to false.
+- **A0, baseline.** `a0.rs`, `a0_page.html`. Swaps the whole 300-row list each second with `sse-swap`. It is the least htmx code. It is not a candidate.
+- **B, Preact.** `b.rs`, `b.html`, `b.js`. A static page, `preact.mjs` 11.3.0 and `htm` 3.1.1 as ES modules (no imports in either, so no import map), and `EventSource` on `/native/v1/events`, which sends the whole queue as JSON each second. `render()` runs on every message. The page reconnects itself when the stream closes. No hooks.
+- **BM.** `bm.js`. B with `shouldComponentUpdate` on the row, so unchanged jobs are skipped.
+- **Vendored** (`vendor/VENDOR.md` has versions, sources, licences and sha256): `htmx.min.js` 2.0.11 (52,182 B, 16,838 gzipped), `htmx-sse.min.js` 2.2.4 (2,853 B, 1,089), `preact.mjs` 11.3.0 (12,064 B, 4,989), `htm.module.js` 3.1.1 (1,207 B, 660). Downloaded once from the npm registry tarballs.
+- **Two workloads.** `stress` moves every job each second (new speed, bytes, stage), removes the first job and appends one every 5 s, and swaps two rows every 7 s. `realistic` moves one job, as the engine does until M13, and replaces one every 30 s. Three job names in every fifty are hostile (`<img src=x onerror=...>`, `"><script>...`, `a</td><td>b&amp;c&lt;i&gt;`).
+- **The driver** (`spikes/s6/drive/`) speaks the DevTools protocol over Node's built-in `WebSocket` to `/usr/bin/google-chrome` 158.0.8127.107 (`--headless=new --disable-gpu`, 1280 by 900). Nothing was installed. Each run starts a fresh server and a fresh Chrome, sets `Emulation.setCPUThrottlingRate` to 4 before navigating, waits for 300 rows and 4 s more, then records `Tracing.start` with the DevTools timeline categories for 31 s and analyses the last 30 s. After the window it checks that the rows on the page equal the server's queue (names, order, progress), that no CSP violation or script error fired, that `window.__xss` is unset, that no `img` exists and that the hostile text is on the page as text.
+
+### What counts as a frame
+
+Idle frames in this Chrome last about 17 ms by vsync alone, and a frame that carries an update can span two vsyncs through the pipeline (A's longest presented frame is 29.9 ms on `realistic`, with no main-thread task near that long). A raw 16.7 ms test on the `PipelineReporter` duration cannot tell jank from that. So **a frame is over budget when one main-thread task (`RunTask` on `CrRendererMain`) lasts more than 16.7 ms**. The tables also give the longest presented frame (what the DevTools Frames lane draws) and the main-thread time of one update (the tasks within 250 ms of each other, summed).
+
+### Numbers: code size
+
+What a maintainer writes: lines that are not blank and not comments, and bytes. Vendored files and the shared fixture are left out (`drive/loc.mjs`; **measured**, `rustfmt` applied to the Rust, the JS and HTML as written).
+
+| Variant | Files | Code lines | Bytes |
+| --- | --- | --- | --- |
+| A (askama, htmx, SSE ext) | `a.rs` 141, `a_page.html` 18, `a_rows.html` 2, `a.js` 14 | **175** | 6,321 |
+| B (Preact) | `b.rs` 20, `b.html` 12, `b.js` 39 | **71** | 2,904 |
+| BM (B with a skipping row) | `b.rs` 20, `bm.html` 12, `bm.js` 45 | 77 | 3,146 |
+| A0 (whole list swapped) | `a0.rs` 34, `a0_page.html` 16, `a_rows.html` 2 | 52 | 2,224 |
+
+B is **59.4 % fewer code lines and 54.1 % fewer bytes** than A. The result does not hang on one choice: without `structure()` (25 lines, the out-of-band diff) A is 150 lines and B is still 52.7 % fewer; B's 20 lines of JSON building are counted although `/native/v1` needs that JSON anyway. A0 is smaller than B, and is the reason the comparison is with A: A0 is 52 lines and costs 187 ms of main thread a second (below).
+
+### Numbers: frames, 4x throttle, 7 interleaved runs per variant and profile
+
+Median of each run's value, with the range over the runs in brackets (**measured**). Load before each run, 1 minute: median 2.29 (0.53 to 9.67). Governor `powersave` (`amd-pstate-epp`). Core clock before each run, median over cores: 2,361 MHz (605 to 3,135). AC power. The machine was not otherwise idle.
+
+Realistic, one job moves:
+
+| | A0 | **A** | **B** |
+| --- | --- | --- | --- |
+| Longest main-thread task, ms | 126.2 (103.2 to 211.4) | **12.9 (10.9 to 37.2)** | **19.2 (14.3 to 27.8)** |
+| Tasks over 16.7 ms in 30 s | 81 (79 to 104) | **0 (0 to 1)** | **1 (0 to 14)** |
+| Longest presented frame, ms | 182.5 (157.5 to 327.0) | 29.9 (23.1 to 31.5) | 38.0 (35.8 to 47.6) |
+| Main thread per update, median, ms | 186.7 (181.3 to 290.4) | 11.4 (11.1 to 12.1) | 18.7 (17.9 to 25.6) |
+| Main thread per update, max, ms | 249.6 (213.9 to 387.6) | 35.4 (28.9 to 61.3) | 35.3 (32.7 to 54.2) |
+| Main thread busy, % | 17.2 | 1.3 | 1.9 |
+| SSE bytes per tick | 86,374 | 92 | 50,113 |
+
+Stress, every job moves:
+
+| | A0 | **A** | **B** |
+| --- | --- | --- | --- |
+| Longest main-thread task, ms | 145.3 (114.7 to 180.0) | **148.4 (125.8 to 246.6)** | **59.6 (29.8 to 130.6)** |
+| Tasks over 16.7 ms in 30 s | 84 (83 to 94) | **36 (35 to 46)** | **32 (29 to 54)** |
+| Longest presented frame, ms | 232.8 (183.3 to 286.5) | 234.4 (199.9 to 355.8) | 89.5 (60.5 to 183.0) |
+| Main thread per update, median, ms | 199.4 (189.1 to 248.6) | 38.7 (37.6 to 64.6) | 42.3 (39.4 to 76.9) |
+| Main thread per update, max, ms | 311.0 (242.8 to 345.8) | 276.1 (238.6 to 408.3) | 102.7 (58.0 to 197.5) |
+| Main thread busy, % | 18.6 | 6.6 | 4.7 |
+| SSE bytes per tick | 93,848 | 31,897 | 56,113 |
+
+B against BM, interleaved in a second session (load 3.21, core clock 2,353 MHz): 8 runs of B and 7 of BM on `realistic`, 7 of each on `stress`. B's ranges are wider than in the first session and its medians sit higher, within the first session's range for stress and just above it for the longest task on realistic.
+
+| | B realistic | BM realistic | B stress | BM stress |
+| --- | --- | --- | --- | --- |
+| Longest main-thread task, ms | 26.1 (14.2 to 47.7) | 21.0 (15.8 to 100.9) | 64.0 (43.7 to 68.5) | 52.9 (46.1 to 686.9) |
+| Tasks over 16.7 ms | 1 (0 to 13) | 3 (0 to 7) | 31 (30 to 41) | 34 (29 to 50) |
+| Main thread per update, median, ms | 18.3 (17.4 to 25.5) | 13.3 (9.8 to 14.6) | 44.3 (40.9 to 64.0) | 48.8 (42.9 to 73.3) |
+
+Every one of the 71 traced runs (42 in the first session, 29 in the second) passed the checks: the page equalled the server's queue, no CSP violation, no script error, `window.__xss` unset, no injected element, hostile text shown as text, progress moved.
+
+### Numbers: the server
+
+CPU of the server process (all threads, `/proc/<pid>/task/*/schedstat`) over the 30 s window, **measured**. The plan's idle bound is 0.2 % of one core.
+
+| Clients | Workload | A | B |
+| --- | --- | --- | --- |
+| 1 Chrome page (7 runs, median) | realistic | 0.020 % (0.018 to 0.033) | 0.104 % (0.084 to 0.128) |
+| 1 Chrome page | stress | 0.087 % (0.073 to 0.109) | 0.104 % (0.093 to 0.132) |
+| 50 SSE clients (1 run) | realistic | 0.17 % | 0.43 % |
+| 50 SSE clients (1 run) | stress | 0.35 % | 0.39 % |
+
+Each client of B receives 49 to 55 KB a second, because B sends the whole queue each tick; A receives 0.14 KB (realistic) or 31 KB (stress). The cost grows with the bytes written to each socket, since the message is built once for all clients. At 50 clients only A under the realistic workload is inside 0.2 %. HP18's "deltas" were not built for B.
+
+### What limits the number
+
+- **The page, not the framework, sets the stress floor.** In one B trace (stress, 12 s, not repeated) each second's update cost about 12 ms of script, 12 ms of layout and 15 ms of paint, with style, pre-paint and compositor work on top. Every cell of every visible row changes text, and the paint and layout of the visible rows alone is over 16.7 ms at 4x. B and A both fail the stress workload because of it. Main thread per update for B on `stress`, one 12 s trace each: a `<table>` with `table-layout: auto` 88 ms, with `table-layout: fixed` 80 ms, with `content-visibility: auto` on the rows 91 ms (no help), and grid rows with `content-visibility: auto` 55 ms; the last is what both variants use. No variant passes stress, so the frame test only tells the two apart on `realistic`.
+- **htmx's cost is in event and settle work.** A0 dispatches 4,800 to 6,400 DOM events a second (htmx fires `htmx:load` and its swap events for each inserted row), spends 130 to 160 ms a second in `FunctionCall` and 30 to 40 ms in `TimerFire` (htmx's settle timer), in one stress trace and one realistic trace. A's work per update is the JSON loop (11 ms at 4x); its one structural update in the window costs up to 37 ms, once, and that is its only task near the line.
+- **B's cost is diffing 300 rows to find one change.** Per update 18 ms on `realistic`, 13 ms with a skipping row.
+- **The machine moves.** The second session ran at a higher load, and B's longest task on `realistic` was 26.1 ms there against 19.2 ms in the first. B's result on `realistic` is at the limit (19 to 26 ms against 16.7) and moves with the noise. The long tasks of B and BM were not traced to a cause (the structural update and garbage collection are the candidates).
+
+### Verdict against the plan's S6 criteria
+
+| Criterion | Result |
+| --- | --- |
+| Preact at least 30 % less code than htmx | **Met.** 71 against 175 code lines (59.4 % less), 2,904 against 6,321 bytes (54.1 % less) |
+| htmx shows a frame over 16.7 ms in a 30 s trace at 4x | **Not on `realistic`.** A's longest task is 12.9 ms (median of 7 runs); one run in seven had a 37.2 ms task, from the one structural update. **Yes on `stress`**, with 36 tasks over and a longest of 148 ms, but B has 32 over and 60 ms there, so the stress result is the page's floor and not htmx's. The whole-list htmx (A0) fails both |
+
+**Decision: Preact (B).** The first clause decides it: B is 59.4 % less code. The second clause does not decide it and does not favour B: on the realistic workload A has the fewest long tasks (0 against B's 1 and BM's 3), 11.4 ms of main thread per update against 18.7 (13.3 with a skipping row), and 0.020 % server CPU against 0.104 %.
+
+How far to trust it. The 30 % is the plan's number for the Queue page only. Forms, Settings, Search, Indexers and System pages are mostly markup and POSTs where server-rendered HTML needs little script, and S6 did not build any of them. If M8's remaining pages are mostly forms, an operator can keep htmx for those and use Preact for the Queue; two stacks cost two vendored sets and two escaping rules. That was not decided here.
+
+### Findings: what M8 needs
+
+1. **HP18's proof cannot be "300 rows moving at 1 Hz with no frame over 16.7 ms at 4x" as written.** No variant passes it with every row changing (32 to 36 tasks over, 60 to 148 ms). Write the test for the engine's real load (one job moves, which `realistic` is) and say so, or cut the floor first (fewer visible cells, a virtual list). With Preact, `realistic` is at the line (a longest task of 19 to 26 ms, 21 ms with a skipping row), so the test should be written against the build M8 ships and not assumed to pass.
+2. **CSP.** htmx injects an inline `<style>` and the plan's CSP blocks it: one `style-src-elem inline` violation per page load without the `<meta name="htmx-config">` that sets `includeIndicatorStyles` to false, none with it (**measured**; `allowEval` was false in both runs and no `eval` violation came up). Server-rendered HTML can carry no `style="..."`, so progress is a `<progress>` element; a bar with a width needs a class or CSSOM. Preact's `hooks` module imports the bare name `preact` and needs an import map, which is an inline script and is blocked; B uses class components, which need none. A JSX-free page needs `htm` as a fourth vendored file (1.2 KB); the sign-off table's Preact row should list both.
+3. **SSE reconnection.** The browser's `EventSource` reconnects by itself after a dropped connection and both pages recovered in about 2 s when the server came back. It closes for good on a non-200 answer. With 6 s of `503` on the stream after the restart, A recovered 9.6 s after the server returned (the extension retries from 0.5 s, doubling to 64 s), B without its own handler never recovered in 60 s, and B with a 12-line `connect` function (counted in its 71 lines) recovered in 9.6 s as well. An expired session answering 401 is the same case (**inferred**, not run): `EventSource` never says why it closed, and neither variant sends the user to `/login`, so M8 needs a `fetch` of a cheap authenticated URL to find out.
+4. **Escaping.** Both variants showed all hostile names as text with no element injected. A has two places that assemble HTML by hand, the out-of-band message (`format!` with a `u32` id and askama-rendered rows) and the page's summary swap; both only carry numbers and askama output here, and a later field added to them needs askama too. B has nothing to forget, because Preact writes text nodes. The inline `onerror` would have been blocked by the CSP anyway, so the test is on the DOM (no `img`, text equal), not on `window.__xss`.
+5. **Structure in A.** The diff sends deletes and appends. A reorder or an insert in the middle is a whole-list swap, 150 to 250 ms at 4x in `stress` (the 5 s and 7 s events). Real queues reorder when a user changes a priority. B's keyed diff handles any change at no extra code.
+6. **B sends the whole queue each second.** 50 KB at 300 jobs, 0.43 % server CPU for 50 clients. HP18's deltas would cut it and were not built.
+7. **Versions.** `latest` on 2026-12-05 was htmx 2.0.11, `htmx-ext-sse` 2.2.4, Preact 11.3.0 (not 10) and htm 3.1.1. Gzipped: htmx and its extension 17.9 KB, Preact and htm 5.6 KB. `htmx-ext-sse` carries no `license` field in its package.
+
+### Not run
+
+- A GPU, a real phone, or Chrome with its window shown. The traces are the same events the DevTools Performance panel records, taken by the protocol in `--headless=new --disable-gpu`, so the paint numbers are software ones.
+- The 1x control (no throttle).
+- B with deltas, or A with a full out-of-band diff for reorders.
+- The 100 line hand script of HP18 at its final size, the session login and `/native/v1` as the real server serves it.
+- A Safari or Firefox page.
+
+### Commands
+
+From `spikes/s6` of `spike-s6`:
+
+```sh
+export CARGO_BUILD_JOBS=6
+cargo build --release
+node drive/matrix.mjs --out results/matrix-4x.jsonl --runs 7
+node drive/summarize.mjs results/matrix-4x.jsonl
+node drive/fanout.mjs --variant a --profile realistic --clients 50
+node drive/reconnect.mjs --variant b --fail 6
+node drive/loc.mjs
+```
