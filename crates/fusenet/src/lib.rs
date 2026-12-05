@@ -44,7 +44,8 @@ pub use config::{
 };
 pub use engine::Engine;
 pub use error::{
-    ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure, SubmitError,
+    DiscardError, ExtractFailure, JobError, RarCorruption, RarUnsupported, RepairFailure,
+    SubmitError,
 };
 pub use events::{
     CorruptReason, DirectUnpackDiscard, JobEvent, JobWarning, MissingReason, Progress,

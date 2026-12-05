@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use crate::config::{ByteRate, Config, ConfigError};
 use crate::connection::failure_from;
-use crate::error::SubmitError;
+use crate::error::{DiscardError, SubmitError};
 use crate::events::{JobEvent, JobWarning, Progress};
 use crate::ids::{JobId, ServerId};
 use crate::job::{JobControl, JobHandle};
@@ -353,6 +353,54 @@ impl Engine {
         tokio::task::spawn_blocking(move || WorkDir::clear_finished(&work_dir, job))
             .await
             .map_err(io::Error::other)?
+    }
+
+    /// The jobs whose directories are in the work directory and that this engine is not
+    /// running, in the order of their ids: what a run that failed, was interrupted or was
+    /// suspended left, and what an engine that died left. A job that is queued counts as
+    /// running. A job another process is running is listed too, and [`discard`](Self::discard)
+    /// refuses it. The list is a snapshot, and the directory is read off the async workers.
+    pub async fn leftovers(&self) -> Vec<JobId> {
+        let work_dir = self.inner.work_dir.clone();
+        let found = tokio::task::spawn_blocking(move || WorkDir::job_dirs(&work_dir))
+            .await
+            .map_err(io::Error::other)
+            .and_then(|found| found);
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the work directory");
+                return Vec::new();
+            }
+        };
+        let running = locked(&self.inner.running);
+        found
+            .into_iter()
+            .filter(|job| !running.contains(job))
+            .collect()
+    }
+
+    /// Deletes the job's work directory, and the record of a finished job that
+    /// [`acknowledge`](Self::acknowledge) drops, so the next submit of the same NZB starts over.
+    /// The directory is renamed before it is deleted, so a crash in the middle leaves nothing a
+    /// run could take for a job to resume, and the cleanup a [`submit`](Self::submit) starts
+    /// can delete the same files at the same time without either failing. A job that is not
+    /// there is success.
+    ///
+    /// The job is refused untouched while this engine runs it ([`DiscardError::Running`]) and
+    /// while another process or engine holds its journal ([`DiscardError::InUse`]). A
+    /// [`submit`](Self::submit) of the same NZB while this runs is refused with
+    /// [`SubmitError::AlreadyRunning`].
+    pub async fn discard(&self, job: JobId) -> Result<(), DiscardError> {
+        let _guard = self.claim(job).map_err(|_| DiscardError::Running(job))?;
+        let work_dir = self.inner.work_dir.clone();
+        let root = work_dir.join(job.to_string());
+        tokio::task::spawn_blocking(move || WorkDir::discard(&work_dir, job))
+            .await
+            .map_err(|error| DiscardError::Io {
+                path: root,
+                source: io::Error::other(error),
+            })?
     }
 
     /// Connects to every configured server at once and logs in, as a job's connections do, and

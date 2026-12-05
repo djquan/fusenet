@@ -282,6 +282,31 @@ pub enum ExtractFailure {
 }
 
 /// `count` and `noun`, with an `s` unless `count` is 1.
+/// Why [`Engine::discard`](crate::Engine::discard) did not delete a job's work directory.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DiscardError {
+    /// This engine is running the job, or has it queued.
+    #[error("job {0} is running")]
+    Running(JobId),
+    /// Another process, or another engine, is running the job in its work directory. Nothing
+    /// was deleted.
+    #[error("{} is in use", path.display())]
+    InUse {
+        /// The job's work directory.
+        path: PathBuf,
+    },
+    /// Deleting failed, and some of the job's files may be gone.
+    #[error("cannot delete {}: {source}", path.display())]
+    Io {
+        /// What the engine was deleting.
+        path: PathBuf,
+        /// What the OS said.
+        #[source]
+        source: io::Error,
+    },
+}
+
 fn plural(count: u32, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }

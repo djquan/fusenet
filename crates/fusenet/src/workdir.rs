@@ -23,8 +23,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::error::SubmitError;
+use crate::error::{DiscardError, SubmitError};
 use crate::ids::{FileIndex, JobId};
+
+const JOURNAL: &str = "journal";
 
 const PUBLISHING: &str = "publishing";
 
@@ -100,7 +102,7 @@ impl WorkDir {
         let dir = Self {
             partial: root.join("partial"),
             files: root.join("files"),
-            journal: root.join("journal"),
+            journal: root.join(JOURNAL),
             root,
             fresh,
         };
@@ -197,18 +199,39 @@ impl WorkDir {
     /// next run to take for a job it can resume. The record stays in the renamed directory, so
     /// that a rerun can tell the job finished until [`clear_finished`](Self::clear_finished).
     pub(crate) fn remove(&self) -> io::Result<()> {
-        let condemned = condemned(&self.root);
-        let (doomed, keep_record) = match fs::rename(&self.root, &condemned) {
-            Ok(()) => (&condemned, true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            // With no renamed directory to leave it in, a record would make this one look
-            // like a job to resume.
-            Err(_) => (&self.root, false),
+        condemn(&self.root)
+    }
+
+    /// Deletes everything of the job in `work_dir` whose id is `id`, the record of a finished
+    /// publish included, as a caller that gives the job up wants. A job another process holds
+    /// is refused untouched: the journal's lock says whether one does. A job that is not there
+    /// is success.
+    pub(crate) fn discard(work_dir: &Path, id: JobId) -> Result<(), DiscardError> {
+        let root = work_dir.join(id.to_string());
+        let _holding = hold_journal(&root)?;
+        Self::clear_finished(work_dir, id).map_err(|source| DiscardError::Io {
+            path: condemned(&root),
+            source,
+        })?;
+        condemn(&root).map_err(|source| DiscardError::Io { path: root, source })
+    }
+
+    /// The jobs that have a directory in `work_dir`, in the order of their ids. A directory
+    /// that a removal has condemned is not a job's, and neither is anything that is not named
+    /// as a job id is.
+    pub(crate) fn job_dirs(work_dir: &Path) -> io::Result<Vec<JobId>> {
+        let entries = match fs::read_dir(work_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
         };
-        match demolish(doomed, keep_record) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
-        }
+        let mut jobs: Vec<JobId> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| JobId::from_hex(entry.file_name().to_str()?))
+            .collect();
+        jobs.sort();
+        Ok(jobs)
     }
 
     /// Deletes what a run that died in [`remove`](Self::remove) left of other jobs. Best effort.
@@ -231,6 +254,41 @@ impl WorkDir {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
+    }
+}
+
+/// Renames the job directory `root` to its condemned name and deletes what is in it but the
+/// record of a finished publish. A `root` that is not there is success.
+fn condemn(root: &Path) -> io::Result<()> {
+    let condemned = condemned(root);
+    let (doomed, keep_record) = match fs::rename(root, &condemned) {
+        Ok(()) => (condemned.as_path(), true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        // With no renamed directory to leave it in, a record would make this one look like a
+        // job to resume.
+        Err(_) => (root, false),
+    };
+    match demolish(doomed, keep_record) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Takes the lock of the journal in `root`, which the run that has the job holds. `None` when
+/// there is no journal to lock. The lock lasts as long as the file does.
+fn hold_journal(root: &Path) -> Result<Option<fs::File>, DiscardError> {
+    let path = root.join(JOURNAL);
+    let file = match fs::OpenOptions::new().read(true).write(true).open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(DiscardError::Io { path, source }),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Err(DiscardError::InUse {
+            path: root.to_owned(),
+        }),
+        Err(fs::TryLockError::Error(source)) => Err(DiscardError::Io { path, source }),
     }
 }
 

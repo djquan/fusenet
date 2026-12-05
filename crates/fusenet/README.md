@@ -13,6 +13,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, and `wait()` for the `JobReport` or a `JobError` |
 | `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()` and `cancel()`, so one task can `wait()` while another controls the job |
 | `Engine::acknowledge(job)` | Drops the record a completed job leaves in the work directory. Until then, submitting the same job again returns `finished_earlier` with its files, so a caller that dies between `wait()` and saving the result finds the job finished |
+| `Engine::leftovers()`, `Engine::discard(job)` | Lists the job directories in the work directory that no job of the engine owns, and deletes one by the engine's own removal protocol. A running job is refused, and so is one another process holds |
 | `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
 | `JobOptions`, `PostProcess` | Output directory, password, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
@@ -50,7 +51,7 @@ A job's files live in `<work_dir>/<job id>/` until they are finished, and only t
 
 ## Tests
 
-- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause and cancel (`control.rs`, `hardening.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
+- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause and cancel (`control.rs`, `hardening.rs`), what a job leaves in the work directory and discarding it (`leftovers.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
 - Unit tests sit beside the code, `src/postprocess/tests/` among them.
 - `benches/download.rs` times whole downloads from an in-process test server.
 - The `journal_replay` fuzz target ([`fuzz/README.md`](../../fuzz/README.md)) replays arbitrary bytes as the resume journal, through the hidden `fuzzing` feature.
