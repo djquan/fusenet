@@ -90,3 +90,142 @@ pub async fn history(
     let active = store.jobs_in(&[PhaseKind::Active]).await?;
     Ok(answer(&page.jobs, page.total, &active))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use fusenet_config::Settings;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::domain::{Completion, PostInput, Pp, Priority, Report, Source, Target};
+    use crate::http::body::Params;
+    use crate::http::sab::{DiskSpace, SabParams, StatusInput};
+    use crate::store::testing::TempDir;
+    use crate::store::{DataDirLock, NewJob};
+
+    /// A job in its server step, as `begin_moving` leaves it.
+    async fn moving(store: &Store) -> NzoId {
+        let id = NzoId::parse("SABnzbd_nzo_handoff1").unwrap();
+        let nzb = store.stage(b"<nzb>handoff</nzb>".to_vec()).await.unwrap();
+        store
+            .add_job(NewJob {
+                nzo_id: id.clone(),
+                name: "Some.Movie.2020".into(),
+                category: CategoryName::new("movies").unwrap(),
+                priority: Priority::Normal,
+                pp: Pp::UnpackDelete,
+                paused: false,
+                passwords: Vec::new(),
+                source: Source::Upload {
+                    file_name: "Some.Movie.2020.nzb".into(),
+                },
+                target: Target {
+                    output_dir: "/data/complete/movies".into(),
+                    folder: "Some.Movie.2020".into(),
+                },
+                bytes_total: 1_000,
+                files_total: 1,
+                added: Timestamp::from_secs(1_800_000_000),
+                nzb,
+            })
+            .await
+            .unwrap();
+        store.submit(&id, Timestamp::now()).await.unwrap();
+        store.begin_moving(&id, PostInput::default()).await.unwrap();
+        id
+    }
+
+    async fn history_of(store: &Store) -> Value {
+        let settings = Settings::parse("").unwrap();
+        let status = StatusInput {
+            uptime: Duration::ZERO,
+            pid: 1,
+            paused: false,
+            pause_left: None,
+            download_disk: DiskSpace { free: 1, total: 1 },
+            complete_disk: DiskSpace { free: 1, total: 1 },
+            warnings: Vec::new(),
+        };
+        let facts = Facts {
+            settings: &settings,
+            api_key: "",
+            nzb_key: "",
+            work_dir: Path::new("/data/incomplete"),
+            complete_dir: Path::new("/data/complete"),
+            data_dir: Path::new("/data"),
+            config_file: Path::new("/data/config.toml"),
+            status: &status,
+        };
+        // What Sonarr, Radarr and Lidarr ask for (`Sabnzbd.GetItems`).
+        let params = Params::from_query(Some("start=0&limit=60&category=movies"));
+        let request = HistoryRequest::parse(&SabParams::new(&params));
+        let answer = history(store, &facts, &request, &LiveProgress::default())
+            .await
+            .unwrap();
+        serde_json::from_slice(answer.body()).unwrap()
+    }
+
+    /// Sonarr reads the queue and then the history. A job in its server step is in history only,
+    /// so once the queue has left it out, the history must have it, as moving or as completed,
+    /// whenever the step ends. The step ends here after each read the history answer makes in
+    /// turn, until it ends after the last.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_that_completes_while_the_history_is_read_is_in_that_answer() {
+        for landing in 1.. {
+            let dir = TempDir::new("history-handoff");
+            let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+            let id = moving(&store).await;
+
+            let (reached, mut reads) = tokio::sync::mpsc::unbounded_channel();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            store.after_each_read(move || {
+                let _ = reached.send(());
+                let _ = wait.recv();
+            });
+            let mut reading = tokio::spawn({
+                let store = store.clone();
+                async move { history_of(&store).await }
+            });
+            let (mut read, mut completed) = (0, false);
+            let answer = loop {
+                tokio::select! {
+                    answer = &mut reading => break answer.unwrap(),
+                    Some(()) = reads.recv() => {
+                        read += 1;
+                        if read == landing {
+                            store
+                                .complete(&id, Completion {
+                                    storage: PathBuf::from("/data/complete/movies/Some.Movie.2020"),
+                                    finished: Timestamp::now(),
+                                    report: Report::default(),
+                                })
+                                .await
+                                .unwrap();
+                            completed = true;
+                        }
+                        go.send(()).unwrap();
+                    }
+                }
+            };
+
+            let slots = answer["history"]["slots"].as_array().unwrap();
+            let statuses: Vec<&str> = slots
+                .iter()
+                .filter(|slot| slot["nzo_id"] == id.as_str())
+                .map(|slot| slot["status"].as_str().unwrap())
+                .collect();
+            assert!(
+                statuses == ["Moving"] || statuses == ["Completed"],
+                "the step ended after read {landing} of the history answer, which showed the job \
+                 {statuses:?}: {answer}"
+            );
+            store.shutdown().await.unwrap();
+            if !completed {
+                break;
+            }
+        }
+    }
+}
