@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use fusenet::JobId;
+use fusenet_config::{FileMode, HistoryRetention};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::{Actor, Files, Timing, reconcile};
@@ -12,8 +13,37 @@ use crate::live::Board;
 use crate::settings::EngineSlot;
 use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
 
-/// A way to read where finished jobs go, which the settings can change while the server runs.
-pub type CompleteDir = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+/// The settings the dispatcher reads each time it needs one, because the file can change while
+/// the server runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadRules {
+    /// `[downloads] complete_dir`: a folder is deleted only from inside it.
+    pub complete_dir: PathBuf,
+    /// `[downloads] permissions`, for the folder of a finished job and everything in it.
+    pub permissions: Option<FileMode>,
+    /// `[downloads] download_free` in bytes: the disk watchdog pauses downloading below it, and
+    /// a disk hold is released only when its disk has the room the job needs on top of it.
+    pub download_free: Option<u64>,
+    /// The enabled `[[server]]`s, in the order the engine has them: what a job's statistics are
+    /// counted under.
+    pub servers: Vec<ServerLabel>,
+    /// `[downloads] history_retention`: how long finished jobs stay in history.
+    pub history_retention: HistoryRetention,
+}
+
+/// An enabled server: where the engine connects, and the name its bytes are counted under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerLabel {
+    /// `[[server]] host`.
+    pub host: String,
+    /// `[[server]] port`.
+    pub port: u16,
+    /// `[[server]] name`, which is the host when the file gives none.
+    pub name: String,
+}
+
+/// A way to read [`DownloadRules`].
+pub type Rules = Arc<dyn Fn() -> DownloadRules + Send + Sync>;
 
 /// What the dispatcher is built on.
 pub struct Inputs {
@@ -21,8 +51,8 @@ pub struct Inputs {
     pub store: Store,
     /// The engine, once the settings hold an enabled server.
     pub engine: EngineSlot,
-    /// `[downloads] complete_dir`: a folder is deleted only from inside it.
-    pub complete_dir: CompleteDir,
+    /// The settings of `[downloads]` that it acts on.
+    pub rules: Rules,
     /// The clocks of holds and probes.
     pub timing: Timing,
 }
@@ -95,7 +125,7 @@ impl Dispatcher {
         let Inputs {
             store,
             engine: slot,
-            complete_dir,
+            rules,
             timing,
         } = inputs;
         let mut power_loss_owed = store.meta(MetaKey::PowerLoss).await?.is_some();
@@ -119,7 +149,7 @@ impl Dispatcher {
             engine_changes: slot.subscribe(),
             servers_changes: slot.subscribe_servers(),
             slot,
-            complete_dir,
+            rules,
             timing,
             board: board.clone(),
             wake: Arc::clone(&wake),
@@ -133,6 +163,8 @@ impl Dispatcher {
             stopping: false,
             engine_shut: false,
             power_loss_owed,
+            disks_looked_at: None,
+            retained: None,
             stopped: stopped_tx,
             broadcaster,
         };

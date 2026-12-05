@@ -4,14 +4,17 @@
 # For each crash point the journey starts the server with FUSENET_CRASH_AT=<point>, adds a job, and
 # waits for the process to abort (SIGABRT, exit 134) before the job completed, and reads the disk
 # for what plan HP2's table says a crash there leaves (no folder yet, a half-filled folder, a full
-# one). Then it starts the server again, with no crash point and the same boot id, and asserts: the
-# same nzo_id ends Completed, the folder is the post byte for byte, history has one row for it, and
-# no work directory is left. The points are the server's own and the engine's (after_first_submit_commit,
-# mid_post, mid_publish, after_wait_ok, after_post_step_commit, after_acknowledge, mid_rename,
-# before_outcome_commit). mid_rename sits in the loop over the renames a job's server step makes,
-# and no job plans a rename until M5's deobfuscation, so it cannot fire from here: the journey says
-# SKIP for it and asserts the job completes. Needs the second build, with the crash points:
-#   PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" scripts/launch.sh --serve --serve-news --serve-crash-points --slow 300000
+# one under the poster's names, one rename made, all the renames made). A point that never fires is
+# a failure. Then it starts the server again, with no crash point and the same boot id, and
+# asserts: the same nzo_id ends Completed, the folder is the post with the two files that the poster
+# named for a hash renamed for the job's folder (Crash.<point>.bin and .nfo), byte for byte, history
+# has one row for it whose stage log says both renames, and no work directory is left. The points
+# are the server's own and the engine's (after_first_submit_commit, mid_post, mid_publish,
+# after_wait_ok, after_post_step_commit, after_acknowledge, mid_rename, before_outcome_commit).
+# mid_rename sits in the loop over the renames a job's server step makes, after the first one, and
+# the post has two files with the random stem, so it leaves one renamed and one not. Needs the
+# second build, with the crash points:
+#   PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.bin:900000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.nfo:300000 c.bin:12345" scripts/launch.sh --serve --serve-news --serve-crash-points --slow 300000
 # The journey stops the server the launch started (SIGTERM) and runs its own, one for each start; the
 # last one is left running, and web.pid is its pid, so cleanup stops it. Writes
 # evidence/serve-restart-<point>/ in the run directory.
@@ -30,6 +33,16 @@ expect "the server is the build with crash points ($FUSENET)" test "$FUSENET" = 
 
 key=$(web_key)
 want_files=$(wc -l < "$RUN/expected.sha256" | tr -d ' ')
+stem=9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3
+expect "this run serves the post with two files named for a hash: $stem.bin and $stem.nfo, and c.bin" \
+  test "$(ls "$RUN/payload" | tr '\n' ' ')" = "$stem.bin $stem.nfo c.bin "
+
+# first_rename_made FOLDER NAME: the files are $stem.bin made NAME.bin, $stem.nfo as it was and c.bin, byte for byte.
+first_rename_made() {
+  [ "$(listing "$1")" = "$(printf '%s\n' "$2.bin" "$stem.nfo" c.bin | LC_ALL=C sort)" ] \
+    && { sed -n "s/^\([0-9a-f]*  \)$stem\.bin\$/\1$2.bin/p" "$RUN/expected.sha256"
+         grep -e "  $stem\.nfo\$" -e '  c\.bin$' "$RUN/expected.sha256"; } | (cd "$1" && shasum -a 256 -c -)
+}
 
 # crash_left POINT NAME: is the disk what plan HP2's table says a crash at POINT leaves, before the restart?
 crash_left() {
@@ -40,12 +53,14 @@ crash_left() {
     mid_publish)
       n=$(ls "$folder" 2> /dev/null | wc -l)
       [ "$n" -ge 1 ] && [ "$n" -lt "$want_files" ] && [ -n "$(ls -A "$WEB_WORK" 2> /dev/null)" ] ;;
-    *) tree_equals_expected "$folder" ;;
+    after_wait_ok | after_post_step_commit | after_acknowledge) tree_equals_expected "$folder" ;;
+    mid_rename) first_rename_made "$folder" "$2" ;;
+    before_outcome_commit) tree_equals_expected_renamed "$folder" "$stem" "$2" ;;
+    *) false ;;
   esac
 }
 tuning=(FUSENET_TEST_TUNING=quick FUSENET_BOOT_ID=boot-1)
 points="after_first_submit_commit mid_post mid_publish after_wait_ok after_post_step_commit after_acknowledge mid_rename before_outcome_commit"
-unreachable="mid_rename"
 
 expect "the server the launch started stops on SIGTERM" stop_web
 
@@ -80,17 +95,8 @@ for point in $points; do
   uniq "$d/states.txt" > "$d/states-changes.txt"
 
   if kill -0 "$pid" 2> /dev/null; then
-    # The point never fired. For the one point no job can reach yet, that is the answer; anywhere else it is a failure.
-    case " $unreachable " in
-      *" $point "*)
-        echo "SKIP  $point: no job plans a rename before M5, so the point is never reached; the job completes instead" | tee -a "$RESULT"
-        expect "$point: the job completes with the point set" test "$last" = history:Completed
-        expect "$point: the folder is the post, byte for byte" tree_equals_expected "$WEB_COMPLETE/tv/$name"
-        stop_web ;;
-      *)
-        expect "$point: the process aborted at the point" false
-        stop_web ;;
-    esac
+    expect "$point: the process aborted at the point" false
+    stop_web
     continue
   fi
 
@@ -108,7 +114,10 @@ for point in $points; do
   slot_of "$id" | jq . > "$d/slot.json"
   expect "$point: the id is the one the add answered" test "$(jq -r .nzo_id "$d/slot.json")" = "$id"
   expect "$point: storage is \$WEB_COMPLETE/tv/$name" test "$(jq -r .storage "$d/slot.json")" = "$WEB_COMPLETE/tv/$name"
-  expect "$point: the folder is the post, byte for byte" tree_equals_expected "$WEB_COMPLETE/tv/$name"
+  expect "$point: the folder is the post, byte for byte, with $stem named for the folder" \
+    tree_equals_expected_renamed "$WEB_COMPLETE/tv/$name" "$stem" "$name"
+  expect "$point: the stage log's Moving entry says both renames" \
+    test "$(jq -r '[.stage_log[] | select(.name == "Moving") | .actions[] | select(startswith("Renamed "))] | sort | join("|")' "$d/slot.json")" = "Renamed $stem.bin to $name.bin|Renamed $stem.nfo to $name.nfo"
   expect "$point: one history row for the job, none archived" test "$(history_rows "$id")" = 1
   expect "$point: history holds $rows rows in all, one for each job so far" \
     test "$(sab 'mode=history&limit=0' | jq '.history.slots | length')" = "$rows"

@@ -12,10 +12,11 @@
 //! ```
 
 use fusenet::JobId;
+use fusenet_config::HistoryRetention;
 
 use super::{Actor, Run};
 use crate::domain::dispatch::{Cleanup, Files, Gone, Shared, cleanup};
-use crate::domain::{JobRow, LiveStage, NzoId, Phase, PostStep, QueueState};
+use crate::domain::{JobRow, LiveStage, NzoId, Phase, PostStep, QueueState, Timestamp};
 use crate::follow::Followed;
 use crate::store::{Removal, Removed, StoreError};
 
@@ -202,10 +203,41 @@ impl Actor {
         }
     }
 
+    /// Prunes history to `history_retention` when it is due: when a job has just ended (`force`),
+    /// when the setting is not the one history was last pruned to, and once in
+    /// [`Timing::retention_every`](super::Timing::retention_every). What each job let go of left
+    /// on the disk is cleaned as a history delete cleans it, except that a completed job's folder
+    /// is kept: it is the user's, whatever history says.
+    pub(super) async fn retain_history(&mut self, force: bool) -> Result<(), StoreError> {
+        let retention = (self.rules)().history_retention;
+        let due = force
+            || self.retained.is_none_or(|(seen, at)| {
+                seen != retention || at.elapsed() >= self.timing.retention_every
+            });
+        if !due {
+            return Ok(());
+        }
+        self.retained = Some((retention, tokio::time::Instant::now()));
+        if retention == HistoryRetention::All {
+            return Ok(());
+        }
+        let gone = self
+            .store
+            .retain_history(retention, Timestamp::now())
+            .await?;
+        if !gone.is_empty() {
+            tracing::info!(jobs = gone.len(), "history keeps fewer jobs than it had");
+        }
+        for one in &gone {
+            self.clean(one, Gone::History, Files::Leftovers).await;
+        }
+        Ok(())
+    }
+
     /// Does what removing the job leaves to do on the disk. A failure is logged and goes no
     /// further: the row is gone, and a folder nothing points at is the safe way to be wrong.
     async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
-        let complete_dir = (self.complete_dir)();
+        let complete_dir = (self.rules)().complete_dir;
         let shared = Shared {
             target: removed.target_shared,
             content: removed.content_shared,

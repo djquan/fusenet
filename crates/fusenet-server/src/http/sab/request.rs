@@ -37,6 +37,8 @@ pub enum SabRequest {
     History(HistoryRequest),
     /// A change to the queue or the history.
     Act(Action),
+    /// `server_stats`.
+    ServerStats,
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
@@ -92,6 +94,10 @@ impl SabRequest {
                 },
                 None => Self::Error(SabError::NoValue),
             },
+            "config" => {
+                act::of_config(params).map_or(Self::Error(SabError::NotImplemented), Self::Act)
+            }
+            "server_stats" => Self::ServerStats,
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
             "queue" => match act::of_queue(params) {

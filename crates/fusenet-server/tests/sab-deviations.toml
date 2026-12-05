@@ -12,10 +12,12 @@
 # The M3 fixtures (`addfile_*`, `addurl_*`, the list views of `queue` and `history`) are replayed
 # by `sab_conformance_m3.rs` and by the running binary. The Tier 1 actions (pause, resume, the
 # queue's delete, pause, resume and priority, the history delete) are replayed by the running
-# binary alone, which has a dispatcher. The comparator reads types and key sets, never values, so
-# a recording whose point is a value matches by shape alone here. The duplicate policies (M5)
-# are replayed once more in the order they were recorded, with the values that matter pinned in
-# `replay::pinned`, and match with no deviation.
+# binary alone, which has a dispatcher, and so are M5's `config` `speedlimit` and `set_pause`,
+# which change the settings file, and `server_stats`, whose recording's day is read as the run's.
+# The comparator reads types and key sets, never values, so a recording whose point is a value
+# matches by shape alone here. The duplicate policies (M5) are replayed once more in the order
+# they were recorded, with the values that matter pinned in `replay::pinned`, and match with no
+# deviation.
 #
 # At M11 the XML rows leave this file.
 

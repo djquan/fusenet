@@ -44,6 +44,22 @@ pub struct Progress {
     /// its status line, whether the article arrived, was rejected, or broke off. A resumed job
     /// starts again at zero, so a caller that keeps totals adds each run's counts.
     pub server_bytes: Arc<[u64]>,
+    /// The articles each server answered in this run, by the position of the server in
+    /// [`JobHandle::servers`](crate::JobHandle::servers), counted as [`server_bytes`] is.
+    ///
+    /// [`server_bytes`]: Self::server_bytes
+    pub server_articles: Arc<[ServerArticles]>,
+}
+
+/// How many articles one server answered in one run of a job.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerArticles {
+    /// Articles that arrived intact.
+    pub fetched: u32,
+    /// Articles the server did not have or sent damaged. An article that broke off on the wire
+    /// and one that is asked for again after a failure that may pass are in neither count.
+    pub missing: u32,
 }
 
 impl Progress {
@@ -65,6 +81,7 @@ impl Progress {
             stage_fraction: None,
             first_pass: true,
             server_bytes: vec![0; servers].into(),
+            server_articles: vec![ServerArticles::default(); servers].into(),
         }
     }
 }
@@ -418,6 +435,7 @@ mod tests {
         assert_eq!(progress.bytes_done + u64::from(progress.segments_done), 0);
         assert_eq!(progress.stage_fraction, None);
         assert_eq!(*progress.server_bytes, [0, 0, 0]);
+        assert_eq!(*progress.server_articles, [ServerArticles::default(); 3]);
         assert!(progress.first_pass);
     }
 }

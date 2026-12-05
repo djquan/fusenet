@@ -11,6 +11,8 @@ mod nzo_id;
 mod pause;
 mod phase;
 mod row;
+pub mod stats;
+pub mod watchdog;
 
 pub use category::{CategoryName, CategoryNameError};
 pub use dupes::{DUPLICATE_MESSAGE, Found, Label, Verdict, judge, series_key};

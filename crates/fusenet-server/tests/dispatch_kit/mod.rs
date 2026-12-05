@@ -5,11 +5,14 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
-use fusenet_server::dispatch::{CompleteDir, Dispatcher, Inputs, Timing, begin_run};
+use fusenet_config::HistoryRetention;
+use fusenet_server::dispatch::{
+    Dispatcher, DownloadRules, Inputs, Rules, ServerLabel, Timing, begin_run,
+};
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{DataDirLock, NewJob, Store};
@@ -17,6 +20,9 @@ use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, Tes
 use sha2::{Digest, Sha256};
 
 use crate::common::{TempDir, new_job, nzo};
+
+/// The name the one news server of a rig is counted under.
+pub const SERVER: &str = "news";
 
 pub const USER: &str = "tester";
 pub const PASSWORD: &str = "correct horse battery staple";
@@ -100,6 +106,12 @@ pub struct Setup {
     pub timing: Timing,
     /// The articles the server has, when they are not `files` made of noise.
     pub source: Option<ArticleSource>,
+    /// `[downloads] permissions`, like `"0750"`.
+    pub permissions: Option<&'static str>,
+    /// `[downloads] download_free` in bytes.
+    pub download_free: Option<u64>,
+    /// `[downloads] history_retention`.
+    pub history_retention: HistoryRetention,
 }
 
 impl Setup {
@@ -113,11 +125,16 @@ impl Setup {
             boot: "boot-1",
             timing: Timing::quick(),
             source: None,
+            permissions: None,
+            download_free: None,
+            history_retention: HistoryRetention::All,
         }
     }
 }
 
 pub struct Rig {
+    /// What the dispatcher reads of `[downloads]`, which a test changes as a user edits the file.
+    pub rules: Arc<Mutex<DownloadRules>>,
     pub data: TempDir,
     pub places: Places,
     pub store: Store,
@@ -203,8 +220,20 @@ impl Rig {
         if setup.engine {
             assert!(slot.fill(engine.clone()));
         }
-        let dispatcher = Self::dispatcher(&store, &slot, &complete, setup.timing.clone()).await;
+        let rules = Arc::new(Mutex::new(DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
+            download_free: setup.download_free,
+            history_retention: setup.history_retention,
+            servers: vec![ServerLabel {
+                host: "127.0.0.1".into(),
+                port: server.addr().port(),
+                name: SERVER.into(),
+            }],
+        }));
+        let dispatcher = Self::dispatcher(&store, &slot, &rules, &setup).await;
         Self {
+            rules,
             data,
             places,
             store,
@@ -222,18 +251,16 @@ impl Rig {
     async fn dispatcher(
         store: &Store,
         slot: &EngineSlot,
-        complete: &Path,
-        timing: Timing,
+        rules: &Arc<Mutex<DownloadRules>>,
+        setup: &Setup,
     ) -> Dispatcher {
-        let complete: CompleteDir = {
-            let complete = complete.to_owned();
-            Arc::new(move || complete.clone())
-        };
+        let shared = Arc::clone(rules);
+        let rules: Rules = Arc::new(move || shared.lock().unwrap().clone());
         Dispatcher::start(Inputs {
             store: store.clone(),
             engine: slot.clone(),
-            complete_dir: complete,
-            timing,
+            rules,
+            timing: setup.timing.clone(),
         })
         .await
         .unwrap()
@@ -287,6 +314,21 @@ impl Rig {
         self.store.add_job(job).await.unwrap();
         self.dispatcher.wake();
         nzo(n)
+    }
+
+    /// Edits `history_retention` as a user edits the settings file.
+    pub fn set_history_retention(&self, retention: HistoryRetention) {
+        self.rules.lock().unwrap().history_retention = retention;
+    }
+
+    /// Edits `download_free` as a user edits the settings file: the next look at the disks reads it.
+    pub fn set_download_free(&self, bytes: Option<u64>) {
+        self.rules.lock().unwrap().download_free = bytes;
+    }
+
+    /// Bytes free on the disk the rig's folders are on, as the watchdog reads them.
+    pub fn free_bytes(&self) -> u64 {
+        fs4::available_space(self.places.path()).unwrap()
     }
 
     pub async fn row(&self, id: &NzoId) -> JobRow {

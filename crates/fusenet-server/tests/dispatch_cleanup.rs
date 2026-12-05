@@ -285,3 +285,41 @@ fn a_job_with_no_nzb_has_nothing_on_the_disk() {
         Cleanup::default()
     );
 }
+
+#[test]
+fn history_keeping_fewer_jobs_leaves_a_completed_folder_and_clears_what_a_failed_job_left() {
+    let done = completed(1);
+    assert_eq!(
+        clean(&done, Gone::History, ALONE, Files::Leftovers),
+        Cleanup::default(),
+        "a finished folder is the user's, alone or not"
+    );
+    let work = "/data/incomplete/abc";
+    let lost = failed(2, work);
+    assert_eq!(
+        clean(&lost, Gone::History, ALONE, Files::Leftovers),
+        Cleanup {
+            discard: Some(content(2)),
+            ..Cleanup::default()
+        },
+        "the work directory goes"
+    );
+    let shared = Shared {
+        content: true,
+        target: false,
+    };
+    assert_eq!(
+        clean(&lost, Gone::History, shared, Files::Leftovers),
+        Cleanup::default(),
+        "unless another job that is not finished has the same NZB"
+    );
+    assert_eq!(
+        clean(&lost, Gone::History, ALONE, Files::Delete).discard,
+        Some(content(2)),
+        "a delete with files does the same for a failed job, and also the folder of a completed one"
+    );
+    assert_eq!(
+        clean(&done, Gone::History, ALONE, Files::Delete).folder,
+        Some(folder_of(1))
+    );
+}

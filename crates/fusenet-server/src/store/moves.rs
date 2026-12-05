@@ -2,10 +2,13 @@
 //! retry, the bulk releases and marks, priority, and deletes. The one-row moves are
 //! `job::apply` with a method of `domain::lifecycle`.
 
+use fusenet_config::HistoryRetention;
 use rusqlite::Connection;
 
 use super::{StoreError, history, job};
 use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
+
+const SECONDS_PER_DAY: i64 = 86_400;
 
 /// Where a job goes within its priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +139,38 @@ pub(super) fn delete_queued(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Remo
         gone.push(removed(conn, row)?);
     }
     Ok(gone)
+}
+
+/// Deletes the finished jobs that `retention` lets go of, archived or not, oldest first, and gives
+/// back each one. `days` lets go of those that finished before `now` less that many days, and
+/// `number` of all but the ones that finished last, ties going to the one added last.
+pub(super) fn retain(
+    conn: &Connection,
+    retention: HistoryRetention,
+    now: Timestamp,
+) -> Result<Vec<Removed>, StoreError> {
+    let mut ids: Vec<String> = match retention {
+        HistoryRetention::All => return Ok(Vec::new()),
+        HistoryRetention::Days(days) => {
+            let cutoff = now.secs().saturating_sub(i64::from(days) * SECONDS_PER_DAY);
+            conn.prepare(
+                "SELECT nzo_id FROM job WHERE phase = 'finished' AND finished < ?1 \
+                 ORDER BY finished DESC, id DESC",
+            )?
+            .query_map([cutoff], |row| row.get(0))?
+            .collect::<Result<_, _>>()?
+        }
+        HistoryRetention::Number(keep) => conn
+            .prepare(
+                "SELECT nzo_id FROM job WHERE phase = 'finished' \
+                 ORDER BY finished DESC, id DESC LIMIT -1 OFFSET ?1",
+            )?
+            .query_map([i64::from(keep)], |row| row.get(0))?
+            .collect::<Result<_, _>>()?,
+    };
+    ids.reverse();
+    let ids: Vec<NzoId> = ids.iter().filter_map(|id| NzoId::parse(id)).collect();
+    delete_history(conn, &ids, Removal::Delete)
 }
 
 /// Deletes or archives finished jobs, and gives back each one it removed from the list. An id that

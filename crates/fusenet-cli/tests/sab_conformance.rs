@@ -5,13 +5,14 @@
 //! The only differences allowed are those of `crates/fusenet-server/tests/sab-deviations.toml`,
 //! each with its reason.
 //!
-//! Three sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
+//! Four sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
 //! refusals) are answered from the settings alone. M3's 54 add a job or list the queue or the
 //! history, against a scenario built through the same API: jobs that completed, one that
 //! failed, one that was archived, one downloading, jobs waiting at each priority and one whose
 //! link is being tried again. M3's 23 Tier 1 actions (pause and resume of the queue, and of
 //! jobs, delete, priority, and the history delete) each get a job made for them to act on.
-//! `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
+//! M5's 5 (`config` `speedlimit` and `set_pause`, and `server_stats`) change the settings file and the
+//! queue, so only this file replays them. `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
 //! alone, so a difference that only the router, the handler, the dispatcher or the real settings
 //! make shows here.
 
@@ -40,10 +41,15 @@ use support::{PASSWORD, USER, files_source};
 /// What the recording's session had, so that every list that is not empty in a recording is not
 /// empty here: one news server, a category besides the default, and a warning.
 async fn start(news: &TestServer, downloads: &str) -> Serve {
+    start_named(news, downloads, "news").await
+}
+
+/// As [`start`], with the news server named `name`.
+async fn start_named(news: &TestServer, downloads: &str, name: &str) -> Serve {
     let config = format!(
         "work_dir = \"~/dl/incomplete\"\n\n[web]\nlisten = \"{{listen}}\"\n\n\
          [downloads]\ncomplete_dir = \"~/dl/complete\"\n{downloads}\n\
-         [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
+         [[server]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
          username = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
         news.addr().port()
     );
@@ -580,4 +586,28 @@ async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_thr
     // The failed duplicate is the newest row, with its message and no run behind it.
     let (recording, answer) = send("history_dups_after").await;
     replay::assert_same_values("history_dups_after", &recording, &answer);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_m5_fixture_matches_its_recording_or_deviates_on_purpose_through_the_binary() {
+    let news = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults::default(),
+        ..ServerConfig::new(files_source(&[("a.bin", 1000)], 500))
+    })
+    .await
+    .unwrap();
+    let serve = start_named(
+        &news,
+        "bandwidth_max = \"1MB/s\"\n",
+        replay::RECORDED_SERVER,
+    )
+    .await;
+    let mut answers = BTreeMap::new();
+    for (fixture, request) in replay::selected_m5() {
+        answers.insert(fixture.name.clone(), answer(&serve, &request).await);
+    }
+    let today =
+        fusenet_server::domain::stats::Calendar::of(fusenet_server::domain::Timestamp::now()).today;
+    replay::judge_m5(&answers, &today).assert_clean("through the binary, M5");
 }

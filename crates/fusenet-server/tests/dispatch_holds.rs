@@ -269,6 +269,52 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
     assert_eq!(row.nzo_id, big, "under the same id");
 }
 
+#[tokio::test]
+async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_download_free_on_top()
+{
+    let rig = Rig::with(Setup::new(&[("small.bin", 40_000)])).await;
+    std::fs::create_dir_all(&rig.work).unwrap();
+    let filler = {
+        let dir = rig.places.path().to_owned();
+        tokio::task::spawn_blocking(move || DiskFiller::fill(&scratch_root(), &dir))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let big = rig
+        .add_nzb(1, listing(filler.claim(), "disk.test"), |_| {})
+        .await;
+    rig.until(&big, "held", is_held).await;
+    filler.release().unwrap();
+
+    // The room is back, at most the filler's size over what the job needs, but the setting asks
+    // for more than that on top.
+    rig.set_download_free(Some(filler.filled() + (1 << 20)));
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert!(
+        is_held(&rig.row(&big).await),
+        "the room the job needs and the room download_free keeps are not both there"
+    );
+    assert!(
+        !rig.server
+            .stats()
+            .bodies
+            .keys()
+            .any(|id| id.ends_with("@disk.test"))
+    );
+
+    rig.set_download_free(None);
+    rig.eventually("the job is submitted again", async || {
+        rig.server
+            .stats()
+            .bodies
+            .keys()
+            .any(|id| id.ends_with("@disk.test"))
+    })
+    .await;
+    assert!(!is_held(&rig.row(&big).await));
+}
+
 /// An NZB that lists `bytes` in articles no larger than an NZB may list, which no server has.
 fn listing(bytes: u64, domain: &str) -> Vec<u8> {
     let largest = fusenet::nzb::MAX_SEGMENT_BYTES;

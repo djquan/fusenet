@@ -417,13 +417,55 @@ mod parameters {
             "mode=queue&name=delete&value=all",
             "mode=history&name=delete&value=all",
             "mode=addlocalfile&name=/x.nzb",
-            "mode=config&name=speedlimit&value=50",
+            "mode=config&name=set_apikey",
+            "mode=config&name=regenerate_certs",
+            "mode=config",
         ] {
             assert_eq!(
                 request(query),
                 SabRequest::Error(SabError::NotImplemented),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn the_speed_limit_and_the_timed_pause_of_config_are_actions() {
+        use fusenet::ByteRate;
+        use fusenet_server::http::sab::speed::SpeedLimit;
+        let act = |query: &str| match request(query) {
+            SabRequest::Act(action) => action,
+            other => panic!("{query}: {other:?}"),
+        };
+        assert_eq!(
+            act("mode=config&name=speedlimit&value=50"),
+            Action::SetSpeedLimit(SpeedLimit::Percent(5_000))
+        );
+        assert_eq!(
+            act("mode=config&name=speedlimit&value=2M"),
+            Action::SetSpeedLimit(SpeedLimit::Absolute(ByteRate::new(2_097_152).unwrap()))
+        );
+        for query in [
+            "mode=config&name=speedlimit",
+            "mode=config&name=speedlimit&value=",
+            "mode=config&name=speedlimit&value=0",
+        ] {
+            assert_eq!(
+                act(query),
+                Action::SetSpeedLimit(SpeedLimit::Off),
+                "{query}"
+            );
+        }
+        assert_eq!(
+            act("mode=config&name=set_pause&value=30"),
+            Action::PauseFor { minutes: 30 }
+        );
+        for (query, minutes) in [
+            ("mode=config&name=set_pause", 0),
+            ("mode=config&name=set_pause&value=abc", 0),
+            ("mode=config&name=set_pause&value=-5", -5),
+        ] {
+            assert_eq!(act(query), Action::PauseFor { minutes }, "{query}");
         }
     }
 

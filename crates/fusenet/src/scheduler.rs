@@ -26,7 +26,8 @@ use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
 use crate::events::{
-    FileStage, FileStatus, JobEvent, JobWarning, MissingReason, Progress, ServerFailure,
+    FileStage, FileStatus, JobEvent, JobWarning, MissingReason, Progress, ServerArticles,
+    ServerFailure,
 };
 use crate::finish::{self, PublishError};
 use crate::hashing::Ranges;
@@ -1022,6 +1023,14 @@ impl Scheduler {
                 .servers
                 .iter()
                 .map(|server| server.stats.bytes_fetched)
+                .collect(),
+            server_articles: self
+                .servers
+                .iter()
+                .map(|server| ServerArticles {
+                    fetched: server.stats.articles_fetched,
+                    missing: server.stats.articles_missing,
+                })
                 .collect(),
         };
         self.progress.send_replace(snapshot);

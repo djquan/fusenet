@@ -4,11 +4,16 @@
 # Sonarr polls, the queue and then history, every 100 ms, to its first Completed: every status seen
 # is one of Sonarr's sixteen, the job is never in neither list once it was seen, and at that very
 # poll history's `storage` is $WEB_COMPLETE/tv/<name>, `name` is the folder's name and the folder is
-# the post, byte for byte. Sonarr then removes the folder itself and calls history delete with
-# del_files=1 and archive=1: the row leaves history, is in the archive, and no work directory is
-# left. A job whose articles no server has ends Failed with its work directory as `storage`, and
-# history delete with del_files=1 and archive=0 takes the directory and the row. Needs:
-#   FIXTURE=dod3-obfuscated-rar scripts/launch.sh --serve --serve-news --slow 40000
+# the post, byte for byte, with the two payload files, which the poster named for a hash, under the
+# folder's name (Some.Show.S01E01.mkv and .srt); the stage log says what was renamed, and with
+# [downloads] permissions = "0750" in the file the folder and the folder in it are 750 and every file
+# 640. Then the news servers' counts: server_stats lists the server with the articles it was asked for
+# today (UTC) equal to the test server's own BODY counter, and the history header's four sizes agree.
+# Sonarr then removes the folder itself and calls history delete with del_files=1 and archive=1: the
+# row leaves history, is in the archive, and no work directory is left. A job whose articles no
+# server has ends Failed with its work directory as `storage`, and history delete with del_files=1
+# and archive=0 takes the directory and the row. Needs:
+#   FIXTURE=dod3-obfuscated-rar PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.mkv:2000000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.srt:30000" scripts/launch.sh --serve --serve-news --slow 150000
 # Writes evidence/serve-history-handoff-*/ in the run directory, with every poll in polls.txt.
 #
 # usage: scripts/serve-history-handoff.sh [run-dir]
@@ -18,7 +23,10 @@ here=$(dirname "$0")
 use_run "${1:-}"
 begin serve-history-handoff
 
+stem=9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3
 expect "this run serves dod3-obfuscated-rar (it serves '$FIXTURE')" test "$FIXTURE" = dod3-obfuscated-rar
+expect "and two payload files named for a hash: the largest, $stem.mkv, and $stem.srt" \
+  test "$(wc -c < "$RUN/payload/$stem.mkv")" = 2000000 -a -f "$RUN/payload/$stem.srt" -a "$(grep -c "  $stem\\." "$RUN/expected.sha256")" = 2
 "$here/doctor.sh" "$RUN" > "$RUN/evidence/doctor-before-serve-history-handoff.txt" 2>&1
 expect "doctor passes before driving" test $? -eq 0
 [ "$WEB_PORT" != 0 ] || { echo "launch with --serve --serve-news" >&2; exit 2; }
@@ -68,13 +76,26 @@ poll_job() {
   echo "$gaps" > "$d/gaps.txt"
   return 1
 }
+# modes_in DIR: DIR and everything in it, in byte order, as "d 750 sub" or "f 640 movie.bin": the kind, the mode and the path under DIR (. for DIR).
+mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+modes_in() {
+  local path rel
+  while IFS= read -r path; do
+    rel=${path#"$1"}
+    rel=${rel#/}
+    echo "$([ -d "$path" ] && echo d || echo f) $(mode_of "$path") ${rel:-.}"
+  done < <(find "$1" | LC_ALL=C sort)
+}
 statuses_of() { awk '{ sub(/^[a-z]+:/, "", $2); print $2 }' "$1/polls.txt" | sort -u | grep -v '^none$' | tr '\n' ' '; }
 all_sonarr() { local s; for s in $(statuses_of "$1"); do case " $sonarr " in *" $s "*) ;; *) return 1 ;; esac; done; }
 
-# --- a job that completes
+# --- a job that completes, with [downloads] permissions = "0750" in the file
 name=Some.Show.S01E01
 d=$RUN/evidence/serve-history-handoff-completed
 mkdir -p "$d"
+downloads_set permissions '"0750"'
+expect "permissions = \"0750\" is in the [downloads] table of the file" test "$(table_value downloads permissions)" = 0750
+expect "the reload is accepted (200)" test "$(reload_web)" = 200
 call add -H "X-Api-Key: $key" -F "name=@$RUN/post.nzb;filename=$name.nzb;type=application/x-nzb" \
   "$WEB_URL/api?mode=addfile&cat=tv&priority=-100&output=json"
 id=$(body add | jq -r '.nzo_ids[0] // empty')
@@ -83,12 +104,22 @@ poll_job "$id" "$d"
 expect "the poll ended on Completed" test "$(jq -r .status "$d/slot.json")" = Completed
 # At that very poll: is the folder what history says it is, and is it whole?
 storage=$(jq -r .storage "$d/slot.json")
-tree_equals_expected "$storage" > "$d/folder-at-completed.txt" 2>&1
+tree_equals_expected_renamed "$storage" "$stem" "$name" > "$d/folder-at-completed.txt" 2>&1
+echo "$?" > "$d/folder-at-completed.status"
+modes_in "$storage" > "$d/modes-at-completed.txt"
 expect "at the first Completed, history's storage is \$WEB_COMPLETE/tv/$name" test "$storage" = "$WEB_COMPLETE/tv/$name"
 expect "at the first Completed, history's name is the folder's name" \
   test "$(jq -r .name "$d/slot.json")" = "$(basename "$storage")"
-expect "at the first Completed, the folder holds exactly the post's files, byte for byte" \
-  test "$(grep -c ': OK$' "$d/folder-at-completed.txt")" = "$(wc -l < "$RUN/expected.sha256" | tr -d ' ')" -a "$(grep -c FAILED "$d/folder-at-completed.txt")" = 0
+expect "at the first Completed, the folder holds exactly the post's files, byte for byte, the two payload files under the folder's name" \
+  test "$(cat "$d/folder-at-completed.status")" = 0 -a "$(grep -c ': OK$' "$d/folder-at-completed.txt")" = "$(wc -l < "$RUN/expected.sha256" | tr -d ' ')" -a "$(grep -c FAILED "$d/folder-at-completed.txt")" = 0
+expect "shh-rename: $name.mkv and $name.srt are in the folder, and no file still has the random stem" \
+  test -f "$storage/$name.mkv" -a -f "$storage/$name.srt" -a -z "$(find "$storage" -name "$stem*")"
+expect "shh-rename: the stage log's Moving entry says what was renamed, one action for each" \
+  test "$(jq -r '[.stage_log[] | select(.name == "Moving") | .actions[] | select(startswith("Renamed "))] | sort | join("|")' "$d/slot.json")" = "Renamed $stem.mkv to $name.mkv|Renamed $stem.srt to $name.srt"
+expect "shh-permissions: at the first Completed the folder and sub are 750" \
+  sh -c "grep -qx 'd 750 \.' '$d/modes-at-completed.txt' && grep -qx 'd 750 sub' '$d/modes-at-completed.txt' && ! grep '^d ' '$d/modes-at-completed.txt' | grep -qv '^d 750 '"
+expect "shh-permissions: and every one of the $(wc -l < "$RUN/expected.sha256" | tr -d ' ') files is 640" \
+  test "$(grep -c '^f ' "$d/modes-at-completed.txt")" = "$(wc -l < "$RUN/expected.sha256" | tr -d ' ')" -a "$(grep '^f ' "$d/modes-at-completed.txt" | grep -vc '^f 640 ')" = 0
 expect "at the first Completed, the category is tv" test "$(jq -r .category "$d/slot.json")" = tv
 echo "statuses seen: $(statuses_of "$d")" | tee "$d/statuses.txt"
 expect "every status seen is one of Sonarr's sixteen" all_sonarr "$d"
@@ -97,6 +128,28 @@ expect "the job was seen downloading, and then Completed" \
 expect "the job was never in neither list once it was seen" test "$(cat "$d/gaps.txt")" = 0
 expect "the work directory is gone" test -z "$(ls -A "$WEB_WORK")"
 expect "the queue is empty" test "$(sab mode=queue | jq '.queue.slots | length')" = 0
+
+# What the news server sent, counted by the day it was sent (UTC), as exportarr and the apps read it.
+# The test server's own counter is what the job asked it for, and it refreshes every 100 ms.
+sleep 0.3
+today=$(date -u +%Y-%m-%d)
+asked=$(counter bodies)
+sab mode=server_stats | jq . > "$d/server-stats.json"
+sab 'mode=history&limit=1' | jq '.history | {total_size, month_size, week_size, day_size}' > "$d/history-sizes.json"
+# to_units of a byte count: 1024s, one decimal from M up, no B.
+to_units() { awk -v n="$1" 'BEGIN { for (e = 0; n >= 1024 && e < 5; e++) n /= 1024; split(",K,M,G,T,P", unit, ","); if (e == 0) printf "%.0f\n", n; else printf "%.*f %s\n", (e > 1), n, unit[e + 1] }'; }
+sent=$(jq '.servers["127.0.0.1"].total' "$d/server-stats.json")
+expect "shh-stats: server_stats lists the one server, 127.0.0.1, with total > 0 (it sent $sent bytes)" \
+  test "$(jq -r '.servers | keys | join(",")' "$d/server-stats.json")" = 127.0.0.1 -a "$sent" -gt 0
+expect "shh-stats: its articles_tried for today ($today UTC) is the $asked BODY requests the news server counted" \
+  test "$(jq --arg day "$today" '.servers["127.0.0.1"].articles_tried[$day]' "$d/server-stats.json")" = "$asked"
+expect "shh-stats: its total, month, week and day are one number, and so are the sums over all servers" \
+  test "$(jq -c '[.servers["127.0.0.1"] | .total, .month, .week, .day] | unique | length' "$d/server-stats.json")" = 1 \
+    -a "$(jq -c '[.total, .month, .week, .day] | unique | length' "$d/server-stats.json")" = 1 -a "$(jq .total "$d/server-stats.json")" = "$sent"
+expect "shh-stats: the history header's total_size, month_size, week_size and day_size are one value, not \"0\" ($(jq -r .total_size "$d/history-sizes.json"))" \
+  test "$(jq -c '[.total_size, .month_size, .week_size, .day_size] | unique | length' "$d/history-sizes.json")" = 1 -a "$(jq -r .total_size "$d/history-sizes.json")" != 0
+expect "shh-stats: and it is the $sent bytes as to_units writes them ($(to_units "$sent"))" \
+  test "$(jq -r .total_size "$d/history-sizes.json")" = "$(to_units "$sent")"
 
 # Sonarr's removal: it deletes the folder itself, then asks for the row to go, with the files.
 rm -rf "$storage"

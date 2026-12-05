@@ -13,6 +13,9 @@ pub enum SabError {
     ExpectsTwoParameters,
     /// `output=xml`, until M11.
     FormatNotSupported,
+    /// A change that lives in the settings file, which could not be written: a read-only mount, a
+    /// file that changed behind the server's back. Not a text of SABnzbd's.
+    NotSaved,
 }
 
 impl SabError {
@@ -23,6 +26,7 @@ impl SabError {
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
             Self::FormatNotSupported => "Format not supported",
+            Self::NotSaved => "the settings file could not be written",
         }
     }
 }

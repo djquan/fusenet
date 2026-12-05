@@ -24,7 +24,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `Engine::check_article(message_id)` | Logs in to each server and fetches one body, which it discards, so it also sees a server that lets a client in and then cannot deliver. It opens connections of its own and leaves running jobs alone |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
 | `JobOptions`, `PostProcess` | Output directory, the passwords to try in order, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
-| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends. `Progress` also says whether the job is in its first download (`first_pass`) and how many bytes each server sent in this run (`server_bytes`) |
+| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends. `Progress` also says whether the job is in its first download (`first_pass`) and how many bytes each server sent in this run and how many articles it answered, intact or missing (`server_bytes`, `server_articles`) |
 
 `fusenet::nzb` re-exports [`fusenet-nzb`](../fusenet-nzb/README.md). Run `cargo doc -p fusenet --open` for the full API.
 
