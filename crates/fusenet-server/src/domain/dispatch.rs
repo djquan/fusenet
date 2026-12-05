@@ -126,20 +126,25 @@ pub enum Wait {
     NothingToRun,
 }
 
-/// The M3 column of HP1's table, for the rows that are not an event: with no active job, an
-/// engine in the slot and no row held for `servers`, the head is the waiting job of the highest
-/// priority and then the lowest position that is not paused and whose NZB the engine does not
-/// own. Under the global pause nothing is submitted. A job of a higher priority than the active
-/// one, or a reorder inside a priority, changes nothing until the active job is done.
+/// HP1's table, from M4, for the rows that are not an event.
+///
+/// With no active job, an engine in the slot and no row held for `servers`, the head is the
+/// waiting job of the highest priority and then the lowest position that is not paused and whose
+/// NZB the engine does not own. Under the global pause only a `Force` job is a head.
+///
+/// With an active job the rule says when to suspend it ([`suspending`]), and otherwise that it
+/// keeps the slot: a reorder inside a priority changes nothing until the active job is done.
 pub fn next(world: World<'_>) -> Next {
+    let mut active: Option<&JobRow> = None;
     let mut head: Option<&JobRow> = None;
     let mut held_for_servers = false;
+    let paused = world.pause.is_paused();
     for row in world.rows {
         match &row.phase {
             Phase::Queued {
                 state: QueueState::Active { .. },
                 ..
-            } => return Next::Wait(Wait::Active),
+            } => active = active.or(Some(row)),
             Phase::Queued {
                 state: QueueState::Held(Hold::Servers { .. }),
                 ..
@@ -147,7 +152,10 @@ pub fn next(world: World<'_>) -> Next {
             Phase::Queued {
                 nzb,
                 state: QueueState::Waiting,
-            } if !row.paused && !world.owned.contains(&nzb.content) => {
+            } if !row.paused
+                && !world.owned.contains(&nzb.content)
+                && (!paused || row.priority == Priority::Force) =>
+            {
                 let better = head.is_none_or(|best| order(row) < order(best));
                 if better {
                     head = Some(row);
@@ -156,16 +164,74 @@ pub fn next(world: World<'_>) -> Next {
             _ => {}
         }
     }
+    if let Some(active) = active {
+        return suspending(&world, active, head, held_for_servers);
+    }
     if held_for_servers {
         Next::Wait(Wait::ServersHeld)
     } else if !world.engine {
         Next::Wait(Wait::NoEngine)
-    } else if world.pause.is_paused() {
+    } else if let Some(row) = head {
+        Next::Submit(row.nzo_id.clone())
+    } else if paused {
         Next::Wait(Wait::Paused)
     } else {
-        head.map_or(Next::Wait(Wait::NothingToRun), |row| {
-            Next::Submit(row.nzo_id.clone())
-        })
+        Next::Wait(Wait::NothingToRun)
+    }
+}
+
+/// The rows of HP1's table that stop the active job. Only a job in its first download pass is
+/// suspended: past it a suspend throws away the slice hashes and the stage's work.
+///
+/// - Its user paused it: suspended at once, with no timing rule.
+/// - A `Force` job waits under the global pause: suspended at once, because the job is paused in
+///   place and has nothing to lose by it.
+/// - A job of a strictly higher priority waits: suspended once the job has run for
+///   [`Preemption::after`] and has more than [`Preemption::unless_left`] to fetch. Until then
+///   the answer says when to look again.
+///
+/// Nothing is suspended while a row is held for the servers, because no other job would be
+/// delivered either.
+fn suspending(
+    world: &World<'_>,
+    active: &JobRow,
+    head: Option<&JobRow>,
+    held_for_servers: bool,
+) -> Next {
+    let in_server_step = matches!(
+        active.phase,
+        Phase::Queued {
+            state: QueueState::Active { post: Some(_) },
+            ..
+        }
+    );
+    let Some(running) = world
+        .running
+        .filter(|run| run.first_pass && !in_server_step)
+    else {
+        return Next::Wait(Wait::Active);
+    };
+    if active.paused {
+        return Next::Suspend(Suspend::Paused);
+    }
+    let outranked = head.is_some_and(|head| head.priority > active.priority);
+    if !outranked || held_for_servers {
+        return Next::Wait(Wait::Active);
+    }
+    if world.pause.is_paused() {
+        return Next::Suspend(Suspend::Forced);
+    }
+    let Preemption {
+        after,
+        unless_left,
+        recheck,
+    } = world.preemption;
+    if running.age < after {
+        Next::Wait(Wait::Preempting(after - running.age))
+    } else if running.time_left.is_some_and(|left| left <= unless_left) {
+        Next::Wait(Wait::Preempting(recheck))
+    } else {
+        Next::Suspend(Suspend::Preempted)
     }
 }
 
@@ -175,10 +241,11 @@ fn order(row: &JobRow) -> (Reverse<Priority>, i64) {
     (Reverse(row.priority), row.position)
 }
 
-/// Whether the active job is paused in the engine, keeping its slot: its user paused it, or the
-/// whole queue is paused. Resuming the one while the other still holds leaves it paused.
+/// Whether the active job is paused in the engine, keeping its slot: the whole queue is paused and
+/// the job is not `Force`. A user's pause of one job is not here: a job in its first pass is
+/// suspended, and one past it runs on with its pause committed (HP1).
 pub fn paused_in_place(row: &JobRow, pause: &PauseState) -> bool {
-    row.paused || pause.is_paused()
+    pause.is_paused() && row.priority != Priority::Force
 }
 
 /// Whether a timed user pause has run out.
@@ -373,6 +440,7 @@ pub fn on_ended(error: &JobError, left: u64) -> Ended {
             _ => Ended::Fail(Failing::of_job(error)),
         },
         JobError::Interrupted { .. } => Ended::Leave,
+        JobError::Suspended { .. } => Ended::Suspended,
         other => Ended::Fail(Failing::of_job(other)),
     }
 }

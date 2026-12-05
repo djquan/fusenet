@@ -106,8 +106,9 @@ impl FailKind {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
 
-    /// The kind of a job's failure as the engine reports it, or `None` for `Interrupted`: the
-    /// engine is stopping, so the job is not failed and its row stays as it is. A kind the engine
+    /// The kind of a job's failure as the engine reports it, or `None` for `Interrupted` and
+    /// `Suspended`: the engine is stopping, or the dispatcher stopped the job, so it is not failed
+    /// and its row stays as it is. A kind the engine
     /// adds later is `Internal` until this learns it.
     pub fn from_job(kind: FailureKind) -> Option<Self> {
         Some(match kind {
@@ -123,7 +124,7 @@ impl FailKind {
             FailureKind::DiskFull => Self::DiskFull,
             FailureKind::Io => Self::Io,
             FailureKind::Cancelled => Self::Cancelled,
-            FailureKind::Interrupted => return None,
+            FailureKind::Interrupted | FailureKind::Suspended => return None,
             FailureKind::Internal => Self::Internal,
             _ => Self::Internal,
         })
