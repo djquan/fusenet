@@ -2,9 +2,10 @@
 //! `POST /api/v1/search` answers a grab. A field fusenet has nothing for is what Prowlarr writes
 //! for a usenet release it has nothing for: null, or 0 where the field is not nullable.
 
-use fusenet_newznab::{Ids, category_name, civil_from_days};
+use fusenet_newznab::{Ids, category_name};
 use serde_json::{Value, json};
 
+use crate::http::date::iso8601;
 use crate::indexers::aggregate::{Entry, normalized};
 use crate::store::ReleaseRow;
 
@@ -122,20 +123,4 @@ pub fn release(fields: &Fields<'_>, now: i64) -> Value {
         "fileName": format!("{}.nzb", fields.title),
         "downloadClientId": null,
     })
-}
-
-/// `2023-11-14T22:13:20Z`, which .NET reads as a `DateTime`. A release with no date is the
-/// first day of year 1, which is what .NET calls a date that was never set.
-fn iso8601(secs: i64) -> String {
-    if secs == i64::MIN {
-        return "0001-01-01T00:00:00Z".to_owned();
-    }
-    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
-    let rest = secs.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3600,
-        rest % 3600 / 60,
-        rest % 60
-    )
 }

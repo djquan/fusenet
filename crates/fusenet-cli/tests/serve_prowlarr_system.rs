@@ -156,8 +156,14 @@ mod status {
             },
         )
         .await;
-        let with_base = read(&serve, "/fusenet/api/v1/system/status").await;
+        let with_base = json_of(&get(&serve, "/fusenet/api/v1/system/status").await);
+        assert_shape("GET", "/api/v1/system/status", &with_base);
         assert_eq!(with_base["urlBase"], "/fusenet");
+        let without = read(&serve, "/api/v1/system/status").await;
+        assert_eq!(
+            without["urlBase"], "/fusenet",
+            "a proxy that strips the base"
+        );
     }
 
     #[tokio::test]

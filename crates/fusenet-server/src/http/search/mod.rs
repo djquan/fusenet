@@ -14,11 +14,12 @@ use std::future::Future;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Method, Response, StatusCode, header};
+use axum::http::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 
 use super::ctx::Ctx;
 use super::newznab::{links, who};
+use super::prowlarr::{message, not_allowed};
 use super::reply;
 use crate::app::AppState;
 use crate::domain::GrabOrigin;
@@ -39,18 +40,6 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         (true, _, true) => grab_many(&mut ctx).await,
         (bulk, _, _) => not_allowed(if bulk { "POST" } else { "GET, HEAD, POST" }),
     }
-}
-
-fn message(status: StatusCode, text: &str) -> Response<Body> {
-    reply::json(status, &json!({ "message": text }))
-}
-
-fn not_allowed(allow: &'static str) -> Response<Body> {
-    let mut response = message(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-    response
-        .headers_mut()
-        .insert(header::ALLOW, HeaderValue::from_static(allow));
-    response
 }
 
 /// `GET`: a search. The future holds none of the request, which could not be held across an

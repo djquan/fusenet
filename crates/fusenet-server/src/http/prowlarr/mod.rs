@@ -1,0 +1,120 @@
+//! Tier 2 of Prowlarr's API (rows 3 and 8 of the dispatch table, the full key): the JSON reads that
+//! dashboards and mobile apps make, with the field names and types of Prowlarr's OpenAPI. A field
+//! fusenet has no data for is what Prowlarr writes when it has none, or a neutral default. The
+//! search and the grab are in `http/search`; anything else under `/api/v1` is 404, because
+//! Prowlarr's management API (providers and their `fields[]`, applications, backups, commands) is
+//! not built.
+
+mod system;
+
+use axum::body::Body;
+use axum::http::{HeaderValue, Method, Response, StatusCode, header};
+use serde::Serialize;
+use serde_json::json;
+
+use super::ctx::Ctx;
+use super::reply;
+
+/// Row 3: `GET /api`, which Homarr reads to test a connection. The caller has the full key.
+pub fn meta(ctx: &Ctx) -> Response<Body> {
+    match allowed(ctx, Takes::Get) {
+        Some(refusal) => refusal,
+        None => reply::json(
+            StatusCode::OK,
+            &json!({ "current": "v1", "deprecated": [] }),
+        ),
+    }
+}
+
+/// The endpoints of this module, which the search handler does not answer.
+#[derive(Clone, Copy)]
+enum Endpoint {
+    SystemStatus,
+    Tag,
+}
+
+/// What an endpoint takes.
+#[derive(Clone, Copy)]
+enum Takes {
+    /// `GET`, and `HEAD` with no body.
+    Get,
+}
+
+impl Takes {
+    fn allow(self) -> &'static str {
+        match self {
+            Self::Get => "GET, HEAD",
+        }
+    }
+
+    fn takes(self, method: &Method) -> bool {
+        match self {
+            Self::Get => method == Method::GET || method == Method::HEAD,
+        }
+    }
+}
+
+impl Endpoint {
+    fn of(path: &str) -> Option<Self> {
+        Some(match path {
+            "/api/v1/system/status" => Self::SystemStatus,
+            "/api/v1/tag" => Self::Tag,
+            _ => return None,
+        })
+    }
+
+    fn takes(self) -> Takes {
+        match self {
+            Self::SystemStatus | Self::Tag => Takes::Get,
+        }
+    }
+}
+
+/// Every `/api/v1` request that is not a search. The caller has the full key.
+pub async fn handle(ctx: Ctx) -> Response<Body> {
+    let Some(endpoint) = Endpoint::of(ctx.request.path()) else {
+        return reply::text(StatusCode::NOT_FOUND, "not implemented");
+    };
+    if let Some(refusal) = allowed(&ctx, endpoint.takes()) {
+        return refusal;
+    }
+    match endpoint {
+        Endpoint::SystemStatus => system::status(&ctx).await,
+        Endpoint::Tag => reply::json(StatusCode::OK, &json!([])),
+    }
+}
+
+/// A 405 with what the endpoint does take, or `None` if the request's method is one.
+fn allowed(ctx: &Ctx, takes: Takes) -> Option<Response<Body>> {
+    if takes.takes(&ctx.request.head.method) {
+        return None;
+    }
+    Some(not_allowed(takes.allow()))
+}
+
+/// What Prowlarr's API answers with when it has a message for the client: `{"message": ...}`.
+pub(super) fn message(status: StatusCode, text: &str) -> Response<Body> {
+    reply::json(status, &json!({ "message": text }))
+}
+
+pub(super) fn not_allowed(allow: &'static str) -> Response<Body> {
+    let mut response = message(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    response
+}
+
+/// 200 with `value` as JSON.
+fn ok<T: Serialize>(value: &T) -> Response<Body> {
+    match serde_json::to_value(value) {
+        Ok(value) => reply::json(StatusCode::OK, &value),
+        Err(error) => {
+            tracing::error!(%error, "an answer of the Prowlarr API could not be written");
+            message(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "fusenet could not answer",
+            )
+        }
+    }
+}
