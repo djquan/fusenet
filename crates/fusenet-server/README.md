@@ -9,6 +9,7 @@
 - M5, the run side: [what a finished job leaves](#the-server-step-and-the-numbers-m5).
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
 - M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
+- M8, the foundation of [the UI](#the-ui): the shell, the assets, sessions and CSRF, the live stream and the Queue page.
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -43,7 +44,8 @@ flowchart TB
 | `watch.rs` | The watched folder: `Watcher`, the task that polls `[downloads] watch_dir`, and the `Tracker` that says which files have been quiet for two polls. [The add path](#the-add-path) below |
 | `redact.rs`, `logging.rs` | The secret-value set and the name rules (`apikey=`, `password=`, ...) that every log line passes through; the log on stderr and in `logs/fusenet.log`; `Logs::announce`, the one way to print a line unredacted (the setup token) |
 | `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
-| `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check), the answer of each route of the table, the pages (askama templates in `templates/`), the request log |
+| `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check and the CSRF gate), the answer of each route of the table, the pages with no visitor (askama templates in `templates/`), the request log |
+| `http/ui/`, `static/`, `templates/` | [The UI](#the-ui): the assets (row 12), the shell, the pages, the Queue page and its buttons, the live hub and the stream (`/native/v1/events`) |
 | `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, and the blocking request that tells a running server to reload. It goes to the address the server recorded in `fusenet.lock` while its pid is alive, else to the file's `listen` |
 | `crash.rs` | `crash_point!`, from the `crash-points` feature |
 
@@ -53,7 +55,7 @@ Decisions the plan left open:
 - **No password, `auth = external`.** A request through a trusted proxy that names a user in `auth_header` reaches the UI with no password set. Every other request goes to `/setup`.
 - **Setup.** The news server is optional on the page (an empty host saves none). A config file that cannot be replaced still takes the password, in `secrets.toml`; the server and folders are then not saved, and a log line and a `warning` row say so.
 - **A Host with a dot.** The machine's name is the kernel's hostname (`/proc/sys/kernel/hostname`) and `$HOSTNAME`. A fully qualified name the kernel does not know goes in `allowed_hosts`.
-- **Cross-site posts.** `/login`, `/logout`, `/setup` and a session's `POST /native/v1/*` need an `Origin` (or `Referer`) that names the host. A request with neither passes: it is not a browser's cross-site post. A call by key is exempt.
+- **Cross-site posts.** `/login` and `/setup` need an `Origin` (or `Referer`) that names the host. A request with neither passes: it is not a browser's cross-site post. Everything else a visitor changes (`/logout`, `/logout/everywhere`, a session's `POST /native/v1/*`, every button of the UI) needs that and the visitor's CSRF token. A call by key is exempt. [The UI](#sessions-csrf-and-the-headers) has the token.
 - **Passwords** need 8 characters, here and in `fusenet auth set-password`.
 - **`--listen`** overrides `[web] listen` for one run, and a first run writes it into the file it makes. It is held to the file's rule (`fusenet_config::parse_listen`): an address with a port, and a port that is not 0, since the system would give another at every start and nothing could say where the server is. The server writes the address it bound on the second line of `<data_dir>/fusenet.lock`, after its pid, so `fusenet auth` finds a server that was started with the flag.
 
@@ -372,6 +374,111 @@ Decisions the plan left open:
 | A grabbing slot | `filename` is `Trying to fetch NZB from <link with its key values blanked>`, `labels` has `WAIT <n> sec` between tries, and `priority` is a string like every other (SABnzbd sends an int there, which Notifiarr cannot read) |
 
 Decisions the plan left open: a slot's `script` is `None`, because there is no script before M11; `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
+
+## The UI
+
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 120 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search, Indexers, Settings and System are stubs that say so, for the page lanes.
+
+```mermaid
+flowchart LR
+  r["row 15: GET and POST under /queue, /history, ..."] --> h["ui::handle"]
+  h --> host["Host check"] --> who["who? (session, bypass, proxy user)"]
+  who -->|nobody| login["303 /login, or /setup; 401 + HX-Redirect for htmx"]
+  who -->|GET| pages["pages::of(path) -> a template extending app.html"]
+  who -->|POST| gate["guarded_post: same origin, then the visitor's token"] --> act["queue::run"]
+  act --> disp["dispatcher / store"] --> hub
+  pages --> hub["Hub::refresh -> QueueState"]
+  hub -->|frames, once a second| sse["GET /native/v1/events"]
+  s12["row 12: GET /static/{hashed name}"] --> assets["assets.rs"]
+```
+
+| Where | Owns |
+| --- | --- |
+| `static/` | `app.css`, `app.js`, `icon.svg`, and the two vendored files with their `VENDOR.md` (version, source URL, checksum, licence). All are built into the binary |
+| `templates/` | `layout.html` (the document: `htmx-config` meta, icon, stylesheet), `app.html` (extends it: navigation, account menu, scripts, the token), one template for each page, and `queue_macros.html` for the pieces more than one template prints |
+| `http/ui/assets.rs` | Row 12. Each file is served as `{stem}.{16 hex digits of its SHA-256}.{ext}` with `Cache-Control: public, max-age=31536000, immutable`, an `ETag` and a 304 for a matching `If-None-Match`. No session, no `Host` check. `Assets::all().name(File::Css)` is how a template learns a name |
+| `http/ui/chrome.rs` | `Chrome`: what every template reads of the site around its page (links' prefix, the file names, the navigation with the current entry marked, the token) |
+| `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
+| `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs |
+| `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
+| `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
+| `http/pages.rs` | The pages with no visitor: login, first run, a refused `Host`. They extend `layout.html` too |
+
+### Sessions, CSRF and the headers
+
+- A session is the cookie `fusenet_session` (`HttpOnly; SameSite=Strict; Path=<base>`, `Secure` when `public_url` is https or a trusted proxy says so), 30 days idle or 90 days old at most. The database keeps its SHA-256. **Log out everywhere** (`POST /logout/everywhere`) deletes every session, this one too; a password or key change does the same.
+- Every state change a visitor makes through the UI needs two things: an `Origin` or `Referer` that names this host (a request with neither passes, since it is no browser's cross-site post), and the visitor's token. The token is `HMAC-SHA256(api_key, "fusenet-csrf-1" | identity)`: nothing is stored, a page that stays open across a restart still posts, and a key rotation ends every token. It goes in the `X-CSRF-Token` header (the `<body>` has it in `hx-headers`, so htmx adds it to every request, and the script's `htmx.ajax` too) or in a form's `csrf` field (the logout forms). Calls by key carry no cookie and are exempt.
+- A post by htmx with no session gets 401 and `HX-Redirect` to the login, because a redirect would be followed and the login page swapped into the page. A form gets the 303.
+- Every page has the CSP above, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `Cache-Control: no-store`. `<meta name="htmx-config">` sets `allowEval` and `includeIndicatorStyles` to false: htmx would otherwise inject an inline `<style>`, which the CSP blocks.
+
+### The live queue
+
+```text
+  store rows (when the writer has committed) ┐
+  dispatcher's Board ────────────────────────┼─► model::build ─► QueueState ─► diff ─► Frame
+  free space, speed limit ───────────────────┘     once a second while a stream is open, or on a page view
+```
+
+A row has a **fixed** part (name, category, priority, status, notes, size) and a **live** part (bytes done, speed). `diff` against the frame before says what changed:
+
+| Change | Sent as |
+| --- | --- |
+| A fixed part changed | That row, as markup with `hx-swap-oob="true"` |
+| A job left | A `gone` message, JSON `["id", ...]`, which `app.js` acts on by removing each row that is still there (an htmx delete of a row that is already gone is an error in the console, and the page's own Delete has taken it away) |
+| A job joined at the end | A `beforeend:#queue` block of rows, with `hx-swap-oob` |
+| Any other change of order | The whole `<ol>` with `hx-swap-oob="innerHTML"` |
+| The pause or the notices changed | `#queue-controls`, with `hx-swap-oob="true"` |
+| A live part or the header changed | One JSON message, `{speed, left, size_left, free, rows: [[id, permille, percent, done, speed, eta]]}` |
+
+One frame is built for all streams, and the numbers are encoded once. A stream gets the frame's delta only when it has the frame before; otherwise (it just connected, or lagged: a `watch` keeps the newest only) it gets the whole state. A page carries `rev`, a digest of the markup it was rendered from, in the stream's URL; when it is still current the stream starts with the numbers alone, so the list the user is clicking in is not replaced. A stream checks every 5 s that the keys and the password are as they were, and reads its session when one was deleted (`Store::session_ends`, kept like `job_changes`) and every 5 minutes, which also keeps the session of a page that stays open fresh; it ends when they are not good. Nothing runs with no stream open, and the rows are read again only when `Store::job_changes` moved: a counter of the commits that changed a row of `job`, which temporary triggers of the writer's connection keep (what the servers sent, a warning or a session do not move it). Rows carry no htmx attribute (their Pause and Resume are `data-post`, posted by one listener, and their More button opens the page's one menu, `#row-menu`), because htmx sets up every attribute again each time a list is swapped in, and the menu of a row was a dozen elements.
+
+`app.js` writes numbers with `textContent` and `<progress>.value`. It builds no markup. A status text, a colour or a width never comes from a number: the fixed part changes and the row is sent again.
+
+### Adding a page
+
+1. A template that `{% extends "app.html" %}` with a `chrome: &Chrome` field on its struct. Put it in `templates/`, and its struct beside the page's module in `http/ui/<page>/`.
+2. In `ui/pages.rs`: a `Page` variant and the arm of `of` that sends the path to it (replacing its `Stub`). In `ui/mod.rs::page`: the arm that renders it. The page takes `&Visit` and a `Chrome`, not the `Ctx`: a page that waits cannot hold the request.
+3. Buttons: each posts under the page's path (the router already sends every `POST` under `/history/*`, `/search/*`, `/indexers/*`, `/settings/*` and `/system/*` to `ui::handle`). Add a variant to `ui::Button`, the arm of `ui::button` that parses your paths into it, and the arm of `ui::post` that runs it, as `queue::Action` and `queue::run` are. `guarded_post` has done the origin and token checks by then, and gives you the form's fields.
+4. A button that should change one part of the page answers with that part (`hx-target`, `hx-swap="outerHTML"`), and a part a stream replaces carries an `id` and `hx-swap-oob="true"` when sent that way. A list of more than a few dozen rows uses `data-post` and one shared menu, as the Queue does.
+5. The tests: the pages' headers and navigation are in `tests/serve_ui.rs` (add the page to `PAGES`), and what a real browser makes of it goes in `tests/serve_ui_browser.rs` (a page that loads with a CSP violation or a script error fails there).
+
+### What a page must not do
+
+- **Escape everything.** Every value in a template is printed by askama and so escaped. Never `|safe` a value from outside (a release title, a job or file name, a log line, an indexer's error, an `addurl` link). A new fragment that is assembled by hand, as markup in a `format!`, takes only numbers and askama output.
+- **Links** to an address from outside are rendered only when it starts with `http://` or `https://`, never `javascript:`.
+- **No inline anything.** No `<script>` with a body, no `<style>`, no `style="..."`, no `onclick=`: the CSP blocks them, and `tests/serve_ui.rs` fails a page that has one. A bar is a `<progress>`, a colour is a class in `app.css`.
+- **No `hx-on`, no `js:` expression**, which need `eval`. `hx-confirm` is fine.
+- **A link or an action URL** is `{{ chrome.base }}/...` (or `base` in a fragment), so that it works under `url_base` and behind a proxy that strips it.
+- **A fragment the stream sends** is rendered per client (its base), from the shared state; do not cache markup with a base in it.
+
+### Tests of the UI
+
+| File | What it proves |
+| --- | --- |
+| `tests/serve_ui.rs` | The assets (hashed names, immutable, ETag, 304, 404 for any other name, no session or `Host` needed), the same headers and no inline script or style on every page, the navigation and its current entry, `htmx-config`, `url_base` |
+| `tests/serve_ui_session.rs` | The token (field and header, another visitor's, a stale one, across a restart), the same origin, **Log out everywhere**, the expiry at 30 days idle and 90 days old and the row's removal, the cookie's `Secure`, and all of it under a foreign `Host`, `local_bypass` and a trusted proxy |
+| `tests/serve_ui_queue.rs` | The page against the SABnzbd API for the same jobs, each button, what the stream sends and when (the snapshot, a replaced row, an appended row, a deleted row, the list again, nothing when nothing changed, at most one frame a second, the numbers of a running job), hostile names in every fragment, and the end of a stream with its session |
+| `tests/serve_ui_browser.rs` | Headless Chrome, driven by `tests/browser/drive.mjs` over the DevTools protocol (Node 22, no packages): no CSP violation or script error on any page in light and dark, the login form and Log out everywhere, hostile names from an NZB and an indexer as text in the DOM after every kind of update, the buttons with htmx's token, live progress, the page after a server restart and after its session ended, the page on a phone |
+| `tests/serve_ui_load.rs` (`--ignored`) | HP18 on 300 rows with a real engine downloading one job: the frame test at 4x CPU throttle and the CPU of 50 streams. [The numbers](#the-numbers-of-the-ui) |
+| unit tests in `src/http/ui/` | `build` and `diff` over any state, every piece of markup (hostile text, no whitespace between rows, no inline style), the button paths, the token, the formatting, the asset names and the vendored checksums |
+
+The browser tests skip, with a message, on a machine with no Chrome and no Node 22. `FUSENET_REQUIRE_BROWSER=1` turns that into a failure: CI sets it, and so does `scripts/ci-local/run.sh`. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
+
+### The numbers of the UI
+
+**Measured** on the development machine (a Framework 13 on a 27 W charger, `powersave`, core clocks 605 to 2,767 MHz, load average 0.5 to 9 from other builds), headless Chrome 158 at 4x CPU throttle, the debug and the release server. Each row is a run of `serve_ui_load.rs` and not a median of seven: the machine was not quiet enough to say more than this. The limits are named in each row.
+
+| What | Result | What limits it |
+| --- | --- | --- |
+| The Queue page, 300 rows, a real engine downloading one job, 30 s trace: the longest main-thread task | 11.3 to 13.1 ms in the four runs with no garbage collection in the window (0 tasks over 16.7 ms); one run had a V8 mark-compact of 17.0 ms and one of 25.0 ms (counted apart); one run, at load 7, had four rendering tasks (`BeginMainFrame`, layout and commit) of 16.7 to 24.7 ms | V8's collection of a page of about 7,000 elements, and style and layout of a changed row at 4x |
+| One update a second: the main-thread time of a message (tasks within 250 ms, summed) | 7.9 to 10.4 ms at the median, 17 to 70 ms at the worst | The same |
+| A job deleted and one appended (an edit of the list) | The longest task is 9 to 13 ms; 23 ms in the run at load 7 | `ParseHTML` of one row, and an htmx swap |
+| A reorder (the whole `<ol>` sent again, 300 rows) | One task of 203 to 346 ms, then two of 26 to 61 ms, in the five runs where it landed in the 3 s window | htmx's swap of 300 children: parsing is 41 ms at 4x, `htmx.process` 37 ms, `htmx.swap` as a whole 319 ms, measured by hand on the same page. **A priority change in a long queue is a visible stall.** The edit that moves one row (`afterend:#job-X`) is not built; the order of 300 rows is the case that costs it |
+| Server CPU (release), idle, one stream open, 60 s | 0.117 % of one core, against 0.050 % with nobody watching | The hub's tick: `statvfs`, the pause, a comparison of the queue |
+| Server CPU (release), 300 jobs waiting and nothing moving, 50 streams open, 30 s | 0.200 % against 0.133 % with nobody watching, so 0.067 % for the streams (they received 150 events in all) | The hub builds 300 rows a second (about 1 ms) and each stream wakes on a timer |
+| Server CPU (release), one job downloading and 299 waiting, 50 streams, three rounds of 15 s with and without | 0.133 % at the median in one run (the third round was lost to the job finishing) and 0.333 % in another at load 7, with rounds from 0 to 0.87 %; the server alone used 0.6 to 1.5 % of a core | The streams: a write each second. **The 0.6 to 1.5 % with nobody watching is the dispatcher and the engine with 300 jobs queued, not the UI, and is worth a look when `serve-idle` is built** |
+
+The 50-stream and the idle assertions are made only in a release build, where the plan's 0.2 % budget is meant (a debug server costs three to ten times as much and the tests say so). The frame test asserts no main-thread task of the page's own over 16.7 ms, and prints the garbage collections it sets aside. What the CPU test did not run: a client on a phone, a GPU, the 1x control, and seven interleaved runs.
 
 ## The outbound client
 
