@@ -364,8 +364,8 @@ impl PostProcessor {
                 self.finish(extract::Unpacked::default()),
             ));
         }
-        observe(Update::Stage(Stage::Verify));
         let started = Instant::now();
+        observe(Update::Stage(Stage::Verify));
         self.absorb(true)?;
         if matches!(self.par2, Par2State::Unloaded) {
             if let Some(outcome) = self.load(observe)? {
@@ -663,8 +663,8 @@ impl PostProcessor {
         if sets.is_empty() {
             return Ok(extract::Unpacked::default());
         }
-        observe(Update::Stage(Stage::Extract));
         let started = Instant::now();
+        observe(Update::Stage(Stage::Extract));
         let volumes: HashSet<usize> = sets.iter().flat_map(|set| set.volumes.clone()).collect();
         let reserved: Vec<String> = self
             .held
