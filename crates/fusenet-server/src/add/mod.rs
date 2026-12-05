@@ -26,9 +26,10 @@ use std::sync::{Arc, OnceLock};
 
 use tokio::sync::Semaphore;
 
+pub use crate::domain::Credential;
 pub use adder::{AddError, Adder};
 pub use choice::{Chosen, Wanted};
-pub use grab::{Credential, Grabber, RetryPolicy};
+pub use grab::{Grabber, RetryPolicy};
 pub use intake::{Facts, Intake, IntakeError, NZB_CAP};
 
 /// How many NZBs are parsed at once (HP16): each holds up to the cap in memory.

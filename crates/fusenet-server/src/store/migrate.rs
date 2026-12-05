@@ -10,7 +10,10 @@ use super::files;
 use crate::domain::Timestamp;
 
 /// Every migration, oldest first. Never edit one that has shipped: add the next.
-pub(super) const MIGRATIONS: &[&str] = &[include_str!("migrations/001_initial.sql")];
+pub(super) const MIGRATIONS: &[&str] = &[
+    include_str!("migrations/001_initial.sql"),
+    include_str!("migrations/002_fetch_credential.sql"),
+];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
 /// transaction with the version bump.
@@ -236,6 +239,50 @@ mod tests {
             conn.execute("DELETE FROM job", []).unwrap();
             assert!(conn.execute(&sql, []).is_err(), "the table took {what}");
         }
+    }
+
+    #[test]
+    fn a_link_that_was_being_fetched_before_the_key_was_kept_is_fetched_as_the_nzb_key() {
+        let dir = TempDir::new("migrate-credential");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..1], &backups).unwrap();
+        let hash = "x'00000000000000000000000000000000000000000000000000000000000000ff'";
+        let grabbing = job_row(
+            "phase, fetch_url, grab_attempts, next_try",
+            "'grabbing', 'http://x.test/a.nzb', 1, 9",
+        );
+        let waiting = job_row(
+            "phase, content, output_dir, folder",
+            &format!("'waiting', {hash}, '/o', 'f'"),
+        )
+        .replace("aaaaaaaa", "bbbbbbbb");
+        for sql in [grabbing, waiting] {
+            conn.execute(&sql, []).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let credentials: Vec<(String, Option<String>)> = conn
+            .prepare("SELECT phase, fetch_credential FROM job ORDER BY phase")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            credentials,
+            [
+                ("grabbing".to_owned(), Some("nzb".to_owned())),
+                ("waiting".to_owned(), None)
+            ]
+        );
+        assert!(
+            conn.execute(
+                "UPDATE job SET fetch_credential = 'root' WHERE phase = 'grabbing'",
+                []
+            )
+            .is_err(),
+            "the column holds the two keys and nothing else"
+        );
     }
 
     #[test]

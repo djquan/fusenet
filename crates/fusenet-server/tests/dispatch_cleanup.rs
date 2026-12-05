@@ -268,7 +268,10 @@ fn a_job_with_no_nzb_has_nothing_on_the_disk() {
     let mut row = failed(1, "/data/incomplete/abc");
     row.phase = Phase::Finished(Outcome::Failed {
         nzb: None,
-        fetch_url: Some(fusenet_server::domain::FetchUrl::new("https://x.test/get")),
+        fetch_url: Some(fusenet_server::domain::FetchUrl::new(
+            "https://x.test/get",
+            fusenet_server::domain::Credential::Nzb,
+        )),
         kind: FailKind::FetchFailed,
         message: "no".into(),
         storage: None,

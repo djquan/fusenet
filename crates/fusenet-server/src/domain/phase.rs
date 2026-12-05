@@ -20,28 +20,68 @@ pub struct Fetched {
     pub target: Target,
 }
 
-/// The real URL of an `addurl` job, key values and all. [`Source::Url`](super::Source) holds the
-/// copy with them blanked, which is the only one a log, a page or an API answer may show. This
-/// one lives on the row only while the job is fetching, or after the fetch failed and a retry
-/// needs it, and its `Debug` prints nothing of it.
+/// Which key an `addurl` came with, which decides how far its fetch may reach (HP12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Credential {
+    /// The full key: a private address is fine.
+    Full,
+    /// The NZB key: a private address only for a host `addurl_allowed_hosts` lists. It is also
+    /// what a feed key's add gets, and what a row from before the credential was kept gets.
+    Nzb,
+}
+
+impl Credential {
+    /// The text the `fetch_credential` column holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Nzb => "nzb",
+        }
+    }
+
+    /// The credential a stored text names.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "full" => Some(Self::Full),
+            "nzb" => Some(Self::Nzb),
+            _ => None,
+        }
+    }
+}
+
+/// The real URL of an `addurl` job, key values and all, with the key it came with.
+/// [`Source::Url`](super::Source) holds the copy with them blanked, which is the only one a log,
+/// a page or an API answer may show. This one lives on the row only while the job is fetching,
+/// or after the fetch failed and a retry needs it, and its `Debug` prints nothing of it.
 #[derive(Clone, PartialEq, Eq)]
-pub struct FetchUrl(String);
+pub struct FetchUrl {
+    url: String,
+    credential: Credential,
+}
 
 impl FetchUrl {
-    /// The URL as the client gave it.
-    pub fn new(url: impl Into<String>) -> Self {
-        Self(url.into())
+    /// The URL as the client gave it, added with `credential`.
+    pub fn new(url: impl Into<String>, credential: Credential) -> Self {
+        Self {
+            url: url.into(),
+            credential,
+        }
     }
 
     /// The URL, secrets included.
     pub fn expose(&self) -> &str {
-        &self.0
+        &self.url
+    }
+
+    /// The key it was added with.
+    pub fn credential(&self) -> Credential {
+        self.credential
     }
 }
 
 impl fmt::Debug for FetchUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FetchUrl(..)")
+        write!(f, "FetchUrl(.., {:?})", self.credential)
     }
 }
 

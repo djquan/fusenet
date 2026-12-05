@@ -182,6 +182,7 @@ job_columns!(
     source,
     source_name,
     fetch_url,
+    fetch_credential,
     grab_origin,
     release_id,
     release_indexer,

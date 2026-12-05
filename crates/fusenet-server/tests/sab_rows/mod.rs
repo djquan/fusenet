@@ -8,8 +8,9 @@ use std::path::PathBuf;
 
 use fusenet::JobId;
 use fusenet_server::domain::{
-    CategoryName, FailKind, FetchUrl, Fetched, Hold, JobRow, LiveStage, NzoId, Outcome, Phase,
-    PostInput, PostStep, Pp, Priority, QueueState, Report, Source, StageEntry, Target, Timestamp,
+    CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, JobRow, LiveStage, NzoId, Outcome,
+    Phase, PostInput, PostStep, Pp, Priority, QueueState, Report, Source, StageEntry, Target,
+    Timestamp,
 };
 use fusenet_server::http::sab::{JobProgress, LiveProgress};
 
@@ -107,7 +108,10 @@ pub fn grabbing(n: u32, attempts: u32, next_try: Timestamp) -> JobRow {
         url: format!("http://indexer.test/get/{n}?apikey="),
     };
     row.phase = Phase::Grabbing {
-        url: FetchUrl::new(format!("http://indexer.test/get/{n}?apikey=SECRET")),
+        url: FetchUrl::new(
+            format!("http://indexer.test/get/{n}?apikey=SECRET"),
+            Credential::Nzb,
+        ),
         attempts,
         next_try,
     };
@@ -159,9 +163,10 @@ pub fn failed_fetch(n: u32) -> JobRow {
     let mut row = grabbing(n, 3, at(0));
     row.phase = Phase::Finished(Outcome::Failed {
         nzb: None,
-        fetch_url: Some(FetchUrl::new(format!(
-            "http://indexer.test/get/{n}?apikey=SECRET"
-        ))),
+        fetch_url: Some(FetchUrl::new(
+            format!("http://indexer.test/get/{n}?apikey=SECRET"),
+            Credential::Nzb,
+        )),
         kind: FailKind::FetchFailed,
         message: "gave up after 6 tries".to_owned(),
         storage: None,

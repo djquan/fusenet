@@ -5,7 +5,7 @@ use crate::domain::row::shapes::{
     active, at, busy_hold, completed, disk_hold, failed, failed_fetch, fetched, grabbing, held,
     legal, moving, nzo, post_input, report, servers_hold, target, waiting,
 };
-use crate::domain::{FailKind, FetchUrl};
+use crate::domain::{Credential, FailKind, FetchUrl};
 
 fn progress() -> Progress {
     Progress {
@@ -342,6 +342,11 @@ fn failing_a_fetching_job_keeps_its_url_and_failing_a_queued_one_keeps_its_nzb()
         fetch_url.as_ref().map(FetchUrl::expose),
         Some("https://indexer.example/get?id=7&apikey=s3cret")
     );
+    assert_eq!(
+        fetch_url.as_ref().map(FetchUrl::credential),
+        Some(Credential::Nzb),
+        "the key it came with is kept as the link is"
+    );
     assert_eq!(*kind, FailKind::FetchFailed);
 
     for row in [waiting(2), held(3, disk_hold()), active(4), moving(5)] {
@@ -493,7 +498,10 @@ fn a_retry_of_a_failed_fetch_fetches_again_from_the_start() {
     assert_eq!(
         fresh.phase,
         Phase::Grabbing {
-            url: FetchUrl::new("https://indexer.example/get?id=7&apikey=s3cret"),
+            url: FetchUrl::new(
+                "https://indexer.example/get?id=7&apikey=s3cret",
+                Credential::Full
+            ),
             attempts: 0,
             next_try: at(1_000),
         }

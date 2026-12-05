@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use fusenet::JobId;
 
 use super::{
-    CategoryName, FailKind, FetchUrl, Fetched, Hold, HoldKind, NzoId, Outcome, Phase, PhaseKind,
-    PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report, Source, Target, Timestamp,
+    CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, HoldKind, NzoId, Outcome, Phase,
+    PhaseKind, PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report, Source, Target,
+    Timestamp,
 };
 
 /// Why the columns of a stored job are not a job.
@@ -170,7 +171,7 @@ impl JobRow {
                 attempts,
                 next_try,
             } => {
-                columns.fetch_url = Some(url.expose().to_owned());
+                write_fetch_url(&mut columns, Some(url));
                 columns.grab_attempts = i64::from(*attempts);
                 columns.next_try = Some(next_try.secs());
             }
@@ -217,6 +218,7 @@ pub struct JobColumns {
     pub source: String,
     pub source_name: Option<String>,
     pub fetch_url: Option<String>,
+    pub fetch_credential: Option<String>,
     pub grab_origin: Option<String>,
     pub release_id: Option<i64>,
     pub release_indexer: Option<String>,
@@ -249,15 +251,30 @@ pub struct JobColumns {
     pub journal_untrusted: bool,
 }
 
+/// The URL to fetch and the key it came with, which are both there or both not.
+fn fetch_url(c: &JobColumns) -> Result<Option<FetchUrl>, RowError> {
+    match (&c.fetch_url, &c.fetch_credential) {
+        (None, None) => Ok(None),
+        (Some(url), Some(credential)) => Credential::parse(credential)
+            .map(|credential| Some(FetchUrl::new(url.clone(), credential)))
+            .ok_or(RowError(
+                "the key a link was added with is not one we write",
+            )),
+        (Some(_), None) => Err(RowError("a link to fetch has no key it was added with")),
+        (None, Some(_)) => Err(RowError("a key a link was added with and no link")),
+    }
+}
+
+fn write_fetch_url(columns: &mut JobColumns, url: Option<&FetchUrl>) {
+    columns.fetch_url = url.map(|url| url.expose().to_owned());
+    columns.fetch_credential = url.map(|url| url.credential().as_str().to_owned());
+}
+
 fn decode(c: &JobColumns) -> Result<JobRow, RowError> {
     let phase_kind = PhaseKind::parse(&c.phase).ok_or(RowError("the phase is not one we write"))?;
     let phase = match phase_kind {
         PhaseKind::Grabbing => Phase::Grabbing {
-            url: FetchUrl::new(
-                c.fetch_url
-                    .clone()
-                    .ok_or(RowError("a grabbing job has no URL to fetch"))?,
-            ),
+            url: fetch_url(c)?.ok_or(RowError("a grabbing job has no URL to fetch"))?,
             attempts: u32::try_from(c.grab_attempts)
                 .map_err(|_| RowError("the fetch attempts are not a count"))?,
             next_try: time(c.next_try, "a grabbing job has no next try")?,
@@ -434,7 +451,7 @@ fn outcome(c: &JobColumns) -> Result<Outcome, RowError> {
         }),
         Some("failed") => {
             let nzb = c.content.is_some().then(|| fetched(c)).transpose()?;
-            let fetch_url = c.fetch_url.clone().map(FetchUrl::new);
+            let fetch_url = fetch_url(c)?;
             if nzb.is_some() == fetch_url.is_some() {
                 return Err(RowError(
                     "a failed job keeps its URL exactly when it has no NZB",
@@ -538,7 +555,7 @@ fn write_outcome(columns: &mut JobColumns, outcome: &Outcome) -> Result<(), Unre
             if let Some(nzb) = nzb {
                 write_fetched(columns, nzb)?;
             }
-            columns.fetch_url = fetch_url.as_ref().map(|url| url.expose().to_owned());
+            write_fetch_url(columns, fetch_url.as_ref());
             columns.outcome = Some("failed".to_owned());
             columns.fail_kind = Some(kind.as_str().to_owned());
             columns.fail_message = Some(message.clone());

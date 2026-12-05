@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use fusenet_server::domain::{
-    CategoryName, FailKind, Failure, FetchUrl, Hold, JobRow, NzoId, PhaseKind, PostInput, Pp,
-    Priority, Progress, Report, Target, Timestamp,
+    CategoryName, Credential, FailKind, Failure, FetchUrl, Hold, JobRow, NzoId, PhaseKind,
+    PostInput, Pp, Priority, Progress, Report, Target, Timestamp,
 };
 use fusenet_server::store::{DataDirLock, Fetch, NewGrab, Store};
 
@@ -114,7 +114,10 @@ pub fn new_grab(n: u32) -> NewGrab {
         paused: false,
         passwords: Vec::new(),
         shown_url: format!("https://indexer.example/get?id={n}&apikey="),
-        fetch_url: FetchUrl::new(format!("https://indexer.example/get?id={n}&apikey=s3cret")),
+        fetch_url: FetchUrl::new(
+            format!("https://indexer.example/get?id={n}&apikey=s3cret"),
+            Credential::Nzb,
+        ),
         added: at(0),
     }
 }

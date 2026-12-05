@@ -390,7 +390,10 @@ mod tests {
         assert_eq!(pragma(&conn, "synchronous"), "2", "FULL");
         assert_eq!(pragma(&conn, "foreign_keys"), "1");
         assert_eq!(pragma(&conn, "cache_size"), "-512");
-        assert_eq!(pragma(&conn, "user_version"), "1");
+        assert_eq!(
+            pragma(&conn, "user_version"),
+            migrate::MIGRATIONS.len().to_string()
+        );
     }
 
     #[tokio::test]

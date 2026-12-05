@@ -21,21 +21,14 @@ use super::name::{
     without_nzb_extension,
 };
 use super::{Parses, Wake};
-use crate::domain::{FailKind, Failure, JobRow, NzoId, Phase, PhaseKind, Target, Timestamp};
+use crate::domain::{
+    Credential, FailKind, Failure, JobRow, NzoId, Phase, PhaseKind, Target, Timestamp,
+};
 use crate::http::key::KeyLevel;
 use crate::outbound::{BodyCap, BuildError, Error, Outbound, Purpose, Reply, StatusCode};
 use crate::redact::Redactor;
 use crate::settings::{Live, Snapshot};
 use crate::store::{Fetch, Store, StoreError};
-
-/// Which key an `addurl` came with, which decides how far the fetch may reach (HP12).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Credential {
-    /// The full key: a private address is fine.
-    Full,
-    /// The NZB key: a private address only for a host `addurl_allowed_hosts` lists.
-    Nzb,
-}
 
 impl Credential {
     /// The credential of a key level. The feed key cannot add, so it is the narrow one.
@@ -160,26 +153,26 @@ impl Grabber {
         }
     }
 
-    /// Starts the task that fetches the grabbing job `id`.
-    pub fn spawn(&self, id: NzoId, credential: Credential) {
+    /// Starts the task that fetches the grabbing job `id`, with the key its row says it was
+    /// added with.
+    pub fn spawn(&self, id: NzoId) {
         let grabber = self.clone();
-        tokio::spawn(async move { grabber.run(&id, credential).await });
+        tokio::spawn(async move { grabber.run(&id).await });
     }
 
-    /// Starts a task for every grabbing job in the store, for the restart that left them. A row
-    /// does not remember which key added it, so each is fetched as the NZB key's would be, which
-    /// reaches the least. Says how many it started.
+    /// Starts a task for every grabbing job in the store, for the restart that left them. Each
+    /// is fetched with the key it was added with. Says how many it started.
     pub async fn resume_grabs(&self) -> Result<usize, StoreError> {
         let rows = self.inner.store.jobs_in(&[PhaseKind::Grabbing]).await?;
         for row in &rows {
-            self.spawn(row.nzo_id.clone(), Credential::Nzb);
+            self.spawn(row.nzo_id.clone());
         }
         Ok(rows.len())
     }
 
     /// Tries until the job is a waiting one or a failed one, or is gone. A store that cannot be
     /// written ends the task with the job left grabbing, which a restart picks up again.
-    async fn run(&self, id: &NzoId, credential: Credential) {
+    async fn run(&self, id: &NzoId) {
         let store = &self.inner.store;
         loop {
             let Ok(Some(row)) = store.job(id).await else {
@@ -201,7 +194,7 @@ impl Grabber {
                 continue;
             }
             let snap = self.inner.live.snapshot();
-            match self.attempt(url.expose(), credential, &snap).await {
+            match self.attempt(url.expose(), url.credential(), &snap).await {
                 Try::Got(reply) => return self.take(&row, &snap, reply).await,
                 Try::Fail(kind, message) => return self.fail(id, kind, message).await,
                 Try::Again(message, after) => {

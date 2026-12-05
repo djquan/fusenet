@@ -18,8 +18,8 @@ pub use lifecycle::{Completion, Failure, NzbFacts, Progress, WrongStage};
 pub use nzo_id::NzoId;
 pub use pause::{PauseError, PauseReason, PauseState};
 pub use phase::{
-    FetchUrl, Fetched, Hold, HoldKind, LiveStage, Outcome, Phase, PostInput, PostStep, QueueState,
-    ReleaseLink, Rename, Report, StageEntry,
+    Credential, FetchUrl, Fetched, Hold, HoldKind, LiveStage, Outcome, Phase, PostInput, PostStep,
+    QueueState, ReleaseLink, Rename, Report, StageEntry,
 };
 #[cfg(test)]
 pub(crate) use row::shapes;

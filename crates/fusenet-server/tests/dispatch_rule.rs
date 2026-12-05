@@ -196,7 +196,10 @@ fn a_job_whose_nzb_the_engine_owns_is_not_submitted_but_another_is() {
 fn a_job_that_is_still_fetching_its_nzb_is_not_a_candidate() {
     let mut grabbing = waiting(1, Priority::Force, 0);
     grabbing.phase = Phase::Grabbing {
-        url: fusenet_server::domain::FetchUrl::new("https://x.test/get"),
+        url: fusenet_server::domain::FetchUrl::new(
+            "https://x.test/get",
+            fusenet_server::domain::Credential::Nzb,
+        ),
         attempts: 0,
         next_try: at(0),
     };

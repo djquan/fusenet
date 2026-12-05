@@ -296,7 +296,10 @@ async fn a_failed_fetch_keeps_its_url_and_a_retry_fetches_it_again_under_a_new_i
     assert_eq!(
         again.phase,
         Phase::Grabbing {
-            url: FetchUrl::new("https://indexer.example/get?id=1&apikey=s3cret"),
+            url: FetchUrl::new(
+                "https://indexer.example/get?id=1&apikey=s3cret",
+                fusenet_server::domain::Credential::Nzb,
+            ),
             attempts: 0,
             next_try: at(100),
         }

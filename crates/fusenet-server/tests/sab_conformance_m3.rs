@@ -267,7 +267,7 @@ impl Rig {
                 paused: false,
                 passwords: Vec::new(),
                 shown_url: "http://127.0.0.1:9/nope.nzb".into(),
-                fetch_url: FetchUrl::new("http://127.0.0.1:9/nope.nzb"),
+                fetch_url: FetchUrl::new("http://127.0.0.1:9/nope.nzb", Credential::Nzb),
                 added: Timestamp::now(),
             })
             .await

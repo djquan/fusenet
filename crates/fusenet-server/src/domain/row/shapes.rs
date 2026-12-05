@@ -8,9 +8,9 @@ use fusenet::JobId;
 
 use super::{JobColumns, JobRow};
 use crate::domain::{
-    CategoryName, FailKind, FetchUrl, Fetched, GrabOrigin, Hold, NzoId, Outcome, Phase, PostInput,
-    PostStep, Pp, Priority, QueueState, ReleaseLink, Rename, Report, Source, StageEntry, Target,
-    Timestamp,
+    CategoryName, Credential, FailKind, FetchUrl, Fetched, GrabOrigin, Hold, NzoId, Outcome, Phase,
+    PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Rename, Report, Source, StageEntry,
+    Target, Timestamp,
 };
 
 pub(crate) fn nzo(n: u32) -> NzoId {
@@ -162,7 +162,10 @@ pub(crate) fn grabbing(n: u32) -> JobRow {
         ..job(
             n,
             Phase::Grabbing {
-                url: FetchUrl::new("https://indexer.example/get?id=7&apikey=s3cret"),
+                url: FetchUrl::new(
+                    "https://indexer.example/get?id=7&apikey=s3cret",
+                    Credential::Nzb,
+                ),
                 attempts: 2,
                 next_try: at(90),
             },
@@ -211,6 +214,7 @@ pub(crate) fn failed_fetch(n: u32) -> JobRow {
                 nzb: None,
                 fetch_url: Some(FetchUrl::new(
                     "https://indexer.example/get?id=7&apikey=s3cret",
+                    Credential::Full,
                 )),
                 kind: FailKind::FetchFailed,
                 message: "gave up after 5 tries".into(),
@@ -377,6 +381,9 @@ pub(crate) fn forbidden_by_the_table() -> Vec<Shape> {
             completed(1),
             |c| c.journal_untrusted = true,
         ),
+        shape("a link added with a key nobody wrote", grabbing(1), |c| {
+            c.fetch_credential = text("root");
+        }),
         shape("a phase nobody wrote", waiting(1), |c| {
             c.phase = "sleeping".into();
         }),
@@ -396,6 +403,13 @@ pub(crate) fn forbidden_by_the_parser_alone() -> Vec<Shape> {
         shape("a grabbing job with no URL", grabbing(1), |c| {
             c.fetch_url = None;
         }),
+        shape(
+            "a grabbing job with no key its link came with",
+            grabbing(1),
+            |c| {
+                c.fetch_credential = None;
+            },
+        ),
         shape("a grabbing job with no next try", grabbing(1), |c| {
             c.next_try = None;
         }),
@@ -407,6 +421,9 @@ pub(crate) fn forbidden_by_the_parser_alone() -> Vec<Shape> {
         }),
         shape("a waiting job that keeps a URL", waiting(1), |c| {
             c.fetch_url = text("https://indexer.example/x");
+        }),
+        shape("a waiting job that keeps a link's key", waiting(1), |c| {
+            c.fetch_credential = text("full");
         }),
         shape("a waiting job with fetch attempts", waiting(1), |c| {
             c.grab_attempts = 2;
@@ -496,6 +513,18 @@ pub(crate) fn forbidden_by_the_parser_alone() -> Vec<Shape> {
         shape("a failed fetch with no URL", failed_fetch(1), |c| {
             c.fetch_url = None;
         }),
+        shape(
+            "a failed fetch with no key its link came with",
+            failed_fetch(1),
+            |c| {
+                c.fetch_credential = None;
+            },
+        ),
+        shape(
+            "a failed job with an NZB that keeps a link's key",
+            failed(1, FailKind::Damaged),
+            |c| c.fetch_credential = text("nzb"),
+        ),
         shape("a failed fetch with a folder", failed_fetch(1), |c| {
             c.folder = text("f");
         }),

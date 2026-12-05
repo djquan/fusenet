@@ -740,7 +740,7 @@ mod links {
         assert!(message.contains("502"), "{message}");
         assert!(!message.contains("S3CRET"), "{message}");
         assert!(nzb.is_none() && storage.is_none());
-        assert_eq!(fetch_url, Some(FetchUrl::new(url)));
+        assert_eq!(fetch_url, Some(FetchUrl::new(url, Credential::Full)));
         assert_eq!(origin.seen().len(), 3);
         assert_eq!(rig.wakes(), 0);
     }
@@ -882,7 +882,7 @@ mod links {
                     paused: false,
                     passwords: Vec::new(),
                     shown_url: url.clone(),
-                    fetch_url: FetchUrl::new(url.clone()),
+                    fetch_url: FetchUrl::new(url.clone(), Credential::Nzb),
                     added: Timestamp::now(),
                 })
                 .await
@@ -902,33 +902,54 @@ mod links {
     }
 
     #[tokio::test]
-    async fn a_resumed_row_that_is_private_is_refused_because_the_resume_reaches_least() {
-        let origin = serving(nzb("least", None, None));
+    async fn a_resumed_row_is_fetched_with_the_key_it_was_added_with() {
+        let origin = serving(nzb("kept-key", None, None));
         let rig = rig("", &[]);
         let url = origin.url("/get/release.nzb");
-        let id = NzoId::generate().unwrap();
-        rig.store
-            .add_grab(NewGrab {
-                nzo_id: id.clone(),
-                name: "left".into(),
-                category: CategoryName::none(),
-                priority: Priority::Normal,
-                pp: Pp::UnpackDelete,
-                paused: false,
-                passwords: Vec::new(),
-                shown_url: url.clone(),
-                fetch_url: FetchUrl::new(url),
-                added: Timestamp::now(),
-            })
-            .await
-            .unwrap();
-        assert_eq!(rig.adder.grabber().resume_grabs().await.unwrap(), 1);
-        let row = rig.until(&id, PhaseKind::Finished).await;
-        let Phase::Finished(Outcome::Failed { kind, .. }) = row.phase else {
-            panic!()
+        let mut ids = Vec::new();
+        for credential in [Credential::Nzb, Credential::Full] {
+            let id = NzoId::generate().unwrap();
+            rig.store
+                .add_grab(NewGrab {
+                    nzo_id: id.clone(),
+                    name: "left".into(),
+                    category: CategoryName::none(),
+                    priority: Priority::Normal,
+                    pp: Pp::UnpackDelete,
+                    paused: false,
+                    passwords: Vec::new(),
+                    shown_url: url.clone(),
+                    fetch_url: FetchUrl::new(url.clone(), credential),
+                    added: Timestamp::now(),
+                })
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+        assert_eq!(rig.adder.grabber().resume_grabs().await.unwrap(), 2);
+        let narrow = rig.until(&ids[0], PhaseKind::Finished).await;
+        let Phase::Finished(Outcome::Failed {
+            kind, fetch_url, ..
+        }) = narrow.phase
+        else {
+            panic!("{:?}", narrow.phase)
         };
-        assert_eq!(kind, FailKind::AddressRefused);
-        assert!(origin.untouched());
+        assert_eq!(
+            kind,
+            FailKind::AddressRefused,
+            "the NZB key does not reach this machine"
+        );
+        assert_eq!(
+            fetch_url.map(|url| url.credential()),
+            Some(Credential::Nzb),
+            "a failed fetch keeps the key for its retry"
+        );
+        rig.until(&ids[1], PhaseKind::Waiting).await;
+        assert_eq!(
+            origin.seen().len(),
+            1,
+            "only the full key's link reached the origin"
+        );
     }
 
     #[tokio::test]

@@ -7,13 +7,13 @@ use std::sync::Arc;
 use fusenet::JobId;
 
 use super::choice::{Wanted, choose};
-use super::grab::{Credential, Grabber, RetryPolicy};
+use super::grab::{Grabber, RetryPolicy};
 use super::intake::{Intake, IntakeError};
 use super::name::{
     Named, blank_url_keys, folder_of, grab_placeholder, name_job, without_nzb_extension,
 };
 use super::{Parses, Wake};
-use crate::domain::{FetchUrl, NzoId, Source, Target, Timestamp};
+use crate::domain::{Credential, FetchUrl, NzoId, Source, Target, Timestamp};
 use crate::settings::{Live, Snapshot};
 use crate::store::{NewGrab, NewJob, Store, StoreError};
 
@@ -160,11 +160,11 @@ impl Adder {
                 paused: chosen.paused,
                 passwords: password(wanted, named.password).into_iter().collect(),
                 shown_url: shown,
-                fetch_url: FetchUrl::new(url),
+                fetch_url: FetchUrl::new(url, credential),
                 added: Timestamp::now(),
             })
             .await?;
-        self.grabber.spawn(id.clone(), credential);
+        self.grabber.spawn(id.clone());
         Ok(id)
     }
 }
