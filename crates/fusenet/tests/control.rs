@@ -8,7 +8,7 @@ mod support;
 use std::time::Duration;
 
 use fusenet::{
-    Config, ConfigError, Credentials, Engine, JobError, JobEvent, JobState, JobWarning,
+    Config, ConfigError, Credentials, Engine, JobControl, JobError, JobEvent, JobState, JobWarning,
     MissingReason, PostProcess, ServerConfig, ServerFailure, ServerId, SubmitError, TlsMode,
     Tuning,
 };
@@ -212,6 +212,90 @@ async fn controlling_a_finished_job_returns_instead_of_hanging() {
     })
     .await;
     patiently(handle.wait()).await.unwrap();
+    assert!(
+        rig.output("a.bin").is_file(),
+        "cancelling a finished job deletes nothing"
+    );
+}
+
+fn assert_remote<T: Clone + std::fmt::Debug + Send + Sync + 'static>() {}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_clone_of_the_controller_pauses_resumes_and_cancels_while_another_task_awaits_the_job() {
+    assert_remote::<JobControl>();
+    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let work = rig.scratch.work().join(handle.id().to_string());
+    let events = handle.events();
+    let progress = handle.progress();
+    let control = handle.controller();
+    let follower = tokio::spawn(handle.wait());
+    until("the first bytes", || progress.borrow().bytes_done > 0).await;
+
+    let remote = control.clone();
+    tokio::spawn(async move { remote.pause().await })
+        .await
+        .unwrap();
+    assert_eq!(progress.borrow().state, JobState::Paused);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let paused_at = progress.borrow().bytes_done;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        progress.borrow().bytes_done,
+        paused_at,
+        "a paused job fetches nothing"
+    );
+    assert!(!follower.is_finished(), "pausing does not end the job");
+
+    let remote = control.clone();
+    tokio::spawn(async move { remote.resume().await })
+        .await
+        .unwrap();
+    until("downloading again", || {
+        progress.borrow().state == JobState::Downloading && progress.borrow().bytes_done > paused_at
+    })
+    .await;
+
+    let remote = control.clone();
+    tokio::spawn(async move { remote.cancel().await })
+        .await
+        .unwrap();
+    assert!(matches!(
+        patiently(follower).await.unwrap(),
+        Err(JobError::Cancelled)
+    ));
+    assert_eq!(
+        states(&drain(events).await),
+        [
+            (JobState::Queued, JobState::Downloading),
+            (JobState::Downloading, JobState::Paused),
+            (JobState::Paused, JobState::Downloading),
+            (JobState::Downloading, JobState::Cancelled)
+        ]
+    );
+    assert!(!work.exists());
+}
+
+#[tokio::test]
+async fn a_controller_that_outlives_its_job_returns_instead_of_hanging() {
+    let rig = Rig::plain(files_source(&[("a.bin", 100_000)], 100_000)).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let control = handle.controller();
+    patiently(handle.wait()).await.unwrap();
+    patiently(async {
+        control.pause().await;
+        control.resume().await;
+        control.clone().cancel().await;
+    })
+    .await;
     assert!(
         rig.output("a.bin").is_file(),
         "cancelling a finished job deletes nothing"
