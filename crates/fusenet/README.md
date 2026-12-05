@@ -17,7 +17,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
 | `Engine::check_article(message_id)` | Logs in to each server and fetches one body, which it discards, so it also sees a server that lets a client in and then cannot deliver. It opens connections of its own and leaves running jobs alone |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
-| `JobOptions`, `PostProcess` | Output directory, password, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
+| `JobOptions`, `PostProcess` | Output directory, the passwords to try in order, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
 | `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends |
 
 `fusenet::nzb` re-exports [`fusenet-nzb`](../fusenet-nzb/README.md). Run `cargo doc -p fusenet --open` for the full API.

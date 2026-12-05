@@ -159,19 +159,19 @@ pub(crate) fn numbered(name: &str, number: u32) -> String {
     truncated(&numbered, MAX_NAME_BYTES).to_owned()
 }
 
-/// The passwords a job tries on an encrypted archive, best first: the caller's, the NZB's
-/// `password` metas in the order they appear, and a `{{password}}` in the NZB's file name. A
-/// password that two of them share is tried once.
+/// The passwords a job tries on an encrypted archive, best first: the caller's in their order,
+/// the NZB's `password` metas in the order they appear, and a `{{password}}` in the NZB's file
+/// name. A password that two of them share is tried once.
 pub(crate) fn candidate_passwords(
-    option: Option<&str>,
+    given: &[String],
     metas: &[String],
     source_name: Option<&str>,
 ) -> Vec<String> {
     let from_name = source_name.and_then(|name| split_filename_password(name).password);
     let mut found: Vec<String> = Vec::new();
-    for word in option
-        .map(str::to_owned)
-        .into_iter()
+    for word in given
+        .iter()
+        .cloned()
         .chain(metas.iter().cloned())
         .chain(from_name)
     {

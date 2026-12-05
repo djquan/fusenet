@@ -198,7 +198,7 @@ impl Engine {
         );
         let target = options.output_dir.join(&name);
         let passwords = candidate_passwords(
-            options.password.as_deref(),
+            &options.passwords,
             &nzb.meta.passwords,
             options.source_name.as_deref(),
         );
