@@ -1,6 +1,6 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton. The [server](#the-server) runs, with auth, a first run and `/setup`, and takes no jobs. [The HTTP layer](#the-http-layer) and [the store](#store) are below it.
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton, and under it the M3 job model. The [server](#the-server) runs, with auth, a first run and `/setup`, and takes no jobs yet. [The HTTP layer](#the-http-layer), [the job model](#the-job-model) and [the store](#store) are below it.
 
 ## The server
 
@@ -122,9 +122,59 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 
 The handlers attach without a change to the router: `AppState` implements `Handlers` and `Credentials` (it reads the live keys), `[web] url_base` is the `UrlBase`, and the store's `nzb/tmp/` is the upload directory. `accept::serve` takes the listener `run` has bound, with the router inside `http::logged::Logged`. A handler that reads `Routed::body` (any route but `/api`) must bound what it reads: the router reads only `/api` bodies, and `Ctx::form` reads a form's at most 64 KiB in at most 10 seconds.
 
+## The job model
+
+A job is one value, `JobRow`, whatever stage it is in, and the stage is a tree that holds only the facts that belong to it. A grabbing job has no content hash and no target, a waiting job has both, a held job has its cause, an active job has at most one server step with the input it stored, and a finished job has its outcome. `domain/lifecycle.rs` has every move between the stages as a method that names the stage it needs and leaves the job as it was when the stage is wrong. The store runs a move on the row it reads and writes the result back, so the lifecycle is in one place and SQL does not restate it.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Grabbing: add_grab
+  [*] --> Waiting: add_job
+  Grabbing --> Grabbing: fetch_again
+  Grabbing --> Waiting: fetched
+  Waiting --> Active: submit
+  Waiting --> Held: hold
+  Active --> Held: hold
+  Held --> Held: hold
+  Held --> Waiting: release, release_holds
+  Active --> Moving: begin_moving
+  Moving --> Completed: complete
+  Grabbing --> Failed: fail
+  Waiting --> Failed: fail
+  Held --> Failed: fail
+  Active --> Failed: fail
+  Moving --> Failed: fail
+  Failed --> Waiting: retry
+  Failed --> Grabbing: retry
+  Completed --> Archived: delete_history
+  Failed --> Archived: delete_history
+```
+
+`Moving` is `Active` with a server step. `Failed`, `Completed` and `Archived` are `Finished` with an outcome, and `Archived` is a flag.
+
+| Item | Role |
+| --- | --- |
+| `JobRow`, `Phase`, `QueueState`, `Hold`, `PostStep`, `Outcome`, `Fetched`, `Target` | The plan's types. `Phase` is `Grabbing`, `Queued { nzb, state }` or `Finished(outcome)` |
+| `JobColumns`, `JobRow::from_columns`, `JobRow::columns` | The flat row and the one way in and out. `from_columns` reads the columns as a job and writes the job back, and takes it only if the two agree, so a column that another stage owns is an error even where the table's `CHECK`s allow it |
+| `FailKind` | What `fail_kind` holds: the engine's `FailureKind` and `SubmitKind` (`from_job`, `from_submit`) and the server's own `FetchFailed`, `AddressRefused` and `NzbLost`. `from_job` is `None` for `Interrupted`, which is not a failure |
+| `Progress`, `PostInput`, `Completion`, `Failure`, `NzbFacts`, `Report` | What a move takes: what a job fetched and its strikes, the input of a server step, how a job ended, and what history shows of the run |
+| `PauseState`, `PauseReason` | The global pause. A user pause, a disk pause, and the end time of a timed user pause, which cannot exist without the user pause |
+| `LiveStage` | What the live snapshot says about an active job. Never stored |
+
+Decisions the plan left open:
+
+- **The fetch URL.** The plan's `Grabbing` has no URL, and a retry of a failed fetch needs one. `Phase::Grabbing` holds it, and so does a failed job that has no NZB (`Outcome::Failed::fetch_url`), exactly when it has no NZB. `FetchUrl` prints nothing of itself, and the column is cleared when the NZB is stored. `Source::Url` keeps the copy with the key blanked.
+- **The server step has its input.** `PostStep::Moving(PostInput)` and `PostStep::Running(PostInput)`: the column pair `post_step` and `post_input` is one value, so a step with no input cannot be written.
+- **A finished job has a report.** `Outcome::Completed` holds a `Report` of times, bytes fetched and the stage log, and `Outcome::Failed` an `Option<Report>`, because history shows them. All four columns are there or none are.
+- **Archive** is `JobRow::archived`, set only on a finished job. The default history view hides archived rows, and `archive=1` shows only them.
+- **A grabbing job pauses, prioritises and fails** like any other, and keeps its place in the queue.
+- **The release link** is read (`JobRow::release`) and kept by a retry, and nothing writes it before M7.
+- **What the table does not enforce.** The parser refuses 16 shapes the table's `CHECK`s refuse and 49 they accept, among them a target on a grabbing job, a hold with the wrong facts, and a server step with no input. `shapes.rs` lists all 65 and the tests of the domain and the store hold both to them. One `CHECK` is weaker than the plan: `journal_untrusted = 0 OR outcome = 'failed'` is unknown, so true, for a job with no outcome. The parser refuses that job.
+- **No migration.** The schema already holds everything a stage needs.
+
 ## Store
 
-`src/store/` is the server's state on disk: the data-directory lock, the SQLite database, and the NZB files beside it. `src/domain/` holds the types its columns parse into: `NzoId`, `Priority`, `Pp`, `CategoryName`, `PhaseKind`, `Source`, `Target` and `Timestamp`.
+`src/store/` is the server's state on disk: the data-directory lock, the SQLite database, and the NZB files beside it. `src/domain/` holds the types its columns parse into, which [the job model](#the-job-model) lists.
 
 ```mermaid
 flowchart LR
@@ -149,7 +199,20 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::open(lock)` | Opens and migrates the database, sweeps `nzb/tmp/`, starts the writer thread, which keeps the lock until it stops. Blocking: call it at startup |
 | `Store::stage(bytes)` | Writes a decompressed, validated NZB to `nzb/tmp/` and syncs it. Returns a `StagedNzb` that knows its content id (`JobId`). Dropping one that was never added deletes the file |
 | `Store::add_job(NewJob)` | The writer publishes the file, syncs `nzb/`, commits the row, then answers. A taken id is `StoreError::DuplicateNzoId`: make a new `NzoId` and add again |
-| `Store::job(&NzoId)`, `Store::queue(start, limit)` | A job, and the jobs that are not finished in dispatch order (priority, then position), as `StoredJob` |
+| `Store::job(&NzoId)`, `Store::queue(start, limit)` | A job, and the jobs that are not finished in dispatch order (priority, then position, then the order added), as `JobRow` |
+| `Store::jobs_in(&[PhaseKind])` | The jobs in any of those stages, in dispatch order. Restart reconciliation reads the grabbing, active, waiting and held rows with it |
+| `Store::history(HistoryQuery)` | A `HistoryPage`: finished jobs newest first, with `start`, `limit`, `search` (a case-insensitive substring of the name, ASCII), `categories`, `nzo_ids`, `failed_only` and `archived`, and how many rows match in all. A `limit` of 0 or over `HISTORY_LIMIT` (1,000) is 1,000 |
+| `Store::history_counter()` | SABnzbd's `last_history_update`. Every move that adds a row to history, takes one out or changes one counts, in the transaction of the move |
+| `Store::add_grab(NewGrab)` | An `addurl` job, grabbing, with its real URL and the copy with the key blanked |
+| `Store::fetched(&id, Fetch)`, `fetch_again(&id, next_try)` | A grabbing job's NZB arrived: the writer publishes the file like an add and the row becomes waiting, with the NZB's name, sizes and target. Or a try failed: count it and set the next |
+| `Store::submit(&id, now)`, `hold(&id, Hold, Progress)`, `release(&id)`, `release_holds(HoldKind)`, `record_progress(&id, Progress)` | Waiting to active (not while the job is paused, `first_submit` once); a cause stops the job, which keeps its bytes and strikes; held back to waiting in the same place, one job or every job held for a cause; bytes and strikes with no change of stage |
+| `Store::begin_moving(&id, PostInput)`, `complete(&id, Completion)`, `fail(&id, Failure)` | The engine finished: store the server step and its input; then the outcome. A job that has not finished fails from any stage, and keeps its NZB and target, or its URL if it was fetching |
+| `Store::retarget(&id, Target)` | A queued job's folder, until the engine has a work directory for it |
+| `Store::retry(&old, new, now)` | One transaction: the new job (last in the queue, the same NZB and target, or fetching again) and the old row gone. A taken `new` is `DuplicateNzoId` and the old row stays |
+| `Store::set_paused(&id, bool)`, `set_priority(&id, Priority)`, `move_job(&id, Place)` | One job's pause. A priority, which puts a job that changes first among `Force` and last among the rest, and says how many jobs run before it. First or last within its priority |
+| `Store::delete_queued(&[NzoId])`, `delete_history(&[NzoId], Removal)` | Delete or archive. Each gives back the rows it removed as `Removed`, with whether another row has the same target (any stage, archived included, the folder without regard to case) and whether another unfinished row has the same NZB. Removing folders and work directories is the caller's. An id that is not there, or not in that list, is skipped |
+| `Store::distrust_journals()` | The power-loss rule's mark: every failed job that has an NZB gets `journal_untrusted`. Says how many it marked, so a rerun says 0 |
+| `Store::pause_state()`, `pause_user(until)`, `resume_user()`, `set_disk_pause(bool)` | The global pause in `meta`, each change read and written inside the writer's transaction |
 | `Store::meta(key)`, `Store::set_meta(key, value)` | The `meta` table, by `MetaKey` (`LinkSecret`, `BootId`, `CleanExit`, `CategoriesSeeded`, `SetupTokenHash`, `CredentialsDigest`, and the rest of the plan's keys). The doc of `MetaKey` says each value's format |
 | `Store::delete_meta(key)` | Removes a `meta` key |
 | `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |
@@ -158,6 +221,19 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::nzb_path(&JobId)` | Where the NZB of a job is |
 | `Store::stats()` | Transactions and commands the writer has run |
 | `Store::shutdown()` | Commits what was sent before it, closes the database, releases the lock, answers. Later writes get `StoreError::Closed` |
+
+A move that the job's stage does not allow is `StoreError::JobMoved { wanted, found }`, a job that is not there `StoreError::NoSuchJob`, and neither writes anything. The caller read the row before it moved it, so a `JobMoved` means the row changed since: read it again.
+
+What each step of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety) asks of the caller, in the order the plan gives:
+
+| Step | Calls |
+| --- | --- |
+| Submit | `submit`, and only after it returns, `Engine::submit`. The commit comes first, so a crash leaves an active row and nothing submitted |
+| Engine finishes | `begin_moving` with the input, then `Engine::acknowledge`, the renames and the syncs, then `complete` |
+| A stop with a cause | `hold` with the bytes fetched and the strikes, or `record_progress` for a resubmit with a strike |
+| Retry | `Engine::discard` first if the old row's `journal_untrusted` is set, then `retry` |
+| Delete with files | `delete_queued` or `delete_history`, then the folder or `Engine::discard` as `Removed` allows. The row goes first, so a crash leaves a folder and no row that points at nothing |
+| Power loss | `distrust_journals`, `Engine::discard` and `record_progress` of zero bytes and zero strikes for every unfinished row with a work directory, all before the new `boot_id` is stored, so a crash in the middle runs the rule again |
 
 Startup order, as the plan has it: lock, `Store::open` (creates the database at 0600, WAL, `synchronous=FULL`, `foreign_keys=ON`, `cache_size=-512`, runs the migrations, sweeps `nzb/tmp/`), then the rest.
 
@@ -177,17 +253,24 @@ Modes are converged at every open, so a directory an older run left looser is fi
 ### Changing it
 
 - **A migration.** Append a file to `src/store/migrations/` and its `include_str!` to `MIGRATIONS` in `migrate.rs`. Never edit one that has shipped. Each migration runs in its own transaction with the `user_version` bump. A database from a newer build is refused untouched.
-- **A write command.** Add a variant to `Command` in `writer.rs` with its `Reply`, an arm in `apply` and in `refuse`, and a public method on `Store` that calls `write`. A command is one statement, or its statements are wrapped in a savepoint, so one command's failure never undoes its neighbours in the batch.
-- **A read.** A function over `&Connection` in `job.rs` or `meta.rs`, called through `Readers::read`.
+- **A move of one job.** A method on `JobRow` in `domain/lifecycle.rs`, with its row in the move table of `domain/lifecycle/tests.rs` and of `tests/lifecycle.rs`, and a `Store` method in `commands.rs` that runs it with `job::apply`.
+- **Another write.** `Store::sql` runs a function over the writer's transaction inside a savepoint, so a command that fails after its first statement leaves nothing behind and its neighbours in the batch commit. A write that carries an NZB file (`fetched`) builds its `Sql` with the staged file, which the writer publishes first. A write that needs its own arm in `apply` and `refuse`, as the sessions do, adds a variant to `Command` in `writer.rs`.
+- **A read.** A function over `&Connection` in `job.rs`, `history.rs` or `meta.rs`, called through `Readers::read`.
 
 ### Tests
 
 | File | What it proves |
 | --- | --- |
-| `src/domain/` unit tests | The `nzo_id` generator and parser (including every id in `fixtures/sabnzbd-api/`), the number and text conversions |
+| `src/domain/` unit tests | The `nzo_id` generator and parser (including every id in `fixtures/sabnzbd-api/`), the number and text conversions. `row/`: every stage a job can be in survives its columns, and each of the 65 shapes in `row/shapes.rs` that no stage writes is refused. `lifecycle/`: every move on every stage, which ones land, that a refused one changes nothing, and that a move that lands leaves a job the table can hold. `fail_kind.rs`: every engine kind maps to the text the engine gives it. `pause.rs` |
+| `src/store/job/tests.rs` | The table takes every stage and reads it back as the same job, refuses the shapes its `CHECK`s cover, and a row it took that no stage writes is `CorruptRow` when read, never a job. The names of the columns match the table's, and a write leaves the columns the server does not use as they were |
 | `src/store/migrate.rs` unit tests | The schema from empty, reopen changes nothing, a newer database is refused, an upgrade leaves a private backup, a failed migration undoes itself, and the `job` table's `CHECK`s refuse the states the plan rules out |
 | `tests/store.rs` | Open, restart, group commit (64 commands queued behind a busy writer commit in at most two transactions, with no sleep), reads while the writer is stuck, `shutdown`, file modes of the database |
 | `tests/jobs.rs` | Add and read back, queue order and paging, a taken id, identical content, the sweep, a cancelled request leaving no file, modes of `nzb/` |
+| `tests/lifecycle.rs` | Every move through the store on a job in each of 12 stages, reached by the store's own commands: it lands from the stages the lifecycle names and is `JobMoved` from the rest with the row unchanged. A job's whole life, what a hold and a release keep, the fetch URL kept and dropped, a retry of a failed fetch, a stale command in a batch failing alone, two tasks racing to submit, and every stage surviving a restart |
+| `tests/history.rs` | Order and ties, paging and the total, the cap of 1,000 on 1,005 rows, each filter and the filters together, the archive view, the counter, deletes giving back what they removed and the shared flags, retry's place in the queue and a taken id, and the power-loss mark |
+| `tests/queue_control.rs` | Priority and position as SABnzbd places them, equal positions, and the reads by stage |
+| `tests/pause.rs` | The global pause, its end time, concurrent changes, a restart, and a stored pause nobody wrote |
+| `tests/lifecycle_crash.rs` | Real children killed at random moments while they take jobs through scripted lives: after each kill the database recovers, every row is a job, no job is behind a step it was told, a retry left exactly one of its two rows, and the history counter is at least the rows in history |
 | `tests/lock.rs` | The lock against a second process (the test binary runs itself), a killed holder, the pid in the message |
 | `tests/store_crash.rs` | Real children killed with SIGKILL at random moments lose no acknowledged add and leave a database that recovers (about 2 s). Under `strace -f -y`, an add is acknowledged only after its three syncs. A kill test cannot see a missing fsync, so each of the two catches what the other cannot. The strace test skips with a message where `strace` is missing or may not trace |
 
@@ -195,7 +278,10 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- The crash points after the add (`after_first_submit_commit` and the rest of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety)) come with the dispatcher. `after_tmp_write`, `after_nzb_rename` and `after_add_commit` exist.
-- The hourly prune of `nzb/` and of old `release`, `indexer_event` and `warning` rows.
-- Commands for the other tables: holds and outcomes on `job`, `release`, `grab`, `session`, and so on. The schema has them all.
+- The crash points after the add (`after_first_submit_commit` and the rest of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-crash-safety)) come with the dispatcher, which is the caller that sits between a commit and the engine. `after_tmp_write`, `after_nzb_rename` and `after_add_commit` exist.
+- The hourly prune of `nzb/` and of old `release`, `indexer_event` and `warning` rows. Nothing deletes an NZB file when a job finishes or is deleted, so the files wait for the prune.
+- A reader for the folder numbering of [HP4](../../docs/web-server/plan.md#hp4-folder-layout-and-the-completed-download-handoff). A caller that picks a folder before `add_job` can race another add. `Removed` answers the delete side only.
+- The history header's `total_size`, `month_size`, `week_size` and `day_size`, and `queue` `sort`, `switch` and the bulk deletes (`all`, `failed`, `completed`).
+- `Active` to `Waiting` for `suspend` (M4), and the `Moving` to `Running` step with a script (M11).
+- Commands for the other tables: `release`, `grab`, `indexer_event`, `server_day`, `app_remote`. The schema has them all.
 - S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
