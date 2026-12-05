@@ -50,11 +50,14 @@ pub enum FailKind {
     NzbLost,
     /// `no_dupes` is `fail` and the job has the content or the name of one that completed.
     Duplicate,
+    /// The job's script ended with an exit code that is not 0, was killed, ran out of time, or
+    /// was stopped by a restart.
+    Script,
 }
 
 impl FailKind {
     /// Every kind.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Incomplete,
         Self::Damaged,
         Self::Unrepairable,
@@ -76,6 +79,7 @@ impl FailKind {
         Self::AddressRefused,
         Self::NzbLost,
         Self::Duplicate,
+        Self::Script,
     ];
 
     /// The text the `fail_kind` column holds.
@@ -102,6 +106,7 @@ impl FailKind {
             Self::AddressRefused => "address_refused",
             Self::NzbLost => "nzb_lost",
             Self::Duplicate => "duplicate",
+            Self::Script => "script",
         }
     }
 

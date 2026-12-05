@@ -24,7 +24,7 @@ use tracing::Level;
 use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
-use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ServerLabel, Timing};
+use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, ServerLabel, Timing};
 use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
@@ -385,6 +385,10 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     })
                     .collect(),
                 history_retention: snapshot.settings.downloads.history_retention,
+                scripts: ScriptRules {
+                    dir: snapshot.dirs.scripts.clone(),
+                    timeout: snapshot.settings.downloads.script_timeout,
+                },
             }
         })
     };

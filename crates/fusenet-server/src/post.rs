@@ -3,17 +3,21 @@
 //!
 //! ```text
 //!   wait() Ok ─▶ sync the published files ─▶ commit post_step + post_input ─▶ acknowledge
-//!             ─▶ renames ─▶ sync files, folders, output_dir ─▶ commit Completed
+//!             ─▶ renames ─▶ sync files, folders, output_dir ─┬─ no script ─▶ commit Completed
+//!                                                             └─ commit Running ─▶ the script
+//!                                       exit 0 ─▶ commit Completed; else ─▶ commit Failed
 //! ```
 //!
-//! Every step after the commit of `post_input` is safe to run again, so a restart that finds the
-//! row in its server step runs the same function ([`Step::resume`]): an engine acknowledge that
+//! Every step of `Moving` after the commit of `post_input` is safe to run again, so a restart that
+//! finds the row in it runs the same function ([`Step::resume`]): an engine acknowledge that
 //! finds nothing is success, a rename whose source is gone and whose target is there is done, and
-//! a sync is a sync. M5 adds the planner of deobfuscation and permissions; the seam is [`plan`],
-//! which today plans no rename.
+//! a sync is a sync. `Running` is not: a script may move, delete or announce the files, so a row
+//! a restart finds in it is failed and the script is not run again (the dispatcher's
+//! `script_cut_short`).
 
 pub mod deobfuscate;
 pub mod permissions;
+pub mod script;
 
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -24,9 +28,10 @@ use std::time::{Duration, Instant};
 use fusenet::{Engine, JobId, JobOptions, JobReport, PostProcess, human_size};
 use fusenet_config::FileMode;
 
+use crate::dispatch::ScriptRules;
 use crate::domain::{
-    Completion, JobRow, LiveStage, NzoId, PostInput, Pp, Rename, Report, Source, StageEntry,
-    Target, Timestamp,
+    Completion, FailKind, Failure, JobRow, LiveStage, NzoId, PostInput, Pp, Rename, Report,
+    ScriptName, Source, StageEntry, Target, Timestamp,
 };
 use crate::live::Board;
 use crate::store::{Store, StoreError};
@@ -375,6 +380,7 @@ pub fn report_of(report: &JobReport, stage_log: Vec<StageEntry>, moving: Duratio
             .map(|server| server.bytes_fetched)
             .sum(),
         stage_log,
+        script: None,
     }
 }
 
@@ -388,6 +394,8 @@ pub(crate) struct Step<'a> {
     pub target: &'a Target,
     /// `[downloads] permissions`, as the settings said when the step began.
     pub permissions: Option<FileMode>,
+    /// Where scripts are and how long one may run, as the settings said when the step began.
+    pub scripts: ScriptRules,
 }
 
 impl Step<'_> {
@@ -468,18 +476,96 @@ impl Step<'_> {
             }
         }
         crash_point!("before_outcome_commit");
+        let report = report(started.elapsed());
+        let row = self.store.job(self.nzo).await?.ok_or(PostError::RowGone)?;
+        match row.script.clone() {
+            None => self.complete(folder, report).await,
+            Some(script) => self.script(&row, &script, folder, report).await,
+        }
+    }
+
+    async fn complete(&self, folder: PathBuf, report: Report) -> Result<(), PostError> {
         self.store
             .complete(
                 self.nzo,
                 Completion {
                     storage: folder,
                     finished: Timestamp::now(),
-                    report: report(started.elapsed()),
+                    report,
                 },
             )
             .await?;
         crash_point!("after_complete_commit");
         Ok(())
+    }
+
+    /// The job's script, once its folder is in place and synced. `Running` is committed before
+    /// the script is looked for, so a restart never runs it twice. Exit 0 completes the job; any
+    /// other end fails it with the script's line. A script that is not in `scripts_dir` now, or
+    /// that the system will not start, runs nothing: the job completes, history says why, and a
+    /// warning is written, because the files are whole and failing the job would make the *arr
+    /// apps fetch it again.
+    async fn script(
+        &self,
+        row: &JobRow,
+        name: &ScriptName,
+        folder: PathBuf,
+        mut report: Report,
+    ) -> Result<(), PostError> {
+        let begun = Instant::now();
+        self.store.begin_running(self.nzo, Timestamp::now()).await?;
+        self.board.stage(self.nzo, LiveStage::Running);
+        let job = script::ScriptJob {
+            row,
+            script: name,
+            folder: &folder,
+            report: &report,
+        };
+        let args = script::arguments(&job);
+        let env = script::environment(&job, |name| std::env::var_os(name));
+        let limits = script::Limits {
+            timeout: self.scripts.timeout,
+            keep: script::KEEP,
+        };
+        let outcome =
+            script::run_named(self.scripts.dir.as_deref(), name, &args, &env, limits).await;
+        let verdict = script::verdict(name, outcome);
+        let output = verdict.output().clone();
+        tracing::info!(job = %self.nzo, script = %name, line = %output.line, "a script ended");
+        report.postproc_secs += begun.elapsed().as_secs();
+        report.stage_log.push(StageEntry {
+            name: "Script".into(),
+            actions: vec![output.line.clone()],
+        });
+        report.script = Some(output.clone());
+        match verdict {
+            script::Verdict::Passed(_) => self.complete(folder, report).await,
+            script::Verdict::NotRun(_) => {
+                if let Err(error) = self
+                    .store
+                    .add_warning(Timestamp::now(), "script", &output.line)
+                    .await
+                {
+                    tracing::warn!(%error, "could not write a warning row");
+                }
+                self.complete(folder, report).await
+            }
+            script::Verdict::Failed(_) => {
+                self.store
+                    .fail(
+                        self.nzo,
+                        Failure {
+                            kind: FailKind::Script,
+                            message: output.line,
+                            storage: Some(folder),
+                            finished: Timestamp::now(),
+                            report: Some(report),
+                        },
+                    )
+                    .await?;
+                Ok(())
+            }
+        }
     }
 }
 

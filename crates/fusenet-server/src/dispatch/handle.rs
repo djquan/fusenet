@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fusenet::JobId;
 use fusenet_config::{FileMode, HistoryRetention};
@@ -29,6 +30,18 @@ pub struct DownloadRules {
     pub servers: Vec<ServerLabel>,
     /// `[downloads] history_retention`: how long finished jobs stay in history.
     pub history_retention: HistoryRetention,
+    /// `[downloads] scripts_dir`, resolved, and `script_timeout`: where a job's script is looked
+    /// for when its step begins, and how long it may run.
+    pub scripts: ScriptRules,
+}
+
+/// Where scripts are and how long one may run, as the settings say when a job's step begins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRules {
+    /// `[downloads] scripts_dir`: `None` when the file names none, and then no script runs.
+    pub dir: Option<PathBuf>,
+    /// `[downloads] script_timeout`.
+    pub timeout: Duration,
 }
 
 /// An enabled server: where the engine connects, and the name its bytes are counted under.

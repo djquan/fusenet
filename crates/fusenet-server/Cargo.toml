@@ -32,7 +32,7 @@ serde_json.workspace = true
 serde_urlencoded.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal", "fs", "macros", "io-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal", "fs", "macros", "io-util", "process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

@@ -269,6 +269,12 @@ impl Web {
     }
 }
 
+/// How long a job's script may run when the file does not say.
+pub const DEFAULT_SCRIPT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+/// The longest `script_timeout` the file may set.
+pub const MAX_SCRIPT_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// `[downloads]`: where finished jobs go and how duplicates, disks and history are handled.
 #[derive(Debug, Clone)]
 pub struct Downloads {
@@ -294,6 +300,8 @@ pub struct Downloads {
     pub addurl_allowed_hosts: Vec<HostPattern>,
     /// Where post-processing scripts are. Only the file sets it.
     pub scripts_dir: Option<PathBuf>,
+    /// How long a job's script may run before it is killed and the job fails.
+    pub script_timeout: Duration,
 }
 
 impl Default for Downloads {
@@ -310,6 +318,7 @@ impl Default for Downloads {
             local_roots: Vec::new(),
             addurl_allowed_hosts: Vec::new(),
             scripts_dir: None,
+            script_timeout: DEFAULT_SCRIPT_TIMEOUT,
         }
     }
 }

@@ -15,7 +15,8 @@ use crate::error::{ConfigError, Invalid, ValueError};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash};
 use crate::settings::{
     App, AppKind, AuthMode, Category, DownloadMode, Downloads, HistoryRetention, Indexer,
-    IndexerId, LimitsUnit, NoDupes, Pp, Priority, Server, Settings, SyncMode, Web,
+    IndexerId, LimitsUnit, MAX_SCRIPT_TIMEOUT, NoDupes, Pp, Priority, Server, Settings, SyncMode,
+    Web,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
 use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
@@ -144,6 +145,7 @@ struct RawDownloads {
     #[serde(default)]
     addurl_allowed_hosts: Vec<String>,
     scripts_dir: Option<String>,
+    script_timeout: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -619,6 +621,19 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
             |entry| entry.parse::<HostPattern>(),
         )?,
         scripts_dir: set(raw.scripts_dir).map(PathBuf::from),
+        script_timeout: match set(raw.script_timeout) {
+            Some(text) => {
+                let timeout = value(TABLE, "script_timeout", parse_duration(&text))?;
+                if timeout < Duration::from_secs(1) || timeout > MAX_SCRIPT_TIMEOUT {
+                    return refuse(
+                        TABLE,
+                        format!("`script_timeout` is `{text}`; it must be 1s to 24h"),
+                    );
+                }
+                timeout
+            }
+            None => defaults.script_timeout,
+        },
     })
 }
 
