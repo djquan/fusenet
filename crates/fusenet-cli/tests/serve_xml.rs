@@ -82,6 +82,7 @@ async fn same_content(serve: &Serve, query: &str) {
         if query.starts_with("mode=version") {
             value.as_object_mut().unwrap().remove("fusenet_version");
         }
+        take_the_disk_from(&mut value, &root);
         reader::is_document_of(&value, &root, false)
     };
     let (one, two) = (check(&first), check(&second));
@@ -552,6 +553,50 @@ async fn jobs_for(stack: &Stack, local: &Scratch, request: &CurlRequest, round: 
     swaps
 }
 
+/// The fields that say how much room a disk has. They are the machine's, and any process on it
+/// changes them between two requests, so the XML is held to the JSON for everything else and these
+/// are read from the XML, which still has to say them as text.
+const DISK: [&str; 6] = [
+    "diskspace1",
+    "diskspace2",
+    "diskspace1_norm",
+    "diskspace2_norm",
+    "diskspacetotal1",
+    "diskspacetotal2",
+];
+
+fn take_the_disk_from(value: &mut Value, xml: &reader::Element) {
+    match value {
+        Value::Object(members) => {
+            for (key, member) in members.iter_mut() {
+                if DISK.contains(&key.as_str()) && member.is_string() {
+                    if let Some(element) = element_called(xml, key) {
+                        *member = Value::String(element.text.clone());
+                    }
+                } else {
+                    take_the_disk_from(member, xml);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                take_the_disk_from(item, xml);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn element_called<'a>(element: &'a reader::Element, name: &str) -> Option<&'a reader::Element> {
+    if element.name == name {
+        return Some(element);
+    }
+    element
+        .children
+        .iter()
+        .find_map(|child| element_called(child, name))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_request_the_replays_send_answers_in_xml_what_it_answers_in_json() {
     let (stack, local) = sweep_world().await;
@@ -639,6 +684,7 @@ async fn every_request_the_replays_send_answers_in_xml_what_it_answers_in_json()
             if mode == "version" {
                 value.as_object_mut().unwrap().remove("fusenet_version");
             }
+            take_the_disk_from(&mut value, &root);
             reader::is_document_of(&value, &root, is_status_element)
         };
         let (one, two) = (check(&first), check(&second));
