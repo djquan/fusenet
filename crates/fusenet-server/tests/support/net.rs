@@ -21,11 +21,29 @@ pub struct Counters {
     pub socket_read: AtomicU64,
     /// Accepts the listener answers with an error before it accepts again.
     pub fail_accepts: AtomicU32,
+    /// Connections the listener has handed to the accept loop.
+    pub accepted: AtomicU64,
 }
 
 impl Counters {
     pub fn socket_read(&self) -> u64 {
         self.socket_read.load(Ordering::Relaxed)
+    }
+
+    pub fn accepted(&self) -> u64 {
+        self.accepted.load(Ordering::Relaxed)
+    }
+}
+
+/// How long a test waits for something that is bound to happen: only a hang runs this out.
+pub const WAIT: Duration = Duration::from_secs(20);
+
+/// Polls `check` until it holds, and fails naming `what` after [`WAIT`].
+pub async fn until(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !check() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -61,6 +79,7 @@ impl Acceptor for CountingListener {
             return Err(io::Error::other("accept failed on purpose"));
         }
         let (stream, peer) = self.inner.accept().await?;
+        self.counters.accepted.fetch_add(1, Ordering::Relaxed);
         Ok((
             CountingStream {
                 inner: stream,
