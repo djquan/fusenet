@@ -4,7 +4,7 @@
 use super::api::{Call, dispatch_failed, is_gone, parsed};
 use super::sab::act;
 use super::sab::edit::{self, Second, status};
-use super::sab::{JobEdit, SabAnswer};
+use super::sab::{JobEdit, SabAnswer, SabError};
 use crate::add::Wanted;
 use crate::add::choice::choose;
 use crate::add::name::{name_job, password_list};
@@ -30,6 +30,7 @@ pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
                 Ok(status(false))
             }
         }
+        JobEdit::Purge { .. } => Ok(SabAnswer::error(SabError::NotImplemented)),
         JobEdit::Sort { key, direction } => sort(call, key, direction).await.map(|()| status(true)),
         JobEdit::Switch { first, second } => {
             switch(call, &first, &second).await.map(edit::switched)

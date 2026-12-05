@@ -371,3 +371,35 @@ fn switch_with_no_job_or_no_place_expects_two_parameters() {
         assert_eq!(refused(query), SabError::ExpectsTwoParameters, "{query}");
     }
 }
+
+#[test]
+fn purge_reads_a_search_in_lower_case_and_whether_to_take_the_files_and_nothing_else() {
+    assert_eq!(
+        edited("mode=queue&name=purge"),
+        JobEdit::Purge {
+            search: None,
+            del_files: false
+        },
+        "fixtures/sabnzbd-api/queue_purge"
+    );
+    for (query, search, del_files) in [
+        ("search=ShOw", Some("show"), false),
+        ("search=%20Show%20", Some(" show "), false),
+        ("search=", None, false),
+        ("del_files=1", None, true),
+        ("del_files=2&search=x", Some("x"), true),
+        ("del_files=0", None, false),
+        ("del_files=", None, false),
+        ("value=all&search=a", Some("a"), false),
+        ("value=SABnzbd_nzo_x&del_files=1", None, true),
+    ] {
+        assert_eq!(
+            edited(&format!("mode=queue&name=purge&{query}")),
+            JobEdit::Purge {
+                search: search.map(str::to_owned),
+                del_files
+            },
+            "{query}: purge reads no ids, whatever value says"
+        );
+    }
+}

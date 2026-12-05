@@ -838,3 +838,157 @@ async fn a_switch_that_names_no_job_or_no_place_answers_minus_one_and_zero_and_c
     assert_nzb_key_is_refused(&serve, &format!("mode=switch&value={second}&value2=0")).await;
     assert_eq!(order(&serve).await, before);
 }
+
+fn ids_of(answer: &Json) -> Vec<String> {
+    answer
+        .get("nzo_ids")
+        .arr()
+        .iter()
+        .map(|id| id.str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn purge_removes_every_job_of_the_queue_and_says_which_and_an_empty_queue_says_false() {
+    let serve = start("edit-purge").await;
+    let first = add(&serve, "first", "").await;
+    let second = add(&serve, "second", "&priority=1").await;
+    let third = add(&serve, "third", "").await;
+    let queued = order(&serve).await;
+    assert_eq!(queued, [second.clone(), first.clone(), third.clone()]);
+
+    assert_nzb_key_is_refused(&serve, "mode=queue&name=purge").await;
+    assert_eq!(
+        order(&serve).await,
+        queued,
+        "the refused key purged nothing"
+    );
+
+    let answer = call(&serve, "mode=queue&name=purge").await;
+    assert!(answer.get("status").bool(), "{}", raw(&answer));
+    assert_eq!(ids_of(&answer), queued);
+    assert!(!answer.has("error"), "{}", raw(&answer));
+    assert!(order(&serve).await.is_empty());
+
+    let answer = call(&serve, "mode=queue&name=purge").await;
+    assert!(!answer.get("status").bool(), "{}", raw(&answer));
+    assert!(
+        ids_of(&answer).is_empty(),
+        "the recorded answer of an empty queue"
+    );
+    assert!(!answer.has("error"), "{}", raw(&answer));
+}
+
+#[tokio::test]
+async fn purge_with_a_search_removes_the_jobs_whose_name_has_it_in_any_case() {
+    let serve = start("edit-purge-search").await;
+    let upper = add(&serve, "Show.S01E01", "").await;
+    let lower = add(&serve, "other.show.s01e02", "").await;
+    let kept = add(&serve, "Movie.2020", "").await;
+    let answer = call(&serve, "mode=queue&name=purge&search=SHOW").await;
+    assert_eq!(ids_of(&answer), [upper, lower]);
+    assert_eq!(order(&serve).await, [kept]);
+    let answer = call(&serve, "mode=queue&name=purge&search=nothing.is.named.so").await;
+    assert!(!answer.get("status").bool(), "{}", raw(&answer));
+    assert!(ids_of(&answer).is_empty());
+    assert_eq!(order(&serve).await.len(), 1);
+}
+
+#[tokio::test]
+async fn purge_takes_a_job_the_engine_downloads_and_leaves_what_is_in_history() {
+    let stack = Stack::start(
+        "edit-purge-running",
+        Make {
+            files: vec![
+                ("small.bin", 40_000),
+                ("big.bin", 600_000),
+                ("other.bin", 40_000),
+            ],
+            part_size: 20_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    let done = stack.add_nzb("Done.Job", &stack.nzb_of(0), "").await;
+    stack.completed(&done).await;
+    stack.news.set_faults(Faults {
+        slow_bytes_per_sec: Some(30_000),
+        ..Faults::default()
+    });
+    let running = stack.add_nzb("Running.Job", &stack.nzb_of(1), "").await;
+    let waiting = stack
+        .add_nzb("Waiting.Job", &stack.nzb_of(2), "&priority=-1")
+        .await;
+    downloading(&stack, &running).await;
+
+    let answer = stack.call("mode=queue&name=purge").await;
+    assert!(answer.get("status").bool(), "{}", raw(&answer));
+    assert_eq!(ids_of(&answer), [running.clone(), waiting.clone()]);
+    for id in [&running, &waiting] {
+        assert!(stack.find(id).await.is_none(), "{id} is gone");
+    }
+    let (list, kept) = stack.find(&done).await.unwrap();
+    assert_eq!((list, kept.get("status").str()), ("history", "Completed"));
+    assert!(stack.folder("Done.Job").join("small.bin").exists());
+}
+
+/// Waits until the job has fetched part of its download, which is when the engine has a work
+/// directory for it, and pauses it, which suspends it with its work kept.
+async fn begun_and_paused(stack: &Stack, id: &str) {
+    stack
+        .until(id, "begun", |list, slot| {
+            list == "queue"
+                && slot.get("status").str() == "Downloading"
+                && slot.get("mbleft").str().parse::<f64>().unwrap()
+                    < 0.9 * slot.get("mb").str().parse::<f64>().unwrap()
+        })
+        .await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={id}"))
+        .await;
+    stack
+        .until(id, "paused", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Paused"
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn purge_keeps_the_work_directory_of_a_job_unless_it_is_told_to_take_the_files() {
+    let stack = Stack::start(
+        "edit-purge-files",
+        Make {
+            files: vec![("a.bin", 300_000), ("b.bin", 300_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(40_000),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    let work_dirs = || std::fs::read_dir(&stack.work).map_or(0, Iterator::count);
+
+    let kept = stack.add_nzb("Kept.Files", &stack.nzb_of(0), "").await;
+    begun_and_paused(&stack, &kept).await;
+    assert_eq!(
+        work_dirs(),
+        1,
+        "the job has begun, so it has a work directory"
+    );
+    let answer = stack.call("mode=queue&name=purge").await;
+    assert_eq!(ids_of(&answer), [kept]);
+    assert_eq!(work_dirs(), 1, "files are kept unless del_files is set");
+
+    let taken = stack.add_nzb("Taken.Files", &stack.nzb_of(1), "").await;
+    begun_and_paused(&stack, &taken).await;
+    assert_eq!(work_dirs(), 2);
+    let answer = stack.call("mode=queue&name=purge&del_files=1").await;
+    assert_eq!(ids_of(&answer), [taken]);
+    assert_eq!(
+        work_dirs(),
+        1,
+        "the work directory of the purged job is gone"
+    );
+}

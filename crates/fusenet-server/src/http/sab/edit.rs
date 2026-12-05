@@ -32,6 +32,12 @@ pub enum JobEdit {
         name: String,
         password: Option<String>,
     },
+    /// `queue` `purge`: every job the queue lists, or those whose name has `search` in it, which
+    /// is lower case. With `del_files` the engine's work directories go too.
+    Purge {
+        search: Option<String>,
+        del_files: bool,
+    },
     /// `queue` `sort`. `key` is none for a name that SABnzbd does not sort by, which it answers as
     /// it does a sort.
     Sort {
