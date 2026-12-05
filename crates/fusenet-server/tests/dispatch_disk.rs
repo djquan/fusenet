@@ -132,15 +132,11 @@ async fn a_job_that_downloads_is_paused_in_place_when_the_disk_runs_short_and_go
             .is_some_and(|job| job.stage == LiveStage::PausedInPlace)
     })
     .await;
-    // The articles in flight when it paused land first.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let kept = rig.dispatcher.board().view().job(&id).unwrap().bytes_done;
+    // The articles in flight when it paused land first; after them it asks for nothing.
+    rig.answered_all().await;
+    let asked = rig.server.stats().bodies_read;
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(
-        rig.dispatcher.board().view().job(&id).unwrap().bytes_done,
-        kept,
-        "paused"
-    );
+    assert_eq!(rig.server.stats().bodies_read, asked, "paused");
     assert!(
         matches!(rig.row(&id).await.phase, Phase::Queued { .. }),
         "it keeps the engine's slot and its row"
