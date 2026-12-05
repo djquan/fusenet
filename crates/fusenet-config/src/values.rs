@@ -8,13 +8,20 @@ use std::str::FromStr;
 use crate::error::ValueError;
 
 /// The address and port the server listens on, like `0.0.0.0:7272` or `[::]:7272`: the `listen`
-/// of `[web]`, and the `--listen` flag.
+/// of `[web]`, and the `--listen` flag. Port 0 is refused: the system would give another port at
+/// every start, and nothing could be told where the server is.
 pub fn parse_listen(text: &str) -> Result<SocketAddr, ValueError> {
-    text.parse().map_err(|_| {
+    let address: SocketAddr = text.parse().map_err(|_| {
         ValueError::new(format!(
             "`{text}` is not an address with a port like 0.0.0.0:7272"
         ))
-    })
+    })?;
+    if address.port() == 0 {
+        return Err(ValueError::new(format!(
+            "`{text}` has port 0, which the system would answer with another port at every start; give the port to listen on, like 0.0.0.0:7272"
+        )));
+    }
+    Ok(address)
 }
 
 /// An address range like `192.168.1.0/24`, or one address (a range of one). The network is kept
