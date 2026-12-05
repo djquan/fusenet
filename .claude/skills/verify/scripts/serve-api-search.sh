@@ -105,7 +105,7 @@ expect "the downloadUrl of the grabbed release gives the indexer's NZB, from dis
 # --- a release no search has listed, and one that has been taken down
 post unknown /api/v1/search '{"guid":"no-such-guid","indexerId":3}'
 echo '--takedown tvdb81189s1e3:404' > "$INDEXER_FAULTS"
-sleep 0.5
+indexer_synced
 post taken-down /api/v1/search '{"guid":"tvdb81189s1e3","indexerId":3}'
 expect "a guid no search listed: 404 with a message" \
   sh -c "[ '$(status_of unknown)' = 404 ] && sed '1,/^\r\{0,1\}\$/d' '$(dir_of unknown)/stdout.txt' | jq -e '.message | length > 0'"
@@ -127,7 +127,7 @@ post limited /api/v1/search '{"guid":"tvdb81189s1e5","indexerId":3}'
 expect "a fourth grab from the indexer in the day: 409, and no job" \
   sh -c "[ '$(status_of limited)' = 409 ] && [ -z \"$(jobs_of 5)\" ]"
 expect "the indexer saw 3 requests for an NZB: the first grab, the takedown and the bulk grab's first, and not the one that was refused" \
-  test "$(sleep 0.3; grep -c '^download ' "$INDEXER_REQUESTS")" = 3
+  test "$(indexer_synced; grep -c '^download ' "$INDEXER_REQUESTS")" = 3
 : > "$INDEXER_FAULTS"
 
 # --- what was said stays out of the logs

@@ -44,6 +44,7 @@ add_indexer() {
   disown
   for _ in $(seq 100); do grep -q '^listening ' "$RUN/indexer-$id.out" && break; sleep 0.1; done
   port=$(sed -n 's/^listening .*:\([0-9]*\)$/\1/p' "$RUN/indexer-$id.out")
+  echo "http://127.0.0.1:$port" > "$RUN/indexer-$id.url"
   {
     echo
     echo "[[indexer]]"
@@ -69,9 +70,14 @@ dir_of() { echo "$RUN/evidence/serve-newznab-aggregate-$1"; }
 body_of() { sed '1,/^\r\{0,1\}$/d' "$(dir_of "$1")/stdout.txt"; }
 status_of() { sed -n '1s/^HTTP[^ ]* \([0-9]*\).*/\1/p' "$(dir_of "$1")/stdout.txt"; }
 is() { [ "$(status_of "$1")" = "$2" ]; }
-# The indexers' request files are written every 100 ms, so wait a little before counting.
-searches() { sleep 0.3; grep -c '^search ' "${1:-$INDEXER_REQUESTS}"; }
 requests_of() { echo "$RUN/indexer-$1.requests"; }
+# The indexers write their request files every 100 ms; a fence request seen in each file means
+# every request before it is there too, and every fault written before it is applied.
+all_synced() {
+  indexer_synced
+  for id in 4 5; do indexer_synced "$(cat "$RUN/indexer-$id.url")" "$(requests_of "$id")"; done
+}
+searches() { all_synced; grep -c '^search ' "${1:-$INDEXER_REQUESTS}"; }
 # titles_of FILE: the title of each <item> of an RSS file, in order, one per line.
 titles_of() {
   python3 -I -c 'import sys, xml.etree.ElementTree as E
@@ -95,7 +101,7 @@ expect "the caps offer the search functions the indexers have, with their ids" \
   sh -c "grep -q '<search available=\"yes\" supportedParams=\"q\"' '$RUN/aggregate-caps.xml' && grep '<tv-search' '$RUN/aggregate-caps.xml' | grep -q 'supportedParams=\"q,season,ep,tvdbid'"
 expect "the categories are the standard ones" grep -q '<category id="5000" name="TV"' "$RUN/aggregate-caps.xml"
 expect "/api?t=caps answers the same document" test "$(body_of caps-api)" = "$(body_of caps)"
-sleep 0.3
+all_synced
 expect "each indexer was asked for its caps once, though two paths asked" \
   test "$(grep -c '^caps .*apikey=' "$INDEXER_REQUESTS") $(grep -c '^caps .*apikey=' "$(requests_of 4)") $(grep -c '^caps .*apikey=' "$(requests_of 5)")" = '1 1 1'
 
@@ -139,7 +145,7 @@ expect "no feed holds an indexer's key or the full key" \
 call download "$(grep '/4/download' "$RUN/aggregate-links.txt" | head -1)"
 body_of download > "$RUN/aggregate-download.body"
 expect "a link of Other's gives the NZB, byte for byte" sh -c "[ '$(status_of download)' = 200 ] && cmp -s '$RUN/aggregate-download.body' '$NZB'"
-expect "and Other's indexer saw one download" test "$(sleep 0.3; grep -c '^download ' "$(requests_of 4)")" = 1
+expect "and Other's indexer saw one download" test "$(all_synced; grep -c '^download ' "$(requests_of 4)")" = 1
 
 # --- pages of 5 over the 14: no repeat, none missing
 : > "$RUN/aggregate-paged.txt"
@@ -168,7 +174,7 @@ call ids "$WEB_URL/newznab/api?t=tvsearch&tvdbid=5555&season=1&ep=2&cat=5000&api
 body_of ids > "$RUN/aggregate-ids.xml"
 expect "tvdbid 5555 season 1 episode 2 finds Other.S01E02 alone" \
   test "$(titles_of "$RUN/aggregate-ids.xml" | tr '\n' ' ')" = 'Other.S01E02.1080p.WEB.h264-FUSE '
-sleep 0.3
+all_synced
 expect "and went upstream with the id and the indexer's own key, to each indexer that lists tvdbid" \
   sh -c "grep '^search tvsearch' '$(requests_of 4)' | tail -1 | grep -q 'tvdbid=5555' && grep '^search tvsearch' '$(requests_of 4)' | tail -1 | grep -q 'apikey=verify-agg-4-key' && grep '^search tvsearch' '$INDEXER_REQUESTS' | tail -1 | grep -q 'tvdbid=5555'"
 
@@ -188,7 +194,7 @@ expect "POST /newznab/api: 405" is post 405
 
 # --- an indexer over its limit is left out and the others answer
 echo '--rate-limit 30' > "$RUN/indexer-4.faults"
-sleep 0.5
+all_synced
 call limited "$WEB_URL/newznab/api?t=tvsearch&cat=5040&apikey=$feed"
 body_of limited > "$RUN/aggregate-limited.xml"
 expect "with Other rate limited: 200, the 8 releases of Show, none of Other" \
