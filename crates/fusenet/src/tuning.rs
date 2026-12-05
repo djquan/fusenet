@@ -55,6 +55,10 @@ pub struct Tuning {
     pub journal_flush_interval: Duration,
     /// How many records the resume journal holds before it writes them. Default 256.
     pub journal_flush_records: usize,
+    /// How long a job that ends gives its connections to finish the article in hand and say
+    /// goodbye with `QUIT` before it cuts them off. A job that is cancelled, suspended or shut
+    /// down cuts them off at once. Default 2 s.
+    pub goodbye: Duration,
 }
 
 impl Default for Tuning {
@@ -75,6 +79,7 @@ impl Default for Tuning {
             stall_limit: Duration::from_secs(600),
             journal_flush_interval: Duration::from_secs(1),
             journal_flush_records: 256,
+            goodbye: Duration::from_secs(2),
         }
     }
 }
@@ -151,6 +156,7 @@ mod tests {
         assert_eq!(tuning.transient_retries, 3);
         assert_eq!(tuning.journal_flush_interval, Duration::from_secs(1));
         assert_eq!(tuning.journal_flush_records, 256);
+        assert_eq!(tuning.goodbye, Duration::from_secs(2));
     }
 
     #[test]

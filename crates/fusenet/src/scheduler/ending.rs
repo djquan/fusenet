@@ -227,16 +227,16 @@ impl Scheduler {
         self.journal.close().await;
     }
 
-    /// Closes every connection. With `politely` the tasks get [`GOODBYE`] to finish the article
-    /// in hand and send `QUIT`; without, they are cut off. An article that arrives while the job
-    /// closes is dropped, so a job that is interrupted or cancelled does not wait for the ones in
-    /// flight: it would only be slower to stop, and the rerun asks for them again.
+    /// Closes every connection. With `politely` the tasks get [`Tuning::goodbye`] to finish the
+    /// article in hand and send `QUIT`; without, they are cut off. An article that arrives while
+    /// the job closes is dropped, so a job that is interrupted or cancelled does not wait for the
+    /// ones in flight: it would only be slower to stop, and the rerun asks for them again.
     pub(super) async fn close_connections(&mut self, politely: bool) {
         for slot in &mut self.slots {
             slot.mailbox = None;
         }
         if politely {
-            let deadline = tokio::time::sleep(GOODBYE);
+            let deadline = tokio::time::sleep(self.tuning.goodbye);
             tokio::pin!(deadline);
             loop {
                 tokio::select! {
