@@ -6,8 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_support;
-mod support;
+use crate::sab_support;
 
 use axum::http::{StatusCode, header};
 use fusenet_server::http::body::Params;

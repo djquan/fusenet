@@ -6,7 +6,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use support::config_edit::{
     DOWNLOADS_CONFIG, HEADER, added_with, answer, call_with, changed, file, is, start_with,

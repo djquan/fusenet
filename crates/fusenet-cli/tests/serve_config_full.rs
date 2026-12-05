@@ -6,11 +6,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
-/// The harness of `fusenet-server/tests/support`, which the server's own tests use.
-#[path = "../../fusenet-server/tests/support/kit.rs"]
-mod kit;
+use crate::kit;
 
 use serde_json::{Value, json};
 use support::config_edit::{call_with, start_with};

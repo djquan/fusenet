@@ -629,4 +629,4 @@ Three things differ from 4.5.4.
 | `fusenet-cli`: `serve_browse.rs` | A real tree on the wire in JSON, XML and the compact form; a file, a missing path, `~/`, a relative name, a link; the cut; names that are not UTF-8, a pipe and an unreadable file and folder; `local_roots` not governing `browse`; the refused credentials |
 | `fusenet-cli`: `sab_conformance_m11.rs` | All twelve recordings through the binary with no row in the deviations file: `browse` on a folder it makes, `showlog_head`, and `shutdown` on a server of its own |
 
-Run the stop's tests with `cargo test -p fusenet-cli --test serve_process` and the others of this section with `--test serve_showlog` and `--test serve_browse`.
+Run the stop's tests with `cargo test -p fusenet-cli --test cli serve_process::` and the others of this section with `serve_showlog::` and `serve_browse::`.

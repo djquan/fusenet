@@ -7,9 +7,7 @@ use std::time::Duration;
 use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
-use super::{
-    Dispatcher, DownloadRules, Inputs, PostCancel, Rules, ScriptRules, Timing, begin_run,
-};
+use super::{Dispatcher, DownloadRules, Inputs, PostCancel, Rules, ScriptRules, Timing, begin_run};
 use crate::domain::{
     CategoryName, FailKind, LiveStage, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source,
     Target, Timestamp,

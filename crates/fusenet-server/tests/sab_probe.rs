@@ -3,7 +3,7 @@
 //! `watch.rs` and the running binary's `serve_unblock.rs` and `serve_watched_now.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_support;
+use crate::sab_support;
 
 use axum::http::HeaderMap;
 use fusenet_server::http::body::Params;

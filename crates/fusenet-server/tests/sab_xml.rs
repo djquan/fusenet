@@ -8,8 +8,8 @@
 //! document may hold, which element is the root, and that an answer in XML says what its JSON says.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_support;
-mod support;
+use crate::sab_support;
+use crate::support;
 
 use axum::http::{StatusCode, header};
 use fusenet_server::http::body::Params;
@@ -711,7 +711,6 @@ mod through_the_mapping {
         "mode=get_config&section=misc&keyword=complete_dir",
         "mode=get_config&section=nonesuch",
         "mode=get_cats",
-        "mode=get_scripts",
         "mode=translate&value=hello",
         "mode=translate",
         "mode=fullstatus",

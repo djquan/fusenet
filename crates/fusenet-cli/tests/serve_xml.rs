@@ -4,15 +4,13 @@
 //! JSON and in XML so that the XML says what the JSON says. The replays of the recordings
 //! (`sab_conformance.rs`) hold the XML to the nine answers 4.5.4 wrote.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_xml`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_xml::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
-/// The harness of `fusenet-server/tests/support`, which the server's own tests use.
-#[path = "../../fusenet-server/tests/support/kit.rs"]
-mod kit;
+use crate::kit;
 
 use std::collections::BTreeMap;
 

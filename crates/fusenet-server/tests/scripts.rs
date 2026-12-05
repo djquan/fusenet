@@ -5,8 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod sab_rows;
+use crate::common;
+use crate::sab_rows;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

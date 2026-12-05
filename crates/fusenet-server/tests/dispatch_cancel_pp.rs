@@ -7,9 +7,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod dispatch_kit;
-mod jobs_kit;
+use crate::common;
+use crate::dispatch_kit;
+use crate::jobs_kit;
 
 use dispatch_kit::*;
 use fusenet_server::dispatch::{PostCancel, Timing};
