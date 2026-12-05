@@ -15,6 +15,7 @@
 mod commands;
 mod dupes;
 mod error;
+mod events;
 mod files;
 mod history;
 mod indexers;
@@ -42,6 +43,7 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 pub use error::StoreError;
+pub use events::FailureSpan;
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,

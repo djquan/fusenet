@@ -5,6 +5,8 @@
 //! Prowlarr's management API (providers and their `fields[]`, applications, backups, commands) is
 //! not built.
 
+mod health;
+mod indexer;
 mod system;
 
 use axum::body::Body;
@@ -31,6 +33,10 @@ pub fn meta(ctx: &Ctx) -> Response<Body> {
 enum Endpoint {
     SystemStatus,
     Tag,
+    Indexers,
+    Categories,
+    IndexerStatus,
+    Health,
 }
 
 /// What an endpoint takes.
@@ -59,13 +65,22 @@ impl Endpoint {
         Some(match path {
             "/api/v1/system/status" => Self::SystemStatus,
             "/api/v1/tag" => Self::Tag,
+            "/api/v1/indexer" => Self::Indexers,
+            "/api/v1/indexer/categories" => Self::Categories,
+            "/api/v1/indexerstatus" => Self::IndexerStatus,
+            "/api/v1/health" => Self::Health,
             _ => return None,
         })
     }
 
     fn takes(self) -> Takes {
         match self {
-            Self::SystemStatus | Self::Tag => Takes::Get,
+            Self::SystemStatus
+            | Self::Tag
+            | Self::Indexers
+            | Self::Categories
+            | Self::IndexerStatus
+            | Self::Health => Takes::Get,
         }
     }
 }
@@ -81,6 +96,10 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
     match endpoint {
         Endpoint::SystemStatus => system::status(&ctx).await,
         Endpoint::Tag => reply::json(StatusCode::OK, &json!([])),
+        Endpoint::Indexers => indexer::list(&ctx).await,
+        Endpoint::Categories => indexer::categories(),
+        Endpoint::IndexerStatus => indexer::status(&ctx).await,
+        Endpoint::Health => health::health(&ctx).await,
     }
 }
 
