@@ -5,6 +5,8 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use fusenet::JobId;
+
 /// Creates `path` and the missing directories above it, each 0700. A directory that exists is
 /// left as it is.
 pub(super) fn create_dir_private(path: &Path) -> io::Result<()> {
@@ -56,6 +58,12 @@ pub(super) fn create_new_private(path: &Path) -> io::Result<File> {
     private(OpenOptions::new().write(true).create_new(true)).open(path)
 }
 
+/// Flushes the directory entries of `path` to disk: a file created, renamed into or removed from
+/// it, or its own creation if `path` is a directory just made.
+pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
 /// Where everything the store owns sits under the data directory.
 #[derive(Clone, Debug)]
 pub(super) struct Layout {
@@ -76,6 +84,25 @@ impl Layout {
     /// The database and the two files SQLite keeps beside it in WAL mode.
     pub(super) fn db_files(&self) -> [PathBuf; 3] {
         ["fusenet.db", "fusenet.db-wal", "fusenet.db-shm"].map(|name| self.data_dir.join(name))
+    }
+
+    pub(super) fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The published NZB files, one per content.
+    pub(super) fn nzb_dir(&self) -> PathBuf {
+        self.data_dir.join("nzb")
+    }
+
+    /// Where an NZB waits, synced, until the writer publishes it.
+    pub(super) fn tmp_dir(&self) -> PathBuf {
+        self.data_dir.join("nzb").join("tmp")
+    }
+
+    /// Where the NZB of `content` is published.
+    pub(super) fn nzb_file(&self, content: &JobId) -> PathBuf {
+        self.nzb_dir().join(format!("{content}.nzb"))
     }
 
     pub(super) fn backups(&self) -> PathBuf {

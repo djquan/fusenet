@@ -1,5 +1,7 @@
 use std::io;
 
+use crate::domain::NzoId;
+
 /// Why a store call failed.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -9,6 +11,13 @@ pub enum StoreError {
     /// A file or directory under the data directory could not be read, written or synced.
     #[error("io: {0}")]
     Io(#[from] io::Error),
+    /// A job with this id is already stored. Ids are random, so a caller makes a new one and adds
+    /// again.
+    #[error("a job with the id {0} already exists")]
+    DuplicateNzoId(NzoId),
+    /// A value the database cannot hold: a path that is not UTF-8, a size past `i64::MAX`.
+    #[error("{0} cannot be stored")]
+    Unrepresentable(&'static str),
     /// The writer could not put the database in WAL mode, which every durability promise here
     /// rests on. SQLite answers with the mode it kept, typically on a filesystem that cannot
     /// share memory between processes.

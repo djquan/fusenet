@@ -4,11 +4,9 @@
 
 mod common;
 
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
-use common::{TempDir, poll_once};
+use common::{Pending, TempDir, poll_once};
 use fusenet_server::store::{DataDirLock, MetaKey, Store, StoreError, WriterStats};
 use rusqlite::Connection;
 
@@ -68,8 +66,6 @@ async fn setting_a_key_again_replaces_its_value() {
     );
     store.shutdown().await.unwrap();
 }
-
-type Pending<'a> = Pin<Box<dyn Future<Output = Result<(), StoreError>> + 'a>>;
 
 /// Holds the database's write lock from a second connection, so the writer waits at `BEGIN`.
 fn hold_the_write_lock(dir: &TempDir) -> Connection {
@@ -135,8 +131,7 @@ async fn reads_are_answered_while_the_writer_is_stuck() {
     store.set_meta(MetaKey::BootId, "before").await.unwrap();
     let blocker = hold_the_write_lock(&dir);
 
-    let mut stuck: Pin<Box<dyn Future<Output = Result<(), StoreError>>>> =
-        Box::pin(store.set_meta(MetaKey::BootId, "after"));
+    let mut stuck: Pending<'_> = Box::pin(store.set_meta(MetaKey::BootId, "after"));
     assert!(poll_once(&mut stuck).await.is_pending());
     let read = tokio::time::timeout(Duration::from_secs(5), store.meta(MetaKey::BootId))
         .await
@@ -184,8 +179,7 @@ async fn shutdown_commits_what_was_sent_before_it_and_refuses_what_comes_after()
     for write in &mut before {
         assert!(poll_once(write).await.is_pending());
     }
-    let mut stop: Pin<Box<dyn Future<Output = Result<(), StoreError>> + '_>> =
-        Box::pin(store.shutdown());
+    let mut stop: Pending<'_> = Box::pin(store.shutdown());
     assert!(poll_once(&mut stop).await.is_pending());
 
     blocker.execute_batch("ROLLBACK").unwrap();

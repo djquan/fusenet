@@ -1,7 +1,6 @@
 //! Schema migrations. The database's `PRAGMA user_version` counts the migrations it has had; the
 //! list below is in order, and migration N takes version N-1 to N.
 
-use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -61,8 +60,8 @@ fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, Store
         )
     })?;
     conn.execute("VACUUM INTO ?1", [target])?;
-    File::open(&path)?.sync_all()?;
-    File::open(dir)?.sync_all()?;
+    files::sync_dir(&path)?;
+    files::sync_dir(dir)?;
     Ok(path)
 }
 

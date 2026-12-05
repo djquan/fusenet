@@ -2,14 +2,17 @@
 //! burst of commands shares one fsync, and it answers each command only after its transaction
 //! committed.
 
+use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
+use super::files::{self, Layout};
+use super::job::{self, NewJob};
 use super::meta::{self, MetaKey};
-use super::{DataDirLock, StoreError};
+use super::{DataDirLock, StoreError, nzb};
 
 /// The most commands one transaction takes. What is queued behind a slow commit drains in a few
 /// wakes.
@@ -25,13 +28,18 @@ pub(super) enum Message {
     Stop(oneshot::Sender<()>),
 }
 
-/// A write, with the channel its answer goes back on. A command that touches the database does
+/// A write, with the channel its answer goes back on. An add publishes its NZB file first, before
+/// the transaction opens. A command that touches the database does
 /// it with one statement, so a failure leaves nothing behind; a command with several statements
 /// wraps them in a savepoint, so one failing command never undoes its neighbours in the batch.
 pub(super) enum Command {
     SetMeta {
         key: MetaKey,
         value: Vec<u8>,
+        reply: Reply<()>,
+    },
+    AddJob {
+        job: Box<NewJob>,
         reply: Reply<()>,
     },
 }
@@ -45,6 +53,7 @@ pub(super) struct Counters {
 
 pub(super) struct Writer {
     pub(super) conn: Connection,
+    pub(super) layout: Arc<Layout>,
     pub(super) counters: Arc<Counters>,
     /// Held for as long as the writer lives, so no second process can open the database while
     /// this one can still write it.
@@ -74,10 +83,15 @@ impl Settled {
 }
 
 impl Command {
-    fn apply(self, conn: &Connection) -> Settled {
+    /// Runs the command in the open transaction. `published` is how its NZB file fared: an add
+    /// whose file is not on the disk, synced, writes no row.
+    fn apply(self, conn: &Connection, published: Result<(), StoreError>) -> Settled {
         match self {
             Self::SetMeta { key, value, reply } => {
                 Settled::new(reply, meta::set(conn, key, &value))
+            }
+            Self::AddJob { job, reply } => {
+                Settled::new(reply, published.and_then(|()| job::insert(conn, &job)))
             }
         }
     }
@@ -85,7 +99,9 @@ impl Command {
     fn refuse(self, why: &str) {
         let refusal = || Err(StoreError::NotCommitted(why.to_owned()));
         match self {
-            Self::SetMeta { reply, .. } => drop(reply.send(refusal())),
+            Self::SetMeta { reply, .. } | Self::AddJob { reply, .. } => {
+                drop(reply.send(refusal()));
+            }
         }
     }
 }
@@ -119,11 +135,38 @@ impl Writer {
         }
     }
 
-    /// One wake: run every command inside one transaction, commit, then answer them all.
-    fn commit(&mut self, batch: Vec<Command>) {
+    /// Renames each add's staged NZB into `nzb/` and syncs the directory once. The answer for
+    /// each command says whether its file is safe to commit a row for.
+    fn publish(&self, batch: &mut [Command]) -> Vec<Result<(), StoreError>> {
+        let mut published: Vec<_> = batch
+            .iter_mut()
+            .map(|command| match command {
+                Command::AddJob { job, .. } => {
+                    nzb::publish(&self.layout, &mut job.nzb).map_err(StoreError::from)
+                }
+                Command::SetMeta { .. } => Ok(()),
+            })
+            .collect();
+        let adds = batch
+            .iter()
+            .any(|command| matches!(command, Command::AddJob { .. }));
+        if adds && let Err(error) = files::sync_dir(&self.layout.nzb_dir()) {
+            for (command, result) in batch.iter().zip(&mut published) {
+                if matches!(command, Command::AddJob { .. }) {
+                    *result = Err(io::Error::new(error.kind(), error.to_string()).into());
+                }
+            }
+        }
+        published
+    }
+
+    /// One wake: publish the NZB files, run every command inside one transaction, commit, then
+    /// answer them all.
+    fn commit(&mut self, mut batch: Vec<Command>) {
         if batch.is_empty() {
             return;
         }
+        let published = self.publish(&mut batch);
         self.counters.batches.fetch_add(1, Ordering::Relaxed);
         self.counters
             .commands
@@ -141,7 +184,8 @@ impl Writer {
             Ok(tx) => {
                 let settled: Vec<Settled> = batch
                     .into_iter()
-                    .map(|command| command.apply(&tx))
+                    .zip(published)
+                    .map(|(command, published)| command.apply(&tx, published))
                     .collect();
                 let committed = tx.commit().map_err(|error| error.to_string());
                 for answer in settled {

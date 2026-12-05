@@ -14,24 +14,32 @@
 
 mod error;
 mod files;
+mod job;
 mod lock;
 mod meta;
 mod migrate;
+mod nzb;
 mod readers;
 #[cfg(test)]
 mod testing;
 mod writer;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+use fusenet::JobId;
 
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 pub use error::StoreError;
+pub use job::{NewJob, StoredJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError};
 pub use meta::MetaKey;
+pub use nzb::StagedNzb;
 
+use crate::domain::NzoId;
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Writer};
@@ -64,6 +72,7 @@ pub struct Store {
 }
 
 struct Inner {
+    layout: Arc<Layout>,
     writes: mpsc::Sender<Message>,
     readers: Readers,
     counters: Arc<Counters>,
@@ -74,13 +83,18 @@ impl Store {
     /// takes it to the latest schema, and starts the writer thread, which keeps the lock until it
     /// stops. Blocking: call it from startup, or from `spawn_blocking`.
     pub fn open(lock: DataDirLock) -> Result<Self, StoreError> {
-        let layout = Layout::new(lock.data_dir());
+        let layout = Arc::new(Layout::new(lock.data_dir()));
         let conn = open_writer(&layout)?;
+        let swept = nzb::sweep(&layout)?;
+        if swept > 0 {
+            tracing::info!(swept, "removed NZB files that no add finished from nzb/tmp");
+        }
         let readers = Readers::open(&layout.db(), READERS)?;
         let counters = Arc::new(Counters::default());
         let (writes, inbox) = mpsc::channel(CHANNEL);
         let writer = Writer {
             conn,
+            layout: Arc::clone(&layout),
             counters: Arc::clone(&counters),
             _lock: lock,
         };
@@ -89,11 +103,61 @@ impl Store {
             .spawn(move || writer.run(inbox))?;
         Ok(Self {
             inner: Arc::new(Inner {
+                layout,
                 writes,
                 readers,
                 counters,
             }),
         })
+    }
+
+    /// Writes `bytes` to a new private file in `nzb/tmp/` and syncs it, as the first step of an
+    /// add. The bytes are an NZB already decompressed and validated; the file is named by their
+    /// hash. Runs on a blocking thread.
+    pub async fn stage(
+        &self,
+        bytes: impl AsRef<[u8]> + Send + 'static,
+    ) -> Result<StagedNzb, StoreError> {
+        let layout = Arc::clone(&self.inner.layout);
+        tokio::task::spawn_blocking(move || nzb::stage(&layout, bytes.as_ref()))
+            .await
+            .map_err(|_| StoreError::Closed)?
+            .map_err(StoreError::from)
+    }
+
+    /// Adds a job to the end of its priority in the queue. The writer renames the job's staged
+    /// NZB to `nzb/<content>.nzb`, syncs `nzb/`, commits the row, and only then answers, so an
+    /// answer of `Ok` means the job and its file survive a power cut. A job whose id is taken
+    /// fails with [`StoreError::DuplicateNzoId`] and leaves the rest of its batch alone.
+    pub async fn add_job(&self, job: NewJob) -> Result<(), StoreError> {
+        self.write(|reply| Command::AddJob {
+            job: Box::new(job),
+            reply,
+        })
+        .await
+    }
+
+    /// The job with this id, in the queue or in history.
+    pub async fn job(&self, id: &NzoId) -> Result<Option<StoredJob>, StoreError> {
+        let id = id.clone();
+        self.inner
+            .readers
+            .read(move |conn| job::by_nzo_id(conn, &id))
+            .await
+    }
+
+    /// The jobs that are not finished, in dispatch order (highest priority first, then by
+    /// position), skipping `start` and returning at most `limit`.
+    pub async fn queue(&self, start: u32, limit: u32) -> Result<Vec<StoredJob>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| job::queue(conn, start, limit))
+            .await
+    }
+
+    /// The path of the NZB file of `content`, once a job with it was added.
+    pub fn nzb_path(&self, content: &JobId) -> PathBuf {
+        self.inner.layout.nzb_file(content)
     }
 
     /// The value stored under `key`, if any.

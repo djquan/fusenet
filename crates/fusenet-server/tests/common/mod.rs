@@ -52,3 +52,38 @@ use std::task::Poll;
 pub async fn poll_once<F: Future + ?Sized>(future: &mut Pin<Box<F>>) -> Poll<F::Output> {
     std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
 }
+
+use fusenet_server::domain::{CategoryName, NzoId, Pp, Priority, Source, Target, Timestamp};
+use fusenet_server::store::{NewJob, StagedNzb};
+
+/// A job for a staged NZB, with plausible values. A test overrides what it is about.
+pub fn new_job(nzo_id: NzoId, nzb: StagedNzb) -> NewJob {
+    NewJob {
+        nzo_id,
+        name: "Some.Show.S01E01.1080p".into(),
+        category: CategoryName::new("tv").unwrap(),
+        priority: Priority::Normal,
+        pp: Pp::UnpackDelete,
+        paused: false,
+        passwords: Vec::new(),
+        source: Source::Upload {
+            file_name: "Some.Show.S01E01.1080p.nzb".into(),
+        },
+        target: Target {
+            output_dir: "/data/complete/tv".into(),
+            folder: "Some.Show.S01E01.1080p".into(),
+        },
+        bytes_total: 1_234_567,
+        files_total: 3,
+        added: Timestamp::from_secs(1_800_000_000),
+        nzb,
+    }
+}
+
+pub fn nzo(n: u32) -> NzoId {
+    NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap()
+}
+
+/// A store call that is in flight.
+pub type Pending<'a> =
+    Pin<Box<dyn Future<Output = Result<(), fusenet_server::store::StoreError>> + 'a>>;
