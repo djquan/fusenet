@@ -1,6 +1,6 @@
 # Serve: first run, keys and login
 
-`fusenet serve [--config PATH] [--listen ADDR] [-v]` is the web server. With no config file it makes one (mode 600, in a directory of mode 700) with the three keys `api_key`, `nzb_key` and `feed_key` and the default categories `tv`, `movies` and `music`, prints a setup token on stdout and in `logs/fusenet.log`, and listens. Nothing but the keys and that token gets anyone past the door until a password is set. This is milestone M2 of `docs/web-server/plan.md`: there are no jobs yet (every SABnzbd mode but `version`, `auth`, `get_config`, `get_cats`, `fullstatus` and `status` answers "not implemented"), and the home page is a placeholder.
+`fusenet serve [--config PATH] [--listen ADDR] [-v]` is the web server. With no config file it makes one (mode 600, in a directory of mode 700) with the three keys `api_key`, `nzb_key` and `feed_key` and the default categories `tv`, `movies` and `music`, prints a setup token on stdout and in `logs/fusenet.log`, and listens. Nothing but the keys and that token gets anyone past the door until a password is set. This is milestone M2 of `docs/web-server/plan.md`, and this journey drives what M2 built: the door, the keys, the setup form and the login. The modes behind the door have their journeys (a request to `/api` with no `mode`, or one that 4.5.4 does not have, answers "not implemented"), and the home page is a placeholder.
 
 ## Sub-features
 
