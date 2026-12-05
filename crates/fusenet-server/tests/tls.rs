@@ -22,6 +22,8 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
 
+use crate::support::net::{WAIT, closed_now};
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/web/tls")
@@ -145,26 +147,35 @@ async fn a_client_that_trusts_another_ca_refuses_the_server_and_the_server_goes_
 }
 
 #[tokio::test]
-async fn a_connection_that_says_nothing_neither_holds_up_the_next_nor_outlives_its_handshake_time()
-{
-    let handshake = Duration::from_millis(600);
-    let server = start_tls(handshake, Limits::default()).await;
-    let mut silent = TcpStream::connect(server.addr).await.unwrap();
-    let started = Instant::now();
-    let answer = get(server.addr).await.unwrap();
+async fn a_connection_that_says_nothing_does_not_hold_up_the_next() {
+    let server = start_tls(Duration::from_secs(60), Limits::default()).await;
+    let silent = TcpStream::connect(server.addr).await.unwrap();
+    let answer = tokio::time::timeout(WAIT, get(server.addr))
+        .await
+        .expect("the accept loop waited for a handshake that never comes")
+        .unwrap();
     assert!(answer.contains("200"), "{answer}");
     assert!(
-        started.elapsed() < handshake,
-        "the accept loop waited for a handshake: {:?}",
-        started.elapsed()
+        !closed_now(&silent),
+        "the silent connection was closed before the next was served"
     );
+}
+
+#[tokio::test]
+async fn a_connection_that_says_nothing_is_closed_when_its_handshake_time_is_up() {
+    let handshake = Duration::from_millis(600);
+    let server = start_tls(handshake, Limits::default()).await;
+    let started = Instant::now();
+    let mut silent = TcpStream::connect(server.addr).await.unwrap();
     assert!(
-        !closed_within(&mut silent, Duration::from_millis(100)).await,
-        "closed before its time"
-    );
-    assert!(
-        closed_within(&mut silent, Duration::from_secs(5)).await,
+        closed_within(&mut silent, WAIT).await,
         "a connection with no handshake was kept"
+    );
+    // timing: the handshake clock starts at accept, after `started`; load only makes it later.
+    assert!(
+        started.elapsed() >= handshake,
+        "closed before its time: {:?}",
+        started.elapsed()
     );
 }
 
