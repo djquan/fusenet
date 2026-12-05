@@ -52,7 +52,7 @@ expect "each has the 32 fields of Prowlarr's ReleaseResource, and no other" \
 expect "the indexer is the one that listed it, the protocol usenet, the size and the date there" \
   sh -c "jq -e '.[0] | .indexerId == 3 and .indexer == \"Fake\" and .protocol == \"usenet\" and .size > 0 and .publishDate == \"2023-11-14T22:13:20Z\" and .guid == \"tvdb81189s1e1\"' '$RUN/search-list.json'"
 expect "the categories are the release's own, with their names" \
-  sh -c "jq -e '.[0].categories | map(.id) == [5000, 5040] and all(.name != null and .subCategories == [])' '$RUN/search-list.json'"
+  sh -c "jq -e '.[0].categories | map(.id) == [5000, 5040] and all(.name != null and .description == null and .subCategories == [])' '$RUN/search-list.json'"
 expect "the downloadUrl is fusenet's link with the feed key and a token, and holds no indexer key" \
   sh -c "jq -r '.[].downloadUrl' '$RUN/search-list.json' | grep -cE '^$WEB_URL/3/download\?apikey=$feed&link=[A-Za-z0-9_-]{38}&file=Show' | grep -qx 8 && ! grep -q -e '$INDEXER_KEY' -e '$full' '$RUN/search-list.json'"
 # --- who may search

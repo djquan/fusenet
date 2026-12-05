@@ -113,6 +113,7 @@ pub fn release(fields: &Fields<'_>, now: i64) -> Value {
         "categories": fields.categories.iter().map(|id| json!({
             "id": id,
             "name": category_name(*id).unwrap_or("Unknown"),
+            "description": null,
             "subCategories": [],
         })).collect::<Vec<_>>(),
         "magnetUrl": null,
