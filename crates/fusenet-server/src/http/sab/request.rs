@@ -92,6 +92,9 @@ impl SabRequest {
                 },
                 None => Self::Error(SabError::NoValue),
             },
+            "config" => {
+                act::of_config(params).map_or(Self::Error(SabError::NotImplemented), Self::Act)
+            }
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
             "queue" => match act::of_queue(params) {

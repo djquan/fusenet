@@ -31,6 +31,7 @@ pub mod history;
 pub mod live;
 pub mod queue;
 pub mod slot;
+pub mod speed;
 pub mod status;
 
 mod access;

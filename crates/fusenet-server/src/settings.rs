@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use fusenet::Engine;
+use fusenet::{ByteRate, Engine};
 use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
 use sha2::{Digest, Sha256};
@@ -72,6 +72,17 @@ pub fn seed_categories(document: &mut DocumentMut) {
         numbers.push(newznab);
         table["newznab"] = value(numbers);
         categories.push(table);
+    }
+}
+
+/// Sets the file's `rate_limit` to `rate`, or takes it out for no limit, which is what the speed
+/// limit of the SABnzbd API writes. The engine takes it up when the writer applies the file.
+pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
+    match rate {
+        Some(rate) => document["rate_limit"] = value(rate.bytes_per_second().to_string()),
+        None => {
+            document.remove("rate_limit");
+        }
     }
 }
 

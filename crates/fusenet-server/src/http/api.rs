@@ -6,6 +6,7 @@ use super::body::StagedFile;
 use super::ctx::Ctx;
 use super::key::KeyLevel;
 use super::sab::act::{self, Action};
+use super::sab::speed::{Resolved, SpeedLimit};
 use super::sab::{
     self, Facts, HistoryRequest, JobProgress, LiveProgress, Need, QueueQuery, SabAnswer, SabError,
     StatusInput,
@@ -14,8 +15,8 @@ use super::{measure, read};
 use crate::add::{Credential, Wanted};
 use crate::app::AppState;
 use crate::dispatch::{DispatchError, Files};
-use crate::domain::{NzoId, Priority};
-use crate::settings::Snapshot;
+use crate::domain::{NzoId, Priority, Timestamp};
+use crate::settings::{Snapshot, set_rate_limit};
 use crate::store::{Removal, StoreError};
 
 /// What the stateful modes read of a request: the app, the settings it was judged by, and the
@@ -181,6 +182,8 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
             Ok(_) => act::done(),
             Err(error) => dispatch_failed(&error),
         },
+        Action::SetSpeedLimit(limit) => set_speed_limit(call, limit).await,
+        Action::PauseFor { minutes } => pause_for(call, minutes).await,
         Action::PauseJobs { ids } => pause_jobs(call, &ids, true).await,
         Action::ResumeJobs { ids } => pause_jobs(call, &ids, false).await,
         Action::DeleteQueued { ids, del_files } => {
@@ -217,6 +220,61 @@ async fn act(call: &Call<'_>, action: Action) -> SabAnswer {
                 Err(error) => dispatch_failed(&error),
             }
         }
+    }
+}
+
+/// `config` `speedlimit`: the rate goes into the settings file, and the config writer takes it to
+/// the engine, which the running job follows within two seconds. A share of a `bandwidth_max`
+/// that is not set changes nothing and is written down as a warning, and the answer is `true`,
+/// as SABnzbd's is.
+async fn set_speed_limit(call: &Call<'_>, limit: SpeedLimit) -> SabAnswer {
+    let rate = match limit.resolve(call.snap.settings.downloads.bandwidth_max) {
+        Resolved::Rate(rate) => rate,
+        Resolved::NeedsMaximum => {
+            let text = "a speed limit in percent needs bandwidth_max in the [downloads] table of the settings, which is not set, so the limit was not changed";
+            tracing::warn!("{text}");
+            if let Err(error) = call
+                .app
+                .store()
+                .add_warning(Timestamp::now(), "settings", text)
+                .await
+            {
+                tracing::warn!(%error, "could not write a warning row");
+            }
+            return act::done();
+        }
+    };
+    match call
+        .app
+        .writer()
+        .edit(move |document| set_rate_limit(document, rate))
+        .await
+    {
+        Ok(()) => act::done(),
+        Err(error) => {
+            tracing::warn!(%error, "the speed limit could not be saved");
+            SabAnswer::error(SabError::NotSaved)
+        }
+    }
+}
+
+/// `config` `set_pause`: the queue is paused for `minutes`, which `pause_int` counts down, or
+/// resumed when there are none.
+async fn pause_for(call: &Call<'_>, minutes: i64) -> SabAnswer {
+    let dispatcher = call.app.dispatcher();
+    let paused = if minutes > 0 {
+        let until = Timestamp::now()
+            .secs()
+            .saturating_add(minutes.saturating_mul(60));
+        dispatcher
+            .pause_all(Some(Timestamp::from_secs(until)))
+            .await
+    } else {
+        dispatcher.resume_all().await
+    };
+    match paused {
+        Ok(_) => act::done(),
+        Err(error) => dispatch_failed(&error),
     }
 }
 
