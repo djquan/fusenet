@@ -41,7 +41,7 @@ use tokio::sync::{mpsc, oneshot};
 pub use error::StoreError;
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use job::{Fetch, NewGrab, NewJob};
-pub use lock::{DataDirLock, LOCK_FILE, LockError};
+pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
 pub use meta::MetaKey;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;

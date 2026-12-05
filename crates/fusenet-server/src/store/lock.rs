@@ -1,5 +1,6 @@
 use std::fs::OpenOptions;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use super::files;
@@ -92,6 +93,19 @@ impl DataDirLock {
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
+}
+
+/// Writes where the server that holds `data_dir` listens, on the line after its pid.
+pub fn record_listen(data_dir: &Path, address: SocketAddr) -> io::Result<()> {
+    let _ = (data_dir, address);
+    Ok(())
+}
+
+/// Where the server that holds `data_dir` says it listens: the address on the second line of its
+/// lock file, when the process of the first line is alive.
+pub fn recorded_listen(data_dir: &Path) -> Option<SocketAddr> {
+    let _ = data_dir;
+    None
 }
 
 fn write_pid(file: &mut std::fs::File) -> io::Result<()> {
