@@ -841,3 +841,20 @@ fn an_edit_that_changes_nothing_still_refuses_when_the_file_is_not_the_one_read(
     let error = set(&mut file, "web", "auth", "required").unwrap_err();
     assert!(matches!(error, WriteError::Changed { .. }), "{error}");
 }
+
+#[test]
+fn a_file_changed_behind_the_writers_back_is_found_without_trying_to_write_it() {
+    let scratch = Scratch::new("check-unchanged");
+    let mut file = open(&scratch, COMMENTED);
+    file.check_unchanged().unwrap();
+    let path = scratch.path("config.toml");
+    std::fs::write(&path, COMMENTED.replace("sixteen", "seventeen")).unwrap();
+    let error = file.check_unchanged().unwrap_err();
+    assert!(matches!(error, WriteError::Changed { .. }), "{error}");
+    assert!(
+        scratch.read("config.toml").contains("seventeen"),
+        "the check writes nothing"
+    );
+    file.reload().unwrap();
+    file.check_unchanged().unwrap();
+}
