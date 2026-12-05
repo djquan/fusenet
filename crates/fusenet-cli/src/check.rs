@@ -8,16 +8,18 @@ use std::process::ExitCode;
 
 use clap::Args;
 use fusenet::{Config, ServerCheck, ServerFailure, ServerId};
+use fusenet_config::Env;
 
-use crate::config::{Env, load, start};
+use crate::config::load;
 use crate::exit::{self, Failure};
 use crate::json::Object;
 use crate::print_line;
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// The config file. `$XDG_CONFIG_HOME/fusenet/config.toml` by default, or
-    /// `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set.
+    /// The config file. `$FUSENET_CONFIG` if the flag is not given, else
+    /// `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when
+    /// `XDG_CONFIG_HOME` is not set.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Print one JSON event per server on stdout instead of a line of text.
@@ -104,45 +106,26 @@ pub fn run(args: &CheckArgs) -> ExitCode {
 }
 
 async fn check(args: &CheckArgs) -> u8 {
-    let env = Env::from_process();
-    let path = match &args.config {
-        Some(path) => path.clone(),
-        None => match env.default_config_path() {
-            Ok(path) => path,
-            Err(error) => {
-                return fail(
-                    args,
-                    &Failure::new(exit::USAGE, "config", format!("{error:#}")),
-                );
-            }
-        },
-    };
-    let lookup = |name: &str| std::env::var(name).ok();
-    let loaded = match load(&path, &env, &lookup) {
+    let loaded = match load(args.config.as_deref(), &Env::from_process()) {
         Ok(loaded) => loaded,
-        Err(error) => {
-            return fail(
-                args,
-                &Failure::new(exit::USAGE, "config", format!("{error:#}")),
-            );
-        }
+        Err(failure) => return fail(args, &failure),
     };
     for warning in &loaded.warnings {
         eprintln!("warning: {warning}");
     }
-    let config = loaded.config;
-    let engine = match start(config.clone(), &path) {
+    let engine = match loaded.start() {
         Ok(engine) => engine,
         Err(failure) => return fail(args, &failure),
     };
     let checks = engine.check_servers().await;
     let failed = checks.iter().filter(|check| check.outcome.is_err()).count();
     for check in &checks {
-        let (host, millis) = (address(&config, check), check.elapsed.as_millis());
+        let table = loaded.table(check.server);
+        let (host, millis) = (address(&loaded.config, check), check.elapsed.as_millis());
         if args.json {
             let mut line = Object::new()
                 .str("event", "server")
-                .uint("server", u64::from(check.server.get()))
+                .uint("server", u64::from(table.get()))
                 .str("address", &host)
                 .str("status", status(&check.outcome))
                 .uint("millis", u64::try_from(millis).unwrap_or(u64::MAX));
@@ -154,7 +137,7 @@ async fn check(args: &CheckArgs) -> u8 {
             }
             print_line(&line.finish());
         } else {
-            print_line(&server_line(check.server, &host, &check.outcome, millis));
+            print_line(&server_line(table, &host, &check.outcome, millis));
         }
     }
     let code = if failed == 0 { exit::OK } else { exit::SERVER };
