@@ -6,8 +6,8 @@ use super::error::SabError;
 use super::history::HistoryRequest;
 use super::params::SabParams;
 use super::queue::QueueQuery;
-use super::set_config;
 use super::retry;
+use super::set_config;
 use crate::add::Wanted;
 use crate::config_edit::ConfigChange;
 
