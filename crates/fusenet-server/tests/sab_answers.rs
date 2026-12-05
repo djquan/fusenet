@@ -19,7 +19,7 @@ const NZB_KEY: Presented = Presented::Key(KeyLevel::Nzb);
 
 fn answer_for(world: &World, query: &str, presented: Presented) -> SabAnswer {
     let params = Params::from_query(Some(query));
-    sab::answer(&params, presented, &Keys, &world.facts())
+    sab_support::answer(&params, presented, &Keys, &world.facts())
 }
 
 fn json_of(answer: &SabAnswer) -> Value {
@@ -113,12 +113,17 @@ mod gate {
     #[test]
     fn a_mode_that_is_not_built_yet_answers_not_implemented_after_the_key_check() {
         let world = World::default();
-        let answer = answer_for(&world, "mode=queue", FULL_KEY);
+        let answer = answer_for(&world, "mode=pause", FULL_KEY);
         assert_eq!(
             json_of(&answer),
             json!({"status": false, "error": "not implemented"})
         );
-        let answer = answer_for(&world, "mode=queue", Presented::Nothing);
+        let answer = answer_for(&world, "mode=queue&name=delete&value=all", FULL_KEY);
+        assert_eq!(
+            json_of(&answer),
+            json!({"status": false, "error": "not implemented"})
+        );
+        let answer = answer_for(&world, "mode=pause", Presented::Nothing);
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     }
 

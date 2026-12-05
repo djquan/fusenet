@@ -166,7 +166,7 @@ fn parse_form(value: &str) -> Result<FormPart, CurlError> {
 
 /// The bytes of a file the fixture host had on disk. Only the routing of the part matters, so
 /// an NZB is a small NZB and anything else is a few bytes of junk.
-fn stand_in_file(path: &str) -> Vec<u8> {
+pub fn stand_in_file(path: &str) -> Vec<u8> {
     if path.ends_with(".nzb") {
         STAND_IN_NZB.as_bytes().to_vec()
     } else {
@@ -174,7 +174,7 @@ fn stand_in_file(path: &str) -> Vec<u8> {
     }
 }
 
-const STAND_IN_NZB: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"><file poster=\"a@fusenet.test\" date=\"1\" subject=\"s\"><groups><group>alt.binaries.test</group></groups><segments><segment bytes=\"1\" number=\"1\">a@fusenet.test</segment></segments></file></nzb>\n";
+pub const STAND_IN_NZB: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"><file poster=\"a@fusenet.test\" date=\"1\" subject=\"s\"><groups><group>alt.binaries.test</group></groups><segments><segment bytes=\"1\" number=\"1\">a@fusenet.test</segment></segments></file></nzb>\n";
 
 const BOUNDARY: &str = "------------------------fusenetcurlboundary01";
 

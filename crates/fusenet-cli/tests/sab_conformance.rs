@@ -122,8 +122,9 @@ async fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose_through_t
     );
     let hostname = &answers["err_hostname_check"];
     assert_eq!(hostname.status, 200);
-    assert_eq!(
-        String::from_utf8_lossy(&hostname.body),
-        r#"{"status":false,"error":"not implemented"}"#
+    let body = String::from_utf8_lossy(&hostname.body);
+    assert!(
+        body.starts_with(r#"{"queue":{"version":"4.5.0""#) && body.contains(r#""slots":[]"#),
+        "{body}"
     );
 }
