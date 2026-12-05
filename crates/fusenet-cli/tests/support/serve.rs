@@ -97,6 +97,13 @@ impl Req {
         }
     }
 
+    /// The same request with another method, for one the server must refuse.
+    #[must_use]
+    pub fn method(mut self, method: &'static str) -> Self {
+        self.method = method;
+        self
+    }
+
     #[must_use]
     pub fn header(mut self, name: &str, value: &str) -> Self {
         self.headers.push((name.to_owned(), value.to_owned()));
