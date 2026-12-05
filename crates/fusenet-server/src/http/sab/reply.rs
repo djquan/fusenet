@@ -35,6 +35,11 @@ struct ErrorBody {
     error: &'static str,
 }
 
+#[derive(Serialize)]
+struct Valued<'a, T> {
+    value: &'a T,
+}
+
 impl SabAnswer {
     /// A 200 with `value` as compact JSON. A value that cannot be written is a 500 with an
     /// error body that can: the types of these answers have string keys only, so it is a
@@ -67,10 +72,22 @@ impl SabAnswer {
     }
 
     pub fn error(error: SabError) -> Self {
+        Self::failed(error.text())
+    }
+
+    /// `{"status":false,"error":<text>}` for a text of 4.5.4 that is not one of [`SabError`]'s,
+    /// such as the ones the notifiers give (`report(error=text)`).
+    pub fn failed(text: &'static str) -> Self {
         Self::json(&ErrorBody {
             status: false,
-            error: error.text(),
+            error: text,
         })
+    }
+
+    /// `{"value":<value>}`: what `report(data=value)` writes for a mode whose answer is a value
+    /// and not a status.
+    pub fn value<T: Serialize>(value: &T) -> Self {
+        Self::json(&Valued { value })
     }
 
     pub fn denied(denial: Denial) -> Self {

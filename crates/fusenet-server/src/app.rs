@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use fusenet_config::UrlBase;
+use tokio::sync::Semaphore;
 
 use crate::add::{Adder, Wake};
 use crate::config_writer::ConfigWriter;
@@ -15,6 +16,7 @@ use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
 use crate::http::auth::throttle::{FailureLog, LoginThrottle};
 use crate::http::key::{Credentials, KeyLevel, KeySource};
+use crate::http::sab::server_test::AT_ONCE;
 use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
@@ -53,6 +55,8 @@ struct Inner {
     hasher: Hasher,
     logins: Mutex<LoginThrottle>,
     failures: Mutex<FailureLog>,
+    /// The places of the tests of a news server that may run at once.
+    server_tests: Semaphore,
     startup: Startup,
 }
 
@@ -84,6 +88,7 @@ impl AppState {
                 hasher: Hasher::default(),
                 logins: Mutex::default(),
                 failures: Mutex::default(),
+                server_tests: Semaphore::new(AT_ONCE),
                 startup,
             }),
         }
@@ -123,6 +128,12 @@ impl AppState {
 
     pub fn hasher(&self) -> &Hasher {
         &self.inner.hasher
+    }
+
+    /// The places of `config&name=test_server`: a test takes one while it runs, and one that finds
+    /// none is told so.
+    pub fn server_tests(&self) -> &Semaphore {
+        &self.inner.server_tests
     }
 
     pub fn startup(&self) -> &Startup {

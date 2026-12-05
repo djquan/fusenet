@@ -10,6 +10,7 @@
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
 //!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
+//!                                              RotateKey  TestServer  CreateBackup
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -22,21 +23,26 @@
 //! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
-//! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], or the answer of
-//! [`set_config`]. Then [`SabAnswer::formatted`] writes it as the request asked, which is JSON as
-//! it is built or, for `output=xml`, the XML of it, whatever mode made it.
+//! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], the answer of
+//! [`set_config`], [`keys::rotated`], [`server_test`] or [`backup`]. Then [`SabAnswer::formatted`]
+//! writes it as the request asked, which is JSON as it is built or, for `output=xml`, the XML of
+//! it, whatever mode made it.
 
 pub mod act;
 pub mod add;
+pub mod backup;
 pub mod config;
 pub mod edit;
 pub mod files;
 pub mod format;
 pub mod history;
+pub mod inert;
 pub mod info;
+pub mod keys;
 pub mod live;
 pub mod queue;
 pub mod retry;
+pub mod server_test;
 pub mod set_config;
 pub mod slot;
 pub mod speed;
@@ -66,11 +72,13 @@ pub use act::Action;
 pub use edit::JobEdit;
 pub use error::SabError;
 pub use history::{HistoryRequest, HistoryView, Totals};
+pub use keys::Rotated;
 pub use live::{JobProgress, LiveProgress};
 pub use params::{Output, SabParams};
 pub use queue::{QueueQuery, QueueView};
 pub use reply::SabAnswer;
 pub use request::SabRequest;
+pub use server_test::ServerTest;
 pub use status::{DiskSpace, StatusInput, Warning, WarningKind};
 
 /// What `mode=version` says. It is numeric and dotted, because Mylar parses it as PEP 440 and
@@ -129,13 +137,21 @@ pub enum Need {
     Files { value: String },
     /// `warnings`: the stored warnings, which `clear` first removes.
     Warnings { clear: bool },
+    /// `config` `set_apikey` and `set_nzbkey`: a new key, stored and applied by the config writer.
+    RotateKey(Rotated),
+    /// `config` `test_server`: a login to a news server, which the caller judges the address of
+    /// first.
+    TestServer(ServerTest),
+    /// `config` `create_backup`: a copy of the database and the settings files.
+    CreateBackup,
 }
 
 /// What a request comes to once its key is checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
     /// The answer, which needs nothing the settings do not hold: a refusal, an error, `version`,
-    /// `auth`, `get_config`, `get_cats`.
+    /// `auth`, `get_config`, `get_cats`, a mode that no feature stands behind, and a test of a
+    /// server that cannot be made.
     Answer(SabAnswer),
     /// The caller reads or does what `need` says, and answers with the function of this module
     /// that takes it. `level` is the credential of the request.
@@ -183,5 +199,14 @@ pub fn plan(
         SabRequest::Scripts => info::scripts(),
         SabRequest::Translate { value } => info::translate(&value),
         SabRequest::Warnings { clear } => return need(Need::Warnings { clear }),
+        SabRequest::RotateKey(which) => return need(Need::RotateKey(which)),
+        SabRequest::TestServer(test) => {
+            match test.and_then(|test| test.with_known_server(facts.settings)) {
+                Ok(test) => return need(Need::TestServer(test)),
+                Err(message) => server_test::refused(&message),
+            }
+        }
+        SabRequest::CreateBackup => return need(Need::CreateBackup),
+        SabRequest::Inert(inert) => inert.answer(),
     })
 }

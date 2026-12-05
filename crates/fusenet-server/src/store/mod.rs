@@ -17,7 +17,7 @@ mod dupes;
 mod edit;
 mod error;
 mod events;
-mod files;
+pub(crate) mod files;
 mod history;
 mod indexers;
 mod job;
@@ -36,7 +36,7 @@ mod target;
 pub(crate) mod testing;
 mod writer;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -204,6 +204,18 @@ impl Store {
     /// The path of the NZB file of `content`, once a job with it was added.
     pub fn nzb_path(&self, content: &JobId) -> PathBuf {
         self.inner.layout.nzb_file(content)
+    }
+
+    /// A consistent copy of the database in a new file at `target`, which is made with mode 0600
+    /// and holds nothing before the copy: a backup (HP21). It is made inside a read transaction of
+    /// a reader, so it holds what the store committed at one moment and does not hold the writer
+    /// up, and it is synced to disk before this returns. The path must not exist.
+    pub async fn copy_database(&self, target: &Path) -> Result<(), StoreError> {
+        let target = target.to_owned();
+        self.inner
+            .readers
+            .read(move |conn| migrate::copy_into(conn, &target))
+            .await
     }
 
     /// The value stored under `key`, if any.

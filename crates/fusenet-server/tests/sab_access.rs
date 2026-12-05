@@ -414,8 +414,6 @@ mod parameters {
             "mode=qstatus",
             "mode=queue&name=delete&value=all",
             "mode=history&name=delete&value=all",
-            "mode=config&name=set_apikey",
-            "mode=config&name=regenerate_certs",
             "mode=config",
         ] {
             assert_eq!(

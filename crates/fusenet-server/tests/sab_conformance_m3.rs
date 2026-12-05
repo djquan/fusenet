@@ -408,7 +408,10 @@ impl Rig {
                 | Need::ServerStats
                 | Need::EditConfig(_)
                 | Need::Warnings { .. }
-                | Need::Files { .. } => panic!("not an M3 fixture"),
+                | Need::Files { .. }
+                | Need::RotateKey(_)
+                | Need::TestServer(_)
+                | Need::CreateBackup => panic!("not an M3 fixture"),
             },
         };
         let answer = answer.formatted(&SabParams::new(&params));

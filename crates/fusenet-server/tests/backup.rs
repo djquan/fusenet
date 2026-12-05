@@ -331,7 +331,7 @@ mod when_it_cannot_be_made {
     }
 
     #[tokio::test]
-    async fn a_backups_directory_that_cannot_be_written_fails_and_the_store_goes_on() {
+    async fn a_data_directory_that_cannot_be_written_fails_and_the_store_goes_on() {
         if std::process::Command::new("id")
             .arg("-u")
             .output()
@@ -341,16 +341,25 @@ mod when_it_cannot_be_made {
             return;
         }
         let rig = rig(false).await;
+        std::fs::set_permissions(rig.data(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let failed = rig.back_up(NOW).await;
+        // Restore the mode first, so the temp directory can be removed whatever the assertion says.
+        std::fs::set_permissions(rig.data(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(failed, Err(BackupError::Io { .. })), "{failed:?}");
+        assert!(!rig.data().join("backups").exists());
+        assert_eq!(rig.store.queue(0, 10).await.unwrap().len(), 2);
+        rig.back_up(NOW).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_backups_directory_somebody_made_unwritable_is_closed_to_others_and_written_by_us() {
+        let rig = rig(false).await;
         let backups = rig.data().join("backups");
         std::fs::create_dir(&backups).unwrap();
         std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let failed = rig.back_up(NOW).await;
-        // Restore the mode first, so the temp directory can be removed whatever the assertion says.
-        std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(failed.is_err(), "{failed:?}");
-        assert!(names(&backups).is_empty());
-        assert_eq!(rig.store.queue(0, 10).await.unwrap().len(), 2);
-        rig.back_up(NOW).await.unwrap();
+        let made = rig.back_up(NOW).await.unwrap();
+        assert_eq!(mode(&backups), 0o700, "its owner is the one who asked");
+        assert!(made.join("fusenet.db").exists());
     }
 
     #[tokio::test]

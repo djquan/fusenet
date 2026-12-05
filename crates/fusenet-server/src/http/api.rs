@@ -14,7 +14,7 @@ use super::sab::{
     self, Facts, HistoryRequest, JobProgress, LiveProgress, Need, QueueQuery, SabAnswer, SabError,
     StatusInput,
 };
-use super::{edit, measure, read};
+use super::{backup, edit, measure, read, rotate, server_test};
 use crate::add::{Credential, LocalError, Wanted};
 use crate::app::AppState;
 use crate::config_edit::{self, ConfigChange, NoCount};
@@ -84,6 +84,9 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::EditConfig(change) => edit_config(call, change, level).await,
         Need::Warnings { clear } => warnings(call, clear).await,
         Need::Files { value } => get_files(call, &value).await,
+        Need::RotateKey(which) => rotate::run(call, which).await,
+        Need::TestServer(test) => server_test::run(call, test).await,
+        Need::CreateBackup => backup::run(call).await,
     }
 }
 

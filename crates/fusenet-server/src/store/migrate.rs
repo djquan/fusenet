@@ -56,7 +56,16 @@ fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, Store
     files::create_dir_private(dir)?;
     files::restrict(dir, 0o700)?;
     let path = dir.join(format!("fusenet-v{version}-{}.db", Timestamp::now().secs()));
-    files::create_new_private(&path)?;
+    copy_into(conn, &path)?;
+    files::sync_dir(dir)?;
+    Ok(path)
+}
+
+/// A copy of the database in a new file at `path`, made `VACUUM INTO` a file created empty with
+/// mode 0600, so it is private from the first byte. The copy is one transaction's view of the
+/// database, and `conn` may be read-only. The file is synced; its directory is the caller's.
+pub(super) fn copy_into(conn: &Connection, path: &Path) -> Result<(), StoreError> {
+    files::create_new_private(path)?;
     let target = path.to_str().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -64,9 +73,8 @@ fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, Store
         )
     })?;
     conn.execute("VACUUM INTO ?1", [target])?;
-    files::sync_dir(&path)?;
-    files::sync_dir(dir)?;
-    Ok(path)
+    files::sync_dir(path)?;
+    Ok(())
 }
 
 #[cfg(test)]

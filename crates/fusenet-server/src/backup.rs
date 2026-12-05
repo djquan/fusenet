@@ -1,0 +1,195 @@
+//! A backup of the data (`config&name=create_backup`, HP21 of `docs/web-server/plan.md`): one
+//! directory under `<data_dir>/backups/` named `fusenet-<version>-<YYYY.MM.DD_HH.MM.SS>` (UTC),
+//! holding a consistent copy of the database, `secrets.toml` when there is one, and the settings
+//! file. It holds every secret there is, so the `backups/` directory and each backup are 0700 and
+//! each file 0600, whatever the mode of the file it copies.
+//!
+//! ```text
+//!   backups/                       0700
+//!     fusenet-0.1.0-2027.01.15_08.00.00/      0700, made by mkdir, so a name taken is a name taken
+//!       fusenet.db                 0600, VACUUM INTO a file made empty (`Store::copy_database`)
+//!       secrets.toml               0600, if the data directory has one
+//!       config.toml                0600, written last: a directory without it did not finish
+//! ```
+//!
+//! A backup that fails leaves nothing behind. There is no restore: copy `fusenet.db` into an empty
+//! data directory and the settings beside it by hand.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use fusenet_newznab::civil_from_days;
+
+use crate::domain::Timestamp;
+use crate::store::files::{create_dir_private, create_new_private, restrict, sync_dir};
+use crate::store::{Store, StoreError};
+
+/// How many backups of one second there may be. A server that makes this many in a second is not
+/// one a person asked.
+const SAME_SECOND: u32 = 1000;
+
+/// Why a backup was not made.
+#[derive(Debug, thiserror::Error)]
+pub enum BackupError {
+    /// A directory or a file could not be made, read or written.
+    #[error("cannot {action} {}: {source}", .path.display())]
+    Io {
+        /// What was being done.
+        action: &'static str,
+        /// The directory or file.
+        path: PathBuf,
+        /// What the OS said.
+        source: io::Error,
+    },
+    /// The database could not be copied.
+    #[error("the database could not be copied: {0}")]
+    Store(#[from] StoreError),
+    /// The task that makes the directory stopped.
+    #[error("the backup task stopped")]
+    Stopped,
+}
+
+fn io_error(action: &'static str, path: &Path) -> impl FnOnce(io::Error) -> BackupError {
+    let path = path.to_owned();
+    move |source| BackupError::Io {
+        action,
+        path,
+        source,
+    }
+}
+
+/// Makes a backup of the store in `data_dir` and the settings file `config`, named for the second
+/// `now` is, and returns the directory it made, as an absolute path. Two backups of one second are
+/// two directories (`-1`, `-2` after the name).
+pub async fn create(
+    store: &Store,
+    data_dir: &Path,
+    config: &Path,
+    now: Timestamp,
+) -> Result<PathBuf, BackupError> {
+    let made = {
+        let data_dir = data_dir.to_owned();
+        blocking(move || make_directory(&data_dir, now)).await?
+    };
+    match fill(store, &made, data_dir, config).await {
+        Ok(()) => Ok(made),
+        Err(error) => {
+            let unfinished = made.clone();
+            let _ = blocking(move || {
+                fs::remove_dir_all(&unfinished).map_err(io_error("remove", &unfinished))
+            })
+            .await;
+            Err(error)
+        }
+    }
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, BackupError> + Send + 'static,
+) -> Result<T, BackupError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| BackupError::Stopped)?
+}
+
+/// The files of a backup, in the order they are written.
+async fn fill(
+    store: &Store,
+    dir: &Path,
+    data_dir: &Path,
+    config: &Path,
+) -> Result<(), BackupError> {
+    store.copy_database(&dir.join("fusenet.db")).await?;
+    let (dir, data_dir, config) = (dir.to_owned(), data_dir.to_owned(), config.to_owned());
+    blocking(move || {
+        let secrets = data_dir.join("secrets.toml");
+        match fs::read(&secrets) {
+            Ok(bytes) => write_private(&dir.join("secrets.toml"), &bytes)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error("read", &secrets)(error)),
+        }
+        let bytes = fs::read(&config).map_err(io_error("read", &config))?;
+        write_private(&dir.join("config.toml"), &bytes)?;
+        sync_dir(&dir).map_err(io_error("sync", &dir))?;
+        if let Some(backups) = dir.parent() {
+            sync_dir(backups).map_err(io_error("sync", backups))?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// `<data_dir>/backups/` if it is missing, 0700, and in it the first directory of the second's name
+/// that is not taken, 0700.
+fn make_directory(data_dir: &Path, now: Timestamp) -> Result<PathBuf, BackupError> {
+    let data_dir = std::path::absolute(data_dir).map_err(io_error("find", data_dir))?;
+    let backups = data_dir.join("backups");
+    create_dir_private(&backups).map_err(io_error("make the directory", &backups))?;
+    restrict(&backups, 0o700).map_err(io_error("restrict", &backups))?;
+    let stem = format!("fusenet-{}-{}", env!("CARGO_PKG_VERSION"), stamp(now));
+    for n in 0..SAME_SECOND {
+        let name = if n == 0 {
+            stem.clone()
+        } else {
+            format!("{stem}-{n}")
+        };
+        let dir = backups.join(name);
+        match make_private_directory(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_error("make the directory", &dir)(error)),
+        }
+    }
+    Err(BackupError::Io {
+        action: "find a free name in",
+        path: backups,
+        source: io::ErrorKind::AlreadyExists.into(),
+    })
+}
+
+/// A directory of mode 0700 that must not exist yet.
+fn make_private_directory(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    restrict(dir, 0o700)
+}
+
+/// A new file of mode 0600 with these bytes in it, synced.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), BackupError> {
+    let mut file = create_new_private(path).map_err(io_error("create", path))?;
+    file.write_all(bytes).map_err(io_error("write", path))?;
+    file.sync_all().map_err(io_error("sync", path))
+}
+
+/// `YYYY.MM.DD_HH.MM.SS`, in UTC.
+fn stamp(now: Timestamp) -> String {
+    let secs = now.secs();
+    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
+    let rest = secs.rem_euclid(86_400);
+    format!(
+        "{year:04}.{month:02}.{day:02}_{:02}.{:02}.{:02}",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stamp_is_the_second_in_utc_with_every_field_padded() {
+        for (secs, want) in [
+            (0, "1970.01.01_00.00.00"),
+            (1_800_000_000, "2027.01.15_08.00.00"),
+            (1_800_000_000 + 59, "2027.01.15_08.00.59"),
+            (951_782_400 + 86_399, "2000.02.29_23.59.59"),
+            (-1, "1969.12.31_23.59.59"),
+        ] {
+            assert_eq!(stamp(Timestamp::from_secs(secs)), want, "{secs}");
+        }
+    }
+}

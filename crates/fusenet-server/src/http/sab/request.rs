@@ -4,9 +4,12 @@ use super::act::{self, Action};
 use super::edit::{self, JobEdit};
 use super::error::SabError;
 use super::history::HistoryRequest;
+use super::inert::Inert;
+use super::keys::Rotated;
 use super::params::SabParams;
 use super::queue::QueueQuery;
 use super::retry;
+use super::server_test::ServerTest;
 use super::set_config;
 use crate::add::Wanted;
 use crate::config_edit::ConfigChange;
@@ -66,6 +69,14 @@ pub enum SabRequest {
     Warnings {
         clear: bool,
     },
+    /// `config` `set_apikey` and `set_nzbkey`.
+    RotateKey(Rotated),
+    /// `config` `test_server`: the test, or the text that says it cannot be made.
+    TestServer(Result<ServerTest, String>),
+    /// `config` `create_backup`.
+    CreateBackup,
+    /// A mode no feature stands behind, which answers as 4.5.4 does with the feature empty.
+    Inert(Inert),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
@@ -119,9 +130,7 @@ impl SabRequest {
                 },
                 None => Self::Error(SabError::NoValue),
             },
-            "config" => {
-                act::of_config(params).map_or(Self::Error(SabError::NotImplemented), Self::Act)
-            }
+            "config" => Self::of_config(params),
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "set_config_default" => Self::config_edited(set_config::of_default(params)),
@@ -161,7 +170,23 @@ impl SabRequest {
                 Self::acted(retry::of_mark_completed(params))
             }
             "history" => Self::History(HistoryRequest::parse(params)),
-            _ => Self::Error(SabError::NotImplemented),
+            mode => Inert::of(mode, params.name())
+                .map_or(Self::Error(SabError::NotImplemented), Self::Inert),
+        }
+    }
+
+    /// `mode=config`, which does what its `name` says.
+    fn of_config(params: &SabParams<'_>) -> Self {
+        if let Some(which) = Rotated::of(params.name()) {
+            return Self::RotateKey(which);
+        }
+        match params.name() {
+            "test_server" => Self::TestServer(ServerTest::parse(params)),
+            "create_backup" => Self::CreateBackup,
+            name => act::of_config(params)
+                .map(Self::Act)
+                .or_else(|| Inert::of("config", name).map(Self::Inert))
+                .unwrap_or(Self::Error(SabError::NotImplemented)),
         }
     }
 

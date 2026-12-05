@@ -4,6 +4,7 @@
 pub mod accept;
 mod api;
 pub mod auth;
+mod backup;
 pub mod body;
 pub mod key;
 pub mod logged;
@@ -23,5 +24,7 @@ mod newznab;
 mod pages;
 mod prowlarr;
 mod reply;
+mod rotate;
 mod search;
+mod server_test;
 pub(crate) mod setup;

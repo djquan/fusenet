@@ -277,14 +277,13 @@ async fn a_backup_that_cannot_be_made_answers_false_and_leaves_no_directory_and_
         return;
     }
     let serve = start("backup-fails").await;
-    let first = made(&call(&serve, "mode=config&name=create_backup").await.text());
-    let dir = backups(&serve);
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let data = serve.data_dir();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
 
     let failed = call(&serve, "mode=config&name=create_backup").await;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!((failed.status, failed.text().as_str()), (200, FAILED));
-    assert_eq!(names(&dir), [first.file_name().unwrap().to_str().unwrap()]);
+    assert!(!backups(&serve).exists(), "nothing was left");
 
     let queue = call(&serve, "mode=queue").await;
     assert_eq!(queue.status, 200);
@@ -312,16 +311,15 @@ async fn in_xml_a_failed_backup_is_false_twice() {
         return;
     }
     let serve = start("backup-fails-xml").await;
-    call(&serve, "mode=config&name=create_backup").await;
-    let dir = backups(&serve);
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let data = serve.data_dir();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o500)).unwrap();
     let key = serve.key("api_key");
     let failed = serve
         .get(&format!(
             "/api?mode=config&name=create_backup&apikey={key}&output=xml"
         ))
         .await;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
         failed.text(),
         "<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<value><result>False</result>\n<message>False</message>\n</value>\n\n"

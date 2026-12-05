@@ -28,6 +28,9 @@ pub enum SabError {
     /// A change that lives in the settings file, which could not be written: a read-only mount, a
     /// file that changed behind the server's back. Not a text of SABnzbd's.
     NotSaved,
+    /// A key that an environment variable or a file holds, which is where it has to be changed.
+    /// Not a text of SABnzbd's, whose keys live in its own file.
+    KeyPinned,
 }
 
 impl SabError {
@@ -45,6 +48,9 @@ impl SabError {
                 "the work folder of the job could not be discarded, so it was not retried"
             }
             Self::NotSaved => "the settings file could not be written",
+            Self::KeyPinned => {
+                "the key is set by an environment variable or a file, so it was not changed"
+            }
         }
     }
 }
