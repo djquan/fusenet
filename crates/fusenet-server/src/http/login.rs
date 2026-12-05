@@ -51,7 +51,10 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
     if !ctx.same_origin() {
         return Ctx::refuse_origin();
     }
-    let attempt = match ctx.app.login_try(ctx.client.ip) {
+    let attempt = match ctx.app.login_try(
+        ctx.client.ip,
+        "a login that ended before its password was checked failed",
+    ) {
         Ok(attempt) => attempt,
         Err(wait) => return Ctx::too_many(wait),
     };
@@ -69,14 +72,13 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
     };
     let offered = field(&fields, "password").to_owned();
     if !ctx.app.hasher().verify(offered, stored).await {
-        ctx.app
-            .refused(ctx.client.ip, "a login with a wrong password failed");
+        attempt.failed("a login with a wrong password failed");
         return reply::html(
             StatusCode::UNAUTHORIZED,
             pages::login(&action, Some("That is not the password.")),
         );
     }
-    ctx.app.login_succeeded(attempt);
+    attempt.succeeded();
     match ctx.app.begin_session().await {
         Ok(token) => reply::with_cookie(
             reply::redirect(&ctx.at("/")),
