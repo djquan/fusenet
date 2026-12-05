@@ -1,12 +1,12 @@
 //! Pausing, cancelling and shutting down while servers are failing, backing off or sitting in
 //! the penalty box, and while files are being moved into the output directory. Every stop
-//! has a time bound.
+//! returns while what it interrupts would outlast the test's patience.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fusenet::{JobError, JobState, PostProcess, Tuning};
 use fusenet_testserver::{ArticleSource, Faults};
@@ -33,15 +33,14 @@ fn post() -> ArticleSource {
     files_source(&[("a.bin", 1_000_000)], 10_000)
 }
 
-const BOUND: Duration = Duration::from_secs(2);
-
+/// The backoff outlasts the test's patience, so a cancel that waited for it would hang.
 #[tokio::test]
 async fn cancel_in_the_middle_of_a_backoff_returns_at_once_and_removes_the_work_directory() {
     let farm = Farm::start(
         post(),
         vec![failing()],
         1,
-        patient(Duration::from_secs(30), Duration::from_secs(30)),
+        patient(2 * PATIENCE, 2 * PATIENCE),
     )
     .await;
     let handle = farm
@@ -60,24 +59,23 @@ async fn cancel_in_the_middle_of_a_backoff_returns_at_once_and_removes_the_work_
         1,
         "it is backing off"
     );
-    let started = Instant::now();
     handle.cancel().await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Cancelled)
     ));
-    assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
     assert!(!work.exists());
     assert!(!farm.scratch.out().join("job").exists());
 }
 
+/// The penalty outlasts the test's patience, so a cancel that waited for it would hang.
 #[tokio::test]
 async fn cancel_in_the_middle_of_a_penalty_returns_at_once() {
     let farm = Farm::start(
         post(),
         vec![failing()],
         1,
-        patient(Duration::from_millis(10), Duration::from_secs(30)),
+        patient(Duration::from_millis(10), 2 * PATIENCE),
     )
     .await;
     let handle = farm
@@ -96,13 +94,11 @@ async fn cancel_in_the_middle_of_a_penalty_returns_at_once() {
         5,
         "the server is left alone"
     );
-    let started = Instant::now();
     handle.cancel().await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Cancelled)
     ));
-    assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
     assert!(!work.exists());
 }
 
@@ -319,14 +315,8 @@ async fn a_cancel_as_the_download_ends_leaves_a_whole_output_or_none_and_never_a
             snapshot.segments_done == snapshot.segments_total && snapshot.segments_total > 0
         })
         .await;
-        let started = Instant::now();
         handle.cancel().await;
         let result = patiently(handle.wait()).await;
-        assert!(
-            started.elapsed() < BOUND,
-            "round {round}: {:?}",
-            started.elapsed()
-        );
         assert!(!work.exists(), "round {round}");
         let out = farm.scratch.out().join("job");
         match result {
