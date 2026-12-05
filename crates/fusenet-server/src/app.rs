@@ -19,11 +19,12 @@ use crate::http::key::{Credentials, KeyLevel, KeySource};
 use crate::http::sab::server_test::AT_ONCE;
 use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
+use crate::stop::StopRequest;
 use crate::store::Store;
 use crate::watch::ScanNow;
 
 /// What the process was started with and cannot change while it runs (HP15: `listen`,
-/// `url_base`, `data_dir`).
+/// `url_base`, `data_dir`), and the handle a request has on the process itself: its stop.
 #[derive(Debug, Clone)]
 pub struct Startup {
     /// The config file in use.
@@ -38,6 +39,8 @@ pub struct Startup {
     pub started: Instant,
     /// The same moment on the wall clock, for the dates an API tells of it.
     pub started_at: Timestamp,
+    /// The stop that `shutdown` and `restart` ask for.
+    pub stop: StopRequest,
 }
 
 /// Everything a handler needs. Cloning shares it.

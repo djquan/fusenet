@@ -22,6 +22,7 @@ mod measure;
 mod native;
 mod newznab;
 mod pages;
+mod process;
 mod prowlarr;
 mod reply;
 mod rotate;

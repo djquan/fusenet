@@ -10,7 +10,7 @@
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
 //!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
-//!                                              RotateKey  TestServer  CreateBackup
+//!                                              RotateKey  TestServer  CreateBackup  Stop
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -48,6 +48,7 @@ pub mod slot;
 pub mod speed;
 pub mod stats;
 pub mod status;
+pub mod stop;
 pub mod surface;
 pub mod xml;
 
@@ -81,6 +82,7 @@ pub use reply::SabAnswer;
 pub use request::SabRequest;
 pub use server_test::ServerTest;
 pub use status::{DiskSpace, StatusInput, Warning, WarningKind};
+pub use stop::Stop;
 pub use surface::Surface;
 
 /// What `mode=version` says. It is numeric and dotted, because Mylar parses it as PEP 440 and
@@ -148,6 +150,8 @@ pub enum Need {
     TestServer(ServerTest),
     /// `config` `create_backup`: a copy of the database and the settings files.
     CreateBackup,
+    /// `shutdown`, `restart` and `restart_repair`: the answer, and then the stop.
+    Stop(Stop),
 }
 
 /// What a request comes to once its key is checked.
@@ -212,6 +216,7 @@ pub fn plan(
             }
         }
         SabRequest::CreateBackup => return need(Need::CreateBackup),
+        SabRequest::Stop(stop) => return need(Need::Stop(stop)),
         SabRequest::Inert(inert) => inert.answer(),
     })
 }

@@ -53,7 +53,8 @@ enum Command {
     ///
     /// It logs to stderr and to `logs/fusenet.log` in the data directory: info by default, debug
     /// with -v, trace with -vv. SIGTERM or SIGINT stops it gracefully, and SIGHUP reads the config
-    /// file again.
+    /// file again. The SABnzbd API's `shutdown` stops it the same way and exits 0; `restart` and
+    /// `restart_repair` stop it and exit 75, for a supervisor to start it again.
     Serve(serve::ServeArgs),
     /// Change a credential of the web server from a shell.
     Auth {

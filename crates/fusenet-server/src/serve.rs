@@ -4,10 +4,14 @@
 //!   path rule ─► lock the data dir ─► open or make the config ─► open the store (sweep nzb/tmp)
 //!     ─► bind ─► begin the run (boot id, clean_exit 0) ─► live settings + engine ─► config writer
 //!     ─► seed categories ─► dispatcher (power-loss rule, then the queue) ─► setup token
-//!     ─► serve ─(SIGTERM, SIGINT)─► stop listening ─► stop dispatching ─► engine.shutdown (8 s)
-//!                                  ─► followers finish ─► clean-exit ─► store
+//!     ─► serve ─(SIGTERM, SIGINT, shutdown, restart)─► stop listening ─► requests in flight finish (3 s)
+//!                     ─► stop dispatching ─► engine.shutdown (8 s) ─► followers finish ─► clean-exit ─► store
 //!                 (SIGHUP)        ─► reload the settings
 //! ```
+//!
+//! `shutdown`, `restart` and `restart_repair` of the SABnzbd API ask for the same stop a signal
+//! does, through a [`StopRequest`] their handler holds. [`run`] returns how it ended, and the
+//! program that called it picks the exit code.
 
 use std::io;
 use std::net::SocketAddr;
@@ -36,6 +40,7 @@ use crate::indexers::{Clock, Indexers};
 use crate::logging::Logs;
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
+use crate::stop::{StopRequest, Stopped};
 use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError, record_listen};
 use crate::watch::Watcher;
 
@@ -149,9 +154,10 @@ fn level(verbosity: u8) -> Level {
     }
 }
 
-/// Runs the server until SIGTERM or SIGINT, and stops it gracefully. A second signal exits at
+/// Runs the server until SIGTERM, SIGINT or a request to `shutdown` or `restart`, stops it
+/// gracefully, and says which of the two ways it ended. A second signal while it stops exits at
 /// once.
-pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
+pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     let started = Instant::now();
     let started_at = Timestamp::now();
     let redactor = Redactor::new();
@@ -229,6 +235,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     };
     let live = Arc::new(live);
     let url_base: UrlBase = live.snapshot().settings.web.url_base.clone();
+    let stop_request = StopRequest::new();
     let startup = Startup {
         config_path: path,
         listen,
@@ -236,6 +243,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         data_dir: file.data_dir().to_owned(),
         started,
         started_at,
+        stop: stop_request.clone(),
     };
     let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone())
         .map_err(io_error("cannot start the config writer"))?;
@@ -305,17 +313,18 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     let mut interrupt =
         signal(SignalKind::interrupt()).map_err(io_error("cannot listen for SIGINT"))?;
     let mut hangup = signal(SignalKind::hangup()).map_err(io_error("cannot listen for SIGHUP"))?;
-    loop {
+    let stopped = loop {
         tokio::select! {
-            _ = terminate.recv() => break,
-            _ = interrupt.recv() => break,
+            _ = terminate.recv() => break Stopped::Shutdown,
+            _ = interrupt.recv() => break Stopped::Shutdown,
+            how = stop_request.asked() => break how,
             _ = hangup.recv() => match writer.reload().await {
                 Ok(()) => tracing::info!("SIGHUP: the settings were reloaded"),
                 Err(error) => tracing::warn!(%error, "SIGHUP: the settings could not be reloaded; the old ones stay"),
             },
         }
-    }
-    tracing::info!("stopping");
+    };
+    tracing::info!(?stopped, "stopping");
     let _ = stop.send(());
     tokio::select! {
         () = shut_down(serving, &dispatcher, &live, &store) => {}
@@ -323,7 +332,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         _ = interrupt.recv() => force_exit(130),
     }
     tracing::info!("stopped");
-    Ok(())
+    Ok(stopped)
 }
 
 /// The data directory the settings file names, before anything is locked. A file that does not

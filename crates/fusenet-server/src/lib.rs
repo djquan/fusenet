@@ -24,7 +24,9 @@ pub mod reload;
 pub mod retry;
 pub mod serve;
 pub mod settings;
+pub mod stop;
 pub mod store;
 pub mod watch;
 
 pub use serve::{Kind, ServeError, ServeOptions, run};
+pub use stop::Stopped;

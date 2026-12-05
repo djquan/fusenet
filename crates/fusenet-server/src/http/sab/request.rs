@@ -11,6 +11,7 @@ use super::queue::QueueQuery;
 use super::retry;
 use super::server_test::ServerTest;
 use super::set_config;
+use super::stop::Stop;
 use super::surface::{self, Surface};
 use crate::add::Wanted;
 use crate::config_edit::ConfigChange;
@@ -78,6 +79,8 @@ pub enum SabRequest {
     TestServer(Result<ServerTest, String>),
     /// `config` `create_backup`.
     CreateBackup,
+    /// `shutdown`, `restart` and `restart_repair`.
+    Stop(Stop),
     /// A mode no feature stands behind, which answers as 4.5.4 does with the feature empty.
     Inert(Inert),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
@@ -163,8 +166,11 @@ impl SabRequest {
                 Self::acted(retry::of_mark_completed(params))
             }
             "history" => Self::History(HistoryRequest::parse(params)),
-            mode => Inert::of(mode, params.name())
-                .map_or(Self::Error(SabError::NotImplemented), Self::Inert),
+            mode => match Stop::of(mode) {
+                Some(stop) => Self::Stop(stop),
+                None => Inert::of(mode, params.name())
+                    .map_or(Self::Error(SabError::NotImplemented), Self::Inert),
+            },
         }
     }
 

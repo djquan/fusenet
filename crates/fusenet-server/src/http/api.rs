@@ -14,7 +14,7 @@ use super::sab::{
     self, Facts, HistoryRequest, JobProgress, LiveProgress, Need, QueueQuery, SabAnswer, SabError,
     StatusInput,
 };
-use super::{backup, edit, measure, read, rotate, server_test, surface};
+use super::{backup, edit, measure, process, read, rotate, server_test, surface};
 use crate::add::{Credential, LocalError, Wanted};
 use crate::app::AppState;
 use crate::config_edit::{self, ConfigChange, NoCount};
@@ -89,6 +89,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::RotateKey(which) => rotate::run(call, which).await,
         Need::TestServer(test) => server_test::run(call, test).await,
         Need::CreateBackup => backup::run(call).await,
+        Need::Stop(stop) => process::stop(call, stop),
     }
 }
 

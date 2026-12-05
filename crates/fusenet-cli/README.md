@@ -38,11 +38,12 @@ fusenet serve [--config FILE] [--listen ADDRESS] [-v | -vv]
 
 The config file is found as for `fusenet download`, and a file that does not exist is made, with its keys and `[web] listen`. `--listen` binds that address instead of `[web] listen`, and a first run writes it into the file it makes; it is not stored in a file that exists. Its port cannot be 0, as in the file: a usage error (exit 2) names the address and says why. The server records the address it bound next to its pid in `fusenet.lock`, so `fusenet auth` finds it. The server logs to stderr and to `logs/fusenet.log` in the data directory (the config file's directory, or `[web] data_dir`): info by default, debug (a line for each request) with `-v`, trace with `-vv`. Secrets are replaced by `***` in every log line. Its own `-v` is not the other commands': the CLI's logger is not started for `serve`.
 
-While no password is set it prints, on stdout and in the log, a line with the URL of `/setup` and a line `fusenet: setup token: <32 hex characters>`. SIGTERM and SIGINT stop it (8 seconds for the engine; a second signal exits at once), and SIGHUP reads the config file again.
+While no password is set it prints, on stdout and in the log, a line with the URL of `/setup` and a line `fusenet: setup token: <32 hex characters>`. SIGTERM and SIGINT stop it (the requests in flight are answered for up to 3 seconds, then 8 seconds for the engine; a second signal exits at once), and SIGHUP reads the config file again. The SABnzbd API's `shutdown` asks for the same stop, and so do `restart` and `restart_repair`, which end the process with exit 75 so that a supervisor starts it again: `Restart=on-failure` in systemd, `restart: on-failure`, `unless-stopped` or `always` in Docker. fusenet never starts itself, so with no supervisor a restart is the end of the process. The answer to each of the three is sent in full before the stop begins.
 
 | Exit | `error` | Meaning |
 | --- | --- | --- |
-| 0 | | Stopped by SIGTERM or SIGINT |
+| 0 | | Stopped by SIGTERM or SIGINT, or by the API's `shutdown` |
+| 75 | | Stopped by the API's `restart` or `restart_repair`, which asks a supervisor to start it again. The stop is the graceful one, so the next start finds a clean exit and the jobs it interrupted still `active` |
 | 2 | `config` | The config file is invalid, or cannot be made (the message names the path and the three ways to choose another) |
 | 2 | `data_dir_in_use` | Another `fusenet serve` has the data directory; the message names its pid |
 | 7 | `listen` | The address is taken or not this machine's |
@@ -106,6 +107,7 @@ From `crates/fusenet-cli/src/exit.rs`:
 | 5 | `password_required`, `wrong_password` | The archive needs a password, or none of the passwords tried worked |
 | 6 | `unsupported_archive` | The RAR set uses something fusenet cannot unpack, such as a symbolic link or RAR 4 encryption |
 | 7 | `io`, `disk_full` | A file system error, or not enough free space for the job |
+| 75 | | `fusenet serve` only: it stopped because the SABnzbd API asked for a restart, and expects a supervisor to start it again. Not a failure |
 | 130 | `interrupted` | Ctrl-C. Run the same command again to resume |
 
 Every failure message, with its exit code and hint, is pinned in [`tests/messages.txt`](tests/messages.txt).

@@ -13,7 +13,8 @@
 //!    session had at that point: a job, a file, a setting. `sab_conformance.rs` does the same for
 //!    M9's recordings, and `conformance/mod.rs` has the server and the request writer;
 //! 3. answers a recording that needs a server of its own (`shutdown` ends the process) from a
-//!    second test that adds its answer to the map before it is judged, or judges alone.
+//!    second server that the test starts for it, and adds its answer to the map before it is
+//!    judged.
 //!
 //! What a mode writes, and what it leaves alone, is the mode's own test (`serve_config_default.rs`
 //! for `set_config_default`); this file holds the answer's shape.
@@ -41,6 +42,9 @@ const ROTATION: [&str; 3] = [
     "old_key_after_rotation",
 ];
 
+/// The recording that ends the process, which is asked of a server of its own, last.
+const SHUTDOWN: &str = "shutdown";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_purpose_through_the_binary()
  {
@@ -59,6 +63,7 @@ async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_pu
     // at its start, so no other recording is affected by where the rotation is.
     let (rotation, rest): (Vec<_>, Vec<_>) = replay::selected_m11()
         .into_iter()
+        .filter(|(fixture, _)| fixture.name != SHUTDOWN)
         .partition(|(fixture, _)| ROTATION.contains(&fixture.name.as_str()));
     let mut answers = BTreeMap::new();
     for (fixture, request) in rest {
@@ -81,5 +86,19 @@ async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_pu
             answer_with(&serve, &Swaps::default(), request).await,
         );
     }
+
+    // `shutdown` answers and then ends the process, so it has a server of its own. The recording
+    // is a note for the body (4.5.4 exited before it was sent): the status and the content type
+    // are compared, and the body is asked of `serve_process.rs`.
+    let (fixture, request) = replay::selected_m11()
+        .into_iter()
+        .find(|(fixture, _)| fixture.name == SHUTDOWN)
+        .unwrap();
+    let mut ending = start(&news, "").await;
+    let answer = answer_with(&ending, &Swaps::default(), &request).await;
+    assert_eq!(answer.body, br#"{"status":true}"#, "the body is sent whole");
+    answers.insert(fixture.name.clone(), answer);
+    let status = ending.exit_status(std::time::Duration::from_secs(20)).await;
+    assert_eq!(status.code(), Some(0), "the process ended");
     replay::judge_m11(&answers).assert_clean("through the binary, M11");
 }
