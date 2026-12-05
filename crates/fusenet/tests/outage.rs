@@ -34,10 +34,12 @@ fn set(ids: impl IntoIterator<Item = String>) -> HashSet<String> {
 }
 
 /// `Tuning::quick()` with a penalty short enough that a server that fails every article is given up on
-/// by the segments in a second or two.
+/// by the segments in a second or two. The read-idle timeout is 5 s: every failure here is a
+/// hang-up, and an answer a starved runner delays by 400 ms would otherwise be one more.
 fn hurried() -> Tuning {
     let mut tuning = Tuning::quick();
     tuning.penalty = Duration::from_millis(100);
+    tuning.read_idle_timeout = Duration::from_secs(5);
     tuning
 }
 
