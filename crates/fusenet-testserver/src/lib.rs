@@ -20,3 +20,8 @@ pub use faults::{BODY_ORDER_LIMIT, CONNECTION_TIMES_LIMIT, Faults, Stats};
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};
 pub use tls::test_ca_der;
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

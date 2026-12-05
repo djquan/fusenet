@@ -62,3 +62,8 @@ pub use report::{
 pub use state::{IllegalTransition, JobState};
 pub use text::human_size;
 pub use tuning::Tuning;
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

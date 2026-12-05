@@ -15,3 +15,8 @@ mod header;
 pub use decode::{Crc, Decoder, Feed, Kernel, MAX_KEYWORD_LINE, Part, Placement, Status};
 pub use encode::{DEFAULT_LINE_LEN, EncodeOptions, PartInfo, encode_article};
 pub use error::{DecodeError, HeaderLine};
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
