@@ -525,6 +525,10 @@ pub enum Files {
     Keep,
     /// Delete them.
     Delete,
+    /// Delete what the engine left for a failed job, and leave the folder of a completed one: what
+    /// history keeping fewer jobs asks for. The folder is the user's, and the engine's work
+    /// directory is not.
+    Leftovers,
 }
 
 /// How a removed job stood with the engine and the disk.
@@ -606,7 +610,7 @@ pub fn cleanup(
         (Gone::Cancelled, _) => None,
         (Gone::Completed, _) => Some(nzb.target.output_dir.join(&nzb.target.folder)),
         (Gone::History, Phase::Finished(Outcome::Completed { storage, .. })) => {
-            Some(storage.clone())
+            (files == Files::Delete).then(|| storage.clone())
         }
         (Gone::History, Phase::Finished(Outcome::Failed { storage, .. })) => {
             out.discard = (!shared.content).then_some(nzb.content);

@@ -277,8 +277,8 @@ impl Store {
         retention: HistoryRetention,
         now: Timestamp,
     ) -> Result<Vec<Removed>, StoreError> {
-        let _ = (retention, now);
-        Ok(Vec::new())
+        self.sql(move |conn| moves::retain(conn, retention, now))
+            .await
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

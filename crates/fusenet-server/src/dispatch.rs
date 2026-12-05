@@ -39,6 +39,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use fusenet::{Engine, JobControl, JobHandle, JobId};
+use fusenet_config::HistoryRetention;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
@@ -200,6 +201,8 @@ struct Actor {
     power_loss_owed: bool,
     /// When the disk watchdog last read the free space.
     disks_looked_at: Option<Instant>,
+    /// The `history_retention` history was last pruned to, and when.
+    retained: Option<(HistoryRetention, Instant)>,
     stopped: watch::Sender<bool>,
     broadcaster: JoinHandle<()>,
 }
@@ -303,6 +306,7 @@ impl Actor {
     /// wait for the next thing that is due.
     async fn evaluate(&mut self) -> Result<Option<Duration>, StoreError> {
         let engine = self.engine();
+        self.retain_history(false).await?;
         if self.power_loss_owed
             && let Some(engine) = &engine
         {
@@ -650,7 +654,8 @@ impl Actor {
             _ => Ok(()),
         };
         self.board.end(&nzo);
-        result
+        let retained = self.retain_history(true).await;
+        result.and(retained)
     }
 
     async fn followed(
