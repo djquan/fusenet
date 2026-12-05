@@ -202,6 +202,64 @@ mod tests {
         }
     }
 
+    /// A merge of two lanes' rules can leave a block open where one lane's text ends and the
+    /// other's begins, and the browser then drops every rule after it. No test sees that: the pages
+    /// still load. A rule at the left margin starts at depth 0, and the file ends there.
+    #[test]
+    fn the_stylesheets_blocks_open_and_close_in_place() {
+        let css = std::str::from_utf8(
+            SOURCES
+                .iter()
+                .find(|source| source.file == File::Css)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap();
+        let mut depth = 0_i32;
+        let mut in_comment = false;
+        for (number, line) in css.lines().enumerate() {
+            let number = number + 1;
+            let starts_a_rule = !in_comment
+                && line
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_whitespace() && c != '}' && c != '/');
+            assert!(
+                !starts_a_rule || depth == 0,
+                "line {number} starts a rule inside an open block: {line}"
+            );
+            let mut rest = line;
+            while !rest.is_empty() {
+                if in_comment {
+                    match rest.find("*/") {
+                        Some(end) => {
+                            in_comment = false;
+                            rest = &rest[end + 2..];
+                        }
+                        None => break,
+                    }
+                    continue;
+                }
+                let Some(at) = rest.find(['{', '}', '/']) else {
+                    break;
+                };
+                match rest.as_bytes()[at] {
+                    b'{' => depth += 1,
+                    b'}' => depth -= 1,
+                    _ if rest[at..].starts_with("/*") => {
+                        in_comment = true;
+                        rest = &rest[at + 2..];
+                        continue;
+                    }
+                    _ => {}
+                }
+                assert!(depth >= 0, "line {number} closes a block that is not open");
+                rest = &rest[at + 1..];
+            }
+        }
+        assert_eq!(depth, 0, "the stylesheet ends inside an open block");
+    }
+
     #[test]
     fn a_name_has_the_hash_of_its_content_and_the_same_content_has_the_same_name() {
         let assets = Assets::all();
