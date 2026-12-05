@@ -1,0 +1,437 @@
+//! The settings the file holds, as typed values.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fusenet::ByteRate;
+
+use crate::error::ConfigError;
+use crate::secret::{SecretSource, WebSecret};
+use crate::units::ByteSize;
+use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase};
+
+macro_rules! choices {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[$variant_meta:meta])* $variant:ident = $text:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        $vis enum $name {
+            $( $(#[$variant_meta])* $variant ),+
+        }
+
+        impl $name {
+            /// Every choice, in the order the file documents them.
+            pub const ALL: &'static [Self] = &[ $( Self::$variant ),+ ];
+
+            /// How the file writes this choice.
+            pub fn name(self) -> &'static str {
+                match self { $( Self::$variant => $text ),+ }
+            }
+
+            pub(crate) fn choose(key: &str, text: &str) -> Result<Self, String> {
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|choice| choice.name() == text)
+                    .ok_or_else(|| {
+                        let names: Vec<&str> = Self::ALL.iter().map(|c| c.name()).collect();
+                        format!("`{key}` is `{text}`; it must be {}", names.join(", "))
+                    })
+            }
+        }
+    };
+}
+
+choices! {
+    /// Who may use the UI without a password.
+    #[derive(Default)]
+    pub enum AuthMode {
+        /// Everyone logs in. The default.
+        #[default]
+        Required = "required",
+        /// A request from this machine, or from `local_networks`, needs no password.
+        LocalBypass = "local_bypass",
+        /// A reverse proxy in `trusted_proxies` says who the user is in `auth_header`.
+        External = "external",
+    }
+}
+
+choices! {
+    /// What `no_dupes` does with a job that is a duplicate.
+    #[derive(Default)]
+    pub enum NoDupes {
+        /// Add it normally. The default.
+        #[default]
+        Off = "off",
+        /// Discard it.
+        Discard = "discard",
+        /// Add it paused.
+        Pause = "pause",
+        /// Add it as a failure.
+        Fail = "fail",
+        /// Add it and tag it.
+        Tag = "tag",
+    }
+}
+
+choices! {
+    /// What an indexer's NZB links do.
+    #[derive(Default)]
+    pub enum DownloadMode {
+        /// fusenet fetches the NZB and passes it on. The default.
+        #[default]
+        Proxy = "proxy",
+        /// The link sent to the app points at the indexer.
+        Redirect = "redirect",
+    }
+}
+
+choices! {
+    /// What an indexer's `query_limit` and `grab_limit` count per.
+    #[derive(Default)]
+    pub enum LimitsUnit {
+        /// Per day. The default.
+        #[default]
+        Day = "day",
+        /// Per hour.
+        Hour = "hour",
+    }
+}
+
+choices! {
+    /// Which app an `[[app]]` is.
+    pub enum AppKind {
+        /// Sonarr.
+        Sonarr = "sonarr",
+        /// Radarr.
+        Radarr = "radarr",
+        /// Lidarr.
+        Lidarr = "lidarr",
+    }
+}
+
+choices! {
+    /// Whether fusenet keeps an app's indexer and download client in step with its own.
+    #[derive(Default)]
+    pub enum SyncMode {
+        /// Keep them in step. The default.
+        #[default]
+        Full = "full",
+        /// Leave the app alone.
+        Off = "off",
+    }
+}
+
+choices! {
+    /// The priority a category gives its jobs.
+    #[derive(Default)]
+    pub enum Priority {
+        /// Whatever the job would have had without the category. The default.
+        #[default]
+        Default = "default",
+        /// Below normal.
+        Low = "low",
+        /// Normal.
+        Normal = "normal",
+        /// Above normal.
+        High = "high",
+        /// Ahead of everything.
+        Force = "force",
+    }
+}
+
+/// How much work follows the download, SABnzbd's `pp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pp {
+    /// 0: download only.
+    Download,
+    /// 1: and repair.
+    Repair,
+    /// 2: and unpack.
+    Unpack,
+    /// 3: and delete what was unpacked.
+    UnpackDelete,
+}
+
+impl Pp {
+    /// The number the file and SABnzbd's API use, 0 to 3.
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Download => 0,
+            Self::Repair => 1,
+            Self::Unpack => 2,
+            Self::UnpackDelete => 3,
+        }
+    }
+
+    /// The level for a number 0 to 3.
+    pub fn from_number(number: u8) -> Option<Self> {
+        match number {
+            0 => Some(Self::Download),
+            1 => Some(Self::Repair),
+            2 => Some(Self::Unpack),
+            3 => Some(Self::UnpackDelete),
+            _ => None,
+        }
+    }
+}
+
+/// How long finished jobs stay in history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HistoryRetention {
+    /// For ever. The default.
+    #[default]
+    All,
+    /// This many days after the job finished.
+    Days(u32),
+    /// The most recent this many jobs.
+    Number(u32),
+}
+
+/// One news server.
+#[derive(Debug, Clone)]
+pub struct Server {
+    /// A stable label for statistics and the UI. `host` when the file gives none.
+    pub name: String,
+    /// Whether the engine uses the server. A disabled server stays in the file.
+    pub enabled: bool,
+    /// A DNS name or an IP address. With TLS it is also the name the certificate must match.
+    pub host: String,
+    /// 563 with TLS and 119 without when the file gives none.
+    pub port: u16,
+    /// Implicit TLS. STARTTLS is not supported.
+    pub tls: bool,
+    /// The login's user name.
+    pub username: Option<String>,
+    /// The login's password.
+    pub password: Option<SecretSource>,
+    /// Connections to open to this server, at least 1.
+    pub connections: u16,
+    /// 0 is a primary server; higher numbers are asked only for what lower ones lack.
+    pub priority: u8,
+    /// `BODY` requests in flight per connection, 1 to the engine's maximum.
+    pub pipeline_depth: u8,
+    /// A PEM file of CA certificates that replaces the platform's roots for this server.
+    pub ca_file: Option<PathBuf>,
+}
+
+/// `[web]`: how `fusenet serve` is reached and who may use it. Every key is optional, so a
+/// file that has no `[web]` table holds the defaults.
+#[derive(Debug, Clone, Default)]
+pub struct Web {
+    /// The address to listen on. The server picks one when the file gives none.
+    pub listen: Option<SocketAddr>,
+    /// Where every route is nested. The root by default.
+    pub url_base: UrlBase,
+    /// How links fusenet writes name it, when the request's `Host` is not right.
+    pub public_url: Option<HttpUrl>,
+    /// Where the database, the stored NZBs and `secrets.toml` live. The config file's
+    /// directory when the file gives none.
+    pub data_dir: Option<PathBuf>,
+    /// The full API key.
+    pub api_key: Option<SecretSource>,
+    /// The key of SABnzbd's level 1.
+    pub nzb_key: Option<SecretSource>,
+    /// The key of the Newznab feeds and download links.
+    pub feed_key: Option<SecretSource>,
+    /// A second full key, so an imported Prowlarr setup keeps working.
+    pub prowlarr_api_key: Option<SecretSource>,
+    /// The UI password's hash.
+    pub password_hash: Option<SecretSource>,
+    /// Who may use the UI without a password.
+    pub auth: AuthMode,
+    /// With `local_bypass`: the ranges whose peers skip the password.
+    pub local_networks: Vec<Cidr>,
+    /// With `external`: the header the proxy puts the user name in.
+    pub auth_header: Option<String>,
+    /// The reverse proxies whose forwarded headers are believed.
+    pub trusted_proxies: Vec<Cidr>,
+    /// Names added to the `Host` allow-list.
+    pub allowed_hosts: Vec<HostPattern>,
+}
+
+impl Web {
+    /// Where the file says `which` is, if it says.
+    pub fn secret(&self, which: WebSecret) -> Option<&SecretSource> {
+        match which {
+            WebSecret::ApiKey => &self.api_key,
+            WebSecret::NzbKey => &self.nzb_key,
+            WebSecret::FeedKey => &self.feed_key,
+            WebSecret::ProwlarrApiKey => &self.prowlarr_api_key,
+            WebSecret::PasswordHash => &self.password_hash,
+        }
+        .as_ref()
+    }
+}
+
+/// `[downloads]`: where finished jobs go and how duplicates, disks and history are handled.
+#[derive(Debug, Clone)]
+pub struct Downloads {
+    /// Where finished jobs are published.
+    pub complete_dir: Option<PathBuf>,
+    /// Pause downloading when a disk has less free space than this.
+    pub download_free: Option<ByteSize>,
+    /// What 100 percent of the speed limit means.
+    pub bandwidth_max: Option<ByteRate>,
+    /// The post-processing level a job gets when nothing else says, 3 by default.
+    pub default_pp: Pp,
+    /// Permission bits for a published folder and its files.
+    pub permissions: Option<FileMode>,
+    /// NZBs dropped in this folder are added.
+    pub watch_dir: Option<PathBuf>,
+    /// What to do with a duplicate.
+    pub no_dupes: NoDupes,
+    /// How long history is kept.
+    pub history_retention: HistoryRetention,
+    /// `addlocalfile` may read only under these directories.
+    pub local_roots: Vec<PathBuf>,
+    /// Private hosts the NZB key may make fusenet fetch from.
+    pub addurl_allowed_hosts: Vec<HostPattern>,
+    /// Where post-processing scripts are. Only the file sets it.
+    pub scripts_dir: Option<PathBuf>,
+}
+
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            complete_dir: None,
+            download_free: None,
+            bandwidth_max: None,
+            default_pp: Pp::UnpackDelete,
+            permissions: None,
+            watch_dir: None,
+            no_dupes: NoDupes::default(),
+            history_retention: HistoryRetention::default(),
+            local_roots: Vec::new(),
+            addurl_allowed_hosts: Vec::new(),
+            scripts_dir: None,
+        }
+    }
+}
+
+/// One `[[category]]`.
+#[derive(Debug, Clone)]
+pub struct Category {
+    /// Case-insensitively unique. `*` is the category a job gets when none is asked for.
+    pub name: String,
+    /// The job folder's parent, below `complete_dir` when relative. The name when the file
+    /// gives none; empty for `*`.
+    pub dir: PathBuf,
+    /// The level this category gives its jobs. `None` takes `*`'s, then `default_pp`.
+    pub pp: Option<Pp>,
+    /// The priority this category gives its jobs.
+    pub priority: Priority,
+    /// A script's file name in `scripts_dir`.
+    pub script: Option<String>,
+    /// The Newznab categories this one covers: 5000 covers 5xxx.
+    pub newznab: Vec<u32>,
+}
+
+/// An indexer's stable number, 1 to 999.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IndexerId(u16);
+
+impl IndexerId {
+    /// The largest id: Prowlarr's app sync reads at most three digits.
+    pub const MAX: u16 = 999;
+
+    /// `None` unless `id` is 1 to 999.
+    pub fn new(id: u16) -> Option<Self> {
+        (1..=Self::MAX).contains(&id).then_some(Self(id))
+    }
+
+    /// The number.
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// One `[[indexer]]`: a Newznab indexer.
+#[derive(Debug, Clone)]
+pub struct Indexer {
+    /// Unique in the file, and never given to another indexer.
+    pub id: IndexerId,
+    /// The name the UI shows.
+    pub name: String,
+    /// The indexer's base address.
+    pub url: HttpUrl,
+    /// The path of its API, `/api` by default.
+    pub api_path: String,
+    /// The indexer's key.
+    pub api_key: Option<SecretSource>,
+    /// Whether it is searched.
+    pub enabled: bool,
+    /// Whether it and its links may reach private addresses.
+    pub allow_private: bool,
+    /// Lower is tried first, 1 to 50, 25 by default.
+    pub priority: u8,
+    /// Queries per `limits_unit`. `None` is unlimited.
+    pub query_limit: Option<u32>,
+    /// Grabs per `limits_unit`. `None` is unlimited.
+    pub grab_limit: Option<u32>,
+    /// What the two limits count per.
+    pub limits_unit: LimitsUnit,
+    /// How long one request may take, 15 seconds by default.
+    pub timeout: Duration,
+    /// Extra query parameters, like `&extended=1`.
+    pub additional_parameters: String,
+    /// What the links to the app do.
+    pub download: DownloadMode,
+}
+
+/// One `[[app]]`: Sonarr, Radarr or Lidarr, which fusenet connects itself to.
+#[derive(Debug, Clone)]
+pub struct App {
+    /// Unique in the file.
+    pub name: String,
+    /// Which app it is.
+    pub kind: AppKind,
+    /// Where fusenet reaches the app.
+    pub url: HttpUrl,
+    /// The app's key.
+    pub api_key: Option<SecretSource>,
+    /// Where the app reaches fusenet.
+    pub fusenet_url: HttpUrl,
+    /// The category the app's downloads go in.
+    pub category: String,
+    /// Whether fusenet keeps the app in step.
+    pub sync: SyncMode,
+}
+
+/// Everything the settings file says. A parsed `Settings` has passed every check that needs
+/// nothing but its own text; what needs the environment, a file or the network is checked when
+/// it is used. Every table but `[[server]]` is optional, so a file written for `fusenet
+/// download` is a `Settings` too.
+#[derive(Debug, Clone, Default)]
+pub struct Settings {
+    /// Where jobs in progress live. A default under the state directory when the file gives
+    /// none. `~` means the home directory.
+    pub work_dir: Option<PathBuf>,
+    /// Cap on the download speed, over every server.
+    pub rate_limit: Option<ByteRate>,
+    /// The news servers, in the file's order.
+    pub servers: Vec<Server>,
+    /// `[web]`.
+    pub web: Web,
+    /// `[downloads]`.
+    pub downloads: Downloads,
+    /// The categories, in the file's order.
+    pub categories: Vec<Category>,
+    /// The indexers, in the file's order.
+    pub indexers: Vec<Indexer>,
+    /// The apps, in the file's order.
+    pub apps: Vec<App>,
+}
+
+impl Settings {
+    /// Parses and checks the text of a settings file. An unknown key is an error, so a typo
+    /// cannot turn a setting off without a word. Nothing here reads the environment or a file.
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        crate::raw::parse(text)
+    }
+}

@@ -628,7 +628,9 @@ name = "fusenet-config"
 version = "0.1.0"
 dependencies = [
  "fusenet",
+ "getrandom 0.4.3",
  "serde",
+ "sha2",
  "thiserror",
  "toml",
  "toml_edit",
