@@ -22,7 +22,7 @@ about one function pair.
 cargo kani -Z stubbing -p fusenet-yenc
 ```
 
-Needs `cargo kani` (PLAN.md section 0 lists the install). About 21 minutes on an M4 Max
+Needs `cargo kani` ([Kani's install guide](https://model-checking.github.io/kani/install-guide.html)). About 21 minutes on an M4 Max
 (1279 s measured with fuzzers running beside it, peak 8.3 GB). Expect
 `Complete - 31 successfully verified harnesses, 0 failures`. Run
 a single harness with `--harness <name>`. Never run two Kani jobs at once: the larger harnesses

@@ -113,7 +113,7 @@ impl SliceHasher {
 
 /// Hashes up to [`SliceBatch::lanes`] slices at once, each the way [`SliceHasher`] hashes one,
 /// in a fraction of the time per byte: their MD5s, which cost the most, run side by side (see
-/// [`crate::md5_lanes`]).
+/// `md5_lanes`).
 #[derive(Debug, Clone)]
 pub struct SliceBatch {
     md5: Md5Lanes,

@@ -9,6 +9,8 @@ description = "Command-line interface for fusenet."
 [[bin]]
 name = "fusenet"
 path = "src/main.rs"
+# The engine crate is also called fusenet, and cargo doc would write both to target/doc/fusenet.
+doc = false
 
 [dependencies]
 anyhow.workspace = true

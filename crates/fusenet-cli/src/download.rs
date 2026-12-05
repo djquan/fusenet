@@ -2,7 +2,8 @@
 //!
 //! With `--json` every event is one JSON object per line on stdout. The `event` field is one
 //! of `job`, `state`, `resumed`, `warning`, `server_unavailable`, `segment_missing`,
-//! `file_renamed`, `repair_planned`, `progress`, and finally exactly one of `completed` or
+//! `file_renamed`, `direct_unpack_started`, `direct_unpack_discarded`, `repair_planned`,
+//! `progress`, and finally exactly one of `completed` or
 //! `failed`. A `state` event names the stage the job enters (`downloading`, `verifying`,
 //! `repairing`, `extracting`), and a `progress` event carries `stage_fraction` while one of
 //! the last three runs. In `completed`, each `skipped` volume's `recovery_blocks` is `null`
