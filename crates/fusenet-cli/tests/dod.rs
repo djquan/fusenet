@@ -1,4 +1,4 @@
-//! The nine definition-of-done items of PLAN section 2, each through the real `fusenet`
+//! The project's nine definition-of-done items, each through the real `fusenet`
 //! binary against the real test server, with outputs compared by hash.
 //!
 //! The fixture sets are in `fixtures/e2e/`. Their articles are 10000 bytes, which is the part

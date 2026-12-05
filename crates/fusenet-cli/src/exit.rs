@@ -1,4 +1,4 @@
-//! Exit codes (PLAN 7.7) and the machine-readable names of failures.
+//! Exit codes and the machine-readable names of failures.
 
 use std::io;
 

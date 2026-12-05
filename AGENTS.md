@@ -30,8 +30,6 @@ Other top-level directories:
 | `docs/` | `benchmarks.md`, and `web-server/`, the plan for a server that is not built yet |
 | `.claude/skills/` | Project skills: `verify`, `par2-gf`, `yenc-roundtrip` |
 
-Comments that cite `PLAN 7.4` or `PLAN.md` refer to the original build plan. That file is not in this repository or its history.
-
 ## Toolchain
 
 - `rust-toolchain.toml` pins Rust 1.100.1 with `rustfmt` and `clippy`. `Cargo.toml` sets edition 2024 and `rust-version = "1.100"`.

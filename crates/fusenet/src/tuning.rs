@@ -1,4 +1,4 @@
-//! The timings and limits of the engine, with the defaults of PLAN section 7.4.
+//! The timings and limits of the engine, with their defaults.
 
 use std::time::Duration;
 

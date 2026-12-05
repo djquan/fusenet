@@ -1,4 +1,4 @@
-//! The config file: `~/.config/fusenet/config.toml` (PLAN 7.7).
+//! The config file: `~/.config/fusenet/config.toml`.
 
 use std::fmt;
 use std::path::{Path, PathBuf};

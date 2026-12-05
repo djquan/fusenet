@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use tokio::sync::mpsc;
 
-/// The largest decoded article the engine accepts (PLAN 7.4).
+/// The largest decoded article the engine accepts.
 pub(crate) const MAX_ARTICLE: usize = 16 * 1024 * 1024;
 
 /// Bytes of one chunk. Each chunk costs a hand-off to the writer and back, and over loopback
