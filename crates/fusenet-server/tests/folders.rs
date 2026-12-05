@@ -214,6 +214,7 @@ async fn a_fetched_nzb_is_numbered_against_every_row_and_the_disk() {
                 bytes_total: 10,
                 files_total: 1,
                 dupes: fusenet_config::NoDupes::Off,
+                password: None,
             },
         )
         .await

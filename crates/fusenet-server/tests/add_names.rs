@@ -347,3 +347,24 @@ mod links {
         }
     }
 }
+
+#[test]
+fn the_passwords_of_a_job_are_the_parameter_then_the_names_once_each_and_never_empty() {
+    use fusenet_server::add::name::password_list;
+    let list = |parameter: Option<&str>, name: Option<&str>| {
+        password_list(parameter, name.map(str::to_owned))
+    };
+    assert_eq!(list(None, None), Vec::<String>::new());
+    assert_eq!(list(Some("a"), None), ["a"]);
+    assert_eq!(list(None, Some("b")), ["b"]);
+    assert_eq!(list(Some("a"), Some("b")), ["a", "b"]);
+    assert_eq!(list(Some("a"), Some("a")), ["a"]);
+    assert_eq!(list(Some(""), Some("b")), ["b"]);
+    assert_eq!(list(Some("a"), Some("")), ["a"]);
+    assert_eq!(list(Some(""), Some("")), Vec::<String>::new());
+    assert_eq!(
+        list(Some(" a "), Some("a")),
+        [" a ", "a"],
+        "spaces are part of a password"
+    );
+}

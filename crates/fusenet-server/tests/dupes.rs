@@ -271,6 +271,7 @@ async fn fetched_as(store: &Store, n: u32, content: u32, name: &str, policy: NoD
                 bytes_total: 1_000,
                 files_total: 1,
                 dupes: policy,
+                password: None,
             },
         )
         .await

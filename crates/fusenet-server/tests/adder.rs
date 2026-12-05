@@ -290,21 +290,23 @@ mod uploads {
     }
 
     #[tokio::test]
-    async fn a_password_comes_from_the_param_or_the_name_and_never_reaches_the_name_or_folder() {
+    async fn the_passwords_are_the_param_then_the_one_in_the_name_and_never_reach_the_name_or_folder()
+     {
         let rig = rig("", &[]);
         let mut cases = Vec::new();
         for (n, (file_name, param, expected)) in [
             (
                 "Pw.Release {{s3cret}}.nzb",
                 Some("hunter2"),
-                Some("hunter2"),
+                vec!["hunter2", "s3cret"],
             ),
-            ("Name.Pw {{abc123}}.nzb", None, Some("abc123")),
-            ("Slash.Pw password=xyz.nzb", None, Some("xyz")),
-            ("Name.Slash / pw9.nzb", None, Some("pw9")),
-            ("No.Password.nzb", None, None),
-            ("No.Password.Param.nzb", Some("given"), Some("given")),
-            ("Empty.Param.nzb", Some(""), None),
+            ("Name.Pw {{abc123}}.nzb", None, vec!["abc123"]),
+            ("Slash.Pw password=xyz.nzb", None, vec!["xyz"]),
+            ("Name.Slash / pw9.nzb", None, vec!["pw9"]),
+            ("No.Password.nzb", None, vec![]),
+            ("No.Password.Param.nzb", Some("given"), vec!["given"]),
+            ("Empty.Param.nzb", Some(""), vec![]),
+            ("Same.Pw {{twice}}.nzb", Some("twice"), vec!["twice"]),
         ]
         .into_iter()
         .enumerate()
@@ -669,6 +671,76 @@ mod links {
         }
         for (id, (path, _, name)) in ids.iter().zip(cases) {
             assert_eq!(rig.until(id, PhaseKind::Waiting).await.name, name, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_password_of_the_name_a_fetched_nzb_brings_goes_on_the_list_after_the_clients() {
+        let bytes = nzb("fetched-pw", None, None);
+        let origin = {
+            let bytes = bytes.clone();
+            Origin::start(move |seen| match seen.path() {
+                "/with-header" => Answer::ok(bytes.clone()).with(
+                    "Content-Disposition",
+                    "attachment; filename=\"From.Header {{head1}}.nzb\"",
+                ),
+                _ => Answer::ok(bytes.clone()),
+            })
+        };
+        let rig = rig("", &[]);
+        let cases = [
+            // The file name in the header, with a parameter before it, and the same twice.
+            (
+                "/with-header",
+                None,
+                Some("given"),
+                "From.Header",
+                vec!["given", "head1"],
+            ),
+            (
+                "/with-header",
+                None,
+                Some("head1"),
+                "From.Header",
+                vec!["head1"],
+            ),
+            // The file in the link.
+            (
+                "/in/the/Link.Name%20%7B%7Blink1%7D%7D.nzb",
+                None,
+                None,
+                "Link.Name",
+                vec!["link1"],
+            ),
+            // A name the client gave is the job's, and the file's passwords are not looked for.
+            (
+                "/with-header",
+                Some("Given {{own}}"),
+                Some("given"),
+                "Given",
+                vec!["given", "own"],
+            ),
+            ("/with-header", Some("Given"), None, "Given", vec![]),
+        ];
+        let mut ids = Vec::new();
+        for (path, nzbname, password, _, _) in &cases {
+            ids.push(
+                rig.add_url(
+                    &origin.url(path),
+                    &Wanted {
+                        nzbname: nzbname.map(str::to_owned),
+                        password: password.map(str::to_owned),
+                        ..wanted()
+                    },
+                    Credential::Full,
+                )
+                .await,
+            );
+        }
+        for (id, (path, _, _, name, passwords)) in ids.iter().zip(cases) {
+            let row = rig.until(id, PhaseKind::Waiting).await;
+            assert_eq!(row.name, name, "{path}");
+            assert_eq!(row.passwords, passwords, "{path}");
         }
     }
 

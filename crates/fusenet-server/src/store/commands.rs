@@ -35,6 +35,7 @@ impl Store {
             target,
             bytes_total,
             files_total,
+            password,
             dupes: policy,
         } = fetch;
         let content = nzb.content();
@@ -42,6 +43,7 @@ impl Store {
             name,
             bytes_total,
             files_total,
+            password,
         };
         self.write(|reply| {
             Command::Sql(Sql::new(Some(nzb), reply, move |conn| {

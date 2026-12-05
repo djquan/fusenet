@@ -10,7 +10,8 @@ use super::choice::{Wanted, choose};
 use super::grab::{Grabber, RetryPolicy};
 use super::intake::{Intake, IntakeError};
 use super::name::{
-    Named, blank_url_keys, folder_of, grab_placeholder, name_job, without_nzb_extension,
+    Named, blank_url_keys, folder_of, grab_placeholder, name_job, password_list,
+    without_nzb_extension,
 };
 use super::{Parses, Wake};
 use crate::domain::{Credential, FetchUrl, NzoId, ReleaseLink, Source, Target, Timestamp};
@@ -111,7 +112,7 @@ impl Adder {
             output_dir: chosen.output_dir,
             folder: folder_of(&named.name, facts.title.as_deref(), Some(stem), content),
         };
-        let passwords = password(wanted, named.password).into_iter().collect();
+        let passwords = password_list(wanted.password.as_deref(), named.password);
         let source = Source::Upload {
             file_name: file_name.chars().take(256).collect(),
         };
@@ -197,7 +198,7 @@ impl Adder {
                 priority: chosen.priority,
                 pp: chosen.pp,
                 paused: chosen.paused,
-                passwords: password(wanted, named.password).into_iter().collect(),
+                passwords: password_list(wanted.password.as_deref(), named.password),
                 shown_url: shown,
                 fetch_url: FetchUrl::new(url, credential),
                 added: Timestamp::now(),
@@ -206,13 +207,4 @@ impl Adder {
         self.grabber.spawn(id.clone());
         Ok(id)
     }
-}
-
-/// The job's one password: the `password=` the client sent, else the one its name carried.
-fn password(wanted: &Wanted, from_name: Option<String>) -> Option<String> {
-    wanted
-        .password
-        .clone()
-        .filter(|password| !password.is_empty())
-        .or(from_name)
 }

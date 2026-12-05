@@ -178,6 +178,8 @@ pub struct Fetch {
     pub bytes_total: u64,
     /// The number of files in the NZB.
     pub files_total: u32,
+    /// The password the job's new name carried, if it carried one.
+    pub password: Option<String>,
     /// What to do with the job if the NZB duplicates another job (HP14).
     pub dupes: NoDupes,
 }
