@@ -464,3 +464,20 @@ fn recorded_ids(text: &str) -> Vec<String> {
     }
     found
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_m5_fixture_matches_its_recording_or_deviates_on_purpose_through_the_binary() {
+    let news = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults::default(),
+        ..ServerConfig::new(files_source(&[("a.bin", 1000)], 500))
+    })
+    .await
+    .unwrap();
+    let serve = start(&news, "bandwidth_max = \"1MB/s\"\n").await;
+    let mut answers = BTreeMap::new();
+    for (fixture, request) in replay::selected_m5() {
+        answers.insert(fixture.name.clone(), answer(&serve, &request).await);
+    }
+    replay::judge_m5(&answers).assert_clean("through the binary, M5");
+}

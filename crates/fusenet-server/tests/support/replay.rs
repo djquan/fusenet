@@ -145,6 +145,15 @@ pub const REPLAYED_ACTIONS: &[&str] = &[
     "resume_global_start",
 ];
 
+/// The recorded requests that M5 builds for the run side: the speed limit and the timed pause of
+/// `config`. They change the settings file and the queue, so only the running binary replays them.
+pub const REPLAYED_M5: &[&str] = &[
+    "config_set_pause",
+    "config_speedlimit_abs",
+    "config_speedlimit_clear",
+    "config_speedlimit_pct",
+];
+
 /// The actions of `queue` and of `history` that are not list views.
 const QUEUE_ACTIONS: &[&str] = &[
     "delete",
@@ -232,6 +241,26 @@ fn is_action(fixture: &Fixture, request: &CurlRequest) -> bool {
         "history" => name == "delete",
         _ => false,
     }
+}
+
+fn is_m5(fixture: &Fixture, request: &CurlRequest) -> bool {
+    let (mode, name) = mode_and_name(request);
+    if fixture.name.starts_with("err_") {
+        return false;
+    }
+    mode == "config" && ["speedlimit", "set_pause"].contains(&name.as_str())
+}
+
+/// The recorded requests that M5 builds, each with its recording.
+pub fn selected_m5() -> Vec<(Fixture, CurlRequest)> {
+    fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|fixture| {
+            let request = curl::parse(&fixture.request).unwrap();
+            is_m5(&fixture, &request).then_some((fixture, request))
+        })
+        .collect()
 }
 
 /// The recorded Tier 1 actions, each with its recording.
@@ -393,7 +422,8 @@ impl Report {
             let replayed_here = self.replayed.contains(name);
             let replayed_elsewhere = REPLAYED.contains(&name.as_str())
                 || REPLAYED_M3.contains(&name.as_str())
-                || REPLAYED_ACTIONS.contains(&name.as_str());
+                || REPLAYED_ACTIONS.contains(&name.as_str())
+                || REPLAYED_M5.contains(&name.as_str());
             assert!(
                 replayed_here || replayed_elsewhere,
                 "{name} is not a replayed fixture"
@@ -415,6 +445,11 @@ pub fn judge_m3(answers: &BTreeMap<String, Response>) -> Report {
 /// As [`judge`], for the Tier 1 actions.
 pub fn judge_actions(answers: &BTreeMap<String, Response>) -> Report {
     judge_set(answers, selected_actions(), REPLAYED_ACTIONS)
+}
+
+/// As [`judge`], for the fixtures M5 builds.
+pub fn judge_m5(answers: &BTreeMap<String, Response>) -> Report {
+    judge_set(answers, selected_m5(), REPLAYED_M5)
 }
 
 fn judge_set(
