@@ -140,6 +140,17 @@ impl Shared {
         }
     }
 
+    /// Waits while the faults hold the API, unless the server is told to stop first.
+    async fn hold_api(&self) {
+        let mut stopped = self.stopped.clone();
+        while self.faults().hold_api && !*stopped.borrow() {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                _ = stopped.wait_for(|stop| *stop) => {}
+            }
+        }
+    }
+
     /// Waits, unless the server is told to stop first.
     async fn pause(&self, delay: Option<Duration>) {
         let Some(delay) = delay else {
@@ -351,6 +362,9 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request<Body>) -> Re
         });
     if request.method() != Method::GET {
         return reply(StatusCode::METHOD_NOT_ALLOWED.as_u16(), &[], Vec::new());
+    }
+    if !matches!(route, Route::Download { .. }) {
+        shared.hold_api().await;
     }
     let faults = shared.faults();
     let delay = match route {
