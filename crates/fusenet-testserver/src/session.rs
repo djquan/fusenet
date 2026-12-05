@@ -396,16 +396,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Session<S> {
             .await?;
         let half = payload.len() / 2;
         if faults.disconnect_mid_body.contains(id) {
-            self.send(faults, &payload[..half]).await?;
+            self.send_counted(faults, &payload[..half]).await?;
             return Ok(Flow::Close);
         }
         if faults.stall.contains(id) {
-            self.send(faults, &payload[..half]).await?;
+            self.send_counted(faults, &payload[..half]).await?;
             self.park().await;
             return Ok(Flow::Close);
         }
-        self.send(faults, &payload).await?;
+        self.send_counted(faults, &payload).await?;
         Ok(Flow::Continue)
+    }
+
+    /// Writes part of a body and counts it in [`Stats::body_bytes`](crate::Stats::body_bytes).
+    async fn send_counted(&mut self, faults: &Faults, bytes: &[u8]) -> io::Result<()> {
+        self.send(faults, bytes).await?;
+        self.shared
+            .record(|stats| stats.body_bytes += bytes.len() as u64);
+        Ok(())
     }
 
     async fn reply(&mut self, faults: &Faults, code: u16, text: &str) -> io::Result<()> {

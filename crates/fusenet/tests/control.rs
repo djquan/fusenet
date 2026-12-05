@@ -2072,3 +2072,68 @@ async fn check_server_logs_in_to_a_server_no_engine_uses() {
         }
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
+    // The primary lacks every third article of a.bin, which the backup serves.
+    let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 300_000)], 100_000);
+    let lacking: std::collections::HashSet<String> = (1..=20)
+        .step_by(3)
+        .map(|part| source.message_id(0, part))
+        .collect();
+    let farm = Farm::start(
+        source,
+        vec![
+            Faults {
+                missing: lacking.clone(),
+                ..slow()
+            },
+            Faults::default(),
+        ],
+        2,
+        quick(),
+    )
+    .await;
+    let sent = |server: usize| farm.servers[server].stats().body_bytes;
+
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    assert_eq!(handle.servers().len(), 2);
+    let progress = handle.progress();
+    assert_eq!(*progress.borrow().server_bytes, [0, 0]);
+    until("six articles", || progress.borrow().segments_done >= 6).await;
+    assert_eq!(handle.suspend().await, Suspension::Suspended);
+    let first = progress.borrow().server_bytes.clone();
+    assert!(first[0] > 0, "{first:?}");
+    for server in 0..2 {
+        assert!(
+            first[server] <= sent(server),
+            "the first run counted {first:?}, more than server {server} sent"
+        );
+    }
+
+    let before = [sent(0), sent(1)];
+    farm.servers[0].set_faults(Faults {
+        missing: lacking,
+        ..Faults::default()
+    });
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    assert_eq!(
+        *progress.borrow().server_bytes,
+        [0, 0],
+        "a run counts its own bytes"
+    );
+    patiently(handle.wait()).await.unwrap();
+    let second = progress.borrow().server_bytes.clone();
+    assert_eq!(*second, [sent(0) - before[0], sent(1) - before[1]]);
+    assert!(second[1] > 0, "the backup served what the primary lacks");
+    farm.assert_identical();
+}

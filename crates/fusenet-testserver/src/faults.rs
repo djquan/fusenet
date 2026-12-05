@@ -96,6 +96,9 @@ pub struct Stats {
     pub group_commands: u64,
     /// `BODY` requests per message-id, whatever the answer was.
     pub bodies: HashMap<String, u64>,
+    /// Bytes of `BODY` answers written after their status line: the article, dot-stuffed, and
+    /// its terminating line, or the part of it a fault lets out.
+    pub body_bytes: u64,
     /// The message-ids of the first [`BODY_ORDER_LIMIT`] `BODY` requests, in the order the
     /// server received them across all sessions.
     pub body_order: Vec<String>,
