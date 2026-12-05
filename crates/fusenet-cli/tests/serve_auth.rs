@@ -627,9 +627,23 @@ async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_a
     assert_eq!(serve.send_from("127.0.0.2", &form).await.status, 429);
 }
 
+/// [`PASSWORD`] hashed with 1,000 rounds where `fusenet auth set-password` uses 600,000, for a
+/// test that makes many failures in one minute: thirty full hashes take that minute on a loaded
+/// machine. Python's `hashlib.pbkdf2_hmac("sha256", PASSWORD, bytes(range(16)), 1000)`.
+const CHEAP_HASH: &str = "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$\
+                          820b31cddc947bf13f1bd1a4fbd035c88bb3bb16067e03dba92b1a5233f0f3a4";
+
 #[tokio::test]
 async fn thirty_failures_in_all_refuse_every_address() {
-    let serve = Serve::start("throttle-total", with_password("")).await;
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle-total",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
     for n in 0..30u8 {
         let source = format!("127.0.1.{}", n + 1);
         let response = serve
@@ -642,49 +656,152 @@ async fn thirty_failures_in_all_refuse_every_address() {
 }
 
 #[tokio::test]
+async fn six_logins_at_once_from_one_address_are_five_tries_and_a_refusal() {
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle-at-once",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let logins: Vec<_> = (0..6)
+        .map(|n| login(&serve, &format!("wrong {n}")))
+        .collect();
+    let source = Some("127.0.4.1".parse().unwrap());
+    let mut statuses: Vec<_> = support::serve::send_together(serve.addr, source, &logins)
+        .await
+        .iter()
+        .map(|response| response.status)
+        .collect();
+    statuses.sort();
+    assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
+}
+
+/// The `auth` warning rows that name `source`, once there is one, or none after 60 s.
+async fn auth_rows(serve: &Serve, source: &str) -> Vec<String> {
+    let started = Instant::now();
+    loop {
+        let db = rusqlite::Connection::open(serve.data_dir().join("fusenet.db")).unwrap();
+        let rows: Vec<String> = db
+            .prepare("SELECT text FROM warning WHERE kind = 'auth' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<String>, _>>()
+            .unwrap()
+            .into_iter()
+            .filter(|text| text.contains(&format!("from {source}")))
+            .collect();
+        if !rows.is_empty() || started.elapsed() > Duration::from_secs(60) {
+            return rows;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_login_that_ends_before_its_password_is_checked_is_a_failure_written_down_once() {
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle-logged",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let not_a_form = Req::post("/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .header("Content-Type", "text/plain")
+        .body(format!("password={PASSWORD}").into_bytes());
+    assert_eq!(serve.send_from("127.0.5.1", &not_a_form).await.status, 415);
+
+    // A form whose sender goes away a few bytes into it.
+    let mut stream = support::serve::connect(serve.addr, Some("127.0.5.2".parse().unwrap())).await;
+    let addr = serve.addr;
+    let head = format!(
+        "POST /login HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: 64\r\n\r\npassword=a"
+    );
+    tokio::io::AsyncWriteExt::write_all(&mut stream, head.as_bytes())
+        .await
+        .unwrap();
+    drop(stream);
+
+    let mut rows = Vec::new();
+    for source in ["127.0.5.1", "127.0.5.2"] {
+        rows.push(auth_rows(&serve, source).await);
+    }
+    assert_eq!(
+        rows.iter().map(Vec::len).collect::<Vec<_>>(),
+        [1, 1],
+        "{rows:?}"
+    );
+    assert!(
+        rows.concat().iter().all(|row| !row.contains("more since")),
+        "{rows:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
     let serve = Serve::start("hash-vs-poll", with_password("")).await;
     let key = serve.key("api_key");
     let poll = Req::get(&format!("/api?mode=queue&apikey={key}"));
-    let sources: Vec<String> = (1..=20).map(|n| format!("127.0.3.{n}")).collect();
-    let logins: Vec<_> = sources
-        .iter()
-        .map(|source| {
+    // The server hashes the eight one after another, so between one answer and the next it is
+    // busy with a hash and has more waiting. A server that hashed them at once would give the
+    // answers together, with no time between them to poll in.
+    let logins: Vec<_> = (1..=8)
+        .map(|n| {
             let request = login(&serve, "wrong password");
-            let (addr, source) = (serve.addr, source.clone());
+            let (addr, source) = (serve.addr, format!("127.0.3.{n}"));
             tokio::spawn(async move {
-                support::serve::send(addr, Some(source.parse().unwrap()), &request)
-                    .await
-                    .status
+                let response =
+                    support::serve::send(addr, Some(source.parse().unwrap()), &request).await;
+                (response.status, Instant::now())
             })
         })
         .collect();
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let mut times = Vec::new();
-    for _ in 0..20 {
+    let mut polls = Vec::new();
+    while logins.iter().filter(|login| login.is_finished()).count() < 4 {
         let started = Instant::now();
         let response = serve.send(&poll).await;
-        times.push(started.elapsed());
         assert_eq!(response.status, 200);
+        polls.push((started.elapsed(), Instant::now()));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let mut answered = Vec::new();
     for login in logins {
-        assert_eq!(login.await.unwrap(), 401);
+        if login.is_finished() {
+            let (status, at) = login.await.unwrap();
+            assert_eq!(status, 401);
+            answered.push(at);
+        } else {
+            login.abort();
+        }
     }
-    times.sort();
+    answered.sort();
+    let between: Vec<usize> = answered[..4]
+        .windows(2)
+        .map(|pair| {
+            polls
+                .iter()
+                .filter(|(_, at)| (pair[0]..pair[1]).contains(at))
+                .count()
+        })
+        .collect();
+    let mut took: Vec<_> = polls.iter().map(|(took, _)| *took).collect();
+    took.sort();
     println!(
-        "polls during 20 wrong logins: median {:?}, worst {:?}",
-        times[10], times[19]
+        "polls between the answers to four of eight wrong logins: {between:?}; median {:?}, worst {:?}",
+        took[took.len() / 2],
+        took[took.len() - 1]
     );
     assert!(
-        times[10] < Duration::from_millis(25),
-        "median {:?}",
-        times[10]
-    );
-    assert!(
-        times[19] < Duration::from_millis(250),
-        "worst {:?}",
-        times[19]
+        between.iter().all(|&count| count >= 2),
+        "a poll waited for a hash, or the hashes ran together: {between:?} polls between answers"
     );
 }
 

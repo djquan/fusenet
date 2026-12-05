@@ -79,16 +79,19 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     if !ctx.same_origin() {
         return Ctx::refuse_origin();
     }
-    if let Err(wait) = ctx.app.login_allowed(ctx.client.ip) {
-        return Ctx::too_many(wait);
-    }
+    let attempt = match ctx.app.login_try(
+        ctx.client.ip,
+        "a setup-token try that ended before its token was checked failed",
+    ) {
+        Ok(attempt) => attempt,
+        Err(wait) => return Ctx::too_many(wait),
+    };
     let fields = match ctx.form().await {
         Ok(fields) => fields,
         Err(response) => return response,
     };
     if !token_is_right(&ctx.app, field(&fields, "setup_token")).await {
-        ctx.app
-            .login_failed(ctx.client.ip, "a wrong setup token was tried");
+        attempt.failed("a wrong setup token was tried");
         let form = form_of(&fields);
         let errors = [
             "That is not the setup token. It is the 32 characters fusenet printed when it started."
@@ -99,6 +102,7 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
             pages::setup(&action, &errors, None, &form),
         );
     }
+    attempt.succeeded();
     let submitted = read(&fields);
     if !submitted.errors.is_empty() {
         return reply::html(

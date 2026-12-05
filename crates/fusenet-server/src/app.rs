@@ -13,7 +13,7 @@ use crate::dispatch::Dispatcher;
 use crate::domain::Timestamp;
 use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
-use crate::http::auth::throttle::{FailureLog, LoginThrottle};
+use crate::http::auth::throttle::{FailureLog, LoginThrottle, Try};
 use crate::http::key::{Credentials, KeyLevel, KeySource};
 use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
@@ -56,6 +56,38 @@ struct Inner {
     logins: Mutex<LoginThrottle>,
     failures: Mutex<FailureLog>,
     startup: Startup,
+}
+
+/// A login or setup-token try that [`AppState::login_try`] let through. It is a failure, and is
+/// written down once when it ends, unless it [succeeded](Self::succeeded).
+#[must_use = "a try that is dropped is a failure"]
+pub struct LoginTry {
+    app: AppState,
+    ip: IpAddr,
+    what: &'static str,
+    attempt: Option<Try>,
+}
+
+impl LoginTry {
+    /// The try logged in or gave the right setup token: it is not a failure.
+    pub fn succeeded(mut self) {
+        if let Some(attempt) = self.attempt.take() {
+            locked(&self.app.inner.logins).forgive(attempt);
+        }
+    }
+
+    /// The try failed for `what`.
+    pub fn failed(mut self, what: &'static str) {
+        self.what = what;
+    }
+}
+
+impl Drop for LoginTry {
+    fn drop(&mut self) {
+        if self.attempt.take().is_some() {
+            self.app.refused(self.ip, self.what);
+        }
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -131,15 +163,18 @@ impl AppState {
         &self.inner.startup
     }
 
-    /// `Ok` if `ip` may try a login or the setup token, or how long until it may.
-    pub fn login_allowed(&self, ip: IpAddr) -> Result<(), Duration> {
-        locked(&self.inner.logins).check(ip, Instant::now())
-    }
-
-    /// Counts a failed login or setup-token try, and writes the failure down.
-    pub fn login_failed(&self, ip: IpAddr, what: &str) {
-        locked(&self.inner.logins).record_failure(ip, Instant::now());
-        self.refused(ip, what);
+    /// Lets `ip` try a login or the setup token, or says how long until it may. The try counts
+    /// as a failure unless it [succeeds](LoginTry::succeeded); one that ends any other way is
+    /// written down as [`Self::refused`] writes a request, as `what` unless it
+    /// [failed](LoginTry::failed) for a reason of its own.
+    pub fn login_try(&self, ip: IpAddr, what: &'static str) -> Result<LoginTry, Duration> {
+        let attempt = locked(&self.inner.logins).begin(ip, Instant::now())?;
+        Ok(LoginTry {
+            app: self.clone(),
+            ip,
+            what,
+            attempt: Some(attempt),
+        })
     }
 
     /// Writes a refused request down: at most one `warning` row per source address per minute,
@@ -153,8 +188,13 @@ impl AppState {
             n => format!("{what} from {ip} ({n} more since the last row)"),
         };
         tracing::warn!("{text}");
+        // A login try that a dropped connection ends is written down from its drop, which may
+        // come as the runtime shuts down.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let store = self.inner.store.clone();
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             if let Err(error) = store.add_warning(Timestamp::now(), "auth", &text).await {
                 tracing::warn!(%error, "could not write a warning row");
             }

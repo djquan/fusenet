@@ -16,52 +16,69 @@ const IN_TOTAL: usize = 30;
 const SWEEP_AT: usize = 4096;
 
 /// Counts failed logins and setup-token tries, and says when to refuse before any hashing.
+///
+/// A try counts as a failure from the moment it is let through until it is [forgiven], so tries
+/// sent at once count against each other before any of them is hashed.
+///
+/// [forgiven]: LoginThrottle::forgive
 #[derive(Debug, Default)]
 pub struct LoginThrottle {
     by_address: HashMap<IpAddr, VecDeque<Instant>>,
     all: VecDeque<Instant>,
 }
 
-impl LoginThrottle {
-    /// `Ok` if a try from `ip` may go ahead, or how long until it may.
-    pub fn check(&mut self, ip: IpAddr, now: Instant) -> Result<(), Duration> {
-        expire(&mut self.all, now);
-        let mut wait = (self.all.len() >= IN_TOTAL)
-            .then(|| self.all.front().map(|oldest| until(*oldest, now)))
-            .flatten();
-        if let Some(failures) = self.by_address.get_mut(&ip) {
-            expire(failures, now);
-            if failures.len() >= PER_ADDRESS
-                && let Some(oldest) = failures.front()
-            {
-                wait = Some(wait.map_or(until(*oldest, now), |w| w.max(until(*oldest, now))));
-            }
-            if failures.is_empty() {
-                self.by_address.remove(&ip);
-            }
-        }
-        wait.map_or(Ok(()), Err)
-    }
+/// A try [`LoginThrottle::begin`] let through. It stays a failure unless it is forgiven.
+#[derive(Debug)]
+#[must_use = "a try that succeeded must be forgiven"]
+pub struct Try {
+    ip: IpAddr,
+    at: Instant,
+}
 
-    /// Counts a failure from `ip`.
-    pub fn record_failure(&mut self, ip: IpAddr, now: Instant) {
+impl LoginThrottle {
+    /// Counts a try from `ip` and lets it go ahead, or says how long until one may.
+    pub fn begin(&mut self, ip: IpAddr, now: Instant) -> Result<Try, Duration> {
         if self.by_address.len() >= SWEEP_AT {
             self.by_address.retain(|_, failures| {
                 expire(failures, now);
                 !failures.is_empty()
             });
         }
+        expire(&mut self.all, now);
         let failures = self.by_address.entry(ip).or_default();
         expire(failures, now);
+        let wait = [(&self.all, IN_TOTAL), (&*failures, PER_ADDRESS)]
+            .into_iter()
+            .filter(|(failures, limit)| failures.len() >= *limit)
+            .filter_map(|(failures, _)| failures.front())
+            .map(|oldest| until(*oldest, now))
+            .max();
+        if let Some(wait) = wait {
+            if failures.is_empty() {
+                self.by_address.remove(&ip);
+            }
+            return Err(wait);
+        }
         failures.push_back(now);
         self.all.push_back(now);
-        // Keeping more than the limit tells nothing more, and bounds what a flood can hold.
-        while failures.len() > PER_ADDRESS {
-            failures.pop_front();
+        Ok(Try { ip, at: now })
+    }
+
+    /// Takes back a try that succeeded, so it is not a failure.
+    pub fn forgive(&mut self, attempt: Try) {
+        if let Some(failures) = self.by_address.get_mut(&attempt.ip) {
+            remove(failures, attempt.at);
+            if failures.is_empty() {
+                self.by_address.remove(&attempt.ip);
+            }
         }
-        while self.all.len() > IN_TOTAL {
-            self.all.pop_front();
-        }
+        remove(&mut self.all, attempt.at);
+    }
+}
+
+fn remove(failures: &mut VecDeque<Instant>, at: Instant) {
+    if let Some(index) = failures.iter().position(|failure| *failure == at) {
+        failures.remove(index);
     }
 }
 
@@ -154,19 +171,33 @@ mod tests {
         let t0 = Instant::now();
         let mut throttle = LoginThrottle::default();
         for second in 0..5 {
-            assert_eq!(throttle.check(ip(1), at(t0, second)), Ok(()));
-            throttle.record_failure(ip(1), at(t0, second));
+            assert!(throttle.begin(ip(1), at(t0, second)).is_ok());
         }
         assert_eq!(
-            throttle.check(ip(1), at(t0, 5)),
-            Err(Duration::from_secs(55)),
+            throttle.begin(ip(1), at(t0, 5)).unwrap_err(),
+            Duration::from_secs(55),
             "told when the oldest failure leaves the window"
         );
-        assert_eq!(
-            throttle.check(ip(2), at(t0, 5)),
-            Ok(()),
+        assert!(
+            throttle.begin(ip(2), at(t0, 5)).is_ok(),
             "another address is fine"
         );
+    }
+
+    #[test]
+    fn a_try_that_succeeded_is_not_a_failure() {
+        let t0 = Instant::now();
+        let mut throttle = LoginThrottle::default();
+        for second in 0..4 {
+            assert!(throttle.begin(ip(1), at(t0, second)).is_ok());
+        }
+        let right = throttle.begin(ip(1), at(t0, 4)).unwrap();
+        throttle.forgive(right);
+        assert!(
+            throttle.begin(ip(1), at(t0, 5)).is_ok(),
+            "four failures and a login"
+        );
+        assert!(throttle.begin(ip(1), at(t0, 6)).is_err(), "now five");
     }
 
     #[test]
@@ -174,16 +205,14 @@ mod tests {
         let t0 = Instant::now();
         let mut throttle = LoginThrottle::default();
         for second in [0, 10, 20, 30, 40] {
-            throttle.record_failure(ip(1), at(t0, second));
+            assert!(throttle.begin(ip(1), at(t0, second)).is_ok());
         }
-        assert!(throttle.check(ip(1), at(t0, 59)).is_err());
-        assert_eq!(
-            throttle.check(ip(1), at(t0, 60)),
-            Ok(()),
+        assert!(throttle.begin(ip(1), at(t0, 59)).is_err());
+        assert!(
+            throttle.begin(ip(1), at(t0, 60)).is_ok(),
             "the first one left"
         );
-        throttle.record_failure(ip(1), at(t0, 60));
-        assert!(throttle.check(ip(1), at(t0, 61)).is_err());
+        assert!(throttle.begin(ip(1), at(t0, 61)).is_err());
     }
 
     #[test]
@@ -191,25 +220,29 @@ mod tests {
         let t0 = Instant::now();
         let mut throttle = LoginThrottle::default();
         for n in 0..30u8 {
-            assert_eq!(throttle.check(ip(n), at(t0, 1)), Ok(()), "{n}");
-            throttle.record_failure(ip(n), at(t0, 1));
+            assert!(throttle.begin(ip(n), at(t0, 1)).is_ok(), "{n}");
         }
         assert_eq!(
-            throttle.check(ip(200), at(t0, 2)),
-            Err(Duration::from_secs(59))
+            throttle.begin(ip(200), at(t0, 2)).unwrap_err(),
+            Duration::from_secs(59)
         );
-        assert_eq!(throttle.check(ip(200), at(t0, 61)), Ok(()));
+        assert!(throttle.begin(ip(200), at(t0, 61)).is_ok());
     }
 
     #[test]
     fn what_a_flood_can_make_the_throttle_hold_is_bounded() {
         let t0 = Instant::now();
         let mut throttle = LoginThrottle::default();
-        for _ in 0..10_000 {
-            throttle.record_failure(ip(1), t0);
+        for n in 0..10_000u32 {
+            let _ = throttle.begin(IpAddr::from(n.to_be_bytes()), t0);
+            let _ = throttle.begin(ip(1), t0);
         }
         assert!(throttle.by_address[&ip(1)].len() <= PER_ADDRESS);
         assert!(throttle.all.len() <= IN_TOTAL);
+        assert!(
+            throttle.by_address.len() <= IN_TOTAL,
+            "no refused address is kept"
+        );
     }
 
     #[test]
