@@ -68,6 +68,7 @@ async fn child_runs_the_post_in_the_directory_it_is_given() {
         .unwrap();
     let report = patiently(handle.wait()).await.unwrap();
     assert_eq!(report.files.len(), 3);
+    engine.acknowledge(report.id).await.unwrap();
 }
 
 /// A job whose server logs in and drops every body, with the engine's own timings: they take
