@@ -10,6 +10,7 @@
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
 - M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
 - M9, [the queue and job edits](#the-queue-and-job-edits-m9) of SABnzbd's Tier 2: `rename`, `sort`, `purge`, `change_complete_action`, `switch`, `change_cat`, `change_opts` and `change_script`.
+- M9, the reads and the history side: [`get_files`, `get_scripts`, `translate`, `warnings`, `retry`, `retry_all` and `mark_as_completed`](#the-reads-and-the-history-side-m9).
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -60,7 +61,7 @@ Decisions the plan left open:
 
 ### Handing the SABnzbd API over
 
-`http/handlers.rs` sends rows 1 and 4 (`Route::Sab`, `Route::SabNoMode`) to `sab::plan(params, presented, app, facts)`. A plan is either the answer, when the settings alone make it (a refusal, an error, `version`, `auth`, `get_config`, `get_cats`), or a `Need`: `FullStatus`, `Queue`, `History`, `AddFile` or `AddUrl`. `http/api.rs` runs a `Need`: it reads the store, does the add, or asks the dispatcher to change the queue (`Need::Act`), and calls the pure function of that mode. It holds a `Call` (the app, the settings snapshot and the staged files), not the request, because the request's body cannot be shared between threads across an await. The `Facts` come from one `Snapshot`, so a reload in the middle of a request cannot mix two files:
+`http/handlers.rs` sends rows 1 and 4 (`Route::Sab`, `Route::SabNoMode`) to `sab::plan(params, presented, app, facts)`. A plan is either the answer, when the settings alone make it (a refusal, an error, `version`, `auth`, `get_config`, `get_cats`), or a `Need`: `FullStatus`, `Queue`, `History`, `AddFile`, `AddUrl`, `Files` or `Warnings`. `http/api.rs` runs a `Need`: it reads the store, does the add, or asks the dispatcher to change the queue (`Need::Act`), and calls the pure function of that mode. It holds a `Call` (the app, the settings snapshot and the staged files), not the request, because the request's body cannot be shared between threads across an await. The `Facts` come from one `Snapshot`, so a reload in the middle of a request cannot mix two files:
 
 | `Facts` field | Comes from |
 | --- | --- |
@@ -127,7 +128,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 
 ## SABnzbd mapping
 
-`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status` with no action, `server_stats`, `queue` and `history` with no action, and names what `addfile`, `addurl`, `addlocalfile` and the actions ask for: `config` `speedlimit` and `set_pause`, `mode=pause` and `mode=resume`, `queue` `delete`, `pause`, `resume` and `priority`, and `history` `delete` are an [`Action`](#sabnzbd-mapping) that the dispatcher carries out. The edits of the queue and of one job are a [`JobEdit`](#the-queue-and-job-edits-m9). Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}` until its milestone: the other actions of `queue` and `history` (`delete_nzf`, `mark_as_completed`), and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet.
+`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status` with no action, `server_stats`, `queue` and `history` with no action, `translate` and `get_scripts`, and names what `addfile`, `addurl`, `addlocalfile`, `get_files`, `warnings` and the actions ask for: `config` `speedlimit` and `set_pause`, `mode=pause` and `mode=resume`, `queue` `delete`, `pause`, `resume` and `priority`, and `history` `delete` and `mark_as_completed` are an [`Action`](#sabnzbd-mapping) that the dispatcher carries out, and `retry` and `retry_all` are [the retrier's](#the-reads-and-the-history-side-m9). The edits of the queue and of one job are a [`JobEdit`](#the-queue-and-job-edits-m9), and `set_config` and `del_config` a [`ConfigChange`](#set_config-and-del_config-m9) that the config writer applies. Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}` until its milestone: `delete_nzf` of `queue`, and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet.
 
 | Item | Role |
 | --- | --- |
@@ -410,6 +411,59 @@ Decisions the plan left open:
 - **A store that cannot be read is a 500 with an empty body** and a warning in the log, as the SABnzbd answers do.
 - **Nothing else is in the text.** No path, key, password, job name or address: the numbers have no field that holds one, and `serve_secrets.rs` greps every credential's answer for `/metrics` as for the rest.
 
+## The reads and the history side (M9)
+
+`get_files`, `get_scripts`, `translate`, `warnings`, `retry`, `retry_all` and `history` `mark_as_completed` answer as 4.5.4's `api.py` does, with the shapes of `fixtures/sabnzbd-api/` (`get_files*`, `get_scripts`, `translate_ping`, `warnings`, `retry_*`, `history_mark_completed`) where a recording exists and the source where it does not. `http/sab/{info,files,retry}.rs` are the mapping, `http/read.rs` and `http/api.rs` read the store and call it, and `retry.rs` is what a retry does beside the row.
+
+| Mode | Answer |
+| --- | --- |
+| `get_files&value=<id>` | `{"files":[{filename,mbleft,mb,bytes,age,nzf_id,status}]}`. `value` missing is `expects one parameter`; a job that is not on the queue answers `{"files":[]}` |
+| `get_scripts` | `{"scripts":["None"]}` |
+| `translate&value=<text>` | `{"value":"<text>"}` |
+| `warnings`, `warnings&name=show` | `{"warnings":[{type,text,time,origin}]}`, oldest first. Any other `name` but `clear` is `not implemented` |
+| `warnings&name=clear` | Deletes them and answers `{"status":true}` |
+| `retry&value=<id>[&password=<pw>]` | `{"status":true,"nzo_id":"<new id>"}`, or `{"status":false,"error":"item does not exist"}` |
+| `retry_all` | `{"status":["<new id>",...]}`, `{"status":[]}` when nothing is failed |
+| `history&name=mark_as_completed&value=<ids>` | `{"status":true}` for any ids; no id is `expects one parameter` |
+
+```mermaid
+flowchart TB
+  r["retry id"] --> f{"a failed job?"}
+  f -->|"no, or its NZB file is gone"| none["item does not exist"]
+  f -->|"yes, with an NZB"| u{"journal_untrusted?"}
+  u -->|"yes, and no unfinished job has the NZB"| d["Engine::discard"]
+  d -->|"refused, or no engine"| keep["the old row stays, an error"]
+  d -->|"done"| t["Store::retry"]
+  u -->|"no"| t
+  f -->|"yes, a failed fetch"| t
+  t -->|"an NZB"| w["Waiting, Dispatcher::wake"]
+  t -->|"a link"| g["Grabbing, Grabber::spawn"]
+```
+
+Decisions the plan left open:
+
+- **`get_files` reads the stored NZB.** It takes one of the two parse places the add path shares (`Parses`, [HP16](../../docs/web-server/plan.md)) and lists a job that is waiting, held or active and not in its server step; a job being moved, in history, still fetching its NZB, whose NZB file is gone or whose id is no job answers an empty list, as `NzbQueue.get_nzo` finds nothing. Every file is `active` with all of its size left (`mbleft` is `mb`), because the server keeps no per-file progress; SABnzbd's `finished` and `queued` do not exist here. The engine has a per-file snapshot (`JobControl::files`) for the job it runs, which a later change can use for the running job. `mb` and `mbleft` are MiB with two decimals of the sum of the file's articles, as the queue's are; `bytes` is that sum with `.00`; `age` is `format::age` of the NZB's date for the file, and `0m` when the date is missing or ahead; `filename` is the name the subject gives, else the subject.
+- **An `nzf_id`** is `SABnzbd_nzf_` and 8 of `a-z0-9`: the first 8 bytes of the SHA-256 of `nzf`, the NZB's digest and the file's index in 4 little-endian bytes, each modulo 36. It is the same for the same file whenever it is asked and across a restart, and two jobs of one NZB list the same ids.
+- **`get_scripts` is `["None"]`.** 4.5.4 lists the script folder with `None` first, and nothing at all when no folder is set, which is what the recording has; the plan says `["None"]` until M11, and the shape comparison reads an empty recorded list as saying nothing of its elements, so the two agree.
+- **`translate`** gives the text back, an empty or missing one as `""`: `T()` in English is the identity.
+- **`warnings`** lists every row of the `warning` table (the hourly prune keeps 1,000), where `fullstatus` shows the newest 20 and 4.5.4 keeps 20. `name=clear` answers `{"status":true}`: `GUIHandler.clear()` hands `report()` no data, so the answer is a bare status, not the empty list that the research table had.
+- **`retry_all` answers a list.** The research table and the unit brief had `{"status":true}`, and no recording has it; `_api_retry_all` of 4.5.4 is `report(keyword="status", data=nzo_ids)`, which is the list of the new ids under `status` (SABnzbd puts `null` there for a retry that failed, and this build leaves it out). It retries every failed row that history lists, newest first, in pages of the history's cap, and passes over a job a retry refuses.
+- **A retry keeps the job as it was.** The new job has the old NZB and target (a folder the engine already numbered is not picked again), category, priority, `pp` and passwords, is not paused, has no strikes and no label, is last in the queue and is not judged by `no_dupes` again. A failed fetch re-enters Grabbing with the link and the key it was added with, so a retry never reaches further than the add did. `password` goes first in the list, once.
+- **A discard that cannot happen leaves the old row.** The engine discards the work directory of a `journal_untrusted` job before the new row exists. With no engine, or a directory the engine will not discard (another process holds its journal), the answer is an error of fusenet's own (`the work folder of the job could not be discarded, so it was not retried`) and nothing changes, so the retry can be asked for again. A job whose NZB another unfinished job has keeps its directory: the power-loss rule discarded that job's directory too, and what is in it now is that job's own.
+- **A retry of an archived failed job works** and comes back unarchived; 4.5.4 answers `item does not exist` for a job `mark_as_completed` marked, because its folder is gone. An NZB uploaded with a retry (`nzbfile`) is not built, since no surveyed client sends one, and is `not implemented`.
+- **`mark_as_completed` archives.** 4.5.4 sets the row's status to Completed and removes the incomplete folder of a failed job. A completed outcome here promises that every file is in `storage`, so a failed job cannot become one without lying about files. The closest honest thing is the archive: a failed row that history lists leaves the list a client reads for failures and stays a `Failed` record in `archive=1`, and what the engine kept is discarded as a history delete with files discards it. A completed job, a job in the queue, an archived one and an id that is no job are left alone, and the answer is `{"status":true}` for any ids.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/sab_info.rs` | `translate` for every kind of value, `get_scripts`, the `warnings` request and its answers, the read of the store (all rows, oldest first, the newest 1,000 of 1,010, not the twenty `fullstatus` shows) and the clear |
+| `tests/sab_files.rs` | The request, the answer to the byte (key order, `mb`, `bytes`, `age`, the ids and their pinned derivation), each stage of a job against a real store, an NZB that is gone or damaged, two jobs of one NZB, and that the read holds one of the two parse places |
+| `tests/sab_retry.rs`, `tests/sab_mark_completed.rs` | What `retry`, `retry_all` and `mark_as_completed` read of a request, and their answers |
+| `tests/retry.rs` | A real engine and news server: a failed download retried under a new id with its NZB and target that completes by fetching only what was missing; the queue place, the password list; an untrusted journal discarded first (the marker file gone, every article fetched again), a discard that fails or has no engine leaving the old row, a directory another job shares kept; a failed fetch back to Grabbing with its link and key, again and again, and with the key it had; a job that is not failed, an NZB that is gone, an archived row; a retry racing a delete; `retry_all` over six failures, with three it must pass over, with a failed fetch, and over 1,005 rows |
+| `tests/mark_completed.rs` | A failed job archived with its work directory gone, a completed job and a job in the queue untouched, a mix of ids, a failed fetch, a directory another job shares kept, one the engine will not discard |
+| `fusenet-cli`: `serve_files_warnings.rs`, `serve_retry.rs`, `sab_conformance.rs` | The binary: warnings listed and cleared (one a refused key wrote), `translate`, `get_scripts`, `get_files` of a queued, a completed and a missing job and ids that survive a restart; `retry` of a failed download, a failed fetch and a duplicate `no_dupes` failed, a job that is not failed, an NZB that is gone, an upload; `retry_all` and `mark_as_completed`; and the 8 recordings of this unit replayed |
+
 ## The outbound client
 
 `outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and the indexer client and the calls to apps will. Nothing else in the crate builds a `reqwest::Client`.
@@ -577,7 +631,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::submit(&id, now)`, `suspend(&id, bytes_done)`, `hold(&id, Hold, Progress)`, `release(&id)`, `release_holds(HoldKind)`, `record_progress(&id, Progress)` | Waiting to active (not while the job is paused, `first_submit` once); active, not in its server step, back to waiting with the bytes the engine had written, its strikes, its place and its pause kept; a cause stops the job, which keeps its bytes and strikes; held back to waiting in the same place, one job or every job held for a cause; bytes and strikes with no change of stage |
 | `Store::begin_moving(&id, PostInput)`, `complete(&id, Completion)`, `fail(&id, Failure)` | The engine finished: store the server step and its input; then the outcome. A job that has not finished fails from any stage, and keeps its NZB and target, or its URL if it was fetching |
 | `Store::retarget(&id, Target)` | A queued job's folder, until the engine has a work directory for it. Answers the folder it got. Asking again for the job's own folder keeps it, so after `OutputExists` the same call takes the next number |
-| `Store::retry(&old, new, now)` | One transaction: the new job (last in the queue, the same NZB and target, or fetching again) and the old row gone. A taken `new` is `DuplicateNzoId` and the old row stays |
+| `Store::retry(&old, new, now, password)` | One transaction: the new job (last in the queue, the same NZB and target, or fetching again, with a `password` that is not empty first in its list) and the old row gone. A taken `new` is `DuplicateNzoId` and the old row stays. [`Retrier`](#the-reads-and-the-history-side-m9) is its caller |
 | `Store::set_paused(&id, bool)`, `set_priority(&id, Priority)`, `move_job(&id, Place)` | One job's pause. A priority, which puts a job that changes first among `Force` and last among the rest, and says how many jobs run before it. First or last within its priority |
 | `Store::delete_queued(&[NzoId])`, `delete_history(&[NzoId], Removal)` | Delete or archive. Each gives back the rows it removed as `Removed`, with whether another row has the same target (any stage, archived included, the folder without regard to case) and whether another unfinished row has the same NZB. Removing folders and work directories is the caller's. An id that is not there, or not in that list, is skipped |
 | `Store::distrust_journals()` | The power-loss rule's mark: every failed job that has an NZB gets `journal_untrusted`. Says how many it marked, so a rerun says 0 |
@@ -587,7 +641,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::add_server_days(Vec<DayCount>)`, `server_days()`, `server_sums(Calendar)` | `server_day`: each run's share of the bytes and articles a server sent is added to its row for the UTC day (never compared with it), every row oldest day first, and the four sums of the history header in one read |
 | `Store::retain_history(HistoryRetention, now)` | The writer deletes the finished jobs the setting lets go of, archived ones included, oldest first, and gives each back as a `Removed` |
 | `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |
-| `Store::add_warning(at, kind, text)` | A row of the `warning` table |
+| `Store::add_warning(at, kind, text)`, `Store::clear_warnings()` | A row of the `warning` table, and every row of it removed (it says how many there were) |
 | `Store::recent_warnings(limit)` | The newest `limit` rows of it, oldest first, as `WarningRow` |
 | `Store::nzb_path(&JobId)` | Where the NZB of a job is |
 | `Store::record_search`, `record_event`, `release_by_id`, `release_by_guid`, `event_times`, `indexer_state`, `save_caps`, `save_health` | An indexer's searches, events, caps and health: [the indexer client](#the-indexer-client). `release_by_guid(indexer, guid)` is how a grab finds the release a search listed |
