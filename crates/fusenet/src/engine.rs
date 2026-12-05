@@ -346,8 +346,7 @@ impl Engine {
     /// Drops the record that a job which completed leaves in the work directory. Until it is
     /// dropped, submitting the same job again returns [`JobReport::finished_earlier`] with its
     /// file list instead of [`SubmitError::OutputExists`], so call it once the result of the
-    /// job is safe. A job that left no record, such as one that is not finished, is success,
-    /// so calling it again is harmless.
+    /// job is safe. A job with no record is success, so calling it again is harmless.
     pub async fn acknowledge(&self, job: JobId) -> Result<(), io::Error> {
         let work_dir = self.inner.work_dir.clone();
         tokio::task::spawn_blocking(move || WorkDir::clear_finished(&work_dir, job))
@@ -356,10 +355,10 @@ impl Engine {
     }
 
     /// The jobs whose directories are in the work directory and that this engine is not
-    /// running, in the order of their ids: what a run that failed, was interrupted or was
-    /// suspended left, and what an engine that died left. A job that is queued counts as
-    /// running. A job another process is running is listed too, and [`discard`](Self::discard)
-    /// refuses it. The list is a snapshot, and the directory is read off the async workers.
+    /// running, in the order of their ids: what a run that failed or was interrupted left, and
+    /// what an engine that died left. A job that is queued counts as running. A job another
+    /// process is running is listed too, and [`discard`](Self::discard) refuses it. The list is
+    /// a snapshot, and the directory is read off the async workers.
     pub async fn leftovers(&self) -> Vec<JobId> {
         let work_dir = self.inner.work_dir.clone();
         let found = tokio::task::spawn_blocking(move || WorkDir::job_dirs(&work_dir))
