@@ -31,7 +31,7 @@ pub fn parse(params: &Params) -> Result<Query, String> {
         .map(str::trim)
         .filter(|query| !query.is_empty())
         .map(str::to_owned);
-    for part in list(params, "categories") {
+    for part in params.list("categories") {
         let id: u32 = part
             .parse()
             .map_err(|_| format!("categories are numbers, not {part}"))?;
@@ -48,16 +48,6 @@ pub fn parse(params: &Params) -> Result<Query, String> {
         request,
         indexers: indexers(params)?,
     })
-}
-
-/// Every value of a parameter that may repeat or hold a comma list, without the blanks.
-fn list<'a>(params: &'a Params, name: &'a str) -> impl Iterator<Item = &'a str> {
-    params
-        .iter()
-        .filter(move |(key, _)| *key == name)
-        .flat_map(|(_, value)| value.split(','))
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
 }
 
 fn number(params: &Params, name: &str) -> Result<Option<u32>, String> {
@@ -79,7 +69,7 @@ fn number(params: &Params, name: &str) -> Result<Option<u32>, String> {
 fn indexers(params: &Params) -> Result<Option<Vec<u16>>, String> {
     let mut ids = Vec::new();
     let mut all = !params.has("indexerIds");
-    for part in list(params, "indexerIds") {
+    for part in params.list("indexerIds") {
         match part.parse::<i32>() {
             Ok(-1) => all = true,
             Ok(-2) => {}

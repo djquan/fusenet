@@ -177,6 +177,17 @@ mod stats {
     }
 
     #[tokio::test]
+    async fn leave_out_an_app_that_only_asked_for_the_caps() {
+        let fleet = Fleet::start("prowlarr-stats-caps-only", two()).await;
+        feed_as(&fleet, "Probe/1", "t=caps").await;
+        let stats = read(&fleet.stack.serve, "/api/v1/indexerstats").await;
+        assert_eq!(entry_of(&stats, 1)["numberOfAuthQueries"], 1);
+        assert_eq!(entry_of(&stats, 2)["numberOfAuthQueries"], 1);
+        assert_eq!(stats["userAgents"], json!([]), "a caps check is no query");
+        assert_eq!(stats["hosts"], json!([]));
+    }
+
+    #[tokio::test]
     async fn count_by_the_address_the_apps_came_from() {
         let fleet = busy("prowlarr-stats-hosts").await;
         let stats = read(&fleet.stack.serve, "/api/v1/indexerstats").await;

@@ -43,7 +43,9 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 pub use error::StoreError;
-pub use events::FailureSpan;
+pub use events::{
+    EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, GroupBy, KindTotals, Tally,
+};
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,

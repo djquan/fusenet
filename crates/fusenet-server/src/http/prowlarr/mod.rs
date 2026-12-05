@@ -6,7 +6,10 @@
 //! not built.
 
 mod health;
+mod history;
 mod indexer;
+mod read;
+mod stats;
 mod system;
 
 use axum::body::Body;
@@ -37,6 +40,8 @@ enum Endpoint {
     Categories,
     IndexerStatus,
     Health,
+    Stats,
+    History,
 }
 
 /// What an endpoint takes.
@@ -69,6 +74,8 @@ impl Endpoint {
             "/api/v1/indexer/categories" => Self::Categories,
             "/api/v1/indexerstatus" => Self::IndexerStatus,
             "/api/v1/health" => Self::Health,
+            "/api/v1/indexerstats" => Self::Stats,
+            "/api/v1/history" => Self::History,
             _ => return None,
         })
     }
@@ -80,7 +87,9 @@ impl Endpoint {
             | Self::Indexers
             | Self::Categories
             | Self::IndexerStatus
-            | Self::Health => Takes::Get,
+            | Self::Health
+            | Self::Stats
+            | Self::History => Takes::Get,
         }
     }
 }
@@ -100,6 +109,8 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
         Endpoint::Categories => indexer::categories(),
         Endpoint::IndexerStatus => indexer::status(&ctx).await,
         Endpoint::Health => health::health(&ctx).await,
+        Endpoint::Stats => stats::stats(&ctx).await,
+        Endpoint::History => history::history(&ctx).await,
     }
 }
 
