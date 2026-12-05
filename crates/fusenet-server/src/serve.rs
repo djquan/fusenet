@@ -26,6 +26,7 @@ use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
 use crate::http::body::BodyLimits;
+use crate::http::logged::Logged;
 use crate::http::router::{Router, RouterConfig};
 use crate::http::setup;
 use crate::logging::Logs;
@@ -245,7 +246,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     let (stop, stopped) = oneshot::channel::<()>();
     let serving = tokio::spawn(accept::serve(
         listener,
-        router,
+        Logged(router),
         Limits::default(),
         exempt,
         async move {

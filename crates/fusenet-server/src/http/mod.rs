@@ -5,6 +5,7 @@ pub mod accept;
 pub mod auth;
 pub mod body;
 pub mod key;
+pub mod logged;
 pub mod router;
 
 mod ctx;

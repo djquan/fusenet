@@ -12,27 +12,7 @@ use crate::app::AppState;
 
 impl Handlers for AppState {
     async fn handle(&self, route: Route, request: Routed) -> Response<Body> {
-        let ctx = Ctx::new(self, request);
-        let started = std::time::Instant::now();
-        let (method, path) = (
-            ctx.request.head.method.clone(),
-            ctx.request
-                .head
-                .uri
-                .path_and_query()
-                .map(ToString::to_string),
-        );
-        let peer = ctx.client.peer;
-        let response = answer(route, ctx).await;
-        tracing::debug!(
-            %peer,
-            %method,
-            uri = path.as_deref().unwrap_or(""),
-            status = response.status().as_u16(),
-            millis = started.elapsed().as_millis() as u64,
-            "request"
-        );
-        response
+        answer(route, Ctx::new(self, request)).await
     }
 }
 
