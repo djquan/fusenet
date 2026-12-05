@@ -48,6 +48,10 @@ const FROM_SETTINGS: [&str; 20] = [
 /// The key that fusenet has and 4.5.4 does not: the level a job gets when its category says none.
 const NOT_RECORDED: &str = "default_pp";
 
+/// The keys whose recorded value says a feature is on that fusenet does not have: the recording's
+/// session had desktop notifications enabled.
+const NOT_BUILT: [(&str, &str); 1] = [("ntfosd", "ntfosd_enable")];
+
 /// What only the full key reads.
 const SECRETS: [&str; 3] = ["api_key", "nzb_key", "password"];
 
@@ -224,6 +228,9 @@ mod the_recording {
                     continue;
                 }
                 constants += 1;
+                if NOT_BUILT.contains(&(section.as_str(), key.as_str())) {
+                    continue;
+                }
                 assert_eq!(
                     answer["config"][&section][&key], recorded,
                     "{section}.{key}"
@@ -231,6 +238,29 @@ mod the_recording {
             }
         }
         assert_eq!(constants, 305 - FROM_SETTINGS.len());
+    }
+
+    #[test]
+    fn no_notification_feature_says_it_is_on() {
+        let world = World::default();
+        for section in [
+            "ncenter",
+            "acenter",
+            "ntfosd",
+            "prowl",
+            "pushover",
+            "pushbullet",
+            "apprise",
+            "nscript",
+        ] {
+            let answer = config(&world, FULL_KEY, Some(section), None);
+            let enable = format!("{section}_enable");
+            assert_eq!(
+                answer["config"][section][&enable],
+                json!(0),
+                "{enable}: fusenet sends no notification"
+            );
+        }
     }
 
     #[test]
