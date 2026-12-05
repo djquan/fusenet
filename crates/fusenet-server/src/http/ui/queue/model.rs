@@ -229,6 +229,10 @@ pub struct QueueState {
     pub rows: Vec<Row>,
     pub header: Header,
     pub controls: Controls,
+    /// How many times history had changed when the rows were read. Not a part of what the queue
+    /// shows (it is not in the digest), but a change of it is a frame, so that a stream that
+    /// follows History is told.
+    pub history: u64,
 }
 
 impl QueueState {
@@ -251,6 +255,7 @@ impl QueueState {
                 limit: None,
                 has_jobs: false,
             },
+            history: 0,
         }
     }
 
@@ -288,6 +293,8 @@ pub struct Inputs<'a> {
     pub free: u64,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
+    /// How many times history had changed when the rows were read.
+    pub history: u64,
 }
 
 /// The engine's side as the SABnzbd mapping reads it, so a job has the same status in the page
@@ -428,6 +435,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             has_jobs: !rows.is_empty(),
         },
         rows,
+        history: inputs.history,
     }
 }
 
@@ -646,6 +654,7 @@ mod tests {
             engine,
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
+            history: 0,
         })
     }
 
@@ -744,6 +753,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: Some(1_048_576),
+            history: 0,
         });
         assert!(queue.controls.paused);
         assert_eq!(queue.controls.minutes_left, Some(15), "rounded up");
@@ -757,6 +767,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            history: 0,
         });
         assert!(!ended.controls.paused, "a pause that has run out is over");
         pause.set_disk(true);
@@ -770,6 +781,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            history: 0,
         });
         assert!(with_disk.controls.disk_paused);
     }
@@ -786,6 +798,7 @@ mod tests {
                 engine: true,
                 free,
                 limit: None,
+                history: 0,
             })
         };
         let gb = 1024u64.pow(3);
@@ -834,6 +847,19 @@ mod tests {
         ] {
             assert_ne!(other.digest(), a.digest());
         }
+    }
+
+    #[test]
+    fn a_change_of_history_is_a_frame_and_no_part_of_what_the_queue_shows() {
+        let old = rows_of(&[1, 2]);
+        let mut new = old.clone();
+        new.history = 5;
+        assert_ne!(old, new, "a change of history makes a frame");
+        assert_eq!(old.digest(), new.digest(), "and the markup is the same");
+        assert!(
+            diff(&old, &new).is_empty(),
+            "so that no event is sent for it"
+        );
     }
 
     #[test]

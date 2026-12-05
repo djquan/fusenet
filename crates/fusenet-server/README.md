@@ -440,7 +440,7 @@ Decisions the plan left open: a slot's `script` is `None`, because there is no s
 
 ## The UI
 
-The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 120 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search, Indexers, Settings and System are stubs that say so, for the page lanes.
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 200 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History is the second page. Search, Indexers, Settings and System are stubs that say so, for the page lanes.
 
 ```mermaid
 flowchart LR
@@ -464,6 +464,7 @@ flowchart LR
 | `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
 | `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs |
 | `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
+| `http/ui/history/` | The History page: `model.rs` (`Filter`, `Entry`, `Listing`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
 | `http/pages.rs` | The pages with no visitor: login, first run, a refused `Host`. They extend `layout.html` too |
 
@@ -497,6 +498,23 @@ One frame is built for all streams, and the numbers are encoded once. A stream g
 
 `app.js` writes numbers with `textContent` and `<progress>.value`. It builds no markup. A status text, a colour or a width never comes from a number: the fixed part changes and the row is sent again.
 
+### The History page
+
+`GET /history` reads one page of `store.history` through the filters of the address (`search`, `category`, `failed=1`, `archived=1`, `page`), 50 rows at a time, newest first: the order of `mode=history`, and the same query. The rows are finished jobs only. A job in its server step (verifying, repairing, extracting, moving) is on the Queue page, as it is there while the engine downloads it, and comes here when it ends. A page past the last is the last, a category that is no name matches nothing, and anything else that makes no sense reads as the default. The form is a plain `GET` that htmx upgrades: on submit or change it fetches the address, swaps `#history-results` (`hx-select` of the full page, so the answer to a history-restore request is a page too) and pushes the address.
+
+| Button | Posts | Does |
+| --- | --- | --- |
+| Retry (a failed row) | `/history/{id}/retry` | `Retrier::retry`, as `mode=retry`: a new job under a new id, which the Queue page shows. A job that is not a failure, or whose NZB is gone, is a 404 with the reason; a work folder that cannot be discarded is a 409. There is no retry with a password |
+| Archive | `/history/{id}/archive` | `delete_history(Removal::Archive)`: the row is in `archived=1`. Not offered in the archive |
+| Delete | `/history/{id}/delete` | `delete_history(Removal::Delete, Files::Keep)` |
+| Delete and its files | `/history/{id}/delete/files` | `delete_history(Removal::Delete, Files::Delete)`, after the page's confirmation |
+
+A button answers with nothing, which takes its row away, and a form that posts without htmx goes back to `/history`. The buttons are `data-post` and the page's one `#row-menu` (`data-area="history"` is the path they post under), as the Queue's are.
+
+**Live.** The stream of this page is `/native/v1/events?page=history&seen=N`, where `N` is the history counter (`last_history_update`) the list was read at, read before the list. The hub reads the counter whenever it reads the job rows again (every move that changes history changes a `job` row in the same commit), and a change of it is a frame. A History stream is sent one event, `history` with the counter as its data, when `N` is not the counter now (at once, so a job that finished between the page and the stream is not lost) and each time it moves, and no markup of the queue. The page's hidden `<i hx-trigger="sse:history">` then fetches its own address, the one its filters and page make, and swaps the list, so what a visitor sees is what a reload would show, and the same list code makes both. Nothing is rendered for a stream, and a Queue stream is sent no `history` event.
+
+Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` writes in the visitor's own time (`textContent`, also for each row htmx swaps in).
+
 ### Adding a page
 
 1. A template that `{% extends "app.html" %}` with a `chrome: &Chrome` field on its struct. Put it in `templates/`, and its struct beside the page's module in `http/ui/<page>/`.
@@ -520,8 +538,9 @@ One frame is built for all streams, and the numbers are encoded once. A stream g
 | --- | --- |
 | `tests/serve_ui.rs` | The assets (hashed names, immutable, ETag, 304, 404 for any other name, no session or `Host` needed), the same headers and no inline script or style on every page, the navigation and its current entry, `htmx-config`, `url_base` |
 | `tests/serve_ui_session.rs` | The token (field and header, another visitor's, a stale one, across a restart), the same origin, **Log out everywhere**, the expiry at 30 days idle and 90 days old and the row's removal, the cookie's `Secure`, and all of it under a foreign `Host`, `local_bypass` and a trusted proxy |
+| `tests/serve_ui_history.rs` | The page against `mode=history` for the same jobs and filters (order, status, category, storage, failure message), paging and clamping, hostile names and filters as text, each button against the same change through the API (archive, delete with and without files, retry, a 404 for a path that is no action), the CSRF, origin and session checks of the four buttons, and the `history` event: the counter in the page's stream address, at once for a stale page, on a finish and on an archive, none for a Queue stream |
 | `tests/serve_ui_queue.rs` | The page against the SABnzbd API for the same jobs, each button, what the stream sends and when (the snapshot, a replaced row, an appended row, a deleted row, a placement, nothing when nothing changed, at most one frame a second, the numbers of a running job), hostile names in every fragment, and the end of a stream with its session |
-| `tests/serve_ui_browser.rs` | Headless Chrome, driven by `tests/browser/drive.mjs` over the DevTools protocol (Node 22, no packages): no CSP violation or script error on any page in light and dark, the login form and Log out everywhere, hostile names from an NZB and an indexer as text in the DOM after every kind of update, the buttons with htmx's token, live progress, the page after a server restart and after its session ended, the page on a phone |
+| `tests/serve_ui_browser.rs` | Headless Chrome, driven by `tests/browser/drive.mjs` over the DevTools protocol (Node 22, no packages): no CSP violation or script error on any page in light and dark, the login form and Log out everywhere, hostile names from an NZB and an indexer as text in the DOM after every kind of update, the buttons with htmx's token, live progress, the History page (hostile names and upload file names as text, a job that finishes arrives with no reload, a filter changes the list and the address in place, the buttons), the page after a server restart and after its session ended, the page on a phone |
 | `tests/serve_ui_load.rs` (`--ignored`) | HP18 on 300 rows with a real engine downloading one job: the frame test at 4x CPU throttle, and the CPU of an idle server with one stream, of 50 streams on an idle queue of 300 jobs (asserted against the 0.2 % budget in a release build) and of 50 streams while a job downloads (reported). [The numbers](#the-numbers-of-the-ui) |
 | unit tests in `src/http/ui/` | `build` and `diff` over any state, every piece of markup (hostile text, no whitespace between rows, no inline style), the button paths, the token, the formatting, the asset names and the vendored checksums |
 

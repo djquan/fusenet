@@ -1,7 +1,7 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
 //! A stream starts with the whole queue (or, for a page that has the list it would send, only the
-//! numbers), then sends each frame the hub makes, and only what changed in it. Five kinds of event:
+//! numbers), then sends each frame the hub makes, and only what changed in it. Six kinds of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
@@ -10,6 +10,11 @@
 //! | `place` | JSON: `[[id, after], ...]`, rows that changed place, each after the row `after` (`null`: first) | `app.js` moves each row, in order |
 //! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in |
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
+//! | `history` | text: the number of times history has changed | the History page fetches its list again |
+//!
+//! The first five are the Queue page's. A stream of the History page (`?page=history&seen=N`, the
+//! counter its list was read at) is sent `history` events and nothing else: one at once when `N`
+//! is not the counter now (or there is none), and one each time the counter moves.
 //!
 //! The markup is rendered here, for the base this client's requests carry, from the frame's
 //! state. The numbers are encoded once for every client. A client that is not at the frame the
@@ -36,6 +41,7 @@ use super::queue::model::Structure;
 use super::queue::view;
 use crate::app::AppState;
 use crate::domain::NzoId;
+use crate::http::body::Params;
 use crate::http::ctx::{Ctx, Entry, lookup_session};
 
 /// How often a stream sends a comment when it has nothing else to say.
@@ -123,6 +129,37 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
     out
 }
 
+/// The page a stream feeds, and what that page already has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feed {
+    /// The Queue page. `rev` is the digest of the queue its markup was rendered from.
+    Queue { rev: Option<u64> },
+    /// The History page. `seen` is the counter its list was read at.
+    History { seen: Option<u64> },
+}
+
+impl Feed {
+    /// The feed a request's query asks for: `page=history` with `seen`, or the Queue's with `rev`.
+    pub fn of(params: &Params) -> Self {
+        if params.get("page") == Some("history") {
+            Self::History {
+                seen: params.get("seen").and_then(|seen| seen.parse().ok()),
+            }
+        } else {
+            Self::Queue {
+                rev: params
+                    .get("rev")
+                    .and_then(|rev| u64::from_str_radix(rev, 16).ok()),
+            }
+        }
+    }
+}
+
+/// `history`: the counter, as text.
+fn history_event(counter: u64) -> Bytes {
+    event("history", &counter.to_string())
+}
+
 /// What a stream was let in by, and so when it must end.
 pub struct Gate {
     session: Option<[u8; 32]>,
@@ -172,6 +209,8 @@ struct Client {
     stop: watch::Receiver<bool>,
     /// The frame this client has.
     last: u64,
+    /// For a History stream, the counter its page has been told of. `None` for a Queue stream.
+    told: Option<u64>,
     base: String,
     gate: Gate,
     pending: VecDeque<Bytes>,
@@ -191,7 +230,14 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
                 }
                 let frame = Arc::clone(&client.frames.borrow_and_update());
                 if frame.seq != client.last {
-                    client.pending = messages(&frame, client.last, &client.base);
+                    match client.told {
+                        Some(told) if told != frame.state.history => {
+                            client.pending.push_back(history_event(frame.state.history));
+                            client.told = Some(frame.state.history);
+                        }
+                        Some(_) => {}
+                        None => client.pending = messages(&frame, client.last, &client.base),
+                    }
                     client.last = frame.seq;
                 }
             }
@@ -210,27 +256,40 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
 
 /// The stream, for a request that has been let in.
 ///
-/// `rev` is the digest of the queue the client's page was rendered from. When it is still the
-/// queue's, the client has the list and the controls, and is sent only the numbers; otherwise it
-/// is sent the whole state.
-pub async fn stream(app: AppState, base: String, gate: Gate, rev: Option<u64>) -> Response<Body> {
+/// A Queue client says the digest `rev` of the queue its page was rendered from. When it is still
+/// the queue's, the client has the list and the controls, and is sent only the numbers; otherwise
+/// it is sent the whole state. A History client says the counter `seen` its list was read at, and
+/// is told when that is not the counter now, and again each time it moves.
+pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Response<Body> {
     let hub = app.hub();
     let mut frames = hub.subscribe();
     let stop = hub.stopped();
     hub.refresh().await;
     let first = Arc::clone(&frames.borrow_and_update());
     let mut pending = VecDeque::from([Bytes::from_static(b": connected\n\n")]);
-    if rev == Some(first.state.digest()) {
-        pending.push_back(numbers_event(&first.all_numbers()));
-    } else {
-        pending.extend(messages(&first, u64::MAX, &base));
-    }
+    let told = match feed {
+        Feed::Queue { rev } => {
+            if rev == Some(first.state.digest()) {
+                pending.push_back(numbers_event(&first.all_numbers()));
+            } else {
+                pending.extend(messages(&first, u64::MAX, &base));
+            }
+            None
+        }
+        Feed::History { seen } => {
+            if seen != Some(first.state.history) {
+                pending.push_back(history_event(first.state.history));
+            }
+            Some(first.state.history)
+        }
+    };
     let start = Instant::now();
     let client = Client {
         app: app.clone(),
         frames,
         stop,
         last: first.seq,
+        told,
         base,
         gate,
         pending,
@@ -268,6 +327,78 @@ mod tests {
             b"event: queue\ndata: one\ndata: two\ndata: three\n\n"
         );
         assert_eq!(&event("queue", "")[..], b"event: queue\ndata: \n\n");
+    }
+
+    fn params(query: &str) -> Params {
+        Params::from_query(Some(query))
+    }
+
+    #[test]
+    fn a_stream_feeds_the_queue_unless_its_page_says_it_is_the_history() {
+        assert_eq!(Feed::of(&params("")), Feed::Queue { rev: None });
+        assert_eq!(
+            Feed::of(&params("rev=ff")),
+            Feed::Queue { rev: Some(255) },
+            "the digest is in hexadecimal"
+        );
+        assert_eq!(
+            Feed::of(&params("page=history&seen=12")),
+            Feed::History { seen: Some(12) },
+            "the counter is in decimal"
+        );
+        assert_eq!(
+            Feed::of(&params("page=history")),
+            Feed::History { seen: None }
+        );
+        assert_eq!(
+            Feed::of(&params("page=history&seen=-1")),
+            Feed::History { seen: None }
+        );
+        assert_eq!(
+            Feed::of(&params("page=queue&rev=1")),
+            Feed::Queue { rev: Some(1) },
+            "any other page is the queue's stream"
+        );
+        assert_eq!(&history_event(7)[..], b"event: history\ndata: 7\n\n");
+    }
+
+    #[test]
+    fn rows_that_changed_place_are_one_event_of_ids_and_none_when_none_did() {
+        use crate::http::ui::queue::model::Placement;
+        let id = |n| crate::domain::shapes::nzo(n);
+        assert!(place_event(&Structure::Same).is_none());
+        let none = Structure::Edit {
+            delete: vec![id(1)],
+            replace: vec![],
+            append: vec![],
+            place: vec![],
+        };
+        assert!(place_event(&none).is_none());
+        let some = Structure::Edit {
+            delete: vec![],
+            replace: vec![],
+            append: vec![],
+            place: vec![
+                Placement {
+                    id: id(2),
+                    after: None,
+                },
+                Placement {
+                    id: id(3),
+                    after: Some(id(2)),
+                },
+            ],
+        };
+        let sent = place_event(&some).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&sent),
+            format!(
+                "event: place\ndata: [[\"{}\",null],[\"{}\",\"{}\"]]\n\n",
+                id(2),
+                id(3),
+                id(2)
+            )
+        );
     }
 
     #[test]

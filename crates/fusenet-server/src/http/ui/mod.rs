@@ -16,6 +16,7 @@ mod chrome;
 pub mod csrf;
 pub mod events;
 mod fmt;
+mod history;
 mod hub;
 mod pages;
 mod queue;
@@ -48,6 +49,7 @@ pub struct Visit {
     pub base: String,
     /// Whether htmx sent it, so it wants the piece of the page that changed and not a page.
     pub htmx: bool,
+    pub params: crate::http::body::Params,
 }
 
 impl Visit {
@@ -57,6 +59,7 @@ impl Visit {
             snap: Arc::clone(&ctx.snap),
             base: ctx.prefix().to_owned(),
             htmx: ctx.header("hx-request") == Some("true"),
+            params: ctx.request.params.clone(),
         }
     }
 
@@ -104,10 +107,13 @@ fn signed_out(ctx: &Ctx) -> Response<Body> {
 /// [`button`] that parses its paths, and the arm of [`post`] that runs it.
 enum Button {
     Queue(queue::Action),
+    History(history::Action),
 }
 
 fn button(path: &str) -> Option<Button> {
-    queue::parse(path).map(Button::Queue)
+    queue::parse(path)
+        .map(Button::Queue)
+        .or_else(|| history::parse(path).map(Button::History))
 }
 
 /// A button: the gate (the same site, the visitor's token), then what the button asks.
@@ -122,6 +128,7 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
     let visit = Visit::of(&ctx);
     match button {
         Button::Queue(action) => queue::run(&visit, action, &fields).await,
+        Button::History(action) => history::run(&visit, action).await,
     }
 }
 
@@ -130,6 +137,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Queue => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::Queue));
             queue::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::History => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::History));
+            history::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Stub(stub) => {
             let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));

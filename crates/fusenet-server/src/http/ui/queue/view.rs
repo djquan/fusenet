@@ -128,6 +128,7 @@ mod tests {
             engine: true,
             free: 1 << 30,
             limit: None,
+            history: 0,
         })
     }
 

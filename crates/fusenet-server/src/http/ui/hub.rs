@@ -63,6 +63,8 @@ pub struct Frame {
 
 struct Builder {
     rows: Vec<JobRow>,
+    /// How many times history had changed when `rows` was read.
+    history: u64,
     pause: PauseState,
     /// How many changes of job rows the store had counted when `rows` was read, or `None` before
     /// the first read.
@@ -161,6 +163,7 @@ impl Hub {
             stop,
             builder: Mutex::new(Builder {
                 rows: Vec::new(),
+                history: 0,
                 pause: PauseState::running(),
                 read_at: None,
             }),
@@ -210,6 +213,14 @@ impl Hub {
                     tracing::warn!(%error, "the queue could not be read: the page keeps what it had");
                 }
             }
+            // Every move that changes history changes a row of `job` in the same commit, so this
+            // read is needed only when the rows were read again.
+            match shared.store.history_counter().await {
+                Ok(counter) => builder.history = counter,
+                Err(error) => {
+                    tracing::warn!(%error, "history's counter could not be read: the page keeps what it had");
+                }
+            }
         }
         match shared.store.pause_state().await {
             Ok(pause) => builder.pause = pause,
@@ -228,6 +239,7 @@ impl Hub {
             engine: shared.live.engine().get().is_some(),
             free,
             limit: limit_of(&snapshot.settings),
+            history: builder.history,
         });
         let latest = self.latest();
         if *latest.state == state {

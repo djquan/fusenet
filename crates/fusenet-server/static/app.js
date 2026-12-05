@@ -74,7 +74,7 @@
     if (item && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      act(`${base}/queue/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
+      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
       return;
     }
     const button = target.closest('button[data-post]');
@@ -94,6 +94,19 @@
       if (!details.contains(event.target)) details.open = false;
     }
   });
+
+  // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
+  // the page has and each one that is swapped in.
+  const localize = (root) => {
+    for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
+      const at = new Date(Number(time.dataset.ts) * 1000);
+      const text = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      if (time.textContent !== text) time.textContent = text;
+      time.title = at.toISOString();
+    }
+  };
+  localize(document);
+  body.addEventListener('htmx:load', (event) => localize(event.target));
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {

@@ -448,7 +448,10 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#history > li').length === 1",
+            &format!(
+                "document.querySelector('#history [data-f=name]')?.textContent === {:?}",
+                NAMES[2]
+            ),
             15,
         )
         .await;

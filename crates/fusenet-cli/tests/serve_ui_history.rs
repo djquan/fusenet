@@ -75,6 +75,10 @@ fn ids(page: &str) -> Vec<String> {
     rows(page).into_iter().map(|row| row.id).collect()
 }
 
+fn slot_message(slot: &Json) -> String {
+    slot.get("fail_message").str().to_owned()
+}
+
 /// The slots of `mode=history` for `query`, newest first.
 async fn api_slots(stack: &Stack, query: &str) -> Vec<Json> {
     stack
@@ -175,10 +179,11 @@ async fn the_page_lists_finished_jobs_newest_first_as_the_api_does_with_what_eac
         let slot = &slot[0];
         assert_eq!(row.status, slot.get("status").str(), "{}", row.id);
         assert_eq!(row.category, slot.get("category").str(), "{}", row.id);
-        assert_eq!(
-            row.storage,
-            slot.get("storage").str(),
-            "where the files are, as the API says"
+        let storage = slot.get("storage").str();
+        assert!(
+            row.storage == storage
+                || (row.storage.is_empty() && slot_message(slot).contains(storage)),
+            "where the files are, as the API says, unless the message says it already: {row:?}"
         );
         assert_eq!(
             row.message.replace("&#38;", "&"),
@@ -561,7 +566,6 @@ async fn a_button_that_is_no_action_is_a_404_and_a_get_never_acts() {
         "/history/not-an-id/delete".to_owned(),
         "/history/archive".to_owned(),
         "/history/".to_owned(),
-        format!("/queue/{done}/delete"),
     ] {
         let response = stack.serve.send(&visit.htmx(&stack, &path)).await;
         assert_eq!(response.status, 404, "{path}: {}", response.text());

@@ -20,7 +20,7 @@
 </form>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
 <p class="empty">The queue is empty. Paste a link above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
-<div id="row-menu" class="menu-items row-menu" role="menu" hidden>
+<div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
 <p class="menu-title" data-move>Priority</p>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/2">Force</button>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/1">High</button>
