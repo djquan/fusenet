@@ -141,7 +141,7 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 | `add::{added, not_added, answer}`, `Wanted::from_params` | The two add answers, `{"status":true,"nzo_ids":[id]}` and `{"status":false,"nzo_ids":[]}` (a file that is no NZB, and one `no_dupes` discarded), and what a request asks for |
 | `format::{units, units_b, gib2, age, mb2, time_left, percent, kb_per_sec}` | `to_units`, `"%.2f"` of GiB and of MiB, `calc_age`, `format_time_left`, the integer percent, as `sabnzbd.misc` writes them |
 
-`get_config` answers the twelve pinned `misc` keys with the fixture's types, `categories` with `*` first (from the file when it has one), and `servers`, which is left out when there is none, as SABnzbd leaves it out. A keyword is matched exactly. A section it lacks is `{"config":{}}`.
+`get_config` answers the fifteen pinned `misc` keys (the twelve of the fixture with its types, and `download_free`, `bandwidth_max` and `default_pp` of [`set_config`](#set_config-and-del_config-m9)), `categories` with `*` first (from the file when it has one), and `servers`, which is left out when there is none, as SABnzbd leaves it out. A keyword is matched exactly. A section it lacks is `{"config":{}}`.
 
 ## The add path
 
@@ -797,3 +797,64 @@ Decisions the plan left open:
 | `tests/server_day.rs`, `tests/dispatch_stats.rs`, `src/domain/stats.rs`, `src/follow.rs` | Adding to a row never replaces it (64 tasks at once), the sums of the database are the sums of the rows at every boundary, the calendar at midnight, across a year and on a leap day; a completed, a failed and a suspended and resumed job are counted, and the sums are the test server's own byte count and BODY requests; bytes are in the store while a job downloads |
 | `tests/history_retention.rs`, `tests/dispatch_retention.rs` | `days` to the second, `number` with ties, archived rows, nothing unfinished touched, the counter; as a job ends, as the clock passes and as the setting is edited, with a completed job's folder kept and a failed job's work directory gone |
 | `fusenet-cli`: `serve_speedlimit.rs`, `serve_post.rs`, `serve_watchdog.rs`, `serve_stats.rs`, `serve_retention.rs`, `sab_conformance.rs` | The binary: the news server's byte count follows a limit within two seconds of each change; deobfuscation and permissions in history and on the disk, a reload changing the mode of the next job; the 9 PB setting pausing the queue and lowering it going on; the sums across a suspended and resumed job, two servers and a restart; `number:2` and an edit to `number:1`; and the recordings of `config_speedlimit_*`, `config_set_pause` and `server_stats` replayed |
+
+## `set_config` and `del_config` (M9)
+
+`mode=set_config` and `mode=del_config` change the settings file for the full key, and for no other credential (the NZB key gets the 403 of any mode of level 3). They are the one way the SABnzbd API writes settings besides the speed limit, and they write what the plan's allowlist (S-B12) says and nothing else.
+
+```mermaid
+flowchart LR
+  req["set_config / del_config"] --> read["sab/set_config.rs: the allowlist"]
+  read -->|"not allowed, invalid value, expects one parameter"| ans["answered at once"]
+  read -->|"ConfigChange"| run["writer.run on the writer thread"]
+  run --> apply["config_edit::apply on the file as it is now"]
+  apply --> parse["Settings::parse, then replace the file, then Live::apply"]
+  parse -->|"refused"| inv["invalid value, file untouched"]
+  parse -->|"not written"| ns["the settings file could not be written"]
+  parse --> get["answer = get_config on the snapshot that is now live"]
+```
+
+`ConfigChange` (`src/config_edit.rs`) is the allowlist as a type: it can name a category's `name`, `dir`, `pp`, `priority` and `newznab`, the deletion of a category other than `*`, and the `[downloads]` keys below, and nothing else, so no path outside the category rule, no script, no key or password and no server can be written whatever a request says. `sab/set_config.rs` is the only reader that makes one. `apply` edits the TOML document in place (a key that is there keeps its place and the comment after its value, one that is not is added after the others of its table, a key set to what it was changes no byte), and `Settings::parse` checks the result before `ConfigFile::edit` replaces the file.
+
+| Section | Keyword or field | What it takes | The file gets |
+| --- | --- | --- | --- |
+| `categories` | `keyword`, else `name` | A category, matched without regard to case. A new one is stored in lower case, as SABnzbd stores it | `[[category]] name`, after the others |
+| | `dir` | Folder names joined by `/`: none empty, `.` or `..`, none over 255 bytes, no control character or backslash | `dir` |
+| | `pp` | 0 to 3, or empty to take it out (the category then takes `*`'s) | `pp` |
+| | `priority` | -100 (default), -1, 0, 1, 2 | `priority = "default"`, `"low"`, `"normal"`, `"high"`, `"force"` |
+| | `newznab` | A comma list of numbers, empty to take them all out | `newznab = [..]` |
+| `misc` | `no_dupes` | 0 to 4: off, discard, pause, fail, tag | `no_dupes` |
+| | `history_retention_option` | `all`, `days-delete`, `number-delete` | `history_retention` |
+| | `history_retention_number` | 1 or more | `history_retention` |
+| | `history_retention` | `30d` or `500`, the one text of before 4.5 | `history_retention` |
+| | `download_free`, `bandwidth_max` | A size or a rate; empty takes the key out | whole bytes as text, as the speed limit writes `rate_limit` |
+| | `default_pp` | 0 to 3 | `default_pp` |
+
+`del_config` takes `section=categories` and a `keyword`. Every other section, keyword and field is `{"status":false,"error":"not allowed"}` and changes nothing: `servers`, `rss`, `sorters`, a category's `script`, `order` and `newzbin` (one of them in a request refuses the whole request), `complete_dir`, `download_dir`, `scripts_dir`, `local_roots`, `watch_dir`, `addurl_allowed_hosts`, every key, password and auth setting, a keyword that does not exist, and a keyword in another case. A repeated parameter counts once, its first value. `set_config_default` is still `not implemented`.
+
+Answers:
+
+- `set_config` on a category is `{"config":{"categories":[<the category>]}}` and on `misc` `{"config":{"misc":{"<keyword>":<value>}}}`, both read by `get_config` from the settings that are live after the write, so the two modes cannot disagree, and the next `get_cats` and add use the change. `del_config` is `{"status":true}`.
+- A value the setting does not take is `{"status":false,"error":"invalid value"}`. A category or keyword with no value to set is `expects one parameter`. A file that cannot be replaced, or that changed behind the server's back, is `the settings file could not be written` until a reload, as for the speed limit. None of these answers holds what the request gave, and nothing of an invalid value is logged, because the text of the settings' own refusal quotes it.
+- The order of the checks is the allowlist, then the name or the value's presence, then the values.
+
+Decisions the plan left open:
+
+- **A name 4.5.4 would say does not exist is `not allowed`.** The recorded `set_config_bad` has 4.5.4's text `Config item does not exist` and the same type tree, which is what the replay compares, so it needs no deviation. `set_config_server` does: a server is not on the allowlist.
+- **`*` has an entry of its own when it is first set.** `set_config` of `*`'s `pp` or `priority` adds `[[category]] name = "*"` and later edits it. `*` is never deleted (`not allowed`), and an empty `dir` is refused for it as for any category.
+- **Deleting what is not there is `true`**, as in SABnzbd, and a name in another case is the same category.
+- **A category's `script`, `order` and `newzbin` refuse the whole request,** even with a value that would change nothing, so that a client never believes a field was written that was not.
+- **Sizes.** `10G` is 10 GiB, as 4.5.4's `from_units` reads it, so the reader writes it as `10GiB` for the file's parser. Any other text is for the file's own units, so `10GB` is 10 billion bytes. `bandwidth_max=0` is refused (the file's rate is never zero); an empty value takes either key out. `get_config` shows both as whole bytes.
+- **`history_retention` has one value in the file and two settings in 4.5.4.** The option keeps the count the file has (of either kind) and the number keeps the kind it has, so `days-delete` after `number:50` is `days:50`. With `all` in the file there is no count to keep, and a made-up one would let go of history, so the option and the number are `invalid value` there until one request gives both with the old single text (`history_retention=30d`). 4.5.4's options that archive a job instead of deleting it, and `all-delete`, are not retentions here and are `invalid value`.
+- **A new category writes only the keys the request named,** so `dir` is its name when none is given, as the file's rule says, and `priority=-100` writes `priority = "default"`.
+- **Not every refused `value` is out of the log.** A key the server holds and `password=` are masked by `redact.rs` in the debug request line. A `value=` the server has never held, sent for a keyword it refuses, is in that line like any other parameter, since `value` is not one of the names `redact.rs` blanks (HP21 lists `set_config` values for password keywords, which the name rules do not do).
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/sab_set_config.rs` | The allowlist as the mapping reads it: who may call, every allowed keyword and the values each takes, every disallowed name the plan lists, another case, a missing or empty parameter, a repeated one, a dir of `../x`, `/abs`, `a//b`, `.`, an empty string, a NUL and a 256-byte name, and that no refusal repeats its value |
+| `tests/config_edit.rs` | `apply` on documents (comments, order and decor kept, a key set to what it was changes no byte, inline `category = [..]` and a missing table, the retention table), and on a real file through the writer: a change is live when the writer answers, a refused change leaves the file and the live settings, 32 changes at once all land |
+| `tests/sab_answers.rs` | `get_config` has `download_free`, `bandwidth_max` and `default_pp` with the types `set_config` answers with |
+| `fusenet-cli/tests/serve_config_edit.rs` | The binary on a commented file: each keyword changes its own lines and no others, a refusal leaves the file byte for byte, a name in another case, `*`, a restart, the NZB key, 32 and then mixed edits at once, a file changed behind the server's back, live apply to the next add and the next speed limit, an arr's checks before and after, and no key in an answer or the debug log |
+| `fusenet-cli/tests/sab_conformance.rs` | The recorded `set_config_*`, `dup_set_*` and `delete_config_category` replay with 4.5.4's shapes, and the duplicate policies of HP14 are set through `set_config` |
