@@ -389,19 +389,10 @@ mod parameters {
 
     #[test]
     fn the_actions_of_status_that_are_not_built_are_not_implemented() {
-        for name in [
-            "unblock_server",
-            "delete_orphan",
-            "delete_all_orphan",
-            "add_orphan",
-            "add_all_orphan",
-        ] {
-            assert_eq!(
-                request(&format!("mode=status&name={name}")),
-                SabRequest::Error(SabError::NotImplemented),
-                "name={name}"
-            );
-        }
+        assert_eq!(
+            request("mode=status&name=unblock_server"),
+            SabRequest::Error(SabError::NotImplemented)
+        );
     }
 
     #[test]

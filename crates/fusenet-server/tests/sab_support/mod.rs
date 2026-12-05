@@ -138,6 +138,7 @@ impl World {
                         origin: "disk".to_owned(),
                     },
                 ],
+                ..StatusInput::default()
             },
         }
     }

@@ -52,6 +52,19 @@ async fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose_through_t
     .await
     .unwrap();
     let serve = start(&news, "").await;
+    // The recording's session had folders in its incomplete folder that no job owned: work
+    // directories of the engine that no job has, which `fullstatus` lists.
+    for name in ["a", "b", "c"] {
+        let id = fusenet::JobId::from_nzb_bytes(name.as_bytes());
+        std::fs::create_dir_all(
+            serve
+                .scratch
+                .root
+                .join("dl/incomplete")
+                .join(id.to_string()),
+        )
+        .unwrap();
+    }
 
     let mut answers = BTreeMap::new();
     for (fixture, request) in replay::selected() {

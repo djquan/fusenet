@@ -70,7 +70,15 @@ fn answer(world: &World, request: &CurlRequest) -> Response {
 
 #[test]
 fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose() {
-    let world = World::new(SCENARIO);
+    let mut world = World::new(SCENARIO);
+    // The recording's session had folders in its incomplete folder that no job owned, which
+    // `fullstatus` lists: the work directories of the engine that no job has.
+    world.status.folders = [
+        "3a1c5f0c9d4b7e2a8f6d0b1e4c7a9d2f5b8e1c4a7d0f3b6e9c2a5d8f1b4e7c0a",
+        "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let answers: BTreeMap<String, Response> = replay::selected()
         .into_iter()
         .map(|(fixture, request)| (fixture.name.clone(), answer(&world, &request)))
