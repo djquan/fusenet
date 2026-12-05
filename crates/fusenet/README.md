@@ -12,6 +12,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
 | `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, and `wait()` for the `JobReport` or a `JobError` |
 | `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()` and `cancel()`, so one task can `wait()` while another controls the job |
+| `Engine::acknowledge(job)` | Drops the record a completed job leaves in the work directory. Until then, submitting the same job again returns `finished_earlier` with its files, so a caller that dies between `wait()` and saving the result finds the job finished |
 | `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
 | `JobOptions`, `PostProcess` | Output directory, password, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |

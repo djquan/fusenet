@@ -12,6 +12,10 @@
 //!   publishing  the output directory the job has begun to fill, once it has
 //!   placed      the files a publish into that directory has put there, one by one
 //!   published   the output directory and what the job put in it, once it is all there
+//!
+//! <work_dir>/<job-id>.removing/
+//!   published   what is left of a job whose results are all in the output directory: the
+//!               record that finds the job finished, until the caller clears it
 //! ```
 
 use std::collections::HashSet;
@@ -171,9 +175,9 @@ impl WorkDir {
     }
 
     /// What the job whose NZB has id `id` put in `target`, if an earlier run of it finished:
-    /// its directory is being deleted, its record names `target`, and every file the record
-    /// lists is in `target` with its size. A job that is not being deleted is not finished,
-    /// and nothing another job or the user made is ever taken for this job's output.
+    /// its directory is gone, its record names `target`, and every file the record lists is in
+    /// `target` with its size. A job whose directory is there is not finished, and nothing
+    /// another job or the user made is ever taken for this job's output.
     pub(crate) fn finished(work_dir: &Path, id: JobId, target: &Path) -> Option<Vec<Published>> {
         let root = work_dir.join(id.to_string());
         if fs::symlink_metadata(&root).is_ok() {
@@ -188,26 +192,28 @@ impl WorkDir {
         whole.then_some(files)
     }
 
-    /// Deletes everything of the job. The directory is renamed first, so a run that dies while
-    /// the files go leaves no job directory for the next run to take for a job it can resume.
-    /// The record of a finished publish goes last, so until the directory is gone a rerun can
-    /// still tell that the job finished.
+    /// Deletes everything of the job but the record of a finished publish. The directory is
+    /// renamed first, so a run that dies while the files go leaves no job directory for the
+    /// next run to take for a job it can resume. The record stays in the renamed directory, so
+    /// that a rerun can tell the job finished until [`clear_finished`](Self::clear_finished).
     pub(crate) fn remove(&self) -> io::Result<()> {
         let condemned = condemned(&self.root);
-        let doomed = match fs::rename(&self.root, &condemned) {
-            Ok(()) => &condemned,
+        let (doomed, keep_record) = match fs::rename(&self.root, &condemned) {
+            Ok(()) => (&condemned, true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(_) => &self.root,
+            // With no renamed directory to leave it in, a record would make this one look
+            // like a job to resume.
+            Err(_) => (&self.root, false),
         };
-        match demolish(doomed, false) {
+        match demolish(doomed, keep_record) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
     }
 
     /// Deletes what a run that died in [`remove`](Self::remove) left of other jobs. Best effort.
-    /// The record of a finished publish stays, a few hundred bytes, until that job runs again
-    /// and finds it.
+    /// The record of a finished publish stays, a few hundred bytes, until the caller clears it
+    /// or the job runs again.
     pub(crate) fn sweep(work_dir: &Path) {
         let Ok(entries) = fs::read_dir(work_dir) else {
             return;
@@ -219,9 +225,9 @@ impl WorkDir {
         }
     }
 
-    /// Deletes what is left of a finished job that [`finished`](Self::finished) recognised.
+    /// Deletes what is left of a finished job, its record last. Nothing left is success.
     pub(crate) fn clear_finished(work_dir: &Path, id: JobId) -> io::Result<()> {
-        match fs::remove_dir_all(condemned(&work_dir.join(id.to_string()))) {
+        match demolish(&condemned(&work_dir.join(id.to_string())), false) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
@@ -229,17 +235,22 @@ impl WorkDir {
 }
 
 /// Deletes `dir` and what is in it, the record of a finished publish last. With `keep_record`
-/// a directory that holds one is left with only the record in it.
+/// a directory that holds one is left with only the record in it. What another deleter has
+/// removed first is not an error.
 fn demolish(dir: &Path, keep_record: bool) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         if entry.file_name() == PUBLISHED {
             continue;
         }
-        if entry.file_type()?.is_dir() {
-            fs::remove_dir_all(entry.path())?;
+        let gone = if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())
         } else {
-            fs::remove_file(entry.path())?;
+            fs::remove_file(entry.path())
+        };
+        match gone {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
     }
     let record = dir.join(PUBLISHED);

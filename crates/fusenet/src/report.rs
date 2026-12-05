@@ -41,9 +41,9 @@ pub struct JobReport {
     pub uncovered_missing: Option<UncoveredMissing>,
     /// Segments an earlier run had left in their files, which this run did not fetch.
     pub resumed_segments: u32,
-    /// An earlier run of the job had put every file in the output directory and died while it
-    /// cleaned up. This run only finished the cleanup: it fetched and processed nothing, and
-    /// the counts and timings below are zero.
+    /// An earlier run of the job had put every file in the output directory, and its caller
+    /// had not acknowledged it with [`Engine::acknowledge`](crate::Engine::acknowledge). This
+    /// run fetched and processed nothing, and the counts and timings below are zero.
     pub finished_earlier: bool,
     /// Files of the PAR2 recovery set that did not verify after the download.
     pub damaged_files: u32,

@@ -162,7 +162,7 @@ mod tests {
         ("repairing", "completed"),
         // A segment still fetching when the pause began can fail the job.
         ("paused", "failed"),
-        // An earlier run finished the job and died while it cleaned up.
+        // An earlier run finished the job, and its caller has not acknowledged it.
         ("queued", "completed"),
         // A cancel or a shutdown can come while post-processing runs or its results move into
         // the output directory.

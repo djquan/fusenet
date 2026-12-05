@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -166,11 +167,12 @@ impl Engine {
     /// resumed job then fetches what it cannot find. Articles that were missing are asked for
     /// again, because the servers may have changed.
     ///
-    /// An earlier run that put every file in the output directory and died while it deleted its
-    /// work directory has finished the job. The same NZB with the same output directory then
-    /// completes at once, with [`JobReport::finished_earlier`] set, and fetches nothing. This
-    /// holds only while every file it recorded is still there with its size, and never for a
-    /// download that was missing segments.
+    /// A job that put every file in the output directory leaves a record of them in the work
+    /// directory, until [`acknowledge`](Self::acknowledge) drops it. The same NZB with the same
+    /// output directory then completes at once, with [`JobReport::finished_earlier`] set, and
+    /// fetches nothing: a caller that died after the job ended, and before it saved the result,
+    /// finds the job as it left it. This holds only while every file it recorded is still there
+    /// with its size, and never for a download that was missing segments.
     pub async fn submit(
         &self,
         nzb_bytes: Vec<u8>,
@@ -341,6 +343,18 @@ impl Engine {
         Ok(handle)
     }
 
+    /// Drops the record that a job which completed leaves in the work directory. Until it is
+    /// dropped, submitting the same job again returns [`JobReport::finished_earlier`] with its
+    /// file list instead of [`SubmitError::OutputExists`], so call it once the result of the
+    /// job is safe. A job that left no record, such as one that is not finished, is success,
+    /// so calling it again is harmless.
+    pub async fn acknowledge(&self, job: JobId) -> Result<(), io::Error> {
+        let work_dir = self.inner.work_dir.clone();
+        tokio::task::spawn_blocking(move || WorkDir::clear_finished(&work_dir, job))
+            .await
+            .map_err(io::Error::other)?
+    }
+
     /// Connects to every configured server at once and logs in, as a job's connections do, and
     /// says what each answered. Nothing is downloaded, and no job is started or disturbed.
     ///
@@ -401,7 +415,8 @@ struct Preparing {
 enum Prepared {
     /// A job to run: its directory, its journal, and what an earlier run left.
     Resumable(WorkDir, Journal, Resume),
-    /// An earlier run put these files in the output directory and died while it cleaned up.
+    /// An earlier run put these files in the output directory, and its caller has not
+    /// acknowledged the job.
     Finished(Vec<Published>),
 }
 
@@ -476,20 +491,22 @@ fn finished_earlier(
     }
 }
 
-/// Recognises a job an earlier run finished, else refuses an occupied output directory, opens
-/// the work directory, takes the journal's lock, and works out what an earlier run left that is
-/// still good.
+/// Recognises a job an earlier run finished, else refuses an occupied output directory, clears
+/// a finished run's record that no longer holds, opens the work directory, takes the journal's
+/// lock, and works out what an earlier run left that is still good.
 fn prepare(preparing: &Preparing, nzb_bytes: &[u8]) -> Result<Prepared, SubmitError> {
     if let Some(files) = WorkDir::finished(&preparing.work_dir, preparing.id, &preparing.target) {
-        if let Err(error) = WorkDir::clear_finished(&preparing.work_dir, preparing.id) {
-            tracing::warn!(%error, "could not remove what the finished job left");
-        }
         return Ok(Prepared::Finished(files));
     }
     WorkDir::sweep(&preparing.work_dir);
     let root = preparing.work_dir.join(preparing.id.to_string());
     if !WorkDir::was_publishing(&root, &preparing.target) {
         refuse_occupied(&preparing.target)?;
+    }
+    // A run begins, so a record of an earlier finish that no longer holds, because its output
+    // was deleted or is elsewhere, goes: the new run leaves a record of its own in its place.
+    if let Err(error) = WorkDir::clear_finished(&preparing.work_dir, preparing.id) {
+        tracing::warn!(%error, "could not remove what an earlier finished run left");
     }
     let work = WorkDir::open(&preparing.work_dir, preparing.id, nzb_bytes)?;
     let identity = Identity {
