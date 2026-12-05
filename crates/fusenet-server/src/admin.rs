@@ -9,9 +9,10 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use fusenet_config::{ConfigError, ConfigFile, Env, Secret, SecretHome, WebSecret, WriteError};
+use rustls::pki_types::CertificateDer;
 
 use crate::http::auth::password;
-use crate::reload::{Reloaded, ask_to_reload};
+use crate::reload::{Reloaded, ask_to_reload, ping};
 use crate::settings::{DEFAULT_LISTEN, first_run_text};
 use crate::store::recorded_listen;
 use crate::tls;
@@ -94,18 +95,49 @@ fn change(
     })
 }
 
-/// Asks the server that runs on `file`'s settings to read them again. One that speaks HTTPS is
-/// trusted if it presents the certificate the file names.
-fn reload(file: &ConfigFile, listen: SocketAddr, key: &str) -> Result<Reloaded, String> {
-    let pin = match file.web_tls().map_err(|error| error.to_string())? {
+/// The certificate a server that speaks HTTPS on `file`'s settings presents: the first of the
+/// chain in `tls_cert_file`. `None` for a server that speaks cleartext.
+fn pinned_certificate(file: &ConfigFile) -> Result<Option<CertificateDer<'static>>, String> {
+    Ok(match file.web_tls().map_err(|error| error.to_string())? {
         Some(files) => tls::read_chain(&files.cert_file)
             .map_err(|error| error.to_string())?
             .into_iter()
             .next(),
         None => None,
-    };
+    })
+}
+
+/// Asks the server that runs on `file`'s settings to read them again. One that speaks HTTPS is
+/// trusted if it presents the certificate the file names.
+fn reload(file: &ConfigFile, listen: SocketAddr, key: &str) -> Result<Reloaded, String> {
+    let pin = pinned_certificate(file)?;
     let url_base = file.settings().web.url_base.as_str();
     ask_to_reload(listen, url_base, key, pin.as_ref()).map_err(|error| error.to_string())
+}
+
+/// What `/ping` of the server on a config file's settings said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Health {
+    /// Where the server was asked: where the running one says it listens, else the file's address.
+    pub listen: SocketAddr,
+    /// The HTTP status it answered, or `None` when nothing listens there.
+    pub status: Option<u16>,
+}
+
+/// Asks the server of the config file at `flag` (or the path rule's) for `/ping`. The file is
+/// read, never made: a server that has not made it yet is not healthy.
+pub fn health(env: &Env, flag: Option<&Path>) -> Result<Health, AdminError> {
+    let path = env.config_path(flag)?;
+    let file = ConfigFile::open(&path, env.clone())?;
+    let listen = recorded_listen(file.data_dir())
+        .or(file.settings().web.listen)
+        .unwrap_or(DEFAULT_LISTEN);
+    let pin = pinned_certificate(&file).map_err(AdminError::Other)?;
+    let url_base = file.settings().web.url_base.as_str();
+    let status = ping(listen, url_base, pin.as_ref()).map_err(|error| {
+        AdminError::Other(format!("cannot reach the server at {listen}: {error}"))
+    })?;
+    Ok(Health { listen, status })
 }
 
 /// Sets the UI password to `new`.

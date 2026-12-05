@@ -11,6 +11,7 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 | `fusenet config check` | Connects and logs in to each configured server and says what each answered. Exits 0 when every server can be used, 3 when one cannot |
 | `fusenet serve` | Runs the web server of [`fusenet-server`](../fusenet-server/README.md) until SIGTERM or SIGINT stops it. See [`fusenet serve`](#fusenet-serve) |
 | `fusenet auth set-password`, `fusenet auth rotate-key` | Change the web server's UI password or one of its API keys from a shell, and ask a running server to reload. See [`fusenet auth`](#fusenet-auth) |
+| `fusenet health` | Asks the running web server for `/ping` and exits 0 only if it answers 200. A container's health check runs it. See [`fusenet health`](#fusenet-health) |
 
 `-v` logs what the engine does to stderr: once for info, twice for debug, three times for trace. `--help` on any command lists its flags.
 
@@ -56,6 +57,14 @@ fusenet auth rotate-key [api|nzb|feed] [--config FILE]
 ```
 
 `set-password` reads one line from standard input, or at a terminal asks twice with the echo off (it uses `stty`). The password needs 8 characters. `rotate-key` makes a new random key for the full key (`api`, the default), the NZB key or the feed key, and prints it on stdout. Both write the config file as the server's config writer does (a file that cannot be replaced puts the value in `secrets.toml`), make the file with its keys if it does not exist, and then ask a running server at `[web] listen` to reload with `POST /native/v1/reload` and the full key. With no server running they say so, and the server notices the change when it starts: every session ends. A server that answers and does not reload makes them exit 7 (`reload_refused`, `reload_failed`) after saving the change.
+
+## `fusenet health`
+
+```text
+fusenet health [--config FILE]
+```
+
+Reads the config file (it does not make one; a missing file is exit 2), finds where the server listens (the address the running server recorded in `fusenet.lock`, else `[web] listen`, else `0.0.0.0:7272`, reached on the loopback address), and asks it for `GET {url_base}/ping`. It prints `fusenet: the server at ADDRESS answered /ping` and exits 0 on a 200. Otherwise it exits 7, and says `no server answers at ADDRESS` or `the server at ADDRESS answered /ping with HTTP STATUS`. A server that has its own certificate is asked in TLS and trusted if it presents the first certificate of `tls_cert_file`, as `fusenet auth` does. The distroless image runs it as its `HEALTHCHECK`, because it has no shell or `curl`.
 
 ## Config file
 
@@ -119,6 +128,7 @@ The tests in `tests/` run the real `fusenet` binary as a child process against `
 - `serve.rs`, `serve_auth.rs`, `serve_limits.rs` and `serve_secrets.rs` run `fusenet serve` as a child process (`tests/support/serve.rs` starts it and sends requests from a chosen source address).
 - `serve.rs` is the first run (which also reads the engine and the categories through the SABnzbd API), the lock, the stop and the reload.
 - `serve_auth.rs` is who gets in: key levels, the `Host` list, `local_bypass`, `external` and trusted proxies, the login and its limits, the cross-origin check and `fusenet auth`.
+- `serve_tls.rs` is the server's own HTTPS (`tls_cert_file`, `tls_key_file`): the chain it sends, ALPN, a cleartext request, the `Secure` cookie, `fusenet auth` over TLS and each file that cannot be used. `serve_health.rs` is `fusenet health` against a running, a stopped and a half-working server.
 - `serve_limits.rs` is 2,000 idle sockets, 32 connections from one address, and the body limits.
 - `serve_secrets.rs` searches every response, the log, the process output and the database for every secret, and lets only the full key read `api_key`, `nzb_key` and `feed_key`, through `get_config` and `fullstatus`.
 - `sab_conformance.rs` sends recorded SABnzbd requests to a real server and compares each answer with its recording, by the harness of `crates/fusenet-server/tests/support` and the deviations in `crates/fusenet-server/tests/sab-deviations.toml`: M2's 28 (answered from the settings), M3's 55 that add a job or list the queue or the history (against jobs made through the same API: completed, failed, archived, downloading, waiting at each priority, a link tried again; 50 match and 5 deviate), M3's 23 Tier 1 actions (each acts on a job made for it; 20 match and 3 deviate, the bulk words `all`, `failed` and `completed`), M5's 5 (the speed limit, the timed pause and `server_stats`; all match), and M9's 27 (the Tier 2 modes: the edits of the queue and of a job, `retry`, `get_files`, `addlocalfile`, `set_config` and the rest, each acting on a job or a file made for it; 26 match and 1 deviates, `set_config_server`).

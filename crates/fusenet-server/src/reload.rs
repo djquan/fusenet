@@ -1,8 +1,9 @@
-//! Asking a running server to read its settings again, from another process: `fusenet auth
-//! set-password` and `fusenet auth rotate-key` write the file and then call this. There is no
-//! signal to send without a libc binding, so the request goes over HTTP to the listen address,
-//! with the full key (HP22). A server that has its own certificate is spoken to in TLS, and
-//! trusted if it presents that certificate and no other.
+//! Talking to a running server from another process. `fusenet auth set-password` and `fusenet auth
+//! rotate-key` write the file and then ask it to read the file again: there is no signal to send
+//! without a libc binding, so the request goes over HTTP to the listen address, with the full key
+//! (HP22). `fusenet health` asks it for `/ping`, which a container's health check runs. A server
+//! that has its own certificate is spoken to in TLS, and trusted if it presents that certificate
+//! and no other.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -64,6 +65,19 @@ pub fn ask_to_reload(
         Some(answer) if answer.status == 200 => Reloaded::Yes,
         Some(answer) => Reloaded::Refused(answer.status, answer.body.trim().to_owned()),
     })
+}
+
+/// Asks the server at `listen` for `/ping` (under `url_base`), which needs no key, and returns the
+/// status it answered, or `None` when nothing listens. `pin` is as for [`ask_to_reload`].
+pub fn ping(
+    listen: SocketAddr,
+    url_base: &str,
+    pin: Option<&CertificateDer<'static>>,
+) -> std::io::Result<Option<u16>> {
+    let answer = call(listen, pin, |address| {
+        format!("GET {url_base}/ping HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
+    })?;
+    Ok(answer.map(|answer| answer.status))
 }
 
 /// What a server answered.

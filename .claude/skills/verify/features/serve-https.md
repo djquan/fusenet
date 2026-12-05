@@ -8,7 +8,7 @@
 - `shs-alpn` a client that offers `h2` and then `http/1.1` is answered in HTTP/1.1, because the server speaks no other protocol.
 - `shs-cleartext` a cleartext request to the port gets no HTTP answer, and the server answers the next HTTPS request.
 - `shs-surface` the API (`mode=queue` with the full key, and its `API Key Required` without), the redirect of a first run to `/setup`, and the first-run line on stdout name an `https://` address, and the session cookie of a login is `Secure`.
-- `shs-auth-cli` `fusenet auth set-password` reaches the HTTPS server on the loopback address by trusting the first certificate of the file, whatever name it is for, and nothing else.
+- `shs-auth-cli` `fusenet health` (exit 0 and `answered /ping`) and `fusenet auth set-password` reach the HTTPS server on the loopback address by trusting the first certificate of the file, whatever name it is for, and nothing else.
 - `shs-refused` a key that belongs to another certificate, or a certificate file with no PEM in it, stops the start with exit 2 and a message that names the setting and the file. Nothing listens, and the database is not opened.
 - `shs-relative` the two paths are relative to the config file.
 

@@ -4,8 +4,8 @@
 # that the launch started, gives its config the certificate chain and the SEC1 key of
 # fixtures/web/tls, starts it again, and drives it with curl and openssl that trust only that
 # fixture's CA: the chain it sends, the protocol a client that offers h2 first gets, a cleartext
-# request, the API and the first-run line over HTTPS, `fusenet auth set-password` reaching it
-# through its certificate, and the session cookie. Then it swaps in a key that belongs to
+# request, the API and the first-run line over HTTPS, `fusenet health` and `fusenet auth
+# set-password` reaching it through its certificate, and the session cookie. Then it swaps in a key that belongs to
 # another certificate and asserts the start is refused with exit 2 before anything listens, and
 # puts the good pair back, so cleanup stops the server it left running. Needs:
 #   scripts/launch.sh --serve
@@ -87,6 +87,12 @@ expect "a client that trusts another CA refuses the server (curl exit 60)" \
 expect "a cleartext request to the port gets no HTTP answer" \
   test -z "$(sed -n '1{/^HTTP\//p}' "$RUN/evidence/serve-https-cleartext/stdout.txt")"
 expect "and the server answers the next HTTPS request" curl -fs -m 10 "${resolve[@]}" "$base/ping"
+
+# --- the health check a container runs
+"$here/capture.sh" serve-https-health -- "$FUSENET" health --config "$config"
+expect "fusenet health asks the HTTPS server for /ping through its certificate and exits 0" \
+  test "$(cat "$RUN/evidence/serve-https-health/exit-code.txt")" = 0 \
+  -a -n "$(grep 'answered /ping' "$RUN/evidence/serve-https-health/stdout.txt")"
 
 # --- the API, the first-run line and the sign-in over HTTPS
 get queue "$base/api?mode=queue&output=json&apikey=$full"

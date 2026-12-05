@@ -76,6 +76,14 @@ fusenet: $SCRATCH/config/every-server-is-disabled.toml has no enabled [[server]]
 exit 2 config
 fusenet: invalid config file $SCRATCH/config/a-[web]-value-that-is-wrong.toml: in [web], listen: `everywhere` is not an address with a port like 0.0.0.0:7272
 
+## a TLS certificate with no key
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/a-TLS-certificate-with-no-key.toml: in [web]: `tls_cert_file` is set without `tls_key_file`; HTTPS needs both
+
+## a TLS key with no certificate
+exit 2 config
+fusenet: invalid config file $SCRATCH/config/a-TLS-key-with-no-certificate.toml: in [web]: `tls_key_file` is set without `tls_cert_file`; HTTPS needs both
+
 ## a [[indexer]] with an id out of range
 exit 2 config
 fusenet: invalid config file $SCRATCH/config/a-[[indexer]]-with-an-id-out-of-range.toml: in [[indexer]] number 1: `id` is 1000; it must be 1 to 999
@@ -141,6 +149,7 @@ Commands:
   config    Work with the config file
   serve     Run the web server, which speaks the SABnzbd and Prowlarr APIs
   auth      Change a credential of the web server from a shell
+  health    Ask the running web server for /ping
   help      Print this message or the help of the given subcommand(s)
 
 Options:
