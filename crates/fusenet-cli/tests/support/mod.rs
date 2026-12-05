@@ -4,6 +4,7 @@
 
 pub mod archives;
 pub mod json;
+pub mod origin;
 pub mod serve;
 
 use std::collections::BTreeMap;
