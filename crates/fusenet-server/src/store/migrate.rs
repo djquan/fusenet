@@ -1,0 +1,353 @@
+//! Schema migrations. The database's `PRAGMA user_version` counts the migrations it has had; the
+//! list below is in order, and migration N takes version N-1 to N.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+
+use super::StoreError;
+use super::files;
+use crate::domain::Timestamp;
+
+/// Every migration, oldest first. Never edit one that has shipped: add the next.
+pub(super) const MIGRATIONS: &[&str] = &[include_str!("migrations/001_initial.sql")];
+
+/// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
+/// transaction with the version bump.
+///
+/// A database that already holds data (version 1 or more) gets a copy first, `VACUUM INTO` a
+/// 0600 file in `backups`. A database from a newer fusenet is refused and left as it is.
+pub(super) fn migrate(
+    conn: &mut Connection,
+    migrations: &[&str],
+    backups: &Path,
+) -> Result<(), StoreError> {
+    let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let supported = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
+    if found > supported {
+        return Err(StoreError::SchemaTooNew { found, supported });
+    }
+    if found == supported {
+        return Ok(());
+    }
+    if found > 0 {
+        let backup = back_up(conn, backups, found)?;
+        tracing::info!(from = found, to = supported, backup = %backup.display(), "migrating the database");
+    }
+    let pending = usize::try_from(found).unwrap_or(usize::MAX);
+    for (index, sql) in migrations.iter().enumerate().skip(pending) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(
+            None,
+            "user_version",
+            i64::try_from(index + 1).unwrap_or(i64::MAX),
+        )?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// A consistent copy of the database, synced to disk before the migration changes anything.
+fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, StoreError> {
+    files::create_dir_private(dir)?;
+    files::restrict(dir, 0o700)?;
+    let path = dir.join(format!("fusenet-v{version}-{}.db", Timestamp::now().secs()));
+    files::create_new_private(&path)?;
+    let target = path.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the backup path is not UTF-8",
+        )
+    })?;
+    conn.execute("VACUUM INTO ?1", [target])?;
+    files::sync_dir(&path)?;
+    files::sync_dir(dir)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::super::testing::TempDir;
+    use super::*;
+
+    fn names(conn: &Connection, kind: &str) -> Vec<String> {
+        let mut statement = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = ?1 \
+                 AND name NOT LIKE 'sqlite_autoindex%' ORDER BY name",
+            )
+            .unwrap();
+        statement
+            .query_map([kind], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn version(conn: &Connection) -> u32 {
+        conn.pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn an_empty_database_is_taken_to_the_latest_version_with_every_table() {
+        let dir = TempDir::new("migrate-empty");
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, MIGRATIONS, &dir.path().join("backups")).unwrap();
+        assert_eq!(version(&conn), MIGRATIONS.len() as u32);
+        assert_eq!(
+            names(&conn, "table"),
+            [
+                "app_remote",
+                "grab",
+                "indexer_event",
+                "indexer_state",
+                "job",
+                "meta",
+                "release",
+                "server_day",
+                "session",
+                "sqlite_sequence",
+                "warning"
+            ]
+        );
+        assert_eq!(
+            names(&conn, "index"),
+            [
+                "grab_content",
+                "indexer_event_window",
+                "job_content",
+                "job_history",
+                "job_queue",
+                "job_target"
+            ]
+        );
+        assert!(
+            !dir.path().join("backups").exists(),
+            "a database with nothing in it has nothing to back up"
+        );
+    }
+
+    fn job_row(columns: &str, values: &str) -> String {
+        format!(
+            "INSERT INTO job (nzo_id, name, priority, position, pp, source, added, {columns}) \
+             VALUES ('SABnzbd_nzo_aaaaaaaa', 'n', 0, 1, 3, 'upload', 1, {values})"
+        )
+    }
+
+    #[test]
+    fn the_job_table_refuses_the_states_the_plan_rules_out() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        let dir = TempDir::new("migrate-checks");
+        migrate(&mut conn, MIGRATIONS, dir.path()).unwrap();
+        let hash = "x'00000000000000000000000000000000000000000000000000000000000000ff'";
+        let legal = [
+            job_row("phase", "'grabbing'"),
+            job_row("phase, content, folder", &format!("'waiting', {hash}, 'f'")),
+            job_row(
+                "phase, content, folder, hold",
+                &format!("'held', {hash}, 'f', 'disk'"),
+            ),
+            job_row(
+                "phase, content, folder, post_step",
+                &format!("'active', {hash}, 'f', 'moving'"),
+            ),
+            job_row(
+                "phase, outcome, content, folder, storage",
+                &format!("'finished', 'completed', {hash}, 'f', '/s'"),
+            ),
+            job_row(
+                "phase, outcome, journal_untrusted",
+                "'finished', 'failed', 1",
+            ),
+        ];
+        for sql in &legal {
+            conn.execute("DELETE FROM job", []).unwrap();
+            conn.execute(sql, [])
+                .unwrap_or_else(|error| panic!("{sql}: {error}"));
+        }
+        let illegal = [
+            (
+                "a finished job with no outcome",
+                job_row("phase", "'finished'"),
+            ),
+            (
+                "an outcome on a job that is not finished",
+                job_row("phase, outcome", "'waiting', 'failed'"),
+            ),
+            (
+                "a grabbing job with a content hash",
+                job_row("phase, content", &format!("'grabbing', {hash}")),
+            ),
+            (
+                "a waiting job with no content",
+                job_row("phase, folder", "'waiting', 'f'"),
+            ),
+            (
+                "a waiting job with no folder",
+                job_row("phase, content", &format!("'waiting', {hash}")),
+            ),
+            (
+                "a held job with no cause",
+                job_row("phase, content, folder", &format!("'held', {hash}, 'f'")),
+            ),
+            (
+                "a cause on a job that is not held",
+                job_row(
+                    "phase, content, folder, hold",
+                    &format!("'waiting', {hash}, 'f', 'disk'"),
+                ),
+            ),
+            (
+                "a cause nobody wrote",
+                job_row(
+                    "phase, content, folder, hold",
+                    &format!("'held', {hash}, 'f', 'tired'"),
+                ),
+            ),
+            (
+                "a server step on a job that is not active",
+                job_row(
+                    "phase, content, folder, post_step",
+                    &format!("'waiting', {hash}, 'f', 'moving'"),
+                ),
+            ),
+            (
+                "a completed job with no storage",
+                job_row(
+                    "phase, outcome, content, folder",
+                    &format!("'finished', 'completed', {hash}, 'f'"),
+                ),
+            ),
+            (
+                "an untrusted journal on a job that did not fail",
+                job_row(
+                    "phase, outcome, content, folder, storage, journal_untrusted",
+                    &format!("'finished', 'completed', {hash}, 'f', '/s', 1"),
+                ),
+            ),
+            ("a phase nobody wrote", job_row("phase", "'sleeping'")),
+        ];
+        for (what, sql) in illegal {
+            conn.execute("DELETE FROM job", []).unwrap();
+            assert!(conn.execute(&sql, []).is_err(), "the table took {what}");
+        }
+    }
+
+    #[test]
+    fn a_current_database_is_left_alone_and_gets_no_backup() {
+        let dir = TempDir::new("migrate-reopen");
+        let db = dir.path().join("db");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(&db).unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        conn.execute("INSERT INTO meta (key, value) VALUES ('k', x'01')", [])
+            .unwrap();
+        let before = names(&conn, "table");
+        drop(conn);
+
+        let mut conn = Connection::open(&db).unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        assert_eq!(names(&conn, "table"), before);
+        assert_eq!(version(&conn), MIGRATIONS.len() as u32);
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM meta", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 1);
+        assert!(!backups.exists());
+    }
+
+    #[test]
+    fn a_database_from_a_newer_fusenet_is_refused_and_left_alone() {
+        let dir = TempDir::new("migrate-newer");
+        let db = dir.path().join("db");
+        let mut conn = Connection::open(&db).unwrap();
+        conn.pragma_update(None, "user_version", 7).unwrap();
+        let error = migrate(&mut conn, MIGRATIONS, &dir.path().join("backups")).unwrap_err();
+        assert!(
+            matches!(error, StoreError::SchemaTooNew { found: 7, supported } if supported == MIGRATIONS.len() as u32),
+            "{error:?}"
+        );
+        assert_eq!(version(&conn), 7);
+        assert!(names(&conn, "table").is_empty());
+        assert!(!dir.path().join("backups").exists());
+    }
+
+    const V1: &str = "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);";
+    const V2: &str = "ALTER TABLE t ADD COLUMN b INTEGER; UPDATE t SET b = a + 1;";
+
+    #[test]
+    fn an_upgrade_copies_the_old_database_into_a_private_backup_first() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("migrate-upgrade");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        assert!(!backups.exists(), "version 0 held nothing to lose");
+
+        migrate(&mut conn, &[V1, V2], &backups).unwrap();
+        assert_eq!(version(&conn), 2);
+        let b: i64 = conn
+            .query_row("SELECT b FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(b, 2);
+
+        let found: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&backups), 0o700);
+        assert_eq!(mode(&found[0]), 0o600);
+        let name = found[0].file_name().unwrap().to_string_lossy();
+        assert!(
+            name.starts_with("fusenet-v1-") && name.ends_with(".db"),
+            "{name}"
+        );
+
+        let old = Connection::open(&found[0]).unwrap();
+        assert_eq!(version(&old), 1, "the copy is the database as it was");
+        let a: i64 = old
+            .query_row("SELECT a FROM t", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(a, 1);
+        assert!(
+            old.prepare("SELECT b FROM t").is_err(),
+            "the copy predates the new column"
+        );
+    }
+
+    #[test]
+    fn a_failing_migration_undoes_itself_alone_and_keeps_the_ones_before_it() {
+        let dir = TempDir::new("migrate-failure");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &[V1], &backups).unwrap();
+
+        let bad = "CREATE TABLE half (x); INSERT INTO nowhere VALUES (1);";
+        let error = migrate(&mut conn, &[V1, V2, bad], &backups).unwrap_err();
+        assert!(matches!(error, StoreError::Sqlite(_)), "{error:?}");
+        assert_eq!(version(&conn), 2, "V2 committed on its own");
+        assert!(!names(&conn, "table").contains(&"half".to_owned()));
+        assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_backups_dir_an_older_run_left_looser_is_made_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("migrate-backups-mode");
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        migrate(&mut conn, &[V1, V2], &backups).unwrap();
+        let mode = std::fs::metadata(&backups).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+}

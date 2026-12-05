@@ -1,0 +1,22 @@
+[package]
+name = "fusenet-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The fusenet settings file: parse, validate, resolve secrets, and edit it safely."
+keywords = ["usenet", "config"]
+categories = ["config"]
+
+[dependencies]
+fusenet.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,78 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags};
+use tokio::sync::Semaphore;
+
+use super::{BUSY_TIMEOUT, CACHE_SIZE, StoreError};
+
+/// A fixed set of read-only connections. A read waits for a permit in the async world, so a burst
+/// of readers queues as tasks and never as blocked threads, then runs on a blocking thread with
+/// the connection it took.
+pub(super) struct Readers {
+    permits: Arc<Semaphore>,
+    idle: Arc<Mutex<Vec<Connection>>>,
+}
+
+/// A connection out of the pool. It goes back when this drops, a panic in the read included.
+struct Checkout {
+    conn: Option<Connection>,
+    idle: Arc<Mutex<Vec<Connection>>>,
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            self.idle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(conn);
+        }
+    }
+}
+
+impl Readers {
+    pub(super) fn open(db: &Path, count: usize) -> Result<Self, StoreError> {
+        let mut conns = Vec::with_capacity(count);
+        for _ in 0..count {
+            let conn = Connection::open_with_flags(
+                db,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT))?;
+            conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
+            conns.push(conn);
+        }
+        Ok(Self {
+            permits: Arc::new(Semaphore::new(count)),
+            idle: Arc::new(Mutex::new(conns)),
+        })
+    }
+
+    /// Runs `read` on a blocking thread with a free connection.
+    pub(super) async fn read<T, F>(&self, read: F) -> Result<T, StoreError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+    {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| StoreError::Closed)?;
+        let idle = Arc::clone(&self.idle);
+        tokio::task::spawn_blocking(move || {
+            let conn = idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
+            let checkout = Checkout { conn, idle };
+            let result = match &checkout.conn {
+                Some(conn) => read(conn),
+                None => Err(StoreError::Closed),
+            };
+            drop(checkout);
+            drop(permit);
+            result
+        })
+        .await
+        .map_err(|_| StoreError::Closed)?
+    }
+}

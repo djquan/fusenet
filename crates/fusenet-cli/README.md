@@ -9,6 +9,8 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 | `fusenet download <FILE>` | Downloads the post, verifies and repairs it with PAR2, and unpacks its RAR sets into `<output>/<job name>/` |
 | `fusenet inspect <FILE>` | Prints the NZB's files, sizes, PAR2 blocks, groups and warnings. It does not connect to anything |
 | `fusenet config check` | Connects and logs in to each configured server and says what each answered. Exits 0 when every server can be used, 3 when one cannot |
+| `fusenet serve` | Runs the web server of [`fusenet-server`](../fusenet-server/README.md) until SIGTERM or SIGINT stops it. See [`fusenet serve`](#fusenet-serve) |
+| `fusenet auth set-password`, `fusenet auth rotate-key` | Change the web server's UI password or one of its API keys from a shell, and ask a running server to reload. See [`fusenet auth`](#fusenet-auth) |
 
 `-v` logs what the engine does to stderr: once for info, twice for debug, three times for trace. `--help` on any command lists its flags.
 
@@ -28,21 +30,51 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 
 `--no-unpack` and `--download-only` cannot be used together. The job name comes from the NZB's `title` meta, then from the NZB's file name without `.nzb` and without a `{{password}}`.
 
+## `fusenet serve`
+
+```text
+fusenet serve [--config FILE] [--listen ADDRESS] [-v | -vv]
+```
+
+The config file is found as for `fusenet download`, and a file that does not exist is made, with its keys and `[web] listen`. `--listen` binds that address instead of `[web] listen`, and a first run writes it into the file it makes; it is not stored in a file that exists. The server logs to stderr and to `logs/fusenet.log` in the data directory (the config file's directory, or `[web] data_dir`): info by default, debug (a line for each request) with `-v`, trace with `-vv`. Secrets are replaced by `***` in every log line. Its own `-v` is not the other commands': the CLI's logger is not started for `serve`.
+
+While no password is set it prints, on stdout and in the log, a line with the URL of `/setup` and a line `fusenet: setup token: <32 hex characters>`. SIGTERM and SIGINT stop it (8 seconds for the engine; a second signal exits at once), and SIGHUP reads the config file again.
+
+| Exit | `error` | Meaning |
+| --- | --- | --- |
+| 0 | | Stopped by SIGTERM or SIGINT |
+| 2 | `config` | The config file is invalid, or cannot be made (the message names the path and the three ways to choose another) |
+| 2 | `data_dir_in_use` | Another `fusenet serve` has the data directory; the message names its pid |
+| 7 | `listen` | The address is taken or not this machine's |
+| 7 | `io` | The database, the data directory or the log cannot be opened |
+
+## `fusenet auth`
+
+```text
+fusenet auth set-password [--config FILE]       # the password on standard input
+fusenet auth rotate-key [api|nzb|feed] [--config FILE]
+```
+
+`set-password` reads one line from standard input, or at a terminal asks twice with the echo off (it uses `stty`). The password needs 8 characters. `rotate-key` makes a new random key for the full key (`api`, the default), the NZB key or the feed key, and prints it on stdout. Both write the config file as the server's config writer does (a file that cannot be replaced puts the value in `secrets.toml`), make the file with its keys if it does not exist, and then ask a running server at `[web] listen` to reload with `POST /native/v1/reload` and the full key. With no server running they say so, and the server notices the change when it starts: every session ends. A server that answers and does not reload makes them exit 7 (`reload_refused`, `reload_failed`) after saving the change.
+
 ## Config file
 
-The default path is `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set. `--config` overrides it. An unknown key is an error, so a typo cannot turn a setting off without a word. The parser is `crates/fusenet-cli/src/config.rs`.
+The file is `--config` if given, else `$FUSENET_CONFIG`, else `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set. An unknown key is an error, so a typo cannot turn a setting off without a word. The parser is [`fusenet-config`](../fusenet-config/README.md), which `fusenet serve` reads the same file with, so a file written for the server is read here too: its `[web]`, `[downloads]`, `[[category]]`, `[[indexer]]` and `[[app]]` tables are checked and otherwise ignored. That README lists every key. These are the ones `fusenet download` uses.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `work_dir` | `$XDG_STATE_HOME/fusenet/work`, else `~/.local/state/fusenet/work` | Where jobs in progress live, one directory each. `~` means the home directory |
 | `rate_limit` | none | Download speed limit, counted in bytes read from the servers |
-| `[[server]]` | at least one, at most 16 | One table per news server |
+| `[[server]]` | at least one enabled, at most 16 | One table per news server |
+| `name` | `host` | A label. Two explicit names may not match, ignoring case |
+| `enabled` | `true` | A disabled server stays in the file and is not used. `config check` skips it and numbers the others by their place in the file |
 | `host` | required | DNS name or IP address. With TLS, also the name the certificate must match |
 | `port` | 563 with TLS, 119 without | |
 | `tls` | `true` | Implicit TLS. STARTTLS is not supported |
-| `username` | none | Needs `password` or `password_env` |
-| `password` | none | A quoted string. If the file holds one and other users can read it, fusenet warns you to `chmod 600` it |
-| `password_env` | none | The name of an environment variable that holds the password. Set `password` or `password_env`, not both |
+| `username` | none | Needs `password`, `password_env` or `password_file` |
+| `password` | none | A quoted string. If the file holds one and other users can read it, fusenet warns you to `chmod 600` it. Set one of `password`, `password_env` and `password_file`, not two |
+| `password_env` | none | The name of an environment variable that holds the password |
+| `password_file` | none | A file that holds only the password, with or without a newline at its end. A relative path is relative to the config file |
 | `connections` | 10 | Connections to open to this server. At least 1 |
 | `priority` | 0 | 0 is a primary server. A server with a higher number is asked only for articles that every server with a lower number lacks, or when those servers cannot be reached. Servers with the same number share the work |
 | `pipeline_depth` | 1 | `BODY` requests in flight per connection, 1 to 64. Raise it for a distant server |
@@ -83,7 +115,8 @@ Every failure message, with its exit code and hint, is pinned in [`tests/message
 The tests in `tests/` run the real `fusenet` binary as a child process against `fusenet-testserver`, with outputs compared by SHA-256:
 
 - `dod.rs` covers the project's nine definition-of-done items, one test or more each, with the post-processing fixtures in `fixtures/e2e/`.
-- `exit_codes.rs`, `config_check.rs`, `download.rs`, `failover.rs`, `resume.rs`, `direct.rs`, `passthrough.rs` and `inspect.rs` cover one area each. `scale.rs` runs a large synthetic post and an NZB of 200,000 segments.
+- `exit_codes.rs`, `config_check.rs`, `download.rs`, `failover.rs`, `resume.rs`, `direct.rs`, `passthrough.rs` and `inspect.rs` cover one area each.
+- `serve.rs`, `serve_auth.rs`, `serve_limits.rs` and `serve_secrets.rs` run `fusenet serve` as a child process (`tests/support/serve.rs` starts it and sends requests from a chosen source address). `serve.rs` is the first run (which also reads the engine and the categories through the SABnzbd API), the lock, the stop and the reload. `serve_auth.rs` is who gets in: key levels, the `Host` list, `local_bypass`, `external` and trusted proxies, the login and its limits, the cross-origin check and `fusenet auth`. `serve_limits.rs` is 2,000 idle sockets, 32 connections from one address, and the body limits. `serve_secrets.rs` searches every response, the log, the process output and the database for every secret, and lets only the full key read `api_key`, `nzb_key` and `feed_key`, through `get_config` and `fullstatus`. `sab_conformance.rs` sends the 28 recorded SABnzbd requests that M2 answers to a real server and compares each answer with its recording, by the harness of `crates/fusenet-server/tests/support` and the deviations in `crates/fusenet-server/tests/sab-deviations.toml`. `scale.rs` runs a large synthetic post and an NZB of 200,000 segments.
 - `soak.rs` runs ugly NZBs with seeded faults and checks that no run panics and every failure ends well. A subset runs by default. The full soak is `#[ignore]`d: `cargo test -p fusenet-cli --test soak -- --ignored --nocapture soak_full`.
 - `memory.rs` downloads gigabytes and is `#[ignore]`d.
 - `src/messages.rs` renders every failure message and compares it with `tests/messages.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change.

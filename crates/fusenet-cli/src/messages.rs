@@ -14,12 +14,13 @@ use std::time::Duration;
 use clap::Parser;
 use fusenet::nzb::{InvalidSegment, ParseError, SegmentNumber, Warning};
 use fusenet::{
-    ArchiveFormat, ConfigError, ExtractFailure, FileIndex, JobError, JobId, JobWarning,
+    ArchiveFormat, Config, ConfigError, ExtractFailure, FileIndex, JobError, JobId, JobWarning,
     RarCorruption, RarUnsupported, RepairFailure, ServerFailure, ServerId, SubmitError,
     UncoveredMissing,
 };
+use fusenet_config::{Env, Settings, parse_rate};
 
-use crate::config::{Env, load, parse_rate, start};
+use crate::config::{Loaded, load};
 use crate::exit::{self, Failure};
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/messages.txt");
@@ -71,11 +72,11 @@ fn scratch() -> PathBuf {
 }
 
 fn env() -> Env {
-    Env {
-        home: Some("/home/me".into()),
-        xdg_config_home: None,
-        xdg_state_home: None,
-    }
+    Env::fixed(Some("/home/me".into()), None, None)
+}
+
+fn homeless() -> Env {
+    Env::fixed(None, None, None)
 }
 
 /// Loads `text` as a config file and starts an engine on it, the way both commands do.
@@ -87,32 +88,17 @@ fn configure(dir: &Path, name: &str, text: &str) -> Result<(), Failure> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let loaded = load(&path, &env(), &|_| None)
-        .map_err(|error| Failure::new(exit::USAGE, "config", format!("{error:#}")))?;
-    start(loaded.config, &path).map(drop)
+    load(Some(&path), &env())?.start().map(drop)
 }
 
 fn config_cases(list: &mut List) {
     list.section("config file");
     let dir = list.scratch.join("config");
     std::fs::create_dir_all(&dir).unwrap();
-    let missing = load(&dir.join("absent.toml"), &env(), &|_| None)
-        .err()
-        .unwrap();
-    list.failure(
-        "the file does not exist",
-        &Failure::new(exit::USAGE, "config", format!("{missing:#}")),
-    );
-    let nowhere = Env {
-        home: None,
-        xdg_config_home: None,
-        xdg_state_home: None,
-    };
-    let unplaced = nowhere.default_config_path().err().unwrap();
-    list.failure(
-        "neither HOME nor XDG_CONFIG_HOME is set",
-        &Failure::new(exit::USAGE, "config", format!("{unplaced:#}")),
-    );
+    let missing = load(Some(&dir.join("absent.toml")), &env()).err().unwrap();
+    list.failure("the file does not exist", &missing);
+    let unplaced = load(None, &homeless()).err().unwrap();
+    list.failure("neither HOME nor XDG_CONFIG_HOME is set", &unplaced);
     let server = "[[server]]\nhost = \"news.example\"\n";
     let cases: &[(&str, String)] = &[
         ("not TOML", "server = [".to_owned()),
@@ -128,6 +114,14 @@ fn config_cases(list: &mut List) {
         (
             "password_env names an unset variable",
             format!("{server}username = \"u\"\npassword_env = \"FUSENET_UNSET\"\n"),
+        ),
+        (
+            "password_file names a missing file",
+            format!("{server}username = \"u\"\npassword_file = \"absent-secret\"\n"),
+        ),
+        (
+            "both password and password_file",
+            format!("{server}username = \"u\"\npassword = \"p\"\npassword_file = \"s\"\n"),
         ),
         (
             "a username without a password",
@@ -158,6 +152,20 @@ fn config_cases(list: &mut List) {
             format!("rate_limit = \"fast\"\n{server}"),
         ),
         ("no server", "work_dir = \"/w\"\n".to_owned()),
+        (
+            "every server is disabled",
+            format!("{server}enabled = false\n"),
+        ),
+        (
+            "a [web] value that is wrong",
+            format!("{server}\n[web]\nlisten = \"everywhere\"\n"),
+        ),
+        (
+            "a [[indexer]] with an id out of range",
+            format!(
+                "{server}\n[[indexer]]\nid = 1000\nname = \"i\"\nurl = \"https://i.example\"\n"
+            ),
+        ),
         ("an empty host", "[[server]]\nhost = \" \"\n".to_owned()),
         ("no connections", format!("{server}connections = 0\n")),
         ("pipeline depth 0", format!("{server}pipeline_depth = 0\n")),
@@ -186,24 +194,13 @@ fn config_cases(list: &mut List) {
             .unwrap_or_else(|| Failure::new(exit::OK, "accepted", "the config was accepted"));
         list.failure(case, &failure);
     }
-    let homeless = Env {
-        home: None,
-        xdg_config_home: None,
-        xdg_state_home: None,
-    };
     let path = dir.join("homeless.toml");
     std::fs::write(&path, "work_dir = \"~/work\"\n").unwrap();
-    let error = load(&path, &homeless, &|_| None).err().unwrap();
-    list.failure(
-        "work_dir starts with ~ and HOME is not set",
-        &Failure::new(exit::USAGE, "config", format!("{error:#}")),
-    );
+    let error = load(Some(&path), &homeless()).err().unwrap();
+    list.failure("work_dir starts with ~ and HOME is not set", &error);
     std::fs::write(&path, "[[server]]\nhost = \"h\"\n").unwrap();
-    let error = load(&path, &homeless, &|_| None).err().unwrap();
-    list.failure(
-        "no work_dir and HOME is not set",
-        &Failure::new(exit::USAGE, "config", format!("{error:#}")),
-    );
+    let error = load(Some(&path), &homeless()).err().unwrap();
+    list.failure("no work_dir and HOME is not set", &error);
     let many = (0..300).map(|_| server).collect::<String>();
     list.failure(
         "too many servers",
@@ -225,7 +222,7 @@ fn config_cases(list: &mut List) {
         )
         .unwrap();
         std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let loaded = load(&open, &env(), &|_| None).unwrap();
+        let loaded = load(Some(&open), &env()).unwrap();
         list.line(
             "warning: a password others can read",
             &format!("warning: {}", loaded.warnings.join("\nwarning: ")),
@@ -235,7 +232,14 @@ fn config_cases(list: &mut List) {
 
 /// The failure `start` reports for an error a config file cannot provoke on purpose.
 fn start_failure(error: ConfigError) -> Failure {
-    crate::config::start_error(&error, Path::new("$SCRATCH/config.toml"))
+    Loaded {
+        path: PathBuf::from("$SCRATCH/config.toml"),
+        config: Config::new(Vec::new(), "work"),
+        servers: Vec::new(),
+        tables: 0,
+        warnings: Vec::new(),
+    }
+    .start_error(&error)
 }
 
 fn usage_cases(list: &mut List) {
@@ -799,6 +803,103 @@ fn every_rar_corruption() -> Vec<RarCorruption> {
     all
 }
 
+fn serve_cases(list: &mut List) {
+    use fusenet_server::store::{LockError, StoreError};
+    use fusenet_server::{ServeError, admin};
+
+    list.section("fusenet serve");
+    let cases: Vec<(&str, ServeError)> = vec![
+        (
+            "another fusenet holds the data directory",
+            ServeError::Lock(LockError::Held {
+                dir: "/config".into(),
+                pid: Some(4242),
+            }),
+        ),
+        (
+            "another fusenet holds the data directory and has not written its pid yet",
+            ServeError::Lock(LockError::Held {
+                dir: "/config".into(),
+                pid: None,
+            }),
+        ),
+        (
+            "the config file cannot be made",
+            ServeError::CreateConfig {
+                path: "/etc/fusenet/config.toml".into(),
+                reason: "Permission denied (os error 13)".into(),
+            },
+        ),
+        (
+            "the config file is invalid",
+            ServeError::Config(
+                Settings::parse("[web]\nauth = \"external\"\nauth_header = \"Remote-User\"\n")
+                    .err()
+                    .unwrap(),
+            ),
+        ),
+        (
+            "the listen address is taken",
+            ServeError::Listen {
+                address: "0.0.0.0:7272".parse().unwrap(),
+                source: io::Error::from(io::ErrorKind::AddrInUse),
+            },
+        ),
+        (
+            "the database is from a newer fusenet",
+            ServeError::Store(StoreError::SchemaTooNew {
+                found: 9,
+                supported: 1,
+            }),
+        ),
+    ];
+    for (case, error) in &cases {
+        list.failure(case, &crate::serve::failure(error));
+    }
+
+    list.section("fusenet auth");
+    let (reload_refused, reload_failed) = (
+        fusenet_server::reload::Reloaded::Refused(401, "{\"error\":\"unauthorized\"}".into()),
+        fusenet_server::reload::Reloaded::Refused(422, "{\"reloaded\":false}".into()),
+    );
+    let changed = |reloaded| admin::Changed {
+        path: "/config/config.toml".into(),
+        created: false,
+        home: fusenet_config::SecretHome::Config,
+        reloaded,
+    };
+    for (case, reloaded) in [
+        ("the running server refuses the reload", Ok(reload_refused)),
+        (
+            "the running server cannot reload the new settings",
+            Ok(reload_failed),
+        ),
+        (
+            "the running server cannot be reached",
+            Err("connection timed out".to_owned()),
+        ),
+    ] {
+        let failure = crate::auth::report(&changed(reloaded), "the new password")
+            .err()
+            .unwrap();
+        list.failure(case, &failure);
+    }
+    for (case, error) in [
+        (
+            "the password is too short",
+            admin::AdminError::Password("the password must have at least 8 characters".into()),
+        ),
+        (
+            "the config file cannot be replaced",
+            admin::AdminError::Write(fusenet_config::WriteError::MountPoint {
+                path: "/config/config.toml".into(),
+            }),
+        ),
+    ] {
+        list.failure(case, &crate::auth::admin_failure(&error));
+    }
+}
+
 fn render() -> String {
     let mut list = List {
         text: String::new(),
@@ -811,6 +912,7 @@ fn render() -> String {
     nzb_warning_cases(&mut list);
     job_warning_cases(&mut list);
     check_cases(&mut list);
+    serve_cases(&mut list);
     list.failure("a panic", &Failure::panic());
     let _ = std::fs::remove_dir_all(&list.scratch);
     list.finish()

@@ -1,0 +1,171 @@
+# fusenet-config
+
+The one settings file of fusenet, read by `fusenet download` and `fusenet serve` alike. It parses and checks the TOML into a typed `Settings`, resolves the secrets the file names (inline, from an environment variable, from a file, or from `secrets.toml`), builds the engine's `Config` from it, and changes the file safely: comments and order survive, and a change that someone else's edit would lose is refused. It owns no download logic and no HTTP.
+
+## Entry points
+
+| Item | Role |
+| --- | --- |
+| `Settings::parse(&str) -> Result<Settings, ConfigError>` | Parses and checks text. Reads no file and no environment. An unknown key is an error |
+| `Settings` | `work_dir`, `rate_limit`, `servers`, `web`, `downloads`, `categories`, `indexers`, `apps`. Every table but `[[server]]` is optional |
+| `Env` | Where the file is and what `~` means: `Env::from_process()`, or `Env::fixed(..)` for a test. `Env::config_path(flag)` is the path rule: `--config`, then `FUSENET_CONFIG`, then `$XDG_CONFIG_HOME/fusenet/config.toml`, then `~/.config/fusenet/config.toml` |
+| `ConfigFile::open(path, env)` | Reads the file and `<data_dir>/secrets.toml`, checks them, and remembers what it read |
+| `ConfigFile::engine_config()` | The engine's `Config` from the enabled servers, with passwords read and CA files loaded, and which `[[server]]` each engine server is |
+| `ConfigFile::work_dir()` | Where jobs in progress live, as the engine would use it: `work_dir` with `~` expanded, else the default under the state directory. Works before any server exists |
+| `ConfigFile::web_secret(WebSecret)` | A `[web]` key: `config.toml` first, then its `_env` or `_file` source, then `secrets.toml` |
+| `ConfigFile::secret(at, key, source)` | A server, indexer or app secret. A source that gives nothing is an error here |
+| `ConfigFile::edit(\|doc\| ..)` | Changes the file through a `toml_edit` document. The result goes through `Settings::parse` before anything is written |
+| `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the three keys fusenet generates |
+| `ConfigFile::create(path, env, text)` | Makes a missing file for a first run, with mode 0600 in a 0700 directory |
+| `ConfigFile::reload()` | Reads both files again. Until then a file that changed on disk refuses every write |
+| `generate_key()` | 32 hexadecimal characters from the system's random source |
+| `parse_rate`, `parse_size`, `parse_duration` | `50MB/s`, `10GB`, `15s` |
+| `Secret`, `MASK` | A secret whose `Debug` prints `**********` |
+
+## The file
+
+Every key is optional unless it says required. `x`, `x_env` and `x_file` are one secret key written three ways: at most one may be set. A `_file` holds only the value, and a trailing newline is dropped. An empty string leaves an optional key unset. A relative path is relative to the config file, except `work_dir`, which is relative to the working directory as it always was. `~` means the home directory in every path.
+
+| Key | Default | Meaning and checks |
+| --- | --- | --- |
+| `work_dir` | `$XDG_STATE_HOME/fusenet/work`, else `~/.local/state/fusenet/work` | Where jobs in progress live |
+| `rate_limit` | none | Speed cap, like `50MB/s`. A lowercase `b` means bits and is refused with the rate in bytes |
+| `[[server]]` | none | One table per news server, at most 16 enabled |
+| `name` | `host` | A label. Two explicit names may not match, ignoring case |
+| `enabled` | `true` | A disabled server stays in the file and is never used |
+| `host` | required | Not empty |
+| `port` | 563 with TLS, 119 without | |
+| `tls` | `true` | Implicit TLS |
+| `username` | none | Needs one of `password`, `password_env`, `password_file`, and the other way round |
+| `password`, `password_env`, `password_file` | none | The login's password. Not a control character |
+| `connections` | 10 | At least 1 |
+| `priority` | 0 | |
+| `pipeline_depth` | 1 | 1 to 64 |
+| `ca_file` | the platform's roots | Needs `tls = true` |
+| `[web]` | | |
+| `listen` | the server's choice | `host:port` as an address, not a name, with a port other than 0 |
+| `url_base` | root | `/fusenet`: no `/` at the end, and its first segment is not one `RESERVED_URL_BASES` lists, nor a number |
+| `public_url` | none | `http` or `https`, no user name, query or fragment |
+| `data_dir` | the config file's directory | The database, stored NZBs and `secrets.toml` |
+| `api_key`, `nzb_key`, `feed_key`, `prowlarr_api_key`, `password_hash` (each with `_env` and `_file`) | generated for the first three | `password_hash` must look like `pbkdf2-sha256$600000$<salt>$<hash>` |
+| `auth` | `required` | `required`, `local_bypass` or `external`. `external` needs `auth_header` and `trusted_proxies` |
+| `local_networks`, `trusted_proxies` | empty | Addresses or ranges like `192.168.1.0/24`, parsed over `std::net` |
+| `auth_header` | none | A header name like `Remote-User` |
+| `allowed_hosts` | empty | Names, or `*.suffix`. Never "no check" |
+| `[downloads]` | | |
+| `complete_dir`, `watch_dir`, `scripts_dir` | none | |
+| `download_free` | none | A size like `10GB` |
+| `bandwidth_max` | none | A rate |
+| `default_pp` | 3 | 0 to 3 |
+| `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
+| `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
+| `history_retention` | `all` | `all`, `days:N` or `number:N` |
+| `local_roots` | empty | Absolute paths |
+| `addurl_allowed_hosts` | empty | Names, as `allowed_hosts` |
+| `[[category]]` | none | |
+| `name` | required | 1 to 64 characters, no `/`, `\`, control character or space at either end. Unique, ignoring case. `*` is the default category |
+| `dir` | the name, or empty for `*` | Relative folder names with no `.` or `..`, or an absolute path |
+| `pp`, `priority`, `script`, `newznab` | inherit, `default`, none, empty | `pp` 0 to 3. `script` is a file name. `newznab` numbers are 1000 to 999999 |
+| `[[indexer]]` | none | |
+| `id` | required | 1 to 999, unique |
+| `name`, `url` | required | `url` is `http` or `https` with no query |
+| `api_path` | `/api` | |
+| `api_key` (and `_env`, `_file`) | none | |
+| `enabled`, `allow_private` | `true`, `false` | |
+| `priority` | 25 | 1 to 50 |
+| `query_limit`, `grab_limit` | none (unlimited) | At least 1, per `limits_unit` (`day` or `hour`) |
+| `timeout` | `15s` | At most `10m` |
+| `additional_parameters` | empty | No spaces |
+| `download` | `proxy` | `proxy` or `redirect` |
+| `[[app]]` | none | |
+| `name`, `kind`, `url`, `fusenet_url`, `category` | required | `kind` is `sonarr`, `radarr` or `lidarr`. `name` is unique, ignoring case |
+| `api_key` (and `_env`, `_file`), `sync` | none, `full` | `sync` is `full` or `off` |
+
+## Example
+
+```rust
+use fusenet_config::{AuthMode, Settings};
+
+fn main() -> Result<(), fusenet_config::ConfigError> {
+    let settings = Settings::parse(
+        r#"
+[[server]]
+host = "news.example.com"
+username = "me"
+password_env = "NEWS_PASSWORD"
+
+[web]
+listen = "0.0.0.0:7272"
+auth = "local_bypass"
+local_networks = ["192.168.1.0/24"]
+"#,
+    )?;
+    assert_eq!(settings.servers[0].port, 563);
+    assert_eq!(settings.web.auth, AuthMode::LocalBypass);
+    let lan = "192.168.1.40".parse().unwrap();
+    assert!(settings.web.local_networks[0].contains(lan));
+
+    let error = Settings::parse("[web]\nlisten = \"everywhere\"\n").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "invalid config: in [web], listen: `everywhere` is not an address with a port like 0.0.0.0:7272"
+    );
+    Ok(())
+}
+```
+
+A file edit keeps the comments and refuses what would make the file invalid:
+
+```rust
+use fusenet_config::{ConfigFile, Env, WebSecret, toml_edit};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = std::env::temp_dir().join(format!("fusenet-config-readme-{}", std::process::id()));
+    let path = dir.join("config.toml");
+    let env = Env::fixed(Some(dir.clone()), None, None);
+    let mut file = ConfigFile::create(&path, env, "# mine\n[web]\nlisten = \"0.0.0.0:7272\"\n")?;
+
+    assert_eq!(file.ensure_keys()?.len(), 3);
+    assert_eq!(file.web_secret(WebSecret::ApiKey)?.unwrap().expose().len(), 32);
+
+    file.edit(|document| {
+        document["web"]["auth"] = toml_edit::value("local_bypass");
+    })?;
+    assert!(std::fs::read_to_string(&path)?.starts_with("# mine\n[web]\n"));
+
+    let refused = file.edit(|document| {
+        document["web"]["listen"] = toml_edit::value("everywhere");
+    });
+    assert!(refused.is_err());
+
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+```
+
+Both examples run as doctests (`cargo test -p fusenet-config --doc`).
+
+## The writer
+
+`ConfigFile` is one writer's view of the file, and the server gives it to one task. Each change:
+
+1. Builds the new text with `toml_edit` from the text last read, and parses it with `Settings::parse`. Text that does not parse is refused and nothing is touched.
+2. Follows symlinks to the real file and writes a temp file beside it, created with `create_new` (which refuses to follow a planted symlink) and a random name, with mode 0600 or the old mode masked with 0600, and the old owner (`fchown`).
+3. Writes, fsyncs, and checks the real file is still what was read: `(inode, size, mtime_ns, SHA-256)`. A file that changed is refused until `reload`.
+4. Renames over the file and fsyncs the directory.
+
+A directory this process cannot write in, or a file that is a mount point (a single-file bind mount answers `EBUSY` to a rename), is refused with a message. There is no in-place fallback. A generated key or a password hash for such a file goes to `<data_dir>/secrets.toml` instead, written by the same steps, unless `config.toml` itself holds the value: a value kept anywhere else would be hidden by it, so that change is refused.
+
+## Tests
+
+- `tests/settings.rs` parses the plan's example from `docs/web-server/plan.md` itself, the files `fusenet download` read before `[web]` existed, and every refusal with the message it must give.
+- `tests/file.rs` covers the path rule, the order secrets are read in, the engine's config and its errors.
+- `tests/writer.rs` has one test for each row of the writer's rules (HP22 of `docs/web-server/plan.md`), on real files in real directories: symlinks, modes, the owner (as root only), concurrent edits, read-only directories, first-run creation, and the keys.
+- The tests that need a directory to refuse a write do nothing when run as root, who is not refused.
+
+## Safety
+
+- A secret's `Debug` prints `**********`, and so does everything that holds one: `Settings`, `ConfigFile`, `SecretSource`. An error that quotes a value never quotes a secret.
+- The file and `secrets.toml` are read with a 16 MiB limit.
+- A change made by someone else after the last check and before the rename is still lost. The window is the few microseconds between them, and no lock closes it, because an editor would not honour a lock.
+- Only Unix keeps the mode and owner of the file. Elsewhere the file is still replaced atomically, with the platform's default mode.

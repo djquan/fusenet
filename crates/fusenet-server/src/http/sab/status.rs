@@ -1,0 +1,281 @@
+//! `fullstatus`: the queue header's fields that do not depend on a job, the settings, and what the
+//! server measured, which the caller passes in.
+
+use std::time::Duration;
+
+use fusenet_config::Settings;
+use serde::Serialize;
+
+use super::access::reveals_secrets;
+use super::format::{age, gib2, units};
+use super::reply::SabAnswer;
+use super::{Facts, VERSION};
+use crate::http::key::KeyLevel;
+
+/// Free and total bytes of a directory's disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub free: u64,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarningKind {
+    Warning,
+    Error,
+}
+
+impl WarningKind {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Warning => "WARNING",
+            Self::Error => "ERROR",
+        }
+    }
+}
+
+/// One entry of the System page's warnings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    pub kind: WarningKind,
+    pub text: String,
+    /// Seconds since the epoch.
+    pub time: i64,
+    /// What raised it.
+    pub origin: String,
+}
+
+/// What `fullstatus` reports that no setting says, measured by the caller so that this module
+/// stays pure.
+#[derive(Debug, Clone, Default)]
+pub struct StatusInput {
+    pub uptime: Duration,
+    pub pid: u32,
+    /// The user's pause.
+    pub paused: bool,
+    /// The disk of the work directory.
+    pub download_disk: DiskSpace,
+    /// The disk of the complete directory.
+    pub complete_disk: DiskSpace,
+    pub warnings: Vec<Warning>,
+}
+
+#[derive(Serialize)]
+struct WarningEntry {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    text: String,
+    time: i64,
+    origin: String,
+}
+
+/// The fields `skip_dashboard` leaves out. SABnzbd probes addresses and DNS for them; fusenet
+/// does not, so the two that are text are empty and the rest are null.
+#[derive(Serialize)]
+struct Dashboard {
+    active_socks5_proxy: Option<&'static str>,
+    localipv4: &'static str,
+    publicipv4: Option<&'static str>,
+    ipv6: &'static str,
+    dnslookup: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct ServerStatus {
+    servername: String,
+    serveractive: bool,
+    serveractiveconn: u32,
+    servertotalconn: u16,
+    /// What each connection is fetching. Empty until the live snapshot exists.
+    serverconnections: Vec<serde_json::Value>,
+    serverssl: u8,
+    serversslinfo: &'static str,
+    serveripaddress: Option<&'static str>,
+    servercanonname: Option<&'static str>,
+    serverwarning: &'static str,
+    servererror: &'static str,
+    serverpriority: u8,
+    serveroptional: u8,
+    serverbps: &'static str,
+}
+
+#[derive(Serialize)]
+struct FullStatus {
+    uptime: String,
+    color_scheme: &'static str,
+    confighelpuri: &'static str,
+    pid: u32,
+    active_lang: &'static str,
+    rtl: bool,
+    my_lcldata: String,
+    my_home: String,
+    webdir: &'static str,
+    url_base: String,
+    windows: bool,
+    macos: bool,
+    power_options: bool,
+    pp_pause_event: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apikey: Option<String>,
+    new_release: Option<&'static str>,
+    new_rel_url: Option<&'static str>,
+    version: &'static str,
+    paused: bool,
+    pause_int: &'static str,
+    paused_all: bool,
+    diskspace1: String,
+    diskspace2: String,
+    diskspace1_norm: String,
+    diskspace2_norm: String,
+    diskspacetotal1: String,
+    diskspacetotal2: String,
+    speedlimit: String,
+    speedlimit_abs: String,
+    have_warnings: String,
+    finishaction: Option<&'static str>,
+    quota: &'static str,
+    have_quota: bool,
+    left_quota: &'static str,
+    cache_art: &'static str,
+    cache_size: &'static str,
+    logfile: &'static str,
+    weblogfile: Option<&'static str>,
+    loglevel: &'static str,
+    folders: Vec<String>,
+    configfn: String,
+    warnings: Vec<WarningEntry>,
+    delayed_assembler: u64,
+    loadavg: &'static str,
+    pystone: u64,
+    downloaddir: String,
+    downloaddirspeed: u64,
+    completedir: String,
+    completedirspeed: u64,
+    internetbandwidth: u64,
+    #[serde(flatten)]
+    dashboard: Option<Dashboard>,
+    servers: Vec<ServerStatus>,
+}
+
+#[derive(Serialize)]
+struct StatusReply {
+    status: FullStatus,
+}
+
+/// `speedlimit` is a percent of `bandwidth_max` and `speedlimit_abs` bytes a second, both text.
+/// `rate_limit` is an absolute cap, so its percent is its share of `bandwidth_max` (at least 1,
+/// at most 100), or 100 where there is no `bandwidth_max` to take a share of. Without a cap the
+/// percent is 100 and the absolute limit 0, as in SABnzbd.
+fn speed_limit(settings: &Settings) -> (String, String) {
+    let Some(rate) = settings.rate_limit else {
+        return ("100".to_owned(), "0".to_owned());
+    };
+    let limit = u128::from(rate.bytes_per_second());
+    let percent = match settings.downloads.bandwidth_max {
+        Some(max) => {
+            let max = u128::from(max.bytes_per_second());
+            ((limit * 100 + max / 2) / max).clamp(1, 100)
+        }
+        None => 100,
+    };
+    (percent.to_string(), limit.to_string())
+}
+
+/// `mode=fullstatus`. `level` is the credential of the request: only the full key reads the API
+/// key. `skip_dashboard` leaves out the five fields SABnzbd fills with address probes.
+pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: bool) -> SabAnswer {
+    let settings = facts.settings;
+    let live = facts.status;
+    let (speedlimit, speedlimit_abs) = speed_limit(settings);
+    let data_dir = facts.data_dir.to_string_lossy().into_owned();
+    let servers = settings
+        .servers
+        .iter()
+        .map(|server| ServerStatus {
+            servername: server.name.clone(),
+            serveractive: server.enabled,
+            serveractiveconn: 0,
+            servertotalconn: server.connections,
+            serverconnections: Vec::new(),
+            serverssl: u8::from(server.tls),
+            serversslinfo: "",
+            serveripaddress: None,
+            servercanonname: None,
+            serverwarning: "",
+            servererror: "",
+            serverpriority: server.priority,
+            serveroptional: 0,
+            serverbps: "0",
+        })
+        .collect();
+    let status = FullStatus {
+        uptime: age(live.uptime.as_secs()),
+        color_scheme: "Auto",
+        confighelpuri: "",
+        pid: live.pid,
+        active_lang: "en",
+        rtl: false,
+        my_lcldata: data_dir.clone(),
+        my_home: data_dir,
+        webdir: "",
+        url_base: settings.web.url_base.as_str().to_owned(),
+        windows: cfg!(windows),
+        macos: cfg!(target_os = "macos"),
+        power_options: false,
+        pp_pause_event: false,
+        apikey: reveals_secrets(level).then(|| facts.api_key.to_owned()),
+        new_release: None,
+        new_rel_url: None,
+        version: VERSION,
+        paused: live.paused,
+        pause_int: "0",
+        paused_all: false,
+        diskspace1: gib2(live.download_disk.free),
+        diskspace2: gib2(live.complete_disk.free),
+        diskspace1_norm: units(live.download_disk.free),
+        diskspace2_norm: units(live.complete_disk.free),
+        diskspacetotal1: gib2(live.download_disk.total),
+        diskspacetotal2: gib2(live.complete_disk.total),
+        speedlimit,
+        speedlimit_abs,
+        have_warnings: live.warnings.len().to_string(),
+        finishaction: None,
+        quota: "0 B",
+        have_quota: false,
+        left_quota: "0 B",
+        cache_art: "0",
+        cache_size: "0 B",
+        logfile: "",
+        weblogfile: None,
+        loglevel: "1",
+        folders: Vec::new(),
+        configfn: facts.config_file.to_string_lossy().into_owned(),
+        warnings: live
+            .warnings
+            .iter()
+            .map(|warning| WarningEntry {
+                kind: warning.kind.text(),
+                text: warning.text.clone(),
+                time: warning.time,
+                origin: warning.origin.clone(),
+            })
+            .collect(),
+        delayed_assembler: 0,
+        loadavg: "",
+        pystone: 0,
+        downloaddir: facts.work_dir.to_string_lossy().into_owned(),
+        downloaddirspeed: 0,
+        completedir: facts.complete_dir.to_string_lossy().into_owned(),
+        completedirspeed: 0,
+        internetbandwidth: 0,
+        dashboard: (!skip_dashboard).then_some(Dashboard {
+            active_socks5_proxy: None,
+            localipv4: "",
+            publicipv4: None,
+            ipv6: "",
+            dnslookup: None,
+        }),
+        servers,
+    };
+    SabAnswer::json(&StatusReply { status })
+}

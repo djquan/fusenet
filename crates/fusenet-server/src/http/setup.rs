@@ -1,0 +1,575 @@
+//! `/setup`: the first-run page (HP8, "First run"). While no password is set it is the only way in
+//! to the UI, and the setup token printed at start is the only thing that lets it set one.
+//!
+//! The page takes the token, a password, one news server (which it can test first) and the two
+//! folders. Saving writes them through the config writer, which builds the engine without a
+//! restart, and signs the user in.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Response, StatusCode};
+use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode};
+use fusenet_config::toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+use fusenet_config::{Secret, WebSecret, WriteError};
+use sha2::{Digest, Sha256};
+
+use super::auth::{ct_eq, password, session};
+use super::ctx::{Ctx, field};
+use super::pages::{self, SetupForm};
+use super::reply;
+use crate::app::AppState;
+use crate::domain::Timestamp;
+use crate::settings::default_folders;
+use crate::store::MetaKey;
+
+/// How long the page's Test waits for a news server.
+const TEST_TIME: Duration = Duration::from_secs(20);
+
+/// The hash of a setup token, as `meta.setup_token_hash` holds it.
+pub fn token_hash(token: &str) -> [u8; 32] {
+    Sha256::digest(token.trim().as_bytes()).into()
+}
+
+/// A new setup token: 128 random bits as 32 hex characters.
+pub fn new_token() -> std::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(password::hex(&bytes))
+}
+
+/// What the form asks for, read and checked. A form with `errors` is not to be saved.
+struct Submitted {
+    form: SetupForm,
+    errors: Vec<String>,
+    password: String,
+    server: Option<NewServer>,
+    work_dir: PathBuf,
+    complete_dir: PathBuf,
+}
+
+struct NewServer {
+    host: String,
+    port: u16,
+    tls: bool,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+pub async fn handle(mut ctx: Ctx) -> Response<Body> {
+    if ctx.snap.password_set() {
+        return reply::redirect(&ctx.at("/"));
+    }
+    if let Some(refused) = ctx.refuse_host() {
+        return refused;
+    }
+    let (work, complete) = default_folders(&ctx.app.startup().data_dir);
+    let action = ctx.at("/setup");
+    if !ctx.is_post() {
+        let form = SetupForm {
+            server_port: "563".into(),
+            server_tls: true,
+            work_dir: work.display().to_string(),
+            complete_dir: complete.display().to_string(),
+            ..SetupForm::default()
+        };
+        return reply::html(StatusCode::OK, pages::setup(&action, &[], None, &form));
+    }
+    if !ctx.same_origin() {
+        return Ctx::refuse_origin();
+    }
+    if let Err(wait) = ctx.app.login_allowed(ctx.client.ip) {
+        return Ctx::too_many(wait);
+    }
+    let fields = match ctx.form().await {
+        Ok(fields) => fields,
+        Err(response) => return response,
+    };
+    if !token_is_right(&ctx.app, field(&fields, "setup_token")).await {
+        ctx.app
+            .login_failed(ctx.client.ip, "a wrong setup token was tried");
+        let form = form_of(&fields);
+        let errors = [
+            "That is not the setup token. It is the 32 characters fusenet printed when it started."
+                .to_owned(),
+        ];
+        return reply::html(
+            StatusCode::FORBIDDEN,
+            pages::setup(&action, &errors, None, &form),
+        );
+    }
+    let submitted = read(&fields);
+    if !submitted.errors.is_empty() {
+        return reply::html(
+            StatusCode::BAD_REQUEST,
+            pages::setup(&action, &submitted.errors, None, &submitted.form),
+        );
+    }
+    if field(&fields, "action") == "test" {
+        let found = test_server(submitted.server.as_ref()).await;
+        return reply::html(
+            StatusCode::OK,
+            pages::setup(&action, &[], Some(&found), &submitted.form),
+        );
+    }
+    save(ctx, submitted, &action).await
+}
+
+async fn token_is_right(app: &AppState, offered: &str) -> bool {
+    let Ok(Some(stored)) = app.store().meta(MetaKey::SetupTokenHash).await else {
+        return false;
+    };
+    ct_eq(&token_hash(offered), &stored)
+}
+
+fn form_of(fields: &[(String, String)]) -> SetupForm {
+    SetupForm {
+        server_host: field(fields, "server_host").trim().to_owned(),
+        server_port: field(fields, "server_port").trim().to_owned(),
+        server_tls: field(fields, "server_tls") == "on",
+        server_username: field(fields, "server_username").to_owned(),
+        work_dir: field(fields, "work_dir").trim().to_owned(),
+        complete_dir: field(fields, "complete_dir").trim().to_owned(),
+    }
+}
+
+/// Reads and checks the fields.
+fn read(fields: &[(String, String)]) -> Submitted {
+    let form = form_of(fields);
+    let mut errors = Vec::new();
+    let new_password = field(fields, "password");
+    if let Err(message) = password::check_new(new_password) {
+        errors.push(message);
+    } else if new_password != field(fields, "confirm") {
+        errors.push("The two passwords are not the same.".to_owned());
+    }
+    let server = if form.server_host.is_empty() {
+        None
+    } else {
+        match server_of(&form, field(fields, "server_password")) {
+            Ok(server) => Some(server),
+            Err(message) => {
+                errors.push(message);
+                None
+            }
+        }
+    };
+    let folder = |text: &str, what: &str, errors: &mut Vec<String>| {
+        if text.is_empty() {
+            errors.push(format!("Choose a folder for {what}."));
+            return PathBuf::new();
+        }
+        std::path::absolute(text).unwrap_or_else(|_| PathBuf::from(text))
+    };
+    let work_dir = folder(&form.work_dir, "downloads in progress", &mut errors);
+    let complete_dir = folder(&form.complete_dir, "finished downloads", &mut errors);
+    Submitted {
+        password: new_password.to_owned(),
+        server,
+        work_dir,
+        complete_dir,
+        form,
+        errors,
+    }
+}
+
+fn server_of(form: &SetupForm, password: &str) -> Result<NewServer, String> {
+    if form
+        .server_host
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("The news server's host is not a name or an address.".to_owned());
+    }
+    let port = if form.server_port.is_empty() {
+        if form.server_tls { 563 } else { 119 }
+    } else {
+        form.server_port
+            .parse::<u16>()
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("The news server's port is not a number from 1 to 65535.")?
+    };
+    let username = Some(form.server_username.clone()).filter(|name| !name.is_empty());
+    let password = Some(password.to_owned()).filter(|password| !password.is_empty());
+    if username.is_some() != password.is_some() {
+        return Err("Give the news server's user name and password, or neither.".to_owned());
+    }
+    if username
+        .iter()
+        .chain(&password)
+        .any(|text| text.chars().any(char::is_control))
+    {
+        return Err(
+            "The news server's user name and password cannot hold a control character.".to_owned(),
+        );
+    }
+    Ok(NewServer {
+        host: form.server_host.clone(),
+        port,
+        tls: form.server_tls,
+        username,
+        password,
+    })
+}
+
+/// Connects and logs in to the server, as a job's connections would, and says what happened.
+async fn test_server(server: Option<&NewServer>) -> String {
+    let Some(server) = server else {
+        return "No news server to test: fill in its host first.".to_owned();
+    };
+    let mut config = ServerConfig::new(&server.host, server.port);
+    config.tls = if server.tls {
+        TlsMode::Implicit
+    } else {
+        TlsMode::None
+    };
+    config.credentials = match (&server.username, &server.password) {
+        (Some(user), Some(password)) => Some(Credentials::new(user, password)),
+        _ => None,
+    };
+    config.max_connections = 1;
+    let engine = match Engine::new(Config::new(vec![config], std::env::temp_dir())) {
+        Ok(engine) => engine,
+        Err(error) => return format!("The news server cannot be used: {error}"),
+    };
+    let checks = tokio::time::timeout(TEST_TIME, engine.check_servers()).await;
+    engine.shutdown().await;
+    match checks {
+        Ok(checks) => match checks.first().map(|check| &check.outcome) {
+            Some(Ok(())) => format!(
+                "{}:{} accepted the connection and the login.",
+                server.host, server.port
+            ),
+            Some(Err(failure)) => {
+                format!("{}:{} did not work: {failure}", server.host, server.port)
+            }
+            None => "The test did not report.".to_owned(),
+        },
+        Err(_) => format!(
+            "{}:{} did not answer in {} seconds.",
+            server.host,
+            server.port,
+            TEST_TIME.as_secs()
+        ),
+    }
+}
+
+async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {
+    let Submitted {
+        form,
+        errors: _,
+        password: new_password,
+        server,
+        work_dir,
+        complete_dir,
+    } = submitted;
+    let problem = |errors: Vec<String>, status| {
+        reply::html(status, pages::setup(action, &errors, None, &form))
+    };
+    let (work, complete) = (work_dir.clone(), complete_dir.clone());
+    let made = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&work)
+            .map_err(|error| format!("Cannot make {}: {error}", work.display()))?;
+        std::fs::create_dir_all(&complete)
+            .map_err(|error| format!("Cannot make {}: {error}", complete.display()))
+    })
+    .await;
+    match made {
+        Ok(Ok(())) => {}
+        Ok(Err(message)) => return problem(vec![message], StatusCode::BAD_REQUEST),
+        Err(_) => {
+            return problem(
+                vec!["The folders could not be made.".to_owned()],
+                StatusCode::INTERNAL_SERVER_ERROR,
+            );
+        }
+    }
+    let hash = match ctx.app.hasher().hash(new_password).await {
+        Ok(hash) => hash,
+        Err(error) => {
+            tracing::error!(%error, "could not hash the password");
+            return problem(
+                vec!["The password could not be hashed.".to_owned()],
+                StatusCode::INTERNAL_SERVER_ERROR,
+            );
+        }
+    };
+    let written = ctx
+        .app
+        .writer()
+        .run(move |file| {
+            // A settings file that cannot be replaced (a read-only directory, a single file
+            // mounted into a container) still lets the password in: the hash goes to
+            // secrets.toml. The server and the folders then have to be written by hand.
+            let unsaved = match file
+                .edit(|document| apply(document, server.as_ref(), &work_dir, &complete_dir))
+            {
+                Ok(()) => None,
+                Err(
+                    error @ (WriteError::DirNotWritable { .. } | WriteError::MountPoint { .. }),
+                ) => Some(error.to_string()),
+                Err(error) => return Err(error),
+            };
+            file.store_secrets(vec![(WebSecret::PasswordHash, Secret::new(hash))])?;
+            Ok(unsaved)
+        })
+        .await;
+    match written {
+        Ok(None) => {}
+        Ok(Some(reason)) => {
+            let text = format!("setup saved the password only: {reason}");
+            tracing::warn!("{text}");
+            if let Err(error) = ctx
+                .app
+                .store()
+                .add_warning(Timestamp::now(), "setup", &text)
+                .await
+            {
+                tracing::warn!(%error, "could not write a warning row");
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "setup could not save the settings");
+            return problem(
+                vec![format!("The settings could not be saved: {error}")],
+                StatusCode::INTERNAL_SERVER_ERROR,
+            );
+        }
+    }
+    if let Err(error) = ctx.app.store().delete_meta(MetaKey::SetupTokenHash).await {
+        tracing::warn!(%error, "could not delete the setup token's hash");
+    }
+    tracing::info!("setup is done: the password is set");
+    match ctx.app.begin_session().await {
+        Ok(token) => reply::with_cookie(
+            reply::redirect(&ctx.at("/")),
+            &session::set_cookie(&token, ctx.cookie_path(), ctx.secure()),
+        ),
+        Err(_) => reply::redirect(&ctx.at("/login")),
+    }
+}
+
+/// Writes the setup's choices into the settings document: the two folders, and the news server.
+/// A server on the same host and port as one in the file is updated rather than added again, so
+/// saving twice leaves one.
+fn apply(
+    document: &mut DocumentMut,
+    server: Option<&NewServer>,
+    work_dir: &Path,
+    complete_dir: &Path,
+) {
+    document["work_dir"] = value(work_dir.display().to_string());
+    let downloads = document
+        .entry("downloads")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if let Some(downloads) = downloads.as_table_like_mut() {
+        downloads.insert("complete_dir", value(complete_dir.display().to_string()));
+    }
+    let Some(server) = server else {
+        return;
+    };
+    let servers = document
+        .entry("server")
+        .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
+    let Some(servers) = servers.as_array_of_tables_mut() else {
+        return;
+    };
+    let same = |table: &Table| {
+        table.get("host").and_then(Item::as_str) == Some(server.host.as_str())
+            && table
+                .get("port")
+                .and_then(Item::as_integer)
+                .is_none_or(|port| port == i64::from(server.port))
+    };
+    let position = (0..servers.len()).find(|n| servers.get(*n).is_some_and(same));
+    let mut table = position
+        .and_then(|n| servers.get(n).cloned())
+        .unwrap_or_default();
+    table["host"] = value(server.host.as_str());
+    table["port"] = value(i64::from(server.port));
+    table["tls"] = value(server.tls);
+    table.remove("username");
+    table.remove("password");
+    table.remove("password_env");
+    table.remove("password_file");
+    if let (Some(user), Some(password)) = (&server.username, &server.password) {
+        table["username"] = value(user.as_str());
+        table["password"] = value(password.as_str());
+    }
+    match position {
+        Some(n) => {
+            if let Some(slot) = servers.get_mut(n) {
+                *slot = table;
+            }
+        }
+        None => servers.push(table),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_config::Settings;
+
+    use super::*;
+
+    fn fields(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn good() -> Vec<(&'static str, &'static str)> {
+        vec![
+            ("password", "long enough"),
+            ("confirm", "long enough"),
+            ("server_host", "news.example.com"),
+            ("server_port", "563"),
+            ("server_tls", "on"),
+            ("server_username", "u"),
+            ("server_password", "p"),
+            ("work_dir", "/data/incomplete"),
+            ("complete_dir", "/data/complete"),
+        ]
+    }
+
+    fn problems(pairs: &[(&str, &str)]) -> Vec<String> {
+        read(&fields(pairs)).errors
+    }
+
+    fn with(change: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+        let mut pairs = good();
+        for (key, value) in change {
+            pairs.retain(|(k, _)| k != key);
+            pairs.push((key, value));
+        }
+        pairs
+    }
+
+    #[test]
+    fn a_complete_form_is_read_as_given_with_the_port_a_number() {
+        let submitted = read(&fields(&good()));
+        assert_eq!(submitted.errors, Vec::<String>::new());
+        let server = submitted.server.unwrap();
+        assert_eq!(
+            (server.host.as_str(), server.port, server.tls),
+            ("news.example.com", 563, true)
+        );
+        assert_eq!(server.username.as_deref(), Some("u"));
+        assert_eq!(submitted.work_dir, PathBuf::from("/data/incomplete"));
+        assert_eq!(submitted.password, "long enough");
+    }
+
+    #[test]
+    fn a_form_with_no_server_host_saves_no_server() {
+        let submitted = read(&fields(&with(&[("server_host", "")])));
+        assert!(submitted.errors.is_empty());
+        assert!(submitted.server.is_none());
+    }
+
+    #[test]
+    fn the_port_defaults_to_the_one_the_tls_choice_implies() {
+        let tls = read(&fields(&with(&[("server_port", "")])));
+        assert_eq!(tls.server.unwrap().port, 563);
+        let mut plain = with(&[("server_port", "")]);
+        plain.retain(|(k, _)| *k != "server_tls");
+        let plain = read(&fields(&plain));
+        assert_eq!(plain.server.unwrap().port, 119);
+    }
+
+    #[test]
+    fn each_mistake_in_the_form_is_named() {
+        for (change, expected) in [
+            (
+                vec![("password", "short"), ("confirm", "short")],
+                "at least 8",
+            ),
+            (vec![("confirm", "different one")], "not the same"),
+            (vec![("server_port", "0")], "port"),
+            (vec![("server_port", "70000")], "port"),
+            (vec![("server_port", "abc")], "port"),
+            (vec![("server_password", "")], "or neither"),
+            (vec![("server_username", "")], "or neither"),
+            (vec![("server_host", "has space.com")], "host"),
+            (vec![("work_dir", "")], "downloads in progress"),
+            (vec![("complete_dir", "")], "finished downloads"),
+        ] {
+            let found = problems(&with(&change));
+            assert!(
+                found.iter().any(|message| message.contains(expected)),
+                "{change:?}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_form_comes_back_with_what_was_typed_except_the_passwords() {
+        let form = read(&fields(&with(&[("confirm", "nope")]))).form;
+        assert_eq!(form.server_host, "news.example.com");
+        assert_eq!(form.work_dir, "/data/incomplete");
+        assert!(form.server_tls);
+    }
+
+    fn applied(text: &str, server: Option<&NewServer>) -> Settings {
+        let mut document: DocumentMut = text.parse().unwrap();
+        apply(&mut document, server, Path::new("/w"), Path::new("/c"));
+        Settings::parse(&document.to_string()).unwrap()
+    }
+
+    fn server(host: &str, port: u16) -> NewServer {
+        NewServer {
+            host: host.into(),
+            port,
+            tls: true,
+            username: Some("u".into()),
+            password: Some("p".into()),
+        }
+    }
+
+    #[test]
+    fn the_folders_and_the_server_go_where_fusenet_download_reads_them() {
+        let settings = applied(
+            "[web]\nlisten = \"0.0.0.0:7272\"\n",
+            Some(&server("news.example.com", 563)),
+        );
+        assert_eq!(settings.work_dir, Some(PathBuf::from("/w")));
+        assert_eq!(settings.downloads.complete_dir, Some(PathBuf::from("/c")));
+        assert_eq!(settings.servers.len(), 1);
+        assert_eq!(settings.servers[0].host, "news.example.com");
+        assert_eq!(settings.servers[0].username.as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn saving_the_same_server_twice_leaves_one_and_another_server_is_added() {
+        let once = "[[server]]\nhost = \"news.example.com\"\nport = 563\nconnections = 4\n";
+        let settings = applied(once, Some(&server("news.example.com", 563)));
+        assert_eq!(settings.servers.len(), 1);
+        assert_eq!(
+            settings.servers[0].connections, 4,
+            "what the file had is kept"
+        );
+        let settings = applied(once, Some(&server("other.example.com", 563)));
+        assert_eq!(settings.servers.len(), 2);
+        let settings = applied(once, Some(&server("news.example.com", 119)));
+        assert_eq!(settings.servers.len(), 2);
+    }
+
+    #[test]
+    fn with_no_server_only_the_folders_are_written() {
+        let settings = applied("", None);
+        assert!(settings.servers.is_empty());
+        assert_eq!(settings.work_dir, Some(PathBuf::from("/w")));
+    }
+
+    #[test]
+    fn a_token_is_32_hex_characters_and_its_hash_ignores_surrounding_space() {
+        let token = new_token().unwrap();
+        assert_eq!(token.len(), 32);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(token, new_token().unwrap());
+        assert_eq!(token_hash(&format!(" {token}\n")), token_hash(&token));
+        assert_ne!(token_hash(&token), token_hash("other"));
+    }
+}

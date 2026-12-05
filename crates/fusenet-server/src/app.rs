@@ -1,0 +1,142 @@
+//! The server's shared state, which every handler reaches through one cheap clone.
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use fusenet_config::UrlBase;
+
+use crate::config_writer::ConfigWriter;
+use crate::domain::Timestamp;
+use crate::http::auth::password::Hasher;
+use crate::http::auth::session;
+use crate::http::auth::throttle::{FailureLog, LoginThrottle};
+use crate::http::key::{Credentials, KeyLevel, KeySource};
+use crate::settings::{Live, Snapshot};
+use crate::store::Store;
+
+/// What the process was started with and cannot change while it runs (HP15: `listen`,
+/// `url_base`, `data_dir`).
+#[derive(Debug, Clone)]
+pub struct Startup {
+    /// The config file in use.
+    pub config_path: PathBuf,
+    /// Where the listener is bound.
+    pub listen: SocketAddr,
+    /// The base every route is nested under.
+    pub url_base: UrlBase,
+    /// The data directory: the lock, the database, the NZB files, the log.
+    pub data_dir: PathBuf,
+    /// When the process began to start, which `fullstatus` counts its uptime from.
+    pub started: Instant,
+}
+
+/// Everything a handler needs. Cloning shares it.
+#[derive(Clone)]
+pub struct AppState {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    live: Arc<Live>,
+    store: Store,
+    writer: ConfigWriter,
+    hasher: Hasher,
+    logins: Mutex<LoginThrottle>,
+    failures: Mutex<FailureLog>,
+    startup: Startup,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl AppState {
+    pub fn new(live: Arc<Live>, store: Store, writer: ConfigWriter, startup: Startup) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                live,
+                store,
+                writer,
+                hasher: Hasher::default(),
+                logins: Mutex::default(),
+                failures: Mutex::default(),
+                startup,
+            }),
+        }
+    }
+
+    pub fn live(&self) -> &Live {
+        &self.inner.live
+    }
+
+    /// The settings a request should read.
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        self.inner.live.snapshot()
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.inner.store
+    }
+
+    pub fn writer(&self) -> &ConfigWriter {
+        &self.inner.writer
+    }
+
+    pub fn hasher(&self) -> &Hasher {
+        &self.inner.hasher
+    }
+
+    pub fn startup(&self) -> &Startup {
+        &self.inner.startup
+    }
+
+    /// `Ok` if `ip` may try a login or the setup token, or how long until it may.
+    pub fn login_allowed(&self, ip: IpAddr) -> Result<(), Duration> {
+        locked(&self.inner.logins).check(ip, Instant::now())
+    }
+
+    /// Counts a failed login or setup-token try, and writes the failure down.
+    pub fn login_failed(&self, ip: IpAddr, what: &str) {
+        locked(&self.inner.logins).record_failure(ip, Instant::now());
+        self.refused(ip, what);
+    }
+
+    /// Writes a refused request down: at most one `warning` row per source address per minute,
+    /// and a log line with it, so a flood of bad keys cannot load the single database writer.
+    pub fn refused(&self, ip: IpAddr, what: &str) {
+        let Some(left_out) = locked(&self.inner.failures).note(ip, Instant::now()) else {
+            return;
+        };
+        let text = match left_out {
+            0 => format!("{what} from {ip}"),
+            n => format!("{what} from {ip} ({n} more since the last row)"),
+        };
+        tracing::warn!("{text}");
+        let store = self.inner.store.clone();
+        tokio::spawn(async move {
+            if let Err(error) = store.add_warning(Timestamp::now(), "auth", &text).await {
+                tracing::warn!(%error, "could not write a warning row");
+            }
+        });
+    }
+
+    /// A new session: its token for the cookie. The database keeps only the token's hash.
+    pub async fn begin_session(&self) -> Result<String, String> {
+        let token = session::new_token().map_err(|error| error.to_string())?;
+        let hash = session::token_hash(&token).ok_or("the session token is malformed")?;
+        self.inner
+            .store
+            .create_session(hash, Timestamp::now())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(token)
+    }
+}
+
+impl Credentials for AppState {
+    fn level(&self, key: &str, source: KeySource) -> Option<KeyLevel> {
+        self.snapshot().keys.level(key, source)
+    }
+}

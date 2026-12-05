@@ -1,5 +1,6 @@
 //! The `fusenet` command-line binary: a thin consumer of the `fusenet` engine crate.
 
+mod auth;
 mod check;
 mod config;
 mod download;
@@ -8,6 +9,7 @@ mod inspect;
 mod json;
 #[cfg(test)]
 mod messages;
+mod serve;
 mod text;
 
 use std::io::Write;
@@ -47,6 +49,17 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Run the web server, which speaks the SABnzbd and Prowlarr APIs.
+    ///
+    /// It logs to stderr and to `logs/fusenet.log` in the data directory: info by default, debug
+    /// with -v, trace with -vv. SIGTERM or SIGINT stops it gracefully, and SIGHUP reads the config
+    /// file again.
+    Serve(serve::ServeArgs),
+    /// Change a credential of the web server from a shell.
+    Auth {
+        #[command(subcommand)]
+        command: auth::AuthCommand,
+    },
 }
 
 #[derive(Subcommand)]
@@ -58,27 +71,35 @@ enum ConfigCommand {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    init_logging(cli.verbose);
+    // The server starts a log of its own, which hides secrets; the CLI's would come first.
+    if !matches!(cli.command, Command::Serve(_)) {
+        init_logging(cli.verbose);
+    }
     let json = match &cli.command {
         Command::Download(args) => args.json,
         Command::Config {
             command: ConfigCommand::Check(args),
         } => args.json,
-        Command::Inspect { .. } => false,
+        Command::Inspect { .. } | Command::Serve(_) | Command::Auth { .. } => false,
     };
-    std::panic::catch_unwind(AssertUnwindSafe(|| run(cli.command))).unwrap_or_else(|_| {
-        let failure = Failure::panic();
-        if json {
-            print_line(&failure.json());
-        } else {
-            eprintln!("{}", failure.text());
-        }
-        ExitCode::from(failure.code)
-    })
+    let verbosity = cli.verbose;
+    std::panic::catch_unwind(AssertUnwindSafe(|| run(cli.command, verbosity))).unwrap_or_else(
+        |_| {
+            let failure = Failure::panic();
+            if json {
+                print_line(&failure.json());
+            } else {
+                eprintln!("{}", failure.text());
+            }
+            ExitCode::from(failure.code)
+        },
+    )
 }
 
-fn run(command: Command) -> ExitCode {
+fn run(command: Command, verbosity: u8) -> ExitCode {
     match command {
+        Command::Serve(args) => serve::run(args, verbosity),
+        Command::Auth { command } => auth::run(command),
         Command::Download(args) => download::run(args),
         Command::Config {
             command: ConfigCommand::Check(args),

@@ -1,0 +1,72 @@
+# Every recorded SABnzbd 4.5.4 answer (fixtures/sabnzbd-api/) that this server answers
+# differently on purpose, with the reason. `sab_conformance.rs` replays each M2 fixture and
+# demands exactly this list of differences: a fixture with no entry must match its recording, an
+# entry with no reason fails the suite, and an entry that no longer differs is stale and fails.
+#
+# fixture    the recording's name
+# reason     why the difference is wanted (required)
+# compare    "subset" when the answer holds fewer keys than SABnzbd's whole configuration
+#            (every key of ours is in the recording, with its type); the default is "exact"
+# mismatches what the comparator reports beyond that, as "<path>: <problem>"
+#
+# At M11 the XML rows leave this file.
+
+[[deviation]]
+fixture = "version_json"
+reason = "Q8: the version is 4.5.0, which every client that parses it accepts, and fusenet's own version rides beside it as fusenet_version. 4.5.4 has no such key."
+mismatches = ["$.fusenet_version: ExtraKey"]
+
+[[deviation]]
+fixture = "version_text"
+reason = "Q8: same as version_json. A request with no output is JSON."
+mismatches = ["$.fusenet_version: ExtraKey"]
+
+[[deviation]]
+fixture = "version_trailing_slash"
+reason = "Q8: same as version_json. The trailing slash is the router's."
+mismatches = ["$.fusenet_version: ExtraKey"]
+
+[[deviation]]
+fixture = "version_sabnzbd_prefix"
+reason = "SABnzbd 404s /sabnzbd/api unless its own url_base says so. fusenet's router answers it always, as it answers /api, because many installs and Dashy default to that prefix (plan, URL dispatch), so the answer is the version and not a 404 page. The mapping alone, which sees no path, answers the same."
+mismatches = ["status: Status", "content-type: ContentType"]
+
+[[deviation]]
+fixture = "err_hostname_check"
+reason = "4.5.4 refuses an unknown Host with 403 even when the request carries the key. fusenet checks the Host only for a request whose address is its credential (plan HP8), so the key opens the request: mode=queue, which is not built yet, is answered as not implemented. The mapping alone, which sees no headers, answers the same."
+mismatches = ["status: Status", "content-type: ContentType"]
+
+[[deviation]]
+fixture = "version_xml"
+reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
+mismatches = ["content-type: ContentType"]
+
+[[deviation]]
+fixture = "get_cats_xml"
+reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
+mismatches = ["content-type: ContentType"]
+
+[[deviation]]
+fixture = "fullstatus_xml"
+reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
+mismatches = ["content-type: ContentType"]
+
+[[deviation]]
+fixture = "error_xml"
+reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
+mismatches = ["content-type: ContentType"]
+
+[[deviation]]
+fixture = "get_config"
+reason = "The pinned misc keys, the categories and the servers, not SABnzbd's 158 misc keys and its other sections (plan HP3, C-m1). M11 adds the rest."
+compare = "subset"
+
+[[deviation]]
+fixture = "get_config_full"
+reason = "Same as get_config."
+compare = "subset"
+
+[[deviation]]
+fixture = "get_config_servers"
+reason = "A server lists the fields fusenet has (name, host, port, login, connections, TLS, priority), not SABnzbd's retention, quota and certificate fields."
+compare = "subset"

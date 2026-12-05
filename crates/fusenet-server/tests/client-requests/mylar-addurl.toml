@@ -1,0 +1,22 @@
+name = "mylar-addurl"
+method = "POST"
+path = "/api"
+headers = [
+  ["User-Agent", "python-requests/2.32.3"],
+  ["Accept-Encoding", "gzip, deflate"],
+  ["Accept", "*/*"],
+  ["Content-Type", "application/x-www-form-urlencoded"],
+]
+body = "apikey=0123456789abcdef0123456789abcdef&mode=addurl&name=http%3A%2F%2Fmylar%3A8090%2Fapi%3Fapikey%3Ddownloadkey%26cmd%3DdownloadNZB%26nzbname%3DSeries%2B%25231&cmd=downloadNZB&nzbname=Series+%231&output=json"
+expect = "sab"
+expect_row = 1
+
+[citation]
+client = "Mylar3"
+repo = "mylar3/mylar3"
+rev = "cdc94a44425b6f3f9cdb9b6e5f9d88ae2fee3316"
+file = "mylar/sabnzbd.py"
+line = "48-49"
+research = "docs/web-server/research/sabnzbd-api.md:342"
+label = "read"
+note = "requests.post(self.sab_url, data=self.params): everything, the key included, is in the urlencoded body. The parameter dict is built in mylar/search.py lines 3533-3540. The query is empty, so no key is seen before the body is read."

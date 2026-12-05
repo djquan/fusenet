@@ -9,7 +9,9 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | Crate | Owns | Does not own |
 | --- | --- | --- |
 | `fusenet` | The engine: config, job queue, scheduler, connections, writer, resume journal, PAR2 and RAR post-processing, events, report | Any terminal output, the config file format |
-| `fusenet-cli` | The `fusenet` binary: argument parsing, the TOML config file, text and `--json` output, exit codes | Download logic. It calls the engine only |
+| `fusenet-cli` | The `fusenet` binary: argument parsing, text and `--json` output, exit codes, the words of its config errors | Download logic. It calls the engine only. The config file's format |
+| `fusenet-config` | The settings file shared by `fusenet download` and `fusenet serve`: `Settings`, its checks and messages, secrets (inline, `_env`, `_file`, `secrets.toml`), the engine `Config` built from it, and the writer that replaces the file safely | Any terminal output, HTTP, the database |
+| `fusenet-server` | `fusenet serve`: the accept loop, router and auth, the store (SQLite and the NZB files), the config writer task, the log and its redaction, `/setup` and `/login`, the startup order and the stop. Not published | Download logic (the engine does it), the config file's format (`fusenet-config`) |
 | `fusenet-nzb` | NZB parsing into an owned model. No IO | Deciding what to download |
 | `fusenet-yenc` | yEnc decode, fused with NNTP dot-unstuffing and the terminator, and the encoder. No IO | Sockets |
 | `fusenet-nntp` | The async NNTP client: connect, TLS, login, `BODY` streamed into a sink, pipelining | Retries, failover, server choice. The engine does those |
@@ -17,7 +19,7 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
 | `fusenet-testserver` | A real NNTP server with fault injection, for tests and benchmarks. `publish = false` | Anything a user runs |
 
-`fusenet-cli` depends on `fusenet`, which depends on the five protocol and format crates. `fusenet-testserver` depends on `fusenet-yenc` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
+`fusenet-cli` depends on `fusenet`, `fusenet-config` and `fusenet-server`. `fusenet-server` depends on `fusenet` and `fusenet-config`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-testserver` depends on `fusenet-yenc` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
 Other top-level directories:
 
@@ -27,7 +29,7 @@ Other top-level directories:
 | `fuzz/` | cargo-fuzz targets. `fuzz/README.md` has each target's command, seeds and last long run |
 | `bench/run.py` | The benchmark suite against SABnzbd and NZBGet. `docs/benchmarks.md` has its results |
 | `scripts/ci-local/run.sh` | Runs the CI jobs the way the GitHub runner does |
-| `docs/` | `benchmarks.md`, and `web-server/`, the plan for a server that is not built yet |
+| `docs/` | `benchmarks.md`, and `web-server/`, the plan for `fusenet serve`, which is built milestone by milestone |
 | `.claude/skills/` | Project skills: `verify`, `par2-gf`, `yenc-roundtrip` |
 
 ## Toolchain
@@ -46,7 +48,7 @@ Other top-level directories:
 - The `crash-points` feature of `fusenet` is for tests and off in releases (`src/crash.rs`). `crash_point!("name")` aborts the process when `FUSENET_CRASH_AT` is `name`, and `FUSENET_TEST_TUNING=quick` makes the engine take `Tuning::quick()`. Without the feature the first expands to nothing and the second is ignored. The points are `mid_post` (after repair, before unpack) and `mid_publish` (after the first file is placed in the output).
 - Libraries return `thiserror` errors. Only `fusenet-cli` uses `anyhow`.
 - Input from an NZB, a server, a PAR2 file or a RAR archive is hostile. Check a length against the real input before you allocate for it. Turn an outside name into a path only through `crates/fusenet/src/names.rs` (engine) or `EntryPath` (`crates/fusenet-rar/src/path.rs`).
-- The Rust examples in the `README.md` of `fusenet`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
+- The Rust examples in the `README.md` of `fusenet`, `fusenet-config`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
 - Every failure message the CLI prints is pinned in `crates/fusenet-cli/tests/messages.txt`. After a deliberate change, run the test with `FUSENET_BLESS=1` and review the diff of that file (`crates/fusenet-cli/src/messages.rs`).
 
 ### The one exception: SIMD kernels
@@ -84,7 +86,7 @@ Five tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 
 | Skill | Use it when |
 | --- | --- |
-| `.claude/skills/verify` | A change touches `fusenet-cli`, the engine's download or post-processing path, config, exit codes, `--json` events, TLS or interrupts, or you claim something about what `fusenet` does. It drives the real binary against a standalone test server and records proof under `target/verify-evidence/`. `features/README.md` lists what it covers and what it does not. |
+| `.claude/skills/verify` | A change touches `fusenet-cli`, `fusenet-server`, the engine's download or post-processing path, config, exit codes, `--json` events, TLS or interrupts, or you claim something about what `fusenet` or `fusenet serve` does. It drives the real binary against a standalone test server and records proof under `target/verify-evidence/`. `features/README.md` lists what it covers and what it does not. |
 | `.claude/skills/par2-gf` | A change touches `crates/fusenet-par2/src/gf.rs`, `gf/kernel.rs` or the Kani harnesses in `gf/proofs.rs` |
 | `.claude/skills/yenc-roundtrip` | A change touches `crates/fusenet-yenc/src/encode.rs`, `decode.rs`, `header.rs`, `crc.rs` or the Kani harnesses in `decode/proofs.rs` |
 
@@ -115,8 +117,8 @@ Five tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | Job | Runs |
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
-| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points` |
-| `test` | `cargo test --workspace`, and `cargo test -p fusenet --features crash-points --test crash` |
+| `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` with `--features crash-points` |
+| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, and `cargo test -p fusenet-server --features crash-points --test crash_points` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 
@@ -144,7 +146,7 @@ The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `v
 | [`README.md`](README.md) | What fusenet is, how to build it, the quick start |
 | `crates/*/README.md` | Each crate: scope, entry points, tests, safety |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
-| [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Not implemented. `spikes.md`, `research/` and `reviews/` are its evidence |
+| [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Built milestone by milestone; `crates/fusenet-server/README.md` says what exists. `spikes.md`, `research/` and `reviews/` are its evidence |
 | [`fixtures/README.md`](fixtures/README.md) | Every fixture's provenance and how to regenerate it |
 | [`fuzz/README.md`](fuzz/README.md) | Fuzz targets, seeds and the last long run |
 | [`.claude/skills/verify/features/README.md`](.claude/skills/verify/features/README.md) | What the CLI does today, feature by feature, with the journey that proves it |

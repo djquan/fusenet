@@ -253,7 +253,7 @@ flowchart TB
 
 1. `--config <path>`, the flag the CLI already has.
 2. The environment variable `FUSENET_CONFIG`.
-3. The CLI's default: `$XDG_CONFIG_HOME/fusenet/config.toml`, else `~/.config/fusenet/config.toml` (`crates/fusenet-cli/src/config.rs:91-93`).
+3. The CLI's default: `$XDG_CONFIG_HOME/fusenet/config.toml`, else `~/.config/fusenet/config.toml` (`Env::config_path` in `crates/fusenet-config/src/env.rs`).
 
 `[web] data_dir` defaults to the directory that holds the config file, so each deployment needs one volume.
 
@@ -677,7 +677,7 @@ One table, matched in order: the first row that matches wins. Every route below 
 | 1 | `GET, POST /api`, `/api/`, `/sabnzbd/api`, `/sabnzbd/api/` | `mode` present | SABnzbd API | by mode level ([HP8](#hp8-auth-first-run-and-exposure)) |
 | 2 | same paths | no `mode`, `t` present | Aggregate Newznab (alias of row 5) | feed key or full key |
 | 3 | same paths | no `mode`, no `t`, and either an `X-Api-Key` header or no parameters in the merged set | Prowlarr `{"current":"v1","deprecated":[]}` | full key |
-| 4 | same paths | no `mode`, no `t`, otherwise | SABnzbd `{"status":false,"error":"not implemented"}` (200), as 4.5.4 does (`err_no_mode`) | none |
+| 4 | same paths | no `mode`, no `t`, otherwise | SABnzbd, which gives a missing mode the level of a mode it does not know: a caller with no key gets `403 API Key Required`, a wrong key or the NZB or feed key `403 API Key Incorrect`, and the full key `{"status":false,"error":"not implemented"}` (200), as 4.5.4 does (`err_no_mode` carries the key) | full key |
 | 5 | `GET /newznab/api` | | Aggregate Newznab | feed key or full key |
 | 6 | `GET /{id}/download`, `GET /api/v1/indexer/{id}/download` | `id` is 1 to 999 | NZB download proxy | feed key or full key, and the signed `link` token ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)) |
 | 7 | `GET /{id}/api`, `GET /api/v1/indexer/{id}/newznab` | `id` is 1 to 999 | Per-indexer Newznab | feed key or full key |
@@ -714,13 +714,13 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
      elif "t" present        -> aggregate Newznab
      elif X-Api-Key present  -> Prowlarr API meta
      elif nothing at all     -> Prowlarr API meta (401 without a key)
-     else                    -> SABnzbd "not implemented"
+     else                    -> SABnzbd with no mode: 403 without the full key, "not implemented" with it
 5. At most 4 bodies from callers with no valid key are read at once. A fifth waits, then gets 503.
 ```
 
 - **Methods and trailing slashes.** A method a row does not list answers 405 (`PUT /api`, `POST /newznab/api`). `{base}/`, `/api/v1/` and `/native/v1/` are routes of their own, because a nested root and a `{*rest}` capture do not match them. Other trailing slashes (`/queue/`) are 404 ([S3](spikes.md#s3-dispatch-table)).
 
-- **Why the split is safe.** No SABnzbd client sends `t`, and no Newznab client sends `mode` ([sabnzbd-api §2.1](research/sabnzbd-api.md), [prowlarr-api §2.1](research/prowlarr-api.md)). Homarr's Prowlarr test sends `GET /api` with `X-Api-Key` ([prowlarr-api §3.3](research/prowlarr-api.md)). The only SABnzbd fixture with no mode carries `apikey` and `output` in the query, and still gets 4.5.4's answer.
+- **Why the split is safe.** No SABnzbd client sends `t`, and no Newznab client sends `mode` ([sabnzbd-api §2.1](research/sabnzbd-api.md), [prowlarr-api §2.1](research/prowlarr-api.md)). Homarr's Prowlarr test sends `GET /api` with `X-Api-Key` ([prowlarr-api §3.3](research/prowlarr-api.md)). The only SABnzbd fixture with no mode carries `apikey` and `output` in the query, and still gets 4.5.4's answer, because its key is the full key.
 - **Proof against real request shapes.** `crates/fusenet-server/tests/client-requests/` holds request shapes written from client source, one file per entry with a citation, and `routes.rs` routes every entry ([Testing strategy](#client-request-corpus)). Fixtures recorded with curl are not enough, because curl adds a `Content-Type` that Prowlarr does not send.
 - **`/sabnzbd/api`.** SABnzbd 4.5.4 answers it only when its own `url_base` is `/sabnzbd` (`version_sabnzbd_prefix` is a 404). fusenet answers it always, because many installs and Dashy default to that prefix. This is a deliberate difference.
 - **Per-indexer ids** are 1 to 999 because Prowlarr's app-sync regex `/(\d{1,3})(/api)?/?$` reads at most three digits ([prowlarr-api §3.1](research/prowlarr-api.md)). The importer keeps Prowlarr's ids. An id is never reused after its indexer is deleted (`meta.indexer_ids_used`), because Sonarr caches caps per URL for 7 days ([C-m4](reviews/compat.md)).

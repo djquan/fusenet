@@ -1,0 +1,27 @@
+name = "nzbhydra2-addfile"
+method = "POST"
+path = "/api?apikey=0123456789abcdef0123456789abcdef&output=json&mode=addfile&nzbname=Show.S01E01.720p.nzb&priority=-100&cat=tv"
+headers = [
+  ["User-Agent", "NZBHydra2"],
+  ["Content-Type", "multipart/form-data; boundary=3c6b0b8e-2b6f-4b1c-9b0e-5e4e8f0f1d2a"],
+]
+body = """\
+--3c6b0b8e-2b6f-4b1c-9b0e-5e4e8f0f1d2a\r\n\
+Content-Disposition: form-data; name=\"name\"; filename=\"Show.S01E01.720p.nzb\"\r\n\
+Content-Type: application/xml\r\n\
+Content-Length: 275\r\n\
+\r\n\
+<?xml version=\"1.0\" encoding=\"UTF-8\"?><nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\"><file poster=\"a@fusenet.test\" date=\"1\" subject=\"s\"><groups><group>alt.binaries.test</group></groups><segments><segment bytes=\"1\" number=\"1\">a@fusenet.test</segment></segments></file></nzb>\r\n\
+--3c6b0b8e-2b6f-4b1c-9b0e-5e4e8f0f1d2a--\r\n"""
+expect = "sab"
+expect_row = 1
+
+[citation]
+client = "NZBHydra2"
+repo = "theotherp/nzbhydra2"
+rev = "1ab0140af38a973c2862ce3ebe88edf2d253a8d5"
+file = "core/src/main/java/org/nzbhydra/downloading/downloaders/sabnzbd/Sabnzbd.java"
+line = "93-102,139-153"
+research = "docs/web-server/research/sabnzbd-api.md:338"
+label = "inferred"
+note = "OkHttp MultipartBody.FORM with one part named name and filename the title, media type application/xml. The apikey is first in the query. OkHttp's boundary and per-part Content-Length are inferred from the library."

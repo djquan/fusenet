@@ -7,7 +7,7 @@ fusenet is a usenet downloader written in Rust. Give it an NZB file and your new
 fusenet is at version 0.1.0.
 
 - **Usable today:** the `fusenet` command line (`download`, `inspect` and `config check`). Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
-- **Planned, not built:** `fusenet serve`, a server with a web UI that speaks the SABnzbd and Prowlarr APIs, so that Sonarr and Radarr can use it. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan.
+- **Being built:** `fusenet serve`, a server with a web UI that speaks the SABnzbd and Prowlarr APIs, so that Sonarr and Radarr can use it. Its skeleton runs: a first run, the setup page, keys, a login, `fusenet auth`. It takes no jobs yet. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists.
 - **Platforms:** CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
 - **Releases:** none yet. Build from source.
 

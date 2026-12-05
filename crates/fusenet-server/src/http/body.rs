@@ -1,0 +1,835 @@
+//! Reading an `/api` request: the query, then a urlencoded body or multipart fields, merged with
+//! the first value winning. What a caller with no valid key can make the server read is bounded
+//! before anything is parsed (plan.md, "Reading an `/api` request").
+//!
+//! ```text
+//!   body ──► metered stream ──► multer / urlencoded parser
+//!               │  counts every byte, framing included; no valid key yet: 64 KiB in all
+//!               │  with no key, a read that stalls for `keyless_stall` ends
+//!               ▼
+//!        413 (cap)   408 (stall)        a valid key lifts both
+//! ```
+
+use std::fmt::Display;
+use std::path::{Path, PathBuf};
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, header};
+use futures_util::{Stream, StreamExt};
+use thiserror::Error;
+use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use super::key::{Credentials, Presented};
+
+const MIB: u64 = 1024 * 1024;
+
+/// The caps of the body rule. `Default` is the plan's numbers.
+#[derive(Debug, Clone)]
+pub struct BodyLimits {
+    /// A non-file multipart field, before and after the key.
+    pub field: usize,
+    /// All the non-file fields of one multipart body, after the key too: the plan caps the
+    /// fields one at a time, and many small ones would otherwise fill memory.
+    pub fields_total: usize,
+    /// A urlencoded body.
+    pub urlencoded: usize,
+    /// Everything read from a body, framing included, until a valid key has been seen.
+    pub prekey_total: u64,
+    /// The file parts of one request, after a valid key.
+    pub file: u64,
+    /// Bodies from callers with no valid key, read at once.
+    pub keyless_slots: usize,
+    /// How long one more caller waits for a slot before it gets a 503.
+    pub keyless_wait: Duration,
+    /// How long a caller with no valid key may go without sending a byte of its body. Without
+    /// it, four stalled bodies would hold every slot until their sockets closed.
+    pub keyless_stall: Duration,
+}
+
+impl Default for BodyLimits {
+    fn default() -> Self {
+        Self {
+            field: 64 * 1024,
+            fields_total: 1024 * 1024,
+            urlencoded: 64 * 1024,
+            prekey_total: 64 * 1024,
+            file: 100 * MIB,
+            keyless_slots: 4,
+            keyless_wait: Duration::from_secs(2),
+            keyless_stall: Duration::from_secs(10),
+        }
+    }
+}
+
+/// The merged parameters of a request. The first value of a repeated key wins, and a key is
+/// present when it is in the set, whatever its value: `mode=` and `apikey=` are present.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Params(Vec<(String, String)>);
+
+impl Params {
+    /// The pairs of a query string. Bytes that are not UTF-8 become U+FFFD.
+    pub fn from_query(query: Option<&str>) -> Self {
+        Self(
+            query
+                .and_then(|q| serde_urlencoded::from_str::<Vec<(String, String)>>(q).ok())
+                .unwrap_or_default(),
+        )
+    }
+
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn has(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
+    fn push(&mut self, key: String, value: String) {
+        self.0.push((key, value));
+    }
+
+    fn extend(&mut self, pairs: Vec<(String, String)>) {
+        self.0.extend(pairs);
+    }
+}
+
+/// A file part, streamed to disk. The file is removed when this is dropped, so a handler that
+/// refuses the upload, and a request that fails after the part, leave nothing behind. A handler
+/// that takes the file calls [`StagedFile::keep`].
+#[derive(Debug)]
+pub struct StagedFile {
+    field: String,
+    filename: String,
+    path: PathBuf,
+    bytes: u64,
+    kept: bool,
+}
+
+impl StagedFile {
+    /// The multipart field name: `name` for Sonarr, `nzbfile` for Headphones.
+    pub fn field(&self) -> &str {
+        &self.field
+    }
+
+    /// The name the client gave the file. It is hostile text: it names a release in the history
+    /// and is never part of a path.
+    pub fn filename(&self) -> &str {
+        &self.filename
+    }
+
+    /// Where the bytes are, under the upload directory, flushed and synced.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Takes the file out of this guard's care, and returns where it is.
+    pub fn keep(mut self) -> PathBuf {
+        self.kept = true;
+        self.path.clone()
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if !self.kept {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+/// An `/api` request after the body rule.
+#[derive(Debug)]
+pub struct Parsed {
+    pub params: Params,
+    pub presented: Presented,
+    pub files: Vec<StagedFile>,
+}
+
+/// Why the rule refused to read on.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum Refusal {
+    /// A file part came before a key that may upload: 403, `API Key Required` when none was shown
+    /// and `API Key Incorrect` when one was.
+    #[error("a file part needs a valid key")]
+    Forbidden { shown: bool },
+    /// A field, a urlencoded body, the file parts or the body before a key went over its cap: 413.
+    #[error("the request body is over its limit")]
+    TooLarge,
+    /// Four other callers with no key are being read, and this one waited its turn: 503.
+    #[error("too many request bodies are being read")]
+    Busy,
+    /// A caller with no key stopped sending: 408.
+    #[error("the request body stalled")]
+    Stalled,
+    /// The body is not what its `Content-Type` says, or the connection ended in it: 400.
+    #[error("the request body is malformed: {0}")]
+    Malformed(String),
+    /// The upload directory could not take the file: 500.
+    #[error("could not stage the upload: {0}")]
+    Store(String),
+}
+
+/// What happened to the stream between the socket and a parser.
+#[derive(Debug, Error)]
+enum BodyError {
+    #[error("body over its cap")]
+    Over,
+    #[error("body stalled")]
+    Stalled,
+    #[error("the connection ended mid-body")]
+    Closed,
+}
+
+/// The bytes read so far against the most that may be, and whether the reader is still a
+/// caller with no valid key. Shared between the stream and the code that parses it.
+#[derive(Debug)]
+struct Budget {
+    used: AtomicU64,
+    limit: AtomicU64,
+    keyless: AtomicBool,
+    over: AtomicBool,
+    stalled: AtomicBool,
+}
+
+impl Budget {
+    fn new(limit: u64, keyless: bool) -> Arc<Self> {
+        Arc::new(Self {
+            used: AtomicU64::new(0),
+            limit: AtomicU64::new(limit),
+            keyless: AtomicBool::new(keyless),
+            over: AtomicBool::new(false),
+            stalled: AtomicBool::new(false),
+        })
+    }
+
+    /// A valid key arrived: no total cap and no stall clock from here on.
+    fn lift(&self) {
+        self.limit.store(u64::MAX, Ordering::Relaxed);
+        self.keyless.store(false, Ordering::Relaxed);
+    }
+
+    /// The refusal for an error a parser reports: the stream's own reason if it had one.
+    fn refusal(&self, error: impl Display) -> Refusal {
+        if self.over.load(Ordering::Relaxed) {
+            Refusal::TooLarge
+        } else if self.stalled.load(Ordering::Relaxed) {
+            Refusal::Stalled
+        } else {
+            Refusal::Malformed(error.to_string())
+        }
+    }
+}
+
+/// The request body as a stream that counts every byte before a parser sees it, ends with an
+/// error when the budget is spent, and, while the caller has no valid key, when it stalls.
+fn metered(
+    body: Body,
+    budget: Arc<Budget>,
+    stall: Duration,
+) -> impl Stream<Item = Result<Bytes, BodyError>> + Send + 'static {
+    let state = (body.into_data_stream(), budget, false);
+    futures_util::stream::unfold(state, move |(mut data, budget, failed)| async move {
+        if failed {
+            return None;
+        }
+        let next = if budget.keyless.load(Ordering::Relaxed) {
+            match tokio::time::timeout(stall, data.next()).await {
+                Ok(next) => next,
+                Err(_) => {
+                    budget.stalled.store(true, Ordering::Relaxed);
+                    return Some((Err(BodyError::Stalled), (data, budget, true)));
+                }
+            }
+        } else {
+            data.next().await
+        };
+        let item = match next? {
+            Ok(chunk) => {
+                let used = budget.used.fetch_add(chunk.len() as u64, Ordering::Relaxed)
+                    + chunk.len() as u64;
+                if used > budget.limit.load(Ordering::Relaxed) {
+                    budget.over.store(true, Ordering::Relaxed);
+                    Err(BodyError::Over)
+                } else {
+                    Ok(chunk)
+                }
+            }
+            Err(_) => Err(BodyError::Closed),
+        };
+        let failed = item.is_err();
+        Some((item, (data, budget, failed)))
+    })
+}
+
+enum Kind {
+    Urlencoded,
+    Multipart(String),
+}
+
+/// The body kinds the rule reads. A request with no body, or with a missing or unknown
+/// `Content-Type`, or `multipart/form-data` with no boundary, has no body parameters.
+fn kind(headers: &HeaderMap) -> Option<Kind> {
+    let has_body = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() != "0")
+        || headers.contains_key(header::TRANSFER_ENCODING);
+    if !has_body {
+        return None;
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())?;
+    let media = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match media.as_str() {
+        "application/x-www-form-urlencoded" => Some(Kind::Urlencoded),
+        "multipart/form-data" => multer::parse_boundary(content_type)
+            .ok()
+            .map(Kind::Multipart),
+        _ => None,
+    }
+}
+
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// The body rule, with the slots it hands out and the directory file parts go to.
+pub struct ApiReader {
+    limits: BodyLimits,
+    upload_dir: PathBuf,
+    keyless: Arc<Semaphore>,
+}
+
+impl ApiReader {
+    pub fn new(limits: BodyLimits, upload_dir: PathBuf) -> Self {
+        Self {
+            keyless: Arc::new(Semaphore::new(limits.keyless_slots)),
+            limits,
+            upload_dir,
+        }
+    }
+
+    /// Reads the parameters of an `/api` request and stages its file parts.
+    pub async fn read(
+        &self,
+        credentials: &dyn Credentials,
+        headers: &HeaderMap,
+        query: Option<&str>,
+        body: Body,
+    ) -> Result<Parsed, Refusal> {
+        let params = Params::from_query(query);
+        let presented = Presented::of(credentials, params.get("apikey"), headers);
+        match kind(headers) {
+            None => Ok(Parsed {
+                params,
+                presented,
+                files: Vec::new(),
+            }),
+            Some(Kind::Urlencoded) => {
+                self.read_urlencoded(credentials, headers, params, presented, body)
+                    .await
+            }
+            Some(Kind::Multipart(boundary)) => {
+                self.read_multipart(credentials, headers, boundary, params, presented, body)
+                    .await
+            }
+        }
+    }
+
+    /// One of the four slots, unless the caller has already shown a key that may upload.
+    async fn keyless_slot(
+        &self,
+        presented: Presented,
+    ) -> Result<Option<OwnedSemaphorePermit>, Refusal> {
+        if presented.may_upload() {
+            return Ok(None);
+        }
+        let wait = self.keyless.clone().acquire_owned();
+        match tokio::time::timeout(self.limits.keyless_wait, wait).await {
+            Ok(Ok(permit)) => Ok(Some(permit)),
+            _ => Err(Refusal::Busy),
+        }
+    }
+
+    async fn read_urlencoded(
+        &self,
+        credentials: &dyn Credentials,
+        headers: &HeaderMap,
+        mut params: Params,
+        presented: Presented,
+        body: Body,
+    ) -> Result<Parsed, Refusal> {
+        let cap = self.limits.urlencoded as u64;
+        if declared_length(headers).is_some_and(|n| n > cap) {
+            return Err(Refusal::TooLarge);
+        }
+        let _slot = self.keyless_slot(presented).await?;
+        let keyless = !presented.may_upload();
+        let limit = if keyless {
+            cap.min(self.limits.prekey_total)
+        } else {
+            cap
+        };
+        let budget = Budget::new(limit, keyless);
+        let mut stream = pin!(metered(body, budget.clone(), self.limits.keyless_stall));
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(chunk) => bytes.extend_from_slice(&chunk),
+                Err(error) => return Err(budget.refusal(error)),
+            }
+        }
+        params.extend(serde_urlencoded::from_bytes(&bytes).unwrap_or_default());
+        let presented = Presented::of(credentials, params.get("apikey"), headers);
+        Ok(Parsed {
+            params,
+            presented,
+            files: Vec::new(),
+        })
+    }
+
+    async fn read_multipart(
+        &self,
+        credentials: &dyn Credentials,
+        headers: &HeaderMap,
+        boundary: String,
+        mut params: Params,
+        mut presented: Presented,
+        body: Body,
+    ) -> Result<Parsed, Refusal> {
+        let mut slot = self.keyless_slot(presented).await?;
+        let keyless = !presented.may_upload();
+        let limit = if keyless {
+            self.limits.prekey_total
+        } else {
+            u64::MAX
+        };
+        let budget = Budget::new(limit, keyless);
+        let stream = metered(body, budget.clone(), self.limits.keyless_stall);
+        let mut multipart = multer::Multipart::new(stream, boundary);
+        let mut files = Vec::new();
+        let mut file_bytes = 0u64;
+        let mut field_bytes = 0usize;
+        loop {
+            let mut field = match multipart.next_field().await {
+                Ok(Some(field)) => field,
+                Ok(None) => break,
+                Err(error) => return Err(budget.refusal(error)),
+            };
+            let name = field.name().unwrap_or_default().to_owned();
+            if let Some(filename) = field.file_name().map(str::to_owned) {
+                if !presented.may_upload() {
+                    return Err(Refusal::Forbidden {
+                        shown: presented != Presented::Nothing,
+                    });
+                }
+                let staged = self
+                    .stage(&mut field, name, filename, &mut file_bytes, &budget)
+                    .await?;
+                files.push(staged);
+                continue;
+            }
+            let mut value = Vec::new();
+            loop {
+                match field.chunk().await {
+                    Ok(Some(chunk)) => {
+                        value.extend_from_slice(&chunk);
+                        if value.len() > self.limits.field {
+                            return Err(Refusal::TooLarge);
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => return Err(budget.refusal(error)),
+                }
+            }
+            field_bytes += name.len() + value.len();
+            if field_bytes > self.limits.fields_total {
+                return Err(Refusal::TooLarge);
+            }
+            params.push(name, String::from_utf8_lossy(&value).into_owned());
+            if !presented.may_upload() {
+                presented = Presented::of(credentials, params.get("apikey"), headers);
+                if presented.may_upload() {
+                    slot = None;
+                    budget.lift();
+                }
+            }
+        }
+        drop(slot);
+        let presented = Presented::of(credentials, params.get("apikey"), headers);
+        Ok(Parsed {
+            params,
+            presented,
+            files,
+        })
+    }
+
+    /// Streams one file part into a new file of the upload directory, mode 0600, and syncs it.
+    async fn stage(
+        &self,
+        field: &mut multer::Field<'static>,
+        name: String,
+        filename: String,
+        total: &mut u64,
+        budget: &Budget,
+    ) -> Result<StagedFile, Refusal> {
+        let (file, path) = create_upload(&self.upload_dir).await?;
+        let mut staged = StagedFile {
+            field: name,
+            filename,
+            path,
+            bytes: 0,
+            kept: false,
+        };
+        let mut out = BufWriter::with_capacity(256 * 1024, file);
+        loop {
+            match field.chunk().await {
+                Ok(Some(chunk)) => {
+                    *total += chunk.len() as u64;
+                    if *total > self.limits.file {
+                        return Err(Refusal::TooLarge);
+                    }
+                    out.write_all(&chunk).await.map_err(store)?;
+                    staged.bytes += chunk.len() as u64;
+                }
+                Ok(None) => break,
+                Err(error) => return Err(budget.refusal(error)),
+            }
+        }
+        out.flush().await.map_err(store)?;
+        out.get_ref().sync_all().await.map_err(store)?;
+        Ok(staged)
+    }
+}
+
+fn store(error: std::io::Error) -> Refusal {
+    Refusal::Store(error.to_string())
+}
+
+/// A new file under `dir` named by 16 random bytes, so no client names a path.
+async fn create_upload(dir: &Path) -> Result<(tokio::fs::File, PathBuf), Refusal> {
+    let mut id = [0u8; 16];
+    getrandom::fill(&mut id).map_err(|error| Refusal::Store(error.to_string()))?;
+    let name: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    let path = dir.join(name);
+    let file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .await
+        .map_err(store)?;
+    Ok((file, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use axum::http::HeaderValue;
+
+    use super::super::key::testing::{FULL, Keys};
+    use super::*;
+
+    const B: &str = "XfusenetBoundaryX";
+    const CHUNK: usize = 8 * 1024;
+    const TOTAL: usize = 50 * 1024 * 1024;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "fusenet-body-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn part_head(name: &str, filename: Option<&str>) -> String {
+        match filename {
+            Some(f) => format!(
+                "--{B}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{f}\"\r\n\r\n"
+            ),
+            None => format!("--{B}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"),
+        }
+    }
+
+    /// A body of `TOTAL` bytes: `prefix`, then `cycle` over and over, in 8 KiB chunks, counting
+    /// every byte the reader pulls. Each chunk arrives on its own wakeup, as a body does from a
+    /// socket: multer drains a stream for as long as it stays ready, so an iterator that never
+    /// waits would be pulled whole before multer parsed the first field.
+    fn body_of(prefix: &str, cycle: &str) -> (Body, Arc<AtomicU64>) {
+        let pulled = Arc::new(AtomicU64::new(0));
+        let counter = pulled.clone();
+        let (prefix, cycle) = (prefix.as_bytes().to_vec(), cycle.as_bytes().to_vec());
+        let chunks = futures_util::stream::unfold(0usize, move |i| {
+            let counter = counter.clone();
+            let (prefix, cycle) = (prefix.clone(), cycle.clone());
+            async move {
+                if i == TOTAL / CHUNK {
+                    return None;
+                }
+                tokio::task::yield_now().await;
+                let chunk: Vec<u8> = (i * CHUNK..(i + 1) * CHUNK)
+                    .map(|at| match at.checked_sub(prefix.len()) {
+                        None => prefix[at],
+                        Some(past) => cycle[past % cycle.len()],
+                    })
+                    .collect();
+                counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                Some((Ok::<_, Infallible>(Bytes::from(chunk)), i + 1))
+            }
+        });
+        (Body::from_stream(chunks), pulled)
+    }
+
+    fn head_of(content_type: &str, length: Option<u64>) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        map.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(content_type).unwrap(),
+        );
+        match length {
+            Some(n) => map.insert(header::CONTENT_LENGTH, HeaderValue::from(n)),
+            None => map.insert(
+                header::TRANSFER_ENCODING,
+                HeaderValue::from_static("chunked"),
+            ),
+        };
+        map
+    }
+
+    fn multipart() -> HeaderMap {
+        head_of(&format!("multipart/form-data; boundary={B}"), None)
+    }
+
+    fn reader(limits: BodyLimits) -> (ApiReader, Scratch) {
+        let dir = Scratch::new();
+        (ApiReader::new(limits, dir.0.clone()), dir)
+    }
+
+    /// What reached a parser is what was pulled, less the chunk that broke the cap.
+    const AT_MOST: u64 = 64 * 1024 + CHUNK as u64;
+
+    #[tokio::test]
+    async fn no_body_shape_is_pulled_past_the_cap_before_a_key() {
+        let small_field = format!("{}{}\r\n", part_head("f", None), "x".repeat(100));
+        let endless_header = format!("--{B}\r\nX-Junk: ");
+        let cases: Vec<(&str, String, &str, Refusal)> = vec![
+            (
+                "a file part first",
+                part_head("name", Some("big.nzb")),
+                "a",
+                Refusal::Forbidden { shown: false },
+            ),
+            (
+                "one huge field",
+                part_head("name", None),
+                "a",
+                Refusal::TooLarge,
+            ),
+            (
+                "many small fields",
+                String::new(),
+                &small_field,
+                Refusal::TooLarge,
+            ),
+            (
+                "a part header that never ends",
+                endless_header,
+                "a",
+                Refusal::TooLarge,
+            ),
+        ];
+        for (label, prefix, cycle, want) in cases {
+            let (reader, _dir) = reader(BodyLimits::default());
+            let (body, pulled) = body_of(&prefix, cycle);
+            let got = reader
+                .read(&Keys, &multipart(), Some("mode=addfile"), body)
+                .await
+                .unwrap_err();
+            let pulled = pulled.load(Ordering::Relaxed);
+            assert_eq!(got, want, "{label}");
+            assert!(
+                pulled <= AT_MOST,
+                "{label}: pulled {pulled} bytes of {TOTAL}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_urlencoded_body_is_pulled_to_the_cap_and_no_further() {
+        let (reader, _dir) = reader(BodyLimits::default());
+        let (body, pulled) = body_of("mode=addurl&junk=", "a");
+        let headers = head_of("application/x-www-form-urlencoded", None);
+        let got = reader.read(&Keys, &headers, None, body).await.unwrap_err();
+        assert_eq!(got, Refusal::TooLarge);
+        assert!(pulled.load(Ordering::Relaxed) <= AT_MOST);
+
+        // A declared length over the cap is refused without a byte being pulled.
+        let (body, pulled) = body_of("mode=addurl&junk=", "a");
+        let headers = head_of("application/x-www-form-urlencoded", Some(TOTAL as u64));
+        let got = reader.read(&Keys, &headers, None, body).await.unwrap_err();
+        assert_eq!(got, Refusal::TooLarge);
+        assert_eq!(pulled.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn the_cap_is_the_total_with_a_key_that_may_not_upload() {
+        let (reader, _dir) = reader(BodyLimits::default());
+        let small_field = format!("{}{}\r\n", part_head("f", None), "x".repeat(100));
+        let (body, pulled) = body_of("", &small_field);
+        let got = reader
+            .read(
+                &Keys,
+                &multipart(),
+                Some("t=caps&apikey=feedfeedfeedfeedfeedfeedfeedfeed"),
+                body,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(got, Refusal::TooLarge);
+        assert!(pulled.load(Ordering::Relaxed) <= AT_MOST);
+    }
+
+    #[tokio::test]
+    async fn a_keyless_body_that_stops_sending_is_stalled_and_a_keyed_one_is_not() {
+        let limits = BodyLimits {
+            keyless_stall: Duration::from_millis(100),
+            ..BodyLimits::default()
+        };
+        let (reader, _dir) = reader(limits);
+        let stuck = || {
+            let first = Bytes::from(format!("{}abc", part_head("f", None)));
+            let chunks = futures_util::stream::iter([Ok::<_, Infallible>(first)]);
+            Body::from_stream(chunks.chain(futures_util::stream::pending()))
+        };
+        let got = tokio::time::timeout(
+            Duration::from_secs(5),
+            reader.read(&Keys, &multipart(), None, stuck()),
+        )
+        .await
+        .expect("the stalled body was waited on")
+        .unwrap_err();
+        assert_eq!(got, Refusal::Stalled);
+
+        let keyed = format!("apikey={FULL}");
+        let waited = tokio::time::timeout(
+            Duration::from_millis(500),
+            reader.read(&Keys, &multipart(), Some(&keyed), stuck()),
+        )
+        .await;
+        assert!(waited.is_err(), "a keyed body was given up on");
+    }
+
+    #[test]
+    fn the_first_value_of_a_repeated_key_wins_and_present_means_in_the_set() {
+        let p = Params::from_query(Some("mode=queue&mode=addfile&t=&apikey=&q=a+b%20c"));
+        assert_eq!(p.get("mode"), Some("queue"));
+        assert_eq!((p.get("t"), p.get("apikey")), (Some(""), Some("")));
+        assert!(p.has("t") && p.has("apikey") && !p.has("cat"));
+        assert_eq!(p.get("q"), Some("a b c"));
+        assert_eq!(p.iter().count(), 5);
+        assert!(!p.is_empty());
+        assert!(Params::from_query(None).is_empty());
+        assert!(Params::from_query(Some("")).is_empty());
+        assert_eq!(
+            Params::from_query(Some("a=%FF")).get("a"),
+            Some("\u{fffd}"),
+            "bytes that are not UTF-8 do not drop the other parameters"
+        );
+    }
+
+    #[test]
+    fn only_a_body_with_a_known_type_and_something_in_it_is_read() {
+        let kind_of = |pairs: &[(&str, &str)]| {
+            let mut map = HeaderMap::new();
+            for (n, v) in pairs {
+                map.insert(
+                    header::HeaderName::from_bytes(n.as_bytes()).unwrap(),
+                    HeaderValue::from_str(v).unwrap(),
+                );
+            }
+            match kind(&map) {
+                None => "none",
+                Some(Kind::Urlencoded) => "urlencoded",
+                Some(Kind::Multipart(_)) => "multipart",
+            }
+        };
+        let urlenc = ("content-type", "application/x-www-form-urlencoded");
+        let mp = ("content-type", "multipart/form-data; boundary=x");
+        assert_eq!(kind_of(&[urlenc, ("content-length", "5")]), "urlencoded");
+        assert_eq!(
+            kind_of(&[urlenc, ("transfer-encoding", "chunked")]),
+            "urlencoded"
+        );
+        assert_eq!(kind_of(&[urlenc, ("content-length", "0")]), "none");
+        assert_eq!(kind_of(&[urlenc]), "none");
+        assert_eq!(kind_of(&[("content-length", "5")]), "none");
+        assert_eq!(
+            kind_of(&[
+                (
+                    "content-type",
+                    "Application/X-WWW-Form-Urlencoded; charset=UTF-8"
+                ),
+                ("content-length", "5")
+            ]),
+            "urlencoded"
+        );
+        assert_eq!(kind_of(&[mp, ("content-length", "5")]), "multipart");
+        assert_eq!(
+            kind_of(&[
+                ("content-type", "multipart/form-data"),
+                ("content-length", "5")
+            ]),
+            "none"
+        );
+        assert_eq!(
+            kind_of(&[
+                ("content-type", "application/json"),
+                ("content-length", "5")
+            ]),
+            "none"
+        );
+    }
+}

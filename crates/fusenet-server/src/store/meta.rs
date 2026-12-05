@@ -1,0 +1,75 @@
+use rusqlite::{Connection, OptionalExtension};
+
+use super::StoreError;
+
+/// A key of the `meta` table. Each value is bytes; the format is per key.
+///
+/// `LinkSecret` is 32 raw bytes. `SetupTokenHash` and `CredentialsDigest` are 32 raw bytes of a
+/// SHA-256. Every other value is
+/// UTF-8 text: `CleanExit` is `0` or `1`, `HistoryCounter` and `PauseUntil` are decimal numbers,
+/// `BootId` is the kernel's boot id, and `PauseReasons`, `IndexerIdsUsed` are JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MetaKey {
+    /// The secret that signs grab links.
+    LinkSecret,
+    /// SABnzbd's `last_history_update`.
+    HistoryCounter,
+    /// `/proc/sys/kernel/random/boot_id` at the last start.
+    BootId,
+    /// Whether the last run stopped cleanly.
+    CleanExit,
+    /// The set of reasons the queue is paused: `user`, `disk`.
+    PauseReasons,
+    /// Epoch seconds at which a timed pause ends.
+    PauseUntil,
+    /// The hash of the setup token, until the first password is set.
+    SetupTokenHash,
+    /// The indexer ids ever used.
+    IndexerIdsUsed,
+    /// Set once the default categories were written for this data directory.
+    CategoriesSeeded,
+    /// A digest of the API keys and the password hash as the last run saw them. When the next
+    /// start finds another, a key or the password was changed while the server was stopped, and
+    /// every session ends.
+    CredentialsDigest,
+}
+
+impl MetaKey {
+    /// The key as the table holds it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LinkSecret => "link_secret",
+            Self::HistoryCounter => "history_counter",
+            Self::BootId => "boot_id",
+            Self::CleanExit => "clean_exit",
+            Self::PauseReasons => "pause_reasons",
+            Self::PauseUntil => "pause_until",
+            Self::SetupTokenHash => "setup_token_hash",
+            Self::IndexerIdsUsed => "indexer_ids_used",
+            Self::CategoriesSeeded => "categories_seeded",
+            Self::CredentialsDigest => "credentials_digest",
+        }
+    }
+}
+
+pub(super) fn get(conn: &Connection, key: MetaKey) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(conn
+        .prepare("SELECT value FROM meta WHERE key = ?1")?
+        .query_row([key.as_str()], |row| row.get(0))
+        .optional()?)
+}
+
+pub(super) fn set(conn: &Connection, key: MetaKey, value: &[u8]) -> Result<(), StoreError> {
+    conn.prepare(
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+    )?
+    .execute((key.as_str(), value))?;
+    Ok(())
+}
+
+pub(super) fn delete(conn: &Connection, key: MetaKey) -> Result<(), StoreError> {
+    conn.prepare("DELETE FROM meta WHERE key = ?1")?
+        .execute([key.as_str()])?;
+    Ok(())
+}

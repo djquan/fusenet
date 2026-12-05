@@ -4,6 +4,7 @@
 
 pub mod archives;
 pub mod json;
+pub mod serve;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -257,6 +258,7 @@ pub async fn run_binary(args: Vec<String>, env: Vec<(String, String)>) -> Run {
         Command::new(fusenet_binary())
             .args(&args)
             .env_remove("FUSENET_TEST_PASSWORD")
+            .env_remove("FUSENET_CONFIG")
             .envs(env)
             .stdin(Stdio::null())
             .output()

@@ -1,0 +1,274 @@
+//! The one thread that writes SQLite. It drains its channel into one transaction per wake, so a
+//! burst of commands shares one fsync, and it answers each command only after its transaction
+//! committed.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rusqlite::{Connection, TransactionBehavior};
+use tokio::sync::{mpsc, oneshot};
+
+use super::files::{self, Layout};
+use super::job::{self, NewJob};
+use super::meta::{self, MetaKey};
+use super::session;
+use super::{DataDirLock, StoreError, nzb};
+use crate::domain::Timestamp;
+
+/// The most commands one transaction takes. What is queued behind a slow commit drains in a few
+/// wakes.
+const MAX_BATCH: usize = 256;
+
+pub(super) type Reply<T> = oneshot::Sender<Result<T, StoreError>>;
+
+/// What the writer is sent.
+pub(super) enum Message {
+    Write(Command),
+    /// Commit what was sent before this, close the database, release the data directory, then
+    /// answer.
+    Stop(oneshot::Sender<()>),
+}
+
+/// A write, with the channel its answer goes back on.
+///
+/// A command touches the database with one statement, so a failure leaves nothing behind. A
+/// command with several statements wraps them in a savepoint, so one failing command never undoes
+/// its neighbours in the batch. An add publishes its NZB file before the transaction opens.
+pub(super) enum Command {
+    SetMeta {
+        key: MetaKey,
+        value: Vec<u8>,
+        reply: Reply<()>,
+    },
+    DeleteMeta {
+        key: MetaKey,
+        reply: Reply<()>,
+    },
+    AddJob {
+        job: Box<NewJob>,
+        reply: Reply<()>,
+    },
+    CreateSession {
+        token_hash: [u8; 32],
+        now: Timestamp,
+        reply: Reply<()>,
+    },
+    TouchSession {
+        token_hash: [u8; 32],
+        now: Timestamp,
+        reply: Reply<()>,
+    },
+    DeleteSession {
+        token_hash: [u8; 32],
+        reply: Reply<()>,
+    },
+    DeleteSessions {
+        reply: Reply<u64>,
+    },
+    DeleteExpiredSessions {
+        created_before: Timestamp,
+        seen_before: Timestamp,
+        reply: Reply<u64>,
+    },
+    AddWarning {
+        at: Timestamp,
+        kind: String,
+        text: String,
+        reply: Reply<()>,
+    },
+}
+
+/// What the writer has done, for tests and the System page.
+#[derive(Default)]
+pub(super) struct Counters {
+    pub(super) batches: AtomicU64,
+    pub(super) commands: AtomicU64,
+}
+
+pub(super) struct Writer {
+    pub(super) conn: Connection,
+    pub(super) layout: Arc<Layout>,
+    pub(super) counters: Arc<Counters>,
+    /// Held for as long as the writer lives, so no second process can open the database while
+    /// this one can still write it.
+    pub(super) _lock: DataDirLock,
+}
+
+/// Whether a batch's transaction committed; if not, SQLite's reason.
+type Committed = Result<(), String>;
+
+/// A command's result, held until its batch's fate is known.
+struct Settled(Box<dyn FnOnce(&Committed) + Send>);
+
+impl Settled {
+    fn new<T: Send + 'static>(reply: Reply<T>, result: Result<T, StoreError>) -> Self {
+        Self(Box::new(move |committed| {
+            let result = match (result, committed) {
+                (Ok(_), Err(why)) => Err(StoreError::NotCommitted(why.clone())),
+                (result, _) => result,
+            };
+            let _ = reply.send(result);
+        }))
+    }
+
+    fn deliver(self, committed: &Committed) {
+        (self.0)(committed);
+    }
+}
+
+impl Command {
+    /// Runs the command in the open transaction. `published` is how its NZB file fared: an add
+    /// whose file is not on the disk, synced, writes no row.
+    fn apply(self, conn: &Connection, published: Result<(), StoreError>) -> Settled {
+        match self {
+            Self::SetMeta { key, value, reply } => {
+                Settled::new(reply, meta::set(conn, key, &value))
+            }
+            Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
+            Self::AddJob { job, reply } => {
+                Settled::new(reply, published.and_then(|()| job::insert(conn, &job)))
+            }
+            Self::CreateSession {
+                token_hash,
+                now,
+                reply,
+            } => Settled::new(reply, session::create(conn, &token_hash, now)),
+            Self::TouchSession {
+                token_hash,
+                now,
+                reply,
+            } => Settled::new(reply, session::touch(conn, &token_hash, now)),
+            Self::DeleteSession { token_hash, reply } => {
+                Settled::new(reply, session::delete(conn, &token_hash))
+            }
+            Self::DeleteSessions { reply } => Settled::new(reply, session::delete_all(conn)),
+            Self::DeleteExpiredSessions {
+                created_before,
+                seen_before,
+                reply,
+            } => Settled::new(
+                reply,
+                session::delete_expired(conn, created_before, seen_before),
+            ),
+            Self::AddWarning {
+                at,
+                kind,
+                text,
+                reply,
+            } => Settled::new(reply, session::add_warning(conn, at, &kind, &text)),
+        }
+    }
+
+    fn refuse(self, why: &str) {
+        fn refusal<T>(why: &str) -> Result<T, StoreError> {
+            Err(StoreError::NotCommitted(why.to_owned()))
+        }
+        match self {
+            Self::SetMeta { reply, .. }
+            | Self::DeleteMeta { reply, .. }
+            | Self::AddJob { reply, .. }
+            | Self::CreateSession { reply, .. }
+            | Self::TouchSession { reply, .. }
+            | Self::DeleteSession { reply, .. }
+            | Self::AddWarning { reply, .. } => drop(reply.send(refusal(why))),
+            Self::DeleteSessions { reply } | Self::DeleteExpiredSessions { reply, .. } => {
+                drop(reply.send(refusal(why)));
+            }
+        }
+    }
+}
+
+impl Writer {
+    pub(super) fn run(mut self, mut inbox: mpsc::Receiver<Message>) {
+        let mut stop = None;
+        while stop.is_none() {
+            let Some(first) = inbox.blocking_recv() else {
+                break;
+            };
+            let mut batch = Vec::new();
+            let mut next = Some(first);
+            while let Some(message) = next.take() {
+                match message {
+                    Message::Write(command) => batch.push(command),
+                    Message::Stop(done) => {
+                        stop = Some(done);
+                        break;
+                    }
+                }
+                if batch.len() < MAX_BATCH {
+                    next = inbox.try_recv().ok();
+                }
+            }
+            self.commit(batch);
+        }
+        drop(self);
+        if let Some(done) = stop {
+            let _ = done.send(());
+        }
+    }
+
+    /// Renames each add's staged NZB into `nzb/` and syncs the directory once. The answer for
+    /// each command says whether its file is safe to commit a row for.
+    fn publish(&self, batch: &mut [Command]) -> Vec<Result<(), StoreError>> {
+        let mut published: Vec<_> = batch
+            .iter_mut()
+            .map(|command| match command {
+                Command::AddJob { job, .. } => {
+                    nzb::publish(&self.layout, &mut job.nzb).map_err(StoreError::from)
+                }
+                _ => Ok(()),
+            })
+            .collect();
+        let adds = batch
+            .iter()
+            .any(|command| matches!(command, Command::AddJob { .. }));
+        if adds && let Err(error) = files::sync_dir(&self.layout.nzb_dir()) {
+            for (command, result) in batch.iter().zip(&mut published) {
+                if matches!(command, Command::AddJob { .. }) {
+                    *result = Err(io::Error::new(error.kind(), error.to_string()).into());
+                }
+            }
+        }
+        published
+    }
+
+    /// One wake: publish the NZB files, run every command inside one transaction, commit, then
+    /// answer them all.
+    fn commit(&mut self, mut batch: Vec<Command>) {
+        if batch.is_empty() {
+            return;
+        }
+        let published = self.publish(&mut batch);
+        self.counters.batches.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .commands
+            .fetch_add(batch.len() as u64, Ordering::Relaxed);
+        match self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+        {
+            Err(error) => {
+                let why = error.to_string();
+                for command in batch {
+                    command.refuse(&why);
+                }
+            }
+            Ok(tx) => {
+                let adds = batch
+                    .iter()
+                    .any(|command| matches!(command, Command::AddJob { .. }));
+                let settled: Vec<Settled> = batch
+                    .into_iter()
+                    .zip(published)
+                    .map(|(command, published)| command.apply(&tx, published))
+                    .collect();
+                let committed = tx.commit().map_err(|error| error.to_string());
+                crash_point!("after_add_commit", if adds && committed.is_ok());
+                for answer in settled {
+                    answer.deliver(&committed);
+                }
+            }
+        }
+    }
+}
