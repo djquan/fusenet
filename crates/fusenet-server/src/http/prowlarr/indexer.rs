@@ -8,13 +8,14 @@ use std::future::Future;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::Response;
+use axum::http::{Response, StatusCode};
 use fusenet_newznab::{Caps, CapsCategory, SearchCap, SearchParam};
 use serde::Serialize;
 
-use super::ok;
+use super::{ok, respond};
 use crate::http::ctx::Ctx;
 use crate::http::date::{UNSET, iso8601};
+use crate::http::newznab::who;
 use crate::indexers::{Overview, health::Blocked};
 
 /// The date a hold that only an edit lifts is told as ending on: the last day .NET can write.
@@ -326,5 +327,70 @@ pub fn status(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> 
             .filter_map(Status::of)
             .collect();
         ok(&held)
+    }
+}
+
+/// What FluentValidation says of one thing that is wrong: Prowlarr's UI shows `errorMessage`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidationFailure {
+    property_name: &'static str,
+    error_message: String,
+    severity: &'static str,
+}
+
+/// Prowlarr's `ProviderTestAllResult`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Tested {
+    id: u16,
+    is_valid: bool,
+    validation_failures: Vec<ValidationFailure>,
+}
+
+/// `POST /api/v1/indexer/testall`: every enabled indexer is asked for its caps, all at once, and
+/// told of in the order of their numbers. 200 when every one answered, 400 with the same list
+/// when any did not, as Prowlarr answers. A test lifts the hold on the indexer first.
+pub fn test_all(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> {
+    let snap = Arc::clone(&ctx.snap);
+    let app = ctx.app.clone();
+    let who = who(ctx);
+    async move {
+        let mut enabled: Vec<u16> = snap
+            .settings
+            .indexers
+            .iter()
+            .filter(|cfg| cfg.enabled)
+            .map(|cfg| cfg.id.get())
+            .collect();
+        enabled.sort_unstable();
+        let indexers = app.indexers();
+        let outcomes = futures_util::future::join_all(
+            enabled.iter().map(|id| indexers.test(&snap, *id, &who)),
+        )
+        .await;
+        let results: Vec<Tested> = enabled
+            .iter()
+            .zip(outcomes)
+            .map(|(id, outcome)| Tested {
+                id: *id,
+                is_valid: outcome.is_ok(),
+                validation_failures: outcome
+                    .err()
+                    .map(|failure| ValidationFailure {
+                        property_name: "",
+                        error_message: failure.error.description,
+                        severity: "error",
+                    })
+                    .into_iter()
+                    .collect(),
+            })
+            .collect();
+        let status = if results.iter().all(|result| result.is_valid) {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        respond(status, &results)
     }
 }

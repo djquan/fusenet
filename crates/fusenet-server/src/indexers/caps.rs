@@ -12,6 +12,7 @@ use super::classify::{Failure, Verdict};
 use super::run::{CapsEntry, Counted, View};
 use super::{Indexers, upstream};
 use crate::outbound::BodyCap;
+use crate::settings::Snapshot;
 use crate::store::{EventKind, NewEvent};
 
 /// How old caps may be before they are fetched again.
@@ -95,6 +96,24 @@ impl Indexers {
                 Ok(entry)
             }
         }
+    }
+
+    /// Tests an indexer as Prowlarr's `testall` does: an edit or a test lifts every hold on it,
+    /// so it is asked for its caps now whatever the ones held are, and if it answers it is
+    /// asked again from the next request on, and if it does not it is held anew from now. A
+    /// request for caps counts against no limit.
+    pub async fn test(&self, snap: &Snapshot, id: u16, who: &Who) -> Result<(), Failure> {
+        let Some((cfg, key)) = snap.indexer(id) else {
+            return Err(Failure::of(Verdict::Gone, None));
+        };
+        let view = View { cfg, key };
+        self.ready(&view).await;
+        if self.with(id, |runtime| runtime.health.reset())
+            && let Err(error) = self.inner.store.save_health(id, 0, None, None, None).await
+        {
+            tracing::warn!(%error, "could not keep the lifting of an indexer's hold");
+        }
+        self.fetch_caps(&view, who).await.map(drop)
     }
 
     /// Fetches the caps of every enabled indexer that has none or has caps a day old. The

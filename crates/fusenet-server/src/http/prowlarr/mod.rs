@@ -42,6 +42,7 @@ enum Endpoint {
     Health,
     Stats,
     History,
+    TestAll,
 }
 
 /// What an endpoint takes.
@@ -49,18 +50,22 @@ enum Endpoint {
 enum Takes {
     /// `GET`, and `HEAD` with no body.
     Get,
+    /// `POST`.
+    Post,
 }
 
 impl Takes {
     fn allow(self) -> &'static str {
         match self {
             Self::Get => "GET, HEAD",
+            Self::Post => "POST",
         }
     }
 
     fn takes(self, method: &Method) -> bool {
         match self {
             Self::Get => method == Method::GET || method == Method::HEAD,
+            Self::Post => method == Method::POST,
         }
     }
 }
@@ -76,6 +81,7 @@ impl Endpoint {
             "/api/v1/health" => Self::Health,
             "/api/v1/indexerstats" => Self::Stats,
             "/api/v1/history" => Self::History,
+            "/api/v1/indexer/testall" => Self::TestAll,
             _ => return None,
         })
     }
@@ -90,6 +96,7 @@ impl Endpoint {
             | Self::Health
             | Self::Stats
             | Self::History => Takes::Get,
+            Self::TestAll => Takes::Post,
         }
     }
 }
@@ -111,6 +118,7 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
         Endpoint::Health => health::health(&ctx).await,
         Endpoint::Stats => stats::stats(&ctx).await,
         Endpoint::History => history::history(&ctx).await,
+        Endpoint::TestAll => indexer::test_all(&ctx).await,
     }
 }
 
@@ -135,10 +143,10 @@ pub(super) fn not_allowed(allow: &'static str) -> Response<Body> {
     response
 }
 
-/// 200 with `value` as JSON.
-fn ok<T: Serialize>(value: &T) -> Response<Body> {
+/// `status` with `value` as JSON.
+fn respond<T: Serialize>(status: StatusCode, value: &T) -> Response<Body> {
     match serde_json::to_value(value) {
-        Ok(value) => reply::json(StatusCode::OK, &value),
+        Ok(value) => reply::json(status, &value),
         Err(error) => {
             tracing::error!(%error, "an answer of the Prowlarr API could not be written");
             message(
@@ -147,4 +155,9 @@ fn ok<T: Serialize>(value: &T) -> Response<Body> {
             )
         }
     }
+}
+
+/// 200 with `value` as JSON.
+fn ok<T: Serialize>(value: &T) -> Response<Body> {
+    respond(StatusCode::OK, value)
 }
