@@ -2,7 +2,8 @@
 //!
 //! JSON bodies become a [`Shape`], the union type of the document: every key, each value's JSON
 //! type, and for a list the union of its elements' shapes. Values are never compared. XML bodies
-//! become an element-name tree. `text/html` and `text/plain` bodies compare exactly, because
+//! become an element-name tree, in which an element that is empty in the recording says nothing of
+//! its children, as an empty list does in JSON. `text/html` and `text/plain` bodies compare exactly, because
 //! clients match on them (Medusa looks for `API Key Required`). Every other body is not compared.
 
 use std::collections::BTreeMap;
@@ -441,6 +442,11 @@ fn diff_xml(
     path: &str,
     out: &mut Vec<Mismatch>,
 ) {
+    // An element with nothing in it says nothing of what may be in it: a list that was empty in
+    // the recording, as `diff` has it for JSON.
+    if expected.children.is_empty() {
+        return;
+    }
     for (name, e) in &expected.children {
         let child = format!("{path}/{name}");
         match actual.children.get(name) {

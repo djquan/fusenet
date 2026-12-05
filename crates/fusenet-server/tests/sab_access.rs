@@ -207,10 +207,6 @@ mod answers {
                 SabError::ExpectsTwoParameters,
                 r#"{"status":false,"error":"expects two parameters"}"#,
             ),
-            (
-                SabError::FormatNotSupported,
-                r#"{"status":false,"error":"Format not supported"}"#,
-            ),
         ] {
             let answer = SabAnswer::error(error);
             assert_eq!(answer.status(), StatusCode::OK, "{error:?}");
@@ -530,6 +526,8 @@ mod needs_the_measured_numbers {
         for query in [
             "mode=fullstatus",
             "mode=fullstatus&skip_dashboard=1",
+            "mode=fullstatus&output=xml",
+            "mode=queue&output=xml",
             "mode=status",
             "mode=status&name=other",
             "mode=queue",
@@ -546,7 +544,6 @@ mod needs_the_measured_numbers {
             "mode=queue&name=delete&value=all",
             "",
             "output=json",
-            "mode=fullstatus&output=xml",
         ] {
             assert!(!measured(query, full), "{query}");
         }

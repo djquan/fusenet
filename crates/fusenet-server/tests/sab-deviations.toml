@@ -19,6 +19,12 @@
 # they were recorded, with the values that matter pinned in `replay::pinned`, and match with no
 # deviation.
 #
+# The XML recordings (`version_xml`, `get_cats_xml`, `error_xml`, `addfile_xml`, `queue_empty_xml`,
+# `queue_xml_withjobs`, `history_xml`, and the refusal `err_wrong_key_xml`) match with no entry: one
+# writer makes the XML of every answer from its JSON (M11). `version_xml` has no `fusenet_version`
+# beside the version, so its root is `<version>` as 4.5.4's is, where `version_json` has the key
+# (Q8). `fullstatus_xml` is the one XML recording that differs, and not by its writing.
+#
 # M9's Tier 2 fixtures (`REPLAYED_M9`: the edits of the queue and of a job, `retry`,
 # `mark_as_completed`, `get_files`, `get_scripts`, `translate`, `warnings`, `addlocalfile`,
 # `set_config` and `del_config`) need a dispatcher and a settings file, so the running binary alone
@@ -26,8 +32,6 @@
 # `set_config_bad` has no entry: 4.5.4's `Config item does not exist` and fusenet's `not allowed`
 # have the same type tree. `addlocalfile` is the full key's here and level 1 in 4.5.4, which the
 # replay cannot show, since it sends the full key.
-#
-# At M11 the XML rows leave this file.
 
 [[deviation]]
 fixture = "version_json"
@@ -55,24 +59,9 @@ reason = "4.5.4 refuses an unknown Host with 403 even when the request carries t
 mismatches = ["status: Status", "content-type: ContentType"]
 
 [[deviation]]
-fixture = "version_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "get_cats_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
 fixture = "fullstatus_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "error_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
+reason = "The recording's session had folders in its incomplete folder that no job owned, and `folders` lists them. This build lists none, because it does not look for them until the orphan modes of `status` are built (M11), so `folders` has no `item`. The JSON recordings of `fullstatus` have `folders: []` and match."
+mismatches = ["/status/folders/item: MissingKey"]
 
 [[deviation]]
 fixture = "get_config"
@@ -90,26 +79,6 @@ mismatches = ["$.config.misc.default_pp: ExtraKey"]
 fixture = "get_config_servers"
 reason = "A server lists the fields fusenet has (name, host, port, login, connections, TLS, priority), not SABnzbd's retention, quota and certificate fields."
 compare = "subset"
-
-[[deviation]]
-fixture = "addfile_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "queue_empty_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "queue_xml_withjobs"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "history_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
 
 [[deviation]]
 fixture = "queue_with_jobs"

@@ -233,7 +233,7 @@ fn is_replayed(fixture: &Fixture, request: &CurlRequest) -> bool {
 
 /// The mode and the name of a request wherever it put them: the query, a urlencoded body (Mylar
 /// puts everything there) or a field of a multipart body.
-fn mode_and_name(request: &CurlRequest) -> (String, String) {
+pub fn mode_and_name(request: &CurlRequest) -> (String, String) {
     let mut pairs: Vec<(String, String)> = Vec::new();
     pairs.extend(request.urlencoded.iter().cloned());
     for part in &request.form {

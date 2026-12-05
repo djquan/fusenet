@@ -6,6 +6,7 @@
 #![recursion_limit = "256"]
 
 mod sab_support;
+mod support;
 
 use axum::http::StatusCode;
 use fusenet_server::http::body::Params;
@@ -136,7 +137,7 @@ mod gate {
     }
 
     #[test]
-    fn output_xml_is_refused_until_the_xml_writer_exists() {
+    fn output_xml_is_the_xml_of_the_json_for_every_mode_that_needs_nothing_of_the_store() {
         let world = World::default();
         for mode in [
             "version",
@@ -146,12 +147,17 @@ mod gate {
             "fullstatus",
             "bogus",
         ] {
-            let answer = answer_for(&world, &format!("mode={mode}&output=xml"), FULL_KEY);
-            assert_eq!(
-                json_of(&answer),
-                json!({"status": false, "error": "Format not supported"}),
-                "{mode}"
-            );
+            let json = answer_for(&world, &format!("mode={mode}"), FULL_KEY);
+            let xml = answer_for(&world, &format!("mode={mode}&output=xml"), FULL_KEY);
+            assert_eq!(xml.status(), StatusCode::OK, "{mode}");
+            assert_eq!(xml.content_type(), "text/xml;charset=utf-8", "{mode}");
+            let root = support::xml::parse(xml.body()).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            let mut value = json_of(&json);
+            if mode == "version" {
+                value.as_object_mut().unwrap().remove("fusenet_version");
+            }
+            support::xml::is_document_of(&value, &root, false)
+                .unwrap_or_else(|error| panic!("{mode}: {error}"));
         }
     }
 

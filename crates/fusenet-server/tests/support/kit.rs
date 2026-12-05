@@ -10,3 +10,4 @@ pub mod fixtures;
 pub mod rawhttp;
 pub mod replay;
 pub mod shape;
+pub mod xml;
