@@ -585,10 +585,9 @@ fn judge_set(
 }
 
 /// The recorded requests of the duplicate policies of HP14, in the order the recording made them.
-/// `dup_set_*` set `no_dupes` through `set_config`, which this server does not answer until M11,
-/// so a replay sets the policy in its settings instead: `discard` for the first two, `pause` for
-/// `addfile_dup_pause`, `fail` for `addfile_dup_fail`, then `discard` and `fail` again for the two
-/// duplicates of a completed job.
+/// `dup_set_*` set `no_dupes` through `set_config`, so a replay sets it the same way: `discard` for
+/// the first two, `pause` for `addfile_dup_pause`, `fail` for `addfile_dup_fail`, then `discard`
+/// and `fail` again for the two duplicates of a completed job.
 pub const DUPLICATE_FIXTURES: &[&str] = &[
     "addfile_dup_first",
     "addfile_dup_discard",

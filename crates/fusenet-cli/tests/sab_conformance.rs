@@ -540,17 +540,22 @@ fn recorded_ids(text: &str) -> Vec<String> {
     found
 }
 
-/// Sets `no_dupes` in the file the server reads, and has it read again.
-async fn set_policy(serve: &Serve, from: &str, to: &str) {
-    let text = std::fs::read_to_string(&serve.config).unwrap();
-    let from = format!("no_dupes = \"{from}\"");
-    assert!(text.contains(&from), "{text}");
-    std::fs::write(
-        &serve.config,
-        text.replace(&from, &format!("no_dupes = \"{to}\"")),
+/// Sets `no_dupes` as the recordings `dup_set_discard`, `dup_set_pause` and `dup_set_fail` did,
+/// through `set_config`, and reads the policy back as they answered.
+async fn set_policy(serve: &Serve, policy: &str) {
+    let number = ["off", "discard", "pause", "fail", "tag"]
+        .iter()
+        .position(|name| *name == policy)
+        .unwrap();
+    let answer = call(
+        serve,
+        &format!("mode=set_config&section=misc&keyword=no_dupes&value={number}"),
     )
-    .unwrap();
-    assert_eq!(serve.reload().await.status, 200);
+    .await;
+    assert_eq!(
+        answer.get("config").get("misc").get("no_dupes").num(),
+        number as f64
+    );
 }
 
 /// Sends the recorded request `name`, uploading `nzb` where the recording uploaded a file, and
@@ -607,11 +612,11 @@ async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_thr
     let (recording, answer) = send("addfile_dup_discard").await;
     replay::assert_same_values("addfile_dup_discard", &recording, &answer);
     let second = id_of(&answer);
-    set_policy(&serve, "discard", "pause").await;
+    set_policy(&serve, "pause").await;
     let (recording, answer) = send("addfile_dup_pause").await;
     replay::assert_same_values("addfile_dup_pause", &recording, &answer);
     let third = id_of(&answer);
-    set_policy(&serve, "pause", "fail").await;
+    set_policy(&serve, "fail").await;
     let (recording, answer) = send("addfile_dup_fail").await;
     replay::assert_same_values("addfile_dup_fail", &recording, &answer);
     let fourth = id_of(&answer);
@@ -632,10 +637,10 @@ async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_thr
     assert!(resumed.get("status").bool());
     finished(&serve, &first, "Completed").await;
 
-    set_policy(&serve, "fail", "discard").await;
+    set_policy(&serve, "discard").await;
     let (recording, answer) = send("addfile_dup_of_history_discard").await;
     replay::assert_same_values("addfile_dup_of_history_discard", &recording, &answer);
-    set_policy(&serve, "discard", "fail").await;
+    set_policy(&serve, "fail").await;
     let (recording, answer) = send("addfile_dup_of_history_fail").await;
     replay::assert_same_values("addfile_dup_of_history_fail", &recording, &answer);
     finished(&serve, &id_of(&answer), "Failed").await;
