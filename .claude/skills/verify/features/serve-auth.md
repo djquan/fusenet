@@ -1,0 +1,33 @@
+# Serve: first run, keys and login
+
+`fusenet serve [--config PATH] [--listen ADDR] [-v]` is the web server. With no config file it makes one (mode 600, in a directory of mode 700) with the three keys `api_key`, `nzb_key` and `feed_key` and the default categories `tv`, `movies` and `music`, prints a setup token on stdout and in `logs/fusenet.log`, and listens. Nothing but the keys and that token gets anyone past the door until a password is set. This is milestone M2 of `docs/web-server/plan.md`: there are no jobs yet, and the home page is a placeholder.
+
+## Sub-features
+
+- `sa-first-run` the files a first run makes and their modes: the config (600), the data directory (700), `fusenet.db` (600), `logs/` (700) and `logs/fusenet.log` (600).
+- `sa-token` the setup token is 32 hex characters, on its own line, once on stdout and once in the log file.
+- `sa-keys` who is refused and in whose words. SABnzbd: no key is `403 API Key Required`, a wrong key or a key of too low a level is `403 API Key Incorrect`, both as `text/html;charset=utf-8`. The NZB key opens `addurl`, `addfile` and `addlocalfile` as `apikey=` and nowhere else. The feed key opens no SABnzbd mode. The full key opens everything as `apikey=`, `X-Api-Key` or `Authorization: Bearer`. `mode=version` and `mode=auth` need no key, and `auth` answers `apikey`, `nzbkey` or `badkey`. `/api/v1` answers 401 with no body, and a Newznab feed answers 401 with `<error code="100" .../>`.
+- `sa-host` the `Host` allow-list: while no password is set, a foreign name such as `evil.example.com` gets 403 on every UI route and the page names `allowed_hosts`; a name with no dot (`tower`) gets through; a request with a valid key, `mode=version`, `mode=auth` and `/ping` are never checked. Once a password is set, a foreign `Host` reaches `/login`.
+- `sa-setup` every UI route redirects to `/setup`; `/setup` without the token or with a wrong one is 403 and changes nothing; with the token it takes a password, one news server and two folders. **Test** connects to the news server and saves nothing. Saving writes the file, signs the user in (a `fusenet_session` cookie, `HttpOnly; SameSite=Strict; Path=/`), builds the engine with no restart (`/native/v1/status` says `engine.running` is true, the process is the same, the log shows one start), and `/setup` is gone.
+- `sa-login` a wrong password is 401 with no cookie; the right one is 303 with a cookie; `/` with the cookie is 200; logout takes the cookie away and the session is dead.
+- `sa-single-instance` a second `fusenet serve` on the data directory exits 2 and names the holder's pid.
+- `sa-auth-cli` `fusenet auth set-password` (the password on stdin) and `fusenet auth rotate-key [api|nzb|feed]` change the file and then ask the running server to reload (`POST /native/v1/reload` with the full key). The old password and the old key stop working at once, and every session ends.
+- `sa-signals` SIGHUP reads the config file again, and SIGTERM stops the server, which logs `stopped`.
+- `sa-no-secret` the log, stdout and stderr hold no key and no password.
+
+## How to get to it (user POV)
+
+- `fusenet serve`, then open the URL on the first line it prints and paste the token below it. Or `fusenet auth set-password < file` first, from a shell.
+
+## Driving it with scripts/serve-auth.sh
+
+Preconditions: `.claude/skills/verify/scripts/launch.sh --serve`, then `scripts/doctor.sh` is all `ok`.
+
+- **`serve-auth.sh`.** Does every sub-feature above in order against the server `--serve` started, with curl, and ends by stopping it. Evidence: `$RUN/evidence/serve-auth-*/` (each curl's command, headers and body, and exit code), `$RUN/web.out`, `$RUN/web.err` and `$RUN/web/` (the data directory, with `logs/fusenet.log`).
+
+## Gotchas
+
+- The journey sends no `Origin` header, which a browser always does. The server accepts a state-changing request with neither `Origin` nor `Referer` (it is not a browser's cross-site post), and refuses one whose `Origin` or `Referer` names another host: `crates/fusenet-cli/tests/serve_auth.rs` drives that.
+- `local_bypass`, `external` and trusted proxies need a peer address other than `127.0.0.1`, so they are driven by `crates/fusenet-cli/tests/serve_auth.rs`, which binds other loopback addresses.
+- The journey runs the server at the default log level, which logs no request line. `crates/fusenet-cli/tests/serve_secrets.rs` runs it at `-vv` and searches the debug log of every request.
+- A launch picks a random free port from 20000 to 20400. A machine that listens on all of them would fail the launch.

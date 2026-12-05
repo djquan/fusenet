@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Journey: `fusenet serve` makes its own config on a first run, prints a setup token, refuses
+# everyone without a key or a session, takes the setup form to a running engine without a
+# restart, logs in, and has its password and keys changed from a shell (feature: serve-auth).
+# Needs:
+#   scripts/launch.sh --serve
+# `--serve` starts `fusenet serve` with no config file, on a free loopback port, beside the test
+# NNTP server, which this journey gives it as the news server through /setup. Writes
+# evidence/serve-auth-*/ in the run directory. The journey ends by stopping the server with
+# SIGTERM, so run cleanup after it as usual.
+#
+# usage: scripts/serve-auth.sh [run-dir]
+set -uo pipefail
+here=$(dirname "$0")
+. "$here/common.sh"
+use_run "${1:-}"
+begin serve-auth
+
+"$here/doctor.sh" "$RUN" > "$RUN/evidence/doctor-before-serve-auth.txt" 2>&1
+expect "doctor passes before driving" test $? -eq 0
+[ "$WEB_PORT" != 0 ] || { echo "launch with --serve" >&2; exit 2; }
+
+config=$WEB_DIR/config.toml
+log=$WEB_DIR/logs/fusenet.log
+web_pid=$(cat "$RUN/web.pid")
+mode_of() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+status_of() { sed -n '1s/^HTTP\/[0-9.]* \([0-9]*\).*/\1/p' "$RUN/evidence/$1/stdout.txt"; }
+body_of() { sed '1,/^\r\{0,1\}$/d' "$RUN/evidence/$1/stdout.txt"; }
+header_of() { sed -n "s/^$2: *//Ip" "$RUN/evidence/$1/stdout.txt" | tr -d '\r' | head -1; }
+get() { # label, curl args...
+  local label=$1
+  shift
+  "$here/capture.sh" "serve-auth-$label" -- curl -si -m 20 "$@" > /dev/null
+}
+key_of() { sed -n "s/^$1 = \"\\(.*\\)\"/\\1/p" "$config" | head -1; }
+is() { [ "$(status_of "serve-auth-$1")" = "$2" ]; }
+body_is() { [ "$(body_of "serve-auth-$1")" = "$2" ]; }
+body_has() { body_of "serve-auth-$1" | grep -q "$2"; }
+has_hash() { grep -qF 'password_hash = "pbkdf2-sha256$600000$' "$config"; }
+cookie_has() { printf '%s' "$cookie_line" | grep -q "$1"; }
+status_json() { curl -s -m 20 -H "X-Api-Key: $(key_of api_key)" "$WEB_URL/native/v1/status"; }
+
+# --- the first run
+token=$(sed -n 's/^fusenet: setup token: \([0-9a-f]\{32\}\)$/\1/p' "$WEB_OUT")
+expect "stdout has the setup token, 32 hex characters, on its own line" test -n "$token"
+expect "stdout has the token once" test "$(grep -c "$token" "$WEB_OUT")" = 1
+expect "the log file has the token once, on a line of its own" \
+  test "$(grep -c "$token" "$log")" = 1 -a "$(grep -cx "fusenet: setup token: $token" "$log")" = 1
+expect "the config file was made, mode 600" test "$(mode_of "$config")" = 600
+expect "the data directory is mode 700" test "$(mode_of "$WEB_DIR")" = 700
+expect "the log file is mode 600 and its directory 700" \
+  test "$(mode_of "$log")" = 600 -a "$(mode_of "$WEB_DIR/logs")" = 700
+expect "the database is mode 600" test "$(mode_of "$WEB_DIR/fusenet.db")" = 600
+expect "the three keys were made, 32 characters each" \
+  test "$(key_of api_key | wc -c)" -eq 33 -a "$(key_of nzb_key | wc -c)" -eq 33 -a "$(key_of feed_key | wc -c)" -eq 33
+expect "the file has the default categories tv, movies and music" \
+  test "$(grep -c '^name = "\(tv\|movies\|music\)"' "$config")" = 3
+full=$(key_of api_key)
+nzb=$(key_of nzb_key)
+feed=$(key_of feed_key)
+
+# --- who is refused, and in whose words
+get ping "$WEB_URL/ping"
+get version "$WEB_URL/api?mode=version"
+get auth-none "$WEB_URL/api?mode=auth"
+get auth-bad "$WEB_URL/api?mode=auth&key=wrong"
+get auth-nzb "$WEB_URL/api?mode=auth&key=$nzb"
+get queue-none "$WEB_URL/api?mode=queue"
+get queue-wrong "$WEB_URL/api?mode=queue&apikey=wrong"
+get queue-nzb "$WEB_URL/api?mode=queue&apikey=$nzb"
+get queue-feed "$WEB_URL/api?mode=queue&apikey=$feed"
+get addurl-nzb "$WEB_URL/api?mode=addurl&apikey=$nzb"
+get addurl-nzb-header -H "X-Api-Key: $nzb" "$WEB_URL/api?mode=addurl"
+get queue-full "$WEB_URL/api?mode=queue&apikey=$full"
+get queue-full-header -H "X-Api-Key: $full" "$WEB_URL/api?mode=queue"
+get queue-full-bearer -H "Authorization: Bearer $full" "$WEB_URL/api?mode=queue"
+get v1-none "$WEB_URL/api/v1/system/status"
+get v1-full -H "X-Api-Key: $full" "$WEB_URL/api/v1/system/status"
+get feed-none "$WEB_URL/newznab/api?t=caps"
+get feed-feed "$WEB_URL/newznab/api?t=caps&apikey=$feed"
+get feed-nzb "$WEB_URL/newznab/api?t=caps&apikey=$nzb"
+expect "/ping answers with no key" body_is ping '{"status":"OK"}'
+expect "mode=version answers with no key" body_is version '{"version":"4.5.4"}'
+expect "mode=auth with no key says apikey, as SABnzbd does" body_is auth-none '{"auth":"apikey"}'
+expect "mode=auth with a wrong key says badkey" body_is auth-bad '{"auth":"badkey"}'
+expect "mode=auth with the NZB key says nzbkey" body_is auth-nzb '{"auth":"nzbkey"}'
+expect "mode=queue with no key: 403 API Key Required" is queue-none 403
+expect "mode=queue with no key: the body is API Key Required" body_is queue-none 'API Key Required'
+expect "mode=queue with no key: content type text/html;charset=utf-8" \
+  test "$(header_of serve-auth-queue-none content-type)" = 'text/html;charset=utf-8'
+expect "mode=queue with a wrong key: 403 API Key Incorrect" body_is queue-wrong 'API Key Incorrect'
+expect "mode=queue with the NZB key: 403 API Key Incorrect" body_is queue-nzb 'API Key Incorrect'
+expect "mode=queue with the feed key: 403 API Key Incorrect" body_is queue-feed 'API Key Incorrect'
+expect "mode=addurl with the NZB key as apikey= opens level 1" is addurl-nzb 200
+expect "mode=addurl with the NZB key in X-Api-Key does not" body_is addurl-nzb-header 'API Key Incorrect'
+expect "mode=queue with the full key as apikey=, X-Api-Key and Bearer: 200 each" \
+  test "$(status_of serve-auth-queue-full)$(status_of serve-auth-queue-full-header)$(status_of serve-auth-queue-full-bearer)" = 200200200
+expect "/api/v1 with no key: 401 and no body" test "$(status_of serve-auth-v1-none)" = 401 -a -z "$(body_of serve-auth-v1-none)"
+expect "/api/v1 with the full key is past the key check" test "$(status_of serve-auth-v1-full)" != 401
+expect "a Newznab feed with no key: 401 with error 100" test "$(status_of serve-auth-feed-none)" = 401
+expect "a Newznab feed with no key: the body is error 100" body_has feed-none 'code="100"'
+expect "a Newznab feed with the NZB key: 401" is feed-nzb 401
+expect "a Newznab feed with the feed key is past the key check" test "$(status_of serve-auth-feed-feed)" != 401
+
+# --- the Host check, before any password
+get host-evil-setup -H 'Host: evil.example.com' "$WEB_URL/setup"
+get host-evil-root -H 'Host: evil.example.com' "$WEB_URL/"
+get host-short -H 'Host: tower' "$WEB_URL/setup"
+get host-key -H 'Host: sonarr.example.com' "$WEB_URL/api?mode=queue&apikey=$full"
+get host-version -H 'Host: fusenet.example' "$WEB_URL/api?mode=version"
+get host-ping -H 'Host: fusenet.example' "$WEB_URL/ping"
+expect "a foreign Host on /setup: 403" is host-evil-setup 403
+expect "a foreign Host on /: 403" is host-evil-root 403
+expect "the refusal names the host and the setting" body_has host-evil-setup 'allowed_hosts'
+expect "a Host with no dot reaches /setup" is host-short 200
+expect "a key-authenticated call with any Host answers" is host-key 200
+expect "mode=version and /ping with any Host answer" test "$(status_of serve-auth-host-version)$(status_of serve-auth-host-ping)" = 200200
+
+# --- every UI route goes to /setup, and /setup sets nothing without the token
+get root "$WEB_URL/"
+get queue-page "$WEB_URL/queue"
+expect "/ goes to /setup" test "$(status_of serve-auth-root)" = 303 -a "$(header_of serve-auth-root location)" = /setup
+expect "/queue goes to /setup" test "$(header_of serve-auth-queue-page location)" = /setup
+get setup-no-token -d "password=a-long-password-1&confirm=a-long-password-1&work_dir=$WEB_DIR/w&complete_dir=$WEB_DIR/c" "$WEB_URL/setup"
+get setup-wrong-token -d "setup_token=00000000000000000000000000000000&password=a-long-password-1&confirm=a-long-password-1&work_dir=$WEB_DIR/w&complete_dir=$WEB_DIR/c" "$WEB_URL/setup"
+expect "/setup without the token: 403" is setup-no-token 403
+expect "/setup with a wrong token: 403" is setup-wrong-token 403
+expect "no password is set after those" test "$(status_json | jq -r .auth.password_set)" = false
+expect "no folder was made by them" test ! -e "$WEB_DIR/w"
+expect "the engine is not running yet" test "$(status_json | jq -r .engine.running)" = false
+
+# --- the setup form, with the test server as the news server
+password=a-long-password-1
+setup_fields=(--data-urlencode "setup_token=$token" --data-urlencode "password=$password" --data-urlencode "confirm=$password"
+  --data-urlencode "server_host=127.0.0.1" --data-urlencode "server_port=$PORT" --data-urlencode "server_username=$USER_NAME"
+  --data-urlencode "server_password=$USER_PASSWORD" --data-urlencode "work_dir=$WEB_DIR/downloads/incomplete"
+  --data-urlencode "complete_dir=$WEB_DIR/downloads/complete")
+sleep 0.3
+auth_before=$(counter auth_successes)
+get setup-test "${setup_fields[@]}" --data-urlencode "action=test" "$WEB_URL/setup"
+sleep 0.5
+expect "Test says the news server accepted the login" body_has setup-test 'accepted the connection and the login'
+expect "the news server counted that login" test "$(( $(counter auth_successes) - auth_before ))" -ge 1
+expect "Test saved nothing" test "$(status_json | jq -r .auth.password_set)" = false
+get setup-save "${setup_fields[@]}" --data-urlencode "action=save" "$WEB_URL/setup"
+expect "saving: 303 to /" test "$(status_of serve-auth-setup-save)" = 303 -a "$(header_of serve-auth-setup-save location)" = /
+cookie_line=$(sed -n 's/^set-cookie: *//Ip' "$RUN/evidence/serve-auth-setup-save/stdout.txt" | tr -d '\r' | head -1)
+session=$(printf '%s' "$cookie_line" | sed -n 's/^fusenet_session=\([0-9a-f]*\);.*/\1/p')
+expect "saving signs the user in with a 64 character session cookie" test "${#session}" = 64
+expect "the cookie is HttpOnly" cookie_has HttpOnly
+expect "the cookie is SameSite=Strict" cookie_has SameSite=Strict
+expect "the cookie has Path=/" cookie_has 'Path=/'
+expect "the cookie is not Secure over plain HTTP" test "$(printf '%s' "$cookie_line" | grep -c Secure)" = 0
+expect "the server is the same process, still running: no restart" kill -0 "$web_pid"
+expect "the log shows one start" test "$(grep -c ' starting ' "$log")" = 1
+status_json > "$RUN/evidence/serve-auth-status-after-setup.json"
+s=$RUN/evidence/serve-auth-status-after-setup.json
+expect "the engine is running now" test "$(jq -r .engine.running "$s")" = true
+expect "the engine's server is the one from the form" test "$(jq -c .engine.servers "$s")" = '["127.0.0.1"]'
+expect "tv, movies and music are the categories" test "$(jq -c .categories "$s")" = '["tv","movies","music"]'
+expect "the password is set" test "$(jq -r .auth.password_set "$s")" = true
+expect "the folders were made" test -d "$WEB_DIR/downloads/incomplete" -a -d "$WEB_DIR/downloads/complete"
+expect "the file holds a password hash" has_hash
+expect "the file does not hold the password" test "$(grep -c "$password" "$config")" = 0
+expect "the setup page is gone" test "$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$WEB_URL/setup")" = "303 $WEB_URL/"
+
+# --- the login
+get home-session -b "fusenet_session=$session" "$WEB_URL/"
+get home-none "$WEB_URL/"
+get login-page "$WEB_URL/login"
+get login-wrong -d 'password=not-the-password' "$WEB_URL/login"
+get login-right -d "password=$password" "$WEB_URL/login"
+get host-evil-after -H 'Host: evil.example.com' "$WEB_URL/"
+expect "/ with the session: 200 and says the engine is running" body_has home-session 'engine is running'
+expect "/ with no session goes to /login" test "$(header_of serve-auth-home-none location)" = /login
+expect "/login is a page" is login-page 200
+expect "a wrong password: 401 and no cookie" test "$(status_of serve-auth-login-wrong)" = 401 -a -z "$(header_of serve-auth-login-wrong set-cookie)"
+expect "the right password: 303 and a cookie" \
+  test "$(status_of serve-auth-login-right)" = 303 -a -n "$(header_of serve-auth-login-right set-cookie)"
+expect "with a password set, a foreign Host reaches the login, not a 403" \
+  test "$(status_of serve-auth-host-evil-after)" = 303 -a "$(header_of serve-auth-host-evil-after location)" = /login
+get logout -b "fusenet_session=$session" -X POST "$WEB_URL/logout"
+get home-after-logout -b "fusenet_session=$session" "$WEB_URL/"
+expect "logout takes the cookie away" test "$(header_of serve-auth-logout set-cookie | grep -c 'Max-Age=0')" = 1
+expect "the session is dead after logout" test "$(header_of serve-auth-home-after-logout location)" = /login
+
+# --- a second server on the same data directory
+"$here/capture.sh" serve-auth-second -- "$FUSENET" serve --config "$config" --listen 127.0.0.1:1
+d=$RUN/evidence/serve-auth-second
+expect "a second fusenet serve on the data directory exits 2" exit_is "$d" 2
+expect "and names the holder's pid" grep -q "another fusenet (pid $web_pid) is using the data directory" "$d/stderr.txt"
+
+# --- fusenet auth, against the running server
+session2=$(curl -si -m 20 -d "password=$password" "$WEB_URL/login" | sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1)
+new_password=another-long-password-2
+"$here/capture.sh" serve-auth-set-password -- sh -c "printf '%s\n' '$new_password' | '$FUSENET' auth set-password --config '$config'"
+d=$RUN/evidence/serve-auth-set-password
+expect "auth set-password: exit 0 and the running server reloaded" \
+  sh -c "[ \$(cat $d/exit-code.txt) = 0 ] && grep -q 'the running server reloaded' $d/stderr.txt"
+get login-old -d "password=$password" "$WEB_URL/login"
+get login-new -d "password=$new_password" "$WEB_URL/login"
+get home-old-session -b "fusenet_session=$session2" "$WEB_URL/"
+expect "the old password no longer works" is login-old 401
+expect "the new one does" is login-new 303
+expect "every session ended" test "$(header_of serve-auth-home-old-session location)" = /login
+"$here/capture.sh" serve-auth-rotate-key -- "$FUSENET" auth rotate-key --config "$config"
+d=$RUN/evidence/serve-auth-rotate-key
+new_key=$(tr -d '\n' < "$d/stdout.txt")
+expect "auth rotate-key prints a new 32 character key and exits 0" test "${#new_key}" = 32 -a "$(cat "$d/exit-code.txt")" = 0
+get old-key "$WEB_URL/api?mode=queue&apikey=$full"
+get new-key "$WEB_URL/api?mode=queue&apikey=$new_key"
+expect "the old key is refused at once" body_is old-key 'API Key Incorrect'
+expect "the new key is accepted" is new-key 200
+
+# --- SIGHUP takes a hand edit
+printf '\n[[category]]\nname = "by-hand"\n' >> "$config"
+kill -HUP "$web_pid"
+found=no
+for _ in $(seq 50); do
+  if curl -s -m 20 -H "X-Api-Key: $new_key" "$WEB_URL/native/v1/status" | jq -e '.categories | index("by-hand")' > /dev/null; then found=yes; break; fi
+  sleep 0.1
+done
+expect "SIGHUP reloads the file: the hand-made category is there" test "$found" = yes
+
+# --- what the files say
+expect "the log never shows a key or a password" \
+  sh -c "! grep -q -e '$full' -e '$new_key' -e '$nzb' -e '$feed' -e '$password' -e '$new_password' -e '$USER_PASSWORD' '$log' '$WEB_ERR' '$WEB_OUT'"
+expect "the setup token is in the log only once still" test "$(grep -c "$token" "$log")" = 1
+
+# --- a graceful stop
+kill -TERM "$web_pid"
+for _ in $(seq 100); do kill -0 "$web_pid" 2> /dev/null || break; sleep 0.1; done
+expect "SIGTERM stops the server" test ! -d "/proc/$web_pid" -o "$(ps -p "$web_pid" -o stat= 2> /dev/null | tr -d ' ')" = ""
+expect "the log says it stopped" grep -q ' stopped' "$log"
+expect "the port is closed" sh -c "! curl -s -m 2 '$WEB_URL/ping'"
+finish
