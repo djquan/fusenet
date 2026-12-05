@@ -9,7 +9,7 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fusenet::{JobError, JobEvent, JobState, PostProcess};
+use fusenet::{FileStage, JobError, JobEvent, JobState, PostProcess};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -358,22 +358,12 @@ fn dod2_sha256(name: &str) -> [u8; 32] {
     )
 }
 
-async fn until_exists(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !path.exists() {
-        assert!(
-            Instant::now() < deadline,
-            "{} never appeared",
-            path.display()
-        );
-        tokio::time::sleep(Duration::from_millis(2)).await;
-    }
-}
-
 /// Runs `case`, dod2-repair as posted or obfuscated, with the server holding the first article
 /// of the file fetched after alpha.bin, so the job is still downloading when alpha.bin is
 /// finished as `posted_as`, and flips a byte of it then, behind the engine's back, before it
-/// lifts the hold. With `keep_time` the file keeps its modification time.
+/// lifts the hold. The server is slow, so the pool hashes most slices while they arrive. Finished means the job lists the file as done: by then the writer has moved
+/// it into place and taken its length and modification time. With `keep_time` the file keeps
+/// that modification time.
 async fn alpha_changed_after_its_download(
     case: &str,
     posted_as: &str,
@@ -385,6 +375,7 @@ async fn alpha_changed_after_its_download(
         .unwrap();
     let held = Faults {
         hold: [source.message_id(alpha_file + 1, 1)].into(),
+        slow_bytes_per_sec: Some(200_000),
         ..Faults::default()
     };
     let rig = Rig::start(source, held, false, 1).await;
@@ -399,7 +390,17 @@ async fn alpha_changed_after_its_download(
         .join(handle.id().to_string())
         .join("files")
         .join(posted_as);
-    until_exists(&alpha).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !handle
+        .files()
+        .await
+        .unwrap()
+        .iter()
+        .any(|file| file.name == posted_as && file.stage == FileStage::Done)
+    {
+        assert!(Instant::now() < deadline, "{posted_as} never finished");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
     let modified = std::fs::metadata(&alpha).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(&alpha).unwrap();
     bytes[77_777] ^= 0x5a;
