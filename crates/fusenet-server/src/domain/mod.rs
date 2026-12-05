@@ -2,6 +2,7 @@
 //! column, a config name), so nothing past the edge re-checks it.
 
 mod category;
+pub mod dispatch;
 mod fail_kind;
 mod job;
 mod lifecycle;
