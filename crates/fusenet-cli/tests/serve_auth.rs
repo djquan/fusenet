@@ -323,8 +323,18 @@ async fn each_credential_opens_what_its_level_says_on_every_surface() {
             "{query}"
         );
     }
-    // The NZB key opens level 1 as `apikey=` and nowhere else.
-    for mode in ["addurl", "addfile", "addlocalfile"] {
+    // The NZB key opens the modes that add a job as `apikey=` and nowhere else. `addlocalfile`
+    // is level 1 in SABnzbd 4.5.4 and the full key's here, because it reads a path the caller
+    // chose.
+    let local = serve
+        .send(&sab(&serve, &format!("mode=addlocalfile&apikey={nzb}")))
+        .await;
+    assert_eq!(
+        sab_body(&local),
+        (403, "API Key Incorrect".to_owned()),
+        "addlocalfile with the NZB key"
+    );
+    for mode in ["addurl", "addfile"] {
         let response = serve
             .send(&sab(&serve, &format!("mode={mode}&apikey={nzb}")))
             .await;

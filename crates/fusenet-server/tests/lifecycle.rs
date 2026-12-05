@@ -9,10 +9,10 @@ mod jobs_kit;
 
 use common::{Pending, TempDir, nzo, poll_once};
 use fusenet_server::domain::{
-    FailKind, FetchUrl, Fetched, JobRow, NzoId, Outcome, Phase, PhaseKind, PostStep, Priority,
-    QueueState, Source,
+    CategoryName, FailKind, FetchUrl, Fetched, JobRow, NzoId, Outcome, Phase, PhaseKind, PostStep,
+    Pp, Priority, QueueState, Source,
 };
-use fusenet_server::store::{Fetch, Place, Store, StoreError};
+use fusenet_server::store::{CategoryChange, Fetch, Place, Store, StoreError};
 use jobs_kit::{
     Stage, add_grabbing, add_waiting, at, busy_hold, completion, disk_hold, failure, fetch_nzb,
     nzb_bytes, open, post_input, progress, reach, read, servers_hold, target,
@@ -32,6 +32,9 @@ enum Step {
     Complete,
     Fail,
     Retarget,
+    Rename,
+    ChangeCategory,
+    SetPp,
     SetPaused,
     SetPriority,
     MoveJob,
@@ -39,7 +42,7 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 18] = [
         Self::Fetched,
         Self::FetchAgain,
         Self::Submit,
@@ -51,6 +54,9 @@ impl Step {
         Self::Complete,
         Self::Fail,
         Self::Retarget,
+        Self::Rename,
+        Self::ChangeCategory,
+        Self::SetPp,
         Self::SetPaused,
         Self::SetPriority,
         Self::MoveJob,
@@ -87,10 +93,29 @@ impl Step {
             Self::Complete => store.complete(id, completion()).await,
             Self::Fail => store.fail(id, failure(FailKind::Damaged)).await,
             Self::Retarget => store.retarget(id, target(501)).await.map(drop),
+            Self::Rename => store.rename(id, "Renamed".into(), None, None).await,
+            Self::ChangeCategory => {
+                store
+                    .change_category(
+                        id,
+                        CategoryChange {
+                            category: CategoryName::new("movies").unwrap(),
+                            pp: Pp::Repair,
+                            priority: Priority::High,
+                            target: None,
+                        },
+                    )
+                    .await
+            }
+            Self::SetPp => store.set_pp(id, Pp::Repair).await,
             Self::SetPaused => store.set_paused(id, true).await,
             Self::SetPriority => store.set_priority(id, Priority::High).await.map(drop),
             Self::MoveJob => store.move_job(id, Place::Last).await,
-            Self::Retry => store.retry(id, NzoId::generate().unwrap(), at(30)).await,
+            Self::Retry => {
+                store
+                    .retry(id, NzoId::generate().unwrap(), at(30), None)
+                    .await
+            }
         }
     }
 
@@ -119,6 +144,7 @@ impl Step {
             Self::Complete => stage == Moving,
             Self::Fail | Self::SetPaused | Self::SetPriority | Self::MoveJob => unfinished,
             Self::Retarget => unfinished && !matches!(stage, Grabbing | Moving),
+            Self::Rename | Self::ChangeCategory | Self::SetPp => unfinished && stage != Moving,
             Self::Retry => matches!(stage, Failed | FailedFetch),
         }
     }
@@ -295,7 +321,7 @@ async fn a_failed_fetch_keeps_its_url_and_a_retry_fetches_it_again_under_a_new_i
     assert_eq!(kind, FailKind::FetchFailed);
     let _ = storage;
 
-    store.retry(&id, nzo(2), at(100)).await.unwrap();
+    store.retry(&id, nzo(2), at(100), None).await.unwrap();
     assert_eq!(store.job(&id).await.unwrap(), None, "the old id is gone");
     let again = read(&store, &nzo(2)).await;
     assert_eq!(

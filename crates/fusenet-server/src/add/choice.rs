@@ -7,7 +7,7 @@ use fusenet_config::{Category, Settings};
 
 use crate::domain::{CategoryName, Pp, Priority};
 
-/// What a client's `addfile` or `addurl` said, as far as the job is concerned.
+/// What a client's `addfile`, `addurl` or `addlocalfile` said, as far as the job is concerned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wanted {
     /// `nzbname`: the job's name.

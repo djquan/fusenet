@@ -1162,7 +1162,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | Full API key | `apikey=` (query, form or multipart), `X-Api-Key` header, `Authorization: Bearer` | Everything on both APIs, feeds, downloads, `/metrics`, `/native/v1` |
 | `prowlarr_api_key` (optional) | Same | Same; exists so an imported Prowlarr key keeps working |
 | Feed key | `apikey=` or `X-Api-Key` | Newznab feeds (rows 2, 5, 7) and downloads (row 6, with a token) |
-| NZB key | `apikey=` | SABnzbd level 1 only: `addfile`, `addurl`, `addlocalfile` (when allowed), `version`, `auth` |
+| NZB key | `apikey=` | SABnzbd level 1 only: `addfile`, `addurl`, `version`, `auth`. Not `addlocalfile`, which reads a path the caller chose and is the full key's, as the Tier 2 row of [SABnzbd API tiers](#sabnzbd-api-tiers) says ([S-B15](reviews/build-security.md)) |
 | Download token | `link=` on `/{id}/download` | That one release, together with the feed key or the full key |
 | Setup token | the form on `/setup` | Setting the first password, once |
 | UI session | Cookie `fusenet_session`, `HttpOnly; SameSite=Strict; Path=<base>`, `Secure` over HTTPS | UI routes and `/native/v1` |
@@ -1503,7 +1503,7 @@ S7 prototyped the fix, and it is in the [groundwork](#groundwork-before-the-slic
 
 - **Indexer keys never sit in stored URLs.** `release.upstream_url` stores the URL with the indexer's key value replaced by `{{indexer_key}}`, found by value wherever it appears (query, `r=`, a `/fetch/<32>/<32>` path). The placeholder is replaced at fetch time.
 - **URL adds.** `source_name` stores the `addurl` URL with the values of key-bearing parameters blanked (`apikey`, `api`, `r`, `token`, `nzbkey`, `key`, `password`). The real URL sits in `fetch_url` only while the row is grabbing or is a retryable failed fetch, and is cleared when the fetch succeeds.
-- **Redaction by value.** `redact.rs` holds every configured secret value: server passwords, indexer and app keys, the full, NZB and feed keys, the Prowlarr key and link tokens. The tracing layer replaces each with `***` in every log line, inbound and outbound. On top of that, name rules blank the values of `apikey`, `api`, `r`, `token`, `setup_token`, `password`, `link` and `nzbkey`, and `set_config` values for password keywords.
+- **Redaction by value.** `redact.rs` holds every configured secret value: server passwords, indexer and app keys, the full, NZB and feed keys, the Prowlarr key and link tokens. The tracing layer replaces each with `***` in every log line, inbound and outbound. On top of that, name rules blank the values of `apikey`, `api`, `r`, `token`, `setup_token`, `password`, `link` and `nzbkey`, and the `value` of every `set_config` request, since the keywords that hold secrets are the ones the allowlist refuses and no list of them is complete.
 - **The setup token is the one secret the log must show.** It is not in the value set. Its line goes straight to stdout and the log file, outside the tracing layer ([HP8](#hp8-auth-first-run-and-exposure)). The `/setup` form field `setup_token` is blanked by name in inbound logs, so a mistyped or correct token a user submits is never logged ([V2](reviews/v2-verify.md)).
 - **Files.** `fusenet.db` and its WAL take mode 0600. `nzb/`, `logs/` and `backups/` are 0700 with 0600 files. A backup is made by creating the target empty with mode 0600, then `VACUUM INTO` it.
 - **Responses.** The [secret fields](#secret-fields) table says who may read each secret field.
@@ -1573,7 +1573,7 @@ Tier 2 shapes:
 | `system/status` | `appName` (`"fusenet"`), `version` (fusenet's), `startTime`, `urlBase`, `isLinux`, `isDocker`, `osName` | `isNetCore: false`, `databaseType: "sqLite"`, `authentication`, `branch: "main"`, and the rest typed as in the OpenAPI |
 | `indexer` | `id`, `name`, `enable`, `indexerUrls` (array of strings), `protocol: "usenet"`, `privacy: "private"`, `priority`, `capabilities`, `supportsRss`, `supportsSearch`, `added` | `fields: []`, `tags: []`, `implementation: "Newznab"`, `configContract: "NewznabSettings"` |
 | `indexerstatus` | Only failing indexers: `indexerId`, `disabledTill`, `mostRecentFailure`, `initialFailure` | |
-| `indexerstats` | Per indexer and per user agent from `indexer_event` and `grab` | `hosts` from the request host |
+| `indexerstats` | Per indexer, per user agent and per host from `indexer_event` (a grab is an event of an indexer that was reached) | |
 | `search` GET | `ReleaseResource` per result, with `downloadUrl` rewritten to our proxy link | `seeders`, `leechers`, `magnetUrl`, `infoHash` null |
 | `search` POST | Grabs `{guid, indexerId}` from the `release` table. 404 when unknown, 409 when the grab fails | `downloadClientId` ignored |
 
@@ -1896,7 +1896,10 @@ flowchart LR
 
 - **Scenarios.** The fixtures came from one stateful session, so each fixture group gets a setup function: an empty queue, a queue with paused jobs, a completed and a failed job (the same synthetic post and its `@missing.test` copy, [fixtures README](../../fixtures/sabnzbd-api/README.md)), duplicates. Setup runs through fusenet's own API against `fusenet-testserver`. A scenario makes every list that is non-empty in the fixture non-empty in fusenet's response too, so an empty list cannot pass for any list ([S-A10](reviews/build-security.md)).
 - **Comparison.** Status code, `Content-Type`, and for JSON a type tree: every key present on both sides, each value's JSON type equal, lists compared by the union of their elements' type trees. Values are ignored: they hold this run's paths, epochs and keys. `get_config` is compared as a subset: fusenet's keys must be present in the fixture with the same types.
-- **Deviations.** `crates/fusenet-server/tests/sab-deviations.toml` lists every fixture we differ from on purpose, with the reason: `version_*` (version string), `version_sabnzbd_prefix` (we answer `/sabnzbd/api`), `err_hostname_check` (our Host check skips key-authenticated requests, and with a password set it applies only to `local_bypass`), the Grabbing slot's int `priority`, `get_config*` (subset), the password-stripped folder name (`queue_password_jobs`), and, until M11, the XML and Tier 3 fixtures. A deviation without a reason fails the suite. At M11 the XML and Tier 3 rows leave the file.
+- **Deviations.** `crates/fusenet-server/tests/sab-deviations.toml` lists every fixture we differ from on purpose, with the reason: `version_*` (version string), `version_sabnzbd_prefix` (we answer `/sabnzbd/api`), `err_hostname_check` (our Host check skips key-authenticated requests, and with a password set it applies only to `local_bypass`), the Grabbing slot's int `priority`, `get_config*` (subset), the password-stripped folder name (`queue_password_jobs`), `set_config_server` (a news server is not on the `set_config` allowlist), and, until M11, the XML and Tier 3 fixtures. A deviation without a reason fails the suite. At M11 the XML and Tier 3 rows leave the file.
+- **Differences no fixture shows.** The replay compares types and sends the full key, so these deliberate differences from 4.5.4 have no row in the file:
+  - `addlocalfile` needs the full key, where 4.5.4 gives it level 1 and the NZB key opens it ([S-B15](reviews/build-security.md)).
+  - `set_config` answers `not allowed` for a keyword that does not exist or is off the allowlist, where 4.5.4 says `Config item does not exist` for a name it lacks ([S-B12](reviews/build-security.md)).
 - **Shape-only fields that clients still read.** `timeleft`, `status`, `percentage` and the size strings are also checked by format in the contract tests, because a type match alone would pass `"soon"` for `timeleft`.
 
 ### The fake Newznab indexer

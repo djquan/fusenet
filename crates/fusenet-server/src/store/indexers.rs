@@ -51,6 +51,13 @@ impl EventKind {
             Self::Caps => "caps",
         }
     }
+
+    /// The kind a `kind` column holds, if it is one.
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Query, Self::Rss, Self::Grab, Self::Caps]
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+    }
 }
 
 /// A request that reached an indexer, or tried to.

@@ -329,7 +329,10 @@ mod grab {
             r#"{"guid": "x"}"#,
             r#"{"indexerId": 1}"#,
             r#"{"guid": 5, "indexerId": 1}"#,
-            r#"{"guid": "x", "indexerId": "1"}"#,
+            r#"{"guid": "x", "indexerId": "one"}"#,
+            r#"{"guid": "x", "indexerId": "-1"}"#,
+            r#"{"guid": "x", "indexerId": "1.5"}"#,
+            r#"{"guid": "x", "indexerId": ""}"#,
             r#"{"guid": "x", "indexerId": 1.5}"#,
             r#"{"guid": "x", "indexerId": -1}"#,
         ] {

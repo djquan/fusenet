@@ -5,14 +5,15 @@
 //! The only differences allowed are those of `crates/fusenet-server/tests/sab-deviations.toml`,
 //! each with its reason.
 //!
-//! Four sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
+//! Five sets run. M2's 28 (`version`, `auth`, `get_config`, `get_cats`, `fullstatus` and the
 //! refusals) are answered from the settings alone. M3's 54 add a job or list the queue or the
 //! history, against a scenario built through the same API: jobs that completed, one that
 //! failed, one that was archived, one downloading, jobs waiting at each priority and one whose
 //! link is being tried again. M3's 23 Tier 1 actions (pause and resume of the queue, and of
 //! jobs, delete, priority, and the history delete) each get a job made for them to act on.
 //! M5's 5 (`config` `speedlimit` and `set_pause`, and `server_stats`) change the settings file and the
-//! queue, so only this file replays them. `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
+//! queue, so only this file replays them. M9's 27 are the Tier 2 modes: the edits of the queue and
+//! of a job, `retry`, `addlocalfile` and `set_config`, each against a job or a file made for it. `fusenet-server/tests/sab_conformance*.rs` replay the first two sets through the mapping
 //! alone, so a difference that only the router, the handler, the dispatcher or the real settings
 //! make shows here.
 
@@ -36,7 +37,7 @@ use support::json::Json;
 use support::origin::{Origin, Page};
 use support::sab::{added, api, nzb as small_nzb, upload, urlencode};
 use support::serve::{Opts, Serve};
-use support::{PASSWORD, USER, files_source};
+use support::{PASSWORD, Scratch, USER, files_source};
 
 /// What the recording's session had, so that every list that is not empty in a recording is not
 /// empty here: one news server, a category besides the default, and a warning.
@@ -198,6 +199,8 @@ struct World {
     serve: Serve,
     news: TestServer,
     origin: Origin,
+    /// The folder `local_roots` names, where `addlocalfile` may read.
+    local: Scratch,
     ids: BTreeMap<String, String>,
 }
 
@@ -277,11 +280,20 @@ impl World {
         origin.set("/Show.S01E01.720p.nzb", Page::ok(nzb.into_bytes()));
         origin.set("/Broken.Release.nzb", Page::ok(missing.into_bytes()));
         origin.set("/gone.nzb", Page::status(404));
-        let serve = start(&news, "addurl_allowed_hosts = [\"127.0.0.1\"]\n").await;
+        let local = Scratch::new("sab-local");
+        let serve = start(
+            &news,
+            &format!(
+                "addurl_allowed_hosts = [\"127.0.0.1\"]\nlocal_roots = [{:?}]\n",
+                local.root.display().to_string()
+            ),
+        )
+        .await;
         Self {
             serve,
             news,
             origin,
+            local,
             ids: BTreeMap::new(),
         }
     }
@@ -468,6 +480,55 @@ async fn every_tier_1_action_matches_its_recording_or_deviates_on_purpose_throug
     replay::judge_actions(&answers).assert_clean("through the binary, Tier 1 actions");
 }
 
+/// The Tier 2 recordings whose job is one that has finished, not one that waits.
+const HISTORY_SIDE: &[&str] = &["history_mark_completed", "retry_failed"];
+
+/// Where the `addlocalfile` recording read its NZB, and the file's name in it.
+const RECORDED_LOCAL_DIR: &str = "/tmp/sabrun/web";
+const RECORDED_LOCAL_FILE: &str = "Show.S01E01.720p.nzb";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_tier_2_fixture_matches_its_recording_or_deviates_on_purpose_through_the_binary() {
+    let world = World::start().await;
+    std::fs::write(
+        world.local.root.join(RECORDED_LOCAL_FILE),
+        small_nzb("Local.Add", None),
+    )
+    .unwrap();
+    // The `warnings` recording lists some. A percent speed limit with no `bandwidth_max` changes
+    // nothing and writes a warning before it answers, so the list has an entry whatever else
+    // the server wrote down.
+    call(&world.serve, "mode=config&name=speedlimit&value=50").await;
+    let mut answers = BTreeMap::new();
+    for (fixture, mut request) in replay::selected_m9() {
+        // The job each recorded id stood for, made for this request to act on: one that
+        // waits, or for the two modes that act on history, one that failed at once.
+        let history = HISTORY_SIDE.contains(&fixture.name.as_str());
+        let mut swaps = world.swaps();
+        for recorded in recorded_ids(&format!("{request:?}")) {
+            if recorded == "nope" || recorded == "nonexistent" {
+                continue;
+            }
+            let id = if history {
+                let id = world.add_link("/gone.nzb", &recorded, "").await;
+                finished(&world.serve, &id, "Failed").await;
+                id
+            } else {
+                world.add_waiting(&format!("For.{recorded}"), "").await
+            };
+            swaps.ids.insert(recorded, id);
+        }
+        request.target = request
+            .target
+            .replace(RECORDED_LOCAL_DIR, &world.local.root.display().to_string());
+        answers.insert(
+            fixture.name.clone(),
+            answer_with(&world.serve, &swaps, &request).await,
+        );
+    }
+    replay::judge_m9(&answers).assert_clean("through the binary, Tier 2");
+}
+
 /// The ids a request names, without their prefix, each once.
 fn recorded_ids(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
@@ -483,17 +544,22 @@ fn recorded_ids(text: &str) -> Vec<String> {
     found
 }
 
-/// Sets `no_dupes` in the file the server reads, and has it read again.
-async fn set_policy(serve: &Serve, from: &str, to: &str) {
-    let text = std::fs::read_to_string(&serve.config).unwrap();
-    let from = format!("no_dupes = \"{from}\"");
-    assert!(text.contains(&from), "{text}");
-    std::fs::write(
-        &serve.config,
-        text.replace(&from, &format!("no_dupes = \"{to}\"")),
+/// Sets `no_dupes` as the recordings `dup_set_discard`, `dup_set_pause` and `dup_set_fail` did,
+/// through `set_config`, and reads the policy back as they answered.
+async fn set_policy(serve: &Serve, policy: &str) {
+    let number = ["off", "discard", "pause", "fail", "tag"]
+        .iter()
+        .position(|name| *name == policy)
+        .unwrap();
+    let answer = call(
+        serve,
+        &format!("mode=set_config&section=misc&keyword=no_dupes&value={number}"),
     )
-    .unwrap();
-    assert_eq!(serve.reload().await.status, 200);
+    .await;
+    assert_eq!(
+        answer.get("config").get("misc").get("no_dupes").num(),
+        number as f64
+    );
 }
 
 /// Sends the recorded request `name`, uploading `nzb` where the recording uploaded a file, and
@@ -550,11 +616,11 @@ async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_thr
     let (recording, answer) = send("addfile_dup_discard").await;
     replay::assert_same_values("addfile_dup_discard", &recording, &answer);
     let second = id_of(&answer);
-    set_policy(&serve, "discard", "pause").await;
+    set_policy(&serve, "pause").await;
     let (recording, answer) = send("addfile_dup_pause").await;
     replay::assert_same_values("addfile_dup_pause", &recording, &answer);
     let third = id_of(&answer);
-    set_policy(&serve, "pause", "fail").await;
+    set_policy(&serve, "fail").await;
     let (recording, answer) = send("addfile_dup_fail").await;
     replay::assert_same_values("addfile_dup_fail", &recording, &answer);
     let fourth = id_of(&answer);
@@ -575,10 +641,10 @@ async fn the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_thr
     assert!(resumed.get("status").bool());
     finished(&serve, &first, "Completed").await;
 
-    set_policy(&serve, "fail", "discard").await;
+    set_policy(&serve, "discard").await;
     let (recording, answer) = send("addfile_dup_of_history_discard").await;
     replay::assert_same_values("addfile_dup_of_history_discard", &recording, &answer);
-    set_policy(&serve, "discard", "fail").await;
+    set_policy(&serve, "fail").await;
     let (recording, answer) = send("addfile_dup_of_history_fail").await;
     replay::assert_same_values("addfile_dup_of_history_fail", &recording, &answer);
     finished(&serve, &id_of(&answer), "Failed").await;

@@ -91,6 +91,10 @@ pub(super) fn add_warning(
     Ok(())
 }
 
+pub(super) fn clear_warnings(conn: &Connection) -> Result<u64, StoreError> {
+    Ok(conn.prepare("DELETE FROM warning")?.execute([])? as u64)
+}
+
 /// The newest `limit` warnings, oldest first.
 pub(super) fn recent_warnings(
     conn: &Connection,

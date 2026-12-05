@@ -250,7 +250,7 @@ async fn a_label_stays_through_the_moves_of_the_job_and_a_retry_has_none() {
     // A job failed as a duplicate is retried as a plain job, and `no_dupes` does not judge it
     // again: retry is no add.
     add_as(&store, 3, 1, "Show.1", NoDupes::Fail, |_| {}).await;
-    store.retry(&nzo(3), nzo(4), at(30)).await.unwrap();
+    store.retry(&nzo(3), nzo(4), at(30), None).await.unwrap();
     let again = read(&store, &nzo(4)).await;
     assert_eq!(label_of(&again), (None, false));
     assert_eq!(again.kind(), PhaseKind::Waiting);

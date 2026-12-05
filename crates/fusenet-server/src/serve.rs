@@ -153,6 +153,7 @@ fn level(verbosity: u8) -> Level {
 /// once.
 pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     let started = Instant::now();
+    let started_at = Timestamp::now();
     let redactor = Redactor::new();
     let logs = Logs::new(redactor.clone());
     logs.install(level(options.verbosity));
@@ -234,6 +235,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         url_base: url_base.clone(),
         data_dir: file.data_dir().to_owned(),
         started,
+        started_at,
     };
     let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone())
         .map_err(io_error("cannot start the config writer"))?;

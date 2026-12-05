@@ -8,8 +8,8 @@ use fusenet_config::HistoryRetention;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, dupes, history, job, pause,
-    stats, target,
+    Fetch, HistoryPage, HistoryQuery, NewGrab, Scrape, Store, StoreError, dupes, history, job,
+    metrics, pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
@@ -174,11 +174,19 @@ impl Store {
 
     /// Makes the failed job `old` into a new job `new`, last in the queue, in one transaction.
     /// The new job has the same NZB and target and waits, or fetches again if the old one failed
-    /// to fetch. When the old job's journal is untrusted, discard its work directory before the
-    /// new job is submitted. A taken `new` is [`StoreError::DuplicateNzoId`] and the old row stays.
-    pub async fn retry(&self, old: &NzoId, new: NzoId, now: Timestamp) -> Result<(), StoreError> {
+    /// to fetch. A `password` that is not empty goes first in its list. When the old job's
+    /// journal is untrusted, discard its work directory before the new job is submitted. A taken
+    /// `new` is [`StoreError::DuplicateNzoId`] and the old row stays.
+    pub async fn retry(
+        &self,
+        old: &NzoId,
+        new: NzoId,
+        now: Timestamp,
+        password: Option<&str>,
+    ) -> Result<(), StoreError> {
         let old = old.clone();
-        self.sql(move |conn| moves::retry(conn, &old, new, now))
+        let password = password.map(str::to_owned);
+        self.sql(move |conn| moves::retry(conn, &old, new, now, password.as_deref()))
             .await
     }
 
@@ -298,6 +306,11 @@ impl Store {
     ) -> Result<Vec<Removed>, StoreError> {
         self.sql(move |conn| moves::retain(conn, retention, now))
             .await
+    }
+
+    /// What a scrape of `/metrics` reads, from one transaction.
+    pub async fn scrape(&self) -> Result<Scrape, StoreError> {
+        self.inner.readers.read(metrics::scrape).await
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

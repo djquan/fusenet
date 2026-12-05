@@ -2,13 +2,20 @@
 //! read as the answer's pure function takes them. The handler calls these with the live store,
 //! and the conformance tests call the same functions with a store they filled.
 
+use std::io;
+
+use fusenet::JobId;
+use fusenet::nzb::NzbFile;
+
+use super::measure;
 use super::sab::{
     self, Facts, HistoryRequest, HistoryView, LiveProgress, QueueQuery, QueueView, SabAnswer,
     Totals,
 };
+use crate::add::Parses;
 use crate::domain::stats::Calendar;
-use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Timestamp};
-use crate::store::{HistoryQuery, Store, StoreError};
+use crate::domain::{CategoryName, JobRow, NzoId, Phase, PhaseKind, QueueState, Timestamp};
+use crate::store::{HistoryQuery, Store, StoreError, WARNING_KEEP};
 
 /// The answer to `mode=queue`: every job that is not finished, filtered and paged by `query`.
 pub async fn queue(
@@ -97,6 +104,61 @@ pub async fn history(
         })
         .await?;
     Ok(answer(&page.jobs, page.total, &page.active))
+}
+
+/// The content of the NZB that a job on the queue lists its files from. A job the server is
+/// moving is in history, and one that is fetching its NZB has none, as `NzbQueue.get_nzo` finds
+/// neither of them in SABnzbd.
+fn listed_from(row: &JobRow) -> Option<JobId> {
+    match &row.phase {
+        Phase::Queued {
+            nzb,
+            state: QueueState::Waiting | QueueState::Held(_) | QueueState::Active { post: None },
+        } => Some(nzb.content),
+        _ => None,
+    }
+}
+
+/// The answer to `mode=get_files`: the files of the job's stored NZB, parsed in one of the two
+/// places `parses` gives. A job that is not on the queue, an NZB file that is gone and one that
+/// does not parse (which only a file changed behind the server's back can be) have none.
+pub async fn files(
+    store: &Store,
+    parses: &Parses,
+    id: &NzoId,
+    now: Timestamp,
+) -> Result<SabAnswer, StoreError> {
+    let Some(content) = store.job(id).await?.as_ref().and_then(listed_from) else {
+        return Ok(sab::files::none());
+    };
+    let path = store.nzb_path(&content);
+    let parsed = parses
+        .run(move || -> Result<Vec<NzbFile>, String> {
+            match std::fs::read(&path) {
+                Ok(bytes) => fusenet::nzb::parse(&bytes)
+                    .map(|nzb| nzb.files)
+                    .map_err(|error| error.to_string()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+                Err(error) => Err(error.to_string()),
+            }
+        })
+        .await;
+    Ok(match parsed {
+        Some(Ok(files)) => sab::files::answer(&content, &files, now),
+        Some(Err(error)) => {
+            tracing::warn!(%error, job = %id, "the NZB of a job could not be read for get_files");
+            sab::files::none()
+        }
+        None => sab::files::none(),
+    })
+}
+
+/// The answer to `mode=warnings`: every warning the store keeps, oldest first.
+pub async fn warnings(store: &Store) -> Result<SabAnswer, StoreError> {
+    let kept = u32::try_from(WARNING_KEEP).unwrap_or(u32::MAX);
+    let rows = store.recent_warnings(kept).await?;
+    let list: Vec<_> = rows.into_iter().map(measure::warning).collect();
+    Ok(sab::info::warnings(&list))
 }
 
 #[cfg(test)]

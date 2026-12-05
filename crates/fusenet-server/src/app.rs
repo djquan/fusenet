@@ -34,6 +34,8 @@ pub struct Startup {
     pub data_dir: PathBuf,
     /// When the process began to start, which `fullstatus` counts its uptime from.
     pub started: Instant,
+    /// The same moment on the wall clock, for the dates an API tells of it.
+    pub started_at: Timestamp,
 }
 
 /// Everything a handler needs. Cloning shares it.
