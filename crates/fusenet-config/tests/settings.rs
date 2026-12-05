@@ -511,6 +511,16 @@ fn each_refusal_names_the_table_and_the_key() {
             &["`auth` is `open`; it must be required, local_bypass, external"],
         ),
         (
+            "a certificate with no key",
+            "[web]\ntls_cert_file = \"cert.pem\"\n".into(),
+            &["in [web]:", "`tls_cert_file` is set without `tls_key_file`"],
+        ),
+        (
+            "a key with no certificate",
+            "[web]\ntls_key_file = \"key.pem\"\n".into(),
+            &["in [web]:", "`tls_key_file` is set without `tls_cert_file`"],
+        ),
+        (
             "external without a header",
             "[web]\nauth = \"external\"\ntrusted_proxies = [\"10.0.0.2\"]\n".into(),
             &["`auth` is external, which needs `auth_header`"],

@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpSocket;
 
 use super::json::Json;
-use super::{Scratch, fusenet_binary};
+use super::{Scratch, fusenet_binary, tls};
 
 /// What the server answered.
 #[derive(Debug, Clone)]
@@ -183,7 +183,14 @@ pub async fn connect(addr: SocketAddr, source: Option<IpAddr>) -> tokio::net::Tc
 
 /// Sends `request` from `source` (or the loopback address) and reads the whole answer.
 pub async fn send(addr: SocketAddr, source: Option<IpAddr>, request: &Req) -> Resp {
-    let mut stream = connect(addr, source).await;
+    exchange(connect(addr, source).await, addr, request).await
+}
+
+/// Sends `request` over `stream`, which is connected to `addr`, and reads the whole answer.
+pub async fn exchange<S>(mut stream: S, addr: SocketAddr, request: &Req) -> Resp
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     stream
         .write_all(&request.head(&addr.to_string()))
         .await
@@ -267,6 +274,9 @@ pub struct Opts {
     pub no_config_flag: bool,
     /// Set this UI password with `fusenet auth set-password` before the server starts.
     pub password: Option<&'static str>,
+    /// The server speaks HTTPS (its config names a certificate), so requests go over TLS and
+    /// trust the CA of `fixtures/web/tls`.
+    pub tls: bool,
 }
 
 /// A running `fusenet serve`.
@@ -475,11 +485,19 @@ impl Serve {
     }
 
     pub async fn send(&self, request: &Req) -> Resp {
-        send(self.addr, None, request).await
+        self.send_as(None, request).await
     }
 
     pub async fn send_from(&self, source: &str, request: &Req) -> Resp {
-        send(self.addr, Some(source.parse().unwrap()), request).await
+        self.send_as(Some(source.parse().unwrap()), request).await
+    }
+
+    async fn send_as(&self, source: Option<IpAddr>, request: &Req) -> Resp {
+        if self.opts.tls {
+            tls::send(self.addr, source, request).await
+        } else {
+            send(self.addr, source, request).await
+        }
     }
 
     pub async fn get(&self, path: &str) -> Resp {
