@@ -9,7 +9,7 @@ mod jobs_kit;
 
 use common::{Pending, TempDir, nzo, poll_once};
 use fusenet_server::domain::{
-    FailKind, FetchUrl, Fetched, JobRow, NzoId, Outcome, Phase, PhaseKind, PostStep, Priority,
+    FailKind, FetchUrl, Fetched, JobRow, NzoId, Outcome, Phase, PhaseKind, PostStep, Pp, Priority,
     QueueState, Source,
 };
 use fusenet_server::store::{Fetch, Place, Store, StoreError};
@@ -32,6 +32,7 @@ enum Step {
     Complete,
     Fail,
     Retarget,
+    SetPp,
     SetPaused,
     SetPriority,
     MoveJob,
@@ -39,7 +40,7 @@ enum Step {
 }
 
 impl Step {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Fetched,
         Self::FetchAgain,
         Self::Submit,
@@ -51,6 +52,7 @@ impl Step {
         Self::Complete,
         Self::Fail,
         Self::Retarget,
+        Self::SetPp,
         Self::SetPaused,
         Self::SetPriority,
         Self::MoveJob,
@@ -87,6 +89,7 @@ impl Step {
             Self::Complete => store.complete(id, completion()).await,
             Self::Fail => store.fail(id, failure(FailKind::Damaged)).await,
             Self::Retarget => store.retarget(id, target(501)).await.map(drop),
+            Self::SetPp => store.set_pp(id, Pp::Repair).await,
             Self::SetPaused => store.set_paused(id, true).await,
             Self::SetPriority => store.set_priority(id, Priority::High).await.map(drop),
             Self::MoveJob => store.move_job(id, Place::Last).await,
@@ -119,6 +122,7 @@ impl Step {
             Self::Complete => stage == Moving,
             Self::Fail | Self::SetPaused | Self::SetPriority | Self::MoveJob => unfinished,
             Self::Retarget => unfinished && !matches!(stage, Grabbing | Moving),
+            Self::SetPp => unfinished && stage != Moving,
             Self::Retry => matches!(stage, Failed | FailedFetch),
         }
     }

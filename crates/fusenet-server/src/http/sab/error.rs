@@ -13,6 +13,8 @@ pub enum SabError {
     ExpectsInteger,
     /// An action that needs a `value` and a `value2` lacks one.
     ExpectsTwoParameters,
+    /// The item a mode names is not one it can act on.
+    NoItem,
     /// `output=xml`, until M11.
     FormatNotSupported,
     /// A section or a keyword that `set_config` and `del_config` may not write, or one that does
@@ -34,6 +36,7 @@ impl SabError {
             Self::NoPath => "file does not exist",
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
+            Self::NoItem => "item does not exist",
             Self::FormatNotSupported => "Format not supported",
             Self::NotAllowed => "not allowed",
             Self::InvalidValue => "invalid value",

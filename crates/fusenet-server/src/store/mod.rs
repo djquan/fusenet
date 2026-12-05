@@ -14,6 +14,7 @@
 
 mod commands;
 mod dupes;
+mod edit;
 mod error;
 mod files;
 mod history;

@@ -144,6 +144,11 @@ fn every_move() -> Vec<Case> {
             from: |row| queued(row) && !in_server_step(row),
         },
         Case {
+            name: "set_pp",
+            run: |row| row.set_pp(Pp::Repair),
+            from: |row| !row.in_history(),
+        },
+        Case {
             name: "set_paused",
             run: |row| row.set_paused(true),
             from: |row| !row.is_finished(),
@@ -216,6 +221,17 @@ fn a_move_that_lands_leaves_a_job_the_table_can_hold() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_pp_change_sets_the_level_and_nothing_else() {
+    for row in [grabbing(1), waiting(2), active(3)] {
+        let mut changed = row.clone();
+        changed.set_pp(Pp::Repair).unwrap();
+        let mut expected = row.clone();
+        expected.pp = Pp::Repair;
+        assert_eq!(changed, expected);
     }
 }
 

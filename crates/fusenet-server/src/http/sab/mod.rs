@@ -27,6 +27,7 @@
 pub mod act;
 pub mod add;
 pub mod config;
+pub mod edit;
 pub mod format;
 pub mod history;
 pub mod live;
@@ -55,6 +56,7 @@ use crate::http::key::{Credentials, KeyLevel, Presented};
 
 pub use access::{Access, Denial, authorize, required_access, reveals_secrets};
 pub use act::Action;
+pub use edit::JobEdit;
 pub use error::SabError;
 pub use history::{HistoryRequest, HistoryView, Totals};
 pub use live::{JobProgress, LiveProgress};
@@ -106,6 +108,8 @@ pub enum Need {
     AddLocal { path: String, wanted: Wanted },
     /// A change to the queue or the history, which the dispatcher makes.
     Act(Action),
+    /// An edit of the queue's order or of a job in it.
+    Edit(JobEdit),
     /// `server_stats`: what each server sent, by day.
     ServerStats,
     /// `set_config` and `del_config`: a change to the settings file, which the config writer makes.
@@ -159,6 +163,7 @@ pub fn plan(
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
         SabRequest::AddLocal { path, wanted } => return need(Need::AddLocal { path, wanted }),
         SabRequest::Act(action) => return need(Need::Act(action)),
+        SabRequest::Edit(edit) => return need(Need::Edit(edit)),
         SabRequest::ServerStats => return need(Need::ServerStats),
         SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),
     })

@@ -1,0 +1,164 @@
+//! What a request to edit the queue or a job says, and the answers of those modes. The parse is
+//! `SabRequest::parse`, whose rules are `_api_queue_*` and `_api_change_*` of SABnzbd 4.5.4
+//! (`api.py`); the answers are the shapes recorded in `fixtures/sabnzbd-api/` (`queue_rename`,
+//! `queue_sort_name`, `queue_purge`, `queue_change_complete_action`, `switch_*`, `change_*`).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fusenet_server::domain::Pp;
+use fusenet_server::http::body::Params;
+use fusenet_server::http::sab::edit;
+use fusenet_server::http::sab::{JobEdit, SabAnswer, SabError, SabParams, SabRequest};
+
+fn request(query: &str) -> SabRequest {
+    SabRequest::parse(&SabParams::new(&Params::from_query(Some(query))))
+}
+
+fn edited(query: &str) -> JobEdit {
+    match request(query) {
+        SabRequest::Edit(edit) => edit,
+        other => panic!("{query}: {other:?}"),
+    }
+}
+
+fn refused(query: &str) -> SabError {
+    match request(query) {
+        SabRequest::Error(error) => error,
+        other => panic!("{query}: {other:?}"),
+    }
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| (*id).to_owned()).collect()
+}
+
+fn body(answer: &SabAnswer) -> String {
+    String::from_utf8(answer.body().to_vec()).unwrap()
+}
+
+#[test]
+fn the_answer_of_an_edit_that_found_a_job_or_not_is_the_status_alone() {
+    assert_eq!(body(&edit::status(true)), r#"{"status":true}"#);
+    assert_eq!(body(&edit::status(false)), r#"{"status":false}"#);
+}
+
+#[test]
+fn a_complete_action_that_sets_nothing_is_done_and_one_that_shuts_something_down_is_not_built() {
+    for query in [
+        "mode=queue&name=change_complete_action&value=none",
+        "mode=queue&name=change_complete_action&value=",
+        "mode=queue&name=change_complete_action",
+        "mode=queue&name=change_complete_action&value=nonsense",
+    ] {
+        assert_eq!(edited(query), JobEdit::ClearCompleteAction, "{query}");
+    }
+    for action in [
+        "shutdown_pc",
+        "hibernate_pc",
+        "standby_pc",
+        "shutdown_program",
+        "SHUTDOWN_PC",
+    ] {
+        assert_eq!(
+            refused(&format!(
+                "mode=queue&name=change_complete_action&value={action}"
+            )),
+            SabError::NotImplemented,
+            "{action}: a client must never believe a shutdown is set"
+        );
+    }
+}
+
+#[test]
+fn change_opts_reads_a_comma_list_of_ids_and_a_pp_of_digits() {
+    assert_eq!(
+        edited("mode=change_opts&value=a,%20b,,c&value2=2"),
+        JobEdit::ChangePp {
+            ids: ids(&["a", "b", "c"]),
+            pp: Pp::Unpack
+        }
+    );
+    for (text, pp) in [
+        ("0", Pp::Download),
+        ("1", Pp::Repair),
+        ("2", Pp::Unpack),
+        ("3", Pp::UnpackDelete),
+        ("007", Pp::UnpackDelete),
+    ] {
+        assert_eq!(
+            edited(&format!("mode=change_opts&value=a&value2={text}")),
+            JobEdit::ChangePp {
+                ids: ids(&["a"]),
+                pp
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_pp_past_3_is_all_of_post_processing_as_it_is_in_sabnzbd() {
+    for text in ["4", "7", "99999999999999999999999"] {
+        assert_eq!(
+            edited(&format!("mode=change_opts&value=a&value2={text}")),
+            JobEdit::ChangePp {
+                ids: ids(&["a"]),
+                pp: Pp::UnpackDelete
+            },
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn change_opts_with_no_ids_or_a_pp_that_is_not_digits_is_item_does_not_exist() {
+    for query in [
+        "mode=change_opts",
+        "mode=change_opts&value=a",
+        "mode=change_opts&value=a&value2=",
+        "mode=change_opts&value=a&value2=-1",
+        "mode=change_opts&value=a&value2=1.5",
+        "mode=change_opts&value=a&value2=two",
+        "mode=change_opts&value2=1",
+        "mode=change_opts&value=,%20,&value2=1",
+    ] {
+        assert_eq!(refused(query), SabError::NoItem, "{query}");
+        assert_eq!(SabError::NoItem.text(), "item does not exist");
+    }
+}
+
+#[test]
+fn change_script_accepts_the_two_names_that_run_nothing_and_says_no_to_any_other() {
+    for script in ["None", "none", "NONE", "Default", "default"] {
+        assert_eq!(
+            edited(&format!("mode=change_script&value=a,b&value2={script}")),
+            JobEdit::ChangeScript {
+                ids: ids(&["a", "b"]),
+                accepted: true
+            },
+            "{script}"
+        );
+    }
+    for script in ["notify.sh", "Notify", "../etc/passwd", "None.sh"] {
+        assert_eq!(
+            edited(&format!("mode=change_script&value=a&value2={script}")),
+            JobEdit::ChangeScript {
+                ids: ids(&["a"]),
+                accepted: false
+            },
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn change_script_with_no_ids_or_no_script_expects_one_parameter() {
+    for query in [
+        "mode=change_script",
+        "mode=change_script&value=a",
+        "mode=change_script&value=a&value2=",
+        "mode=change_script&value2=None",
+        "mode=change_script&value=,&value2=None",
+    ] {
+        assert_eq!(refused(query), SabError::NoValue, "{query}");
+    }
+}

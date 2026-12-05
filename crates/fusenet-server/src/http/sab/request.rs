@@ -1,6 +1,7 @@
 //! The typed request: which mode a caller asked for, with its parameters read once.
 
 use super::act::{self, Action};
+use super::edit::{self, JobEdit};
 use super::error::SabError;
 use super::history::HistoryRequest;
 use super::params::SabParams;
@@ -44,6 +45,8 @@ pub enum SabRequest {
     History(HistoryRequest),
     /// A change to the queue or the history.
     Act(Action),
+    /// An edit of the queue's order or of a job in it.
+    Edit(JobEdit),
     /// `server_stats`.
     ServerStats,
     /// `set_config` and `del_config`, as far as the allowlist lets them go.
@@ -114,16 +117,18 @@ impl SabRequest {
                 act::of_config(params).map_or(Self::Error(SabError::NotImplemented), Self::Act)
             }
             "server_stats" => Self::ServerStats,
-            "set_config" => Self::edited(set_config::of_set(params)),
-            "del_config" => Self::edited(set_config::of_del(params)),
+            "set_config" => Self::config_edited(set_config::of_set(params)),
+            "del_config" => Self::config_edited(set_config::of_del(params)),
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
-            "queue" => match act::of_queue(params) {
-                Some(acted) => Self::acted(acted),
-                None if QUEUE_ACTIONS.contains(&params.name()) => {
+            "change_opts" | "change_script" => Self::edited(edit::of_mode(params)),
+            "queue" => match (act::of_queue(params), edit::of_queue(params)) {
+                (Some(acted), _) => Self::acted(acted),
+                (None, Some(edited)) => Self::edited(edited),
+                (None, None) if QUEUE_ACTIONS.contains(&params.name()) => {
                     Self::Error(SabError::NotImplemented)
                 }
-                None => Self::Queue(QueueQuery::parse(params)),
+                (None, None) => Self::Queue(QueueQuery::parse(params)),
             },
             "history" if params.name() == "delete" => Self::acted(act::history_delete(params)),
             "history" if HISTORY_ACTIONS.contains(&params.name()) => {
@@ -138,8 +143,12 @@ impl SabRequest {
         action.map_or_else(Self::Error, Self::Act)
     }
 
-    fn edited(change: Result<ConfigChange, SabError>) -> Self {
+    fn config_edited(change: Result<ConfigChange, SabError>) -> Self {
         change.map_or_else(Self::Error, Self::EditConfig)
+    }
+
+    fn edited(edit: Result<JobEdit, SabError>) -> Self {
+        edit.map_or_else(Self::Error, Self::Edit)
     }
 
     fn full_status(params: &SabParams<'_>) -> Self {

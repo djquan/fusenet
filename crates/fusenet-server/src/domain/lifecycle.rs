@@ -21,7 +21,7 @@
 use std::path::PathBuf;
 
 use super::{
-    FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput, PostStep,
+    FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput, PostStep, Pp,
     Priority, QueueState, Report, Target, Timestamp,
 };
 
@@ -296,6 +296,11 @@ impl JobRow {
         }
         self.position = position;
         Ok(())
+    }
+
+    /// Changes how far the job's post-processing goes.
+    pub fn set_pp(&mut self, _pp: Pp) -> Move {
+        Err(self.wrong("a job the queue lists"))
     }
 
     /// Marks the journal of a failed job that has an NZB as untrusted, as the power-loss rule
