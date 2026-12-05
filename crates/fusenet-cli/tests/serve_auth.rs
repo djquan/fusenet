@@ -1,0 +1,943 @@
+//! Who `fusenet serve` lets in, through the real binary: the keys and their levels, the Host
+//! allow-list, the auth modes and trusted proxies, the login and its limits, the CSRF check, and
+//! `fusenet auth` against a running server.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use support::serve::{Opts, Req, Resp, Serve, config_text, fusenet};
+
+const PASSWORD: &str = "a good password 42";
+
+fn with_password(extra: &str) -> Opts {
+    Opts {
+        config: Some(config_text(extra)),
+        password: Some(PASSWORD),
+        ..Opts::default()
+    }
+}
+
+fn is_redirect_to(response: &Resp, location: &str) -> bool {
+    response.status == 303 && response.header("location") == Some(location)
+}
+
+fn login(serve: &Serve, password: &str) -> Req {
+    Req::post("/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .form(&[("password", password)])
+}
+
+#[tokio::test]
+async fn before_a_password_is_set_a_foreign_host_is_refused_on_every_ui_route_and_a_short_name_is_not()
+ {
+    let serve = Serve::start("host-first-run", Opts::default()).await;
+    for path in [
+        "/",
+        "/setup",
+        "/login",
+        "/queue",
+        "/settings/general",
+        "/system/status",
+    ] {
+        let response = serve.send(&Req::get(path).host("evil.example.com")).await;
+        assert_eq!(response.status, 403, "{path}");
+        let page = response.text();
+        assert!(
+            page.contains("evil.example.com") && page.contains("allowed_hosts"),
+            "{path}: {page}"
+        );
+    }
+    for host in [
+        "tower",
+        "tower:7272",
+        "192.168.1.9",
+        "localhost",
+        "[::1]:7272",
+        "nas.local",
+        "x.home.arpa",
+    ] {
+        let response = serve.send(&Req::get("/setup").host(host)).await;
+        assert_eq!(response.status, 200, "{host}");
+    }
+    // The page is not a way around the token, whatever the Host says.
+    let token = serve.token().await;
+    let form = Req::post("/setup").host("evil.example.com").form(&[
+        ("setup_token", &token),
+        ("password", "another password"),
+        ("confirm", "another password"),
+    ]);
+    assert_eq!(serve.send(&form).await.status, 403);
+    assert!(!serve.status().await.get("auth").get("password_set").bool());
+}
+
+#[tokio::test]
+async fn a_request_with_a_key_or_for_version_auth_ping_and_static_is_never_checked_for_its_host() {
+    let serve = Serve::start("host-exempt", Opts::default()).await;
+    let key = serve.key("api_key");
+    let host = "sonarr-container.example.com";
+    let queue = serve
+        .send(&Req::get(&format!("/api?mode=queue&apikey={key}")).host(host))
+        .await;
+    assert_eq!(queue.status, 200, "a key authenticates: {}", queue.text());
+    for path in [
+        "/api?mode=version",
+        "/api?mode=auth",
+        "/ping",
+        "/static/app.js",
+    ] {
+        let response = serve.send(&Req::get(path).host("fusenet.example")).await;
+        assert_ne!(response.status, 403, "{path}");
+    }
+    let native = serve
+        .send(
+            &Req::get("/native/v1/status")
+                .host(host)
+                .header("X-Api-Key", &key),
+        )
+        .await;
+    assert_eq!(native.status, 200);
+}
+
+#[tokio::test]
+async fn allowed_hosts_adds_names_and_a_pattern_and_never_means_no_check() {
+    let serve = Serve::start(
+        "host-allowed",
+        Opts {
+            config: Some(config_text(
+                "allowed_hosts = [\"fusenet.example.org\", \"*.ts.net\"]\n",
+            )),
+            ..Opts::default()
+        },
+    )
+    .await;
+    for host in [
+        "fusenet.example.org",
+        "FUSENET.example.org:7272",
+        "box.tail1234.ts.net",
+    ] {
+        assert_eq!(
+            serve.send(&Req::get("/setup").host(host)).await.status,
+            200,
+            "{host}"
+        );
+    }
+    for host in ["evil.example.com", "ts.net", "fusenet.example.org.evil.com"] {
+        assert_eq!(
+            serve.send(&Req::get("/setup").host(host)).await.status,
+            403,
+            "{host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn with_a_password_set_a_foreign_host_reaches_the_login_and_the_login_works() {
+    let serve = Serve::start("host-after", with_password("")).await;
+    let evil = "evil.example.com";
+    let page = serve.send(&Req::get("/").host(evil)).await;
+    assert!(is_redirect_to(&page, "/login"), "{}", page.status);
+    assert_eq!(serve.send(&Req::get("/login").host(evil)).await.status, 200);
+    let attempt = Req::post("/login")
+        .host(evil)
+        .header("Origin", &format!("http://{evil}"))
+        .form(&[("password", PASSWORD)]);
+    let response = serve.send(&attempt).await;
+    assert!(is_redirect_to(&response, "/"), "{}", response.text());
+    let session = response.session_cookie().unwrap();
+    assert_eq!(
+        serve
+            .send(&Req::get("/").host(evil).cookie(&session))
+            .await
+            .status,
+        200
+    );
+    // /setup is over once a password is set.
+    assert!(is_redirect_to(
+        &serve.send(&Req::get("/setup").host(evil)).await,
+        "/"
+    ));
+}
+
+#[tokio::test]
+async fn local_bypass_lets_the_loopback_in_with_a_checked_host_and_never_a_proxied_request() {
+    let serve = Serve::start(
+        "local-bypass",
+        with_password("auth = \"local_bypass\"\ntrusted_proxies = [\"127.0.0.5\"]\n"),
+    )
+    .await;
+    let local = serve.send(&Req::get("/").host("localhost")).await;
+    assert_eq!(local.status, 200, "no password for this machine");
+    assert!(
+        !local.text().contains("Log out"),
+        "no session, so no log-out button"
+    );
+    // The address is the only credential here, so the Host is checked.
+    let rebound = serve.send(&Req::get("/").host("evil.example.com")).await;
+    assert_eq!(rebound.status, 403);
+    // A forwarded header makes a request not local, whoever sent it.
+    for header in [
+        "X-Forwarded-For",
+        "X-Real-IP",
+        "Forwarded",
+        "X-Forwarded-Proto",
+    ] {
+        let value = if header == "Forwarded" {
+            "for=203.0.113.9"
+        } else {
+            "203.0.113.9"
+        };
+        let response = serve
+            .send(&Req::get("/").host("localhost").header(header, value))
+            .await;
+        assert!(
+            is_redirect_to(&response, "/login"),
+            "{header}: {}",
+            response.status
+        );
+    }
+    // Even a trusted proxy's own request, which names a local client, is proxied.
+    let proxied = Req::get("/")
+        .host("localhost")
+        .header("X-Forwarded-For", "127.0.0.1");
+    assert!(is_redirect_to(
+        &serve.send_from("127.0.0.5", &proxied).await,
+        "/login"
+    ));
+    // The APIs are never bypassed.
+    let api = serve
+        .send(&Req::get("/api?mode=queue").host("localhost"))
+        .await;
+    assert_eq!(api.status, 403);
+    assert_eq!(api.text(), "API Key Required");
+    let native = serve
+        .send(&Req::get("/native/v1/status").host("localhost"))
+        .await;
+    assert_eq!(
+        native.status, 200,
+        "the UI's own JSON follows the UI: this machine is signed in"
+    );
+}
+
+#[tokio::test]
+async fn external_auth_trusts_the_header_of_a_trusted_proxy_and_nobody_else() {
+    let serve = Serve::start(
+        "external",
+        with_password("auth = \"external\"\nauth_header = \"Remote-User\"\ntrusted_proxies = [\"127.0.0.5\"]\n"),
+    )
+    .await;
+    let named = Req::get("/")
+        .host("localhost")
+        .header("Remote-User", "alice");
+    assert_eq!(serve.send_from("127.0.0.5", &named).await.status, 200);
+    let unnamed = Req::get("/").host("localhost");
+    assert!(is_redirect_to(
+        &serve.send_from("127.0.0.5", &unnamed).await,
+        "/login"
+    ));
+    let empty = Req::get("/").host("localhost").header("Remote-User", "  ");
+    assert!(is_redirect_to(
+        &serve.send_from("127.0.0.5", &empty).await,
+        "/login"
+    ));
+    // The same header from a peer that is not a trusted proxy is only a header.
+    assert!(is_redirect_to(&serve.send(&named).await, "/login"));
+    assert!(is_redirect_to(
+        &serve.send_from("127.0.0.6", &named).await,
+        "/login"
+    ));
+    // Keys are still needed for the APIs.
+    let api = serve
+        .send_from(
+            "127.0.0.5",
+            &Req::get("/api?mode=queue").header("Remote-User", "alice"),
+        )
+        .await;
+    assert_eq!(api.status, 403);
+}
+
+#[tokio::test]
+async fn external_auth_needs_no_password_for_the_proxys_user() {
+    let serve = Serve::start(
+        "external-no-password",
+        Opts {
+            config: Some(config_text(
+                "auth = \"external\"\nauth_header = \"Remote-User\"\ntrusted_proxies = [\"127.0.0.5\"]\n",
+            )),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let named = Req::get("/")
+        .host("localhost")
+        .header("Remote-User", "alice");
+    assert_eq!(serve.send_from("127.0.0.5", &named).await.status, 200);
+    assert!(
+        is_redirect_to(&serve.get("/").await, "/setup"),
+        "anyone else is sent to setup"
+    );
+}
+
+fn sab(serve: &Serve, query: &str) -> Req {
+    Req::get(&format!("/api?{query}")).host(&format!("{}", serve.addr))
+}
+
+#[tokio::test]
+async fn each_credential_opens_what_its_level_says_on_every_surface() {
+    let serve = Serve::start(
+        "grid",
+        Opts {
+            config: Some(config_text(
+                "prowlarr_api_key = \"abababababababababababababababab\"\n",
+            )),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let (full, nzb, feed) = (
+        serve.key("api_key"),
+        serve.key("nzb_key"),
+        serve.key("feed_key"),
+    );
+    let prowlarr = "abababababababababababababababab";
+    let sab_body = |response: &Resp| (response.status, response.text());
+
+    // SABnzbd: no key, a wrong key, and the NZB and feed keys on a level 2 mode.
+    for (query, body) in [
+        ("mode=queue", "API Key Required"),
+        ("mode=queue&apikey=", "API Key Required"),
+        ("mode=queue&apikey=wrong", "API Key Incorrect"),
+        (&format!("mode=queue&apikey={nzb}"), "API Key Incorrect"),
+        (&format!("mode=queue&apikey={feed}"), "API Key Incorrect"),
+        (&format!("mode=addurl&apikey={feed}"), "API Key Incorrect"),
+        ("mode=get_config&apikey=wrong", "API Key Incorrect"),
+        ("mode=bogus", "API Key Required"),
+    ] {
+        let response = serve.send(&sab(&serve, query)).await;
+        assert_eq!(sab_body(&response), (403, body.to_owned()), "{query}");
+        assert_eq!(
+            response.header("content-type"),
+            Some("text/html;charset=utf-8"),
+            "{query}"
+        );
+    }
+    // The NZB key opens level 1 as `apikey=` and nowhere else.
+    for mode in ["addurl", "addfile", "addlocalfile"] {
+        let response = serve
+            .send(&sab(&serve, &format!("mode={mode}&apikey={nzb}")))
+            .await;
+        assert_eq!(response.status, 200, "{mode}");
+        let by_header = Req::get(&format!("/api?mode={mode}")).header("X-Api-Key", &nzb);
+        let response = serve.send(&by_header).await;
+        assert_eq!(
+            (response.status, response.text().as_str()),
+            (403, "API Key Incorrect"),
+            "{mode} by header"
+        );
+    }
+    // The full key, and the Prowlarr key, open everything, from the query, a header or a bearer.
+    for key in [full.as_str(), prowlarr] {
+        let query = serve
+            .send(&sab(&serve, &format!("mode=queue&apikey={key}")))
+            .await;
+        assert_eq!(query.status, 200, "{key}");
+        let header = serve
+            .send(&Req::get("/api?mode=queue").header("X-Api-Key", key))
+            .await;
+        assert_eq!(header.status, 200);
+        let bearer = serve
+            .send(&Req::get("/api?mode=queue").header("Authorization", &format!("Bearer {key}")))
+            .await;
+        assert_eq!(bearer.status, 200);
+    }
+    // version and auth answer with no key; auth names the key it was shown.
+    let version = serve.send(&sab(&serve, "mode=version")).await;
+    assert_eq!(
+        sab_body(&version),
+        (200, "{\"version\":\"4.5.4\"}".to_owned())
+    );
+    for (key, answer) in [
+        (String::new(), "apikey"),
+        (format!("&key={full}"), "apikey"),
+        (format!("&key={nzb}"), "nzbkey"),
+        (format!("&key={feed}"), "badkey"),
+        ("&key=wrong".to_owned(), "badkey"),
+    ] {
+        let response = serve.send(&sab(&serve, &format!("mode=auth{key}"))).await;
+        assert_eq!(response.json().get("auth").str(), answer, "{key}");
+    }
+
+    // /api/v1 and /metrics: the full key, and 401 with no body for anyone else.
+    for path in ["/api/v1/system/status", "/metrics", "/api/v1/"] {
+        for key in [None, Some("wrong"), Some(nzb.as_str()), Some(feed.as_str())] {
+            let mut request = Req::get(path);
+            if let Some(key) = key {
+                request = request.header("X-Api-Key", key);
+            }
+            let response = serve.send(&request).await;
+            assert_eq!(
+                (response.status, response.body.len()),
+                (401, 0),
+                "{path} {key:?}"
+            );
+        }
+        let opened = serve.send(&Req::get(path).header("X-Api-Key", &full)).await;
+        assert_ne!(opened.status, 401, "{path}");
+    }
+    // Newznab: a feed key or the full key, error 100 for the rest.
+    for path in [
+        "/newznab/api?t=caps",
+        "/3/api?t=caps",
+        "/api?t=caps",
+        "/3/download",
+    ] {
+        for key in [None, Some("wrong"), Some(nzb.as_str())] {
+            let join = if path.contains('?') { '&' } else { '?' };
+            let url = match key {
+                Some(key) => format!("{path}{join}apikey={key}"),
+                None => path.to_owned(),
+            };
+            let response = serve.send(&Req::get(&url)).await;
+            assert_eq!(response.status, 401, "{url}");
+            assert!(
+                response.text().contains("code=\"100\""),
+                "{url}: {}",
+                response.text()
+            );
+        }
+        for key in [&feed, &full] {
+            let join = if path.contains('?') { '&' } else { '?' };
+            let response = serve
+                .send(&Req::get(&format!("{path}{join}apikey={key}")))
+                .await;
+            assert_ne!(response.status, 401, "{path}");
+        }
+        let by_header = serve.send(&Req::get(path).header("X-Api-Key", &feed)).await;
+        assert_ne!(by_header.status, 401, "{path} by header");
+        let by_bearer = serve
+            .send(&Req::get(path).header("Authorization", &format!("Bearer {feed}")))
+            .await;
+        assert_eq!(
+            by_bearer.status, 401,
+            "a feed key as a bearer is not accepted"
+        );
+    }
+    // The row 4 answer needs no key, as SABnzbd's does not.
+    let no_mode = serve.send(&Req::get("/api?output=json&foo=bar")).await;
+    assert_eq!(
+        no_mode.text(),
+        "{\"status\":false,\"error\":\"not implemented\"}"
+    );
+}
+
+#[tokio::test]
+async fn the_login_sets_a_strict_cookie_and_logout_ends_the_session() {
+    let serve = Serve::start("login", with_password("")).await;
+    let page = serve.get("/login").await;
+    assert_eq!(page.status, 200);
+    assert!(
+        page.header("content-security-policy")
+            .unwrap()
+            .contains("default-src 'self'")
+    );
+    assert_eq!(page.header("x-frame-options"), Some("SAMEORIGIN"));
+    assert_eq!(page.header("x-content-type-options"), Some("nosniff"));
+    let wrong = serve.send(&login(&serve, "not the password")).await;
+    assert_eq!(wrong.status, 401);
+    assert!(wrong.session_cookie().is_none());
+    let right = serve.send(&login(&serve, PASSWORD)).await;
+    assert!(is_redirect_to(&right, "/"));
+    let cookie = right.headers_named("set-cookie")[0].to_owned();
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=7776000"] {
+        assert!(cookie.contains(part), "{part}: {cookie}");
+    }
+    assert!(!cookie.contains("Secure"), "plain HTTP");
+    let session = right.session_cookie().unwrap();
+    assert_eq!(session.len(), 64);
+    let home = serve.send(&Req::get("/").cookie(&session)).await;
+    assert_eq!(home.status, 200);
+    assert!(home.text().contains("Log out"));
+    assert!(is_redirect_to(
+        &serve.send(&Req::get("/login").cookie(&session)).await,
+        "/"
+    ));
+    assert_eq!(
+        serve
+            .send(&Req::get("/native/v1/status").cookie(&session))
+            .await
+            .status,
+        200,
+        "the UI's session opens the UI's own JSON"
+    );
+    // A cookie that is not a session of ours is not one.
+    assert!(is_redirect_to(
+        &serve.send(&Req::get("/").cookie(&"0".repeat(64))).await,
+        "/login"
+    ));
+    assert!(is_redirect_to(
+        &serve.send(&Req::get("/").cookie("junk")).await,
+        "/login"
+    ));
+    // Logout ends it and takes the cookie away.
+    let out = serve
+        .send(
+            &Req::post("/logout")
+                .cookie(&session)
+                .header("Origin", &format!("http://{}", serve.addr)),
+        )
+        .await;
+    assert!(is_redirect_to(&out, "/login"));
+    assert!(out.headers_named("set-cookie")[0].contains("Max-Age=0"));
+    assert!(is_redirect_to(
+        &serve.send(&Req::get("/").cookie(&session)).await,
+        "/login"
+    ));
+}
+
+#[tokio::test]
+async fn a_state_change_from_another_origin_is_refused_and_a_key_call_is_exempt() {
+    let serve = Serve::start("csrf", with_password("")).await;
+    let cross = |request: Req| request.header("Origin", "http://evil.example.com");
+    assert_eq!(
+        serve
+            .send(&cross(Req::post("/login").form(&[("password", PASSWORD)])))
+            .await
+            .status,
+        403
+    );
+    let referer = Req::post("/login")
+        .header("Referer", "http://evil.example.com/page")
+        .form(&[("password", PASSWORD)]);
+    assert_eq!(serve.send(&referer).await.status, 403);
+    let null = Req::post("/login")
+        .header("Origin", "null")
+        .form(&[("password", PASSWORD)]);
+    assert_eq!(serve.send(&null).await.status, 403);
+    let same = Req::post("/login")
+        .header("Referer", &format!("http://{}/login", serve.addr))
+        .form(&[("password", PASSWORD)]);
+    assert_eq!(serve.send(&same).await.status, 303);
+    // No Origin and no Referer: not a browser's cross-site post.
+    let bare = Req::post("/login").form(&[("password", PASSWORD)]);
+    assert_eq!(serve.send(&bare).await.status, 303);
+
+    let session = serve
+        .send(&login(&serve, PASSWORD))
+        .await
+        .session_cookie()
+        .unwrap();
+    let forged = cross(Req::post("/native/v1/reload").cookie(&session));
+    assert_eq!(
+        serve.send(&forged).await.status,
+        403,
+        "a session needs the same origin"
+    );
+    let logout = cross(Req::post("/logout").cookie(&session));
+    assert_eq!(serve.send(&logout).await.status, 403);
+    assert_eq!(
+        serve.send(&Req::get("/").cookie(&session)).await.status,
+        200,
+        "the forged logout did not end the session"
+    );
+    let by_key = cross(Req::post("/native/v1/reload").header("X-Api-Key", &serve.key("api_key")));
+    assert_eq!(
+        serve.send(&by_key).await.status,
+        200,
+        "a key call carries no cookie to ride on"
+    );
+}
+
+#[tokio::test]
+async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_and_only_that_address()
+ {
+    let serve = Serve::start("throttle", with_password("")).await;
+    for n in 0..5 {
+        let response = serve
+            .send_from("127.0.0.2", &login(&serve, &format!("wrong {n}")))
+            .await;
+        assert_eq!(response.status, 401, "{n}");
+    }
+    let started = Instant::now();
+    let sixth = serve.send_from("127.0.0.2", &login(&serve, PASSWORD)).await;
+    assert_eq!(
+        sixth.status, 429,
+        "the right password does not get past the limit"
+    );
+    assert!(sixth.header("retry-after").is_some());
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "refused before hashing"
+    );
+    let other = serve.send_from("127.0.0.3", &login(&serve, PASSWORD)).await;
+    assert_eq!(other.status, 303, "another address is not held");
+    // The setup token's tries count the same way.
+    let serve = Serve::start("throttle-setup", Opts::default()).await;
+    for _ in 0..5 {
+        let form = Req::post("/setup").form(&[("setup_token", "0".repeat(32).as_str())]);
+        assert_eq!(serve.send_from("127.0.0.2", &form).await.status, 403);
+    }
+    let token = serve.token().await;
+    let form = Req::post("/setup").form(&[("setup_token", &token)]);
+    assert_eq!(serve.send_from("127.0.0.2", &form).await.status, 429);
+}
+
+#[tokio::test]
+async fn thirty_failures_in_all_refuse_every_address() {
+    let serve = Serve::start("throttle-total", with_password("")).await;
+    for n in 0..30u8 {
+        let source = format!("127.0.1.{}", n + 1);
+        let response = serve
+            .send_from(&source, &login(&serve, "wrong password"))
+            .await;
+        assert_eq!(response.status, 401, "{source}");
+    }
+    let response = serve.send_from("127.0.2.1", &login(&serve, PASSWORD)).await;
+    assert_eq!(response.status, 429);
+}
+
+#[tokio::test]
+async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
+    let serve = Serve::start("hash-vs-poll", with_password("")).await;
+    let key = serve.key("api_key");
+    let poll = Req::get(&format!("/api?mode=queue&apikey={key}"));
+    let sources: Vec<String> = (1..=20).map(|n| format!("127.0.3.{n}")).collect();
+    let logins: Vec<_> = sources
+        .iter()
+        .map(|source| {
+            let request = login(&serve, "wrong password");
+            let (addr, source) = (serve.addr, source.clone());
+            tokio::spawn(async move {
+                support::serve::send(addr, Some(source.parse().unwrap()), &request)
+                    .await
+                    .status
+            })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut times = Vec::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        let response = serve.send(&poll).await;
+        times.push(started.elapsed());
+        assert_eq!(response.status, 200);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    for login in logins {
+        assert_eq!(login.await.unwrap(), 401);
+    }
+    times.sort();
+    println!(
+        "polls during 20 wrong logins: median {:?}, worst {:?}",
+        times[10], times[19]
+    );
+    assert!(
+        times[10] < Duration::from_millis(25),
+        "median {:?}",
+        times[10]
+    );
+    assert!(
+        times[19] < Duration::from_millis(250),
+        "worst {:?}",
+        times[19]
+    );
+}
+
+#[tokio::test]
+async fn fusenet_auth_set_password_against_a_running_server_changes_the_login_and_ends_sessions() {
+    let mut serve = Serve::start("set-password", with_password("")).await;
+    let old_session = serve
+        .send(&login(&serve, PASSWORD))
+        .await
+        .session_cookie()
+        .unwrap();
+    assert_eq!(
+        serve.send(&Req::get("/").cookie(&old_session)).await.status,
+        200
+    );
+
+    let output = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("a brand new password\n"),
+        &serve.scratch.root,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("the running server reloaded"), "{stderr}");
+
+    assert_eq!(
+        serve.send(&login(&serve, PASSWORD)).await.status,
+        401,
+        "the old password is gone"
+    );
+    let new = serve.send(&login(&serve, "a brand new password")).await;
+    assert!(is_redirect_to(&new, "/"), "{}", new.status);
+    assert!(
+        is_redirect_to(
+            &serve.send(&Req::get("/").cookie(&old_session)).await,
+            "/login"
+        ),
+        "a password change ends every session"
+    );
+    assert_eq!(
+        serve
+            .send(&Req::get("/").cookie(&new.session_cookie().unwrap()))
+            .await
+            .status,
+        200
+    );
+    assert!(serve.stop().await.success());
+}
+
+#[tokio::test]
+async fn fusenet_auth_set_password_refuses_a_short_password_and_with_no_server_says_so() {
+    let serve = Serve::start("set-password-short", with_password("")).await;
+    let short = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("short\n"),
+        &serve.scratch.root,
+    );
+    assert_eq!(short.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&short.stderr).contains("at least 8 characters"));
+    assert_eq!(
+        serve.send(&login(&serve, PASSWORD)).await.status,
+        303,
+        "the password is unchanged"
+    );
+    let empty = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        None,
+        &serve.scratch.root,
+    );
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("no password on standard input"));
+
+    // With no server running, the file is changed and the command says the server will notice.
+    let dir = support::Scratch::new("set-password-offline");
+    let config = dir.root.join("config.toml");
+    let output = fusenet(
+        &["auth", "set-password", "--config", config.to_str().unwrap()],
+        Some("an offline password\n"),
+        &dir.root,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("made the config file"), "{stderr}");
+    assert!(stderr.contains("no server is running"), "{stderr}");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(
+        text.contains("password_hash = \"pbkdf2-sha256$600000$"),
+        "{text}"
+    );
+    assert!(
+        text.contains("api_key = "),
+        "the keys are made with the file"
+    );
+    assert!(!text.contains("an offline password"));
+}
+
+#[tokio::test]
+async fn fusenet_auth_rotate_key_changes_a_running_servers_key_at_once_and_prints_the_new_one() {
+    let serve = Serve::start("rotate", with_password("")).await;
+    let (old_full, old_nzb) = (serve.key("api_key"), serve.key("nzb_key"));
+    let session = serve
+        .send(&login(&serve, PASSWORD))
+        .await
+        .session_cookie()
+        .unwrap();
+    let before = serve
+        .send(&sab(&serve, &format!("mode=queue&apikey={old_full}")))
+        .await;
+    assert_eq!(before.status, 200);
+
+    let output = fusenet(
+        &[
+            "auth",
+            "rotate-key",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        None,
+        &serve.scratch.root,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    assert_eq!(printed.len(), 32);
+    assert_ne!(printed, old_full);
+    assert_eq!(serve.key("api_key"), old_full, "the cache is the old one");
+    serve.forget_keys();
+    assert_eq!(
+        serve.key("api_key"),
+        printed,
+        "the file has the printed key"
+    );
+
+    let old = serve
+        .send(&sab(&serve, &format!("mode=queue&apikey={old_full}")))
+        .await;
+    assert_eq!(
+        (old.status, old.text().as_str()),
+        (403, "API Key Incorrect")
+    );
+    let new = serve
+        .send(&sab(&serve, &format!("mode=queue&apikey={printed}")))
+        .await;
+    assert_eq!(new.status, 200);
+    assert!(
+        is_redirect_to(&serve.send(&Req::get("/").cookie(&session)).await, "/login"),
+        "sessions ended"
+    );
+    assert_eq!(serve.key("nzb_key"), old_nzb, "only the one key changed");
+
+    // The NZB key rotates by name, and the old full key is not needed to ask for the reload.
+    let output = fusenet(
+        &[
+            "auth",
+            "rotate-key",
+            "nzb",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        None,
+        &serve.scratch.root,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let nzb = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let addurl = |key: &str| sab(&serve, &format!("mode=addurl&apikey={key}"));
+    assert_eq!(serve.send(&addurl(&old_nzb)).await.status, 403);
+    assert_eq!(serve.send(&addurl(&nzb)).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_key_or_password_changed_while_the_server_is_stopped_ends_the_sessions_at_the_next_start()
+{
+    let mut serve = Serve::start("offline-change", with_password("")).await;
+    let session = serve
+        .send(&login(&serve, PASSWORD))
+        .await
+        .session_cookie()
+        .unwrap();
+    assert_eq!(
+        serve.send(&Req::get("/").cookie(&session)).await.status,
+        200
+    );
+    assert!(serve.stop().await.success());
+    let output = fusenet(
+        &[
+            "auth",
+            "rotate-key",
+            "feed",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        None,
+        &serve.scratch.root,
+    );
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no server is running"));
+    serve.restart().await;
+    assert!(is_redirect_to(
+        &serve.send(&Req::get("/").cookie(&session)).await,
+        "/login"
+    ));
+    assert_eq!(
+        serve.send(&login(&serve, PASSWORD)).await.status,
+        303,
+        "the password still works"
+    );
+}
+
+#[tokio::test]
+async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_secrets_toml() {
+    if std::env::var("USER").as_deref() == Ok("root") || support::serve::is_root() {
+        eprintln!("skipped: root can write a read-only directory");
+        return;
+    }
+    let scratch = support::Scratch::new("read-only-config");
+    let conf = scratch.root.join("conf");
+    let data = scratch.root.join("data");
+    std::fs::create_dir_all(&conf).unwrap();
+    let addr = support::serve::free_addr();
+    let config = conf.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "[web]\nlisten = \"{addr}\"\ndata_dir = \"{}\"\n",
+            data.display()
+        ),
+    )
+    .unwrap();
+    support::serve::set_mode(&config, 0o400);
+    support::serve::set_mode(&conf, 0o500);
+    let mut serve = Serve::spawn(scratch, addr, config.clone(), Opts::default());
+    let started = Instant::now();
+    loop {
+        if tokio::net::TcpStream::connect(addr).await.is_ok() {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{}",
+            serve.stderr_text()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let secrets = data.join("secrets.toml");
+    assert!(secrets.is_file(), "the keys went to secrets.toml");
+    assert_eq!(support::serve::mode_of(&secrets), 0o600);
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    let token = serve.token().await;
+    let form = Req::post("/setup").form(&[
+        ("setup_token", token.as_str()),
+        ("password", PASSWORD),
+        ("confirm", PASSWORD),
+        ("work_dir", data.join("w").to_str().unwrap()),
+        ("complete_dir", data.join("c").to_str().unwrap()),
+        ("action", "save"),
+    ]);
+    let saved = serve.send(&form).await;
+    assert!(is_redirect_to(&saved, "/"), "{}", saved.text());
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        before,
+        "config.toml was not touched"
+    );
+    let hash = std::fs::read_to_string(&secrets).unwrap();
+    assert!(hash.contains("password_hash = \"pbkdf2-sha256$"), "{hash}");
+    let log = std::fs::read_to_string(data.join("logs/fusenet.log")).unwrap();
+    assert!(
+        log.contains("setup saved the password only"),
+        "the user is told what was not saved: {log}"
+    );
+    let attempt = Req::post("/login")
+        .header("Origin", &format!("http://{addr}"))
+        .form(&[("password", PASSWORD)]);
+    assert_eq!(serve.send(&attempt).await.status, 303, "the login works");
+    support::serve::set_mode(&conf, 0o700);
+    serve.stop().await;
+}

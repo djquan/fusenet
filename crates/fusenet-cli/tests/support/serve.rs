@@ -236,6 +236,8 @@ pub struct Opts {
     pub env: Vec<(String, String)>,
     /// Pass no `--config`, so the path rule finds the file.
     pub no_config_flag: bool,
+    /// Set this UI password with `fusenet auth set-password` before the server starts.
+    pub password: Option<&'static str>,
 }
 
 /// A running `fusenet serve`.
@@ -262,6 +264,18 @@ impl Serve {
             std::fs::create_dir_all(config.parent().unwrap()).unwrap();
             std::fs::write(&config, text.replace("{listen}", &addr.to_string())).unwrap();
             set_mode(&config, 0o600);
+        }
+        if let Some(password) = opts.password {
+            let output = fusenet(
+                &["auth", "set-password", "--config", config.to_str().unwrap()],
+                Some(&format!("{password}\n")),
+                &scratch.root,
+            );
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         let mut serve = Self::spawn(scratch, addr, config, opts);
         serve.wait_ready().await;
@@ -552,4 +566,12 @@ pub fn fusenet(args: &[&str], stdin: Option<&str>, home: &Path) -> Output {
 /// A config file's text for the tests: the listen address, and `extra` after it.
 pub fn config_text(extra: &str) -> String {
     format!("[web]\nlisten = \"{{listen}}\"\n{extra}")
+}
+
+/// Whether this process runs as root, who is not refused by a directory's mode.
+pub fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "0")
 }
