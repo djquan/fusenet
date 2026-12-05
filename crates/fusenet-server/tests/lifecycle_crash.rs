@@ -21,12 +21,11 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use common::{Rng, TempDir, rerun_as_child};
+use common::{READY, Rng, TempDir, rerun_as_child, spawn_until_ready};
 use fusenet_server::domain::{FailKind, JobRow, NzoId, Outcome, Phase, PhaseKind, QueueState};
 use fusenet_server::store::{DataDirLock, Removal, Store};
 use jobs_kit::{add_waiting, at, busy_hold, completion, failure, post_input, progress};
@@ -96,6 +95,7 @@ fn lifecycle_child() {
     };
     let dir = PathBuf::from(dir);
     let store = Store::open(DataDirLock::acquire(&dir).unwrap()).unwrap();
+    println!("{READY}");
     let generation = env_number(GENERATION);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -349,12 +349,15 @@ fn killed_children_leave_every_acknowledged_step_in_place() {
     let mut steps = 0;
     while kills < 24 || steps < 600 {
         let generation = kills + 1;
-        let mut child = rerun_as_child(ENTRY)
-            .env(DIR, dir.path())
-            .env(GENERATION, generation.to_string())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        assert!(
+            generation <= 1_000,
+            "{steps} of 600 steps acknowledged after 1,000 children"
+        );
+        let mut child = spawn_until_ready(
+            rerun_as_child(ENTRY)
+                .env(DIR, dir.path())
+                .env(GENERATION, generation.to_string()),
+        );
         std::thread::sleep(Duration::from_millis(rng.between(40, 220)));
         if let Some(status) = child.try_wait().unwrap() {
             panic!("generation {generation} stopped by itself: {status}");
