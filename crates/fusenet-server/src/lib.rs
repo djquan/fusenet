@@ -2,3 +2,4 @@
 //! Prowlarr, and speaks both of their APIs. The build plan is `docs/web-server/plan.md`.
 
 pub mod domain;
+pub mod store;

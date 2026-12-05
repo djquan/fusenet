@@ -1,0 +1,108 @@
+use std::fs::OpenOptions;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use super::files;
+
+/// The lock file's name inside the data directory.
+pub const LOCK_FILE: &str = "fusenet.lock";
+
+/// An exclusive lock on a data directory, held until it is dropped or the process ends.
+///
+/// Two servers on one data directory would both dispatch, and the second would mark the first's
+/// running job failed. The lock is an `flock` on `<data_dir>/fusenet.lock`, so the kernel drops it
+/// when the holder dies, whatever way it dies.
+#[derive(Debug)]
+pub struct DataDirLock {
+    _file: std::fs::File,
+    data_dir: PathBuf,
+}
+
+/// Why a data directory could not be locked.
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    /// Another process holds the lock.
+    #[error(
+        "another fusenet{} is using the data directory {}; stop it, or give this one another data_dir",
+        holder(*.pid),
+        .dir.display()
+    )]
+    Held {
+        /// The data directory.
+        dir: PathBuf,
+        /// The holder's process id, when its lock file says one.
+        pid: Option<u32>,
+    },
+    /// The directory or its lock file could not be created, opened or written.
+    #[error("cannot lock the data directory {}: {source}", .dir.display())]
+    Io {
+        /// The data directory.
+        dir: PathBuf,
+        /// What went wrong.
+        #[source]
+        source: io::Error,
+    },
+}
+
+fn holder(pid: Option<u32>) -> String {
+    pid.map_or_else(String::new, |pid| format!(" (pid {pid})"))
+}
+
+impl DataDirLock {
+    /// Locks `data_dir`, creating it (mode 0700) if it is missing, and writes this process's id
+    /// into the lock file so the next opener can name the holder.
+    ///
+    /// The id is best effort: a holder that locked a moment ago may not have written it yet, and
+    /// then the error names no pid.
+    pub fn acquire(data_dir: &Path) -> Result<Self, LockError> {
+        let io_error = |source| LockError::Io {
+            dir: data_dir.to_owned(),
+            source,
+        };
+        files::create_dir_private(data_dir).map_err(io_error)?;
+        let mut file = files::private(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false),
+        )
+        .open(data_dir.join(LOCK_FILE))
+        .map_err(io_error)?;
+
+        match fs4::FileExt::try_lock(&file) {
+            Ok(()) => {}
+            Err(fs4::TryLockError::WouldBlock) => {
+                return Err(LockError::Held {
+                    dir: data_dir.to_owned(),
+                    pid: read_pid(&mut file),
+                });
+            }
+            Err(fs4::TryLockError::Error(source)) => return Err(io_error(source)),
+        }
+
+        write_pid(&mut file).map_err(io_error)?;
+        Ok(Self {
+            _file: file,
+            data_dir: data_dir.to_owned(),
+        })
+    }
+
+    /// The directory this lock covers.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+}
+
+fn write_pid(file: &mut std::fs::File) -> io::Result<()> {
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(format!("{}\n", std::process::id()).as_bytes())
+}
+
+fn read_pid(file: &mut std::fs::File) -> Option<u32> {
+    let mut text = String::new();
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.take(32).read_to_string(&mut text).ok()?;
+    text.trim().parse().ok()
+}
