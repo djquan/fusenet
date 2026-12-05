@@ -180,7 +180,8 @@ pub async fn send(addr: SocketAddr, source: Option<IpAddr>, request: &Req) -> Re
         .write_all(&request.head(&addr.to_string()))
         .await
         .unwrap();
-    stream.write_all(&request.body).await.unwrap();
+    // A server may answer before it has read the body, and close.
+    let _ = stream.write_all(&request.body).await;
     let mut raw = Vec::new();
     tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut raw))
         .await
