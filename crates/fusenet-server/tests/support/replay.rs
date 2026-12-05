@@ -155,6 +155,44 @@ pub const REPLAYED_M5: &[&str] = &[
     "server_stats",
 ];
 
+/// The recorded requests that M9 builds, the Tier 2 modes of the plan's table: the edits of the
+/// queue and of a job (`rename`, `sort`, `purge`, `switch`, `change_cat`, `change_opts`,
+/// `change_script`, `change_complete_action`), `retry` and `mark_as_completed`, `get_files`,
+/// `get_scripts`, `translate`, `warnings`, `addlocalfile`, and `set_config` and `del_config`. The
+/// recordings of Tier 3 (`browse`, `config&name=set_apikey`, `eval_sort`, `gc_stats`,
+/// `qstatus`, `rss_now`, `set_config_default`, `showlog`, `shutdown`, `watched_now`, and
+/// `old_key_after_rotation`, which follows the rotation) are M11's. Only the running binary
+/// replays these, because they need a dispatcher and a settings file.
+pub const REPLAYED_M9: &[&str] = &[
+    "addlocalfile",
+    "change_cat",
+    "change_cat_default",
+    "change_opts",
+    "change_script",
+    "delete_config_category",
+    "dup_set_discard",
+    "dup_set_fail",
+    "dup_set_pause",
+    "get_files",
+    "get_files_missing",
+    "get_scripts",
+    "history_mark_completed",
+    "queue_change_complete_action",
+    "queue_purge",
+    "queue_rename",
+    "queue_sort_name",
+    "retry_bad_id",
+    "retry_failed",
+    "set_config_bad",
+    "set_config_category_new",
+    "set_config_misc",
+    "set_config_server",
+    "switch_jobs",
+    "switch_to_index",
+    "translate_ping",
+    "warnings",
+];
+
 /// The day the `server_stats` recording was made, and the one server it had. A replay makes its
 /// own server `RECORDED_SERVER` and says its own day to [`judge_m5`].
 pub const RECORDED_DAY: &str = "2026-12-04";
@@ -266,6 +304,20 @@ pub fn selected_m5() -> Vec<(Fixture, CurlRequest)> {
         .filter_map(|fixture| {
             let request = curl::parse(&fixture.request).unwrap();
             is_m5(&fixture, &request).then_some((fixture, request))
+        })
+        .collect()
+}
+
+/// The recorded Tier 2 requests, each with its recording.
+pub fn selected_m9() -> Vec<(Fixture, CurlRequest)> {
+    fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|fixture| {
+            let request = curl::parse(&fixture.request).unwrap();
+            REPLAYED_M9
+                .contains(&fixture.name.as_str())
+                .then_some((fixture, request))
         })
         .collect()
 }
@@ -430,7 +482,8 @@ impl Report {
             let replayed_elsewhere = REPLAYED.contains(&name.as_str())
                 || REPLAYED_M3.contains(&name.as_str())
                 || REPLAYED_ACTIONS.contains(&name.as_str())
-                || REPLAYED_M5.contains(&name.as_str());
+                || REPLAYED_M5.contains(&name.as_str())
+                || REPLAYED_M9.contains(&name.as_str());
             assert!(
                 replayed_here || replayed_elsewhere,
                 "{name} is not a replayed fixture"
@@ -452,6 +505,11 @@ pub fn judge_m3(answers: &BTreeMap<String, Response>) -> Report {
 /// As [`judge`], for the Tier 1 actions.
 pub fn judge_actions(answers: &BTreeMap<String, Response>) -> Report {
     judge_set(answers, selected_actions(), REPLAYED_ACTIONS)
+}
+
+/// As [`judge`], for the Tier 2 fixtures M9 builds.
+pub fn judge_m9(answers: &BTreeMap<String, Response>) -> Report {
+    judge_set(answers, selected_m9(), REPLAYED_M9)
 }
 
 /// As [`judge`], for the fixtures M5 builds. `today` is the UTC day the run's answers are of: the
