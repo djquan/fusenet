@@ -15,9 +15,10 @@
 
 mod support;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use fusenet_testserver::Faults;
+use fusenet_testserver::{ArticleSource, Faults};
 use support::json::Json;
 use support::stack::{Make, Stack};
 use support::{fixture_source, hex};
@@ -241,27 +242,48 @@ async fn a_force_job_runs_under_the_queues_pause_while_the_job_it_took_the_slot_
 }
 
 /// `dod2-repair` with six of the 15 articles of `alpha.bin` missing, so the repair fetches
-/// recovery volumes after its first pass, from a server that answers each command after 600 ms,
-/// which keeps that fetch going for a couple of seconds.
+/// recovery volumes after its first pass, from a server that holds every article of those volumes,
+/// so the job stays in its recovery fetch until the test calls [`end_recovery_fetch`].
 async fn repair_stack(name: &str) -> Stack {
     let source = fixture_source("dod2-repair", 10_000);
-    let missing = [2, 4, 6, 8, 10, 12]
-        .map(|part| source.message_id(0, part))
-        .into();
     Stack::start(
         name,
         Make {
             fixture: Some("dod2-repair"),
             part_size: 10_000,
             faults: Faults {
-                missing,
-                latency: Some(Duration::from_millis(600)),
-                ..Faults::default()
+                hold: recovery_articles(&source),
+                ..repair_faults(&source)
             },
             ..Make::default()
         },
     )
     .await
+}
+
+/// Six of the 15 articles of `alpha.bin` are missing.
+fn repair_faults(source: &ArticleSource) -> Faults {
+    Faults {
+        missing: [2, 4, 6, 8, 10, 12]
+            .map(|part| source.message_id(0, part))
+            .into(),
+        ..Faults::default()
+    }
+}
+
+/// Every article of the post's recovery volumes.
+fn recovery_articles(source: &ArticleSource) -> HashSet<String> {
+    (0..source.file_count())
+        .filter(|&file| source.file_name(file).unwrap().contains(".vol"))
+        .flat_map(|file| {
+            (1..=source.part_count(file).unwrap()).map(move |part| source.message_id(file, part))
+        })
+        .collect()
+}
+
+/// Lifts the server's hold on the recovery volumes, so the job's recovery fetch can end.
+fn end_recovery_fetch(stack: &Stack) {
+    stack.news.set_faults(repair_faults(&stack.source));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -275,6 +297,7 @@ async fn a_pause_of_a_job_past_its_first_pass_is_only_a_flag_and_the_job_finishe
         .await;
 
     act(&stack, &format!("mode=queue&name=pause&value={id}")).await;
+    end_recovery_fetch(&stack);
     let slot = stack.completed(&id).await;
     assert_eq!(
         slot.get("nzo_id").str(),

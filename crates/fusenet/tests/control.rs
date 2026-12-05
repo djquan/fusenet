@@ -1775,7 +1775,11 @@ fn stage_of(files: &[FileStatus], name: &str) -> FileStage {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_lists_every_file_while_queued_and_downloading_and_none_once_the_job_ended() {
     let source = files_source(&[("a.bin", 1_000_000), ("b.bin", 450_000)], 100_000);
-    let rig = Rig::start(source, slow(), false, 1).await;
+    let held = Faults {
+        hold: [source.message_id(0, 4)].into(),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, held, false, 1).await;
     let first = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -1830,18 +1834,15 @@ async fn files_lists_every_file_while_queued_and_downloading_and_none_once_the_j
         && file.segments_missing == 0
         && file.bytes > 0));
 
-    // One connection fetches a.bin's articles in order, so a.bin is under way and b.bin waits.
+    // One connection fetches a.bin's articles in order and the server holds the fourth, so
+    // a.bin is under way and b.bin waits until the test lifts the hold.
     let progress = first.progress();
     until("three articles", || progress.borrow().segments_done >= 3).await;
     let running = first.files().await.unwrap();
     let a = &running[0];
     assert_eq!(a.stage, FileStage::Downloading);
-    assert!(a.segments_done >= 3 && a.segments_done < 10, "{a:?}");
+    assert_eq!((a.segments_done, a.bytes_done), (3, 300_000), "{a:?}");
     assert_eq!(a.bytes, 1_000_000, "the size its first article declared");
-    assert!(
-        a.bytes_done >= 300_000 && a.bytes_done == u64::from(a.segments_done) * 100_000,
-        "{a:?}"
-    );
     assert_eq!(running[1].stage, FileStage::Queued);
 
     rig.server.set_faults(Faults::default());

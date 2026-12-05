@@ -40,6 +40,11 @@ pub struct Faults {
     pub serve_instead: HashMap<String, String>,
     /// Output is paced to about this many bytes per second.
     pub slow_bytes_per_sec: Option<u64>,
+    /// `BODY` and `STAT` for these ids are counted and then not answered until
+    /// [`TestServer::set_faults`] gives a set without the id; the answer then goes out under that
+    /// set. A test holds the client in a state this way for as long as it needs, which must be
+    /// shorter than the client's read timeout.
+    pub hold: HashSet<String>,
     /// Each command is answered no sooner than this long after it arrived, as over a link with
     /// this round-trip time. Commands that arrive together wait together, so a client that
     /// pipelines pays it once per batch and not once per command.
