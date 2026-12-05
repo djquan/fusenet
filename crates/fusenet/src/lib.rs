@@ -51,8 +51,8 @@ pub use error::{
     RepairFailure, SubmitError, SubmitKind,
 };
 pub use events::{
-    CorruptReason, DirectUnpackDiscard, JobEvent, JobWarning, MissingReason, Progress,
-    ServerFailure,
+    CorruptReason, DirectUnpackDiscard, FileStage, FileStatus, JobEvent, JobWarning, MissingReason,
+    Progress, ServerFailure,
 };
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;

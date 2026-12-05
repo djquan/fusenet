@@ -166,6 +166,7 @@ impl Scheduler {
             }
             self.counters.segments_done += 1;
             self.counters.bytes_done += report.len as u64;
+            self.files[file.index()].bytes_done += report.len as u64;
             self.counters.unresolved = self.counters.unresolved.saturating_sub(1);
             self.segment_resolved(report.segment.file)?;
         }
@@ -328,6 +329,7 @@ impl Scheduler {
             }
         };
         let name = self.names.claim(&name);
+        self.files[file.index()].name = Some(name.clone());
         if !holes.is_empty()
             && let Some((needed, available)) = self.fast.lost(hope::Loss::Holes {
                 name: name.clone(),
@@ -396,6 +398,7 @@ impl Scheduler {
             Fate::Requeued { tried } => {
                 state.tally.retract(facts);
                 state.remaining += 1;
+                state.bytes_done = state.bytes_done.saturating_sub(len);
                 self.counters.bytes_done = self.counters.bytes_done.saturating_sub(len);
                 self.counters.unresolved += 1;
                 self.queue.push_back(segment, tried);

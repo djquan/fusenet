@@ -10,8 +10,9 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | --- | --- |
 | `Engine::new(Config)` | Checks the config and starts the engine. It runs one job at a time and queues the rest, so it never opens more connections than a server allows. Clones share one engine |
 | `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
-| `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, `suspend()`, and `wait()` for the `JobReport` or a `JobError` |
-| `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()`, `cancel()` and `suspend()`, so one task can `wait()` while another controls the job |
+| `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, `suspend()`, `files()`, and `wait()` for the `JobReport` or a `JobError` |
+| `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()`, `cancel()`, `suspend()` and `files()`, so one task can `wait()` while another controls the job |
+| `JobControl::files()` | A snapshot of every file of the job, in the NZB's order, with its name, size, segments and stage (`Skipped`, `Queued`, `Downloading`, `Done`, `Missing`), answered in every phase; `None` once the job has ended |
 | `JobControl::suspend()` | Stops the job as a shutdown does and keeps its work directory, and returns once the job's task has ended, so the engine is free for the next job. Submitting the same NZB again continues it. `Suspension::Suspended` when `wait()` gives `JobError::Suspended`, else `Ended`: a job that is publishing finishes first |
 | `Engine::acknowledge(job)` | Drops the record a completed job leaves in the work directory. Until then, submitting the same job again returns `finished_earlier` with its files, so a caller that dies between `wait()` and saving the result finds the job finished |
 | `Engine::leftovers()`, `Engine::discard(job)` | Lists the job directories in the work directory that no job of the engine owns, and deletes one by the engine's own removal protocol. A running job is refused, and so is one another process holds |

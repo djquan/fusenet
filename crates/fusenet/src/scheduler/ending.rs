@@ -283,6 +283,9 @@ impl Scheduler {
                 self.cancel_requested = true;
             }
             Some(Inbound::Control(Control::Suspend)) => self.suspend_requested = true,
+            Some(Inbound::Control(Control::Files(ask))) => {
+                let _ = ask.send(self.file_statuses());
+            }
             Some(Inbound::Control(Control::Pause(ack) | Control::Resume(ack))) => {
                 let _ = ack.send(());
             }

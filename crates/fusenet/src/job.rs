@@ -5,7 +5,7 @@ use std::sync::{Mutex, PoisonError};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::error::JobError;
-use crate::events::{JobEvent, JobWarning, Progress};
+use crate::events::{FileStatus, JobEvent, JobWarning, Progress};
 use crate::ids::JobId;
 use crate::messages::{Control, Inbound};
 use crate::report::JobReport;
@@ -86,6 +86,11 @@ impl JobHandle {
     /// Stops the job and keeps its work directory. See [`JobControl::suspend`].
     pub async fn suspend(&self) -> Suspension {
         self.control.suspend().await
+    }
+
+    /// Every file of the job as it stands. See [`JobControl::files`].
+    pub async fn files(&self) -> Option<Vec<FileStatus>> {
+        self.control.files().await
     }
 
     /// Waits for the job to end.
@@ -180,6 +185,18 @@ impl JobControl {
             Ok(answer) => (*answer).unwrap_or(Suspension::Ended),
             Err(_) => Suspension::Ended,
         }
+    }
+
+    /// A snapshot of every file of the job, in the NZB's order, or `None` once the job has
+    /// ended. A job answers in every phase: queued, paused, downloading, post-processing and
+    /// moving its files into the output directory.
+    pub async fn files(&self) -> Option<Vec<FileStatus>> {
+        let (ask, answer) = oneshot::channel();
+        self.inbox
+            .send(Inbound::Control(Control::Files(ask)))
+            .await
+            .ok()?;
+        answer.await.ok()
     }
 
     async fn send(&self, make: fn(oneshot::Sender<()>) -> Control) {

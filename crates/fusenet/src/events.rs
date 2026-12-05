@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use fusenet_nzb::FileKind;
 use fusenet_yenc::DecodeError;
 
 use crate::ids::{FileIndex, SegmentIndex, ServerId};
@@ -54,6 +55,48 @@ impl Progress {
             first_pass: true,
         }
     }
+}
+
+/// One file of a job as it stands: what [`JobControl::files`](crate::JobControl::files) lists,
+/// one entry for each file of the NZB, in its order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FileStatus {
+    /// The file's place in the NZB.
+    pub file: FileIndex,
+    /// The name it has, or will have, in the job's directory: what its articles say, else what
+    /// the NZB's subject suggests. PAR2 data may rename it once it is verified.
+    pub name: String,
+    /// What the NZB's name for it suggests it is.
+    pub kind: FileKind,
+    /// Its size in decoded bytes: what its articles declare, else the NZB's estimate.
+    pub bytes: u64,
+    /// Decoded bytes of it on disk.
+    pub bytes_done: u64,
+    /// Its segments: the ones the NZB lists and the numbers it leaves out.
+    pub segments: u32,
+    /// Segments of it on disk.
+    pub segments_done: u32,
+    /// Segments that will not be in it: not fetched, rejected, or left out of the NZB.
+    pub segments_missing: u32,
+    /// Where it is.
+    pub stage: FileStage,
+}
+
+/// Where a file of a job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum FileStage {
+    /// The job does not fetch it: a PAR2 recovery volume no repair has asked for yet.
+    Skipped,
+    /// Nothing of it has been asked for.
+    Queued,
+    /// Its segments are being fetched and written.
+    Downloading,
+    /// Every segment of it is settled and the file is in the work directory, holes and all.
+    Done,
+    /// Every segment of it is settled and none arrived, so there is no file.
+    Missing,
 }
 
 /// Something that happened to a job. The events of one job arrive in the order they happened.

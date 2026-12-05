@@ -25,7 +25,9 @@ use crate::buffers::{CHUNK, CHUNKS_PER_CONNECTION};
 use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
-use crate::events::{JobEvent, JobWarning, MissingReason, Progress, ServerFailure};
+use crate::events::{
+    FileStage, FileStatus, JobEvent, JobWarning, MissingReason, Progress, ServerFailure,
+};
 use crate::finish::{self, PublishError};
 use crate::hashing::Ranges;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
@@ -167,6 +169,10 @@ struct FileState {
     inconsistent: bool,
     /// What the file adds to `bytes_total` right now.
     counted_bytes: u64,
+    /// What the file adds to `bytes_done`.
+    bytes_done: u64,
+    /// The name its writer gave it when it was finalized.
+    name: Option<String>,
     /// Where every decoded article of the file was written, to check the file is whole.
     placed: Vec<Placed>,
     output: Option<FinalFile>,
@@ -511,6 +517,9 @@ impl Scheduler {
                         let _ = ack.send(());
                     }
                     Some(Inbound::Control(Control::Suspend)) => return Err(Stop::Suspended),
+                    Some(Inbound::Control(Control::Files(ask))) => {
+                        let _ = ask.send(self.file_statuses());
+                    }
                     Some(_) => {}
                     None => return Err(internal("the job's inbox closed")),
                 },
@@ -717,8 +726,74 @@ impl Scheduler {
                 return Err(Stop::Cancelled);
             }
             Control::Suspend => return Err(Stop::Suspended),
+            Control::Files(ask) => {
+                let _ = ask.send(self.file_statuses());
+            }
         }
         Ok(())
+    }
+
+    /// Every file of the job as the scheduler knows it.
+    pub(crate) fn file_statuses(&self) -> Vec<FileStatus> {
+        let plan = &self.job.plan;
+        plan.files
+            .iter()
+            .zip(&self.files)
+            .enumerate()
+            .map(|(position, (entry, state))| {
+                let file = FileIndex::new(position as u32);
+                let listed = &plan.nzb.files[position];
+                let segments = self.table.file(file);
+                let count = |wanted: fn(&SegmentState) -> bool| {
+                    u32::try_from(segments.iter().filter(|state| wanted(state)).count())
+                        .unwrap_or(u32::MAX)
+                };
+                let done = count(|state| matches!(state, SegmentState::Done { .. }));
+                let lost = count(|state| matches!(state, SegmentState::Missing { .. }));
+                let untouched = count(|state| matches!(state, SegmentState::Pending(_)));
+                let stage = if !entry.scheduled {
+                    FileStage::Skipped
+                } else if state.output.is_some() {
+                    FileStage::Done
+                } else if state.remaining == 0 && !state.finalizing {
+                    FileStage::Missing
+                } else if untouched == entry.segments {
+                    FileStage::Queued
+                } else {
+                    FileStage::Downloading
+                };
+                let name = state
+                    .name
+                    .clone()
+                    .or_else(|| {
+                        state
+                            .tally
+                            .leader()
+                            .and_then(|(_, claim)| claim.facts.name.clone())
+                    })
+                    .or_else(|| listed.name_guess.clone())
+                    .unwrap_or_else(|| generated_file_name(position));
+                FileStatus {
+                    file,
+                    name,
+                    kind: listed.kind,
+                    bytes: if entry.scheduled {
+                        state.counted_bytes
+                    } else {
+                        entry.estimated_bytes
+                    },
+                    bytes_done: state.bytes_done,
+                    segments: entry.segments.saturating_add(entry.gaps),
+                    segments_done: done,
+                    segments_missing: if entry.scheduled {
+                        lost.saturating_add(entry.gaps)
+                    } else {
+                        0
+                    },
+                    stage,
+                }
+            })
+            .collect()
     }
 
     /// Works out which servers can be given work and which outrank which.
