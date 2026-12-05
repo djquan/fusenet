@@ -45,7 +45,7 @@ flowchart LR
 | | `download_free`, `bandwidth_max` | A size or a rate; empty takes the key out | whole bytes as text, as the speed limit writes `rate_limit` |
 | | `default_pp` | 0 to 3 | `default_pp` |
 
-`del_config` takes `section=categories` and a `keyword`. Every other section, keyword and field is `{"status":false,"error":"not allowed"}` and changes nothing: `servers`, `rss`, `sorters`, a category's `script`, `order` and `newzbin` (one of them in a request refuses the whole request), `complete_dir`, `download_dir`, `scripts_dir`, `local_roots`, `watch_dir`, `addurl_allowed_hosts`, every key, password and auth setting, a keyword that does not exist, and a keyword in another case. A repeated parameter counts once, its first value. `set_config_default` is still `not implemented`.
+`del_config` takes `section=categories` and a `keyword`. Every other section, keyword and field is `{"status":false,"error":"not allowed"}` and changes nothing: `servers`, `rss`, `sorters`, a category's `script`, `order` and `newzbin` (one of them in a request refuses the whole request), `complete_dir`, `download_dir`, `scripts_dir`, `local_roots`, `watch_dir`, `addurl_allowed_hosts`, every key, password and auth setting, a keyword that does not exist, and a keyword in another case. A repeated parameter counts once, its first value. `set_config_default` takes the same list and resets only what `set_config` may write ([Tier 3](sabnzbd-tier3.md#get_config-in-full-and-set_config_default)).
 
 Answers:
 
