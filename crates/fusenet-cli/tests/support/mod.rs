@@ -12,6 +12,7 @@ pub mod indexers;
 pub mod job_edit;
 pub mod json;
 pub mod origin;
+pub mod prowlarr;
 pub mod sab;
 pub mod serve;
 pub mod stack;

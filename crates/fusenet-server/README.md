@@ -10,6 +10,7 @@
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
 - M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
 - M9, the SABnzbd half of Tier 2, which [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md) describes: [`set_config` and `del_config`](docs/sabnzbd-tier2.md#set_config-and-del_config), [the queue and job edits](docs/sabnzbd-tier2.md#the-queue-and-job-edits) (`rename`, `sort`, `purge`, `switch`, `change_cat` and the rest), [the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side) (`get_files`, `get_scripts`, `translate`, `warnings`, `retry`, `retry_all`, `mark_as_completed`), [`addlocalfile`](docs/sabnzbd-tier2.md#addlocalfile) and [`/metrics`](docs/sabnzbd-tier2.md#metrics). A [summary](#sabnzbd-tier-2-m9) is below.
+- M9, Prowlarr's side: [Tier 2 of Prowlarr's API](#prowlarrs-tier-2): the reads that dashboards make of `/api/v1`.
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 (the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise) and of the dashboards and apps of Tier 2 ([`set_config`, the edits of a job, `retry`, `addlocalfile`, `/metrics`](#sabnzbd-tier-2-m9)). [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -310,7 +311,7 @@ Decisions the plan left open:
 - **A disabled indexer.** Its feed is 503 with error 910; its downloads are 410.
 - **Which job names a release.** `Adder::file` asks `release_for_content` for the newest successful grab of the bytes' SHA-256 and writes the release into the job's `release_*` columns (`Store::link_release`), so a job that nobody grabbed has none.
 - **The prune.** `Store::prune` runs on the writer after every other command of its batch, so a file an add published a moment ago has its row. It deletes `nzb/<content>.nzb` when no job that is not completed has the content and no grab of it is under a day old, releases older than 30 days that no job points at, events older than 90 days and warnings past 1,000. `Indexers::spawn_upkeep` runs it a minute after start and every hour, and refreshes the caps that are a day old.
-- **Not built yet.** The indexer forms and the search page (M8), and Prowlarr's `/api/v1/indexer` (M9). The `[[indexer]]` table is read from the file only.
+- **Not built yet.** The indexer forms and the search page (M8). The `[[indexer]]` table is read from the file only; Prowlarr's `/api/v1/indexer` is a read of it ([Tier 2](#prowlarrs-tier-2)).
 
 ### Tests
 
@@ -377,6 +378,48 @@ Decisions the plan left open:
 - `tests/aggregate_rules.rs` holds the rules on built release lists: every case of `route`, the union of caps, `same_post` at each edge, the preference of a fold and that it does not chain, the horizon, what the next fetch asks for, that what was served never changes, the caps on pages and releases, and HP10's paging test on catalogs of different density and page size in pages of every size, with dates shared across a page boundary.
 - `tests/grab_category.rs` holds the grab default: the exact number, the thousand, the order of the file, and that `*` is never named.
 - `fusenet-cli`'s `tests/serve_aggregate.rs` runs the aggregate as a process against up to three fake indexers (`tests/support/fleet.rs`): the caps, Sonarr's test sequence on `/newznab/api` and `/api`, the RSS rule, the fold by priority and by date, the links, HP10's interleaved paging test with the offsets each indexer was asked for, who may ask, an indexer that fails, the caches, and the indexer's key in no answer, log or database page. `tests/serve_search.rs` holds `GET /api/v1/search` (each field of the resource, the order, `indexerIds`, `type`, the page) and `tests/serve_grab.rs` the grab and the bulk grab: a job that completes with the release's files and a history row that names the release, the category of each kind of number, and each way a grab is refused.
+
+## Prowlarr's Tier 2
+
+`src/http/prowlarr/` answers the reads that Homepage, Homarr, Heimdall, Organizr, Notifiarr and (by a guess) nzb360 make of Prowlarr's API: `GET /api` (row 3, `{"current":"v1","deprecated":[]}`, which Homarr reads to test a connection) and these of row 8, all for the full key (a header, `apikey=` or a bearer token), 401 with no body for anyone else, GET and HEAD alone (the test of every indexer is a POST; any other method is 405 with `Allow`), and 404 for what is not here: Prowlarr's management API (providers and their `fields[]`, applications, backups, notifications, commands, the config) is Tier 3 and is not built. `/ping` is the router's. The search and the grab are `http/search/`.
+
+| Endpoint | What it says, and from where |
+| --- | --- |
+| `system/status` | `appName` and `instanceName` fusenet, `version` its own, `startTime` the process's start (`Startup::started_at`, so two reads agree), `urlBase` the setting, `osName` and `osVersion` the `ID` and `VERSION_ID` of `/etc/os-release` (`linux` when it has none), `isDocker` whether `/.dockerenv` exists, `databaseVersion` SQLite's, `authentication` `external` for a proxy, `forms` once a password is set and `none` before. `buildTime` is the date .NET writes for one never set, `isNetCore` false, `branch` `main`, `packageUpdateMechanism` `external`, and the rest has the neutral value of the plan's table |
+| `indexer` | An `IndexerResource` for each `[[indexer]]` in the order of the file, enabled or not: `id`, `name`, `enable`, `priority`, `indexerUrls` (the address, with the indexer's key masked if its path holds it), `protocol` usenet, `privacy` private, `supportsRss`, `supportsSearch` and `supportsPagination`, `implementation` Newznab, `fields`, `tags` and `presets` empty, `status` while the indexer is held. `capabilities` is the caps the client last got, with Prowlarr's names for the parameters (`tvdbid` is `tvdbId`, `rid` is `rId`, a function the indexer does not offer lists none), and has no limits, categories or parameters until the indexer has been asked. `added` is the date .NET writes for one never set: fusenet keeps no date for an indexer, and no client found reads it |
+| `indexer/categories` | The standard tree of `fusenet-newznab`, with its sub-categories |
+| `indexerstatus` | The enabled indexers that are held now (`Indexers::overview`). `disabledTill` is the hold's end, 9999-12-31 for a refused key, which only an edit or a test lifts; `initialFailure` and `mostRecentFailure` are the first and the last failed request since the indexer's last good one, from `indexer_event`. A hold the store kept is shown after a restart before anyone asks the indexer |
+| `health` | The one check dashboards show: a warning `IndexerStatusCheck` that names the held indexers, an error when every enabled one is held. An indexer that is switched off is not counted |
+| `indexerstats` | Per indexer with events in the dates asked for (`startDate`, `endDate`, narrowed by `indexers`, `protocols` and `tags`), as Prowlarr counts its history: queries, RSS syncs, caps checks (its auth queries) and grabs, and the ones that failed; `averageResponseTime` is the mean of the searches and RSS syncs that have a time, `averageGrabResponseTime` that of the downloads. By user agent and by host, caps checks left out. `hosts` are the addresses the apps came from, which is what `indexer_event.host` keeps. Only events of indexers that are still configured count |
+| `history` | The `indexer_event` rows a page at a time (`page`, `pageSize` 10 by default and at most 1,000, `sortDirection`, `eventType` 1 to 4, `successful`, `indexerIds`; the sort key is always the date, and a `downloadId` matches nothing). A record says who asked (`source`, `host`), how long it took and, if it failed, why |
+| `tag` | An empty list: fusenet has no tags |
+| `indexer/testall` | A POST. Every enabled indexer is asked for its caps, all at once, after its hold is lifted (and the lifting kept in the store); 200 with a `{id, isValid, validationFailures}` for each when all answer, 400 with the same list when any does not, as Prowlarr answers. The asking counts against no limit and is an auth query in the history |
+
+```mermaid
+flowchart LR
+  req["GET /api/v1/indexerstatus"] --> over["Indexers::overview(snap)"]
+  over --> mem["runtime: caps, health.blocked(now)"]
+  over --> first["first look: ready() loads indexer_state"]
+  over --> span["held: Store::failure_span from indexer_event"]
+  mem --> res["Status, IndexerResource, Check"]
+  span --> res
+  res --> out["JSON, no request to an indexer"]
+```
+
+No read sends a request to an indexer: a dashboard that polls every few seconds must not cost the indexer one. The counts, the history and the failures are `indexer_event` rows (`store/events.rs`), which the client writes for each caps fetch, search and download that reached an indexer; a repeat served from `nzb/` is no request to it and is in none of them, so the grabs are the ones the indexer's own grab limit counts. The rows are kept 90 days.
+
+Decisions the plan left open:
+
+- **`/indexer/{id}`, `history/since`, `history/indexer`** are not in the plan's Tier 2 row and are 404.
+- **A date parameter** is read as ASP.NET binds one: `2023-11-14`, or `2023-11-14T22:13:20`, with a fraction of a second and `Z` or `+hh:mm` (no zone is UTC), and a date-only value is the start of that day. A parameter that cannot be read (a date, a page, a flag, a list of numbers) is 400 with a `{"message": ...}`.
+- **`POST /api/v1/search` takes `indexerId` as the digits in a string** as well as a number, because Organizr's page script builds its grab from `url.split(",")` and so posts `"indexerId":"3"`.
+- **The null of a reference.** `message` and `status` of an `IndexerResource` are null when there is nothing to say: the OpenAPI cannot mark a reference nullable, and the shape file says so.
+
+### Tests
+
+- `tests/prowlarr_shape.rs` proves the comparator of `tests/support/prowlarr_shape.rs` over `tests/shapes/prowlarr-v1.toml` (every field and JSON type of the 14 Tier 2 answers, written from Prowlarr's OpenAPI at commit a5cc0a70c556): the file holds the endpoints of the plan's row and no others, a right answer matches, and removing any field, adding one, giving a value another JSON type or nulling one that is not nullable is caught for every endpoint, with dates, 32 and 64 bit integers and enums checked at their edges.
+- Unit tests in `src/http/prowlarr/` and `src/http/date.rs` hold the reading of the parameters and of dates (every form a client sends, and what is refused), the per-indexer counts and averages, `history`'s query and records, the health check and the `os-release` reader.
+- `fusenet-cli`'s `tests/serve_prowlarr_*.rs` run the whole server against fake indexers: `system` (the meta row, status, tags, Tier 3 as 404), `indexers` (the list, caps, categories, an indexer that is backed off or refused, the same after a restart, health), `events` (stats and history against what the apps asked), `testall`, `shapes` (every endpoint of the shape file asked with data in it, and a check that it asked them all), and `clients` (what Homepage, Homarr, Heimdall, Organizr and Notifiarr read, from their source). The README of `fusenet-cli` lists them.
 
 ## The queue and the history
 

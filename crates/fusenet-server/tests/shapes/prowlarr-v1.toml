@@ -1,0 +1,341 @@
+# What Tier 2 of the Prowlarr API answers, as the tests hold fusenet to it: for each endpoint, the
+# name and JSON type of every field of its answer. Facts only, written from Prowlarr's openapi.json
+# at commit a5cc0a70c556 and, for the two answers the OpenAPI does not type (the bulk grab and
+# testall), from the controllers at the same commit. `tests/support/prowlarr_shape.rs` reads it;
+# `tests/prowlarr_shape.rs` proves the reader catches a missing, extra and mistyped field;
+# `fusenet-cli/tests/serve_prowlarr_shapes.rs` holds the running server's answers to it.
+#
+# A type is one of
+#   string, int, long, number, bool   a JSON string, or number of that kind, or boolean
+#   datetime                          a string in RFC 3339, as .NET writes a DateTime
+#   any                               any JSON value; the field must be there
+#   Name                              an enum (a string from its list) or a resource (an object)
+#   array<T>, map<T>                  a list of T, or an object whose values are T
+# and a `?` after it lets the value be null. Every field of a resource must be present, and no
+# other field may be.
+
+[[endpoint]]
+method = "GET"
+path = "/api"
+returns = "ApiInfoResource"
+
+[[endpoint]]
+method = "GET"
+path = "/ping"
+returns = "PingResource"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/system/status"
+returns = "SystemResource"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/indexer"
+returns = "array<IndexerResource>"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/indexer/categories"
+returns = "array<IndexerCategory>"
+
+[[endpoint]]
+method = "POST"
+path = "/api/v1/indexer/testall"
+returns = "array<ProviderTestAllResult>"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/indexerstatus"
+returns = "array<IndexerStatusResource>"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/indexerstats"
+returns = "IndexerStatsResource"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/health"
+returns = "array<HealthResource>"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/history"
+returns = "HistoryResourcePagingResource"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/tag"
+returns = "array<TagResource>"
+
+[[endpoint]]
+method = "GET"
+path = "/api/v1/search"
+returns = "array<ReleaseResource>"
+
+[[endpoint]]
+method = "POST"
+path = "/api/v1/search"
+returns = "ReleaseResource"
+
+# The OpenAPI types the answer of the bulk grab as one ReleaseResource; the controller sends the
+# list of the releases it grabbed.
+[[endpoint]]
+method = "POST"
+path = "/api/v1/search/bulk"
+returns = "array<ReleaseResource>"
+
+# The enums of the OpenAPI, by name.
+[enum]
+RuntimeMode = ["console", "service", "tray"]
+DatabaseType = ["sqLite", "postgreSQL"]
+AuthenticationType = ["none", "basic", "forms", "external"]
+UpdateMechanism = ["builtIn", "script", "external", "apt", "docker"]
+PrivacyLevel = ["normal", "password", "apiKey", "userName"]
+ProviderMessageType = ["info", "warning", "error"]
+DownloadProtocol = ["unknown", "usenet", "torrent"]
+IndexerPrivacy = ["public", "semiPrivate", "private"]
+SearchParam = ["q"]
+TvSearchParam = ["q", "season", "ep", "imdbId", "tvdbId", "rId", "tvMazeId", "traktId", "tmdbId", "doubanId", "genre", "year"]
+MovieSearchParam = ["q", "imdbId", "tmdbId", "imdbTitle", "imdbYear", "traktId", "genre", "doubanId", "year"]
+MusicSearchParam = ["q", "album", "artist", "label", "year", "genre", "track"]
+BookSearchParam = ["q", "title", "author", "publisher", "genre", "year"]
+HealthCheckResult = ["ok", "notice", "warning", "error"]
+SortDirection = ["default", "ascending", "descending"]
+HistoryEventType = ["unknown", "releaseGrabbed", "indexerQuery", "indexerRss", "indexerAuth", "indexerInfo"]
+
+# The resources. The reference fields `message` and `status` of an indexer have no "nullable" in
+# the OpenAPI, which cannot say it of a reference; fusenet sends null for an indexer that has none.
+
+[resource.ApiInfoResource]
+current = "string?"
+deprecated = "array<string>?"
+
+[resource.PingResource]
+status = "string?"
+
+[resource.SystemResource]
+appName = "string?"
+instanceName = "string?"
+version = "string?"
+buildTime = "datetime"
+isDebug = "bool"
+isProduction = "bool"
+isAdmin = "bool"
+isUserInteractive = "bool"
+startupPath = "string?"
+appData = "string?"
+osName = "string?"
+osVersion = "string?"
+isNetCore = "bool"
+isLinux = "bool"
+isOsx = "bool"
+isWindows = "bool"
+isDocker = "bool"
+mode = "RuntimeMode"
+branch = "string?"
+databaseType = "DatabaseType"
+databaseVersion = "string?"
+authentication = "AuthenticationType"
+migrationVersion = "int"
+urlBase = "string?"
+runtimeVersion = "string?"
+runtimeName = "string?"
+startTime = "datetime"
+packageVersion = "string?"
+packageAuthor = "string?"
+packageUpdateMechanism = "UpdateMechanism"
+packageUpdateMechanismMessage = "string?"
+
+[resource.IndexerResource]
+id = "int"
+name = "string?"
+fields = "array<Field>?"
+implementationName = "string?"
+implementation = "string?"
+configContract = "string?"
+infoLink = "string?"
+message = "ProviderMessage?"
+tags = "array<int>?"
+presets = "array<IndexerResource>?"
+indexerUrls = "array<string>?"
+legacyUrls = "array<string>?"
+definitionName = "string?"
+description = "string?"
+language = "string?"
+encoding = "string?"
+enable = "bool"
+redirect = "bool"
+supportsRss = "bool"
+supportsSearch = "bool"
+supportsRedirect = "bool"
+supportsPagination = "bool"
+appProfileId = "int"
+protocol = "DownloadProtocol"
+privacy = "IndexerPrivacy"
+capabilities = "IndexerCapabilityResource"
+priority = "int"
+downloadClientId = "int"
+added = "datetime"
+status = "IndexerStatusResource?"
+sortName = "string?"
+
+[resource.Field]
+order = "int"
+name = "string?"
+label = "string?"
+unit = "string?"
+helpText = "string?"
+helpTextWarning = "string?"
+helpLink = "string?"
+value = "any"
+type = "string?"
+advanced = "bool"
+selectOptions = "array<SelectOption>?"
+selectOptionsProviderAction = "string?"
+section = "string?"
+hidden = "string?"
+privacy = "PrivacyLevel"
+placeholder = "string?"
+isFloat = "bool"
+
+[resource.SelectOption]
+value = "int"
+name = "string?"
+order = "int"
+hint = "string?"
+parentValue = "int?"
+
+[resource.ProviderMessage]
+message = "string?"
+type = "ProviderMessageType"
+
+[resource.IndexerCapabilityResource]
+id = "int"
+limitsMax = "int?"
+limitsDefault = "int?"
+categories = "array<IndexerCategory>?"
+supportsRawSearch = "bool"
+searchParams = "array<SearchParam>?"
+tvSearchParams = "array<TvSearchParam>?"
+movieSearchParams = "array<MovieSearchParam>?"
+musicSearchParams = "array<MusicSearchParam>?"
+bookSearchParams = "array<BookSearchParam>?"
+
+[resource.IndexerCategory]
+id = "int"
+name = "string?"
+description = "string?"
+subCategories = "array<IndexerCategory>?"
+
+[resource.IndexerStatusResource]
+id = "int"
+indexerId = "int"
+disabledTill = "datetime?"
+mostRecentFailure = "datetime?"
+initialFailure = "datetime?"
+
+[resource.IndexerStatsResource]
+id = "int"
+indexers = "array<IndexerStatistics>?"
+userAgents = "array<UserAgentStatistics>?"
+hosts = "array<HostStatistics>?"
+
+[resource.IndexerStatistics]
+indexerId = "int"
+indexerName = "string?"
+averageResponseTime = "int"
+averageGrabResponseTime = "int"
+numberOfQueries = "int"
+numberOfGrabs = "int"
+numberOfRssQueries = "int"
+numberOfAuthQueries = "int"
+numberOfFailedQueries = "int"
+numberOfFailedGrabs = "int"
+numberOfFailedRssQueries = "int"
+numberOfFailedAuthQueries = "int"
+
+[resource.UserAgentStatistics]
+userAgent = "string?"
+numberOfQueries = "int"
+numberOfGrabs = "int"
+
+[resource.HostStatistics]
+host = "string?"
+numberOfQueries = "int"
+numberOfGrabs = "int"
+
+[resource.HealthResource]
+id = "int"
+source = "string?"
+type = "HealthCheckResult"
+message = "string?"
+wikiUrl = "string?"
+
+[resource.TagResource]
+id = "int"
+label = "string?"
+
+[resource.HistoryResourcePagingResource]
+page = "int"
+pageSize = "int"
+sortKey = "string?"
+sortDirection = "SortDirection"
+totalRecords = "int"
+records = "array<HistoryResource>?"
+
+[resource.HistoryResource]
+id = "int"
+indexerId = "int"
+date = "datetime"
+downloadId = "string?"
+successful = "bool"
+eventType = "HistoryEventType"
+data = "map<string>?"
+
+[resource.ReleaseResource]
+id = "int"
+guid = "string?"
+age = "int"
+ageHours = "number"
+ageMinutes = "number"
+size = "long"
+files = "int?"
+grabs = "int?"
+indexerId = "int"
+indexer = "string?"
+subGroup = "string?"
+releaseHash = "string?"
+title = "string?"
+sortTitle = "string?"
+imdbId = "int"
+tmdbId = "int"
+tvdbId = "int"
+tvMazeId = "int"
+publishDate = "datetime"
+commentUrl = "string?"
+downloadUrl = "string?"
+infoUrl = "string?"
+posterUrl = "string?"
+indexerFlags = "array<string>?"
+categories = "array<IndexerCategory>?"
+magnetUrl = "string?"
+infoHash = "string?"
+seeders = "int?"
+leechers = "int?"
+protocol = "DownloadProtocol"
+fileName = "string?"
+downloadClientId = "int?"
+
+# Not in the OpenAPI: the body of POST /api/v1/indexer/testall, an entry for each enabled indexer,
+# with the failures fusenet reports. A 400 carries the same list when any entry is not valid.
+[resource.ProviderTestAllResult]
+id = "int"
+isValid = "bool"
+validationFailures = "array<ValidationFailure>"
+
+[resource.ValidationFailure]
+propertyName = "string?"
+errorMessage = "string?"
+severity = "string"

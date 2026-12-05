@@ -16,6 +16,7 @@ mod commands;
 mod dupes;
 mod edit;
 mod error;
+mod events;
 mod files;
 mod history;
 mod indexers;
@@ -45,6 +46,9 @@ use tokio::sync::{mpsc, oneshot};
 
 pub use edit::CategoryChange;
 pub use error::StoreError;
+pub use events::{
+    EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, GroupBy, KindTotals, Tally,
+};
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,

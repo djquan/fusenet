@@ -56,6 +56,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - M6: the per-indexer Newznab feeds and download proxy.
 - M7: the aggregate feed, the search and the grab.
 - M9, SABnzbd's Tier 2: the dashboard reads, `set_config`, the edits of a waiting job, `retry`, `addlocalfile` and `/metrics`.
+- M9, Prowlarr's Tier 2: the reads that dashboards make of `/api/v1`.
 
 Launch with `scripts/launch.sh --serve`; add `--serve-news` to give it the test server as its news server from the start, `--serve-indexer` to list a fake Newznab indexer beside it, and `--serve-crash-points` for the build the crash and hold journeys need (a second build, `target/crash-points/`, a few minutes the first time).
 
@@ -75,6 +76,7 @@ Launch with `scripts/launch.sh --serve`; add `--serve-news` to give it the test 
 - [Serve: the aggregate Newznab feed](./serve-newznab-aggregate.md) covers `/newznab/api` and `/api?t=` over three indexers: the union of their caps, Sonarr's test sequence, the RSS rule, one post that two indexers list as one release (the better priority's copy), order and pages of the merged releases, links that name the indexer that listed each, who may ask, and an indexer that is rate limited and left out.
 - [Serve: searching and grabbing at /api/v1/search](./serve-api-search.md) covers Prowlarr's `GET /api/v1/search` (the 32 fields of `ReleaseResource`, `downloadUrl` rewritten, the full key only) and `POST /api/v1/search` and `/search/bulk`: a grab that completes in the category of the release's number with a history row that names the release, 404 for a release no search listed, 409 for one that cannot be had.
 - [Serve: the SABnzbd Tier 2 modes](./serve-tier2.md) covers `translate`, `get_scripts`, `warnings` (a refused key listed, then cleared), `server_stats` against the news server's own count, `get_files` of a waiting job, `queue` `rename` and `change_cat`, `set_config` and `del_config` of a category (the file differing by one table, then as it was) and of the misc keywords, what is outside the allowlist (`not allowed`, the file untouched), `retry` of a job that failed on an unwritable folder (a new id, no article asked again), `addlocalfile` (the full key under `local_roots`, one refusal for a link that leaves it and for the NZB key) and `/metrics` (the full key, 401 with no body for every other).
+- [Serve: Prowlarr's Tier 2 reads](./serve-prowlarr-reads.md) covers `GET /api`, `/ping` and `GET /api/v1/system/status`, `/indexer`, `/indexer/categories`, `/indexerstatus`, `/indexerstats`, `/health`, `/history` and `/tag` with the fields of Prowlarr's OpenAPI, the counts the database holds, an indexer that stops answering (in the status list, its resource and health, until `POST /indexer/testall` finds it answering, across restarts), and a grab that names its indexer with a string.
 
 ## Not mapped yet
 

@@ -1573,7 +1573,7 @@ Tier 2 shapes:
 | `system/status` | `appName` (`"fusenet"`), `version` (fusenet's), `startTime`, `urlBase`, `isLinux`, `isDocker`, `osName` | `isNetCore: false`, `databaseType: "sqLite"`, `authentication`, `branch: "main"`, and the rest typed as in the OpenAPI |
 | `indexer` | `id`, `name`, `enable`, `indexerUrls` (array of strings), `protocol: "usenet"`, `privacy: "private"`, `priority`, `capabilities`, `supportsRss`, `supportsSearch`, `added` | `fields: []`, `tags: []`, `implementation: "Newznab"`, `configContract: "NewznabSettings"` |
 | `indexerstatus` | Only failing indexers: `indexerId`, `disabledTill`, `mostRecentFailure`, `initialFailure` | |
-| `indexerstats` | Per indexer and per user agent from `indexer_event` and `grab` | `hosts` from the request host |
+| `indexerstats` | Per indexer, per user agent and per host from `indexer_event` (a grab is an event of an indexer that was reached) | |
 | `search` GET | `ReleaseResource` per result, with `downloadUrl` rewritten to our proxy link | `seeders`, `leechers`, `magnetUrl`, `infoHash` null |
 | `search` POST | Grabs `{guid, indexerId}` from the `release` table. 404 when unknown, 409 when the grab fails | `downloadClientId` ignored |
 

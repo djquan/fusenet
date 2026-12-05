@@ -92,6 +92,16 @@ impl Params {
         self.get(key).is_some()
     }
 
+    /// Every value of a key that may repeat or hold a comma list, without the blanks:
+    /// `a=1&a=2,3` is 1, 2 and 3.
+    pub fn list<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.iter()
+            .filter(move |(key, _)| *key == name)
+            .flat_map(|(_, value)| value.split(','))
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

@@ -13,6 +13,7 @@ pub mod router;
 pub mod sab;
 
 mod ctx;
+mod date;
 mod edit;
 mod handlers;
 mod login;
@@ -20,6 +21,7 @@ mod measure;
 mod native;
 mod newznab;
 mod pages;
+mod prowlarr;
 mod reply;
 mod search;
 pub(crate) mod setup;

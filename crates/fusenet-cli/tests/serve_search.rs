@@ -157,8 +157,8 @@ mod get {
         assert_eq!(
             release["categories"],
             json!([
-                {"id": 5000, "name": fusenet_newznab::category_name(5000), "subCategories": []},
-                {"id": 5040, "name": fusenet_newznab::category_name(5040), "subCategories": []},
+                {"id": 5000, "name": fusenet_newznab::category_name(5000), "description": null, "subCategories": []},
+                {"id": 5040, "name": fusenet_newznab::category_name(5040), "description": null, "subCategories": []},
             ])
         );
     }
