@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the queue and history, holds, restarts after a crash, the Newznab feeds and downloads of an indexer) needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the queue and history, the names and permissions of a finished job, what each news server sent, holds, restarts after a crash, the speed limit and a timed pause, the Newznab feeds and downloads of an indexer) needs evidence from the real binary.
 ---
 
 # Verify fusenet
@@ -82,11 +82,12 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/pipeline.sh [run]` | `PAYLOAD="big.bin:8000000" launch.sh --latency-ms 100 --part-size 100000` | [pipeline](features/pipeline.md) |
 | `scripts/serve-auth.sh [run]` | `launch.sh --serve` | [serve-auth](features/serve-auth.md) |
 | `scripts/serve-add.sh [run]` | `launch.sh --serve --serve-news` | [serve-add](features/serve-add.md) |
-| `scripts/serve-history-handoff.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --serve --serve-news --slow 40000` | [serve-history-handoff](features/serve-history-handoff.md) |
-| `scripts/serve-restart.sh [run]` | `PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" launch.sh --serve --serve-news --serve-crash-points --slow 300000` | [serve-restart](features/serve-restart.md) |
+| `scripts/serve-history-handoff.sh [run]` | `FIXTURE=dod3-obfuscated-rar PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.mkv:2000000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.srt:30000" launch.sh --serve --serve-news --slow 150000` | [serve-history-handoff](features/serve-history-handoff.md) |
+| `scripts/serve-restart.sh [run]` | `PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.bin:900000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.nfo:300000 c.bin:12345" launch.sh --serve --serve-news --serve-crash-points --slow 300000` | [serve-restart](features/serve-restart.md) |
 | `scripts/serve-hold.sh [run]` | `launch.sh --serve --serve-news --serve-crash-points` | [serve-hold](features/serve-hold.md) |
 | `scripts/serve-queue-control.sh [run]` | `PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" launch.sh --part-size 100000 --serve --serve-news --slow 300000` | [serve-queue-control](features/serve-queue-control.md) |
 | `scripts/serve-queue-suspend.sh [run]` | `PAYLOAD="a-big.bin:60000000 b-mid.bin:1000000 c-mid.bin:1000000" launch.sh --part-size 100000 --serve --serve-news --slow 100000` | [serve-queue-control](features/serve-queue-control.md) |
+| `scripts/serve-speedlimit.sh [run]` | `PAYLOAD="big.bin:40000000" launch.sh --part-size 50000 --serve --serve-news` | [serve-speedlimit](features/serve-speedlimit.md) |
 | `scripts/serve-newznab-feed.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-newznab-feed](features/serve-newznab-feed.md) |
 | `scripts/serve-newznab-grab.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-newznab-grab](features/serve-newznab-grab.md) |
 

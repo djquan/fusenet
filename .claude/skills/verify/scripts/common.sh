@@ -114,6 +114,18 @@ tree_equals_expected() {
     && (cd "$1" && shasum -a 256 -c "$RUN/expected.sha256")
 }
 
+# Is DIR exactly the files $RUN/expected.sha256 lists, byte for byte, once each name that starts
+# with the stem OLD and a dot has OLD replaced by NEW? That is what a deobfuscated post holds.
+tree_equals_expected_renamed() { # DIR OLD NEW
+  local sums status
+  sums=$(mktemp)
+  sed "s/^\([0-9a-f]*  \)$2\./\1$3./" "$RUN/expected.sha256" > "$sums"
+  [ "$(listing "$1")" = "$(awk '{print $2}' "$sums" | LC_ALL=C sort)" ] && (cd "$1" && shasum -a 256 -c "$sums")
+  status=$?
+  rm -f "$sums"
+  return "$status"
+}
+
 # Are the files NAME... in DIR byte-identical to the payload files the server was given?
 same_as_served() {
   local dir=$1 name
@@ -161,13 +173,14 @@ wait_for_early() {
 
 # --- fusenet serve, driven as an app drives it: the SABnzbd API with the full key ------------------
 
-# A key of [web] in the server's config file. `fusenet serve` writes the keys to [web], and an
+# A string value of the server's config file. `fusenet serve` writes the keys to [web], and an
 # [[indexer]] table has an api_key of its own, so the table is part of the question.
-web_value() {
-  awk -v name="$1" '/^\[/ { inweb = ($0 == "[web]") }
-    inweb && index($0, name " = \"") == 1 { value = $0; sub(/^[^"]*"/, "", value); sub(/"$/, "", value); print value; exit }' \
+table_value() { # TABLE KEY
+  awk -v table="[$1]" -v name="$2" '/^\[/ { in_table = ($0 == table) }
+    in_table && index($0, name " = \"") == 1 { value = $0; sub(/^[^"]*"/, "", value); sub(/"$/, "", value); print value; exit }' \
     "$WEB_DIR/config.toml"
 }
+web_value() { table_value web "$1"; }
 
 # The full key (api_key), read from the server's config file.
 web_key() { web_value api_key; }
@@ -236,6 +249,26 @@ history_rows() {
 # Is DIR exactly the one payload file NAME, byte for byte as in expected.sha256?
 folder_is_file() {
   [ "$(listing "$1")" = "$2" ] && (cd "$1" && grep "  $2\$" "$RUN/expected.sha256" | shasum -a 256 -c)
+}
+
+# downloads_set KEY VALUE: puts `KEY = VALUE` (VALUE as TOML writes it, so a string has its quotes) into the
+# [downloads] table of the server's config file, replacing the KEY the table has. The server reads it
+# again at reload_web.
+downloads_set() {
+  local edit=$WEB_DIR/config.toml.edit
+  awk -v key="$1" -v line="$1 = $2" '
+    /^\[/ { in_downloads = ($0 == "[downloads]") }
+    in_downloads && index($0, key " = ") == 1 { next }
+    { print }
+    $0 == "[downloads]" { print line }' "$WEB_DIR/config.toml" > "$edit" \
+    && cat "$edit" > "$WEB_DIR/config.toml"
+  rm -f "$edit"
+}
+
+# reload_web: asks the running server to read its config file again, with the full key; the answer is
+# the HTTP status, 200 when it was done.
+reload_web() {
+  curl -s -m 20 -X POST -H "X-Api-Key: $(web_key)" -o /dev/null -w '%{http_code}' "$WEB_URL/native/v1/reload"
 }
 
 # wait_web_ready: the server answers /ping, or has already ended.
