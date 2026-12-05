@@ -526,7 +526,8 @@ async fn a_held_id_is_counted_and_answered_only_once_the_hold_is_lifted_under_th
 }
 
 #[tokio::test]
-async fn bodies_pipelined_behind_a_held_one_are_counted_as_read_before_they_are_reached() {
+async fn bodies_pipelined_behind_a_held_one_are_counted_as_read_before_they_are_reached_and_finished_once_answered()
+ {
     let source = files();
     let ids = [1, 2, 3].map(|part| source.message_id(0, part));
     let server = start(ServerConfig {
@@ -550,10 +551,15 @@ async fn bodies_pipelined_behind_a_held_one_are_counted_as_read_before_they_are_
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    let stats = server.stats();
     assert_eq!(
-        server.stats().body_order,
+        stats.body_order,
         [ids[0].clone()],
         "the server has reached only the held one"
+    );
+    assert_eq!(
+        stats.bodies_finished, 0,
+        "none is answered while the first is held"
     );
 
     server.set_faults(Faults::default());
@@ -561,8 +567,16 @@ async fn bodies_pipelined_behind_a_held_one_are_counted_as_read_before_they_are_
         assert_eq!(client.status().await.0, 222);
         client.block().await;
     }
+    // The server counts an answer once it has written it, which may be just after the client
+    // has read it.
+    let started = Instant::now();
+    while server.stats().bodies_finished < 3 {
+        assert!(started.elapsed() < WAIT, "the answers were never counted");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let stats = server.stats();
     assert_eq!(stats.bodies_read, 3, "an answer does not count again");
+    assert_eq!(stats.bodies_finished, 3);
     assert_eq!(stats.total_bodies(), 3);
     server.shutdown().await;
 }
