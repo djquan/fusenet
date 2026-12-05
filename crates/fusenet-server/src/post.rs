@@ -112,12 +112,18 @@ pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
     }
 }
 
-/// The input of the server step for a job the engine finished: the files it published. M5 adds the
-/// renames of deobfuscation here, from the file list and the folder name.
-pub fn plan(report: &JobReport) -> PostInput {
+/// The input of the server step for a job the engine finished: the files it published, and the
+/// renames that give an obfuscated post its folder's name ([`deobfuscate`]). It is stored before
+/// the first rename is made, so a restart makes what is left of exactly this plan.
+pub fn plan(report: &JobReport, folder: &str) -> PostInput {
+    let files: Vec<(PathBuf, u64)> = report
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.size))
+        .collect();
     PostInput {
-        files: report.files.iter().map(|file| file.path.clone()).collect(),
-        renames: Vec::new(),
+        renames: deobfuscate::renames(&files, folder),
+        files: files.into_iter().map(|(path, _)| path).collect(),
     }
 }
 
@@ -243,6 +249,7 @@ pub fn stage_log(
     source: &Source,
     report: &JobReport,
     notes: &[String],
+    renames: &[Rename],
     moving: Duration,
 ) -> Vec<StageEntry> {
     let mut log = vec![StageEntry {
@@ -328,9 +335,22 @@ pub fn stage_log(
     }
     log.push(StageEntry {
         name: "Moving".into(),
-        actions: vec![format!("Finished in {}", seconds(moving))],
+        actions: moving_actions(renames, format!("Finished in {}", seconds(moving))),
     });
     log
+}
+
+/// What the `Moving` stage did: each rename, then `last`.
+fn moving_actions(renames: &[Rename], last: String) -> Vec<String> {
+    let name = |path: &Path| {
+        path.file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    };
+    renames
+        .iter()
+        .map(|rename| format!("Renamed {} to {}", name(&rename.from), name(&rename.to)))
+        .chain(std::iter::once(last))
+        .collect()
 }
 
 /// What history shows of how a job went.
@@ -372,23 +392,31 @@ impl Step<'_> {
         notes: &[String],
     ) -> Result<(), PostError> {
         let started = Instant::now();
-        let input = plan(report);
-        let files = input.files.clone();
+        let input = plan(report, &self.target.folder);
+        let (files, renames) = (input.files.clone(), input.renames.clone());
         blocking(move || sync_all(&files)).await?;
         self.store.begin_moving(self.nzo, input.clone()).await?;
         crash_point!("after_post_step_commit");
         self.run(input, started, |moving| {
-            report_of(report, stage_log(source, report, notes, moving), moving)
+            report_of(
+                report,
+                stage_log(source, report, notes, &renames, moving),
+                moving,
+            )
         })
         .await
     }
 
     /// The step for a job the engine finished in an earlier run, from the input that run stored.
     pub async fn resume(&self, input: PostInput) -> Result<(), PostError> {
+        let renames = input.renames.clone();
         self.run(input, Instant::now(), |moving| Report {
             stage_log: vec![StageEntry {
                 name: "Moving".into(),
-                actions: vec![format!("Finished after a restart in {}", seconds(moving))],
+                actions: moving_actions(
+                    &renames,
+                    format!("Finished after a restart in {}", seconds(moving)),
+                ),
             }],
             ..Report::default()
         })

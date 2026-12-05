@@ -2,9 +2,19 @@
 //! `docs/web-server/plan.md`). A pure planner over the list of files the engine published, so the
 //! plan can be stored before the first rename and a restart can make what is left of it.
 
-use std::path::PathBuf;
+use std::cmp::Reverse;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use crate::domain::Rename;
+
+/// The longest file name there is.
+const MAX_NAME_BYTES: usize = 255;
+/// The fewest hex digits of a name that looks random (an MD5 is 32, a SHA-1 is 40).
+const MIN_HEX: usize = 16;
+/// The fewest base32 characters of one (a 128 bit name is 26).
+const MIN_BASE32: usize = 24;
 
 /// The renames that give an obfuscated post its folder's name: when the largest file's name
 /// before its last dot looks random (see [`looks_random`]), that file and every file beside it that
@@ -16,15 +26,81 @@ use crate::domain::Rename;
 /// `files` are the published files with their sizes, in the order the engine listed them, which
 /// is the order of the renames.
 pub fn renames(files: &[(PathBuf, u64)], folder: &str) -> Vec<Rename> {
-    let _ = (files, folder);
-    Vec::new()
+    let Some((largest, _)) = files
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, (_, size))| (*size, Reverse(*index)))
+        .map(|(_, file)| file)
+    else {
+        return Vec::new();
+    };
+    let (Some(dir), Some(name)) = (
+        largest.parent(),
+        largest.file_name().and_then(OsStr::to_str),
+    ) else {
+        return Vec::new();
+    };
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    if !looks_random(stem) {
+        return Vec::new();
+    }
+    let mut planned = Vec::new();
+    for (path, _) in files {
+        let Some(file) = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .filter(|_| path.parent() == Some(dir))
+        else {
+            continue;
+        };
+        let Some(rest) = file
+            .strip_prefix(stem)
+            .filter(|rest| rest.is_empty() || rest.starts_with('.'))
+        else {
+            continue;
+        };
+        let new = format!("{folder}{rest}");
+        if new.len() > MAX_NAME_BYTES {
+            return Vec::new();
+        }
+        if new != file {
+            planned.push(Rename {
+                from: path.clone(),
+                to: dir.join(new),
+            });
+        }
+    }
+    let leaving: HashSet<&Path> = planned.iter().map(|rename| rename.from.as_path()).collect();
+    let taken: HashSet<String> = files
+        .iter()
+        .filter(|(path, _)| !leaving.contains(path.as_path()))
+        .filter(|(path, _)| path.parent() == Some(dir))
+        .filter_map(|(path, _)| path.file_name()?.to_str().map(str::to_lowercase))
+        .collect();
+    let clash = planned.iter().any(|rename| {
+        rename
+            .to
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|new| taken.contains(&new.to_lowercase()))
+    });
+    if clash { Vec::new() } else { planned }
 }
 
 /// Whether `stem` is a long run of hex digits (16 or more) or of base32 letters and digits (24
-/// or more), with at least one letter and one digit in it.
+/// or more), with at least one letter and one digit in it. A word is all letters and a number is
+/// all digits, so neither passes however long it is.
 pub fn looks_random(stem: &str) -> bool {
-    let _ = stem;
-    false
+    let bytes = stem.as_bytes();
+    if !bytes.iter().any(u8::is_ascii_alphabetic) || !bytes.iter().any(u8::is_ascii_digit) {
+        return false;
+    }
+    let hex = bytes.len() >= MIN_HEX && bytes.iter().all(u8::is_ascii_hexdigit);
+    let base32 = bytes.len() >= MIN_BASE32
+        && bytes
+            .iter()
+            .all(|byte| matches!(byte.to_ascii_lowercase(), b'a'..=b'z' | b'2'..=b'7'));
+    hex || base32
 }
 
 #[cfg(test)]
