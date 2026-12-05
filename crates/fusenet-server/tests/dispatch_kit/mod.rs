@@ -430,6 +430,15 @@ impl Rig {
         }
     }
 
+    /// Waits until the server has answered every `BODY` it has read: no article is on its way.
+    pub async fn answered_all(&self) {
+        self.eventually("the articles in flight to land", async || {
+            let stats = self.server.stats();
+            stats.bodies_finished == stats.bodies_read
+        })
+        .await;
+    }
+
     /// The folder the job `n` completes into.
     pub fn folder(&self, n: u32) -> PathBuf {
         self.complete.join("tv").join(format!("Job.{n}"))
