@@ -309,13 +309,21 @@ impl JobRow {
     }
 
     /// Changes the job's name and, when `passwords` is given, the passwords it tries.
-    pub fn rename(&mut self, _name: String, _passwords: Option<Vec<String>>) -> Move {
-        Err(self.wrong("a job the queue lists"))
+    pub fn rename(&mut self, name: String, passwords: Option<Vec<String>>) -> Move {
+        self.in_queue()?;
+        self.name = name;
+        if let Some(passwords) = passwords {
+            self.passwords = passwords;
+        }
+        Ok(())
     }
 
     /// Puts the job in `category`, and gives it the post-processing level the category says.
-    pub fn set_category(&mut self, _category: CategoryName, _pp: Pp) -> Move {
-        Err(self.wrong("a job the queue lists"))
+    pub fn set_category(&mut self, category: CategoryName, pp: Pp) -> Move {
+        self.in_queue()?;
+        self.category = category;
+        self.pp = pp;
+        Ok(())
     }
 
     /// Changes how far the job's post-processing goes. Only for a job the queue lists, which is

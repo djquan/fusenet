@@ -236,14 +236,14 @@ pub(super) fn parsed(ids: &[String]) -> Vec<NzoId> {
     ids.iter().filter_map(|id| NzoId::parse(id)).collect()
 }
 
-fn dispatch_failed(error: &DispatchError) -> SabAnswer {
+pub(super) fn dispatch_failed(error: &DispatchError) -> SabAnswer {
     tracing::warn!(%error, "the SABnzbd API could not change the queue");
     SabAnswer::internal_error()
 }
 
 /// A job that moved on or is gone is not a failure of a pause or a priority: SABnzbd answers as
 /// it does for an id it does not know.
-fn is_gone(error: &DispatchError) -> bool {
+pub(super) fn is_gone(error: &DispatchError) -> bool {
     matches!(
         error,
         DispatchError::Store(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_))

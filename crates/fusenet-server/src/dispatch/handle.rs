@@ -7,7 +7,7 @@ use fusenet::JobId;
 use fusenet_config::{FileMode, HistoryRetention};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
-use super::{Actor, Files, Timing, reconcile};
+use super::{Actor, Files, JobChange, Timing, reconcile};
 use crate::domain::{NzoId, PauseState, Timestamp};
 use crate::live::Board;
 use crate::settings::EngineSlot;
@@ -83,6 +83,12 @@ pub(super) enum Command {
     },
     ResumeAll {
         reply: Reply<PauseState>,
+    },
+    ChangeJob {
+        id: NzoId,
+        change: JobChange,
+        work_dir: PathBuf,
+        reply: Reply<()>,
     },
     DeleteQueued {
         ids: Vec<NzoId>,
@@ -234,6 +240,26 @@ impl Dispatcher {
     /// Resumes the whole queue, and says the new state.
     pub async fn resume_all(&self) -> Result<PauseState, DispatchError> {
         self.ask(|reply| Command::ResumeAll { reply }).await
+    }
+
+    /// Renames a queued job or puts it in another category, which is a change of its folder as
+    /// well while the engine has no work directory in `work_dir` for its content, and of its name
+    /// or its category alone after that. The dispatcher decides it, because it is the one task
+    /// that starts a job, so a job cannot begin between the look and the change. A job that is not
+    /// in the queue is [`StoreError::JobMoved`] or [`StoreError::NoSuchJob`].
+    pub async fn change_job(
+        &self,
+        id: &NzoId,
+        change: JobChange,
+        work_dir: PathBuf,
+    ) -> Result<(), DispatchError> {
+        self.ask(|reply| Command::ChangeJob {
+            id: id.clone(),
+            change,
+            work_dir,
+            reply,
+        })
+        .await
     }
 
     /// Queue delete: removes jobs that are not finished, the active one included (the engine is

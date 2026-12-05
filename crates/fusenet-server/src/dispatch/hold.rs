@@ -64,8 +64,8 @@ pub(super) async fn read_nzb(store: &Store, content: &JobId) -> io::Result<Vec<u
 
 /// Whether the engine has begun the job: `<work_dir>/<content hex>` exists. A directory that
 /// cannot be looked at counts as there, so a folder the engine may have begun on is never moved.
-pub(super) async fn work_dir_exists(engine: &Engine, content: JobId) -> bool {
-    tokio::fs::try_exists(engine.work_dir().join(content.to_string()))
+pub(super) async fn work_dir_exists(work_dir: &Path, content: JobId) -> bool {
+    tokio::fs::try_exists(work_dir.join(content.to_string()))
         .await
         .unwrap_or(true)
 }

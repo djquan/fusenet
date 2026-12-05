@@ -25,6 +25,7 @@
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
 //! run, the power-loss rule and the NZBs that went missing in `reconcile.rs`.
 
+mod edit;
 mod handle;
 mod hold;
 mod reconcile;
@@ -45,6 +46,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 pub use crate::domain::dispatch::Files;
+pub use edit::JobChange;
 use handle::Command;
 pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ServerLabel};
 pub use reconcile::{RunStart, begin_run, current_boot_id};
@@ -520,7 +522,7 @@ impl Actor {
                     return self.follow(row, target, nzb.content, handle, engine).await;
                 }
                 Err(error) => {
-                    let begun = hold::work_dir_exists(engine, nzb.content).await;
+                    let begun = hold::work_dir_exists(engine.work_dir(), nzb.content).await;
                     match on_refused(&error, begun) {
                         Refused::Repick => {
                             target = self.store.retarget(&row.nzo_id, target).await?;
@@ -930,6 +932,16 @@ impl Actor {
             }
             Command::ResumeAll { reply } => {
                 let result = self.store.resume_user().await;
+                self.tick().await;
+                let _ = reply.send(result.map_err(DispatchError::from));
+            }
+            Command::ChangeJob {
+                id,
+                change,
+                work_dir,
+                reply,
+            } => {
+                let result = self.change_job(&id, change, &work_dir).await;
                 self.tick().await;
                 let _ = reply.send(result.map_err(DispatchError::from));
             }

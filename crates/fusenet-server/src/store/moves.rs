@@ -88,18 +88,25 @@ pub(super) fn set_priority(
     id: &NzoId,
     priority: Priority,
 ) -> Result<u64, StoreError> {
-    let (first, last) = job::position_range(conn)?;
+    let range = job::position_range(conn)?;
     job::apply(conn, id, |row| {
-        let position = if row.priority == priority {
-            row.position
-        } else if priority == Priority::Force {
-            first.saturating_sub(1)
-        } else {
-            last.saturating_add(1)
-        };
-        row.set_priority(priority, position)
+        row.set_priority(priority, place_for(range, row, priority))
     })?;
     job::queue_index(conn, id)
+}
+
+/// The position `row` takes when it takes `priority`, given the lowest and highest position of the
+/// jobs that are not finished: where it is if it has the priority already, before every job if
+/// the priority is `Force`, and after every job if not.
+pub(super) fn place_for(range: (i64, i64), row: &JobRow, priority: Priority) -> i64 {
+    let (first, last) = range;
+    if row.priority == priority {
+        row.position
+    } else if priority == Priority::Force {
+        first.saturating_sub(1)
+    } else {
+        last.saturating_add(1)
+    }
 }
 
 /// Puts the job before or after every job that is not finished, which orders it first or last

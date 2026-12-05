@@ -55,6 +55,7 @@ const SHUTDOWNS: [&str; 4] = [
 pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<JobEdit, SabError>> {
     Some(match params.name() {
         "change_complete_action" => complete_action(params.text("value").unwrap_or_default()),
+        "rename" => rename(params),
         _ => return None,
     })
 }
@@ -65,6 +66,30 @@ fn ids(params: &SabParams<'_>) -> Vec<String> {
         .into_iter()
         .map(str::to_owned)
         .collect()
+}
+
+/// `_api_queue_rename`: the id, the new name and a password that is there even when it is empty.
+fn rename(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
+    match (params.text("value"), params.text("value2")) {
+        (Some(id), Some(name)) => Ok(JobEdit::Rename {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            password: params.given("value3").map(str::to_owned),
+        }),
+        _ => Err(SabError::ExpectsTwoParameters),
+    }
+}
+
+/// `_api_change_cat`: ids and a category, which may be one that does not exist.
+pub(super) fn change_category(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
+    let ids = ids(params);
+    match params.text("value2") {
+        Some(category) if !ids.is_empty() => Ok(JobEdit::ChangeCategory {
+            ids,
+            category: category.to_owned(),
+        }),
+        _ => Err(SabError::NoValue),
+    }
 }
 
 /// `_api_change_opts`: ids and a `value2` that is digits, or else the item does not exist.

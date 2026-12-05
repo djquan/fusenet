@@ -1,7 +1,7 @@
 //! The edits the SABnzbd API makes of a job that is in the queue: its post-processing level, its
 //! name, its category and the order of the queue.
 
-use super::{Store, StoreError, job};
+use super::{Store, StoreError, job, moves, target};
 use crate::domain::{CategoryName, JobRow, NzoId, Pp, Priority, Target};
 
 /// What a change of category gives a job: the category and what it says (HP13), and where the
@@ -26,12 +26,22 @@ impl Store {
     /// server step is `JobMoved`, and so is a job with no NZB yet that asks for a folder.
     pub async fn rename(
         &self,
-        _id: &NzoId,
-        _name: String,
-        _passwords: Option<Vec<String>>,
-        _folder: Option<Target>,
+        id: &NzoId,
+        name: String,
+        passwords: Option<Vec<String>>,
+        folder: Option<Target>,
     ) -> Result<(), StoreError> {
-        Ok(())
+        let id = id.clone();
+        self.sql(move |conn| {
+            let wanted = folder
+                .map(|wanted| target::free(conn, &wanted, Some(&id)))
+                .transpose()?;
+            job::apply(conn, &id, |row| {
+                row.rename(name, passwords)?;
+                wanted.map_or(Ok(()), |target| row.retarget(target))
+            })
+        })
+        .await
     }
 
     /// Puts a job in a category: its name, the post-processing level and the priority the
@@ -39,10 +49,28 @@ impl Store {
     /// [`Store::set_priority`] puts it.
     pub async fn change_category(
         &self,
-        _id: &NzoId,
-        _change: CategoryChange,
+        id: &NzoId,
+        change: CategoryChange,
     ) -> Result<(), StoreError> {
-        Ok(())
+        let id = id.clone();
+        self.sql(move |conn| {
+            let CategoryChange {
+                category,
+                pp,
+                priority,
+                target,
+            } = change;
+            let wanted = target
+                .map(|wanted| target::free(conn, &wanted, Some(&id)))
+                .transpose()?;
+            let range = job::position_range(conn)?;
+            job::apply(conn, &id, |row| {
+                row.set_category(category, pp)?;
+                row.set_priority(priority, moves::place_for(range, row, priority))?;
+                wanted.map_or(Ok(()), |target| row.retarget(target))
+            })
+        })
+        .await
     }
 
     /// Changes how far a job's post-processing goes. A job that is finished or in its server step
