@@ -1,6 +1,6 @@
-//! Rows 6 and 7 of the dispatch table: one indexer's Newznab feed and its download proxy. This
-//! is only the HTTP face of `indexers/`: it reads who is asking and where the links should point,
-//! hands the request over, and sends back what comes.
+//! Rows 2 and 5 to 7 of the dispatch table: the aggregate Newznab feed, one indexer's feed, and
+//! the download proxy. This is only the HTTP face of `indexers/`: it reads who is asking and where
+//! the links should point, hands the request over, and sends back what comes.
 
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Response, StatusCode, header};
@@ -9,6 +9,7 @@ use super::ctx::Ctx;
 use super::handlers::refuse_without_feed_key;
 use super::key::Presented;
 use super::router::IndexerId;
+use crate::indexers::aggregate::AggregateCall;
 use crate::indexers::{Answer, DownloadCall, FeedCall, Links, Who};
 
 /// `GET /{id}/api`: caps, and the searches of the app that has the feed key.
@@ -25,6 +26,22 @@ pub async fn indexer(ctx: Ctx, id: IndexerId) -> Response<Body> {
         who: who(&ctx),
     };
     respond(ctx.app.indexers().feed(call).await)
+}
+
+/// `GET /newznab/api` and `/api` with a `t`: caps, and the searches of the app that has the feed
+/// key, over every enabled indexer.
+pub async fn aggregate(ctx: Ctx) -> Response<Body> {
+    if let Some(refusal) = refuse_without_feed_key(&ctx) {
+        return refusal;
+    }
+    let links = links(&ctx);
+    let call = AggregateCall {
+        snap: &ctx.snap,
+        params: ctx.request.params.iter().collect(),
+        links: &links,
+        who: who(&ctx),
+    };
+    respond(ctx.app.indexers().aggregate(call).await)
 }
 
 /// `GET /{id}/download`: the NZB behind a link.
@@ -45,7 +62,7 @@ pub async fn download(ctx: Ctx, id: IndexerId) -> Response<Body> {
     respond(ctx.app.indexers().download(call).await)
 }
 
-fn who(ctx: &Ctx) -> Who {
+pub(super) fn who(ctx: &Ctx) -> Who {
     Who {
         user_agent: ctx
             .header("user-agent")
@@ -57,7 +74,7 @@ fn who(ctx: &Ctx) -> Who {
 /// Where a link should point: `public_url` when the settings have it, else the address the app
 /// used, in the form it used (with the base path only if it sent it). The link carries the feed
 /// key, whichever key the app used to ask.
-fn links(ctx: &Ctx) -> Links {
+pub(super) fn links(ctx: &Ctx) -> Links {
     let base = match &ctx.snap.settings.web.public_url {
         Some(url) => url.as_str().trim_end_matches('/').to_owned(),
         None => {

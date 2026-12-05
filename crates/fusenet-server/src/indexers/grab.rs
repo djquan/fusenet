@@ -7,8 +7,9 @@
 //! the key is looked at. One whose MAC verifies and whose key is wrong is 410, because the link
 //! provably was ours and has been revoked, and Sonarr drops one release on a 410 where a 401
 //! would back its whole indexer off.
-
-use std::sync::Arc;
+//!
+//! The same fetch serves `POST /api/v1/search`: [`Indexers::take`] gives the parsed NZB of a
+//! release to the add path, with the same limits, backoff, `nzb/` copy and `grab` row.
 
 use fusenet::JobId;
 use fusenet_config::DownloadMode;
@@ -21,10 +22,11 @@ use super::run::{Counted, View};
 use super::scrub::{content_disposition, reveal};
 use super::token;
 use crate::add::Intake;
+use crate::domain::GrabOrigin;
 use crate::http::key::{KeyLevel, Presented};
 use crate::outbound::BodyCap;
 use crate::settings::Snapshot;
-use crate::store::{GrabOrigin, GrabRecord, NZB_KEEP_SECS, ReleaseRow};
+use crate::store::{GrabRecord, NZB_KEEP_SECS, ReleaseRow};
 
 /// How long the indexer has to send an NZB, in seconds.
 const GRAB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -48,6 +50,29 @@ pub struct DownloadCall<'a> {
 
 fn api_error(status: u16, error: ApiError) -> Answer {
     Answer::api_error(status, &error)
+}
+
+/// Who a grab is for and which door it came through, for the rows it writes.
+struct Asker<'a> {
+    who: &'a Who,
+    origin: GrabOrigin,
+}
+
+/// The NZB of a release: fetched now and parsed, or the copy `nzb/` kept.
+enum Obtained {
+    Fresh(Intake),
+    Kept(Vec<u8>),
+}
+
+fn indexer_disabled() -> Failure {
+    Failure {
+        status: 410,
+        error: ApiError::new(
+            fusenet_newznab::code::API_DISABLED,
+            "The indexer is disabled",
+        ),
+        retry_after: None,
+    }
 }
 
 impl Indexers {
@@ -91,35 +116,83 @@ impl Indexers {
             return api_error(410, ApiError::no_such_item());
         };
         let Some((cfg, key)) = call.snap.indexer(call.id).filter(|(cfg, _)| cfg.enabled) else {
-            return api_error(
-                410,
-                ApiError::new(
-                    fusenet_newznab::code::API_DISABLED,
-                    "The indexer is disabled",
-                ),
-            );
+            return Answer::failure(&indexer_disabled());
         };
         let view = View { cfg, key };
         self.ready(&view).await;
-        if cfg.download == DownloadMode::Proxy
-            && let Some(bytes) = self.repeat(&release).await
-        {
-            self.keep(&release, &call, None, release.content, true, None)
-                .await;
-            return Answer::nzb(bytes, content_disposition(&release.title));
-        }
-        if let Err(failure) = self
-            .blocked(&view)
-            .and_then(|()| self.reserve(&view, Counted::Grab))
-        {
-            return Answer::failure(&failure);
-        }
-        let url = reveal(&release.upstream_url, key.unwrap_or(""));
+        let asker = Asker {
+            who: &call.who,
+            origin: GrabOrigin::NewznabLink,
+        };
         if cfg.download == DownloadMode::Redirect {
-            self.keep(&release, &call, None, None, false, None).await;
+            if let Err(failure) = self
+                .blocked(&view)
+                .and_then(|()| self.reserve(&view, Counted::Grab))
+            {
+                return Answer::failure(&failure);
+            }
+            let url = reveal(&release.upstream_url, key.unwrap_or(""));
+            self.keep(&release, &asker, None, None, false, None).await;
             return Answer::redirect(url);
         }
-        self.proxy(&view, &release, &call, &url).await
+        match self.obtain(&view, &release, &asker).await {
+            Ok(Obtained::Fresh(intake)) => {
+                Answer::nzb(intake.bytes, content_disposition(&release.title))
+            }
+            Ok(Obtained::Kept(bytes)) => Answer::nzb(bytes, content_disposition(&release.title)),
+            Err(failure) => Answer::failure(&failure),
+        }
+    }
+
+    /// The parsed NZB of `release`, for a grab that adds it as a job at once: the copy of the last
+    /// day if `nzb/` has one, else the indexer's, through its backoff and its grab limit. The
+    /// indexer's `download = redirect` does not apply, because the NZB is needed here.
+    pub async fn take(
+        &self,
+        snap: &Snapshot,
+        release: &ReleaseRow,
+        who: &Who,
+        origin: GrabOrigin,
+    ) -> Result<Intake, Failure> {
+        let Some((cfg, key)) = snap
+            .indexer(release.indexer_id)
+            .filter(|(cfg, _)| cfg.enabled)
+        else {
+            return Err(indexer_disabled());
+        };
+        let view = View { cfg, key };
+        self.ready(&view).await;
+        match self.obtain(&view, release, &Asker { who, origin }).await? {
+            Obtained::Fresh(intake) => Ok(intake),
+            Obtained::Kept(bytes) => {
+                match self.inner.parses.run(move || Intake::from_vec(bytes)).await {
+                    Some(Ok(intake)) => Ok(intake),
+                    Some(Err(error)) => Err(no_nzb(
+                        &self.shown(&format!("the copy of the NZB on disk is no NZB: {error}")),
+                    )),
+                    None => Err(Failure::of(Verdict::Unavailable, None)),
+                }
+            }
+        }
+    }
+
+    /// The NZB of a release, with the checks of HP7 in their order: the copy from the last day,
+    /// then the backoff and the grab limit, then the indexer.
+    async fn obtain(
+        &self,
+        view: &View<'_>,
+        release: &ReleaseRow,
+        asker: &Asker<'_>,
+    ) -> Result<Obtained, Failure> {
+        if let Some(bytes) = self.repeat(release).await {
+            self.keep(release, asker, None, release.content, true, None)
+                .await;
+            return Ok(Obtained::Kept(bytes));
+        }
+        self.blocked(view)
+            .and_then(|()| self.reserve(view, Counted::Grab))?;
+        let url = reveal(&release.upstream_url, view.key.unwrap_or(""));
+        self.proxy(view, release, asker, &url).await
     }
 
     /// The NZB served for this release in the last day, if `nzb/` still holds it whole.
@@ -138,14 +211,14 @@ impl Indexers {
         .flatten()
     }
 
-    /// Fetches the NZB and answers with it.
+    /// Fetches the NZB, checks it, keeps it in `nzb/` and writes the grab down.
     async fn proxy(
         &self,
         view: &View<'_>,
         release: &ReleaseRow,
-        call: &DownloadCall<'_>,
+        asker: &Asker<'_>,
         url: &str,
-    ) -> Answer {
+    ) -> Result<Obtained, Failure> {
         let fetched = self.fetch(view, url, BodyCap::Nzb, GRAB_TIMEOUT).await;
         let looked = self.judge(&fetched, |body| {
             if body.len() <= ERROR_DOCUMENT_MAX
@@ -159,17 +232,17 @@ impl Indexers {
             self.settle(view, judged.verdict, &judged.text, None).await;
             self.keep(
                 release,
-                call,
+                asker,
                 Some(fetched.millis),
                 None,
                 false,
                 Some(judged.text),
             )
             .await;
-            return Answer::failure(&judged.failure);
+            return Err(judged.failure);
         }
         let Ok(reply) = fetched.reply else {
-            return Answer::failure(&Failure::of(Verdict::Unavailable, None));
+            return Err(Failure::of(Verdict::Unavailable, None));
         };
         self.settle(view, Verdict::Ok, "", None).await;
         let body = reply.body;
@@ -179,53 +252,50 @@ impl Indexers {
                 let text = self.shown(&format!("the indexer sent no NZB: {error}"));
                 self.keep(
                     release,
-                    call,
+                    asker,
                     Some(fetched.millis),
                     None,
                     false,
                     Some(text.clone()),
                 )
                 .await;
-                return api_error(
-                    404,
-                    ApiError::new(fusenet_newznab::code::NO_SUCH_ITEM, text),
-                );
+                return Err(no_nzb(&text));
             }
-            None => return Answer::failure(&Failure::of(Verdict::Unavailable, None)),
+            None => return Err(Failure::of(Verdict::Unavailable, None)),
         };
-        let bytes: Arc<[u8]> = intake.bytes.into();
-        let staged = match self.inner.store.stage(Arc::clone(&bytes)).await {
+        let staged = match self.inner.store.stage(intake.bytes.clone()).await {
             Ok(staged) => staged,
             Err(error) => {
-                tracing::warn!(%error, "could not stage a proxied NZB");
-                return api_error(
-                    500,
-                    ApiError::new(
+                tracing::warn!(%error, "could not stage a fetched NZB");
+                return Err(Failure {
+                    status: 500,
+                    error: ApiError::new(
                         fusenet_newznab::code::UNKNOWN,
                         "fusenet could not keep the NZB",
                     ),
-                );
+                    retry_after: None,
+                });
             }
         };
         let content = staged.content();
         let record = GrabRecord {
             release_id: release.id,
             indexer_id: view.id(),
-            origin: GrabOrigin::NewznabLink,
-            user_agent: call.who.user_agent.clone(),
+            origin: asker.origin,
+            user_agent: asker.who.user_agent.clone(),
             staged: Some(staged),
             content: Some(content),
             from_cache: false,
             error: None,
             at: self.now(),
             millis: Some(fetched.millis),
-            host: call.who.host.clone(),
+            host: asker.who.host.clone(),
             reached_indexer: true,
         };
         if let Err(error) = self.inner.store.record_grab(record).await {
             tracing::warn!(%error, "could not record a grab");
         }
-        Answer::nzb(bytes.to_vec(), content_disposition(&release.title))
+        Ok(Obtained::Fresh(intake))
     }
 
     /// Writes a grab that did not fetch an NZB now: a repeat from `nzb/` (with its `content`), a
@@ -233,7 +303,7 @@ impl Indexers {
     async fn keep(
         &self,
         release: &ReleaseRow,
-        call: &DownloadCall<'_>,
+        asker: &Asker<'_>,
         millis: Option<u64>,
         content: Option<JobId>,
         from_cache: bool,
@@ -241,20 +311,29 @@ impl Indexers {
     ) {
         let record = GrabRecord {
             release_id: release.id,
-            indexer_id: call.id,
-            origin: GrabOrigin::NewznabLink,
-            user_agent: call.who.user_agent.clone(),
+            indexer_id: release.indexer_id,
+            origin: asker.origin,
+            user_agent: asker.who.user_agent.clone(),
             staged: None,
             content,
             from_cache,
             error,
             at: self.now(),
             millis,
-            host: call.who.host.clone(),
+            host: asker.who.host.clone(),
             reached_indexer: !from_cache,
         };
         if let Err(error) = self.inner.store.record_grab(record).await {
             tracing::warn!(%error, "could not record a grab");
         }
+    }
+}
+
+/// What the app is told when the indexer sent something that is no NZB.
+fn no_nzb(text: &str) -> Failure {
+    Failure {
+        status: 404,
+        error: ApiError::new(fusenet_newznab::code::NO_SUCH_ITEM, text),
+        retry_after: None,
     }
 }

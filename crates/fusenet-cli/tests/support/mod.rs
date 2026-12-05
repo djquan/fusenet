@@ -5,6 +5,7 @@
 pub mod archives;
 pub mod arr;
 pub mod corpus;
+pub mod fleet;
 pub mod indexers;
 pub mod json;
 pub mod origin;

@@ -1,0 +1,222 @@
+//! The part of the aggregate that asks the indexers: a lane for each indexer that can answer,
+//! the first page of every lane at once, and then, for as long as the answer needs more, the
+//! next page of the lane that holds the horizon back (HP10, steps 1, 5 and 6). Each page goes
+//! through the same checks as a per-indexer feed: its backoff, its query limit, the response
+//! cache, the key kept out of what is stored.
+
+use fusenet_config::Indexer;
+use fusenet_newznab::{ApiError, Request, code};
+use futures_util::future::join_all;
+
+use super::{Entry, Lane, Merged, route};
+use crate::indexers::answer::Who;
+use crate::indexers::classify::Failure;
+use crate::indexers::run::View;
+use crate::indexers::{Indexers, lock, upstream};
+use crate::settings::Snapshot;
+
+/// How many releases an answer holds at most, and so how many an indexer is asked for at once
+/// (HP16: one upstream page of 100 per indexer at a time).
+const PAGE: u32 = 100;
+
+/// Which indexers a search may ask.
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    /// Every enabled indexer.
+    All,
+    /// These indexers, if they are enabled.
+    Only(&'a [u16]),
+}
+
+impl Scope<'_> {
+    fn allows(self, id: u16) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(ids) => ids.contains(&id),
+        }
+    }
+}
+
+/// What a search is made of.
+pub struct Search<'a> {
+    /// The settings the request is judged by.
+    pub snap: &'a Snapshot,
+    /// What the app asked, with its `offset` and `limit`, which are over the merged releases.
+    pub request: &'a Request,
+    /// The indexers it may reach.
+    pub scope: Scope<'a>,
+    /// Who asked.
+    pub who: &'a Who,
+}
+
+/// What a search found: one page of the merged releases.
+#[derive(Debug)]
+pub struct Found {
+    /// The releases of the page, newest first.
+    pub entries: Vec<Entry>,
+    /// How many releases come before it.
+    pub offset: u32,
+    /// How many releases can be served in all, as far as the indexers have been read.
+    pub total: u32,
+}
+
+/// The page of `merged` that starts at `offset`.
+fn found(merged: &Merged, offset: usize, limit: usize) -> Found {
+    Found {
+        entries: merged.slice(offset, limit).to_vec(),
+        offset: u32::try_from(offset).unwrap_or(u32::MAX),
+        total: u32::try_from(merged.len()).unwrap_or(u32::MAX),
+    }
+}
+
+/// The pairs that make two searches the same search: not their page.
+fn request_key(search: &Search<'_>, indexers: &[(&Indexer, Option<&str>)]) -> String {
+    let mut pairs = search.request.to_pairs();
+    pairs.retain(|(name, _)| !matches!(*name, "offset" | "limit"));
+    let which: Vec<String> = indexers
+        .iter()
+        .map(|(cfg, _)| format!("{}.{}", cfg.id.get(), cfg.priority))
+        .collect();
+    upstream::cache_key(0, &pairs, &format!("aggregate:{}", which.join(",")))
+}
+
+impl Indexers {
+    /// The enabled indexers of `scope`, best priority first.
+    pub(super) fn candidates<'s>(
+        snap: &'s Snapshot,
+        scope: Scope<'_>,
+    ) -> Vec<(&'s Indexer, Option<&'s str>)> {
+        let mut candidates: Vec<_> = snap
+            .settings
+            .indexers
+            .iter()
+            .filter(|cfg| cfg.enabled && scope.allows(cfg.id.get()))
+            .filter_map(|cfg| snap.indexer(cfg.id.get()))
+            .collect();
+        candidates.sort_by_key(|(cfg, _)| (cfg.priority, cfg.id.get()));
+        candidates
+    }
+
+    /// Searches every indexer of the scope that can answer, and gives one page of what they have
+    /// merged. An indexer that fails is left out of the answer; the search fails only when no
+    /// indexer that was asked gave anything, with the first failure.
+    pub async fn find(&self, search: Search<'_>) -> Result<Found, Failure> {
+        self.remember_ids().await;
+        let request = search.request;
+        let offset = usize::try_from(request.offset.unwrap_or(0)).unwrap_or(usize::MAX);
+        let limit = usize::try_from(
+            request
+                .limit
+                .filter(|limit| *limit > 0)
+                .map_or(PAGE, |limit| limit.min(PAGE)),
+        )
+        .unwrap_or(100);
+        let wanted = offset.saturating_add(limit);
+        let candidates = Self::candidates(search.snap, search.scope);
+        let key = request_key(&search, &candidates);
+        let now = self.now().secs();
+        let cached = lock(&self.inner.aggregates).get(&key, now);
+        let mut failures = Vec::new();
+        let mut merged = match cached {
+            Some(merged) if merged.next_fetch(wanted).is_empty() => {
+                return Ok(found(&merged, offset, limit));
+            }
+            Some(merged) => (*merged).clone(),
+            None => {
+                let (lanes, failed) = self.lanes(&search, &candidates).await;
+                failures = failed;
+                Merged::new(lanes)
+            }
+        };
+        loop {
+            let next = merged.next_fetch(wanted);
+            if next.is_empty() {
+                break;
+            }
+            let asks: Vec<(u16, Request)> = next
+                .iter()
+                .filter_map(|id| merged.lanes().iter().find(|lane| lane.indexer() == *id))
+                .map(|lane| (lane.indexer(), lane.next_request()))
+                .collect();
+            let pages = join_all(
+                asks.iter()
+                    .map(|(id, request)| self.lane_page(search.snap, *id, request, search.who)),
+            )
+            .await;
+            for ((id, _), page) in asks.iter().zip(pages) {
+                match page {
+                    Ok((entries, in_document)) => merged.add_page(*id, entries, in_document),
+                    Err(failure) => {
+                        failures.push(failure);
+                        merged.fail(*id);
+                    }
+                }
+            }
+        }
+        let nobody_answered = merged.lanes().iter().all(Lane::failed) && !failures.is_empty();
+        if nobody_answered {
+            return Err(failures.swap_remove(0));
+        }
+        let found = found(&merged, offset, limit);
+        if failures.is_empty() {
+            let bytes = merged.bytes();
+            lock(&self.inner.aggregates).put(key, merged, bytes, now);
+        }
+        Ok(found)
+    }
+
+    /// A lane for each indexer that has caps and can answer the request, and the failure of each
+    /// that could not give caps.
+    async fn lanes(
+        &self,
+        search: &Search<'_>,
+        candidates: &[(&Indexer, Option<&str>)],
+    ) -> (Vec<Lane>, Vec<Failure>) {
+        let looked = join_all(candidates.iter().map(|&(cfg, key)| async move {
+            let view = View { cfg, key };
+            self.ready(&view).await;
+            (cfg, self.caps(&view, search.who).await)
+        }))
+        .await;
+        let mut lanes = Vec::new();
+        let mut failures = Vec::new();
+        for (cfg, caps) in looked {
+            match caps {
+                Ok(entry) => {
+                    if let Some(routed) = route(search.request, &entry.caps) {
+                        let size = entry.caps.limits.max.clamp(1, PAGE);
+                        lanes.push(Lane::new(cfg.id.get(), cfg.priority, routed, size));
+                    }
+                }
+                Err(failure) => failures.push(failure),
+            }
+        }
+        (lanes, failures)
+    }
+
+    /// One page of one indexer: its releases as entries, and how many items its document held.
+    async fn lane_page(
+        &self,
+        snap: &Snapshot,
+        id: u16,
+        request: &Request,
+        who: &Who,
+    ) -> Result<(Vec<Entry>, usize), Failure> {
+        let Some((cfg, key)) = snap.indexer(id).filter(|(cfg, _)| cfg.enabled) else {
+            return Err(Failure {
+                status: 503,
+                error: ApiError::new(code::API_DISABLED, "The indexer is disabled"),
+                retry_after: None,
+            });
+        };
+        let view = View { cfg, key };
+        self.ready(&view).await;
+        let page = self.page(&view, request, who).await?;
+        let entries = page
+            .items
+            .iter()
+            .map(|(item, release)| Entry::new(id, cfg.priority, *release, item.clone()))
+            .collect();
+        Ok((entries, page.in_document))
+    }
+}

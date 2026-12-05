@@ -81,6 +81,22 @@ pub fn output_dir_of(settings: &Settings, complete_dir: &Path, name: &CategoryNa
     output_dir(complete_dir, entry)
 }
 
+/// The category a release goes to when nobody picked one (HP13, "Grab default"): the first
+/// `[[category]]` whose `newznab` list holds `number`, else the first whose list holds its
+/// thousand (5040 to 5000). `None` is the default category `*`, which a list never names.
+pub fn grab_category(settings: &Settings, number: Option<u32>) -> Option<&str> {
+    let number = number?;
+    let holding = |wanted: u32| {
+        settings
+            .categories
+            .iter()
+            .filter(|entry| entry.name != "*")
+            .find(|entry| entry.newznab.contains(&wanted))
+            .map(|entry| entry.name.as_str())
+    };
+    holding(number).or_else(|| holding(number - number % 1000))
+}
+
 /// Resolves `wanted`. `nzb_category` is the NZB's own `category`, which picks the category when
 /// the client named none (HP13). In M3 a priority of -100 is Normal and an absent `pp` is
 /// `[downloads] default_pp`, because the category's own priority and `pp` are M5's.

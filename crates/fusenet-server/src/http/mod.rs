@@ -19,4 +19,5 @@ mod native;
 mod newznab;
 mod pages;
 mod reply;
+mod search;
 pub(crate) mod setup;

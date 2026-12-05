@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::writer::Sql;
 use super::{Store, StoreError};
-use crate::domain::{NzoId, ReleaseLink, Timestamp};
+use crate::domain::{GrabOrigin, NzoId, ReleaseLink, Timestamp};
 use crate::store::StagedNzb;
 
 /// How long a served NZB stays in `nzb/` for repeat downloads, in seconds.
@@ -110,6 +110,14 @@ pub struct ReleaseRow {
     pub content: Option<JobId>,
     /// When that was.
     pub content_at: Option<Timestamp>,
+    /// Bytes, if the indexer said.
+    pub size: Option<u64>,
+    /// When it was posted.
+    pub posted: Option<i64>,
+    /// The first of its Newznab categories, which a grab picks the category by.
+    pub category: Option<u32>,
+    /// A web page about it.
+    pub info_url: Option<String>,
 }
 
 /// What `indexer_state` holds of one indexer.
@@ -127,21 +135,6 @@ pub struct StateRow {
     pub last_error: Option<String>,
     /// The last `<newznab:apilimits>` it sent, as JSON.
     pub apilimits: Option<String>,
-}
-
-/// Where a grab came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrabOrigin {
-    /// A download through a link in a feed.
-    NewznabLink,
-}
-
-impl GrabOrigin {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::NewznabLink => "newznab_link",
-        }
-    }
 }
 
 /// A download of an NZB, with what it did to the store.
@@ -255,28 +248,39 @@ fn upsert_releases(
     Ok(ids)
 }
 
+const RELEASE_COLUMNS: &str = "id, indexer_id, guid, title, upstream_url, content, content_at, size, posted, category, info_url";
+
+fn read_release(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
+    let content: Option<Vec<u8>> = row.get(5)?;
+    Ok(ReleaseRow {
+        id: row.get(0)?,
+        indexer_id: row.get(1)?,
+        guid: row.get(2)?,
+        title: row.get(3)?,
+        upstream_url: row.get(4)?,
+        content: content.and_then(|bytes| {
+            <[u8; 32]>::try_from(bytes.as_slice())
+                .ok()
+                .and_then(|raw| JobId::from_hex(&hex(&raw)))
+        }),
+        content_at: row.get::<_, Option<i64>>(6)?.map(Timestamp::from_secs),
+        size: row
+            .get::<_, Option<i64>>(7)?
+            .and_then(|size| u64::try_from(size).ok()),
+        posted: row.get(8)?,
+        category: row
+            .get::<_, Option<i64>>(9)?
+            .and_then(|number| u32::try_from(number).ok()),
+        info_url: row.get(10)?,
+    })
+}
+
 fn release_row(conn: &Connection, id: i64) -> Result<Option<ReleaseRow>, StoreError> {
     Ok(conn
-        .prepare(
-            "SELECT id, indexer_id, guid, title, upstream_url, content, content_at \
-             FROM release WHERE id = ?1",
-        )?
-        .query_row([id], |row| {
-            let content: Option<Vec<u8>> = row.get(5)?;
-            Ok(ReleaseRow {
-                id: row.get(0)?,
-                indexer_id: row.get(1)?,
-                guid: row.get(2)?,
-                title: row.get(3)?,
-                upstream_url: row.get(4)?,
-                content: content.and_then(|bytes| {
-                    <[u8; 32]>::try_from(bytes.as_slice())
-                        .ok()
-                        .and_then(|raw| JobId::from_hex(&hex(&raw)))
-                }),
-                content_at: row.get::<_, Option<i64>>(6)?.map(Timestamp::from_secs),
-            })
-        })
+        .prepare(&format!(
+            "SELECT {RELEASE_COLUMNS} FROM release WHERE id = ?1"
+        ))?
+        .query_row([id], read_release)
         .optional()?)
 }
 
@@ -348,6 +352,26 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| release_row(conn, id))
+            .await
+    }
+
+    /// The release an indexer listed under `guid`, as its search left it.
+    pub async fn release_by_guid(
+        &self,
+        indexer_id: u16,
+        guid: &str,
+    ) -> Result<Option<ReleaseRow>, StoreError> {
+        let guid = guid.to_owned();
+        self.inner
+            .readers
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(&format!(
+                        "SELECT {RELEASE_COLUMNS} FROM release WHERE indexer_id = ?1 AND guid = ?2"
+                    ))?
+                    .query_row(params![indexer_id, guid], read_release)
+                    .optional()?)
+            })
             .await
     }
 
