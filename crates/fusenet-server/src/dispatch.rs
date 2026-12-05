@@ -45,8 +45,8 @@ pub use reconcile::{RunStart, begin_run, current_boot_id};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{
-    Cause, Ended, Failing, Next, Refused, Settled, Stopped, World, next, on_ended, on_refused,
-    pause_over, paused_in_place, settle,
+    Cause, Ended, Failing, Next, Preemption, Refused, Settled, Stopped, World, next, on_ended,
+    on_refused, pause_over, paused_in_place, settle,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -299,9 +299,12 @@ impl Actor {
                 pause: &pause,
                 engine: engine.is_some(),
                 owned: &owned,
+                running: None,
+                preemption: Preemption::default(),
             };
             let id = match next(world) {
                 Next::Submit(id) => id,
+                Next::Suspend(_) => return Ok(self.nap_for(&rows, &pause, now)),
                 Next::Wait(why) => {
                     tracing::trace!(?why, "nothing to submit");
                     return Ok(self.nap_for(&rows, &pause, now));
@@ -597,6 +600,7 @@ impl Actor {
                         self.judge(&row, stopped, bytes_done);
                         Ok(())
                     }
+                    Ended::Suspended => Ok(()),
                     Ended::Fail(failing) => {
                         self.record(&row, bytes_done).await?;
                         self.fail(&row, failing).await

@@ -182,12 +182,16 @@ mod tests {
             FailureKind::Io,
             FailureKind::Cancelled,
             FailureKind::Interrupted,
+            FailureKind::Suspended,
             FailureKind::Internal,
         ];
         for engine in every_job_kind {
             match FailKind::from_job(engine) {
                 Some(kind) => assert_eq!(kind.as_str(), engine.as_str(), "{engine:?}"),
-                None => assert_eq!(engine, FailureKind::Interrupted),
+                None => assert!(
+                    matches!(engine, FailureKind::Interrupted | FailureKind::Suspended),
+                    "{engine:?}"
+                ),
             }
         }
         let every_submit_kind = [
@@ -223,8 +227,9 @@ mod tests {
     }
 
     #[test]
-    fn an_interrupted_job_is_not_a_failure() {
+    fn an_interrupted_or_a_suspended_job_is_not_a_failure() {
         assert_eq!(FailKind::from_job(FailureKind::Interrupted), None);
+        assert_eq!(FailKind::from_job(FailureKind::Suspended), None);
         assert_eq!(
             FailKind::from_job(FailureKind::ServerFailure),
             Some(FailKind::ServerFailure)

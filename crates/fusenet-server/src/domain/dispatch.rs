@@ -16,6 +16,7 @@
 
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use fusenet::nzb::Nzb;
 use fusenet::{JobError, JobId, SubmitError};
@@ -32,6 +33,41 @@ pub const STRIKES: u8 = 3;
 /// a failed download, so it does not blocklist a good release for a full disk (HP3).
 pub const DISK_FULL_TEXT: &str = "Unpacking failed, write error or disk is full?";
 
+/// What the dispatcher knows of the engine's job for the active row, from the engine's own
+/// progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Running {
+    /// Whether the job is still in its first download pass: queued, downloading or paused for the
+    /// first time. A suspend there loses nothing the job made.
+    pub first_pass: bool,
+    /// How long ago this process submitted the job.
+    pub age: Duration,
+    /// How long the bytes it has left take at its speed now, or `None` when it has no speed.
+    pub time_left: Option<Duration>,
+}
+
+/// When a job of a higher priority may take the slot from one that downloads (HP1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preemption {
+    /// The job has run at least this long.
+    pub after: Duration,
+    /// The job has more than this left to fetch.
+    pub unless_left: Duration,
+    /// How often to look again while the job fails the rule only by its time left.
+    pub recheck: Duration,
+}
+
+impl Default for Preemption {
+    /// HP1: started over 30 s ago, with over 60 s left; looked at again every 5 s.
+    fn default() -> Self {
+        Self {
+            after: Duration::from_secs(30),
+            unless_left: Duration::from_secs(60),
+            recheck: Duration::from_secs(5),
+        }
+    }
+}
+
 /// What `next` reads.
 #[derive(Debug, Clone, Copy)]
 pub struct World<'a> {
@@ -43,6 +79,11 @@ pub struct World<'a> {
     pub engine: bool,
     /// The NZBs the engine runs or is closing, which are not submitted again meanwhile.
     pub owned: &'a [JobId],
+    /// The engine's job for the active row, when this process follows it and the row is not in
+    /// its server step.
+    pub running: Option<Running>,
+    /// When a higher priority takes the slot.
+    pub preemption: Preemption,
 }
 
 /// What the dispatcher does about the head of the queue.
@@ -50,15 +91,31 @@ pub struct World<'a> {
 pub enum Next {
     /// Submit this job.
     Submit(NzoId),
+    /// Suspend the active job, which frees the engine for the head.
+    Suspend(Suspend),
     /// Submit nothing.
     Wait(Wait),
+}
+
+/// Why the active job is suspended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suspend {
+    /// Its user paused it.
+    Paused,
+    /// A job of a strictly higher priority is waiting, and the timing rule allows it.
+    Preempted,
+    /// A `Force` job is waiting under the global pause.
+    Forced,
 }
 
 /// Why nothing is submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
-    /// A job is with the engine. A higher priority behind it does not preempt it before M4.
+    /// A job is with the engine, and nothing asks it to stop.
     Active,
+    /// A job of a higher priority waits for the active one, which has not run long enough or has
+    /// too little left to stop. Look again in this long.
+    Preempting(Duration),
     /// A job is held because no server delivers, so no other job would either.
     ServersHeld,
     /// There is no engine until the settings hold an enabled server.
@@ -290,6 +347,8 @@ pub enum Ended {
     /// hold as `Stopped` says; if one does, the servers work and the losses belong to this job, so
     /// submit it again with a strike.
     AskServers(Stopped),
+    /// The dispatcher suspended the job and committed its row first: write nothing.
+    Suspended,
     /// End the job.
     Fail(Failing),
 }
