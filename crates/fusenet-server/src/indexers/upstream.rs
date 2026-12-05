@@ -30,16 +30,24 @@ pub fn shape(request: &Request, caps: Option<&Caps>) -> Request {
         keep(&mut ids.douban, listed(SearchParam::DoubanId));
     }
     if has_nothing_to_search_by(&shaped) {
-        shaped.function = Function::Search;
-        shaped.ids = Default::default();
-        shaped.season = None;
-        shaped.episode = None;
-        shaped.year = None;
-        shaped.genre = None;
-        (shaped.artist, shaped.album, shaped.label, shaped.track) = (None, None, None, None);
-        (shaped.author, shaped.title, shaped.publisher) = (None, None, None);
+        shaped = as_plain_search(&shaped);
     }
     shaped
+}
+
+/// `request` as a plain `t=search`: the text and the categories stay, and what only another
+/// function searches by (ids, season, episode, year, genre, artist, author) goes.
+pub fn as_plain_search(request: &Request) -> Request {
+    let mut plain = request.clone();
+    plain.function = Function::Search;
+    plain.ids = Default::default();
+    plain.season = None;
+    plain.episode = None;
+    plain.year = None;
+    plain.genre = None;
+    (plain.artist, plain.album, plain.label, plain.track) = (None, None, None, None);
+    (plain.author, plain.title, plain.publisher) = (None, None, None);
+    plain
 }
 
 fn keep<T>(id: &mut Option<T>, listed: bool) {

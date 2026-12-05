@@ -16,6 +16,7 @@
 //! work on: each indexer's health and counts, the response cache, the link secret and the two
 //! outbound clients.
 
+pub mod aggregate;
 mod answer;
 pub mod cache;
 mod caps;

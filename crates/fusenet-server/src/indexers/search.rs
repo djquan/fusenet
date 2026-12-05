@@ -29,23 +29,26 @@ impl Page {
     fn bytes(&self) -> usize {
         self.items
             .iter()
-            .map(|(item, _)| {
-                let text = |value: &Option<String>| value.as_ref().map_or(0, String::len);
-                256 + item.title.len()
-                    + item.guid.len()
-                    + text(&item.comments)
-                    + text(&item.description)
-                    + text(&item.poster)
-                    + text(&item.group)
-                    + item
-                        .attrs
-                        .iter()
-                        .map(|(name, value)| name.len() + value.len() + 32)
-                        .sum::<usize>()
-            })
+            .map(|(item, _)| item_bytes(item))
             .sum::<usize>()
             + 64
     }
+}
+
+/// About how many bytes a release takes in memory.
+pub(super) fn item_bytes(item: &Item) -> usize {
+    let text = |value: &Option<String>| value.as_ref().map_or(0, String::len);
+    256 + item.title.len()
+        + item.guid.len()
+        + text(&item.comments)
+        + text(&item.description)
+        + text(&item.poster)
+        + text(&item.group)
+        + item
+            .attrs
+            .iter()
+            .map(|(name, value)| name.len() + value.len() + 32)
+            .sum::<usize>()
 }
 
 /// What a feed request is made of.
