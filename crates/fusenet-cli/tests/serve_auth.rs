@@ -627,9 +627,23 @@ async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_a
     assert_eq!(serve.send_from("127.0.0.2", &form).await.status, 429);
 }
 
+/// [`PASSWORD`] hashed with 1,000 rounds where `fusenet auth set-password` uses 600,000, for a
+/// test that makes many failures in one minute: thirty full hashes take that minute on a loaded
+/// machine. Python's `hashlib.pbkdf2_hmac("sha256", PASSWORD, bytes(range(16)), 1000)`.
+const CHEAP_HASH: &str = "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$\
+                          820b31cddc947bf13f1bd1a4fbd035c88bb3bb16067e03dba92b1a5233f0f3a4";
+
 #[tokio::test]
 async fn thirty_failures_in_all_refuse_every_address() {
-    let serve = Serve::start("throttle-total", with_password("")).await;
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle-total",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
     for n in 0..30u8 {
         let source = format!("127.0.1.{}", n + 1);
         let response = serve
