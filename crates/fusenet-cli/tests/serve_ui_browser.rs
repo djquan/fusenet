@@ -516,18 +516,27 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
         .assert_clean("a page whose queue was reordered")
         .await;
 
-    // A row the page does not have, which a placement follows, is no reason to show a wrong
-    // order: the page asks for the list again.
-    let last = api_order(&stack).await.last().unwrap().clone();
+    // A placement after a row the page does not have is no reason to show a wrong order: the page
+    // asks for the list again. A placement of a row it does not have is nothing to do.
+    let order = api_order(&stack).await;
+    let (row, anchor) = (&order[3], &order[8]);
     browser
-        .eval(&format!("document.getElementById('job-{last}').remove()"))
+        .eval(&format!("document.getElementById('job-{anchor}').remove()"))
         .await;
-    let moved = stack
-        .serve
-        .send(&visit.htmx(&stack, &format!("/queue/{}/move/last", ids[0])))
+    let sent = |steps: String| {
+        format!(
+            "document.body.dispatchEvent(new CustomEvent('htmx:sseBeforeMessage', {{ bubbles: true, cancelable: true, detail: {{ type: 'place', data: {:?} }} }}))",
+            steps
+        )
+    };
+    browser
+        .eval(&sent("[[\"SABnzbd_nzo_nothere\", null]]".to_owned()))
         .await;
-    assert_eq!(moved.status, 200);
-    settled(&browser, api_order(&stack).await).await;
+    assert_eq!(dom_order(&browser).await.len(), 12, "nothing was fetched");
+    browser
+        .eval(&sent(format!("[[\"{row}\", \"{anchor}\"]]")))
+        .await;
+    settled(&browser, order).await;
     browser
         .assert_clean("a placement after a row the page lacks")
         .await;

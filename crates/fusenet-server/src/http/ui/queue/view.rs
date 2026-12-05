@@ -79,12 +79,12 @@ pub fn controls(base: &str, controls: &Controls, oob: bool) -> String {
     })
 }
 
-/// The markup an edit of the list is, or nothing when it is none. The jobs that left are no
-/// markup: the stream names them in a message of their own, and the script removes their rows.
+/// The markup an edit of the list is, or nothing when it is none. The jobs that left and the
+/// rows that changed place are no markup: the stream names them in messages of their own, and
+/// the script removes and moves the rows.
 pub fn edit(base: &str, new: &QueueState, structure: &Structure) -> Option<String> {
     match structure {
         Structure::Same => None,
-        Structure::Whole => Some(list(base, new)),
         Structure::Edit {
             replace, append, ..
         } if replace.is_empty() && append.is_empty() => None,
@@ -103,6 +103,7 @@ mod tests {
     use super::*;
     use crate::domain::shapes;
     use crate::domain::{PauseState, Timestamp};
+    use crate::http::ui::queue::model::Placement;
     use crate::http::ui::queue::model::{Inputs, build};
     use crate::live::View;
 
@@ -145,16 +146,17 @@ mod tests {
         assert_text(&row("", &state.rows[0], false));
         assert_text(&row("", &state.rows[0], true));
         for structure in [
-            Structure::Whole,
             Structure::Edit {
                 delete: vec![],
                 replace: vec![0],
                 append: vec![],
+                place: vec![],
             },
             Structure::Edit {
                 delete: vec![],
                 replace: vec![],
                 append: vec![0, 1],
+                place: vec![],
             },
         ] {
             assert_text(&edit("", &state, &structure).unwrap());
@@ -215,6 +217,7 @@ mod tests {
                 delete: vec![gone.clone()],
                 replace: vec![1],
                 append: vec![2],
+                place: vec![],
             },
         )
         .unwrap();
@@ -231,8 +234,23 @@ mod tests {
             delete: vec![gone],
             replace: vec![],
             append: vec![],
+            place: vec![],
         };
         assert_eq!(edit("", &state, &only_deletes), None, "nothing to swap");
+        let only_places = Structure::Edit {
+            delete: vec![],
+            replace: vec![],
+            append: vec![],
+            place: vec![Placement {
+                id: state.rows[2].id.clone(),
+                after: None,
+            }],
+        };
+        assert_eq!(
+            edit("", &state, &only_places),
+            None,
+            "a row that changed place is no markup"
+        );
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
 //! A stream starts with the whole queue (or, for a page that has the list it would send, only the
-//! numbers), then sends each frame the hub makes, and only what changed in it. Four kinds of event:
+//! numbers), then sends each frame the hub makes, and only what changed in it. Five kinds of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
 //! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to replace and append | htmx swaps it in |
 //! | `gone` | JSON: the ids of the jobs that left | `app.js` removes their rows |
+//! | `place` | JSON: `[[id, after], ...]`, rows that changed place, each after the row `after` (`null`: first) | `app.js` moves each row, in order |
 //! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in |
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
 //!
@@ -76,6 +77,23 @@ fn gone_event(structure: &Structure) -> Option<Bytes> {
     Some(event("gone", &serde_json::json!(ids).to_string()))
 }
 
+/// The rows that changed place, as the data of an event. The page moves each row it has, in this
+/// order, to after the row named: no markup is sent, so a priority change in a queue of 300 costs
+/// the page one row and one move.
+fn place_event(structure: &Structure) -> Option<Bytes> {
+    let Structure::Edit { place, .. } = structure else {
+        return None;
+    };
+    if place.is_empty() {
+        return None;
+    }
+    let steps: Vec<(&str, Option<&str>)> = place
+        .iter()
+        .map(|step| (step.id.as_str(), step.after.as_ref().map(NzoId::as_str)))
+        .collect();
+    Some(event("place", &serde_json::json!(steps).to_string()))
+}
+
 /// What a client that is at frame `last` is sent for `frame`.
 fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
     let mut out = VecDeque::new();
@@ -84,6 +102,7 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
         if let Some(markup) = view::edit(base, &frame.state, &frame.delta.structure) {
             out.push_back(event("queue", &markup));
         }
+        out.extend(place_event(&frame.delta.structure));
         if frame.delta.controls {
             out.push_back(event(
                 "controls",
