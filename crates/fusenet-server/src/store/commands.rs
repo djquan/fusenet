@@ -8,8 +8,8 @@ use fusenet_config::HistoryRetention;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, dupes, history, job, pause,
-    stats, target,
+    Fetch, HistoryPage, HistoryQuery, NewGrab, Scrape, Store, StoreError, dupes, history, job,
+    pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
@@ -298,6 +298,11 @@ impl Store {
     ) -> Result<Vec<Removed>, StoreError> {
         self.sql(move |conn| moves::retain(conn, retention, now))
             .await
+    }
+
+    /// What a scrape of `/metrics` reads, from one transaction.
+    pub async fn scrape(&self) -> Result<Scrape, StoreError> {
+        Ok(Scrape::default())
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

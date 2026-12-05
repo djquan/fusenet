@@ -21,6 +21,7 @@ mod indexers;
 mod job;
 mod lock;
 mod meta;
+mod metrics;
 mod migrate;
 mod moves;
 mod nzb;
@@ -50,6 +51,7 @@ pub use indexers::{
 pub use job::{Added, Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
 pub use meta::MetaKey;
+pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use session::{SessionRow, WarningRow};
