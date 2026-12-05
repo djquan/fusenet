@@ -302,6 +302,35 @@ async fn a_controller_that_outlives_its_job_returns_instead_of_hanging() {
     );
 }
 
+/// A retry or a hold resubmits a job from the task that awaited it, so `wait` returning must
+/// mean the id and the work directory are free. This one rarely fails without the engine's
+/// order, because `submit` parses its NZB on the blocking pool before it claims the id; the
+/// unit test in `src/engine.rs` fails without it every time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_is_submitted_again_the_moment_wait_returns_and_is_never_refused() {
+    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let submit = || {
+        rig.engine
+            .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+    };
+    let mut handle = submit().await.unwrap();
+    for cycle in 0..300 {
+        let control = handle.controller();
+        tokio::spawn(async move { control.cancel().await });
+        let outcome = patiently(handle.wait()).await;
+        assert!(
+            matches!(outcome, Err(JobError::Cancelled)),
+            "{cycle}: {outcome:?}"
+        );
+        handle = match submit().await {
+            Ok(handle) => handle,
+            Err(error) => panic!("submitting again after wait returned, cycle {cycle}: {error}"),
+        };
+    }
+    handle.cancel().await;
+    let _ = patiently(handle.wait()).await;
+}
+
 /// The same post under another job id: a comment changes the NZB's bytes and nothing else.
 fn variant(nzb: &[u8], tag: &str) -> Vec<u8> {
     let mut changed = nzb.to_vec();

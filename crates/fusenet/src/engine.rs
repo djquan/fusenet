@@ -603,7 +603,100 @@ fn physical_cores() -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
+
+    use crate::config::{ServerConfig, TlsMode};
+    use crate::options::PostProcess;
+
     use super::*;
+
+    /// What the job's id was doing the moment its outcome woke whoever waited for it.
+    struct IdWhenWoken {
+        running: Arc<Mutex<HashSet<JobId>>>,
+        id: JobId,
+        woken: AtomicBool,
+        still_claimed: AtomicBool,
+    }
+
+    impl Wake for IdWhenWoken {
+        fn wake(self: Arc<Self>) {
+            let claimed = locked(&self.running).contains(&self.id);
+            self.still_claimed.store(claimed, Ordering::SeqCst);
+            self.woken.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// `wait` returning must mean the job's id is free, which a retry that resubmits at once
+    /// relies on. A submit parses its NZB on the blocking pool before it claims the id, which
+    /// hides an outcome sent while the id is still held; this test wakes the outcome's
+    /// receiver on the thread that sends it, so the order shows.
+    #[tokio::test]
+    async fn the_job_id_is_free_before_the_outcome_wakes_its_waiter() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), vec![7; 500_000])],
+            part_size: 100_000,
+        };
+        let server = TestServer::start(ServerSetup {
+            faults: Faults {
+                slow_bytes_per_sec: Some(1_000_000),
+                ..Faults::default()
+            },
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let root =
+            std::env::temp_dir().join(format!("fusenet-engine-id-free-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let engine = Engine::new(Config::new(vec![setup], root.join("work"))).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let handle = engine
+            .submit(source.nzb("news.test").into_bytes(), options)
+            .await
+            .unwrap();
+
+        let probe = Arc::new(IdWhenWoken {
+            running: Arc::clone(&engine.inner.running),
+            id: handle.id,
+            woken: AtomicBool::new(false),
+            still_claimed: AtomicBool::new(true),
+        });
+        let waker = Waker::from(Arc::clone(&probe));
+        let mut context = Context::from_waker(&waker);
+        let mut outcome = handle.outcome;
+        assert!(
+            Pin::new(&mut outcome).poll(&mut context).is_pending(),
+            "the job ended before the test could wait for it"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while !probe.woken.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the outcome never arrived");
+        assert!(
+            !probe.still_claimed.load(Ordering::SeqCst),
+            "the outcome was sent while the job's id was still claimed"
+        );
+        assert!(matches!(
+            Pin::new(&mut outcome).poll(&mut context),
+            std::task::Poll::Ready(Ok(Ok(_)))
+        ));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_post_pool_has_a_thread_per_core_and_no_more_than_the_logical_cpus() {
