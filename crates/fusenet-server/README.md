@@ -495,7 +495,7 @@ The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_s
 - **Files are synced before `post_input` is committed**, so a row in its server step after a power loss has data that reached the disk, and only directory entries can be missing, which the redo makes. The plan syncs after the commit.
 - **`output_dir`'s parent is synced as well**, in case a category's folder was made for the job.
 - **A queue delete of the active job removes its work directory** with or without `del_files`, because the engine's `cancel()` does. M4's `suspend` can stop a job and keep it.
-- **`OutputExists` re-pick** takes `folder.1`, `folder.2` and so on, the first that is not on the disk, and commits it with `Store::retarget`; the store moves it on if another row has it.
+- **`OutputExists` re-pick** is one call, `Store::retarget` with the target that was refused. The store numbers it past the disk and every other row (`folder.1`, `folder.2`, ...), and only when the engine has no work directory for the content, because a job with one is continuing its own publish into its own folder.
 - **A server step that fails** (a file lost, a rename that would replace one, an I/O error) fails the job `io`, with its folder as `storage`.
 - **The live view** carries what the store does not: stage, bytes, speed. The holds in it come from the same read of the store the dispatcher decided on.
 - **`Engine::work_dir()`** is new: the dispatcher needs the directory the engine was built with to name where a failed job's files are and to tell whether the engine has begun a job.

@@ -18,7 +18,7 @@ use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 
 use fusenet::nzb::Nzb;
-use fusenet::{JobError, JobId, MAX_FOLDER_BYTES, SubmitError};
+use fusenet::{JobError, JobId, SubmitError};
 
 use super::{
     FailKind, Hold, JobRow, NzoId, Outcome, PauseState, Phase, Priority, Progress, QueueState,
@@ -371,18 +371,6 @@ pub fn settle(stopped: &Stopped, before: Progress, bytes_now: u64) -> Settled {
     } else {
         Settled::Keep(progress)
     }
-}
-
-/// The folder `folder` numbered `n`: `folder.n`, with the base cut so that the whole fits the
-/// engine's longest folder name and the engine never cuts the number off.
-pub fn numbered_folder(folder: &str, n: u32) -> String {
-    let suffix = format!(".{n}");
-    let room = MAX_FOLDER_BYTES.saturating_sub(suffix.len());
-    let mut end = folder.len().min(room);
-    while !folder.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}{suffix}", &folder[..end])
 }
 
 /// The article to ask the servers for when they are held: the first segment of the NZB's largest

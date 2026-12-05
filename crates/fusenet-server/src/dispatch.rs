@@ -45,8 +45,8 @@ pub use reconcile::{RunStart, begin_run, current_boot_id};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{
-    Cause, Ended, Failing, Next, Refused, Settled, Stopped, World, next, numbered_folder, on_ended,
-    on_refused, pause_over, paused_in_place, settle,
+    Cause, Ended, Failing, Next, Refused, Settled, Stopped, World, next, on_ended, on_refused,
+    pause_over, paused_in_place, settle,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -417,7 +417,9 @@ impl Actor {
                 Err(error) => {
                     let begun = hold::work_dir_exists(engine, nzb.content).await;
                     match on_refused(&error, begun) {
-                        Refused::Repick => target = self.repick(&row, &target).await?,
+                        Refused::Repick => {
+                            target = self.store.retarget(&row.nzo_id, target).await?;
+                        }
                         Refused::Leave => {
                             self.engine_shut = true;
                             return Ok(());
@@ -438,32 +440,6 @@ impl Actor {
             ),
         };
         self.fail(&row, failing).await
-    }
-
-    /// Takes the next free folder number for a job the engine has done nothing for, and commits
-    /// it before the job is submitted again (V21). The store may move the number on if another job
-    /// has it.
-    async fn repick(&self, row: &JobRow, taken: &Target) -> Result<Target, StoreError> {
-        let mut number = 1;
-        let folder = loop {
-            let candidate = numbered_folder(&taken.folder, number);
-            let path = taken.output_dir.join(&candidate);
-            if !tokio::fs::try_exists(&path).await.unwrap_or(true) {
-                break candidate;
-            }
-            number += 1;
-        };
-        let wanted = Target {
-            output_dir: taken.output_dir.clone(),
-            folder,
-        };
-        self.store.retarget(&row.nzo_id, wanted.clone()).await?;
-        Ok(self
-            .store
-            .job(&row.nzo_id)
-            .await?
-            .and_then(|row| row.nzb().map(|nzb| nzb.target.clone()))
-            .unwrap_or(wanted))
     }
 
     async fn follow(

@@ -13,8 +13,7 @@ use fusenet::{
 };
 use fusenet_server::domain::dispatch::{
     Cause, DISK_FULL_TEXT, Ended, Failing, Next, Refused, STRIKES, Settled, Stopped, Wait, World,
-    due, next, numbered_folder, on_ended, on_refused, pause_over, paused_in_place, probe_article,
-    settle,
+    due, next, on_ended, on_refused, pause_over, paused_in_place, probe_article, settle,
 };
 use fusenet_server::domain::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, PauseState, Phase, PostInput, PostStep,
@@ -799,28 +798,6 @@ fn a_cause_makes_the_hold_with_its_clock() {
             since: now
         }
     );
-}
-
-#[test]
-fn a_folder_is_numbered_by_a_dot_and_the_base_is_cut_so_the_whole_fits_the_engines_limit() {
-    assert_eq!(numbered_folder("Show.S01E01", 1), "Show.S01E01.1");
-    assert_eq!(numbered_folder("Show.S01E01", 12), "Show.S01E01.12");
-    let long = "x".repeat(fusenet::MAX_FOLDER_BYTES);
-    let numbered = numbered_folder(&long, 10);
-    assert_eq!(numbered.len(), fusenet::MAX_FOLDER_BYTES);
-    assert!(numbered.ends_with(".10"));
-    assert_eq!(
-        fusenet::folder_name(&numbered).as_deref(),
-        Some(numbered.as_str())
-    );
-    let wide = "é".repeat(fusenet::MAX_FOLDER_BYTES);
-    let numbered = numbered_folder(&wide, 2);
-    assert!(
-        numbered.len() <= fusenet::MAX_FOLDER_BYTES,
-        "{}",
-        numbered.len()
-    );
-    assert!(numbered.ends_with(".2"));
 }
 
 /// A file's subject and its segments: number, bytes, message id.
