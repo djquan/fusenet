@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -216,20 +217,29 @@ pub fn parse(raw: &[u8]) -> Resp {
     }
 }
 
-/// An address on the loopback that nothing listens on yet, and that no other call of this process
-/// was given. Two servers that are about to start would otherwise be given the same port, because
-/// the system hands one out again as soon as it is released: the one that fails to bind exits, and
-/// its test talks to the other's server, which is gone when the other test ends.
-pub fn free_addr() -> SocketAddr {
-    static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
-    loop {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let mut given = GIVEN.lock().unwrap();
-        if !given.contains(&addr.port()) {
-            given.push(addr.port());
-            return addr;
-        }
+/// A loopback port held for a server from before it starts to the end of the test.
+///
+/// The socket is bound with `SO_REUSEADDR` and never listens. When the system picks a port, for a
+/// bind to port 0 or for a connect, it passes over one in use, so no other socket of any process
+/// is given this one; the server's listener sets `SO_REUSEADDR` too, so it can still bind the port
+/// and listen. A port found by binding port 0 and closing the socket again was free for anyone
+/// until the server bound it, and two servers could end up on one port: one exited with "cannot
+/// listen", and its test talked to the other's server.
+#[must_use]
+pub struct Port {
+    pub addr: SocketAddr,
+    _held: TcpSocket,
+}
+
+pub fn reserve() -> Port {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket
+        .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .unwrap();
+    Port {
+        addr: socket.local_addr().unwrap(),
+        _held: socket,
     }
 }
 
@@ -256,19 +266,25 @@ pub struct Opts {
 pub struct Serve {
     child: Option<Child>,
     pub addr: SocketAddr,
+    /// The reservation of `addr`, for a server [`Self::start`] made. Restarts use it too.
+    _port: Option<Port>,
     pub scratch: Scratch,
     pub config: PathBuf,
-    stdout: Arc<Mutex<Vec<String>>>,
-    stderr: Arc<Mutex<Vec<String>>>,
+    stdout: Lines,
+    stderr: Lines,
+    /// The threads that read `stdout` and `stderr`. A line the child printed is in `stdout` or
+    /// `stderr` only once its thread has read it, which is after the child printed it.
+    readers: Vec<JoinHandle<()>>,
     keys: Mutex<std::collections::HashMap<String, String>>,
     opts: Opts,
 }
 
 impl Serve {
-    /// Starts a server on a free loopback port and waits until it answers `/ping`.
+    /// Starts a server on a [`reserve`]d loopback port and waits until it answers `/ping`.
     pub async fn start(name: &str, opts: Opts) -> Self {
         let scratch = Scratch::new(name);
-        let addr = free_addr();
+        let port = reserve();
+        let addr = port.addr;
         let config = scratch
             .root
             .join(opts.config_at.unwrap_or("conf/config.toml"));
@@ -290,21 +306,25 @@ impl Serve {
             );
         }
         let mut serve = Self::spawn(scratch, addr, config, opts);
+        serve._port = Some(port);
         serve.wait_ready().await;
         serve.remember_keys();
         serve
     }
 
-    /// Starts a server and returns without waiting for it, for a start that is meant to fail.
+    /// Starts a server and returns without waiting for it, for a start that is meant to fail. The
+    /// caller holds the [`Port`] of `addr`, if it has one.
     pub fn spawn(scratch: Scratch, addr: SocketAddr, config: PathBuf, opts: Opts) -> Self {
-        let (child, stdout, stderr) = launch(&scratch, addr, &config, &opts);
+        let (child, stdout, stderr, readers) = launch(&scratch, addr, &config, &opts);
         Self {
             child: Some(child),
             addr,
+            _port: None,
             scratch,
             config,
             stdout,
             stderr,
+            readers,
             keys: Mutex::default(),
             opts,
         }
@@ -318,10 +338,12 @@ impl Serve {
 
     /// Starts the process again on the same data directory and port, after it has exited.
     pub async fn restart(&mut self) {
-        let (child, stdout, stderr) = launch(&self.scratch, self.addr, &self.config, &self.opts);
+        let (child, stdout, stderr, readers) =
+            launch(&self.scratch, self.addr, &self.config, &self.opts);
         self.child = Some(child);
         self.stdout = stdout;
         self.stderr = stderr;
+        self.readers = readers;
         self.wait_ready().await;
         self.remember_keys();
     }
@@ -336,28 +358,39 @@ impl Serve {
         }
     }
 
-    async fn wait_ready(&mut self) {
+    /// Waits until this child says it listens on `addr`, and checks that it answers `/ping`.
+    /// Something else that answers on the port is not this server: a process that learned the
+    /// port number before it was reserved can still bind it, and then this child cannot.
+    pub async fn wait_ready(&mut self) {
+        let listening = format!("fusenet_server::serve: listening listen={}", self.addr);
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                self.read_to_end();
                 panic!(
-                    "fusenet serve exited with {status} before it answered\nstdout:\n{}\nstderr:\n{}",
+                    "fusenet serve exited with {status} before it listened\nstdout:\n{}\nstderr:\n{}",
                     self.stdout_text(),
                     self.stderr_text()
                 );
             }
-            if tokio::net::TcpStream::connect(self.addr).await.is_ok()
-                && self.get("/ping").await.status == 200
+            if self
+                .stderr
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|line| line.ends_with(&listening))
             {
-                return;
+                break;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(30),
-                "fusenet serve did not answer in 30 s\nstderr:\n{}",
+                "fusenet serve did not listen in 30 s\nstderr:\n{}",
                 self.stderr_text()
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let ping = self.get("/ping").await;
+        assert_eq!(ping.status, 200, "{}", ping.text());
     }
 
     pub fn pid(&self) -> u32 {
@@ -370,10 +403,14 @@ impl Serve {
         self.config.parent().unwrap().to_owned()
     }
 
+    /// What the reader thread has taken in so far: all of it once [`Self::exit_status`] has
+    /// returned, but maybe not the latest line while the child runs. [`Self::stdout_line`] waits
+    /// for a line.
     pub fn stdout_text(&self) -> String {
         self.stdout.lock().unwrap().join("\n")
     }
 
+    /// As [`Self::stdout_text`], for stderr.
     pub fn stderr_text(&self) -> String {
         self.stderr.lock().unwrap().join("\n")
     }
@@ -385,22 +422,33 @@ impl Serve {
 
     /// The setup token the server printed, waiting for it if needed.
     pub async fn token(&self) -> String {
+        self.stdout_line("the setup token", |line| {
+            line.strip_prefix("fusenet: setup token: ")
+                .map(str::to_owned)
+        })
+        .await
+    }
+
+    /// The first line on stdout that `pick` takes, waiting for the reader thread to deliver it.
+    pub async fn stdout_line<T>(&self, what: &str, pick: impl Fn(&str) -> Option<T>) -> T {
         let started = Instant::now();
         loop {
-            if let Some(token) = self
-                .stdout
-                .lock()
-                .unwrap()
-                .iter()
-                .find_map(|line| line.strip_prefix("fusenet: setup token: "))
-            {
-                return token.to_owned();
+            if let Some(found) = self.stdout.lock().unwrap().iter().find_map(|l| pick(l)) {
+                return found;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(10),
-                "no setup token on stdout"
+                "no {what} on stdout:\n{}",
+                self.stdout_text()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits for the reader threads to take in everything the exited child printed.
+    fn read_to_end(&mut self) {
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
         }
     }
 
@@ -459,6 +507,7 @@ impl Serve {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                self.read_to_end();
                 return status;
             }
             assert!(
@@ -515,7 +564,7 @@ fn launch(
     addr: SocketAddr,
     config: &Path,
     opts: &Opts,
-) -> (Child, Lines, Lines) {
+) -> (Child, Lines, Lines, Vec<JoinHandle<()>>) {
     let mut command = Command::new(fusenet_binary());
     command.arg("serve");
     if !opts.no_config_flag {
@@ -535,20 +584,20 @@ fn launch(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
-    let stdout = collect(child.stdout.take().unwrap());
-    let stderr = collect(child.stderr.take().unwrap());
-    (child, stdout, stderr)
+    let (stdout, out_reader) = collect(child.stdout.take().unwrap());
+    let (stderr, err_reader) = collect(child.stderr.take().unwrap());
+    (child, stdout, stderr, vec![out_reader, err_reader])
 }
 
-fn collect(stream: impl std::io::Read + Send + 'static) -> Arc<Mutex<Vec<String>>> {
-    let lines = Arc::new(Mutex::new(Vec::new()));
+fn collect(stream: impl std::io::Read + Send + 'static) -> (Lines, JoinHandle<()>) {
+    let lines = Lines::default();
     let sink = Arc::clone(&lines);
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         for line in BufReader::new(stream).lines().map_while(Result::ok) {
             sink.lock().unwrap().push(line);
         }
     });
-    lines
+    (lines, reader)
 }
 
 pub fn set_mode(path: &Path, mode: u32) {
