@@ -262,9 +262,11 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let (_, slot) = stack.find(&big).await.unwrap();
+    // None of its articles exists, so by now it may have failed and be in history, which has no
+    // labels: that is a job that is not held, and the same one.
+    let (list, slot) = stack.find(&big).await.unwrap();
     assert!(
-        !Stack::labels(&slot).iter().any(|l| l.starts_with("HELD:")),
+        list == "history" || !Stack::labels(&slot).iter().any(|l| l.starts_with("HELD:")),
         "{slot:?}"
     );
     assert_eq!(slot.get("nzo_id").str(), big, "under the same id");
