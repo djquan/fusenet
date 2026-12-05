@@ -214,6 +214,13 @@ pub enum JobError {
         /// Where the partial files are.
         work_dir: PathBuf,
     },
+    /// The caller suspended the job. The work directory stays, and submitting the same NZB
+    /// and options again continues from what it holds.
+    #[error("the job was suspended; running it again resumes it from {}", work_dir.display())]
+    Suspended {
+        /// Where the partial files are.
+        work_dir: PathBuf,
+    },
     /// A bug: the engine broke one of its own invariants.
     #[error("internal error: {0}")]
     Internal(String),
@@ -394,6 +401,8 @@ pub enum FailureKind {
     Cancelled,
     /// The engine shut down while the job ran ([`JobError::Interrupted`]).
     Interrupted,
+    /// The caller suspended the job ([`JobError::Suspended`]).
+    Suspended,
     /// A bug: the engine broke one of its own invariants ([`JobError::Internal`]).
     Internal,
 }
@@ -416,6 +425,7 @@ impl FailureKind {
             Self::Io => "io",
             Self::Cancelled => "cancelled",
             Self::Interrupted => "interrupted",
+            Self::Suspended => "suspended",
             Self::Internal => "internal",
         }
     }
@@ -500,6 +510,7 @@ impl JobError {
             Self::ExtractFailed { .. } => FailureKind::ExtractFailed,
             Self::Cancelled => FailureKind::Cancelled,
             Self::Interrupted { .. } => FailureKind::Interrupted,
+            Self::Suspended { .. } => FailureKind::Suspended,
             Self::Internal(_) => FailureKind::Internal,
         }
     }
@@ -515,14 +526,18 @@ impl JobError {
     }
 
     /// Whether running the job again may succeed with nothing changed but the world: the servers
-    /// come back, the disk gets room, or the engine runs again after a shutdown. True for
-    /// [`FailureKind::ServerFailure`], [`FailureKind::DiskFull`] and [`FailureKind::Interrupted`].
+    /// come back, the disk gets room, or the engine runs again after a shutdown or a suspend.
+    /// True for [`FailureKind::ServerFailure`], [`FailureKind::DiskFull`],
+    /// [`FailureKind::Interrupted`] and [`FailureKind::Suspended`].
     ///
     /// This says whether a retry could work. It does not say what a caller should do about it.
     pub fn is_transient(&self) -> bool {
         matches!(
             self.kind(),
-            FailureKind::ServerFailure | FailureKind::DiskFull | FailureKind::Interrupted
+            FailureKind::ServerFailure
+                | FailureKind::DiskFull
+                | FailureKind::Interrupted
+                | FailureKind::Suspended
         )
     }
 

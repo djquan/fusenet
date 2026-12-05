@@ -33,6 +33,10 @@ pub struct Progress {
     /// How far verification, repair or extraction has come, from 0 to 1. `None` outside those
     /// stages.
     pub stage_fraction: Option<f32>,
+    /// True while the job is queued, downloading or paused in its first download, and false from
+    /// the moment that download is over: through post-processing and any recovery volumes it
+    /// fetches, which also show as [`Downloading`](JobState::Downloading).
+    pub first_pass: bool,
 }
 
 impl Progress {
@@ -47,6 +51,7 @@ impl Progress {
             segments_missing: 0,
             connections_active: 0,
             stage_fraction: None,
+            first_pass: true,
         }
     }
 }

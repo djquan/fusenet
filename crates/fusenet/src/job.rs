@@ -83,6 +83,11 @@ impl JobHandle {
         self.control.cancel().await;
     }
 
+    /// Stops the job and keeps its work directory. See [`JobControl::suspend`].
+    pub async fn suspend(&self) -> Suspension {
+        self.control.suspend().await
+    }
+
     /// Waits for the job to end.
     pub async fn wait(self) -> Result<JobReport, JobError> {
         self.outcome.await.unwrap_or_else(|_| {
@@ -99,11 +104,39 @@ impl JobHandle {
 #[derive(Debug, Clone)]
 pub struct JobControl {
     inbox: mpsc::Sender<Inbound>,
+    /// How the job's task ended, once it has: `None` while it runs.
+    ended: watch::Receiver<Option<Suspension>>,
+}
+
+/// What [`JobControl::suspend`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Suspension {
+    /// The job stopped, and [`JobHandle::wait`] returns [`JobError::Suspended`].
+    Suspended,
+    /// The job ended another way before the suspend took hold: it completed (a suspend that
+    /// reaches a job while it publishes waits for the publish), failed, or was cancelled or
+    /// interrupted. [`JobHandle::wait`] says how.
+    Ended,
+}
+
+impl Suspension {
+    /// The answer a suspend gets from a job that ended with `outcome`.
+    pub(crate) fn of<T>(outcome: &Result<T, JobError>) -> Self {
+        if matches!(outcome, Err(JobError::Suspended { .. })) {
+            Self::Suspended
+        } else {
+            Self::Ended
+        }
+    }
 }
 
 impl JobControl {
-    pub(crate) fn new(inbox: mpsc::Sender<Inbound>) -> Self {
-        Self { inbox }
+    pub(crate) fn new(
+        inbox: mpsc::Sender<Inbound>,
+        ended: watch::Receiver<Option<Suspension>>,
+    ) -> Self {
+        Self { inbox, ended }
     }
 
     /// Stops handing out articles. The fetches under way finish, and a connection that is
@@ -125,6 +158,28 @@ impl JobControl {
     /// the last file is in place changes nothing, and the job completes.
     pub async fn cancel(&self) {
         self.send(Control::Cancel).await;
+    }
+
+    /// Stops the job as [`Engine::shutdown`](crate::Engine::shutdown) does and keeps its work
+    /// directory, so submitting the same NZB and options again continues it, unpaused. A queued,
+    /// paused or downloading job stops at once and its connections are closed without waiting
+    /// for the articles in flight, which the next run fetches again. Verifying, repairing and
+    /// unpacking stop at their next checkpoint, and what they did is done again by the next run.
+    /// A job that is moving its files into the output directory finishes the move.
+    ///
+    /// Returns once the job's task has ended: the engine's slot, the job id, the work
+    /// directory's lock, the connections and the threads are all free, so the next job, or the
+    /// same one, can be submitted at once. Every suspend of one job gets the same answer, and it
+    /// agrees with [`JobHandle::wait`]: [`Suspension::Suspended`] exactly when `wait` returns
+    /// [`JobError::Suspended`].
+    pub async fn suspend(&self) -> Suspension {
+        // A job that is over no longer reads its inbox; the answer comes from its task either way.
+        let _ = self.inbox.send(Inbound::Control(Control::Suspend)).await;
+        let mut ended = self.ended.clone();
+        match ended.wait_for(Option::is_some).await {
+            Ok(answer) => (*answer).unwrap_or(Suspension::Ended),
+            Err(_) => Suspension::Ended,
+        }
     }
 
     async fn send(&self, make: fn(oneshot::Sender<()>) -> Control) {

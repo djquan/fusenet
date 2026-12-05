@@ -57,7 +57,7 @@ pub use events::{
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
-pub use job::{EventReceiver, JobControl, JobHandle};
+pub use job::{EventReceiver, JobControl, JobHandle, Suspension};
 pub use names::{MAX_FOLDER_BYTES, folder_name};
 pub use options::{JobOptions, PostProcess};
 pub use report::{

@@ -17,7 +17,7 @@ use crate::connection::failure_from;
 use crate::error::{DiscardError, SubmitError};
 use crate::events::{JobEvent, JobWarning, Progress, ServerFailure};
 use crate::ids::{JobId, ServerId};
-use crate::job::{JobControl, JobHandle};
+use crate::job::{JobControl, JobHandle, Suspension};
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
 use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
@@ -294,13 +294,14 @@ impl Engine {
         }
         let work = job.work.clone();
         let (outcome_tx, outcome) = oneshot::channel();
+        let (ended_tx, ended) = watch::channel(None);
         let handle = JobHandle {
             id: job.id,
             name: job.name.clone(),
             progress: progress_rx,
             first_events: Mutex::new(Some(first_events)),
             events: events.downgrade(),
-            control: JobControl::new(inbox_tx.clone()),
+            control: JobControl::new(inbox_tx.clone(), ended),
             outcome,
         };
         let resources = Resources {
@@ -335,11 +336,15 @@ impl Engine {
         }
         while tasks.try_join_next().is_some() {}
         tasks.spawn(async move {
+            // The scheduler is gone when `run` returns, and with it the slot, the journal's lock,
+            // the connections and the threads.
             let result = scheduler.run().await;
-            // The id goes before the outcome, so whoever `wait` returns to can submit the job
-            // again at once.
+            // The id goes before anyone hears the job ended, so whoever `wait` or `suspend`
+            // returns to can submit the job again at once.
             drop(guard);
+            let answer = Suspension::of(&result);
             let _ = outcome_tx.send(result);
+            ended_tx.send_replace(Some(answer));
         });
         Ok(handle)
     }
@@ -568,6 +573,7 @@ fn finished_earlier(
     let bytes = files.iter().map(|file| file.size).sum();
     let mut progress = Progress::new(JobState::Completed, bytes, 0);
     progress.bytes_done = bytes;
+    progress.first_pass = false;
     let (_, progress) = watch::channel(progress);
     let (events, first_events) = broadcast::channel(1);
     let _ = events.send(JobEvent::StateChanged {
@@ -575,7 +581,8 @@ fn finished_earlier(
         to: JobState::Completed,
     });
     let (control, _) = mpsc::channel(1);
-    let control = JobControl::new(control);
+    let (_, ended) = watch::channel(Some(Suspension::Ended));
+    let control = JobControl::new(control, ended);
     let (outcome_tx, outcome) = oneshot::channel();
     let _ = outcome_tx.send(Ok(JobReport {
         id,

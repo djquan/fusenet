@@ -99,6 +99,9 @@ pub(crate) enum Control {
     Pause(oneshot::Sender<()>),
     Resume(oneshot::Sender<()>),
     Cancel(oneshot::Sender<()>),
+    /// Stop as a shutdown does and keep the work directory. Nobody is answered here: the job's
+    /// task tells every [`JobControl`](crate::JobControl) how the job ended once it has.
+    Suspend,
 }
 
 /// Everything the scheduler hears.

@@ -121,6 +121,7 @@ enum Stop {
     Failed(JobError),
     Cancelled,
     Interrupted,
+    Suspended,
 }
 
 impl From<BadMove> for Stop {
@@ -271,6 +272,12 @@ pub(crate) struct Scheduler {
     heard_seen: u64,
     /// The caller cancelled while the job was closing, which `complete` then honours.
     cancel_requested: bool,
+    /// The caller suspended while the job post-processed, which stops it at the next
+    /// checkpoint. One that comes once post-processing is over is too late: the job publishes.
+    suspend_requested: bool,
+    /// The job has not finished its first download yet: what it fetches is what it was given,
+    /// not recovery volumes post-processing asked for.
+    first_pass: bool,
     journal: Journal,
     /// Files whose records from an earlier run are void.
     journal_lost: Vec<FileIndex>,
@@ -387,6 +394,8 @@ impl Scheduler {
             heard: Arc::new(AtomicU64::new(0)),
             heard_seen: 0,
             cancel_requested: false,
+            suspend_requested: false,
+            first_pass: true,
             journal,
             journal_lost: Vec::new(),
             resumed: 0,
@@ -501,6 +510,7 @@ impl Scheduler {
                         paused = false;
                         let _ = ack.send(());
                     }
+                    Some(Inbound::Control(Control::Suspend)) => return Err(Stop::Suspended),
                     Some(_) => {}
                     None => return Err(internal("the job's inbox closed")),
                 },
@@ -706,6 +716,7 @@ impl Scheduler {
                 let _ = ack.send(());
                 return Err(Stop::Cancelled);
             }
+            Control::Suspend => return Err(Stop::Suspended),
         }
         Ok(())
     }
@@ -906,6 +917,7 @@ impl Scheduler {
             segments_missing: counters.segments_missing,
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
             stage_fraction: self.stage_fraction,
+            first_pass: self.first_pass,
         };
         self.progress.send_replace(snapshot);
     }

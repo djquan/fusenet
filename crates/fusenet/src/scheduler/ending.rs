@@ -6,6 +6,7 @@ impl Scheduler {
     /// The download is done: verify, repair and unpack what it brought, publish the results, and
     /// say goodbye.
     pub(super) async fn complete(mut self) -> Result<JobReport, JobError> {
+        self.first_pass = false;
         let done = match self.post_process().await {
             Ok(done) => done,
             Err(stop) => return self.stop(stop).await,
@@ -169,6 +170,13 @@ impl Scheduler {
                     work_dir: self.job.work.root.clone(),
                 })
             }
+            Stop::Suspended => {
+                self.keep_for_resume(false).await;
+                self.settle(JobState::Cancelled);
+                Err(JobError::Suspended {
+                    work_dir: self.job.work.root.clone(),
+                })
+            }
             Stop::Failed(error) => {
                 self.keep_for_resume(true).await;
                 self.settle(JobState::Failed);
@@ -266,14 +274,15 @@ impl Scheduler {
 
     /// Reads a message that arrives while the job is closing down. An article a writer reports
     /// whole still reaches the journal, and one that landed crowded does not, as while the job
-    /// runs. The caller still gets its answers: a cancel is remembered for the end of whatever
-    /// is under way.
+    /// runs. The caller still gets its answers: a cancel or a suspend is remembered for the end
+    /// of whatever is under way.
     pub(super) fn note_while_closing(&mut self, message: Option<Inbound>) {
         match message {
             Some(Inbound::Control(Control::Cancel(ack))) => {
                 let _ = ack.send(());
                 self.cancel_requested = true;
             }
+            Some(Inbound::Control(Control::Suspend)) => self.suspend_requested = true,
             Some(Inbound::Control(Control::Pause(ack) | Control::Resume(ack))) => {
                 let _ = ack.send(());
             }
