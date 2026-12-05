@@ -7,6 +7,7 @@ pub mod add;
 pub mod admin;
 pub mod app;
 pub mod backup;
+pub mod browse;
 pub mod config_edit;
 pub mod config_writer;
 pub mod dispatch;

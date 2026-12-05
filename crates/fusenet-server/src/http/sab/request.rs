@@ -1,6 +1,7 @@
 //! The typed request: which mode a caller asked for, with its parameters read once.
 
 use super::act::{self, Action};
+use super::browse::Browse;
 use super::edit::{self, JobEdit};
 use super::error::SabError;
 use super::history::HistoryRequest;
@@ -83,6 +84,8 @@ pub enum SabRequest {
     Stop(Stop),
     /// `showlog`.
     ShowLog,
+    /// `browse`.
+    Browse(Browse),
     /// `config` `purge_log_files`.
     PurgeLogs,
     /// A mode no feature stands behind, which answers as 4.5.4 does with the feature empty.
@@ -129,6 +132,7 @@ impl SabRequest {
             },
             "config" => Self::of_config(params),
             "showlog" => Self::ShowLog,
+            "browse" => Self::Browse(Browse::parse(params)),
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "set_config_default" => Self::config_edited(set_config::of_default(params)),

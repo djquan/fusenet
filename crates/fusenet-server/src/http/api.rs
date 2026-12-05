@@ -92,6 +92,7 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::Stop(stop) => process::stop(call, stop),
         Need::ShowLog => process::show_log(call).await,
         Need::PurgeLogs => process::purge_logs(call).await,
+        Need::Browse(request) => process::browse(&request).await,
     }
 }
 

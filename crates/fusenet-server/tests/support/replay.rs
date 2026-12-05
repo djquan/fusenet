@@ -194,14 +194,15 @@ pub const REPLAYED_M9: &[&str] = &[
     "warnings",
 ];
 
-/// The recorded requests that M11 builds so far, the Tier 3 modes of the plan's table, which no
-/// surveyed client uses: `set_config_default`, the refusal and the rotation of
+/// The recorded requests that M11 builds, the Tier 3 modes of the plan's table, which no surveyed
+/// client uses: `browse`, `set_config_default`, the refusal and the rotation of
 /// `config&name=set_apikey` and the old key after it, `eval_sort`, `gc_stats`, `qstatus`,
-/// `rss_now`, `showlog_head`, `shutdown` and `watched_now`. They need a dispatcher and a settings file, so only
-/// the running binary replays them (`fusenet-cli/tests/sab_conformance_m11.rs`). A lane that
-/// builds the answer of a recording in [`NOT_YET`] moves its name here, in the same commit as its
-/// scenario in that file.
+/// `rss_now`, `showlog_head`, `shutdown` and `watched_now`. They need a dispatcher, a settings
+/// file and a folder, so only the running binary replays them
+/// (`fusenet-cli/tests/sab_conformance_m11.rs`). A lane that builds the answer of a recording in
+/// [`NOT_YET`] moves its name here, in the same commit as its scenario in that file.
 pub const REPLAYED_M11: &[&str] = &[
+    "browse",
     "config_set_apikey_refused",
     "config_set_apikey_rotates",
     "eval_sort",
@@ -215,9 +216,10 @@ pub const REPLAYED_M11: &[&str] = &[
     "watched_now",
 ];
 
-/// The recordings that M11 owns and no lane has built: `browse`. The list says what is left, and it
-/// is empty when M11 is done. A name is in this list or in a `REPLAYED*` one, never in both.
-pub const NOT_YET: &[&str] = &["browse"];
+/// The recordings that M11 owns and no lane has built. It is empty: the twelve are in
+/// [`REPLAYED_M11`]. A recording that a later change to the plan adds to M11 waits here until its
+/// mode is built, and a name is in this list or in a `REPLAYED*` one, never in both.
+pub const NOT_YET: &[&str] = &[];
 
 /// Every list of recordings: each fixture is in exactly one, with the name of the list.
 pub const LISTS: [(&str, &[&str]); 7] = [

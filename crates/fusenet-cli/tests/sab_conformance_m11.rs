@@ -45,6 +45,10 @@ const ROTATION: [&str; 3] = [
 /// The recording that ends the process, which is asked of a server of its own, last.
 const SHUTDOWN: &str = "shutdown";
 
+/// The folder `browse` was recorded on, `/tmp/sabrun/dl` with two folders in it. The replay makes
+/// one like it in the scratch folder of the server and asks about that.
+const RECORDED_FOLDER: &str = "/tmp/sabrun/dl";
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_purpose_through_the_binary()
  {
@@ -66,11 +70,21 @@ async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_pu
         .filter(|(fixture, _)| fixture.name != SHUTDOWN)
         .partition(|(fixture, _)| ROTATION.contains(&fixture.name.as_str()));
     let mut answers = BTreeMap::new();
-    for (fixture, request) in rest {
+    for (fixture, mut request) in rest {
         // The state a recording needs goes here, from its name, before its request is sent.
         // `set_config_default` asks for a key that 4.5.4 does not have, so it needs none, and the
-        // others need nothing of the server's.
+        // others need nothing of the server's. `browse` needs the folder it was recorded on, with
+        // the two folders that the recording lists in it.
         let swaps = Swaps::default();
+        if fixture.name == "browse" {
+            let folder = serve.scratch.root.join("sabrun/dl");
+            for sub in ["complete", "incomplete"] {
+                std::fs::create_dir_all(folder.join(sub)).unwrap();
+            }
+            request.target = request
+                .target
+                .replace(RECORDED_FOLDER, folder.to_str().unwrap());
+        }
         answers.insert(
             fixture.name.clone(),
             answer_with(&serve, &swaps, &request).await,

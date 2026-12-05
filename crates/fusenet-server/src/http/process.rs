@@ -1,11 +1,13 @@
-//! The modes of the SABnzbd API that act on the process itself: its stop, and its log. A restart
-//! is the same stop with the exit code that asks a supervisor to start the process again.
+//! The modes of the SABnzbd API that act on the process itself and the machine it runs on: its
+//! stop, its log and the folders it can see. A restart is the same stop with the exit code that
+//! asks a supervisor to start the process again.
 
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
 use super::api::Call;
+use super::sab::browse::Browse;
 use super::sab::showlog::{self, Parts};
 use super::sab::{SabAnswer, Stop, act};
 
@@ -74,6 +76,31 @@ pub(super) async fn purge_logs(call: &Call<'_>) -> SabAnswer {
         }
         Err(error) => {
             tracing::warn!(%error, "the purge of the log files did not finish");
+            SabAnswer::internal_error()
+        }
+    }
+}
+
+/// `browse`: the names in a folder of the machine, any folder, and nothing else of what is there.
+/// Only the full key reaches it, which already reads every key and password of the settings
+/// through `get_config`, and what it learns here is names and whether each is a folder. The
+/// folder picker that 4.5.4's interface is would be no use if it stopped at the folders the server
+/// uses, since the folder a person picks is one it does not use yet. `local_roots` governs the
+/// files `addlocalfile` may read, and `browse` reads none. The listing runs off the runtime's
+/// threads, and what it holds is the 5,000 entries of the answer, however many are in the folder.
+pub(super) async fn browse(request: &Browse) -> SabAnswer {
+    let name = request.listed().to_owned();
+    let options = request.options;
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from);
+    let listed =
+        tokio::task::spawn_blocking(move || crate::browse::list(home.as_deref(), &name, options))
+            .await;
+    match listed {
+        Ok(listing) => request.answer(&listing),
+        Err(error) => {
+            tracing::warn!(%error, "browse did not finish");
             SabAnswer::internal_error()
         }
     }

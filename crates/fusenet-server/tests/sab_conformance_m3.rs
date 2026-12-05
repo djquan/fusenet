@@ -415,7 +415,8 @@ impl Rig {
                 | Need::CreateBackup
                 | Need::Stop(_)
                 | Need::ShowLog
-                | Need::PurgeLogs => panic!("not an M3 fixture"),
+                | Need::PurgeLogs
+                | Need::Browse(_) => panic!("not an M3 fixture"),
             },
         };
         let answer = answer.formatted(&SabParams::new(&params));

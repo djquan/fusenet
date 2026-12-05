@@ -103,7 +103,7 @@ const M11: [&str; 12] = [
 ];
 
 #[test]
-fn every_recording_is_in_one_list_and_the_ones_no_lane_has_built_are_named() {
+fn every_recording_is_in_exactly_one_list() {
     let recorded: BTreeSet<String> = fixtures::load_all()
         .unwrap()
         .into_iter()
@@ -129,17 +129,18 @@ fn every_recording_is_in_one_list_and_the_ones_no_lane_has_built_are_named() {
 }
 
 #[test]
-fn what_m11_owns_is_built_or_waiting_and_nothing_else_waits() {
-    let ours: BTreeSet<&str> = replay::REPLAYED_M11
-        .iter()
-        .chain(replay::NOT_YET)
-        .copied()
-        .collect();
+fn all_twelve_recordings_m11_owns_are_replayed_and_none_waits() {
+    assert!(
+        replay::NOT_YET.is_empty(),
+        "built by no lane: {:?}",
+        replay::NOT_YET
+    );
+    let ours: BTreeSet<&str> = replay::REPLAYED_M11.iter().copied().collect();
     assert_eq!(ours, BTreeSet::from(M11));
     assert_eq!(
-        replay::REPLAYED_M11.len() + replay::NOT_YET.len(),
+        replay::REPLAYED_M11.len(),
         M11.len(),
-        "a recording of M11 is in both lists"
+        "a recording of M11 is listed twice"
     );
 }
 

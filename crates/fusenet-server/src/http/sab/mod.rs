@@ -10,7 +10,7 @@
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
 //!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
-//!                                              RotateKey  TestServer  CreateBackup  Stop  ShowLog  PurgeLogs
+//!                                              RotateKey  TestServer  CreateBackup  Stop  ShowLog  PurgeLogs  Browse
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -24,13 +24,14 @@
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
 //! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], the answer of
-//! [`set_config`], [`keys::rotated`], [`server_test`], [`backup`] or [`showlog`]. Then
+//! [`set_config`], [`keys::rotated`], [`server_test`], [`backup`], [`showlog`] or [`browse`]. Then
 //! [`SabAnswer::formatted`] writes it as the request asked, which is JSON as it is built or, for
 //! `output=xml`, the XML of it, whatever mode made it.
 
 pub mod act;
 pub mod add;
 pub mod backup;
+pub mod browse;
 pub mod config;
 pub mod edit;
 pub mod files;
@@ -157,6 +158,8 @@ pub enum Need {
     ShowLog,
     /// `config` `purge_log_files`: the log emptied and what rolled over removed.
     PurgeLogs,
+    /// `browse`: the folders of the machine, which the caller lists.
+    Browse(browse::Browse),
 }
 
 /// What a request comes to once its key is checked.
@@ -224,6 +227,7 @@ pub fn plan(
         SabRequest::Stop(stop) => return need(Need::Stop(stop)),
         SabRequest::ShowLog => return need(Need::ShowLog),
         SabRequest::PurgeLogs => return need(Need::PurgeLogs),
+        SabRequest::Browse(browse) => return need(Need::Browse(browse)),
         SabRequest::Inert(inert) => inert.answer(),
     })
 }
