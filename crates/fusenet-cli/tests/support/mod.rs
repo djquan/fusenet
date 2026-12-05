@@ -9,6 +9,7 @@ pub mod fleet;
 pub mod indexers;
 pub mod json;
 pub mod origin;
+pub mod prowlarr;
 pub mod sab;
 pub mod serve;
 pub mod stack;
