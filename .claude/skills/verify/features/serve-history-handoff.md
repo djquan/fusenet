@@ -22,5 +22,5 @@ Preconditions: `FIXTURE=dod3-obfuscated-rar .claude/skills/verify/scripts/launch
 ## Gotchas
 
 - A poll every 100 ms sees `Downloading` and then `Completed`: the server's own steps (verify, unpack, move, sync) end within milliseconds on this fixture, so the journey does not see `Verifying`, `Extracting` or `Moving`. It asserts the set it sees is within Sonarr's sixteen, not that it sees them.
-- A history delete of a row that is still in post-processing cannot be driven from outside: the window is milliseconds, in `Verifying`, `Repairing`, `Extracting` or a server step. `crates/fusenet-server/tests/dispatch_rule.rs` holds the rule for it (its row of HP1's M3 table), and `dispatch.rs` the deletes that can be driven.
+- A history delete of a row that is still in post-processing cannot be driven from outside: the window is milliseconds, in `Verifying`, `Repairing`, `Extracting` or a server step. `crates/fusenet-server/tests/dispatch.rs` holds the rule for it (its row of HP1's M3 table), and `dispatch.rs` the deletes that can be driven.
 - `Completed` is checked at the poll that shows it, not before: a `Completed` over an unfinished folder fails the `shh-completed` hash check.
