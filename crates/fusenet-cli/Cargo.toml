@@ -29,6 +29,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 flate2.workspace = true
 fs4.workspace = true
+fusenet-newznab.workspace = true
 fusenet-testserver.workspace = true
 quick-xml.workspace = true
 rusqlite.workspace = true

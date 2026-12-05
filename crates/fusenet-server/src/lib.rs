@@ -11,6 +11,7 @@ pub mod dispatch;
 pub mod domain;
 mod follow;
 pub mod http;
+pub mod indexers;
 pub mod live;
 pub mod logging;
 pub mod outbound;
