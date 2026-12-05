@@ -1,6 +1,6 @@
-# Engine spikes S1 (suspend) and S7 (outage hold)
+# Spikes S1 (suspend), S7 (outage hold), S2 (shape comparator) and S3 (dispatch table)
 
-This file records the two engine spikes that [the web server plan](plan.md) ran in M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use its results.
+This file records the spikes that [the web server plan](plan.md) ran before building. S1 and S7 are the two engine spikes of M0. The plan's [HP1](plan.md#hp1-a-one-job-engine-under-a-live-queue), [HP20](plan.md#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them), [Engine API changes](plan.md#engine-api-changes) and [M0](plan.md#m0-engine-groundwork-and-crate-free-spikes) use their results. S2 and S3 are the two correctness spikes of [M1](plan.md#m1-spikes-that-need-the-new-crates), which links the crates the operator signed off. [HP6](plan.md#hp6-the-api-path-collision), [HP8](plan.md#hp8-auth-first-run-and-exposure), [URL dispatch](plan.md#url-dispatch) and [Testing strategy](plan.md#testing-strategy-and-the-conformance-harness) use theirs.
 
 Spike code is throwaway, on the local branch `spike-engine` (commits `0fabcd4`, `7899724` and `cc102f3` on base `b4dd295`, never pushed). Every number below was measured on the development machine (Ryzen, 24 threads, NVMe, `/tmp` on tmpfs) against `fusenet-testserver` in the same process, with `nice -n 10`. Labels: **measured** (printed by a run cited here), **read** (seen in code), **inferred**.
 
@@ -291,3 +291,167 @@ Tests the real change needs (`crates/fusenet/tests/failover.rs` or a new `outage
 - `every_outage_resumes_without_refetching_once_the_server_is_back`.
 - `check_article_tells_delivered_missing_and_failing_apart` (healthy, `430`, auth refused, mid-body drop, blackhole with a short read-idle).
 - Server side (M3): three queued jobs against an auth-refusing server, then against a mid-body-dropping one: all stay queued with their `nzo_id`s, history stays empty, and all complete once the faults clear (review F1 change 4, extended to the second shape).
+
+## S2. Shape comparator
+
+The spike code for S2 and S3 is in `spikes/m1/` on the local branch `spike-m1` (commit `12acee5` on base `8e2fa79`, never pushed). It is its own Cargo project, excluded from the workspace like `fuzz/`. Numbers below are **measured** on the development machine (Ryzen AI 9 HX 370, 24 threads, loopback sockets, `CARGO_BUILD_JOBS=4`, dev profile at `opt-level = 2`) unless labelled **read** or **inferred**. Crates: axum 0.8.9, hyper 1.13.0, hyper-util 0.1.21, multer 3.1.0, serde_urlencoded 0.7.1, futures-util 0.3.34, with quick-xml 0.42.0, serde_json and toml from the workspace.
+
+```sh
+cd spikes/m1
+export CARGO_BUILD_JOBS=4
+cargo test --test s2_shape -- --nocapture
+cargo test --test s3_routes --test s3_body --test s3_memory -- --nocapture --test-threads=1
+```
+
+### Question
+
+Does a comparator that reads the status, the `Content-Type` and a type tree of the body tell fusenet's answers from SABnzbd 4.5.4's well enough for the fixture replay to mean something? It must raise no false alarm on a recorded answer, and miss no type flip, no dropped key and no emptied list.
+
+### What was built (`shape.rs`, `mutate.rs`, `fixtures.rs`, about 950 lines with their unit tests)
+
+- A response is a status, a `Content-Type` and a body. The content type is compared after lower-casing and trimming around `;` and `=`, so `application/json;charset=UTF-8` and `application/json; charset=utf-8` match.
+- The body is compared by the media type of the expected side: `application/json` as a type tree, `text/xml` as an element-name tree, `text/html` and `text/plain` as exact text (trimmed), anything else not at all. Clients match on the text bodies: Medusa looks for `API Key Required`.
+- The JSON type tree is a union type. A node holds the set of JSON types seen there, the members of every object merged into it, and for arrays the union of every element. Values are never read. An empty expected list says nothing about its elements, so a fuller actual list passes; an empty actual list against an expected list with elements fails (`EmptyList`).
+- `Mode::Exact` wants every key on both sides. `Mode::Subset` is `get_config*`: every key of the actual response must be in the fixture, and the fixture may have more.
+- The XML tree is the element names, with repeated siblings of one name merged. Strict both ways.
+- `shutdown.body` is a note, not a body ([fixtures README](../../fixtures/sabnzbd-api/README.md)), so only its status and content type are compared.
+- `mutate.rs` makes every single mutation of a JSON document: at each node, a flip to each of the five other JSON types; at each non-empty list, an emptied list; at each object, each member removed, and one member added. Each mutant is serialised and compared through the same path a live response takes.
+- `facts()` describes a document a second way: the set of (path, type) pairs, with list elements collapsed. A mutant whose facts equal the original's does not change the shape, so no comparator can see it. The test asserts that the comparator and `facts()` agree on every mutant.
+
+### Numbers
+
+| Check | Result |
+| --- | --- |
+| Fixtures | 150: 133 JSON, 8 XML, 8 `text/html`, 1 `application/x-download` (`showlog_head`, compared by status and type only) |
+| Self-compare | **150 of 150** pass |
+| JSON fixtures mutated | 132 (not `shutdown`), 3,995 nodes |
+| Single type flips generated | 19,975 (five per node) |
+| Flips that change the shape, and were caught | **19,953 of 19,953** |
+| Flips that do not change the shape | 22 (below) |
+| Member removed | 1,982 of 1,982 that change the shape caught; 1,560 more leave the shape alone because a sibling list element still has the member |
+| Member added | 373 of 373 caught |
+| List emptied | 102 of 102 that change the shape caught; 78 more leave the shape alone because another list at the same path still has elements |
+| Comparator against the `facts()` oracle | no disagreement over all 24,070 mutants, the 1,660 that change nothing included (the comparator raises no mismatch on them) |
+| Sabotage check | with the comparator edited to ignore a type mismatch, `every_single_type_flip_is_caught` fails |
+| `queue_empty` against `queue_with_jobs` | fails with `EmptyList` at `$.queue.slots[]`, as the plan asks |
+| Pairs of different fixtures with equal shapes | 1,903 of 22,350 ordered pairs (many endpoints answer `{"status":true}`); a report, not a criterion |
+| Run time | the whole of `s2_shape` takes 4 s |
+
+The 22 flips that change nothing are on fields that already hold two types in the fixture: `queue_with_jobs` `queue.slots[].priority` is a string in ten slots and an int in the Grabbing slot (10 flips of a string slot to a number), and `history_after_retry`, `history_after_run` and `history_last_update_unchanged` have `slots[].url` and `slots[].duplicate_key` as `string|null` across slots (12). Flipping one slot to a type another slot already has leaves the union as it was.
+
+### Verdict against the plan's S2 criteria
+
+| Criterion as written | Result | Corrected criterion |
+| --- | --- | --- |
+| Self-compare passes 150 of 150 | **Passes**, 150 of 150 | Same |
+| Every mutation is caught | **Passes**: 19,953 of 19,953 that change the shape tree. 22 flips (0.11 %) cannot be seen by a union type tree | Every mutation that changes the type tree is caught. A field that holds two types in a fixture is compared as that union: fusenet must send both, or list a deviation. The Grabbing slot's int `priority` is one |
+| A response with an empty list where the fixture's list is non-empty fails | **Passes** per path (102 of 102) | Per path, not per instance: the plan's "an empty list cannot pass for any list" ([S-A10](reviews/build-security.md)) holds for the union at a path. A scenario that fills one of three slots' `labels` passes when the other two stay empty. Say so in [SABnzbd fixture replay](plan.md#sabnzbd-fixture-replay), and make the scenarios fill every slot |
+
+**S2 passes. Fix nothing before API work.**
+
+### What the comparator does not see
+
+- **Int against float.** JSON has one number type and the comparator follows it. 4 values in the fixtures have a fraction (`get_config` and `get_config_full`: `100.2` and `0.005`, 872 integers elsewhere). A Go client that decodes into `int` rejects `1.0`. Contract tests cover the fields that matter.
+- **Format.** `timeleft`, `percentage` and the size strings are strings of the right type with any text. The plan already puts them in contract tests ([SABnzbd fixture replay](plan.md#sabnzbd-fixture-replay)).
+- **Lists of mixed types.** None of the 252 lists in the fixtures holds elements of more than one JSON type, so the union rule is exact for them. Mixed fields exist only as object members (above).
+- **XML.** Strict in both directions, so an empty `<nzo_ids></nzo_ids>` fixture rejects a response with items. The plan lists the XML fixtures as deviations until M11.
+
+## S3. Dispatch table
+
+### Question
+
+Does an axum router built from the 15-row table, the `/api` body rule and `url_base` send every real request to the right family? Does the body rule keep an unauthenticated caller from making the server read much? The plan's M1 asks for three things: every fixture request and every client request corpus entry reaches the expected handler family with and without a base; Prowlarr's empty POST and Mylar's form body reach SABnzbd; and a 50 MiB unauthenticated multipart body is refused after 64 KiB.
+
+### What was built (`routes.rs`, `body.rs`, `serve.rs`, `curl.rs`, `corpus.rs`, `rawhttp.rs`, about 1,500 lines with unit tests, and about 1,500 lines of tests under `tests/`)
+
+- **Router.** All 15 rows from `routes.rs`, one handler per family, answering `x-route` and `x-row`. `url_base` is `merge(table)` plus `nest(base, table)`, so a prefixed path matches its own route first (a static segment beats `/{id}`) and an unprefixed path is accepted. `validate_url_base` refuses the plan's reserved names and numbers.
+- **Body rule.** `body.rs` follows the plan's five steps. A urlencoded body is read to 64 KiB. A multipart body is parsed with multer field by field. Before a valid key, a file part is refused with 403 (`API Key Required`, or `API Key Incorrect` if a key was seen and was wrong), and each non-file field is capped at 64 KiB. Query parameters come first, then the urlencoded body, then multipart fields, and the first value wins. A body with no `Content-Type`, an unknown one, or `multipart/form-data` with no boundary has no parameters, and the handler never reads it. At most 4 bodies from callers with no valid key are read at once; a fifth waits (300 ms in the test) and gets 503. A valid key can be a query `apikey`, `X-Api-Key`, `Authorization: Bearer`, or an earlier body field.
+- **Server.** `serve.rs` is a hyper `http1` accept loop with a socket wrapper that counts the bytes the process reads. Every test uses a real TCP connection and sends exact bytes (`rawhttp.rs`). No mock.
+- **Requests.** `curl.rs` reads a fixture's `*.request.txt` and writes the HTTP request curl sent: method, path and query, `-F` fields and file parts (an NZB stand-in for the files the capture host had), `--data` and `--data-urlencode` bodies, `-H` and `-r`. All 150 lines parse. The recorded lines lost their shell quoting, so the parser reads the last quoted word as the URL and lets a `-F` value run over spaces to the next option.
+- **Corpus.** `client-requests/<entry>.toml`: method, path, headers in order, body bytes, the expected family and row, and a citation with the client, repository, commit, file, line range, the research doc line it came from, and a `read` or `inferred` label. 19 entries: the 8 rows of the plan's table (10 entries, because the Newznab caps row is three paths: Sonarr `addfile`, Prowlarr `addurl`, Mylar `addurl`, Homarr's Prowlarr test, Homepage, caps against `/3/api`, `/newznab/api` and `/api`, the RSS sync, the download link) and 9 more (the same shapes under `/sabnzbd`, the NZB key, the download link with no key, NZBHydra2 `addfile` and `addurl`, Headphones `nzbfile`, and two more Prowlarr API calls from Homarr and Homepage). The sources were fetched on 2026-12-04 and the lines read in the file at the commit each entry names. 16 are `read`; 3 are `inferred` because the wire format comes from a library (OkHttp, Spring, requests) and not from the client's repository. A test checks that every `research` reference names a real line of a file in this repository.
+
+### Numbers: routing
+
+| Check | Result |
+| --- | --- |
+| Rows pinned in order | 59 requests (every row, the order-sensitive neighbours, and 8 that match no row) times 3 setups = **177 of 177** as expected |
+| Fixture requests | **450 of 450** (150 fixtures x 3 setups) reach the SABnzbd family: 447 row 1, and `err_no_mode` three times at row 4 |
+| Fixture requests with a file part | 15 fixtures upload; each is read, 1 file part, bytes counted |
+| Corpus entries | **57 of 57** (19 entries x 3 setups) reach the expected family and row |
+| Prowlarr's empty POST | POST, query only, `Content-Length: 0`, no `Content-Type`: row 1 SABnzbd, `mode=addurl` read |
+| Mylar's form body | POST `/api`, key and `mode` only in a urlencoded body: row 1, `mode=addurl`, key read |
+| Row 4 answer | the router's `{"status":false,"error":"not implemented"}` passes the S2 comparator against `err_no_mode` |
+
+The three setups are: no base; base `/fusenet` with the prefix on the path; base `/fusenet` with the prefix stripped, as behind a proxy. A base of two segments (`/a/b`) also routes.
+
+### Numbers: the body rule
+
+All cases below send 50 MiB (a loopback socket takes about 2.5 MiB into its buffers before the server refuses, so "client pushed" is not a measure of the server). "To a parser" is body bytes a parser saw. "Read from socket" is bytes the process read, request head included. Rule under test: the plan's, plus a 64 KiB total before a valid key (see Findings).
+
+| 50 MiB body | Answer | To a parser | Read from socket (default hyper) | Read from socket (`max_buf_size` 16 KiB) |
+| --- | --- | --- | --- | --- |
+| Multipart, file part first, no key | 403 | 8,026 | 24,576 | 24,576 |
+| Multipart, file part after a wrong key | 403 | 8,013 | 24,576 | 24,576 |
+| Multipart, one 50 MiB text field | 413 | 57,178 | 98,470 | 90,112 |
+| Multipart, 100-byte fields | 413 | 57,178 | 98,470 | 90,112 |
+| Multipart, a part header with no end | 413 | 57,178 | 112,806 | 90,112 |
+| Urlencoded, `Content-Length` 50 MiB | 413 | 0 | 24,576 | n/a |
+| Urlencoded, chunked, no length | 413 | 65,536 | 112,790 | n/a |
+| Unknown `Content-Type` | handler answers | 0 | 24,576 | n/a |
+| Control: multipart, file part, valid key in the query | 200 | 52,428,800 | 52,429,006 | n/a |
+
+- The worst case read from a socket is 112,806 bytes, 0.2 % of the body. hyper stops reading after the refusal whether or not the answer says `Connection: close` (a 413 without it reads 98,470).
+- The control proves the counters see a long read: a keyed 50 MiB file part streams through whole, and the process's peak resident set rises from 4,268 KiB to 5,796 KiB, so multer does not buffer a file part.
+- A file part over its cap is refused: a 2 MiB part against a 1 MiB cap gets 413.
+
+**The plan's rule as written is not bounded.** It caps each non-file field and the key-less file part, and nothing caps the whole:
+
+| 20 MiB body, key-less, per-field caps only | Read |
+| --- | --- |
+| 100-byte fields | 20,971,686 bytes: all of it |
+| A part header with no end (50 MiB) | read to the end, and multer holds it: peak RSS 56,700 KiB, against 5,800 KiB with the total cap |
+
+Four such callers at once (the plan's slot count) would hold about 4 x 50 MiB (**inferred**: four times the measured peak). A 64 KiB total on everything read before a valid key, framing included, stops all four shapes at 8 KiB to 113 KiB read (table above). The cost to a legitimate caller is none: a key that arrives in a field arrives in the first bytes, and the budget lifts when it is valid.
+
+### Numbers: the slots and the key
+
+| Case | Result |
+| --- | --- |
+| 4 callers stall mid urlencoded body; a fifth sends a key-less form body | waits 302 ms (limit set to 300) then **503** |
+| A request with the key in the query, while the 4 are stalled | 200, takes no slot |
+| A body-less `GET /api?mode=version` while the 4 are stalled | 200, takes no slot |
+| One of the 4 finishes | the next key-less body is read |
+| 4 callers whose key arrived in a first field, stalled inside a file part | hold no slot: a fifth key-less body gets 200 |
+| File part after `apikey` field, `X-Api-Key`, `Authorization: Bearer`, query key | read (200) |
+| File part before the `apikey` field | 403 `API Key Required` |
+| Query `apikey=wrong` and a right key in a later field | 403: the first value wins |
+| Wrong `X-Api-Key` and a right query key | 200: any valid credential opens the body |
+| `mode` in query, urlencoded body and multipart, repeated | the query's wins; then the body's; then the first field's |
+| `POST /api`, `Content-Type: application/json`, `{"mode":"queue"}` | no parameters: row 3 (Prowlarr meta) |
+| `POST /api`, urlencoded `output=json`, no query | row 4 (SABnzbd "not implemented") |
+
+### Verdict against the plan's S3 criteria
+
+| Criterion as written | Result | Corrected criterion |
+| --- | --- | --- |
+| Every request reaches the expected handler family, with and without a base | **Passes**: 450 of 450 fixture requests and 57 of 57 corpus requests, in three setups; 177 of 177 table requests | Same, with the three setups named |
+| Prowlarr's empty POST and Mylar's form body reach SABnzbd | **Passes** | Same |
+| A 50 MiB unauthenticated multipart body is refused after 64 KiB | **Passes with the total cap, fails without it.** With the cap: 8 KiB to 57 KiB of body reaches a parser and at most 113 KiB is read from the socket, in every shape. Without it: a body of small fields or one endless part header is read whole, and the header case is held in memory | A body with no valid key is refused after at most 64 KiB reaches a parser, whatever its shape (file part first, one field, many fields, an endless header, urlencoded with or without a length). The process reads at most 128 KiB from the socket, because hyper reads ahead |
+
+**S3 passes once the plan adds a total cap before the key.** The changes the plan needs follow.
+
+### Findings: what the plan got wrong, and the change
+
+1. **The body rule needs a total cap before the key.** [URL dispatch](plan.md#url-dispatch) step 2 caps each non-file field at 64 KiB and refuses a file part. It does not cap the sum, and multer buffers a part header without limit. Change step 2 to say: before a valid key has been seen, the whole body read is capped at 64 KiB in total, framing included, and the cap is lifted when a valid key is seen; each non-file field stays capped at 64 KiB after the key too, and file parts share the 100 MiB cap. The spike's meter is a stream wrapper whose limit the key check raises (`metered` in `body.rs`, 18 lines). Replace the proof sentence in [HP6](plan.md#hp6-the-api-path-collision) with the shapes above.
+2. **Name the refusal statuses.** The plan gives 403 for a file part and 503 for the fifth body, and nothing for a cap. The spike answers 413. The plan should say 413 for a field, urlencoded body, file part or total over its cap.
+3. **Row 3 and step 4 disagree.** The row says "either an `X-Api-Key` header or an empty query"; step 4 says "elif nothing at all" over the merged set. They differ for a urlencoded body with a parameter and no query. The spike follows step 4, so that request is row 4. Change the row to "no parameters in the merged set". No client sends this, so nothing in the corpus depends on it.
+4. **The reserved bases miss every first segment of a UI row.** The plan lists `/api`, `/sabnzbd`, `/newznab`, `/native`, `/static`, `/ping`, `/metrics`, `/setup` and numbers. A base of `/login`, `/queue`, `/history`, `/search`, `/indexers`, `/settings` or `/system` passes that list, and then axum **panics building the router** ("Overlapping method route" or a route conflict). `/logout` builds but would make `GET /logout` the base root. Of the plan's own names, six also refuse to build (`/api`, `/sabnzbd`, `/newznab`, `/ping`, `/metrics`, `/setup`), and `/native` and `/static` build. Add `login`, `logout`, `queue`, `history`, `search`, `indexers`, `settings` and `system` to the reserved list, and derive the list from the table in `routes.rs` so a new row cannot forget it.
+5. **Three routes need their trailing-slash form written down.** `nest` serves the base root as `/fusenet` only, so `GET /fusenet/` is a 404 unless the router adds `{base}/` (the URL people type). `/api/v1/{*rest}` needs at least one character, so `/api/v1/` is a 404 unless it has its own route; so does `/native/v1/`. The spike adds all three. Add them to `routes.rs`'s pinned rows. Other trailing slashes (`/queue/`) stay 404, as the plan lists.
+6. **A wrong method is a 405, not another row.** `PUT /api`, `POST /newznab/api` and `POST /3/api` answer 405. The plan lists GET for rows 5 to 7 and says nothing more. Keep 405 and say so.
+7. **A slot holder can starve form-body clients (inferred).** Mylar's `addurl` has no key in the query, so it needs one of the 4 slots, and 4 slow key-less bodies make it wait and then 503 for as long as they last. The per-address connection cap and the idle timeout in [HP8](plan.md#hp8-auth-first-run-and-exposure) bound how long, and the slots never block a request that has its key in the query. Add a test that holds 4 slots and checks Sonarr's `addfile` still passes. The spike's test does this with a keyed urlencoded request.
+8. **Dependency sign-off: axum's `form`, `query` and `multipart` features are not used.** S3 built with axum features `http1` and `tokio` only. The body rule parses urlencoded with `serde_urlencoded` and multipart with `multer`, both direct dependencies. The sign-off row can drop `form`, `query` and `multipart` (and `json`, until a handler returns `axum::Json`), and say that `serde_urlencoded` and `multer` are direct dependencies.
+9. **`url_base` and the `/sabnzbd` prefix compose.** `/fusenet/sabnzbd/api` reaches row 1 in all three setups (fixture `version_sabnzbd_prefix` and two corpus entries). Nothing to change.
+
+### What M2 can lift
+
+`shape.rs`, `mutate.rs`, `fixtures.rs`, `curl.rs`, `rawhttp.rs`, `corpus.rs` and `client-requests/*.toml` lift as they are into `crates/fusenet-server/tests/` (`corpus_dir()` points at `tests/client-requests`; the fixtures path `../../fixtures/sabnzbd-api` is the same depth). `body.rs` is the body rule to build on. `routes.rs` is the table skeleton, `pick_row` and `validate_url_base`; its handlers return a family and are not the real ones. `tests/s2_shape.rs`, `s3_routes.rs`, `s3_body.rs` and `s3_memory.rs` adapt to the real router.
