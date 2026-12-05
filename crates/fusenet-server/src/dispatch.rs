@@ -45,7 +45,7 @@ use tokio::time::Instant;
 
 pub use crate::domain::dispatch::Files;
 use handle::Command;
-pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules};
+pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ServerLabel};
 pub use reconcile::{RunStart, begin_run, current_boot_id};
 pub use timing::Timing;
 

@@ -152,7 +152,13 @@ pub const REPLAYED_M5: &[&str] = &[
     "config_speedlimit_abs",
     "config_speedlimit_clear",
     "config_speedlimit_pct",
+    "server_stats",
 ];
+
+/// The day the `server_stats` recording was made, and the one server it had. A replay makes its
+/// own server `RECORDED_SERVER` and says its own day to [`judge_m5`].
+pub const RECORDED_DAY: &str = "2026-12-04";
+pub const RECORDED_SERVER: &str = "unreachable.invalid";
 
 /// The actions of `queue` and of `history` that are not list views.
 const QUEUE_ACTIONS: &[&str] = &[
@@ -248,7 +254,8 @@ fn is_m5(fixture: &Fixture, request: &CurlRequest) -> bool {
     if fixture.name.starts_with("err_") {
         return false;
     }
-    mode == "config" && ["speedlimit", "set_pause"].contains(&name.as_str())
+    mode == "server_stats"
+        || (mode == "config" && ["speedlimit", "set_pause"].contains(&name.as_str()))
 }
 
 /// The recorded requests that M5 builds, each with its recording.
@@ -447,9 +454,18 @@ pub fn judge_actions(answers: &BTreeMap<String, Response>) -> Report {
     judge_set(answers, selected_actions(), REPLAYED_ACTIONS)
 }
 
-/// As [`judge`], for the fixtures M5 builds.
-pub fn judge_m5(answers: &BTreeMap<String, Response>) -> Report {
-    judge_set(answers, selected_m5(), REPLAYED_M5)
+/// As [`judge`], for the fixtures M5 builds. `today` is the UTC day the run's answers are of: the
+/// recording's day, which is a key of the `server_stats` answer, is read as that day.
+pub fn judge_m5(answers: &BTreeMap<String, Response>, today: &str) -> Report {
+    let fixtures = selected_m5()
+        .into_iter()
+        .map(|(mut fixture, request)| {
+            let body = String::from_utf8_lossy(&fixture.response.body).replace(RECORDED_DAY, today);
+            fixture.response.body = body.into_bytes();
+            (fixture, request)
+        })
+        .collect();
+    judge_set(answers, fixtures, REPLAYED_M5)
 }
 
 fn judge_set(

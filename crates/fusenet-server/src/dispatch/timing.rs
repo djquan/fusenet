@@ -16,6 +16,8 @@ pub struct Timing {
     /// How often the disk watchdog looks at the free space of the work and complete disks, which
     /// is also how often a disk hold is checked for room.
     pub disk_recheck: Duration,
+    /// How often a job's follower writes what the servers sent since it last did to `server_day`.
+    pub stats_flush: Duration,
     /// How often the live snapshot is sent to its subscribers.
     pub broadcast: Duration,
     /// When a job of a higher priority takes the slot from the one that downloads.
@@ -31,6 +33,7 @@ impl Default for Timing {
             probes: [30, 60, 120, 300, 600].map(Duration::from_secs).to_vec(),
             busy_retry: Duration::from_secs(30),
             disk_recheck: Duration::from_secs(5),
+            stats_flush: Duration::from_secs(5),
             broadcast: Duration::from_secs(1),
             preemption: Preemption::default(),
         }
@@ -46,6 +49,7 @@ impl Timing {
             probes: vec![Duration::from_secs(1)],
             busy_retry: Duration::from_secs(1),
             disk_recheck: Duration::from_millis(200),
+            stats_flush: Duration::from_millis(200),
             broadcast: Duration::from_millis(100),
             preemption: Preemption {
                 after: Duration::ZERO,

@@ -26,6 +26,7 @@ mod nzb;
 mod pause;
 mod readers;
 mod session;
+mod stats;
 mod target;
 #[cfg(test)]
 pub(crate) mod testing;

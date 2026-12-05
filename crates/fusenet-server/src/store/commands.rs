@@ -6,8 +6,10 @@
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause, target,
+    Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause, stats,
+    target,
 };
+use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
     Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PauseState, PhaseKind,
     PostInput, Priority, Progress, Target, Timestamp,
@@ -249,6 +251,26 @@ impl Store {
     /// The disk watchdog pauses downloading or lifts its pause, and says the new state.
     pub async fn set_disk_pause(&self, on: bool) -> Result<PauseState, StoreError> {
         self.sql(move |conn| pause::change(conn, |state| state.set_disk(on)))
+            .await
+    }
+
+    /// Adds what each server sent in one run to its row of `server_day`, for the day each count
+    /// names. A run's share is added, never compared with what is there: the engine counts each
+    /// run from zero.
+    pub async fn add_server_days(&self, counts: Vec<DayCount>) -> Result<(), StoreError> {
+        self.sql(move |conn| stats::add(conn, &counts)).await
+    }
+
+    /// Every row of `server_day`, oldest day first.
+    pub async fn server_days(&self) -> Result<Vec<DayCount>, StoreError> {
+        self.inner.readers.read(stats::days).await
+    }
+
+    /// The bytes all servers sent, for all time and for this month, week and day.
+    pub async fn server_sums(&self, calendar: Calendar) -> Result<Sums, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| stats::sums(conn, &calendar))
             .await
     }
 }

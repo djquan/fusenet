@@ -40,10 +40,15 @@ use support::{PASSWORD, USER, files_source};
 /// What the recording's session had, so that every list that is not empty in a recording is not
 /// empty here: one news server, a category besides the default, and a warning.
 async fn start(news: &TestServer, downloads: &str) -> Serve {
+    start_named(news, downloads, "news").await
+}
+
+/// As [`start`], with the news server named `name`.
+async fn start_named(news: &TestServer, downloads: &str, name: &str) -> Serve {
     let config = format!(
         "work_dir = \"~/dl/incomplete\"\n\n[web]\nlisten = \"{{listen}}\"\n\n\
          [downloads]\ncomplete_dir = \"~/dl/complete\"\n{downloads}\n\
-         [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
+         [[server]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
          username = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
         news.addr().port()
     );
@@ -474,10 +479,17 @@ async fn every_m5_fixture_matches_its_recording_or_deviates_on_purpose_through_t
     })
     .await
     .unwrap();
-    let serve = start(&news, "bandwidth_max = \"1MB/s\"\n").await;
+    let serve = start_named(
+        &news,
+        "bandwidth_max = \"1MB/s\"\n",
+        replay::RECORDED_SERVER,
+    )
+    .await;
     let mut answers = BTreeMap::new();
     for (fixture, request) in replay::selected_m5() {
         answers.insert(fixture.name.clone(), answer(&serve, &request).await);
     }
-    replay::judge_m5(&answers).assert_clean("through the binary, M5");
+    let today =
+        fusenet_server::domain::stats::Calendar::of(fusenet_server::domain::Timestamp::now()).today;
+    replay::judge_m5(&answers, &today).assert_clean("through the binary, M5");
 }

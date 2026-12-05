@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
-use fusenet_server::dispatch::{Dispatcher, DownloadRules, Inputs, Rules, Timing, begin_run};
+use fusenet_server::dispatch::{
+    Dispatcher, DownloadRules, Inputs, Rules, ServerLabel, Timing, begin_run,
+};
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{DataDirLock, NewJob, Store};
@@ -17,6 +19,9 @@ use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, Tes
 use sha2::{Digest, Sha256};
 
 use crate::common::{TempDir, new_job, nzo};
+
+/// The name the one news server of a rig is counted under.
+pub const SERVER: &str = "news";
 
 pub const USER: &str = "tester";
 pub const PASSWORD: &str = "correct horse battery staple";
@@ -215,6 +220,11 @@ impl Rig {
             complete_dir: complete.clone(),
             permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
             download_free: setup.download_free,
+            servers: vec![ServerLabel {
+                host: "127.0.0.1".into(),
+                port: server.addr().port(),
+                name: SERVER.into(),
+            }],
         }));
         let dispatcher = Self::dispatcher(&store, &slot, &rules, &setup).await;
         Self {
