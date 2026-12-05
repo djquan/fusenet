@@ -1,0 +1,430 @@
+//! The crash points of HP2 that the dispatcher owns, against real processes. A child process runs
+//! the dispatcher on a real engine and a real NNTP server with `FUSENET_CRASH_AT` naming a point,
+//! and aborts there. The parent reads the state on disk the plan's table says, starts a second
+//! child, and asserts the end state: the job is `Completed` under the same `nzo_id`, its files
+//! match the post, and history has one row.
+//!
+//! Run with `cargo test -p fusenet-server --features crash-points --test dispatch_crash`. Without
+//! the feature the file is empty.
+
+#![cfg(feature = "crash-points")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+mod dispatch_kit;
+
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::Duration;
+
+use common::{TempDir, nzo, rerun_as_child};
+use dispatch_kit::*;
+use fusenet_server::dispatch::Files;
+use fusenet_server::domain::{JobRow, Outcome, Phase, PostInput, QueueState, Rename};
+use fusenet_server::store::{DataDirLock, MetaKey, Removal, Store};
+use fusenet_testserver::Faults;
+
+const ENTRY: &str = "crash_child";
+const DATA: &str = "FUSENET_TEST_CHILD_DATA";
+const PLACES: &str = "FUSENET_TEST_CHILD_PLACES";
+const SCENARIO: &str = "FUSENET_TEST_SCENARIO";
+const BOOT: &str = "FUSENET_TEST_BOOT";
+const FIRST: &str = "FUSENET_TEST_FIRST";
+
+const SIGABRT: i32 = 6;
+
+fn setup(scenario: &str, boot: &'static str, first: bool) -> Setup {
+    match scenario {
+        "power" => Setup {
+            part_size: 20_000,
+            faults: if first {
+                Faults {
+                    slow_bytes_per_sec: Some(20_000),
+                    ..Faults::default()
+                }
+            } else {
+                Faults::default()
+            },
+            boot,
+            ..Setup::new(&[("a.bin", 400_000)])
+        },
+        _ => Setup {
+            boot,
+            ..Setup::new(&[("a.bin", 200_000)])
+        },
+    }
+}
+
+/// The two renames of a job in its server step: the first is made, the second is the crash's.
+fn renames(folder: &Path) -> PostInput {
+    PostInput {
+        files: vec![folder.join("one.bin"), folder.join("two.bin")],
+        renames: vec![
+            Rename {
+                from: folder.join("one.bin"),
+                to: folder.join("first.bin"),
+            },
+            Rename {
+                from: folder.join("two.bin"),
+                to: folder.join("second.bin"),
+            },
+        ],
+    }
+}
+
+/// The process that dies, or finishes. A plain `cargo test` runs it with no environment and it
+/// returns.
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_child() {
+    let Some(data) = std::env::var_os(DATA) else {
+        return;
+    };
+    let places = std::env::var_os(PLACES).unwrap();
+    let scenario = std::env::var(SCENARIO).unwrap();
+    let boot: &'static str = Box::leak(std::env::var(BOOT).unwrap().into_boxed_str());
+    let first = std::env::var_os(FIRST).is_some();
+    let (data, places) = (
+        TempDir::adopt(PathBuf::from(data)),
+        Places::at(PathBuf::from(places)),
+    );
+    let setup = setup(&scenario, boot, first);
+    if scenario == "moving" && first {
+        let store = crafted_store(&data);
+        let folder = places.path().join("complete/tv/Job.1");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("one.bin"), b"one").unwrap();
+        std::fs::write(folder.join("two.bin"), b"two").unwrap();
+        moving(
+            &store,
+            &places,
+            &source(&setup.files, setup.part_size),
+            renames,
+        )
+        .await;
+        store.shutdown().await.unwrap();
+    }
+    let rig = Rig::open(data, places, setup).await;
+    match scenario.as_str() {
+        "job" | "power" | "moving" => {
+            if first && scenario != "moving" {
+                rig.add(1, 0).await;
+            }
+            if scenario == "power" && first {
+                rig.eventually("the job has fetched something", async || {
+                    rig.dispatcher
+                        .board()
+                        .view()
+                        .job(&nzo(1))
+                        .is_some_and(|job| job.bytes_done > 0)
+                })
+                .await;
+                tokio::time::sleep(Duration::from_millis(1_200)).await;
+                std::process::abort();
+            }
+            rig.completed(&nzo(1)).await;
+        }
+        "delete" if first => {
+            rig.add(1, 0).await;
+            rig.completed(&nzo(1)).await;
+            rig.dispatcher
+                .delete_history(vec![nzo(1)], Removal::Delete, Files::Delete)
+                .await
+                .unwrap();
+        }
+        "delete" => {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        other => panic!("{other}"),
+    }
+    println!("done");
+    std::process::exit(0);
+}
+
+struct Scene {
+    data: TempDir,
+    places: Places,
+}
+
+impl Scene {
+    fn new(name: &str) -> Self {
+        Self {
+            data: TempDir::new(name),
+            places: Places::new(),
+        }
+    }
+
+    fn child(&self, scenario: &str, boot: &str, first: bool, crash: Option<&str>) -> Output {
+        let mut command = rerun_as_child(ENTRY);
+        command
+            .env(DATA, self.data.path())
+            .env(PLACES, self.places.path())
+            .env(SCENARIO, scenario)
+            .env(BOOT, boot)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        if first {
+            command.env(FIRST, "1");
+        }
+        if let Some(point) = crash {
+            command.env("FUSENET_CRASH_AT", point);
+        }
+        command.output().unwrap()
+    }
+
+    fn store(&self) -> Store {
+        Store::open(DataDirLock::acquire(self.data.path()).unwrap()).unwrap()
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.places.path().join("complete/tv/Job.1")
+    }
+
+    fn work_dirs(&self) -> usize {
+        std::fs::read_dir(self.places.path().join("work")).map_or(0, Iterator::count)
+    }
+}
+
+fn died_at(output: &Output, point: &str) {
+    assert_eq!(
+        output.status.signal(),
+        Some(SIGABRT),
+        "{point}: the child should abort there, and said {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("done"),
+        "{point}: it got past the point"
+    );
+}
+
+fn lived(output: &Output, what: &str) {
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("done"),
+        "{what}: {:?} {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+async fn row_of(scene: &Scene) -> Option<JobRow> {
+    let store = scene.store();
+    let row = store.job(&nzo(1)).await.unwrap();
+    store.shutdown().await.unwrap();
+    row
+}
+
+fn active_with_no_step(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Active { post: None },
+            ..
+        }
+    )
+}
+
+fn in_server_step(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Active { post: Some(_) },
+            ..
+        }
+    )
+}
+
+fn completed(row: &JobRow) -> bool {
+    matches!(row.phase, Phase::Finished(Outcome::Completed { .. }))
+}
+
+/// A job that crashes at `point` and ends `Completed` under the same id: the state the crash left,
+/// by `left`, and the end state, which is the same for every point.
+async fn survives(point: &str, left: impl FnOnce(&Scene, &JobRow)) {
+    let scene = Scene::new(point);
+    died_at(&scene.child("job", "boot-1", true, Some(point)), point);
+    let row = row_of(&scene)
+        .await
+        .unwrap_or_else(|| panic!("{point}: the row is there"));
+    left(&scene, &row);
+    lived(&scene.child("job", "boot-1", false, None), point);
+    let row = row_of(&scene).await.unwrap();
+    assert_eq!(row.nzo_id, nzo(1), "{point}: the same id");
+    assert!(completed(&row), "{point}: {row:?}");
+    let Phase::Finished(Outcome::Completed { storage, .. }) = &row.phase else {
+        panic!();
+    };
+    assert_eq!(storage, &scene.folder(), "{point}");
+    let all = source(&[("a.bin", 200_000)], 50_000);
+    let bytes = std::fs::read(scene.folder().join("a.bin")).unwrap();
+    assert_eq!(sha256(&bytes), all.expected_sha256(0).unwrap(), "{point}");
+    assert_eq!(
+        scene.work_dirs(),
+        0,
+        "{point}: the engine's record is dropped"
+    );
+    let store = scene.store();
+    assert_eq!(
+        store.history(Default::default()).await.unwrap().total,
+        1,
+        "{point}"
+    );
+    assert!(store.queue(0, 10).await.unwrap().is_empty(), "{point}");
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_crash_after_the_first_submit_commit_leaves_an_active_row_the_start_runs() {
+    survives("after_first_submit_commit", |scene, row| {
+        assert!(active_with_no_step(row));
+        assert_eq!(scene.work_dirs(), 0, "nothing was submitted");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_in_the_engines_post_processing_leaves_an_active_row_with_its_files_the_start_resumes()
+ {
+    survives("mid_post", |scene, row| {
+        assert!(active_with_no_step(row));
+        assert_eq!(scene.work_dirs(), 1);
+        assert!(!scene.folder().exists());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_in_the_engines_publish_leaves_a_half_filled_folder_the_start_continues_into() {
+    survives("mid_publish", |scene, row| {
+        assert!(active_with_no_step(row));
+        assert_eq!(scene.work_dirs(), 1);
+        assert!(scene.folder().is_dir());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_after_wait_ok_leaves_a_full_folder_and_the_engines_record_so_the_start_finds_the_job_finished()
+ {
+    survives("after_wait_ok", |scene, row| {
+        assert!(active_with_no_step(row));
+        assert!(scene.folder().join("a.bin").is_file());
+        assert_eq!(
+            scene.work_dirs(),
+            1,
+            "the engine keeps its record until it is acknowledged"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_after_the_post_step_commit_leaves_a_row_in_its_server_step_the_start_finishes() {
+    survives("after_post_step_commit", |scene, row| {
+        assert!(in_server_step(row));
+        assert_eq!(scene.work_dirs(), 1, "not acknowledged yet");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_after_the_acknowledge_leaves_a_row_in_its_server_step_the_start_finishes() {
+    survives("after_acknowledge", |scene, row| {
+        assert!(in_server_step(row));
+        assert_eq!(scene.work_dirs(), 0, "acknowledged");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_before_the_outcome_commit_leaves_a_synced_folder_and_a_row_in_its_server_step() {
+    survives("before_outcome_commit", |scene, row| {
+        assert!(in_server_step(row));
+        assert!(scene.folder().join("a.bin").is_file());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_after_the_completed_commit_leaves_a_completed_row_and_the_start_changes_nothing() {
+    survives("after_complete_commit", |scene, row| {
+        assert!(completed(row));
+        assert!(scene.folder().join("a.bin").is_file());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_crash_between_two_renames_leaves_one_made_and_the_start_makes_the_other() {
+    let scene = Scene::new("mid_rename");
+    died_at(
+        &scene.child("moving", "boot-1", true, Some("mid_rename")),
+        "mid_rename",
+    );
+    let folder = scene.folder();
+    assert!(folder.join("first.bin").exists() && !folder.join("one.bin").exists());
+    assert!(folder.join("two.bin").exists() && !folder.join("second.bin").exists());
+    assert!(in_server_step(&row_of(&scene).await.unwrap()));
+    lived(&scene.child("moving", "boot-1", false, None), "mid_rename");
+    assert!(completed(&row_of(&scene).await.unwrap()));
+    assert_eq!(std::fs::read(folder.join("first.bin")).unwrap(), b"one");
+    assert_eq!(std::fs::read(folder.join("second.bin")).unwrap(), b"two");
+    assert!(!folder.join("two.bin").exists());
+}
+
+#[tokio::test]
+async fn a_crash_after_the_row_of_a_delete_is_gone_leaves_a_folder_nothing_points_at() {
+    let scene = Scene::new("mid_delete");
+    died_at(
+        &scene.child("delete", "boot-1", true, Some("mid_delete")),
+        "mid_delete",
+    );
+    assert!(row_of(&scene).await.is_none(), "the row goes first");
+    assert!(
+        scene.folder().join("a.bin").is_file(),
+        "an orphan folder is safer than a row that points at nothing"
+    );
+    lived(&scene.child("delete", "boot-1", false, None), "mid_delete");
+    assert!(
+        scene.folder().join("a.bin").is_file(),
+        "a start does not remove it"
+    );
+}
+
+#[tokio::test]
+async fn a_crash_in_the_middle_of_the_power_loss_rule_runs_it_again_and_the_job_downloads_from_nothing()
+ {
+    let scene = Scene::new("mid_power_loss");
+    died_at(&scene.child("power", "boot-1", true, None), "the first run");
+    let store = scene.store();
+    assert_eq!(store.meta(MetaKey::PowerLoss).await.unwrap(), None);
+    store.shutdown().await.unwrap();
+    let died = scene.child("power", "boot-2", false, Some("mid_power_loss"));
+    died_at(&died, "mid_power_loss");
+    let store = scene.store();
+    assert_eq!(
+        store.meta(MetaKey::PowerLoss).await.unwrap().as_deref(),
+        Some(b"1".as_slice()),
+        "the rule is still owed"
+    );
+    assert_eq!(
+        store.meta(MetaKey::BootId).await.unwrap().as_deref(),
+        Some(b"boot-2".as_slice()),
+        "the new boot id is stored, because the marker is"
+    );
+    let row = store.job(&nzo(1)).await.unwrap().unwrap();
+    assert!(active_with_no_step(&row));
+    store.shutdown().await.unwrap();
+    lived(
+        &scene.child("power", "boot-2", false, None),
+        "the third run",
+    );
+    let store = scene.store();
+    assert_eq!(store.meta(MetaKey::PowerLoss).await.unwrap(), None);
+    let row = store.job(&nzo(1)).await.unwrap().unwrap();
+    assert!(completed(&row), "{row:?}");
+    store.shutdown().await.unwrap();
+    let all = source(&[("a.bin", 400_000)], 20_000);
+    let bytes = std::fs::read(scene.folder().join("a.bin")).unwrap();
+    assert_eq!(sha256(&bytes), all.expected_sha256(0).unwrap());
+}

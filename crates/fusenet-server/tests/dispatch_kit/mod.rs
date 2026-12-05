@@ -1,0 +1,424 @@
+//! A real dispatcher on a real store and a real engine, against a real NNTP server: what the
+//! tests of the dispatcher share. Rows are added through the store's own commands, as the add path
+//! will, and the dispatcher is woken as a handler wakes it.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
+use fusenet_server::dispatch::{CompleteDir, Dispatcher, Inputs, Timing, begin_run};
+use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
+use fusenet_server::settings::EngineSlot;
+use fusenet_server::store::{DataDirLock, NewJob, Store};
+use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
+use sha2::{Digest, Sha256};
+
+use crate::common::{TempDir, new_job, nzo};
+
+pub const USER: &str = "tester";
+pub const PASSWORD: &str = "correct horse battery staple";
+
+/// Long enough that only a hang trips it.
+pub const PATIENCE: Duration = Duration::from_secs(90);
+
+/// Deterministic bytes that do not compress and hit every yEnc escape.
+pub fn noise(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+pub fn source(files: &[(&str, usize)], part_size: usize) -> ArticleSource {
+    ArticleSource::Files {
+        files: files
+            .iter()
+            .enumerate()
+            .map(|(seed, (name, len))| ((*name).to_owned(), noise(seed as u64 + 1, *len)))
+            .collect(),
+        part_size,
+    }
+}
+
+/// The NZB of one file of the source: jobs of different content on one server.
+pub fn nzb_of(source: &ArticleSource, file: usize) -> Vec<u8> {
+    let text = source.nzb("news.test");
+    let start = text.find(" <file ").unwrap();
+    let end = text.rfind("</nzb>").unwrap();
+    let blocks: Vec<&str> = text[start..end].split_inclusive(" </file>\n").collect();
+    format!("{}{}{}", &text[..start], blocks[file], &text[end..]).into_bytes()
+}
+
+/// The message ids of every part of every file.
+pub fn all_ids(source: &ArticleSource) -> Vec<String> {
+    (0..source.file_count())
+        .flat_map(|file| (1..=source.part_count(file).unwrap()).map(move |part| (file, part)))
+        .map(|(file, part)| source.message_id(file, part))
+        .collect()
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// A tuning that gives a server that fails every article up in a second or two.
+pub fn hurried() -> Tuning {
+    let mut tuning = Tuning::quick();
+    tuning.penalty = Duration::from_millis(100);
+    tuning
+}
+
+/// Where the work and complete directories go. Free space on a tmpfs is what only the test
+/// changes, which the disk-hold test needs.
+pub fn scratch_root() -> PathBuf {
+    let shm = Path::new("/dev/shm");
+    if shm.is_dir() && std::fs::metadata(shm).is_ok_and(|meta| !meta.permissions().readonly()) {
+        shm.to_owned()
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+    }
+}
+
+pub struct Setup {
+    pub files: Vec<(&'static str, usize)>,
+    pub part_size: usize,
+    pub faults: Faults,
+    pub tuning: Tuning,
+    /// Whether the engine slot holds an engine from the start.
+    pub engine: bool,
+    /// The boot id the run claims, as `fusenet serve` reads it.
+    pub boot: &'static str,
+}
+
+impl Setup {
+    pub fn new(files: &[(&'static str, usize)]) -> Self {
+        Self {
+            files: files.to_vec(),
+            part_size: 50_000,
+            faults: Faults::default(),
+            tuning: Tuning::quick(),
+            engine: true,
+            boot: "boot-1",
+        }
+    }
+}
+
+pub struct Rig {
+    pub data: TempDir,
+    pub places: Places,
+    pub store: Store,
+    pub server: TestServer,
+    pub source: ArticleSource,
+    pub slot: EngineSlot,
+    pub engine: Engine,
+    pub dispatcher: Dispatcher,
+    pub work: PathBuf,
+    pub complete: PathBuf,
+    setup: Setup,
+}
+
+/// The directory a rig keeps its work and complete folders in, on the scratch disk, removed when
+/// it drops unless the test failed.
+pub struct Places(PathBuf);
+
+impl Places {
+    pub fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = scratch_root().join(format!(
+            "fusenet-dispatch-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn at(path: PathBuf) -> Self {
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Places {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+impl Rig {
+    pub async fn start(files: &[(&'static str, usize)]) -> Self {
+        Self::with(Setup::new(files)).await
+    }
+
+    pub async fn with(setup: Setup) -> Self {
+        Self::open(TempDir::new("data"), Places::new(), setup).await
+    }
+
+    /// Opens the rig on directories that may hold an earlier run.
+    pub async fn open(data: TempDir, places: Places, setup: Setup) -> Self {
+        let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+        begin_run(&store, Some(setup.boot)).await.unwrap();
+        let source = source(&setup.files, setup.part_size);
+        let server = TestServer::start(ServerSetup {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            faults: setup.faults.clone(),
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let work = places.path().join("work");
+        let complete = places.path().join("complete");
+        let mut server_config = ServerConfig::new("127.0.0.1", server.addr().port());
+        server_config.credentials = Some(Credentials::new(USER, PASSWORD));
+        server_config.tls = TlsMode::None;
+        server_config.max_connections = 4;
+        let mut config = Config::new(vec![server_config], &work);
+        config.tuning = setup.tuning.clone();
+        let engine = Engine::new(config).unwrap();
+        let slot = EngineSlot::default();
+        if setup.engine {
+            assert!(slot.fill(engine.clone()));
+        }
+        let dispatcher = Self::dispatcher(&store, &slot, &complete).await;
+        Self {
+            data,
+            places,
+            store,
+            server,
+            source,
+            slot,
+            engine,
+            dispatcher,
+            work,
+            complete,
+            setup,
+        }
+    }
+
+    async fn dispatcher(store: &Store, slot: &EngineSlot, complete: &Path) -> Dispatcher {
+        let complete: CompleteDir = {
+            let complete = complete.to_owned();
+            Arc::new(move || complete.clone())
+        };
+        Dispatcher::start(Inputs {
+            store: store.clone(),
+            engine: slot.clone(),
+            complete_dir: complete,
+            timing: Timing::quick(),
+        })
+        .await
+        .unwrap()
+    }
+
+    /// Stops the dispatcher and the engine as `fusenet serve` does on SIGTERM, and drops the
+    /// store, so the next [`Rig::reopen`] finds what a graceful stop leaves.
+    pub async fn stop(self) -> (TempDir, Places, Setup) {
+        self.dispatcher.stop().await;
+        self.engine.shutdown().await;
+        self.dispatcher.stopped().await;
+        self.store.shutdown().await.unwrap();
+        self.server.shutdown().await;
+        (self.data, self.places, self.setup)
+    }
+
+    pub async fn reopen(parts: (TempDir, Places, Setup)) -> Self {
+        Self::open(parts.0, parts.1, parts.2).await
+    }
+
+    /// Adds the job `n` for `file` of the source, as the add path will, and wakes the dispatcher.
+    pub async fn add(&self, n: u32, file: usize) -> NzoId {
+        self.add_with(n, file, |_| {}).await
+    }
+
+    pub async fn add_with(&self, n: u32, file: usize, tweak: impl FnOnce(&mut NewJob)) -> NzoId {
+        self.add_nzb(n, nzb_of(&self.source, file), tweak).await
+    }
+
+    /// Adds job `n` for the NZB `bytes`, which the source's articles serve.
+    pub async fn add_nzb(&self, n: u32, bytes: Vec<u8>, tweak: impl FnOnce(&mut NewJob)) -> NzoId {
+        let parsed = fusenet::nzb::parse(&bytes).unwrap();
+        let staged = self.store.stage(bytes).await.unwrap();
+        let mut job = new_job(nzo(n), staged);
+        job.name = format!("Job.{n}");
+        job.source = Source::Upload {
+            file_name: format!("Job.{n}.nzb"),
+        };
+        job.target = Target {
+            output_dir: self.complete.join("tv"),
+            folder: format!("Job.{n}"),
+        };
+        job.bytes_total = parsed
+            .files
+            .iter()
+            .flat_map(|file| &file.segments)
+            .map(|segment| segment.bytes)
+            .sum();
+        job.files_total = 1;
+        tweak(&mut job);
+        self.store.add_job(job).await.unwrap();
+        self.dispatcher.wake();
+        nzo(n)
+    }
+
+    pub async fn row(&self, id: &NzoId) -> JobRow {
+        self.store.job(id).await.unwrap().expect("the row exists")
+    }
+
+    /// Polls the row until `done` says so, and fails with the row after [`PATIENCE`].
+    pub async fn until(&self, id: &NzoId, what: &str, done: impl Fn(&JobRow) -> bool) -> JobRow {
+        let started = Instant::now();
+        loop {
+            let row = self.store.job(id).await.unwrap();
+            if let Some(row) = row.filter(&done) {
+                return row;
+            }
+            assert!(
+                started.elapsed() < PATIENCE,
+                "{id} never {what}: {:?}",
+                self.store.job(id).await.unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    pub async fn completed(&self, id: &NzoId) -> JobRow {
+        self.until(id, "completed", |row| {
+            matches!(row.phase, Phase::Finished(Outcome::Completed { .. }))
+        })
+        .await
+    }
+
+    pub async fn failed(&self, id: &NzoId) -> JobRow {
+        self.until(id, "failed", |row| {
+            matches!(row.phase, Phase::Finished(Outcome::Failed { .. }))
+        })
+        .await
+    }
+
+    /// Polls a condition on the world, not on a row.
+    pub async fn eventually(&self, what: &str, mut done: impl AsyncFnMut() -> bool) {
+        let started = Instant::now();
+        while !done().await {
+            assert!(started.elapsed() < PATIENCE, "never {what}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The folder the job `n` completes into.
+    pub fn folder(&self, n: u32) -> PathBuf {
+        self.complete.join("tv").join(format!("Job.{n}"))
+    }
+
+    /// Asserts that the folder of job `n` holds `file` of the source, byte for byte.
+    pub fn assert_delivered(&self, n: u32, file: usize) {
+        let name = self.source.file_name(file).unwrap();
+        let bytes = std::fs::read(self.folder(n).join(name)).unwrap();
+        assert_eq!(
+            sha256(&bytes),
+            self.source.expected_sha256(file).unwrap(),
+            "{name} of Job.{n}"
+        );
+    }
+
+    /// How many `BODY` requests the server saw for the articles of `file`.
+    pub fn bodies_of(&self, file: usize) -> u64 {
+        let prefix = format!("{file}.");
+        self.server
+            .stats()
+            .bodies
+            .iter()
+            .filter(|(id, _)| id.starts_with(&prefix))
+            .map(|(_, count)| count)
+            .sum()
+    }
+
+    pub fn work_dirs(&self) -> Vec<String> {
+        match std::fs::read_dir(&self.work) {
+            Ok(entries) => entries
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub async fn work_dir_of(&self, id: &NzoId) -> PathBuf {
+        let row = self.row(id).await;
+        self.work.join(row.nzb().unwrap().content.to_string())
+    }
+}
+
+pub fn is_held(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Held(_),
+            ..
+        }
+    )
+}
+
+pub fn is_active(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Active { .. },
+            ..
+        }
+    )
+}
+
+pub fn is_waiting(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Waiting,
+            ..
+        }
+    )
+}
+
+/// Opens the store of a stopped rig, for a test to set up what a crash would have left.
+pub fn crafted_store(data: &TempDir) -> Store {
+    Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap()
+}
+
+/// A job in its server step, as the engine's finish and the store's `begin_moving` leave it: job
+/// 1 for the first file of `source`, its folder `complete/tv/Job.1`, and the input `input` makes
+/// from that folder.
+pub async fn moving(
+    store: &Store,
+    places: &Places,
+    source: &ArticleSource,
+    input: impl FnOnce(&Path) -> fusenet_server::domain::PostInput,
+) -> NzoId {
+    let staged = store.stage(nzb_of(source, 0)).await.unwrap();
+    let mut job = new_job(nzo(1), staged);
+    job.name = "Job.1".into();
+    let folder = places.path().join("complete/tv/Job.1");
+    job.target = Target {
+        output_dir: places.path().join("complete/tv"),
+        folder: "Job.1".into(),
+    };
+    store.add_job(job).await.unwrap();
+    store
+        .submit(&nzo(1), fusenet_server::domain::Timestamp::now())
+        .await
+        .unwrap();
+    store.begin_moving(&nzo(1), input(&folder)).await.unwrap();
+    nzo(1)
+}

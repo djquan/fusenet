@@ -25,6 +25,12 @@ impl TempDir {
     pub fn path(&self) -> &Path {
         &self.0
     }
+
+    /// A directory an earlier process made, which this one removes when it drops unless the test
+    /// failed.
+    pub fn adopt(path: PathBuf) -> Self {
+        Self(path)
+    }
 }
 
 impl Drop for TempDir {
