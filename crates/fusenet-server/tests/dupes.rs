@@ -107,7 +107,8 @@ async fn each_policy_decides_a_duplicate_of_a_completed_job_as_hp14_says() {
 }
 
 #[tokio::test]
-async fn a_duplicate_of_a_queued_job_is_an_alternative_under_every_policy_but_tag() {
+async fn a_duplicate_of_a_queued_job_is_an_alternative_under_every_policy_and_only_tag_leaves_it_unpaused()
+ {
     for policy in POLICIES {
         for stage in [
             Stage::Waiting,
@@ -125,12 +126,11 @@ async fn a_duplicate_of_a_queued_job_is_an_alternative_under_every_policy_but_ta
             let added = add_as(&store, 2, content, "Show.1", policy, |_| {}).await;
             assert!(matches!(added, Added::Queued(_)), "{policy:?} {stage:?}");
             let row = read(&store, &nzo(2)).await;
-            let expected = if policy == NoDupes::Tag {
-                (Some(Label::Duplicate), false)
-            } else {
-                (Some(Label::Alternative), true)
-            };
-            assert_eq!(label_of(&row), expected, "{policy:?} {stage:?}");
+            assert_eq!(
+                label_of(&row),
+                (Some(Label::Alternative), policy != NoDupes::Tag),
+                "{policy:?} {stage:?}"
+            );
         }
     }
 }
@@ -306,12 +306,11 @@ async fn a_fetched_nzb_is_judged_as_an_add_is_and_never_lost() {
         let store = open(&dir);
         reach(&store, 1, Stage::Waiting).await;
         let id = fetched_as(&store, 2, 1, "Show.1", policy).await;
-        let expected = if policy == NoDupes::Tag {
-            (Some(Label::Duplicate), false)
-        } else {
-            (Some(Label::Alternative), true)
-        };
-        assert_eq!(label_of(&read(&store, &id).await), expected, "{policy:?}");
+        assert_eq!(
+            label_of(&read(&store, &id).await),
+            (Some(Label::Alternative), policy != NoDupes::Tag),
+            "{policy:?}"
+        );
     }
 }
 

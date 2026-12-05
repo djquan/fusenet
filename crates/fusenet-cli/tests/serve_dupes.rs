@@ -140,14 +140,14 @@ async fn a_duplicate_of_a_queued_job_is_added_paused_and_labelled_alternative_un
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn tag_labels_a_duplicate_of_a_queued_job_and_pauses_nothing() {
+async fn tag_labels_a_duplicate_of_a_queued_job_an_alternative_and_pauses_nothing() {
     let stack = start("dupes-queued-tag", "tag").await;
     pause_queue(&stack).await;
     let post = post(&stack);
     let first = added(&add(&stack, "Dup.Test", &post, "").await);
     let second = added(&add(&stack, "Dup.Test", &post, "").await);
     is_queued(&queued(&stack, &first).await, "Queued", &[]);
-    is_queued(&queued(&stack, &second).await, "Queued", &["DUPLICATE"]);
+    is_queued(&queued(&stack, &second).await, "Queued", &["ALTERNATIVE"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

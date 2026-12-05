@@ -96,6 +96,12 @@ add alternative2 "$RUN/variant.nzb" Other.Name 'priority=-2'
 expect "an alternative is not what the next add is compared with, the job is: ALTERNATIVE again" \
   in_queue "$(id_of alternative2)" 'Paused ALTERNATIVE'
 
+# --- tag against a job in the queue: an alternative that is not paused
+set_policy tag
+add tagged-queue "$RUN/variant.nzb" Waiting.Journey 'priority=-100'
+expect "tag: a duplicate of a queued job is labelled ALTERNATIVE and not paused (the queue's own pause leaves it Queued)" \
+  in_queue "$(id_of tagged-queue)" 'Queued ALTERNATIVE'
+
 # --- history's series key, from a name that names an episode
 set_policy off
 sed 's|</nzb>|<!-- an episode, other bytes --></nzb>|' "$RUN/post.nzb" > "$RUN/episode.nzb"
