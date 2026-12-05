@@ -1,0 +1,137 @@
+//! `fusenet auth set-password` and `fusenet auth rotate-key`: changes to the credentials made
+//! from a shell, with or without a server running (HP8, HP22).
+//!
+//! Each writes the settings file through `fusenet-config`, then asks a running server to read it
+//! again. A server that is not running reads it at its next start, and notices the changed
+//! credentials then, so every session ends either way.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use fusenet_config::{ConfigError, ConfigFile, Env, Secret, SecretHome, WebSecret, WriteError};
+
+use crate::http::auth::password;
+use crate::reload::{Reloaded, ask_to_reload};
+use crate::settings::{DEFAULT_LISTEN, first_run_text};
+
+/// Why a credential could not be changed.
+#[derive(Debug, thiserror::Error)]
+pub enum AdminError {
+    /// The settings file cannot be read or is invalid.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// The settings file cannot be written, or the change would make it invalid.
+    #[error(transparent)]
+    Write(#[from] WriteError),
+    /// The password is not one the UI accepts.
+    #[error("{0}")]
+    Password(String),
+    /// The server's listen address or a key could not be read or made.
+    #[error("{0}")]
+    Other(String),
+}
+
+/// What a change did.
+#[derive(Debug)]
+pub struct Changed {
+    /// The settings file in use, which a first run made if it was missing.
+    pub path: PathBuf,
+    /// Whether it was missing and was made.
+    pub created: bool,
+    /// Where the new value went.
+    pub home: SecretHome,
+    /// What the running server, if there is one, said to the request to reload.
+    pub reloaded: Result<Reloaded, String>,
+}
+
+/// Opens the settings file, making it as a first run does if it is missing.
+pub fn open_or_create(
+    env: &Env,
+    path: &Path,
+    listen: Option<SocketAddr>,
+) -> Result<(ConfigFile, bool), AdminError> {
+    if path.try_exists().map_err(|error| {
+        AdminError::Other(format!("cannot look for {}: {error}", path.display()))
+    })? {
+        return Ok((ConfigFile::open(path, env.clone())?, false));
+    }
+    let mut file = ConfigFile::create(
+        path,
+        env.clone(),
+        &first_run_text(listen.unwrap_or(DEFAULT_LISTEN)),
+    )?;
+    file.ensure_keys()?;
+    Ok((file, true))
+}
+
+fn change(
+    env: &Env,
+    flag: Option<&Path>,
+    which: WebSecret,
+    value: impl FnOnce() -> Result<Secret, AdminError>,
+) -> Result<Changed, AdminError> {
+    let path = env.config_path(flag)?;
+    let (mut file, created) = open_or_create(env, &path, None)?;
+    let listen = file.settings().web.listen.unwrap_or(DEFAULT_LISTEN);
+    let url_base = file.settings().web.url_base.as_str().to_owned();
+    // The key the running server knows now: the one that opens the reload, even when the change
+    // is to that very key.
+    let current = file.web_secret(WebSecret::ApiKey)?;
+    let homes = file.store_secrets(vec![(which, value()?)])?;
+    let home = homes.first().map_or(SecretHome::Config, |(_, home)| *home);
+    let reloaded = match current {
+        Some(key) => {
+            ask_to_reload(listen, &url_base, key.expose()).map_err(|error| error.to_string())
+        }
+        None => Ok(Reloaded::NotRunning),
+    };
+    Ok(Changed {
+        path,
+        created,
+        home,
+        reloaded,
+    })
+}
+
+/// Sets the UI password to `new`.
+pub fn set_password(env: &Env, flag: Option<&Path>, new: &str) -> Result<Changed, AdminError> {
+    password::check_new(new).map_err(AdminError::Password)?;
+    change(env, flag, WebSecret::PasswordHash, || {
+        password::hash(new)
+            .map(Secret::new)
+            .map_err(|error| AdminError::Other(format!("cannot hash the password: {error}")))
+    })
+}
+
+/// Which key `rotate-key` replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    /// `api_key`, the full key.
+    Api,
+    /// `nzb_key`, SABnzbd's level 1.
+    Nzb,
+    /// `feed_key`, the Newznab feeds and links.
+    Feed,
+}
+
+impl Key {
+    fn secret(self) -> WebSecret {
+        match self {
+            Self::Api => WebSecret::ApiKey,
+            Self::Nzb => WebSecret::NzbKey,
+            Self::Feed => WebSecret::FeedKey,
+        }
+    }
+}
+
+/// Replaces `which` with a new random key, and returns it with what happened.
+pub fn rotate_key(
+    env: &Env,
+    flag: Option<&Path>,
+    which: Key,
+) -> Result<(Secret, Changed), AdminError> {
+    let key = fusenet_config::generate_key()?;
+    let shown = key.clone();
+    let changed = change(env, flag, which.secret(), || Ok(key))?;
+    Ok((shown, changed))
+}

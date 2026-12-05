@@ -14,7 +14,7 @@
 //! says the process has not caught up.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -29,8 +29,8 @@ use crate::http::auth::Keys;
 use crate::http::auth::host::HostPolicy;
 use crate::redact::Redactor;
 
-/// The default listen address of a first run.
-pub const DEFAULT_LISTEN: &str = "0.0.0.0:7272";
+/// The address a first run listens on, and the server when the file names none.
+pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7272);
 
 /// The categories a data directory is seeded with once: name, and the Newznab category each
 /// covers.
@@ -459,7 +459,7 @@ mod tests {
         let settings = Settings::parse(&first_run_text(listen)).unwrap();
         assert_eq!(settings.web.listen, Some(listen));
         assert!(settings.servers.is_empty());
-        assert_eq!(DEFAULT_LISTEN.parse::<SocketAddr>().unwrap().port(), 7272);
+        assert_eq!(DEFAULT_LISTEN.to_string(), "0.0.0.0:7272");
     }
 
     #[test]

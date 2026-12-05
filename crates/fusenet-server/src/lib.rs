@@ -3,10 +3,16 @@
 
 #[macro_use]
 mod crash;
+pub mod admin;
+pub mod app;
 pub mod config_writer;
 pub mod domain;
 pub mod http;
 pub mod logging;
 pub mod redact;
+pub mod reload;
+pub mod serve;
 pub mod settings;
 pub mod store;
+
+pub use serve::{Kind, ServeError, ServeOptions, run};
