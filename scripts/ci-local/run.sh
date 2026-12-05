@@ -21,6 +21,9 @@ cd "$root"
 job_fmt() {
     cargo fmt --all --check
     cargo fmt --manifest-path fuzz/Cargo.toml --check
+    # GitHub refuses a workflow it cannot parse and runs no job at all, so a local pass would say
+    # nothing. A plain `run:` holding ": " is the usual cause.
+    ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' .github/workflows/*.yml
 }
 
 job_clippy() {
