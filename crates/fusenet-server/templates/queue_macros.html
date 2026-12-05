@@ -2,7 +2,13 @@
     pause button with its notices. Both are printed whole by the page, and one at a time by the
     stream and by the answers to the buttons (`oob` marks a piece that is sent to replace the
     element with its id). Every value goes through askama's escaping: a job's name comes from
-    outside. -#}
+    outside.
+
+    A row has no htmx attribute. There are hundreds of rows, and each attribute is an element
+    htmx sets up again every time a list is swapped in. A row's buttons carry `data-post` (and
+    `data-confirm`), which one listener in app.js posts with htmx.ajax and swaps over the row.
+    Its More button opens the one menu of the page (`#row-menu` in queue.html), which app.js
+    puts beside it, so no row carries the menu's dozen elements. -#}
 {%- macro job(row, base, oob) -%}
 <li class="job job--{{ row.look() }}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <div class="job-id">
@@ -15,28 +21,11 @@
 <div class="job-actions">
 {%- if !row.is_post() -%}
 {%- if row.fixed.paused -%}
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/resume" hx-target="closest li" hx-swap="outerHTML">Resume</button>
+<button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/resume">Resume</button>
 {%- else if row.can_pause() -%}
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/pause" hx-target="closest li" hx-swap="outerHTML">Pause</button>
+<button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause">Pause</button>
 {%- endif -%}
-<details class="menu">
-<summary class="btn btn--quiet">More</summary>
-<div class="menu-items">
-{%- if row.can_move() -%}
-<p class="menu-title">Priority</p>
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/2" hx-target="closest li" hx-swap="outerHTML">Force</button>
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/1" hx-target="closest li" hx-swap="outerHTML">High</button>
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/0" hx-target="closest li" hx-swap="outerHTML">Normal</button>
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/priority/-1" hx-target="closest li" hx-swap="outerHTML">Low</button>
-<p class="menu-title">Place</p>
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/move/first" hx-target="closest li" hx-swap="outerHTML">Move to the top</button>
-<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/{{ row.id }}/move/last" hx-target="closest li" hx-swap="outerHTML">Move to the bottom</button>
-{%- endif -%}
-<p class="menu-title">Remove</p>
-<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/queue/{{ row.id }}/delete" hx-target="closest li" hx-swap="outerHTML">Delete the job</button>
-<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/queue/{{ row.id }}/delete/files" hx-target="closest li" hx-swap="outerHTML" hx-confirm="Delete this job and what it downloaded so far?">Delete the job and its files</button>
-</div>
-</details>
+<button class="btn btn--quiet" type="button" data-menu data-move="{{ row.can_move() }}" aria-haspopup="menu" aria-expanded="false">More</button>
 {%- endif -%}
 </div>
 </li>

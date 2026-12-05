@@ -31,10 +31,67 @@
     if (successful && elt.id === 'add-form') elt.reset();
   });
 
-  // A menu closes when you press anywhere else.
+  // The buttons of a row post from here, and not from an hx-post each: a queue has hundreds of
+  // rows, and htmx sets up every attribute again each time a list is swapped in. The answer
+  // replaces the row (and is empty for a row that is gone).
+  const act = (url, confirmation, row) => {
+    if (confirmation && !window.confirm(confirmation)) return;
+    htmx.ajax('POST', url, { source: row, target: row, swap: 'outerHTML' });
+  };
+
+  // One menu serves every row: the More button of a row puts it beside itself, and its items
+  // post for that row.
+  const menu = document.getElementById('row-menu');
+  let menuRow = null;
+  const closeMenu = () => {
+    if (!menu) return;
+    menu.hidden = true;
+    if (menuRow) menuRow.querySelector('[data-menu]')?.setAttribute('aria-expanded', 'false');
+    menuRow = null;
+  };
+  const openMenu = (button) => {
+    menuRow = button.closest('li');
+    button.setAttribute('aria-expanded', 'true');
+    for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
+    menu.hidden = false;
+    const at = button.getBoundingClientRect();
+    const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));
+    const room = window.innerHeight - at.bottom;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${room > menu.offsetHeight + 8 ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)}px`;
+  };
+
+  body.addEventListener('click', (event) => {
+    const target = event.target;
+    const more = target.closest('button[data-menu]');
+    if (more) {
+      const wasOpen = menuRow === more.closest('li') && !menu.hidden;
+      closeMenu();
+      if (!wasOpen) openMenu(more);
+      return;
+    }
+    const item = menu && target.closest('#row-menu button[data-act]');
+    if (item && menuRow) {
+      const row = document.getElementById(menuRow.id) || menuRow;
+      closeMenu();
+      act(`${base}/queue/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
+      return;
+    }
+    const button = target.closest('button[data-post]');
+    if (button) {
+      act(button.dataset.post, button.dataset.confirm, button.closest('li'));
+      return;
+    }
+    if (menu && !menu.hidden) closeMenu();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeMenu();
+  });
+
+  // The menu of the pause button closes when you press anywhere else.
   document.addEventListener('click', (event) => {
-    for (const menu of document.querySelectorAll('details.menu[open]')) {
-      if (!menu.contains(event.target)) menu.open = false;
+    for (const details of document.querySelectorAll('details.menu[open]')) {
+      if (!details.contains(event.target)) details.open = false;
     }
   });
 
@@ -61,8 +118,11 @@
     }
   };
 
-  body.addEventListener('htmx:sseMessage', (event) => {
+  // The numbers are applied here, before htmx sees the message, and htmx is told not to swap
+  // it: a message that is not markup has nothing to swap, and the swap costs more than the write.
+  body.addEventListener('htmx:sseBeforeMessage', (event) => {
     if (event.detail.type !== 'numbers') return;
+    event.preventDefault();
     try {
       apply(JSON.parse(event.detail.data));
     } catch (error) {

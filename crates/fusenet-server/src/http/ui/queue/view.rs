@@ -174,10 +174,18 @@ mod tests {
         assert!(html.contains(&format!("id=\"job-{}\"", state.rows[0].id)));
         assert!(html.contains("<progress max=\"1000\" value=\"0\" data-f=\"bar\">"));
         assert!(html.contains(&format!(
-            "hx-post=\"/fusenet/queue/{}/pause\"",
+            "data-post=\"/fusenet/queue/{}/pause\"",
             state.rows[0].id
         )));
+        assert!(
+            !html.contains("hx-post") && !html.contains("hx-target"),
+            "a row has no htmx attribute to set up: {html}"
+        );
         assert!(!html.contains(" style=\""), "{html}");
+        assert!(
+            html.contains("data-menu") && !html.contains("<details"),
+            "the menu is the page's one, not the row's: {html}"
+        );
         assert!(!html.contains("hx-swap-oob"));
         assert!(row("", &state.rows[0], true).contains("hx-swap-oob=\"true\""));
     }

@@ -559,12 +559,6 @@ textarea:focus-visible {
   contain-intrinsic-size: auto 3.6rem;
 }
 
-.job:has(.menu[open]) {
-  position: relative;
-  z-index: 3;
-  content-visibility: visible;
-}
-
 .job--run {
   --wire: var(--signal);
 }
@@ -706,6 +700,19 @@ textarea:focus-visible {
   border-radius: 4px;
   background: var(--panel);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+}
+
+.row-menu {
+  position: fixed;
+  z-index: 8;
+}
+
+.row-menu[hidden] {
+  display: none;
+}
+
+.row-menu [hidden] {
+  display: none;
 }
 
 .controls .menu-items {
