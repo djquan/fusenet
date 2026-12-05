@@ -253,7 +253,7 @@ flowchart TB
 
 1. `--config <path>`, the flag the CLI already has.
 2. The environment variable `FUSENET_CONFIG`.
-3. The CLI's default: `$XDG_CONFIG_HOME/fusenet/config.toml`, else `~/.config/fusenet/config.toml` (`crates/fusenet-cli/src/config.rs:91-93`).
+3. The CLI's default: `$XDG_CONFIG_HOME/fusenet/config.toml`, else `~/.config/fusenet/config.toml` (`Env::config_path` in `crates/fusenet-config/src/env.rs`).
 
 `[web] data_dir` defaults to the directory that holds the config file, so each deployment needs one volume.
 

@@ -19,10 +19,9 @@ doc = false
 anyhow.workspace = true
 clap.workspace = true
 fusenet.workspace = true
+fusenet-config.workspace = true
 indicatif.workspace = true
-serde.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "macros"] }
-toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

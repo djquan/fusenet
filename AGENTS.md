@@ -9,7 +9,8 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | Crate | Owns | Does not own |
 | --- | --- | --- |
 | `fusenet` | The engine: config, job queue, scheduler, connections, writer, resume journal, PAR2 and RAR post-processing, events, report | Any terminal output, the config file format |
-| `fusenet-cli` | The `fusenet` binary: argument parsing, the TOML config file, text and `--json` output, exit codes | Download logic. It calls the engine only |
+| `fusenet-cli` | The `fusenet` binary: argument parsing, text and `--json` output, exit codes, the words of its config errors | Download logic. It calls the engine only. The config file's format |
+| `fusenet-config` | The settings file shared by `fusenet download` and `fusenet serve`: `Settings`, its checks and messages, secrets (inline, `_env`, `_file`, `secrets.toml`), the engine `Config` built from it, and the writer that replaces the file safely | Any terminal output, HTTP, the database |
 | `fusenet-nzb` | NZB parsing into an owned model. No IO | Deciding what to download |
 | `fusenet-yenc` | yEnc decode, fused with NNTP dot-unstuffing and the terminator, and the encoder. No IO | Sockets |
 | `fusenet-nntp` | The async NNTP client: connect, TLS, login, `BODY` streamed into a sink, pipelining | Retries, failover, server choice. The engine does those |
@@ -17,7 +18,7 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
 | `fusenet-testserver` | A real NNTP server with fault injection, for tests and benchmarks. `publish = false` | Anything a user runs |
 
-`fusenet-cli` depends on `fusenet`, which depends on the five protocol and format crates. `fusenet-testserver` depends on `fusenet-yenc` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
+`fusenet-cli` depends on `fusenet` and `fusenet-config`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-testserver` depends on `fusenet-yenc` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
 Other top-level directories:
 
@@ -46,7 +47,7 @@ Other top-level directories:
 - The `crash-points` feature of `fusenet` is for tests and off in releases (`src/crash.rs`). `crash_point!("name")` aborts the process when `FUSENET_CRASH_AT` is `name`, and `FUSENET_TEST_TUNING=quick` makes the engine take `Tuning::quick()`. Without the feature the first expands to nothing and the second is ignored. The points are `mid_post` (after repair, before unpack) and `mid_publish` (after the first file is placed in the output).
 - Libraries return `thiserror` errors. Only `fusenet-cli` uses `anyhow`.
 - Input from an NZB, a server, a PAR2 file or a RAR archive is hostile. Check a length against the real input before you allocate for it. Turn an outside name into a path only through `crates/fusenet/src/names.rs` (engine) or `EntryPath` (`crates/fusenet-rar/src/path.rs`).
-- The Rust examples in the `README.md` of `fusenet`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
+- The Rust examples in the `README.md` of `fusenet`, `fusenet-config`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
 - Every failure message the CLI prints is pinned in `crates/fusenet-cli/tests/messages.txt`. After a deliberate change, run the test with `FUSENET_BLESS=1` and review the diff of that file (`crates/fusenet-cli/src/messages.rs`).
 
 ### The one exception: SIMD kernels

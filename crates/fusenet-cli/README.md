@@ -30,19 +30,22 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 
 ## Config file
 
-The default path is `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set. `--config` overrides it. An unknown key is an error, so a typo cannot turn a setting off without a word. The parser is `crates/fusenet-cli/src/config.rs`.
+The file is `--config` if given, else `$FUSENET_CONFIG`, else `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set. An unknown key is an error, so a typo cannot turn a setting off without a word. The parser is [`fusenet-config`](../fusenet-config/README.md), which `fusenet serve` reads the same file with, so a file written for the server is read here too: its `[web]`, `[downloads]`, `[[category]]`, `[[indexer]]` and `[[app]]` tables are checked and otherwise ignored. That README lists every key. These are the ones `fusenet download` uses.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `work_dir` | `$XDG_STATE_HOME/fusenet/work`, else `~/.local/state/fusenet/work` | Where jobs in progress live, one directory each. `~` means the home directory |
 | `rate_limit` | none | Download speed limit, counted in bytes read from the servers |
-| `[[server]]` | at least one, at most 16 | One table per news server |
+| `[[server]]` | at least one enabled, at most 16 | One table per news server |
+| `name` | `host` | A label. Two explicit names may not match, ignoring case |
+| `enabled` | `true` | A disabled server stays in the file and is not used. `config check` skips it and numbers the others by their place in the file |
 | `host` | required | DNS name or IP address. With TLS, also the name the certificate must match |
 | `port` | 563 with TLS, 119 without | |
 | `tls` | `true` | Implicit TLS. STARTTLS is not supported |
-| `username` | none | Needs `password` or `password_env` |
-| `password` | none | A quoted string. If the file holds one and other users can read it, fusenet warns you to `chmod 600` it |
-| `password_env` | none | The name of an environment variable that holds the password. Set `password` or `password_env`, not both |
+| `username` | none | Needs `password`, `password_env` or `password_file` |
+| `password` | none | A quoted string. If the file holds one and other users can read it, fusenet warns you to `chmod 600` it. Set one of `password`, `password_env` and `password_file`, not two |
+| `password_env` | none | The name of an environment variable that holds the password |
+| `password_file` | none | A file that holds only the password, with or without a newline at its end. A relative path is relative to the config file |
 | `connections` | 10 | Connections to open to this server. At least 1 |
 | `priority` | 0 | 0 is a primary server. A server with a higher number is asked only for articles that every server with a lower number lacks, or when those servers cannot be reached. Servers with the same number share the work |
 | `pipeline_depth` | 1 | `BODY` requests in flight per connection, 1 to 64. Raise it for a distant server |

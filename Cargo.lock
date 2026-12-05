@@ -613,12 +613,11 @@ dependencies = [
  "clap",
  "fs4",
  "fusenet",
+ "fusenet-config",
  "fusenet-testserver",
  "indicatif",
- "serde",
  "sha2",
  "tokio",
- "toml",
  "tracing",
  "tracing-subscriber",
 ]
@@ -628,7 +627,9 @@ name = "fusenet-config"
 version = "0.1.0"
 dependencies = [
  "fusenet",
+ "getrandom 0.4.3",
  "serde",
+ "sha2",
  "thiserror",
  "toml",
  "toml_edit",

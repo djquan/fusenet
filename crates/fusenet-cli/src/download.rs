@@ -20,9 +20,10 @@ use fusenet::{
     DirectUnpackDiscard, Engine, JobError, JobEvent, JobHandle, JobOptions, JobReport, JobState,
     JobWarning, MissingReason, PostProcess, Progress, UncoveredMissing, human_size,
 };
+use fusenet_config::{Env, parse_rate};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 
-use crate::config::{Env, load, parse_rate, start};
+use crate::config::load;
 use crate::exit::{self, Failure};
 use crate::json::{Object, array};
 use crate::print_line;
@@ -39,8 +40,9 @@ pub struct DownloadArgs {
     /// its file name are tried after it.
     #[arg(long)]
     password: Option<String>,
-    /// The config file. `$XDG_CONFIG_HOME/fusenet/config.toml` by default, or
-    /// `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set.
+    /// The config file. `$FUSENET_CONFIG` if the flag is not given, else
+    /// `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml` when
+    /// `XDG_CONFIG_HOME` is not set.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Verify and repair, but leave archives packed. The output then holds the archive volumes.
@@ -121,35 +123,21 @@ impl Sink {
 
 async fn download(args: DownloadArgs) -> u8 {
     let sink = Sink { json: args.json };
-    let env = Env::from_process();
-    let path = match &args.config {
-        Some(path) => path.clone(),
-        None => match env.default_config_path() {
-            Ok(path) => path,
-            Err(error) => {
-                return sink.fail(&Failure::new(exit::USAGE, "config", format!("{error:#}")));
-            }
-        },
-    };
-    let lookup = |name: &str| std::env::var(name).ok();
-    let loaded = match load(&path, &env, &lookup) {
+    let mut loaded = match load(args.config.as_deref(), &Env::from_process()) {
         Ok(loaded) => loaded,
-        Err(error) => {
-            return sink.fail(&Failure::new(exit::USAGE, "config", format!("{error:#}")));
-        }
+        Err(failure) => return sink.fail(&failure),
     };
     for warning in &loaded.warnings {
         sink.warn(warning);
     }
-    let mut config = loaded.config;
     if let Some(rate) = &args.rate {
         match parse_rate(rate) {
-            Ok(rate) => config.rate_limit = Some(rate),
+            Ok(rate) => loaded.config.rate_limit = Some(rate),
             Err(error) => {
                 return sink.fail(&Failure::new(
                     exit::USAGE,
                     "usage",
-                    format!("--rate: {error:#}"),
+                    format!("--rate: {error}"),
                 ));
             }
         }
@@ -158,7 +146,7 @@ async fn download(args: DownloadArgs) -> u8 {
         Ok(nzb) => nzb,
         Err(error) => return sink.fail(&unreadable(&args.file, &error)),
     };
-    let engine = match start(config, &path) {
+    let engine = match loaded.start() {
         Ok(engine) => engine,
         Err(failure) => return sink.fail(&failure),
     };
