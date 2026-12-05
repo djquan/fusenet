@@ -55,6 +55,7 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 - M5, the run side: the speed limit, a queue paused for some minutes, an obfuscated post named for its folder, permissions, and what each news server sent.
 - M6: the per-indexer Newznab feeds and download proxy.
 - M7: the aggregate feed, the search and the grab.
+- M9, Prowlarr's Tier 2: the reads that dashboards make of `/api/v1`.
 
 Launch with `scripts/launch.sh --serve`; add `--serve-news` to give it the test server as its news server from the start, `--serve-indexer` to list a fake Newznab indexer beside it, and `--serve-crash-points` for the build the crash and hold journeys need (a second build, `target/crash-points/`, a few minutes the first time).
 
@@ -73,6 +74,7 @@ Launch with `scripts/launch.sh --serve`; add `--serve-news` to give it the test 
 - [Serve: downloading a release through its link](./serve-newznab-grab.md) covers `/{id}/download`: the NZB byte for byte, `Content-Disposition` from the stored title, the 24 hour copy on disk, the upload that names its release, takedowns, the grab limit, tokens that do not verify, and links revoked by `rotate-key feed`.
 - [Serve: the aggregate Newznab feed](./serve-newznab-aggregate.md) covers `/newznab/api` and `/api?t=` over three indexers: the union of their caps, Sonarr's test sequence, the RSS rule, one post that two indexers list as one release (the better priority's copy), order and pages of the merged releases, links that name the indexer that listed each, who may ask, and an indexer that is rate limited and left out.
 - [Serve: searching and grabbing at /api/v1/search](./serve-api-search.md) covers Prowlarr's `GET /api/v1/search` (the 32 fields of `ReleaseResource`, `downloadUrl` rewritten, the full key only) and `POST /api/v1/search` and `/search/bulk`: a grab that completes in the category of the release's number with a history row that names the release, 404 for a release no search listed, 409 for one that cannot be had.
+- [Serve: Prowlarr's Tier 2 reads](./serve-prowlarr-reads.md) covers `GET /api`, `/ping` and `GET /api/v1/system/status`, `/indexer`, `/indexer/categories`, `/indexerstatus`, `/indexerstats`, `/health`, `/history` and `/tag` with the fields of Prowlarr's OpenAPI, the counts the database holds, an indexer that stops answering (in the status list, its resource and health, until `POST /indexer/testall` finds it answering, across restarts), and a grab that names its indexer with a string.
 
 ## Not mapped yet
 

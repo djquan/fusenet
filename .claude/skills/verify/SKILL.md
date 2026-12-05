@@ -1,6 +1,6 @@
 ---
 name: verify
-description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the watched folder, passwords, duplicates, the queue and history, the names and permissions of a finished job, what each news server sent, holds, restarts after a crash, the speed limit and a timed pause, the Newznab feeds and downloads of an indexer, the aggregate feed, `/api/v1/search` and the grab of a release) needs evidence from the real binary.
+description: Drive the real `fusenet` CLI (Rust usenet downloader) against a standalone `fusenet-testserver` and capture proof. Use after any change to crates/fusenet-cli, crates/fusenet-server, the engine's download or post-processing path (PAR2 repair, rename by hash, RAR extraction, passwords), config, exit codes, --json events, TLS or interrupt handling, or whenever a claim about `fusenet download`, `fusenet inspect`, `fusenet config check` or `fusenet serve` (first run, keys, login, Host check, `fusenet auth`, adding jobs, the watched folder, passwords, duplicates, the queue and history, the names and permissions of a finished job, what each news server sent, holds, restarts after a crash, the speed limit and a timed pause, the Newznab feeds and downloads of an indexer, the aggregate feed, `/api/v1/search` and the grab of a release, Prowlarr's Tier 2 reads for dashboards: status, indexers, stats, history, health and `testall`) needs evidence from the real binary.
 ---
 
 # Verify fusenet
@@ -13,7 +13,7 @@ Requires, run from inside the repo or a worktree of it:
 
 - `cargo`, `jq`, `shasum`, `lsof` and `cmp`.
 - `curl` for the `serve` journeys.
-- `python3` for the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), and for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords` and `serve-dupes`, which use its standard library.
+- `python3` for the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), and for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords` and `serve-dupes`, which use its standard library, and for `serve-prowlarr-reads`, which reads the shape file of `crates/fusenet-server/tests/shapes/` with `tomllib` (Python 3.11 or later).
 - `fallocate`, `flock` and a writable `/dev/shm` for the disk hold of `serve-hold`, which says SKIP without them.
 - `openssl` for the TLS doctor check only.
 
@@ -103,6 +103,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-newznab-grab.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-newznab-grab](features/serve-newznab-grab.md) |
 | `scripts/serve-newznab-aggregate.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` (the journey starts two more indexers) | [serve-newznab-aggregate](features/serve-newznab-aggregate.md) |
 | `scripts/serve-api-search.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-api-search](features/serve-api-search.md) |
+| `scripts/serve-prowlarr-reads.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-prowlarr-reads](features/serve-prowlarr-reads.md) |
 
 `scripts/all.sh [script.sh ...]` runs every row above one after another (launch, doctor, journey, cleanup) and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
 
