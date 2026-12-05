@@ -9,9 +9,9 @@
 //   goto url                      navigates and waits for the page's load event
 //   eval expr                     the value of a JavaScript expression (promises awaited)
 //   waitFor expr [timeoutMs]      polls the expression until it is truthy, and answers its value
-//   click selector                clicks the first element that matches, once htmx has settled what it
-//                                 swapped in (a swapped-in button has no handler for 20 ms, and a person
-//                                 cannot click that fast)
+//   click selector                clicks the first element that matches, once it is there (3 s at most)
+//                                 and htmx has settled what it swapped in (a swapped-in button has no
+//                                 handler for 20 ms, and a person cannot click that fast)
 //   cookie name value url         sets a cookie
 //   viewport width height [mobile]
 //   scheme light|dark             prefers-color-scheme
@@ -96,7 +96,7 @@ const commands = {
   },
   eval: ({ expr }) => evaluate(expr),
   waitFor: ({ expr, timeoutMs }) => waitFor(expr, timeoutMs),
-  click: ({ selector }) => evaluate(`(async () => { for (let i = 0; i < 200 && document.querySelector('.htmx-added, .htmx-settling'); i++) await new Promise((r) => setTimeout(r, 10)); const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error('no element ' + ${JSON.stringify(selector)}); e.click(); return true; })()`),
+  click: ({ selector }) => evaluate(`(async () => { for (let i = 0; i < 300 && (!document.querySelector(${JSON.stringify(selector)}) || document.querySelector('.htmx-added, .htmx-settling')); i++) await new Promise((r) => setTimeout(r, 10)); const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error('no element ' + ${JSON.stringify(selector)}); e.click(); return true; })()`),
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
   viewport: ({ width, height, mobile }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) }).then(() => true),
   scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),

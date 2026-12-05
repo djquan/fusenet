@@ -1034,7 +1034,7 @@ fn assert_search_text_only(dom: &Value, what: &str) {
     );
 }
 
-/// Clicks the element once htmx has set it up. A swap shows its markup first and sets it up some
+/// Waits until htmx has set the element up. A swap shows its markup first and sets it up some
 /// milliseconds later, which no person is fast enough to meet and a script is.
 async fn wait_ready(browser: &Browser, selector: &str) {
     browser
@@ -1046,11 +1046,6 @@ async fn wait_ready(browser: &Browser, selector: &str) {
             15,
         )
         .await;
-}
-
-async fn click_when_ready(browser: &Browser, selector: &str) {
-    wait_ready(browser, selector).await;
-    browser.click(selector).await;
 }
 
 /// The row of the Search page titled `title`, as an expression.
@@ -1254,11 +1249,11 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     );
 
     // Off and on.
-    click_when_ready(&browser, "#indexer-3 button[data-act=disable]").await;
+    browser.click("#indexer-3 button[data-act=disable]").await;
     browser
         .wait_for(&format!("{} === 'Off'", status(3)), 15)
         .await;
-    click_when_ready(&browser, "#indexer-3 button[data-act=enable]").await;
+    browser.click("#indexer-3 button[data-act=enable]").await;
     browser
         .wait_for(&format!("{} !== 'Off'", status(3)), 15)
         .await;
@@ -1291,7 +1286,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     assert!(file.contains("priority = 7"), "{file}");
 
     // Delete: the browser says yes.
-    click_when_ready(&browser, "#indexer-3 button[data-act=delete]").await;
+    browser.click("#indexer-3 button[data-act=delete]").await;
     browser
         .wait_for("document.querySelector('#indexer-3') === null", 15)
         .await;
