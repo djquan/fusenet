@@ -45,3 +45,32 @@ pub fn age(seconds: u64) -> String {
         format!("{}m", rest / 60)
     }
 }
+
+/// `"%.2f"` of the size in MiB, the sizes of a queue slot: `0.29`.
+pub fn mb2(bytes: u64) -> String {
+    format!("{:.2}", bytes as f64 / (1u64 << 20) as f64)
+}
+
+/// `format_time_left`: `H:MM:SS`, and `D:HH:MM:SS` from a whole day on. Nothing left is `0:00:00`.
+pub fn time_left(seconds: u64) -> String {
+    let (days, hours) = (seconds / 86_400, seconds / 3_600 % 24);
+    let (minutes, seconds) = (seconds / 60 % 60, seconds % 60);
+    if days > 0 {
+        format!("{days}:{hours:02}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    }
+}
+
+/// The whole percent `done` is of `total`, as text: `0` for a job that has no size.
+pub fn percent(done: u64, total: u64) -> String {
+    if total == 0 {
+        return "0".to_owned();
+    }
+    (u128::from(done.min(total)) * 100 / u128::from(total)).to_string()
+}
+
+/// `"%.2f"` of a rate in KiB a second: `1536.00`.
+pub fn kb_per_sec(bytes_per_second: u64) -> String {
+    format!("{:.2}", bytes_per_second as f64 / 1024.0)
+}

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use fusenet_config::UrlBase;
 
+use crate::add::{Adder, Wake};
 use crate::config_writer::ConfigWriter;
 use crate::domain::Timestamp;
 use crate::http::auth::password::Hasher;
@@ -41,6 +42,8 @@ pub struct AppState {
 struct Inner {
     live: Arc<Live>,
     store: Store,
+    adder: Adder,
+    wake: Wake,
     writer: ConfigWriter,
     hasher: Hasher,
     logins: Mutex<LoginThrottle>,
@@ -54,8 +57,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl AppState {
     pub fn new(live: Arc<Live>, store: Store, writer: ConfigWriter, startup: Startup) -> Self {
+        let wake = Wake::new();
         Self {
             inner: Arc::new(Inner {
+                adder: Adder::new(store.clone(), Arc::clone(&live), wake.clone()),
+                wake,
                 live,
                 store,
                 writer,
@@ -78,6 +84,16 @@ impl AppState {
 
     pub fn store(&self) -> &Store {
         &self.inner.store
+    }
+
+    /// The add path: `addfile`, `addurl` and the task that fetches what `addurl` adds.
+    pub fn adder(&self) -> &Adder {
+        &self.inner.adder
+    }
+
+    /// What the add path calls when a job can run. The dispatcher sets it once it exists.
+    pub fn wake(&self) -> &Wake {
+        &self.inner.wake
     }
 
     pub fn writer(&self) -> &ConfigWriter {

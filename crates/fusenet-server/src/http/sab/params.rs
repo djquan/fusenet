@@ -47,6 +47,26 @@ impl<'a> SabParams<'a> {
         self.params.get(key).filter(|value| !value.is_empty())
     }
 
+    /// A number as Python's `int()` reads it, or none: SABnzbd takes a value that is not one for
+    /// the default.
+    pub fn integer(&self, key: &str) -> Option<i64> {
+        self.text(key).and_then(|text| text.trim().parse().ok())
+    }
+
+    /// The first of `keys` that is there and not empty, split on commas, with the empty
+    /// entries left out: `cat=tv,movies`.
+    pub fn list(&self, keys: &[&str]) -> Vec<&'a str> {
+        keys.iter()
+            .find_map(|key| self.text(key))
+            .map(|text| {
+                text.split(',')
+                    .map(str::trim)
+                    .filter(|entry| !entry.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// A flag as SABnzbd's `bool_conv` reads it: the truth of `int(value)`. `1` and `2` are set,
     /// `0` is not, and so are `true`, `yes` and an empty value, which are not integers.
     pub fn flag(&self, key: &str) -> bool {

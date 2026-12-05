@@ -282,6 +282,11 @@ impl Live {
         Arc::clone(&self.snapshot.read().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// The set of secret values every log line is passed through.
+    pub fn redactor(&self) -> &Redactor {
+        &self.redactor
+    }
+
     /// The engine slot.
     pub fn engine(&self) -> &EngineSlot {
         &self.engine

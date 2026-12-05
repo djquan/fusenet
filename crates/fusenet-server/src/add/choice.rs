@@ -1,0 +1,119 @@
+//! What an add asked for, resolved against the settings: the category, where its jobs go, and
+//! the priority and post-processing level the job gets.
+
+use std::path::{Path, PathBuf};
+
+use fusenet_config::{Category, Settings};
+
+use crate::domain::{CategoryName, Pp, Priority};
+
+/// What a client's `addfile` or `addurl` said, as far as the job is concerned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Wanted {
+    /// `nzbname`: the job's name.
+    pub nzbname: Option<String>,
+    /// `cat`: the category's name.
+    pub cat: Option<String>,
+    /// `priority`: SABnzbd's number, -100 for "whatever the category says".
+    pub priority: Option<i64>,
+    /// `pp`: 0 to 3.
+    pub pp: Option<i64>,
+    /// `password`.
+    pub password: Option<String>,
+}
+
+/// The category, folder, priority and post-processing level an add ends with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chosen {
+    /// The category's name as the settings spell it, or `*`.
+    pub category: CategoryName,
+    /// `complete_dir` below the category's `dir`: the folder the job's own folder goes in.
+    pub output_dir: PathBuf,
+    /// Never `Default` or `Paused`: those are not priorities.
+    pub priority: Priority,
+    /// `priority=-2`: the job is added paused.
+    pub paused: bool,
+    /// How far post-processing goes.
+    pub pp: Pp,
+}
+
+/// SABnzbd's number for "paused", which is a flag on the job.
+const PAUSED: i64 = -2;
+
+/// The settings' category of this name, without regard to case, and the name it is stored under.
+/// An unknown name is no category: it is `*`, as SABnzbd does (plan Q23).
+pub fn category<'a>(
+    settings: &'a Settings,
+    name: Option<&str>,
+) -> (CategoryName, Option<&'a Category>) {
+    let default = || {
+        let none = CategoryName::none();
+        let entry = settings.categories.iter().find(|entry| entry.name == "*");
+        (none, entry)
+    };
+    let Some(name) = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != "*")
+    else {
+        return default();
+    };
+    let wanted = name.to_lowercase();
+    settings
+        .categories
+        .iter()
+        .find(|entry| entry.name.to_lowercase() == wanted)
+        .and_then(|entry| Some((CategoryName::new(&entry.name).ok()?, Some(entry))))
+        .unwrap_or_else(default)
+}
+
+/// `complete_dir` with the category's `dir` below it. An empty `dir` is no subfolder, and an
+/// absolute one, which only the file can say, is itself.
+pub fn output_dir(complete_dir: &Path, category: Option<&Category>) -> PathBuf {
+    match category {
+        Some(entry) if !entry.dir.as_os_str().is_empty() => complete_dir.join(&entry.dir),
+        _ => complete_dir.to_path_buf(),
+    }
+}
+
+/// The folder a category's jobs go in, for a category the job already has.
+pub fn output_dir_of(settings: &Settings, complete_dir: &Path, name: &CategoryName) -> PathBuf {
+    let (_, entry) = category(settings, Some(name.as_str()));
+    output_dir(complete_dir, entry)
+}
+
+/// Resolves `wanted`. `nzb_category` is the NZB's own `category`, which picks the category when
+/// the client named none (HP13). In M3 a priority of -100 is Normal and an absent `pp` is
+/// `[downloads] default_pp`, because the category's own priority and `pp` are M5's.
+pub fn choose(
+    settings: &Settings,
+    complete_dir: &Path,
+    wanted: &Wanted,
+    nzb_category: Option<&str>,
+) -> Chosen {
+    let named = wanted
+        .cat
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .or(nzb_category);
+    let (category, entry) = category(settings, named);
+    let (priority, paused) = match wanted.priority {
+        Some(PAUSED) => (Priority::Normal, true),
+        Some(number) => (
+            Priority::from_number(number).unwrap_or(Priority::Normal),
+            false,
+        ),
+        None => (Priority::Normal, false),
+    };
+    let pp = wanted
+        .pp
+        .and_then(Pp::from_number)
+        .or_else(|| Pp::from_number(i64::from(settings.downloads.default_pp.number())))
+        .unwrap_or(Pp::UnpackDelete);
+    Chosen {
+        category,
+        output_dir: output_dir(complete_dir, entry),
+        priority,
+        paused,
+        pp,
+    }
+}

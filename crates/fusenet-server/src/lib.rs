@@ -3,6 +3,7 @@
 
 #[macro_use]
 mod crash;
+pub mod add;
 pub mod admin;
 pub mod app;
 pub mod config_writer;

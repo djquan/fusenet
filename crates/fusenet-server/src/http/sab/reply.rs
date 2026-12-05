@@ -47,6 +47,16 @@ impl SabAnswer {
         }
     }
 
+    /// A 500 for a failure the client cannot act on, such as a store that cannot be read.
+    pub fn internal_error() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            content_type: JSON,
+            body: br#"{"status":false,"error":"internal error"}"#.to_vec(),
+            no_cache: true,
+        }
+    }
+
     pub fn error(error: SabError) -> Self {
         Self::json(&ErrorBody {
             status: false,

@@ -3,9 +3,11 @@
 //! `sab/` is pure, so this is where the clock, the file system and the database are read.
 
 use std::path::Path;
+use std::time::Duration;
 
 use super::sab::{DiskSpace, StatusInput, Warning, WarningKind};
 use crate::app::AppState;
+use crate::domain::{PauseReason, Timestamp};
 use crate::settings::Dirs;
 use crate::store::WarningRow;
 
@@ -19,12 +21,19 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
     let (work, complete) = (dirs.work.clone(), dirs.complete.clone());
     let disks = tokio::task::spawn_blocking(move || (disk(&work), disk(&complete)));
     let warnings = app.store().recent_warnings(WARNINGS);
-    let (disks, warnings) = tokio::join!(disks, warnings);
+    let pause = app.store().pause_state();
+    let (disks, warnings, pause) = tokio::join!(disks, warnings, pause);
     let (download_disk, complete_disk) = disks.unwrap_or_default();
+    let now = Timestamp::now();
+    let pause = pause.unwrap_or_default();
+    let paused = pause.has(PauseReason::User);
     StatusInput {
         uptime: app.startup().started.elapsed(),
         pid: std::process::id(),
-        paused: false,
+        paused,
+        pause_left: pause.until().filter(|_| paused).map(|until| {
+            Duration::from_secs(u64::try_from(until.secs() - now.secs()).unwrap_or(0))
+        }),
         download_disk,
         complete_disk,
         warnings: warnings
