@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<atom:link href="https://indexer.example.invalid/api?t=tvsearch&amp;cat=5040&amp;apikey=SECRETKEY" rel="self" type="application/rss+xml" />
+<title>Example Indexer</title>
+<description>Example Indexer API results</description>
+<link>https://indexer.example.invalid/</link>
+<language>en-gb</language>
+<webMaster>admin@indexer.example.invalid (Admin)</webMaster>
+<category></category>
+<image>
+ <url>https://indexer.example.invalid/logo.png</url>
+ <title>Example Indexer</title>
+ <link>https://indexer.example.invalid/</link>
+</image>
+<newznab:response offset="0" total="3"/>
+<item>
+ <title>Show.Name.S01E02.1080p.WEB-DL.DD5.1.H.264-GROUP</title>
+ <guid isPermaLink="true">https://indexer.example.invalid/details/0a1b2c3d4e5f60718293a4b5c6d7e8f9</guid>
+ <link>https://indexer.example.invalid/getnzb/0a1b2c3d4e5f60718293a4b5c6d7e8f9.nzb&amp;i=11&amp;r=SECRETKEY</link>
+ <comments>https://indexer.example.invalid/details/0a1b2c3d4e5f60718293a4b5c6d7e8f9#comments</comments>
+ <pubDate>Sat, 14 Mar 2015 16:10:42 +0000</pubDate>
+ <category>TV &gt; HD</category>
+ <description>Show.Name.S01E02.1080p.WEB-DL.DD5.1.H.264-GROUP</description>
+ <enclosure url="https://indexer.example.invalid/getnzb/0a1b2c3d4e5f60718293a4b5c6d7e8f9.nzb&amp;i=11&amp;r=SECRETKEY" length="1610612736" type="application/x-nzb" />
+ <newznab:attr name="category" value="5000" />
+ <newznab:attr name="category" value="5040" />
+ <newznab:attr name="size" value="1610612736" />
+ <newznab:attr name="guid" value="0a1b2c3d4e5f60718293a4b5c6d7e8f9" />
+ <newznab:attr name="files" value="52" />
+ <newznab:attr name="poster" value="poster@example.invalid (Poster)" />
+ <newznab:attr name="grabs" value="17" />
+ <newznab:attr name="comments" value="0" />
+ <newznab:attr name="password" value="0" />
+ <newznab:attr name="usenetdate" value="Sat, 14 Mar 2015 16:58:03 +0000" />
+ <newznab:attr name="group" value="alt.binaries.example" />
+ <newznab:attr name="tvdbid" value="81189" />
+ <newznab:attr name="rageid" value="18164" />
+ <newznab:attr name="season" value="S01" />
+ <newznab:attr name="episode" value="E02" />
+ <newznab:attr name="tvtitle" value="Pilot" />
+</item>
+<item>
+ <title>Show.Name.S01E01.720p.HDTV.x264-OTHER</title>
+ <guid isPermaLink="true">https://indexer.example.invalid/details/1f2e3d4c5b6a79880716253443526170</guid>
+ <link>https://indexer.example.invalid/getnzb/1f2e3d4c5b6a79880716253443526170.nzb&amp;i=11&amp;r=SECRETKEY</link>
+ <comments>https://indexer.example.invalid/details/1f2e3d4c5b6a79880716253443526170#comments</comments>
+ <pubDate>Sat, 14 Mar 2015 17:10:42 +0000</pubDate>
+ <category>TV &gt; HD</category>
+ <description>Show.Name.S01E01.720p.HDTV.x264-OTHER</description>
+ <enclosure url="https://indexer.example.invalid/getnzb/1f2e3d4c5b6a79880716253443526170.nzb&amp;i=11&amp;r=SECRETKEY" length="734003200" type="application/x-nzb" />
+ <newznab:attr name="category" value="5000" />
+ <newznab:attr name="category" value="5030" />
+ <newznab:attr name="size" value="734003200" />
+ <newznab:attr name="guid" value="1f2e3d4c5b6a79880716253443526170" />
+ <newznab:attr name="files" value="21" />
+ <newznab:attr name="grabs" value="3" />
+ <newznab:attr name="password" value="1" />
+ <newznab:attr name="usenetdate" value="Sat, 14 Mar 2015 15:30:00 +0000" />
+ <newznab:attr name="group" value="alt.binaries.tv" />
+ <newznab:attr name="tvmazeid" value="82" />
+ <newznab:attr name="imdb" value="0903747" />
+ <newznab:attr name="tmdbid" value="1396" />
+ <newznab:attr name="coverurl" value="https://indexer.example.invalid/covers/tv/81189.jpg?r=SECRETKEY" />
+</item>
+<item>
+ <title>Other.Show.2015.03.13.480p.WEB.x264-DAILY</title>
+ <guid isPermaLink="true">https://indexer.example.invalid/details/2222333344445555666677778888aaaa</guid>
+ <link>https://indexer.example.invalid/getnzb/2222333344445555666677778888aaaa.nzb&amp;i=11&amp;r=SECRETKEY</link>
+ <comments>https://indexer.example.invalid/details/2222333344445555666677778888aaaa#comments</comments>
+ <pubDate>Sat, 14 Mar 2015 18:10:42 +0000</pubDate>
+ <category>TV &gt; HD</category>
+ <description>Other.Show.2015.03.13.480p.WEB.x264-DAILY</description>
+ <enclosure url="https://indexer.example.invalid/getnzb/2222333344445555666677778888aaaa.nzb&amp;i=11&amp;r=SECRETKEY" length="52428800" type="application/x-nzb" />
+ <newznab:attr name="category" value="5000" />
+ <newznab:attr name="category" value="5040" />
+ <newznab:attr name="category" value="100123" />
+ <newznab:attr name="size" value="52428800" />
+ <newznab:attr name="guid" value="2222333344445555666677778888aaaa" />
+ <newznab:attr name="usenetdate" value="Fri, 13 Mar 2015 23:59:59 +0000" />
+ <newznab:attr name="poster" value="someone@example.invalid" />
+</item>
+</channel>
+</rss>

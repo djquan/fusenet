@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<title>Sizes and dates</title>
+<item>
+ <title>attr-size-usenetdate</title>
+ <guid>g1</guid>
+ <link>https://i.example.invalid/get/g1</link>
+ <enclosure url="https://i.example.invalid/get/g1" type="application/x-nzb"/>
+ <newznab:attr name="size" value="1000"/>
+ <newznab:attr name="usenetdate" value="Sat, 14 Mar 2015 17:10:42 +0000"/>
+</item>
+<item>
+ <title>enclosure-size-pubdate-with-zone</title>
+ <guid>g2</guid>
+ <link>https://i.example.invalid/get/g2</link>
+ <pubDate>Sat, 14 Mar 2015 13:10:42 -0400</pubDate>
+ <enclosure url="https://i.example.invalid/get/g2" length="2000" type="application/x-nzb"/>
+</item>
+<item>
+ <title>attr-wins-and-usenetdate-wins</title>
+ <guid>g3</guid>
+ <link>https://i.example.invalid/get/g3</link>
+ <pubDate>Mon, 01 Jan 2001 00:00:00 +0000</pubDate>
+ <enclosure url="https://i.example.invalid/get/g3" length="1000" type="application/x-nzb"/>
+ <newznab:attr name="size" value="3000"/>
+ <newznab:attr name="usenetdate" value="Sat, 14 Mar 2015 17:10:42 +0000"/>
+</item>
+<item>
+ <title>no-size-anywhere</title>
+ <guid>g4</guid>
+ <link>https://i.example.invalid/get/g4</link>
+ <pubDate>Sat, 14 Mar 15 17:10 EST</pubDate>
+ <enclosure url="https://i.example.invalid/get/g4" length="0" type="application/x-nzb"/>
+</item>
+<item>
+ <title>bad-size-and-bad-date</title>
+ <guid>g5</guid>
+ <link>https://i.example.invalid/get/g5</link>
+ <pubDate>yesterday</pubDate>
+ <enclosure url="https://i.example.invalid/get/g5" length="many" type="application/x-nzb"/>
+ <newznab:attr name="size" value="lots"/>
+ <newznab:attr name="usenetdate" value="soon"/>
+</item>
+<item>
+ <title>link-only</title>
+ <guid>g6</guid>
+ <link>https://i.example.invalid/get/g6</link>
+ <pubDate>Sat, 14 Mar 2015 17:10:42 GMT</pubDate>
+ <newznab:attr name="size" value="6000"/>
+</item>
+<item>
+ <title>torrent-enclosure-is-ignored</title>
+ <guid>g7</guid>
+ <link>https://i.example.invalid/get/g7</link>
+ <enclosure url="https://i.example.invalid/get/g7.torrent" length="7000" type="application/x-bittorrent"/>
+</item>
+<item>
+ <title>no-guid</title>
+ <link>https://i.example.invalid/get/g8</link>
+ <newznab:attr name="size" value="8000"/>
+</item>
+</channel>
+</rss>

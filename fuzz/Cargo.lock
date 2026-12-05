@@ -288,6 +288,7 @@ version = "0.0.0"
 dependencies = [
  "crc32fast",
  "fusenet",
+ "fusenet-newznab",
  "fusenet-nntp",
  "fusenet-nzb",
  "fusenet-par2",
@@ -296,6 +297,14 @@ dependencies = [
  "libfuzzer-sys",
  "md-5",
  "tokio",
+]
+
+[[package]]
+name = "fusenet-newznab"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "thiserror",
 ]
 
 [[package]]

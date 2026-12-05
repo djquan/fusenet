@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <server title="Old Indexer"/>
+  <searching>
+    <search available="yes" supportedParams="q"/>
+    <audio-search available="yes" supportedParams="q,artist,album"/>
+  </searching>
+</caps>

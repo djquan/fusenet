@@ -17,8 +17,10 @@ fs4 = { workspace = true, features = ["sync"] }
 flate2.workspace = true
 fusenet.workspace = true
 fusenet-config.workspace = true
+fusenet-newznab.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+hmac.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 multer.workspace = true

@@ -13,7 +13,7 @@ use super::name::{
     Named, blank_url_keys, folder_of, grab_placeholder, name_job, without_nzb_extension,
 };
 use super::{Parses, Wake};
-use crate::domain::{Credential, FetchUrl, NzoId, Source, Target, Timestamp};
+use crate::domain::{Credential, FetchUrl, NzoId, ReleaseLink, Source, Target, Timestamp};
 use crate::settings::{Live, Snapshot};
 use crate::store::{NewGrab, NewJob, Store, StoreError};
 
@@ -129,8 +129,40 @@ impl Adder {
         };
         let id = job.nzo_id.clone();
         self.store.add_job(job).await?;
+        self.link_release(snap, &id, content).await;
         self.wake.wake();
         Ok(id)
+    }
+
+    /// Names the release an upload was grabbed as. Sonarr, Radarr and Lidarr upload the bytes
+    /// they downloaded from a link of ours unchanged, so the newest grab of those bytes says
+    /// which release it is. A job nobody grabbed has no release, and a store that cannot link
+    /// one leaves the job as it is.
+    async fn link_release(&self, snap: &Snapshot, id: &NzoId, content: JobId) {
+        let grab = match self.store.release_for_content(&content).await {
+            Ok(Some(grab)) => grab,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::warn!(%error, "could not look for the release of an upload");
+                return;
+            }
+        };
+        let Some(indexer) = snap
+            .settings
+            .indexers
+            .iter()
+            .find(|indexer| indexer.id.get() == grab.indexer_id)
+        else {
+            return;
+        };
+        let link = ReleaseLink {
+            id: Some(grab.release_id),
+            indexer: indexer.name.clone(),
+            title: grab.title,
+        };
+        if let Err(error) = self.store.link_release(id, link).await {
+            tracing::warn!(%error, "could not link an upload to its release");
+        }
     }
 
     /// Adds the link `url` as a grabbing job and starts the task that fetches it. `credential` is

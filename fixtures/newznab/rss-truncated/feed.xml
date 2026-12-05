@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<title>Cut off</title>
+<item>
+ <title>item 0 is whole</title>
+ <guid>t0</guid>
+ <link>https://i.example.invalid/get/t0</link>
+</item>
+<item>
+ <title>item 1 is whole</title>
+ <guid>t1</guid>
+ <link>https://i.example.invalid/get/t1</link>
+</item>
+<item>
+ <title>item 2 is cut in the middle of its li

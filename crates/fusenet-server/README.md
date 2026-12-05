@@ -1,6 +1,6 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton and M3, the first usable slice. The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists: the M2 skeleton, M3, the first usable slice, and M6, [the indexer client](#the-indexer-client): the per-indexer Newznab feeds and the download proxy. The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2: the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise. [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
 ## The server
 
@@ -173,6 +173,75 @@ Decisions the plan left open:
 - **Priority.** -100, an absent or a non-numeric priority, and every number that is not -2 to 2 are Normal; -2 adds the job paused. A category's own priority and `pp` are M5's, so `pp` is the client's 0 to 3 or `[downloads] default_pp`.
 - **Parses.** At most two NZBs are parsed at once, so two NZBs at the cap are all the memory the add path holds of them.
 
+## The indexer client
+
+`src/indexers/` turns an `[[indexer]]` into the two things an app reads: a Newznab feed at `/{id}/api` (and `/api/v1/indexer/{id}/newznab`) and a download proxy at `/{id}/download` (and `/api/v1/indexer/{id}/download`), rows 7 and 6 of the table. `http/newznab.rs` is only their HTTP face; `Indexers` holds the state and `Indexers::feed` and `Indexers::download` take what the route read and answer with an `Answer` (a status, a content type, headers, a body), so a test calls them as plainly as the router does.
+
+```mermaid
+flowchart TB
+  app["app: Sonarr, Radarr, Lidarr"] -->|"GET /3/api?t=tvsearch&cat=5000&apikey=FEED"| feed["Indexers::feed"]
+  feed --> shape["shape: ids the caps do not list dropped, id-less movie as t=search"]
+  shape --> cache{"response cache, 5 min, 8 MiB"}
+  cache -->|"miss"| limits["held? query limit?"]
+  limits --> out["Outbound, Purpose::Indexer"]
+  out --> judge["classify: ok, auth, limit, unavailable, gone, malformed"]
+  judge --> keep["record_search: event and releases, key replaced by the placeholder"]
+  keep --> rss["RSS, a link of fusenet's own on each item"]
+  cache -->|"hit"| rss
+  rss --> app
+  app -->|"GET /3/download?apikey=FEED&link=TOKEN"| grab["Indexers::download"]
+  grab -->|"MAC, key, release"| nzb{"nzb/ copy under a day old?"}
+  nzb -->|"yes"| app
+  nzb -->|"no"| limits2["held? grab limit?"] --> fetch["Outbound with the key put back"] --> store["stage, record_grab: file, grab row, release content, event"] --> app
+```
+
+| Module | Owns |
+| --- | --- |
+| `token.rs` | The link token: `base64url(release: u64 \| issued: u32 \| mac[..16])`, 38 characters, HMAC-SHA256 over `"fusenet-dl-2" \| indexer \| release \| issued` with `meta.link_secret`, compared in constant time. A text that is not the canonical form of its bytes is refused |
+| `scrub.rs` | The indexer's key found by value (raw and percent-encoded, in `r=`, `apikey=` and a `/fetch/<key>/` path) and replaced by `{{indexer_key}}`; `prepare` makes a release of an item with the key out of every field; `content_disposition` builds the file name from the stored title |
+| `classify.rs` | One function from the status, `Retry-After` and what the body read as to a `Verdict`, and `Failure::of`, the table of HP7 of what the app is told |
+| `health.rs`, `limits.rs`, `cache.rs` | The backoff (5, 15, 30, 60, 180 minutes), the rolling counts of `query_limit` and `grab_limit` and what `<newznab:apilimits>` says, and the byte-bounded cache |
+| `upstream.rs` | The request that goes out for the request that came in, its URL and the key a cached answer is stored under |
+| `ids.rs`, `presets.rs`, `clock.rs` | The ids ever used (`meta.indexer_ids_used`), the hand-typed preset list, and the clock the client reads (a test holds a manual one) |
+| `run.rs`, `search.rs`, `caps.rs`, `grab.rs` | The state of each indexer and the checks around a request; the feed; the caps; the download proxy |
+| `store/indexers.rs` | The writes and reads of `release`, `grab`, `indexer_event` and `indexer_state`, and the prune |
+
+The status of a download, in the order the checks run (HP7):
+
+| Request | Answer |
+| --- | --- |
+| No `link`, or a token that does not verify, or another indexer's number, whatever key is sent | 404, error 300 |
+| A token that verifies, and no key | 401, error 100 |
+| A token that verifies, and a wrong key or the NZB key (the link was ours and its key was changed) | 410, error 300 |
+| The token is over 30 days old, the release was pruned, or the indexer is off | 410 |
+| A copy under a day old in `nzb/` | 200 from disk, a `grab` row with `from_cache`, nothing asked of the indexer |
+| The indexer held (a backoff, a limit it said, a refused key) or its `grab_limit` used | 429 and `Retry-After` (a refused key is 403) |
+| The indexer answers 404, 410 or error 300 | 404, error 300, the grab failed, the indexer not held |
+| 200 with a body that is no NZB | 404, error 300 with the reason, the indexer not held |
+| The indexer's error 100 to 199 or 401 or 403 | 403 with its error, and the indexer is held until it is edited |
+| 429, or `Request limit reached` | 429 with its `Retry-After`, and the indexer is held until then |
+| No answer, 5xx, or a link the client refuses (HP12) | 502, error 900; the indexer is backed off for no answer, not for a refused link |
+
+Decisions the plan left open:
+
+- **A key's place.** The indexer's key is resolved with the settings snapshot (`Snapshot::indexer_keys`), so a reload that changes it applies to the next request, and an edit of an indexer's address or key lifts its hold. A restart lifts a hold for a refused key, because it cannot tell whether the key was changed while the server was stopped.
+- **One client for each opt-in.** `allow_private` is a property of the client that is built, so `Indexers` builds two `Outbound` clients, one for each value, and picks one for each request from the settings of that request.
+- **Links are the same all day.** A token's `issued` is the start of the UTC day, so an app that asks twice gets the same link twice and the cached answer is byte for byte the same. A link is still good for 30 days from that day.
+- **Links follow the address the app used.** `public_url` when it is set; otherwise the scheme and `Host` of the request (`X-Forwarded-*` only from a trusted proxy) with `url_base` only if the request carried it. The link's key is the feed key whichever key asked.
+- **A search needs caps.** The caps are fetched on first use, and a search for an indexer that cannot give them is the caps' failure (502, 429 or 403), not a request that goes out without them. The caps are kept raw and served as the indexer sent them; a failed refresh serves the old ones.
+- **A refused link is no failure of the indexer.** A link that points where the indexer may not reach is a 502 with the setting's name and does not back the indexer off.
+- **Which requests count.** A search that reaches the indexer counts against `query_limit` (RSS or not), a download that reaches it against `grab_limit`, takedowns and failures included, because the indexer counts them. The caps fetch, a cache hit and a repeat from `nzb/` count against nothing. The counts are loaded from `indexer_event` at start.
+- **A disabled indexer.** Its feed is 503 with error 910; its downloads are 410.
+- **Which job names a release.** `Adder::file` asks `release_for_content` for the newest successful grab of the bytes' SHA-256 and writes the release into the job's `release_*` columns (`Store::link_release`), so a job that nobody grabbed has none.
+- **The prune.** `Store::prune` runs on the writer after every other command of its batch, so a file an add published a moment ago has its row. It deletes `nzb/<content>.nzb` when no job that is not completed has the content and no grab of it is under a day old, releases older than 30 days that no job points at, events older than 90 days and warnings past 1,000. `Indexers::spawn_upkeep` runs it a minute after start and every hour, and refreshes the caps that are a day old.
+- **Not built yet.** The aggregate feed and `/api/v1/search` (M7), the indexer forms and the search page (M8), and Prowlarr's `/api/v1/indexer` (M9). The `[[indexer]]` table is read from the file only.
+
+### Tests
+
+- `tests/indexer_rules.rs` holds the rules that need no socket: every flipped bit and every changed character of a token, base64url in its one spelling, the key found raw and percent-encoded, what each upstream answer means, the backoff steps, the limits' windows and what `apilimits` reports, the cache's bound and the ids never given out again.
+- `tests/indexers_clock.rs` runs `Indexers` in the test's process on a real store and a real fake indexer, with a manual clock: the backoff at 5, 15, 30, 60 and 180 minutes, a limit's window, the 24 hour copy of an NZB, the 30 day life of a link, the caps refreshed after a day, and the prune (grab through a link, never add, move the clock past a day, and `nzb/` has no file; a file a job needs stays; the prune and an add in one batch). The fake indexer, the HTTP client and the files are real.
+- `fusenet-cli`'s `tests/serve_indexer_*.rs` run the whole server as a process against the fake indexer; the README of `fusenet-cli` lists them.
+
 ## The queue and the history
 
 `queue::answer` and `history::answer` are pure functions of the rows, the engine's `LiveProgress`, the time of the request and the numbers measured. `http/read.rs` reads what they take from the store, and the handler and the conformance tests call the same two functions.
@@ -244,7 +313,7 @@ Decisions the plan left open:
 
 No test fetches a public name, because a test must not need the internet. The path (the system's answer, the checks, TLS, a redirect from one public host to another) was run by hand on 2026-12-04 against `example.com` and `github.com` for every `Purpose`, and answered 200, and 301 for an `App`.
 
-The fake-indexer bullets of HP12 (an item whose link points at a local listener, with `allow_private` off and on, and a key in `r=` and in a `/fetch/` path) wait for the indexer milestone: no indexer client exists yet to serve them. The two settings they would exercise are the `Purpose::Indexer` rows tested here.
+The fake-indexer bullets of HP12 run in `crates/fusenet-cli/tests/serve_indexer_safety.rs` against the real server: an item whose link points at a listener on `127.0.0.1` is refused with `allow_private` off and the listener receives nothing, and followed with it on; a download that redirects to `169.254.169.254` is refused even with it on; an indexer on loopback is not asked without the opt-in. The key in `r=` and in a `/fetch/` path is searched for in `serve_indexer_secrets.rs`.
 
 ## Plugging in
 
@@ -362,6 +431,9 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::add_warning(at, kind, text)` | A row of the `warning` table |
 | `Store::recent_warnings(limit)` | The newest `limit` rows of it, oldest first, as `WarningRow` |
 | `Store::nzb_path(&JobId)` | Where the NZB of a job is |
+| `Store::record_search`, `record_event`, `release_by_id`, `event_times`, `indexer_state`, `save_caps`, `save_health` | An indexer's searches, events, caps and health: [the indexer client](#the-indexer-client) |
+| `Store::record_grab(GrabRecord)`, `release_for_content`, `link_release` | A download (the NZB file, the `grab` row, the release's content and the event in one transaction), the release a content was grabbed as, and naming it on a job |
+| `Store::prune(now)` | The hourly prune, run by the writer after the other commands of its batch |
 | `Store::stats()` | Transactions and commands the writer has run |
 | `Store::shutdown()` | Commits what was sent before it, closes the database, releases the lock, answers. Later writes get `StoreError::Closed` |
 
@@ -421,11 +493,10 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- The hourly prune of `nzb/` and of old `release`, `indexer_event` and `warning` rows. Nothing deletes an NZB file when a job finishes or is deleted, so the files wait for the prune.
 - The history header's `total_size`, `month_size`, `week_size` and `day_size` (the answer says `0`), and `queue` `sort`, `switch` and the bulk deletes (`all`, `failed`, `completed`).
-- The deletion of an NZB file whose job is gone. The fetch of a link whose job was deleted in the meantime leaves the file it published.
+- The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
 - `Active` to `Waiting` for `suspend` (M4), and the `Moving` to `Running` step with a script (M11).
-- Commands for the other tables: `release`, `grab`, `indexer_event`, `server_day`, `app_remote`. The schema has them all.
+- Commands for the other tables: `server_day` and `app_remote`. The schema has them all.
 - S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
 
 ## The dispatcher
