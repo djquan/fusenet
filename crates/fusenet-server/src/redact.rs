@@ -328,6 +328,43 @@ mod tests {
     }
 
     #[test]
+    fn the_value_of_a_set_config_request_is_blanked_whatever_its_keyword() {
+        for (line, expected) in [
+            (
+                "GET /api?mode=set_config&section=misc&keyword=password&value=hunter22x",
+                "GET /api?mode=set_config&section=misc&keyword=password&value=***",
+            ),
+            (
+                "GET /api?value=newsecret&section=misc&keyword=api_key&mode=set_config&output=json",
+                "GET /api?value=***&section=misc&keyword=api_key&mode=set_config&output=json",
+            ),
+            (
+                "GET /sabnzbd/api?MODE=SET_CONFIG&keyword=no_dupes&Value=3",
+                "GET /sabnzbd/api?MODE=SET_CONFIG&keyword=no_dupes&Value=***",
+            ),
+            (
+                r#"uri="/api?mode=set_config&keyword=nzb_key&value=abc def""#,
+                r#"uri="/api?mode=set_config&keyword=nzb_key&value=***""#,
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_value_parameter_of_any_other_request_is_not_blanked() {
+        for line in [
+            "GET /api?mode=queue&value=3",
+            "GET /api?mode=get_config&section=misc&keyword=no_dupes",
+            "GET /api?mode=set_config&section=misc&keyword=no_dupes&values=3",
+            "GET /api?mode=set_config&section=misc&keyword=no_dupes&myvalue=3",
+            "GET /api?mode=set_config&section=misc&keyword=no_dupes&value=",
+        ] {
+            assert_eq!(blank_named(line), line, "{line}");
+        }
+    }
+
+    #[test]
     fn a_name_must_stand_alone_and_an_empty_value_has_nothing_to_blank() {
         for line in [
             "myapikey=abc",
