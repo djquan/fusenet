@@ -51,6 +51,7 @@ expect "the Prowlarr path /api/v1/indexer/3/newznab answers the same caps" \
 expect "Sonarr's rule: search takes q, and tv-search takes q or tvdbid with season and ep" \
   sh -c "grep -q '<search available=\"yes\" supportedParams=\"q\"' '$RUN/served-caps.xml' \
     && grep '<tv-search' '$RUN/served-caps.xml' | grep -q 'supportedParams=\"q,season,ep,tvdbid'"
+sleep 0.3
 expect "the indexer was asked for its caps once with fusenet's key, though two paths asked" \
   test "$(grep -c '^caps .*apikey=' "$INDEXER_REQUESTS")" = 1
 
