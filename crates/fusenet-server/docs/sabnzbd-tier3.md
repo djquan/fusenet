@@ -6,6 +6,7 @@ The SABnzbd half of M11 of [the plan](../../../docs/web-server/plan.md) ("SABnzb
 | --- | --- |
 | [Output as XML](#output-as-xml) | `output=xml` for every mode, by one writer that knows no mode |
 | [get_config in full and set_config_default](#get_config-in-full-and-set_config_default) | The 305 keys of 4.5.4's `get_config`, from one generated table and the settings, and the reset of a keyword that `set_config` may write |
+| [Keys, server tests, backups and the modes that answer empty](#keys-server-tests-backups-and-the-modes-that-answer-empty) | `config&name=set_apikey`, `set_nzbkey`, `test_server`, `create_backup` and `regenerate_certs`, and the RSS, quota, sorting and notification modes, which answer what 4.5.4 answers with the feature absent |
 
 ## Output as XML
 
@@ -189,4 +190,178 @@ flowchart TD
 
 ### Replaying the next recordings
 
-`tests/support/replay.rs` has `REPLAYED_M11`, the Tier 3 recordings that a lane has built, and `NOT_YET`, the rest of the twelve that M11 owns (`browse`, `config_set_apikey_refused`, `config_set_apikey_rotates`, `eval_sort`, `gc_stats`, `old_key_after_rotation`, `qstatus`, `rss_now`, `showlog_head`, `shutdown`, `watched_now`). A lane that builds one moves its name from `NOT_YET` to `REPLAYED_M11` and gives it its state in the loop of `fusenet-cli/tests/sab_conformance_m11.rs` (a job, a file, a setting), as `sab_conformance.rs` does for M9's; the server and the request writer are in `fusenet-cli/tests/conformance/mod.rs`. A recording that needs a process of its own (`shutdown`) answers from a second test, which adds its answer to the map before `judge_m11`. A name in both lists, or in neither, fails `sab_conformance.rs` of this crate, so the suite says what is left, and `NOT_YET` is empty when M11 is done.
+`tests/support/replay.rs` has `REPLAYED_M11`, the Tier 3 recordings that a lane has built, and `NOT_YET`, the rest of the twelve that M11 owns (now `browse`, `showlog_head`, `shutdown` and `watched_now`). A lane that builds one moves its name from `NOT_YET` to `REPLAYED_M11` and gives it its state in the loop of `fusenet-cli/tests/sab_conformance_m11.rs` (a job, a file, a setting), as `sab_conformance.rs` does for M9's; the server and the request writer are in `fusenet-cli/tests/conformance/mod.rs`. A recording that needs a process of its own (`shutdown`) answers from a second test, which adds its answer to the map before `judge_m11`. A name in both lists, or in neither, fails `sab_conformance.rs` of this crate, so the suite says what is left, and `NOT_YET` is empty when M11 is done.
+
+The recordings that change the key (`config_set_apikey_refused`, `config_set_apikey_rotates` and `old_key_after_rotation`, in `ROTATION` of that file) are asked last and in that order. The replay swaps the recorded full key for the one the server started with, so the old key after the rotation is refused, and no recording asked before the rotation is affected by it.
+
+## Keys, server tests, backups and the modes that answer empty
+
+These are the modes of level 3 that change or reach something outside the queue, and the modes of non-goal features. Each is the full key's, as every mode that is not an add (`required_access`). The NZB key, the feed key, a wrong key and no key are told `403 API Key Incorrect` or `API Key Required` before any of these reads a parameter.
+
+| Request | Answer (JSON) | What it does |
+| --- | --- | --- |
+| `config&name=set_apikey` | `{"apikey":"<32 hex>"}` | Makes a new full key, stores it where the old one was written, applies it, ends every session. [Rotating a key](#rotating-a-key) |
+| `config&name=set_nzbkey` | `{"nzbkey":"<32 hex>"}` | The same for the NZB key |
+| `config&name=test_server` | `{"value":{"result":<bool>,"message":<text>}}` | Connects to one news server, logs in, says goodbye. [Testing a server](#testing-a-server) |
+| `config&name=create_backup` | `{"value":{"result":true,"message":"<path>"}}`, or `{"value":{"result":false,"message":false}}` | Makes a directory of the database and the settings. [A backup](#a-backup) |
+| `config&name=regenerate_certs` | `{"value":false}` | Nothing. The server has no certificate of its own until M12, so there is none to regenerate, which is what 4.5.4 says when it did not |
+| `rss_now`, `reset_quota` | `{"status":true}` | Nothing. There is no RSS feed to run and no quota to reset |
+| `gc_stats` | `{"value":[]}` | Nothing. 4.5.4 lists the `TryList` objects the garbage collector holds, which a build that is not Python has none of |
+| `eval_sort` | `{"status":false,"error":"not implemented"}` | Nothing, for every input. [Decisions](#decisions-of-this-part) |
+| `test_email`, `test_prowl`, `test_pushover`, `test_pushbullet`, `test_nscript` | `{"status":false,"error":"Cannot send, missing required data"}` | Nothing. No request carries data that fusenet could send |
+| `test_windows` | `{"status":false,"error":"Failed to send Windows notification"}` | Nothing |
+| `test_notif` | `{"status":false,"error":"Failed to send macOS notification"}` | Nothing |
+| `test_osd` | `{"status":false,"error":"Not available"}` | Nothing |
+| `test_apprise` | `{"status":false,"error":"Failed to send one or more Apprise Notifications"}` | Nothing |
+| `qstatus` | `{"status":false,"error":"not implemented"}` | It is no mode of 4.5.4, so it falls through to the answer for a mode that does not exist |
+
+`config&name=purge_log_files` is not here and stays `not implemented` until the lane that builds the log modes. A `name` belongs to its mode: `mode=config&name=rss_now` is `not implemented`, and so are `mode=regenerate_certs`, `mode=test_server` and `mode=RSS_NOW`.
+
+### The inert modes
+
+The inert modes are rows of one table, `TABLE` in `http/sab/inert.rs`, with the mode, the name that has to go with it (empty for any) and the answer. Adding one is adding a row. The texts are 4.5.4's, read from `api.py`, `notifier.py` and `emailer.py` and run: the notifier functions of the installed 4.5.4 were called on this Linux host, once with a desktop session and once without.
+
+| Mode | Why 4.5.4 answers it |
+| --- | --- |
+| `test_email`, `test_prowl`, `test_pushover`, `test_pushbullet`, `test_nscript` | The function finds no server, key or script in the request and returns `T("Cannot send, missing required data")`. `test_email` reaches `send_email` with `email_to` unset and says the same |
+| `test_windows` | `send_windows` tests `_HAVE_WINDOWS_TOASTER`, which `notifier.py` defines only when `sabnzbd.WINDOWS`. On Linux the `NameError` is caught by the function's own `except Exception` and the answer is `Failed to send Windows notification`. A build for Windows answers `{"status":true}` |
+| `test_notif` | `sabnzbd.MACOSTRAY` is `None` off macOS, calling it fails, and the function says `Failed to send macOS notification` |
+| `test_osd` | `Not available` when `notify2` is missing or `DISPLAY` is unset, which is a server with no desktop. With a desktop and a notification daemon it shows a notification and answers `{"status":true}`. Which host 4.5.4 ran on is a guess, and this server is the one with no desktop |
+| `test_apprise` | With no `apprise_urls` the Apprise object has no service, `notify` returns false, and the text is `Failed to send one or more Apprise Notifications`. With the `apprise` module 1.9.3 that the installed 4.5.4 uses |
+| `rss_now`, `reset_quota` | `report()`: a status and nothing else |
+| `gc_stats` | `report(data=[...])` with the objects it found, which is none |
+
+A request that carries a server, a token, a URL or a script gets the same answer as one that carries nothing, and the server connects to nothing and runs nothing: `serve_inert.rs` gives `test_email` a listener, `test_apprise` a URL to it and `test_nscript` a script that writes a file, and sees no connection and no file. 4.5.4 would try each of them, and for `test_prowl` and the others would answer the text of the failure it met. This build never tries, so it never has a failure to word, and the one text that says nothing was sent is the nearest honest one.
+
+### Rotating a key
+
+```mermaid
+flowchart TD
+  req["config&name=set_apikey<br/>the full key"] --> plan["sab::plan: Need::RotateKey"]
+  plan --> writer["ConfigWriter::rotate_key<br/>on the writer's thread"]
+  writer --> gen["generate_key: 128 bits"]
+  gen --> store["ConfigFile::store_secrets<br/>where the old key was written"]
+  store -->|"FromEnv, FromFile"| pinned["KeyPinned: the key is set by an<br/>environment variable or a file"]
+  store -->|"written"| read["web_secret: read the key back"]
+  read -->|"another source wins"| shadow["Shadowed: not the key in use"]
+  read -->|"the new key"| apply["Live::apply: snapshot, redactor,<br/>Applied { keys }"]
+  apply --> follow["follow_up: end every session,<br/>resync_apps(keys)"]
+  follow --> answer["{apikey: new}"]
+```
+
+The key is made by `generate_key` (128 bits from the system's random source, 32 lowercase hex characters), as `fusenet auth rotate-key` makes it. `ConfigFile::store_secrets` writes it where its source lets it go: replaced in `config.toml` when the file has it there, in `secrets.toml` when the key lives there or its `_env` or `_file` gives nothing, and refused when that variable or file holds a value. `Live::apply` swaps the snapshot and gives the redactor the new value before the writer answers, so a request with the old key is refused at once and no line logged afterwards can show the new one. `credentials_changed` ends every session.
+
+What an answer promises:
+
+- The key in the answer opens the API at the moment the writer made it. The key is read back from the file the writer applied, on the writer's own thread, and compared with the one made. If a source that outranks where the key went would hide it, the answer is an error and not a key that opens nothing.
+- A key that an environment variable or a file holds is `{"status":false,"error":"the key is set by an environment variable or a file, so it was not changed"}`, and nothing changes: the file is as it was, the sessions stay, the old key opens. The log has the writer's words (`` `api_key` comes from the environment variable X; change it there ``), which name the variable and never the key.
+- A key that `secrets.toml` holds for a variable that is not set is rotated there. Until this lane `ConfigFile::route` asked `web_secret`, which also reads `secrets.toml`, and refused every such key for a variable that was not set, so `fusenet auth rotate-key` had the same fault. `given_by_source` asks the variable or the file alone.
+- Thirty rotations at once run one after the other on the writer's thread. Each answers the key it made, which was the live key from its apply until the next rotation's. The requests of a burst are checked against the key the server has when each arrives, so those that arrive after the first rotation is applied carry a key that no longer opens and are told 403. Of the answers that were given, exactly one key opens the API in the end, and it is the one in the file (`serve_keys.rs` and `key_rotation.rs`).
+- A failure of the store while the sessions end is a 500, not a key. The key has changed by then, and the sessions that should have ended may not have, which is worth an error. The file and the log have what is needed to go on, and the next rotation makes another key.
+- Any other failure of the write is `the settings file could not be written`, as for `set_config`.
+
+### The seam for app re-sync
+
+HP15 says a change of the full or the feed key re-syncs every app. M10 builds that, and this lane leaves the place for it. `Applied` now has `keys: KeysChanged { full, nzb, feed }`, computed by `KeysChanged::between` over the keys of the snapshot before and after an apply, so each change is said by exactly one apply. `ConfigWriter::follow_up` calls `resync_apps(keys)` when any is set, after the settings are live and the sessions are ended. The function logs one debug line and does nothing else, and its doc says what M10 does there: push the new full key to each app's download client and the new feed key to its indexers by the same diff the 6-hour sync makes, and nothing for the NZB key, which no app holds.
+
+Every way a key can change passes through `Live::apply`, so this one place sees them all: the config API, a reload after `fusenet auth rotate-key`, an edit by hand and a reload, and the UI. `prowlarr_api_key` is not a key of the three, since no app is ever given it, so its change ends sessions and says nothing to the seam. A key that changed while the server was stopped is not seen by an apply, because nothing is applied at the start. `serve.rs` notices it by the digest of the credentials, and the doc of `resync_apps` names that as the place for M10 to look.
+
+### Testing a server
+
+`test_server` reads `host`, `port`, `username`, `password`, `connections`, `ssl`, `timeout` and `server` in the order of `test_nntp_server_dict`, and every outcome has the text 4.5.4 gives it. `ssl_verify` and `ssl_ciphers` are read by nobody: the check always verifies the certificate against the platform's roots.
+
+| What | Answer message |
+| --- | --- |
+| No host | `The hostname is not set.` |
+| No connections, or 0 | `There are no connections set. Please set at least one connection.` |
+| A port outside 1 to 65535 | `Server address "<host>:<port>" is not valid.` |
+| A password of stars and no server of that name in the settings | `Password masked in ******, please re-enter` |
+| Logged in | `Connection Successful!` (`result` true) |
+| Login refused | `Authentication failed, check username/password.` |
+| No room on the server | `Too many connections, please pause downloading or try again later` |
+| Time out | `Timed out` with `ssl` or on port 119, else `Timed out: Try enabling SSL or connecting on a different port.` |
+| TLS handshake fails | `Unknown SSL protocol: Try disabling SSL or connecting on a different port.` |
+| Certificate refused | `The server's certificate could not be verified.` (fusenet's own) |
+| Nothing to connect to | `Could not connect to <host> on port <port>.` |
+| The name has no address | `Server address "<host>:<port>" is not valid.` |
+| The server said something that is neither | `Could not determine connection result.` |
+| Not a public address and not a server of the settings | `Server address "<host>:<port>" is not a public address and not a news server of the settings, so it was not tested.` (fusenet's own) |
+| Two tests are running | `Two server tests are running already, try again in a moment.` (fusenet's own) |
+
+```mermaid
+flowchart TD
+  req["test_server"] --> parse["read the request: host, connections, port, timeout, password"]
+  parse -->|"a text of 4.5.4"| told["answer at once"]
+  parse --> place{"a place of the two?"}
+  place -->|"no"| busy["Busy"]
+  place -->|"yes"| conf{"host and port are a<br/>[[server]] of the settings?"}
+  conf -->|"yes"| engine["fusenet::check_server"]
+  conf -->|"no"| judge["resolve; every address public?"]
+  judge -->|"no address"| noaddr["NoAddress"]
+  judge -->|"one is not public"| notpub["NotPublic: nothing connected"]
+  judge -->|"all public"| engine
+  engine --> outcome["Outcome::of the failure's kind"]
+```
+
+The rules that keep it from being a way to reach what the server can reach and the caller cannot (HP12):
+
+- **A server of the settings is the operator's own.** A host and port that equal a `[[server]]`, enabled or not, in any case and with or without a final dot, are tested as they are. That is how the news server of a test, or a server the operator is about to enable, is tested.
+- **Anything else must be public.** The host is resolved by the system's resolver, which reads `2130706433` and `0x7f.1` as the addresses they are, and every address it has goes through `outbound::classify`. A name with one private address among public ones is refused whole, since the engine chooses among the addresses itself and could choose that one. A brackets form (`[::1]`) is read as the address. Nothing is connected to a refused target, and the answer is at once and never says what the name resolved to.
+- **One connection.** The engine's `check_server` connects, logs in and says goodbye. 4.5.4 tries ports 80, 119 and 563 to guess what a failed connection was meant to be, and this does not: a refused connection says `Could not connect to <host> on port <port>.` and nothing else.
+- **At most 15 seconds, 5 by default.** `timeout` is taken as seconds up to 15, and 0, a negative number and anything that is not a whole number are the default. The limit covers the lookup, the connection, the handshake and the login, as one `tokio::time::timeout`, and the connect, handshake and read timeouts of the engine are the same number.
+- **At most two at once.** A semaphore of two places in `AppState`. A third test is `Busy` at once, and takes nothing.
+- **A masked password** (`*` and nothing else) is the stored password of the server that `server` names, as in 4.5.4, read from the snapshot that the request was judged by (`Snapshot::server_password`), from wherever its source puts it. Neither it nor a password the request gave is in an answer, a log line or a warning: the answer's texts name the host and port the caller wrote and nothing the server found or was told.
+
+Where this differs from 4.5.4:
+
+- A server that wants a login and is given none is let in. The engine's check stops at the greeting when it has no login to send, and 4.5.4 sends `ARTICLE` to find out.
+- A name that resolves is resolved again by the engine when it connects, so a name whose answer changes between the two lookups is the limit of the check. The full key reaches private addresses through `addurl` anyway (HP12), so what this closes is a new way to learn which ports listen, and what is left is a name that changes its answer within a second.
+- `ssl_verify` and `ssl_ciphers` are ignored, and a server of the settings with its own `ca_file` is tested against the platform's roots, since the request has no field for it.
+
+### A backup
+
+`create_backup` makes one directory under `<data_dir>/backups/`, named `fusenet-<version>-<YYYY.MM.DD_HH.MM.SS>` in UTC (4.5.4 uses local time, and the server has no time zone database). A second backup in the same second is `...-1`, a third `...-2`.
+
+```text
+backups/                        0700
+  fusenet-0.1.0-2027.01.15_08.00.00/   0700
+    fusenet.db                  0600  VACUUM INTO a file made empty, through a reader
+    secrets.toml                0600  when the data directory has one
+    config.toml                 0600  written last
+```
+
+- **The directory name is made by `mkdir`**, so a name that is taken is taken, and two backups at once can never write into one directory. Each new directory is closed to others (0700) before a file goes into it.
+- **The database is copied as the migration's backup is**: `VACUUM INTO` a file that was created empty with mode 0600, so it is private from its first byte and is one transaction's view of the store. It runs on a reader connection and does not hold the writer up. `Store::copy_database` and the migration's `back_up` share `copy_into`.
+- **The settings and the secrets are read and written again, not copied**, so a `config.toml` of mode 0644 gives a backup of 0600, and a symlinked one gives a file.
+- **`config.toml` is last**, so a directory that has it finished. A backup that fails, on any file, removes its directory and answers `{"value":{"result":false,"message":false}}`, with the warning `the backup could not be made` in the log. A `backups/` that someone else made open is closed to 0700, and one that is unwritable for its owner is written by its owner after the chmod; a data directory that cannot be written, or a file where `backups/` goes, fails.
+- **The message is the absolute path of the directory.** A request cannot choose where a backup goes: 4.5.4 uses `backup_dir` or the complete folder, and no parameter of this one is read.
+- **There is no restore.** Copy `fusenet.db` into an empty data directory and the settings beside it.
+- **A backup holds every secret there is**, the keys, the password hash and the news server passwords. The modes are the protection, and neither the answer nor the log holds any of them (the answer is a path).
+
+### Decisions of this part
+
+- **`test_windows` is a failure, not `true`.** The kickoff of this lane expected `{"status":true}` because the function returns nothing on Linux. Running it says otherwise: `_HAVE_WINDOWS_TOASTER` is undefined off Windows and the `NameError` is caught. The answer is the one 4.5.4 gives on Linux.
+- **`eval_sort` is `not implemented` for every input.** 4.5.4 evaluates the sort string it is given against the job name and answers `{"result":"<path>"}` when it has both, and says `not implemented` only when it lacks either. Sorters are a non-goal, so a preview of a sort that is never applied would be a promise nothing keeps. The recording has no job name, so it matches either way, and a request that has both differs from 4.5.4 on purpose.
+- **A `test_*` request with data is answered as one without.** 4.5.4 would try to send, and answer a failure's text when it could not. This server never tries, so it has no failure to word.
+- **The rotation answers an error, not a key, when the sessions cannot end.** The key has changed by then, but a session that should be dead is not, which is worth knowing more than the key.
+- **`regenerate_certs` is `{"value":false}`** until built-in HTTPS (M12) gives the server a certificate. 4.5.4 answers it when the certificate is not the default one, and the server has none.
+- **The three outcomes of `test_server` that are fusenet's own words** (a certificate that is refused, an address that is not public, two tests running) are not 4.5.4's texts. 4.5.4 gives the first the text of the socket error, and has no check of the others.
+- **Guess.** Which Linux build 4.5.4 ran on decides two texts. `test_osd` is `Not available` for a host with no desktop and success for one with a notification daemon, and `test_apprise` is the text of the module that the installed 4.5.4 has. The recordings of this lane do not have either mode.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/sab_inert.rs` | Every inert mode answers to the byte, in JSON and XML, for the full key alone; a request with data and `eval_sort` of every shape answer the same; a mode is matched exactly and a name belongs to its mode |
+| `tests/sab_keys.rs` | `set_apikey`, `set_nzbkey` and `create_backup` are the full key's, the refusal of the recording `config_set_apikey_refused`, no mode for the feed key, the answers `{"apikey":..}` and `{"nzbkey":..}` and their XML, and the words of a key that cannot be rotated |
+| `tests/sab_test_server.rs` | What `test_server` reads and says before the network: the order of the checks, the ports, the masked password against the servers of the settings, the time (5, up to 15), and every outcome's text, with no password and no login in any of them |
+| `tests/key_rotation.rs` | The config writer: the new key replaces the old where it was written and is live and registered with the redactor when the writer answers, every session ends, a key from an `_env` or a `_file` is refused with nothing changed, one from an unset variable is rotated in `secrets.toml`, a restart reads the new key, thirty rotations at once leave one working key which is the file's, and `Applied::keys` says each change once and says nothing for the password or the Prowlarr key |
+| `tests/backup.rs` | The files and modes of a backup, the database copy opening with the store and holding the jobs, also while the store is written, two in one second, symlinked and open sources, and every failure leaving nothing behind |
+| `src/settings.rs`, `src/backup.rs`, `src/redact.rs` | `KeysChanged`; the stamp of a backup name; every parameter of a notification service blanked in a `mode=test_*` line and in no other |
+| `fusenet-cli`: `serve_inert.rs` | The bytes and headers on the wire in JSON and XML, a form body and the other paths, the 403s, a listener that sees no connection, a script that does not run, a settings file that does not change, and no token of a `test_*` request in the log |
+| `fusenet-cli`: `serve_keys.rs` | The refusals with the file untouched, the answers that open the API and refuse the old key, comments and mode kept, `get_config` showing the new key, XML, a restart, the Prowlarr key, `fusenet auth` after a rotation, sessions ended by either key, a key from a variable and from a file, one in `secrets.toml`, no key in the log at trace level, and thirty at once |
+| `fusenet-cli`: `serve_test_server.rs` | A configured server against a real NNTP server: success, wrong login, a masked password, a login refused, too many connections, a hang-up, TLS on a plain port, an untrusted certificate, a closed port, a stalled greeting (1 second, 5 by default, 15 at most), a third test refused at once, thirty-six hosts that are loopback, private, link-local, documentation, multicast or embedded IPv4 refused with listeners that see no connection and answers that say no address, no password in an answer or the log |
+| `fusenet-cli`: `serve_backup.rs` | The directory, its files and modes, the database copy opening with the store, XML, the refusals, a request that cannot choose the place, six at once, a read-only data directory answering false with nothing left, and no key in the answer or the log |
+| `fusenet-cli`: `sab_conformance_m11.rs` | The seven recordings replay against the binary with no row in the deviations file |
+| `fusenet-config`: `tests/writer.rs` | A key that `secrets.toml` holds for an unset variable or a missing file is replaced there, and a source that gives a value still refuses |
+

@@ -154,7 +154,7 @@ Both examples run as doctests (`cargo test -p fusenet-config --doc`).
 3. Writes, fsyncs, and checks the real file is still what was read: `(inode, size, mtime_ns, SHA-256)`. A file that changed is refused until `reload`.
 4. Renames over the file and fsyncs the directory.
 
-A directory this process cannot write in, or a file that is a mount point (a single-file bind mount answers `EBUSY` to a rename), is refused with a message. There is no in-place fallback. A generated key or a password hash for such a file goes to `<data_dir>/secrets.toml` instead, written by the same steps, unless `config.toml` itself holds the value: a value kept anywhere else would be hidden by it, so that change is refused.
+A directory this process cannot write in, or a file that is a mount point (a single-file bind mount answers `EBUSY` to a rename), is refused with a message. There is no in-place fallback. A generated key or a password hash for such a file goes to `<data_dir>/secrets.toml` instead, written by the same steps, unless `config.toml` itself holds the value: a value kept anywhere else would be hidden by it, so that change is refused. A `[web]` key whose `_env` variable or `_file` holds a value is refused too ("change it there"). One whose source gives nothing, a variable that is not set or is empty or a file that is missing or empty, goes to `secrets.toml`, whether that file holds a key already or not.
 
 ## Tests
 

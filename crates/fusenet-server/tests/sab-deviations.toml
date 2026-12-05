@@ -28,8 +28,13 @@
 # (Q8). `fullstatus_xml` is the one XML recording that differs, and not by its writing.
 #
 # M11's Tier 3 fixtures (`REPLAYED_M11`) need a dispatcher and a settings file too, so the running
-# binary alone replays them, in `sab_conformance_m11.rs`. `set_config_default` has no entry: the
-# keyword the recording asks for is one that 4.5.4 does not have, and the answer is the same.
+# binary alone replays them, in `sab_conformance_m11.rs`, and none has an entry. `set_config_default`
+# asks for a keyword that 4.5.4 does not have, and the answer is the same. The rotation of the key
+# (`config_set_apikey_rotates`) and the refusals around it (`config_set_apikey_refused` and
+# `old_key_after_rotation`) are asked last and in order, and the answer is a key of 32 characters
+# under `apikey`. `eval_sort` has no job name in the recording, so 4.5.4's `not implemented` is the
+# answer here too, though a request that has one differs from 4.5.4 on purpose. `gc_stats`,
+# `qstatus` and `rss_now` are the answers 4.5.4 gives with the feature empty.
 #
 # M9's Tier 2 fixtures (`REPLAYED_M9`: the edits of the queue and of a job, `retry`,
 # `mark_as_completed`, `get_files`, `get_scripts`, `translate`, `warnings`, `addlocalfile`,
