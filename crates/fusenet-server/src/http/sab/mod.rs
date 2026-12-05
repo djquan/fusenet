@@ -10,7 +10,7 @@
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
 //!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
-//!                                              RotateKey  TestServer  CreateBackup  Stop
+//!                                              RotateKey  TestServer  CreateBackup  Stop  ShowLog  PurgeLogs
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -24,9 +24,9 @@
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
 //! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], the answer of
-//! [`set_config`], [`keys::rotated`], [`server_test`] or [`backup`]. Then [`SabAnswer::formatted`]
-//! writes it as the request asked, which is JSON as it is built or, for `output=xml`, the XML of
-//! it, whatever mode made it.
+//! [`set_config`], [`keys::rotated`], [`server_test`], [`backup`] or [`showlog`]. Then
+//! [`SabAnswer::formatted`] writes it as the request asked, which is JSON as it is built or, for
+//! `output=xml`, the XML of it, whatever mode made it.
 
 pub mod act;
 pub mod add;
@@ -44,6 +44,7 @@ pub mod queue;
 pub mod retry;
 pub mod server_test;
 pub mod set_config;
+pub mod showlog;
 pub mod slot;
 pub mod speed;
 pub mod stats;
@@ -152,6 +153,10 @@ pub enum Need {
     CreateBackup,
     /// `shutdown`, `restart` and `restart_repair`: the answer, and then the stop.
     Stop(Stop),
+    /// `showlog`: the end of the log and the settings file, which the caller reads.
+    ShowLog,
+    /// `config` `purge_log_files`: the log emptied and what rolled over removed.
+    PurgeLogs,
 }
 
 /// What a request comes to once its key is checked.
@@ -217,6 +222,8 @@ pub fn plan(
         }
         SabRequest::CreateBackup => return need(Need::CreateBackup),
         SabRequest::Stop(stop) => return need(Need::Stop(stop)),
+        SabRequest::ShowLog => return need(Need::ShowLog),
+        SabRequest::PurgeLogs => return need(Need::PurgeLogs),
         SabRequest::Inert(inert) => inert.answer(),
     })
 }

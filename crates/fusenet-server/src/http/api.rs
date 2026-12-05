@@ -90,6 +90,8 @@ pub(super) async fn run(call: &Call<'_>, need: Need, level: Option<KeyLevel>) ->
         Need::TestServer(test) => server_test::run(call, test).await,
         Need::CreateBackup => backup::run(call).await,
         Need::Stop(stop) => process::stop(call, stop),
+        Need::ShowLog => process::show_log(call).await,
+        Need::PurgeLogs => process::purge_logs(call).await,
     }
 }
 

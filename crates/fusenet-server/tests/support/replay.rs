@@ -197,7 +197,7 @@ pub const REPLAYED_M9: &[&str] = &[
 /// The recorded requests that M11 builds so far, the Tier 3 modes of the plan's table, which no
 /// surveyed client uses: `set_config_default`, the refusal and the rotation of
 /// `config&name=set_apikey` and the old key after it, `eval_sort`, `gc_stats`, `qstatus`,
-/// `rss_now`, `shutdown` and `watched_now`. They need a dispatcher and a settings file, so only
+/// `rss_now`, `showlog_head`, `shutdown` and `watched_now`. They need a dispatcher and a settings file, so only
 /// the running binary replays them (`fusenet-cli/tests/sab_conformance_m11.rs`). A lane that
 /// builds the answer of a recording in [`NOT_YET`] moves its name here, in the same commit as its
 /// scenario in that file.
@@ -210,14 +210,14 @@ pub const REPLAYED_M11: &[&str] = &[
     "qstatus",
     "rss_now",
     "set_config_default",
+    "showlog_head",
     "shutdown",
     "watched_now",
 ];
 
-/// The recordings that M11 owns and no lane has built: `browse` and `showlog`. The list says what
-/// is left, and it is empty when M11 is done. A name is in this list or in a `REPLAYED*` one,
-/// never in both.
-pub const NOT_YET: &[&str] = &["browse", "showlog_head"];
+/// The recordings that M11 owns and no lane has built: `browse`. The list says what is left, and it
+/// is empty when M11 is done. A name is in this list or in a `REPLAYED*` one, never in both.
+pub const NOT_YET: &[&str] = &["browse"];
 
 /// Every list of recordings: each fixture is in exactly one, with the name of the list.
 pub const LISTS: [(&str, &[&str]); 7] = [

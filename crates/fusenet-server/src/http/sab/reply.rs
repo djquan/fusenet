@@ -14,6 +14,7 @@ use super::xml;
 const JSON: &str = "application/json;charset=UTF-8";
 const XML: &str = "text/xml;charset=utf-8";
 const HTML: &str = "text/html;charset=utf-8";
+const DOWNLOAD: &str = "application/x-download;charset=utf-8";
 
 /// The modes whose `{"status":<bool>}` 4.5.4 writes with `report(keyword="status", ...)`, so that
 /// the XML of it is `<status>`. Every other mode that answers it calls `report()`, whose XML is
@@ -27,6 +28,8 @@ pub struct SabAnswer {
     content_type: &'static str,
     body: Vec<u8>,
     no_cache: bool,
+    /// The file name of an answer that is a download.
+    attachment: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -51,13 +54,9 @@ impl SabAnswer {
                 content_type: JSON,
                 body,
                 no_cache: true,
+                attachment: None,
             },
-            Err(_) => Self {
-                status: StatusCode::INTERNAL_SERVER_ERROR,
-                content_type: JSON,
-                body: br#"{"status":false,"error":"internal error"}"#.to_vec(),
-                no_cache: true,
-            },
+            Err(_) => Self::internal_error(),
         }
     }
 
@@ -68,6 +67,20 @@ impl SabAnswer {
             content_type: JSON,
             body: br#"{"status":false,"error":"internal error"}"#.to_vec(),
             no_cache: true,
+            attachment: None,
+        }
+    }
+
+    /// A 200 that the browser saves under `name`: `showlog` of 4.5.4 answers its text this way, as
+    /// `application/x-download` with a `Content-Disposition` that names the file. It is never
+    /// JSON, so `output` does not change it, and it is not to be cached.
+    pub fn download(name: &'static str, body: Vec<u8>) -> Self {
+        Self {
+            status: StatusCode::OK,
+            content_type: DOWNLOAD,
+            body,
+            no_cache: true,
+            attachment: Some(name),
         }
     }
 
@@ -96,6 +109,7 @@ impl SabAnswer {
             content_type: HTML,
             body: denial.text().as_bytes().to_vec(),
             no_cache: false,
+            attachment: None,
         }
     }
 
@@ -149,6 +163,14 @@ impl SabAnswer {
         );
         if self.no_cache {
             headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+        }
+        if let Some(name) = self.attachment {
+            if let Ok(disposition) =
+                HeaderValue::from_str(&format!("attachment;filename=\"{name}\""))
+            {
+                headers.insert(header::CONTENT_DISPOSITION, disposition);
+            }
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
         response
     }

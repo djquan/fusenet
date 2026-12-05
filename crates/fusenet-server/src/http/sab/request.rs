@@ -81,6 +81,10 @@ pub enum SabRequest {
     CreateBackup,
     /// `shutdown`, `restart` and `restart_repair`.
     Stop(Stop),
+    /// `showlog`.
+    ShowLog,
+    /// `config` `purge_log_files`.
+    PurgeLogs,
     /// A mode no feature stands behind, which answers as 4.5.4 does with the feature empty.
     Inert(Inert),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
@@ -124,6 +128,7 @@ impl SabRequest {
                 None => Self::Error(SabError::NoValue),
             },
             "config" => Self::of_config(params),
+            "showlog" => Self::ShowLog,
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
             "set_config_default" => Self::config_edited(set_config::of_default(params)),
@@ -199,6 +204,7 @@ impl SabRequest {
         match params.name() {
             "test_server" => Self::TestServer(ServerTest::parse(params)),
             "create_backup" => Self::CreateBackup,
+            "purge_log_files" => Self::PurgeLogs,
             name => act::of_config(params)
                 .map(Self::Act)
                 .or_else(|| Inert::of("config", name).map(Self::Inert))

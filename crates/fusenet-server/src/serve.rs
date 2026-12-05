@@ -37,7 +37,7 @@ use crate::http::logged::Logged;
 use crate::http::router::{Router, RouterConfig};
 use crate::http::setup;
 use crate::indexers::{Clock, Indexers};
-use crate::logging::Logs;
+use crate::logging::{Logs, SETUP_TOKEN_LINE};
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
 use crate::stop::{StopRequest, Stopped};
@@ -243,6 +243,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         data_dir: file.data_dir().to_owned(),
         started,
         started_at,
+        logs: logs.clone(),
         stop: stop_request.clone(),
     };
     let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone())
@@ -468,7 +469,7 @@ async fn announce_setup(app: &AppState, logs: &Logs, listen: SocketAddr) -> Resu
     logs.announce(&format!(
         "fusenet: first run. Open http://{authority}{base}/setup and enter the setup token below."
     ));
-    logs.announce(&format!("fusenet: setup token: {token}"));
+    logs.announce(&format!("{SETUP_TOKEN_LINE}{token}"));
     Ok(())
 }
 
