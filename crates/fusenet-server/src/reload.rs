@@ -1,11 +1,22 @@
-//! Asking a running server to read its settings again, from another process: `fusenet auth
-//! set-password` and `fusenet auth rotate-key` write the file and then call this. There is no
-//! signal to send without a libc binding, so the request goes over HTTP to the listen address,
-//! with the full key (HP22).
+//! Talking to a running server from another process. `fusenet auth set-password` and `fusenet auth
+//! rotate-key` write the file and then ask it to read the file again: there is no signal to send
+//! without a libc binding, so the request goes over HTTP to the listen address, with the full key
+//! (HP22). `fusenet health` asks it for `/ping`, which a container's health check runs. A server
+//! that has its own certificate is spoken to in TLS, and trusted if it presents that certificate
+//! and no other.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
+
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::WebPkiSupportedAlgorithms;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{
+    CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme,
+    StreamOwned,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// An answer is a line of JSON; this bounds what a wrong program on the port can make us read.
@@ -34,24 +45,67 @@ fn connect_address(listen: SocketAddr) -> SocketAddr {
     SocketAddr::new(ip, listen.port())
 }
 
-/// Posts `/native/v1/reload` (under `url_base`) to the server at `listen` with `key`.
-pub fn ask_to_reload(listen: SocketAddr, url_base: &str, key: &str) -> std::io::Result<Reloaded> {
+/// Posts `/native/v1/reload` (under `url_base`) to the server at `listen` with `key`. A server
+/// that speaks TLS is trusted if it presents exactly `pin`, the certificate its own config file
+/// names, whatever name that certificate is for: the address here is the loopback address, and
+/// the certificate is for the name people use.
+pub fn ask_to_reload(
+    listen: SocketAddr,
+    url_base: &str,
+    key: &str,
+    pin: Option<&CertificateDer<'static>>,
+) -> std::io::Result<Reloaded> {
+    let answer = call(listen, pin, |address| {
+        format!(
+            "POST {url_base}/native/v1/reload HTTP/1.1\r\nHost: {address}\r\nX-Api-Key: {key}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+    })?;
+    Ok(match answer {
+        None => Reloaded::NotRunning,
+        Some(answer) if answer.status == 200 => Reloaded::Yes,
+        Some(answer) => Reloaded::Refused(answer.status, answer.body.trim().to_owned()),
+    })
+}
+
+/// Asks the server at `listen` for `/ping` (under `url_base`), which needs no key, and returns the
+/// status it answered, or `None` when nothing listens. `pin` is as for [`ask_to_reload`].
+pub fn ping(
+    listen: SocketAddr,
+    url_base: &str,
+    pin: Option<&CertificateDer<'static>>,
+) -> std::io::Result<Option<u16>> {
+    let answer = call(listen, pin, |address| {
+        format!("GET {url_base}/ping HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
+    })?;
+    Ok(answer.map(|answer| answer.status))
+}
+
+/// What a server answered.
+struct Answer {
+    status: u16,
+    body: String,
+}
+
+/// Sends the request that `head` writes for the loopback address of `listen`, over TLS if `pin`
+/// is given, and reads the answer. `None` means nothing listens there.
+fn call(
+    listen: SocketAddr,
+    pin: Option<&CertificateDer<'static>>,
+    head: impl FnOnce(SocketAddr) -> String,
+) -> std::io::Result<Option<Answer>> {
     let address = connect_address(listen);
-    let mut stream = match TcpStream::connect_timeout(&address, TIMEOUT) {
+    let tcp = match TcpStream::connect_timeout(&address, TIMEOUT) {
         Ok(stream) => stream,
-        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-            return Ok(Reloaded::NotRunning);
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => return Ok(None),
         Err(error) => return Err(error),
     };
-    stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.set_write_timeout(Some(TIMEOUT))?;
-    let request = format!(
-        "POST {url_base}/native/v1/reload HTTP/1.1\r\nHost: {address}\r\nX-Api-Key: {key}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes())?;
-    let mut answer = Vec::new();
-    stream.take(MAX_ANSWER).read_to_end(&mut answer)?;
+    tcp.set_read_timeout(Some(TIMEOUT))?;
+    tcp.set_write_timeout(Some(TIMEOUT))?;
+    let request = head(address);
+    let answer = match pin {
+        Some(pin) => exchange(pinned(tcp, pin)?, &request)?,
+        None => exchange(tcp, &request)?,
+    };
     let answer = String::from_utf8_lossy(&answer);
     let status = answer
         .lines()
@@ -65,11 +119,93 @@ pub fn ask_to_reload(listen: SocketAddr, url_base: &str, key: &str) -> std::io::
             )
         })?;
     let body = answer.split_once("\r\n\r\n").map_or("", |(_, body)| body);
-    Ok(if status == 200 {
-        Reloaded::Yes
-    } else {
-        Reloaded::Refused(status, body.trim().to_owned())
-    })
+    Ok(Some(Answer {
+        status,
+        body: body.to_owned(),
+    }))
+}
+
+/// Sends `request` and reads the answer to its end, or to the point where the server stopped
+/// without a TLS close, which is where a server that answers and closes leaves it.
+fn exchange(mut stream: impl Read + Write, request: &str) -> std::io::Result<Vec<u8>> {
+    stream.write_all(request.as_bytes())?;
+    let mut answer = Vec::new();
+    match (&mut stream).take(MAX_ANSWER).read_to_end(&mut answer) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof && !answer.is_empty() => {}
+        Err(error) => return Err(error),
+    }
+    Ok(answer)
+}
+
+/// `tcp` as a TLS client that accepts the certificate `pin` and no other.
+fn pinned(
+    tcp: TcpStream,
+    pin: &CertificateDer<'static>,
+) -> std::io::Result<StreamOwned<ClientConnection, TcpStream>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = Pinned {
+        certificate: pin.clone(),
+        algorithms: provider.signature_verification_algorithms,
+    };
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(std::io::Error::other)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    let name = ServerName::try_from("localhost").map_err(std::io::Error::other)?;
+    let connection =
+        ClientConnection::new(Arc::new(config), name).map_err(std::io::Error::other)?;
+    Ok(StreamOwned::new(connection, tcp))
+}
+
+/// Accepts the one certificate it was given, once the server proves it holds its key.
+#[derive(Debug)]
+struct Pinned {
+    certificate: CertificateDer<'static>,
+    algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _name: &ServerName<'_>,
+        _ocsp: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        if end_entity.as_ref() == self.certificate.as_ref() {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                CertificateError::ApplicationVerificationFailure,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
 }
 
 #[cfg(test)]
@@ -108,7 +244,7 @@ mod tests {
     #[test]
     fn a_200_is_a_reload_and_the_request_carries_the_key_and_the_base() {
         let (address, seen) = answer_once("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        let result = ask_to_reload(address, "/fusenet", "thekey").unwrap();
+        let result = ask_to_reload(address, "/fusenet", "thekey", None).unwrap();
         assert_eq!(result, Reloaded::Yes);
         let request = seen.join().unwrap();
         assert!(
@@ -127,7 +263,7 @@ mod tests {
         let (address, _) =
             answer_once("HTTP/1.1 422 Unprocessable\r\nContent-Length: 9\r\n\r\n{\"e\":\"x\"}");
         assert_eq!(
-            ask_to_reload(address, "", "k").unwrap(),
+            ask_to_reload(address, "", "k", None).unwrap(),
             Reloaded::Refused(422, "{\"e\":\"x\"}".into())
         );
     }
@@ -139,7 +275,7 @@ mod tests {
             listener.local_addr().unwrap()
         };
         assert_eq!(
-            ask_to_reload(address, "", "k").unwrap(),
+            ask_to_reload(address, "", "k", None).unwrap(),
             Reloaded::NotRunning
         );
     }
@@ -147,6 +283,6 @@ mod tests {
     #[test]
     fn an_answer_that_is_not_http_is_an_error() {
         let (address, _) = answer_once("hello\r\n\r\n");
-        assert!(ask_to_reload(address, "", "k").is_err());
+        assert!(ask_to_reload(address, "", "k", None).is_err());
     }
 }

@@ -24,6 +24,8 @@ usage: serve-indexer [options]
 
   --api-key KEY          the key a search and a download need (default indexerkey)
   --api-path PATH        the path of the API (default /api)
+  --tls                  serve HTTPS with the certificate of fixtures/nntp/tls, for 127.0.0.1 and
+                         localhost, and start links with https://
   --nzb FILE             the NZB every release downloads (default: an NZB of one 100000 byte
                          file that no news server serves)
   --show NAME            the show whose episodes are listed (default Show)
@@ -61,6 +63,7 @@ faults, each of which is also a flag:
 struct Options {
     api_key: String,
     api_path: String,
+    tls: bool,
     nzb: Option<PathBuf>,
     show: String,
     tvdb: u32,
@@ -192,6 +195,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
         api_key: "indexerkey".to_owned(),
         api_path: "/api".to_owned(),
+        tls: false,
         nzb: None,
         show: "Show".to_owned(),
         tvdb: 81189,
@@ -210,6 +214,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
         match flag.as_str() {
             "--api-key" => options.api_key = value()?,
             "--api-path" => options.api_path = value()?,
+            "--tls" => options.tls = true,
             "--nzb" => options.nzb = Some(value()?.into()),
             "--show" => options.show = value()?,
             "--tvdb" => options.tvdb = number(&flag, &value()?)?,
@@ -279,6 +284,7 @@ fn run() -> Result<Infallible, String> {
         ),
     );
     config.api_path = options.api_path;
+    config.tls = options.tls;
     config.faults = options.faults;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -403,6 +409,7 @@ mod tests {
             "k",
             "--api-path",
             "/api/v1/api",
+            "--tls",
             "--show",
             "Other",
             "--tvdb",
@@ -419,6 +426,7 @@ mod tests {
         .unwrap();
         assert_eq!(options.api_key, "k");
         assert_eq!(options.api_path, "/api/v1/api");
+        assert!(options.tls);
         assert_eq!(
             (options.show.as_str(), options.tvdb, options.releases),
             ("Other", 5, 3)

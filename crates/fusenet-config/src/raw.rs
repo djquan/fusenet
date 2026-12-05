@@ -15,7 +15,7 @@ use crate::error::{ConfigError, Invalid, ValueError};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash};
 use crate::settings::{
     App, AppKind, AuthMode, Category, DownloadMode, Downloads, HistoryRetention, Indexer,
-    IndexerId, LimitsUnit, NoDupes, Pp, Priority, Server, Settings, SyncMode, Web,
+    IndexerId, LimitsUnit, NoDupes, Pp, Priority, Server, Settings, SyncMode, Web, WebTls,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
 use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
@@ -98,6 +98,8 @@ struct RawWeb {
     url_base: Option<String>,
     public_url: Option<String>,
     data_dir: Option<String>,
+    tls_cert_file: Option<String>,
+    tls_key_file: Option<String>,
     #[serde(default, deserialize_with = "quoted_api_key")]
     api_key: Option<String>,
     api_key_env: Option<String>,
@@ -467,6 +469,25 @@ fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
         Some(text) => Some(value(TABLE, "public_url", text.parse::<HttpUrl>())?),
         None => None,
     };
+    let tls = match (set(raw.tls_cert_file), set(raw.tls_key_file)) {
+        (Some(cert_file), Some(key_file)) => Some(WebTls {
+            cert_file: cert_file.into(),
+            key_file: key_file.into(),
+        }),
+        (None, None) => None,
+        (Some(_), None) => {
+            return refuse(
+                TABLE,
+                "`tls_cert_file` is set without `tls_key_file`; HTTPS needs both",
+            );
+        }
+        (None, Some(_)) => {
+            return refuse(
+                TABLE,
+                "`tls_key_file` is set without `tls_cert_file`; HTTPS needs both",
+            );
+        }
+    };
     let web_secret =
         |which: WebSecret, inline: Option<String>, env: Option<String>, file: Option<String>| {
             let inline = set(inline);
@@ -550,6 +571,7 @@ fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
         url_base,
         public_url,
         data_dir: set(raw.data_dir).map(PathBuf::from),
+        tls,
         api_key,
         nzb_key,
         feed_key,

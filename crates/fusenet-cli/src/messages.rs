@@ -161,6 +161,14 @@ fn config_cases(list: &mut List) {
             format!("{server}\n[web]\nlisten = \"everywhere\"\n"),
         ),
         (
+            "a TLS certificate with no key",
+            format!("{server}\n[web]\ntls_cert_file = \"cert.pem\"\n"),
+        ),
+        (
+            "a TLS key with no certificate",
+            format!("{server}\n[web]\ntls_key_file = \"key.pem\"\n"),
+        ),
+        (
             "a [[indexer]] with an id out of range",
             format!(
                 "{server}\n[[indexer]]\nid = 1000\nname = \"i\"\nurl = \"https://i.example\"\n"

@@ -396,6 +396,49 @@ fn a_ca_file_is_relative_to_the_config_and_replaces_the_platform_roots() {
 }
 
 #[test]
+fn the_tls_files_are_relative_to_the_config_and_a_tilde_is_the_home() {
+    let scratch = Scratch::new("tls-files");
+    let file = open(
+        &scratch,
+        "[web]\ntls_cert_file = \"certs/fullchain.pem\"\ntls_key_file = \"~/privkey.pem\"\n",
+        env("/h"),
+    );
+    let tls = file.web_tls().unwrap().unwrap();
+    assert_eq!(tls.cert_file, scratch.path("certs/fullchain.pem"));
+    assert_eq!(tls.key_file, PathBuf::from("/h/privkey.pem"));
+    let file = open(&scratch, "[web]\n", env("/h"));
+    assert_eq!(file.web_tls().unwrap(), None);
+}
+
+#[test]
+fn a_tls_key_that_others_can_read_earns_a_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("tls-warning");
+    let key = scratch.write("key.pem", "not read here");
+    let path = scratch.write(
+        "config.toml",
+        "[web]\ntls_cert_file = \"cert.pem\"\ntls_key_file = \"key.pem\"\n",
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let warnings = || {
+        ConfigFile::open(&path, env("/h"))
+            .unwrap()
+            .warnings()
+            .to_vec()
+    };
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(
+        warnings(),
+        [format!(
+            "`tls_key_file` {} holds a private key and other users can read it; run `chmod 600` on it",
+            key.display()
+        )]
+    );
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(warnings().is_empty());
+}
+
+#[test]
 fn a_config_with_an_inline_secret_that_others_can_read_earns_a_warning() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("warnings");

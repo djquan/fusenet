@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>fusenet</Name>
+  <Repository>ghcr.io/djquan/fusenet:latest</Repository>
+  <Registry>https://github.com/djquan/fusenet/pkgs/container/fusenet</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/djquan/fusenet/issues</Support>
+  <Project>https://github.com/djquan/fusenet</Project>
+  <Overview>A usenet downloader that speaks the SABnzbd and Prowlarr APIs, so Sonarr, Radarr, Lidarr and Prowlarr use it as they would either. One small process: it downloads, repairs with PAR2 and unpacks RAR itself, and needs no other tool. On the first start it makes its config file in the appdata folder and prints a setup token in the container's log; open the WebUI, enter the token, set a password and add your news server.</Overview>
+  <Category>Downloaders:</Category>
+  <WebUI>http://[IP]:[PORT:7272]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/djquan/fusenet/main/packaging/unraid/fusenet.xml</TemplateURL>
+  <ExtraParams>--user 99:100 --ulimit nofile=65536:65536</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires/>
+  <Config Name="WebUI port" Target="7272" Default="7272" Mode="tcp" Description="The web UI and the SABnzbd, Prowlarr and Newznab APIs." Type="Port" Display="always" Required="true" Mask="false">7272</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/fusenet" Mode="rw" Description="The config file, the database, the stored NZBs and the log. Keep it on a cache or SSD pool: /mnt/cache/appdata/fusenet is faster than the array." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/fusenet</Config>
+  <Config Name="Downloads" Target="/downloads" Default="/mnt/user/downloads" Mode="rw" Description="The folders of unfinished and finished downloads. Give Sonarr, Radarr and Lidarr the same path here (a share they all map to /downloads), so each finds what fusenet finished." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/downloads</Config>
+</Container>

@@ -16,6 +16,7 @@ pub mod prowlarr;
 pub mod sab;
 pub mod serve;
 pub mod stack;
+pub mod tls;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

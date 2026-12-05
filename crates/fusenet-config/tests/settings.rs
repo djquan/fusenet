@@ -10,6 +10,7 @@ use std::time::Duration;
 use fusenet_config::{
     AppKind, AuthMode, Cidr, ConfigError, DownloadMode, HistoryRetention, HostPattern, IndexerId,
     LimitsUnit, MASK, NoDupes, Pp, Priority, RESERVED_URL_BASES, SecretSource, Settings, SyncMode,
+    WebTls,
 };
 
 fn parse(text: &str) -> Settings {
@@ -68,6 +69,7 @@ fn the_example_in_the_plan_parses_into_the_values_it_shows() {
     assert!(web.url_base.is_root());
     assert!(web.public_url.is_none());
     assert_eq!(web.data_dir, Some(PathBuf::from("/config")));
+    assert!(web.tls.is_none(), "empty files are not set");
     assert!(
         matches!(&web.api_key, Some(SecretSource::File(path)) if path.ends_with("fusenet_api_key"))
     );
@@ -208,10 +210,11 @@ fn a_file_with_nothing_in_it_is_the_defaults() {
 #[test]
 fn an_empty_string_leaves_an_optional_key_unset() {
     let settings = parse(
-        "[web]\nurl_base = \"\"\npublic_url = \"\"\nlisten = \"\"\ndata_dir = \"\"\nauth_header = \"\"\napi_key = \"\"\n\n[downloads]\ncomplete_dir = \"\"\npermissions = \"\"\nwatch_dir = \"\"\nscripts_dir = \"\"\ndownload_free = \"\"\n",
+        "[web]\nurl_base = \"\"\npublic_url = \"\"\nlisten = \"\"\ndata_dir = \"\"\ntls_cert_file = \"\"\ntls_key_file = \"\"\nauth_header = \"\"\napi_key = \"\"\n\n[downloads]\ncomplete_dir = \"\"\npermissions = \"\"\nwatch_dir = \"\"\nscripts_dir = \"\"\ndownload_free = \"\"\n",
     );
     assert!(settings.web.url_base.is_root() && settings.web.public_url.is_none());
     assert!(settings.web.listen.is_none() && settings.web.data_dir.is_none());
+    assert!(settings.web.tls.is_none());
     assert!(settings.web.auth_header.is_none() && settings.web.api_key.is_none());
     assert!(settings.downloads.complete_dir.is_none() && settings.downloads.permissions.is_none());
     assert!(settings.downloads.watch_dir.is_none() && settings.downloads.scripts_dir.is_none());
@@ -231,6 +234,8 @@ auth = "local_bypass"
 local_networks = ["192.168.0.0/16", "fd00::/8"]
 trusted_proxies = ["10.0.0.2", "172.18.0.0/16"]
 allowed_hosts = ["Tower", "*.ts.net"]
+tls_cert_file = "tls/fullchain.pem"
+tls_key_file = "/run/secrets/privkey.pem"
 
 [downloads]
 download_free = "5 GiB"
@@ -263,6 +268,13 @@ addurl_allowed_hosts = ["nas.lan", "192.168.1.9"]
             .any(|net| net.contains(text.parse::<IpAddr>().unwrap()))
     };
     assert!(proxy("10.0.0.2") && proxy("172.18.9.9") && !proxy("10.0.0.3") && !proxy("172.19.0.1"));
+    assert_eq!(
+        web.tls,
+        Some(WebTls {
+            cert_file: PathBuf::from("tls/fullchain.pem"),
+            key_file: PathBuf::from("/run/secrets/privkey.pem"),
+        })
+    );
     assert_eq!(
         web.allowed_hosts,
         [
@@ -509,6 +521,16 @@ fn each_refusal_names_the_table_and_the_key() {
             "an unknown auth mode",
             "[web]\nauth = \"open\"\n".into(),
             &["`auth` is `open`; it must be required, local_bypass, external"],
+        ),
+        (
+            "a certificate with no key",
+            "[web]\ntls_cert_file = \"cert.pem\"\n".into(),
+            &["in [web]:", "`tls_cert_file` is set without `tls_key_file`"],
+        ),
+        (
+            "a key with no certificate",
+            "[web]\ntls_key_file = \"key.pem\"\n".into(),
+            &["in [web]:", "`tls_key_file` is set without `tls_cert_file`"],
         ),
         (
             "external without a header",

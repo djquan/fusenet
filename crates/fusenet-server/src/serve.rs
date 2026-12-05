@@ -1,8 +1,8 @@
 //! `fusenet serve`: the startup order of the plan's "Process model", and the stop.
 //!
 //! ```text
-//!   path rule ─► lock the data dir ─► open or make the config ─► open the store (sweep nzb/tmp)
-//!     ─► bind ─► begin the run (boot id, clean_exit 0) ─► live settings + engine ─► config writer
+//!   path rule ─► lock the data dir ─► open or make the config ─► read the certificate and key
+//!     ─► open the store (sweep nzb/tmp) ─► bind ─► begin the run (boot id, clean_exit 0) ─► live settings + engine ─► config writer
 //!     ─► seed categories ─► dispatcher (power-loss rule, then the queue) ─► setup token
 //!     ─► serve ─(SIGTERM, SIGINT)─► stop listening ─► stop dispatching ─► engine.shutdown (8 s)
 //!                                  ─► followers finish ─► clean-exit ─► store
@@ -37,6 +37,7 @@ use crate::logging::Logs;
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
 use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError, record_listen};
+use crate::tls::{self, TlsError, TlsListener};
 use crate::watch::Watcher;
 
 /// How long a stop waits for the engine before it goes on.
@@ -83,6 +84,9 @@ pub enum ServeError {
     /// Another process holds the data directory, or it cannot be locked.
     #[error(transparent)]
     Lock(#[from] LockError),
+    /// The certificate or the key of the built-in HTTPS cannot be used.
+    #[error(transparent)]
+    Tls(#[from] TlsError),
     /// The database or the files beside it failed.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -125,7 +129,9 @@ pub enum Kind {
 impl ServeError {
     pub fn kind(&self) -> Kind {
         match self {
-            Self::Config(_) | Self::CreateConfig { .. } | Self::Write(_) => Kind::Config,
+            Self::Config(_) | Self::CreateConfig { .. } | Self::Write(_) | Self::Tls(_) => {
+                Kind::Config
+            }
             Self::Writer(error) => match error {
                 ConfigWriterError::Write(_) | ConfigWriterError::Apply(_) => Kind::Config,
                 _ => Kind::Io,
@@ -185,6 +191,14 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         tracing::warn!("{warning}");
     }
     warn_on_open_files();
+    let tls = match file.web_tls()? {
+        Some(files) => {
+            let acceptor = tls::acceptor(&files.cert_file, &files.key_file)?;
+            tracing::info!(certificate = %files.cert_file.display(), "serving HTTPS");
+            Some(acceptor)
+        }
+        None => None,
+    };
 
     let store = tokio::task::spawn_blocking(move || Store::open(lock))
         .await
@@ -233,6 +247,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         config_path: path,
         listen,
         url_base: url_base.clone(),
+        tls: tls.is_some(),
         data_dir: file.data_dir().to_owned(),
         started,
         started_at,
@@ -284,15 +299,26 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         })
     };
     let (stop, stopped) = oneshot::channel::<()>();
-    let serving = tokio::spawn(accept::serve(
-        listener,
-        Logged(router),
-        Limits::default(),
-        exempt,
-        async move {
-            let _ = stopped.await;
-        },
-    ));
+    let limits = Limits::default();
+    let stop_listening = async move {
+        let _ = stopped.await;
+    };
+    let serving = match tls {
+        Some(acceptor) => tokio::spawn(accept::serve(
+            TlsListener::new(listener, acceptor, limits.header_timeout),
+            Logged(router),
+            limits,
+            exempt,
+            stop_listening,
+        )),
+        None => tokio::spawn(accept::serve(
+            listener,
+            Logged(router),
+            limits,
+            exempt,
+            stop_listening,
+        )),
+    };
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone()).spawn();
@@ -454,8 +480,9 @@ async fn announce_setup(app: &AppState, logs: &Logs, listen: SocketAddr) -> Resu
         listen.to_string()
     };
     let base = app.startup().url_base.as_str();
+    let scheme = if app.startup().tls { "https" } else { "http" };
     logs.announce(&format!(
-        "fusenet: first run. Open http://{authority}{base}/setup and enter the setup token below."
+        "fusenet: first run. Open {scheme}://{authority}{base}/setup and enter the setup token below."
     ));
     logs.announce(&format!("fusenet: setup token: {token}"));
     Ok(())
