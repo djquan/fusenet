@@ -265,13 +265,16 @@ feed_links() {
 for item in E.parse(sys.argv[1]).getroot().iter("item"): print(item.findtext("link"))' "$1"
 }
 
-# db SQL: the rows SQL selects from the server's database, read-only, one line each with the
+# db_at FILE SQL: the rows SQL selects from the SQLite database FILE, read-only, one line each with the
 # columns joined by "|".
-db() {
+db_at() {
   python3 -I -c 'import sqlite3, sys
 connection = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
-for row in connection.execute(sys.argv[2]): print("|".join(str(value) for value in row))' "$WEB_DIR/fusenet.db" "$1"
+for row in connection.execute(sys.argv[2]): print("|".join(str(value) for value in row))' "$1" "$2"
 }
+
+# db SQL: the same for the server's own database.
+db() { db_at "$WEB_DIR/fusenet.db" "$1"; }
 
 # sab QUERY [curl args...]: the JSON answer to /api?QUERY, with the full key in X-Api-Key.
 sab() {

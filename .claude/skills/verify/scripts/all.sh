@@ -106,6 +106,8 @@ run serve-newznab-grab.sh -- --serve --serve-news --serve-indexer
 run serve-newznab-aggregate.sh -- --serve --serve-news --serve-indexer
 run serve-api-search.sh -- --serve --serve-news --serve-indexer
 run serve-tier2.sh -- --serve --serve-news
+run serve-tier3.sh -- --serve --serve-news
+run serve-tier3-process.sh PAYLOAD="big.bin:3000000" -- --serve --serve-news --slow 150000
 run serve-prowlarr-reads.sh -- --serve --serve-news --serve-indexer
 
 echo
