@@ -2045,17 +2045,14 @@ async fn a_job_keeps_the_servers_it_was_submitted_with_and_the_next_job_uses_the
         asked_old, 30,
         "the first job ran on the list it was submitted with"
     );
-    assert_eq!(
-        new.stats().total_bodies(),
-        0,
-        "and nothing of it came from the new one"
-    );
     patiently(second.wait()).await.unwrap();
     assert_eq!(old.stats().total_bodies(), asked_old);
+    // The second job starts the moment the first ends, so the new server is counted once both
+    // are over: the second job's 30 articles, and none of the first's.
     assert_eq!(
         new.stats().total_bodies(),
         30,
-        "the second job ran on the new list"
+        "the second job ran on the new list, and nothing of the first came from it"
     );
     assert_eq!(
         sha256_file(&scratch.out().join("second/a.bin")),
