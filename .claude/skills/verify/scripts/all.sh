@@ -105,6 +105,7 @@ run serve-newznab-feed.sh -- --serve --serve-news --serve-indexer
 run serve-newznab-grab.sh -- --serve --serve-news --serve-indexer
 run serve-newznab-aggregate.sh -- --serve --serve-news --serve-indexer
 run serve-api-search.sh -- --serve --serve-news --serve-indexer
+run serve-ui.sh PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" -- --part-size 100000 --serve --serve-news --slow 100000
 
 echo
 echo "journey|result|assertions passed|assertions failed"
