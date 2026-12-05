@@ -96,6 +96,7 @@ pub(super) fn of_queue(params: &SabParams<'_>) -> Option<Result<JobEdit, SabErro
     Some(match params.name() {
         "change_complete_action" => complete_action(params.text("value").unwrap_or_default()),
         "rename" => rename(params),
+        "sort" => sort(params),
         _ => return None,
     })
 }
@@ -115,6 +116,30 @@ fn rename(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
             id: id.to_owned(),
             name: name.to_owned(),
             password: params.given("value3").map(str::to_owned),
+        }),
+        _ => Err(SabError::ExpectsTwoParameters),
+    }
+}
+
+/// `_api_queue_sort`: a key, which may be one SABnzbd does not sort by, and a direction.
+fn sort(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
+    match params.text("sort") {
+        Some(key) => Ok(JobEdit::Sort {
+            key: SortKey::parse(key),
+            direction: Direction::parse(params.text("dir").unwrap_or_default()),
+        }),
+        None => Err(SabError::ExpectsTwoParameters),
+    }
+}
+
+/// `_api_switch`: the job and where it goes, which is an index when it is a number.
+pub(super) fn switch(params: &SabParams<'_>) -> Result<JobEdit, SabError> {
+    match (params.text("value"), params.text("value2")) {
+        (Some(first), Some(second)) => Ok(JobEdit::Switch {
+            first: first.to_owned(),
+            second: params
+                .integer("value2")
+                .map_or_else(|| Second::Job(second.to_owned()), Second::Index),
         }),
         _ => Err(SabError::ExpectsTwoParameters),
     }

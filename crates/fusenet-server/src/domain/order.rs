@@ -2,6 +2,8 @@
 //! and `switch`. Both are pure functions of the jobs the queue lists, in the order the dispatcher
 //! runs them (priority first, then position), and say the order the jobs have afterwards.
 
+use std::cmp::{Ordering, Reverse};
+
 use super::{JobRow, NzoId, Priority};
 
 /// What `queue` `sort` sorts by.
@@ -19,8 +21,14 @@ pub enum SortKey {
 
 impl SortKey {
     /// The key a `sort` parameter names, in any case, or none for a name SABnzbd does not sort by.
-    pub fn parse(_text: &str) -> Option<Self> {
-        None
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.to_lowercase().as_str() {
+            "name" => Some(Self::Name),
+            "size" | "bytes" => Some(Self::Size),
+            "avg_age" => Some(Self::AvgAge),
+            "remaining" => Some(Self::Remaining),
+            _ => None,
+        }
     }
 }
 
@@ -35,8 +43,12 @@ pub enum Direction {
 
 impl Direction {
     /// The direction a `dir` parameter names.
-    pub fn parse(_text: &str) -> Self {
-        Self::Ascending
+    pub fn parse(text: &str) -> Self {
+        if text.eq_ignore_ascii_case("desc") {
+            Self::Descending
+        } else {
+            Self::Ascending
+        }
     }
 }
 
@@ -64,15 +76,68 @@ pub struct Switched {
 }
 
 /// The jobs sorted by `key`, each with the priority it has: the order within a priority, and the
-/// priorities kept in their order.
-pub fn sort(rows: &[JobRow], _key: SortKey, _direction: Direction) -> Vec<(NzoId, Priority)> {
-    rows.iter()
+/// priorities kept in their order. As in SABnzbd, jobs that tie keep the order they had, whichever
+/// way the sort goes.
+pub fn sort(rows: &[JobRow], key: SortKey, direction: Direction) -> Vec<(NzoId, Priority)> {
+    let mut list: Vec<&JobRow> = rows.iter().collect();
+    list.sort_by(|a, b| {
+        let by_key = compare(key, a, b);
+        match direction {
+            Direction::Ascending => by_key,
+            Direction::Descending => by_key.reverse(),
+        }
+    });
+    list.sort_by_key(|row| Reverse(row.priority));
+    list.into_iter()
         .map(|row| (row.nzo_id.clone(), row.priority))
         .collect()
 }
 
+fn compare(key: SortKey, a: &JobRow, b: &JobRow) -> Ordering {
+    match key {
+        SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        SortKey::Size => a.bytes_total.cmp(&b.bytes_total),
+        SortKey::AvgAge => Ordering::Equal,
+        SortKey::Remaining => left(a).total_cmp(&left(b)),
+    }
+}
+
+/// The share of a job's bytes that is left, which is all of them for a job of none.
+fn left(row: &JobRow) -> f64 {
+    if row.bytes_total == 0 {
+        1.0
+    } else {
+        row.bytes_total.saturating_sub(row.bytes_done) as f64 / row.bytes_total as f64
+    }
+}
+
 /// `moved` in the place `to` names, with the priority of the job that was there, or none when
 /// `moved` or `to` is no job of `rows`, or both are one job.
-pub fn switch(_rows: &[JobRow], _moved: &NzoId, _to: &SwitchTo) -> Option<Switched> {
-    None
+///
+/// The job goes where the other job is: before it when it moves up and after it when it moves
+/// down, as `del list[at]; list.insert(there, job)` does in SABnzbd. Taking the priority of the
+/// place keeps a queue that is in priority order in it.
+pub fn switch(rows: &[JobRow], moved: &NzoId, to: &SwitchTo) -> Option<Switched> {
+    let from = rows.iter().position(|row| row.nzo_id == *moved)?;
+    let place = match to {
+        SwitchTo::Job(id) => rows.iter().position(|row| row.nzo_id == *id)?,
+        SwitchTo::Index(index) => usize::try_from(*index)
+            .ok()
+            .filter(|index| *index < rows.len())?,
+    };
+    if place == from {
+        return None;
+    }
+    let priority = rows.get(place)?.priority;
+    let mut order: Vec<(NzoId, Priority)> = rows
+        .iter()
+        .map(|row| (row.nzo_id.clone(), row.priority))
+        .collect();
+    let (id, _) = order.remove(from);
+    order.insert(place, (id, priority));
+    Some(Switched {
+        order,
+        position: place,
+        priority,
+    })
 }

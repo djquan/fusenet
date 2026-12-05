@@ -1,8 +1,10 @@
 //! The edits the SABnzbd API makes of a job that is in the queue: its post-processing level, its
 //! name, its category and the order of the queue.
 
+use std::collections::HashMap;
+
 use super::{Store, StoreError, job, moves, target};
-use crate::domain::{CategoryName, JobRow, NzoId, Pp, Priority, Target};
+use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Pp, Priority, Target};
 
 /// What a change of category gives a job: the category and what it says (HP13), and where the
 /// job's folder goes if it can still move.
@@ -87,8 +89,34 @@ impl Store {
     /// nothing. A job in history or in its server step is not one of them, and is left alone.
     pub async fn reorder<T: Send + 'static>(
         &self,
-        _plan: impl FnOnce(&[JobRow]) -> Option<(Vec<(NzoId, Priority)>, T)> + Send + 'static,
+        plan: impl FnOnce(&[JobRow]) -> Option<(Vec<(NzoId, Priority)>, T)> + Send + 'static,
     ) -> Result<Option<T>, StoreError> {
-        Ok(None)
+        self.sql(move |conn| {
+            let listed = [
+                PhaseKind::Grabbing,
+                PhaseKind::Waiting,
+                PhaseKind::Held,
+                PhaseKind::Active,
+            ];
+            let rows: Vec<JobRow> = job::in_phases(conn, &listed)?
+                .into_iter()
+                .filter(|row| !row.in_history())
+                .collect();
+            let Some((order, answer)) = plan(&rows) else {
+                return Ok(None);
+            };
+            let had: HashMap<&NzoId, &JobRow> = rows.iter().map(|row| (&row.nzo_id, row)).collect();
+            for (index, (id, priority)) in order.iter().enumerate() {
+                let position = i64::try_from(index).unwrap_or(i64::MAX).saturating_add(1);
+                let changed = had
+                    .get(id)
+                    .is_none_or(|row| row.priority != *priority || row.position != position);
+                if changed {
+                    job::apply(conn, id, |row| row.set_priority(*priority, position))?;
+                }
+            }
+            Ok(Some(answer))
+        })
+        .await
     }
 }

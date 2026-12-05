@@ -3,35 +3,39 @@
 
 use super::api::{Call, dispatch_failed, is_gone, parsed};
 use super::sab::act;
-use super::sab::edit::status;
-use super::sab::{JobEdit, SabAnswer, SabError};
+use super::sab::edit::{self, Second, status};
+use super::sab::{JobEdit, SabAnswer};
 use crate::add::Wanted;
 use crate::add::choice::choose;
 use crate::add::name::{name_job, password_list};
 use crate::dispatch::{DispatchError, JobChange};
-use crate::domain::{NzoId, Pp};
+use crate::domain::order::{self, Direction, SortKey, SwitchTo};
+use crate::domain::{JobRow, NzoId, Pp, Priority};
 
 /// Runs `edit` and answers it.
 pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
-    let found = match edit {
-        JobEdit::ClearCompleteAction => return act::done(),
-        JobEdit::Sort { .. } | JobEdit::Switch { .. } => {
-            return SabAnswer::error(SabError::NotImplemented);
+    let answered = match edit {
+        JobEdit::ClearCompleteAction => Ok(act::done()),
+        JobEdit::Rename { id, name, password } => rename(call, &id, &name, password.as_deref())
+            .await
+            .map(status),
+        JobEdit::ChangeCategory { ids, category } => {
+            change_category(call, &ids, &category).await.map(status)
         }
-        JobEdit::Rename { id, name, password } => {
-            rename(call, &id, &name, password.as_deref()).await
-        }
-        JobEdit::ChangeCategory { ids, category } => change_category(call, &ids, &category).await,
-        JobEdit::ChangePp { ids, pp } => change_pp(call, &ids, pp).await,
+        JobEdit::ChangePp { ids, pp } => change_pp(call, &ids, pp).await.map(status),
         JobEdit::ChangeScript { ids, accepted } => {
             if accepted {
-                any_listed(call, &ids).await
+                any_listed(call, &ids).await.map(status)
             } else {
-                Ok(false)
+                Ok(status(false))
             }
         }
+        JobEdit::Sort { key, direction } => sort(call, key, direction).await.map(|()| status(true)),
+        JobEdit::Switch { first, second } => {
+            switch(call, &first, &second).await.map(edit::switched)
+        }
     };
-    found.map_or_else(|error| dispatch_failed(&error), status)
+    answered.unwrap_or_else(|error| dispatch_failed(&error))
 }
 
 /// The job is changed, or SABnzbd's queue does not hold it: it moved on, or it is not there.
@@ -120,4 +124,43 @@ async fn any_listed(call: &Call<'_>, ids: &[String]) -> Result<bool, DispatchErr
         }
     }
     Ok(false)
+}
+
+/// `queue` `sort`: the jobs the queue lists in their new order, and the dispatcher looks again,
+/// because the head of the queue may be another job.
+async fn sort(
+    call: &Call<'_>,
+    key: Option<SortKey>,
+    direction: Direction,
+) -> Result<(), DispatchError> {
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let order = move |rows: &[JobRow]| Some((order::sort(rows, key, direction), ()));
+    call.app.store().reorder(order).await?;
+    call.app.dispatcher().wake();
+    Ok(())
+}
+
+/// `switch`: where the job went and its priority there, or none when it went nowhere. An id that is
+/// not shaped like one names no job.
+async fn switch(
+    call: &Call<'_>,
+    first: &str,
+    second: &Second,
+) -> Result<Option<(usize, Priority)>, DispatchError> {
+    let to = match second {
+        Second::Index(index) => Some(SwitchTo::Index(*index)),
+        Second::Job(id) => NzoId::parse(id).map(SwitchTo::Job),
+    };
+    let (Some(first), Some(to)) = (NzoId::parse(first), to) else {
+        return Ok(None);
+    };
+    let place = move |rows: &[JobRow]| {
+        let done = order::switch(rows, &first, &to)?;
+        Some((done.order, (done.position, done.priority)))
+    };
+    let placed = call.app.store().reorder(place).await?;
+    call.app.dispatcher().wake();
+    Ok(placed)
 }
