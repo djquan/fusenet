@@ -132,6 +132,21 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_tuning_gives_a_failing_server_up_in_seconds() {
+        let quick = Tuning::quick();
+        assert_eq!(quick.stall_limit, Duration::from_secs(4));
+        assert_eq!(quick.penalty, Duration::from_millis(400));
+        assert_eq!(quick.read_idle_timeout, Duration::from_millis(400));
+        assert_eq!(quick.backoff(1), Duration::from_millis(20));
+        assert_eq!(quick.backoff(30), Duration::from_millis(160));
+        assert_eq!(
+            (quick.penalty_after, quick.transient_retries),
+            (5, 3),
+            "only the waits are shorter"
+        );
+    }
+
+    #[test]
     fn the_backoff_doubles_to_its_cap_and_stays_there() {
         let tuning = Tuning::default();
         let seconds: Vec<u64> = (1..=9).map(|n| tuning.backoff(n).as_secs()).collect();
