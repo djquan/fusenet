@@ -215,7 +215,11 @@ async fn a_queued_job_whose_nzb_file_is_gone_is_failed_and_the_rest_of_the_queue
     let rig = Rig::reopen((data, places, setup)).await;
     let row = rig.failed(&lost).await;
     let Phase::Finished(Outcome::Failed {
-        kind, message, nzb, ..
+        kind,
+        message,
+        nzb,
+        report,
+        ..
     }) = &row.phase
     else {
         panic!();
@@ -223,6 +227,12 @@ async fn a_queued_job_whose_nzb_file_is_gone_is_failed_and_the_rest_of_the_queue
     assert_eq!(*kind, FailKind::NzbLost);
     assert_eq!(message, "NZB file lost");
     assert!(nzb.is_some(), "the row keeps its target");
+    let log = &report
+        .as_ref()
+        .expect("history shows a lost NZB too")
+        .stage_log;
+    assert_eq!(log[0].actions, ["Job.1.nzb"]);
+    assert_eq!(log[1].actions, ["NZB file lost"]);
     rig.completed(&fine).await;
 }
 

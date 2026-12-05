@@ -151,11 +151,29 @@ async fn a_job_whose_own_articles_fail_while_the_servers_answer_is_run_again_twi
         !phases.contains(&PhaseKind::Held),
         "the servers answered the probe, so the job was never held: {phases:?}"
     );
-    let Phase::Finished(Outcome::Failed { kind, message, .. }) = &row.phase else {
+    let Phase::Finished(Outcome::Failed {
+        kind,
+        message,
+        report,
+        ..
+    }) = &row.phase
+    else {
         panic!("{row:?}");
     };
     assert_eq!(*kind, FailKind::Incomplete, "{message}");
     assert!(message.contains("missing"), "{message}");
+    let log = &report
+        .as_ref()
+        .expect("history shows how a failed job went")
+        .stage_log;
+    assert_eq!(log[0].name, "Source");
+    assert_eq!(log[0].actions, ["Job.1.nzb"]);
+    assert_eq!(log[1].name, "Download");
+    assert_eq!(
+        log[1].actions,
+        [message.clone()],
+        "the reason, as SABnzbd logs it"
+    );
     assert_eq!(row.strikes, 3);
     assert!(
         rig.server.stats().body_count(&delivered) >= 3,

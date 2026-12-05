@@ -724,18 +724,25 @@ mod links {
         let url = origin.url("/gone.nzb?apikey=S3CRET");
         let id = rig.add_url(&url, &wanted(), Credential::Full).await;
         let row = rig.until(&id, PhaseKind::Finished).await;
+        let shown = origin.url("/gone.nzb?apikey=");
         let Phase::Finished(Outcome::Failed {
             kind,
             message,
             nzb,
             fetch_url,
             storage,
+            report,
             ..
         }) = row.phase
         else {
             panic!("{:?}", row.phase)
         };
         assert_eq!(kind, FailKind::FetchFailed);
+        let log = report.expect("history shows a failed fetch too").stage_log;
+        assert_eq!(log[0].name, "Source");
+        assert_eq!(log[0].actions, [shown], "the link with its key blanked");
+        assert_eq!(log[1].name, "Download");
+        assert_eq!(log[1].actions, [message.clone()]);
         assert!(message.starts_with("gave up after 3 tries:"), "{message}");
         assert!(message.contains("502"), "{message}");
         assert!(!message.contains("S3CRET"), "{message}");
