@@ -90,6 +90,8 @@ pub(super) enum Command {
 pub(super) struct Sql {
     staged: Option<StagedNzb>,
     run: Run,
+    /// Runs after every other command of its batch.
+    late: bool,
 }
 
 type Run = Box<dyn FnOnce(Result<&Connection, StoreError>) -> Settled + Send>;
@@ -106,7 +108,15 @@ impl Sql {
                 Ok(conn) => Settled::new(reply, atomically(conn, || run(conn))),
                 Err(error) => Settled::new(reply, Err(error)),
             }),
+            late: false,
         }
+    }
+
+    /// Makes the command run after every other command of its batch, which is what the prune
+    /// needs: an add of the same batch has published its file and must have its row first.
+    pub(super) fn late(mut self) -> Self {
+        self.late = true;
+        self
     }
 }
 
@@ -210,6 +220,11 @@ impl Command {
         }
     }
 
+    /// Whether the command must see the rows of the whole batch.
+    fn runs_last(&self) -> bool {
+        matches!(self, Self::Sql(sql) if sql.late)
+    }
+
     /// The NZB file this command publishes before its transaction opens, if it carries one.
     fn staged_mut(&mut self) -> Option<&mut StagedNzb> {
         match self {
@@ -305,6 +320,7 @@ impl Writer {
         if batch.is_empty() {
             return;
         }
+        batch.sort_by_key(Command::runs_last);
         let published = self.publish(&mut batch);
         self.counters.batches.fetch_add(1, Ordering::Relaxed);
         self.counters

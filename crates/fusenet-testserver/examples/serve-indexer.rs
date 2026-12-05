@@ -1,0 +1,462 @@
+//! Runs an [`IndexerServer`] on its own so a person, an agent or a journey can point a real
+//! Newznab client at it with curl. It lists episodes of one show, every one of which downloads
+//! the same NZB, prints `listening <addr>` on stdout and serves until it is killed. Faults are
+//! set by flags and, while it runs, by editing `--faults-file`.
+//!
+//! ```text
+//! cargo run -p fusenet-testserver --example serve-indexer -- [options]
+//! ```
+
+use std::convert::Infallible;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use fusenet_newznab::ApiLimits;
+use fusenet_testserver::{
+    ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed,
+    SeenKind, SeenRequest, Takedown, dated_episodes,
+};
+
+const USAGE: &str = "\
+usage: serve-indexer [options]
+
+  --api-key KEY          the key a search and a download need (default indexerkey)
+  --api-path PATH        the path of the API (default /api)
+  --nzb FILE             the NZB every release downloads (default: an NZB of one 100000 byte
+                         file that no news server serves)
+  --show NAME            the show whose episodes are listed (default Show)
+  --tvdb ID              its TVDB id (default 81189)
+  --releases N           how many episodes (default 25)
+  --newest EPOCH         when the newest was posted (default 1700000000)
+  --step-seconds N       how long before the one before each of the others was posted (default 3600)
+  --requests-file FILE   write one line for each request the server gets, as it gets it:
+                         `caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query
+  --faults-file FILE     read the faults below from this file, one `flag value` per line, and
+                         again whenever it changes. An empty file means no faults
+
+faults, each of which is also a flag:
+  --api-delay-ms MS             answer caps and searches MS late
+  --download-delay-ms MS        answer downloads MS late
+  --rate-limit SECONDS          answer 429 with this Retry-After and `Request limit reached`
+  --error STATUS:CODE:TEXT      answer every request with this error document
+  --takedown GUID:KIND          answer the download of GUID as taken down; KIND is 404, 410
+                                or 300 (an error document with status 200). Repeatable
+  --non-nzb GUID                answer the download of GUID with an HTML page. Repeatable
+  --malformed KIND              items, truncated or html
+  --missing-sizes               leave every size out
+  --api-limits CUR:MAX:GRABCUR:GRABMAX
+                                add newznab:apilimits to every page
+  --page-cap N                  at most N items a page whatever `limit` says
+  --total N                     say N in newznab:response whatever was found
+  --link-key KIND               apikey, r or fetch: where a link carries the key
+  --link-origin URL             start links with URL instead of this server's address
+  --redirect-download-to URL    answer downloads with a 302 to URL
+  --hostile-strings             put markup and javascript: URLs in titles and comments
+  --key-in-extras               put the key in comments and a cover URL too";
+
+struct Options {
+    api_key: String,
+    api_path: String,
+    nzb: Option<PathBuf>,
+    show: String,
+    tvdb: u32,
+    releases: usize,
+    newest: i64,
+    step_seconds: i64,
+    faults_file: Option<PathBuf>,
+    requests_file: Option<PathBuf>,
+    faults: IndexerFaults,
+}
+
+fn number<T: std::str::FromStr>(flag: &str, text: &str) -> Result<T, String> {
+    text.parse()
+        .map_err(|_| format!("{flag} needs a number, not {text}"))
+}
+
+/// Applies a fault flag and the value it takes from `args`. `Ok(false)` means the flag is not a
+/// fault.
+fn apply_fault(
+    faults: &mut IndexerFaults,
+    flag: &str,
+    args: &mut impl Iterator<Item = String>,
+) -> Result<bool, String> {
+    let mut value = || args.next().ok_or(format!("{flag} needs a value"));
+    match flag {
+        "--api-delay-ms" => {
+            faults.api_delay = Some(Duration::from_millis(number(flag, &value()?)?));
+        }
+        "--download-delay-ms" => {
+            faults.download_delay = Some(Duration::from_millis(number(flag, &value()?)?));
+        }
+        "--rate-limit" => faults.rate_limit = Some(number(flag, &value()?)?),
+        "--error" => {
+            let text = value()?;
+            let mut parts = text.splitn(3, ':');
+            let (Some(status), Some(code), Some(description)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return Err(format!("--error needs STATUS:CODE:TEXT, not {text}"));
+            };
+            faults.error = Some(ErrorReply {
+                status: number(flag, status)?,
+                code: number(flag, code)?,
+                description: description.to_owned(),
+            });
+        }
+        "--takedown" => {
+            let text = value()?;
+            let (guid, kind) = text
+                .rsplit_once(':')
+                .ok_or(format!("--takedown needs GUID:KIND, not {text}"))?;
+            let kind = match kind {
+                "404" => Takedown::NotFound,
+                "410" => Takedown::Gone,
+                "300" => Takedown::ErrorDocument,
+                other => return Err(format!("--takedown KIND is 404, 410 or 300, not {other}")),
+            };
+            faults.takedowns.insert(guid.to_owned(), kind);
+        }
+        "--non-nzb" => {
+            faults.non_nzb.insert(value()?);
+        }
+        "--malformed" => {
+            faults.malformed = Some(match value()?.as_str() {
+                "items" => Malformed::Items,
+                "truncated" => Malformed::Truncated,
+                "html" => Malformed::Html,
+                other => {
+                    return Err(format!(
+                        "--malformed is items, truncated or html, not {other}"
+                    ));
+                }
+            });
+        }
+        "--missing-sizes" => faults.missing_sizes = true,
+        "--api-limits" => {
+            let text = value()?;
+            let numbers: Vec<u32> = text
+                .split(':')
+                .map(|part| number(flag, part))
+                .collect::<Result<_, _>>()?;
+            let [api_current, api_max, grab_current, grab_max] = numbers[..] else {
+                return Err(format!(
+                    "--api-limits needs CUR:MAX:GRABCUR:GRABMAX, not {text}"
+                ));
+            };
+            faults.api_limits = Some(ApiLimits {
+                api_current: Some(api_current),
+                api_max: Some(api_max),
+                grab_current: Some(grab_current),
+                grab_max: Some(grab_max),
+                ..ApiLimits::default()
+            });
+        }
+        "--page-cap" => faults.page_cap = Some(number(flag, &value()?)?),
+        "--total" => faults.total = Some(number(flag, &value()?)?),
+        "--link-key" => {
+            faults.link_key = match value()?.as_str() {
+                "apikey" => LinkKey::ApiKey,
+                "r" => LinkKey::RParam,
+                "fetch" => LinkKey::FetchPath,
+                other => return Err(format!("--link-key is apikey, r or fetch, not {other}")),
+            };
+        }
+        "--link-origin" => faults.link_origin = Some(value()?),
+        "--redirect-download-to" => faults.redirect_download_to = Some(value()?),
+        "--hostile-strings" => faults.hostile_strings = true,
+        "--key-in-extras" => faults.key_in_extras = true,
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// The faults a faults file holds: one flag per line, and after it, if it takes one, its value
+/// as the rest of the line.
+fn faults_from_text(text: &str) -> Result<IndexerFaults, String> {
+    let mut faults = IndexerFaults::default();
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let (flag, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let mut args = std::iter::once(value.trim().to_owned());
+        if !apply_fault(&mut faults, flag, &mut args)? {
+            return Err(format!("{flag} is not a fault"));
+        }
+    }
+    Ok(faults)
+}
+
+fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options {
+        api_key: "indexerkey".to_owned(),
+        api_path: "/api".to_owned(),
+        nzb: None,
+        show: "Show".to_owned(),
+        tvdb: 81189,
+        releases: 25,
+        newest: 1_700_000_000,
+        step_seconds: 3600,
+        faults_file: None,
+        requests_file: None,
+        faults: IndexerFaults::default(),
+    };
+    while let Some(flag) = raw.next() {
+        if apply_fault(&mut options.faults, &flag, &mut raw)? {
+            continue;
+        }
+        let mut value = || raw.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--api-key" => options.api_key = value()?,
+            "--api-path" => options.api_path = value()?,
+            "--nzb" => options.nzb = Some(value()?.into()),
+            "--show" => options.show = value()?,
+            "--tvdb" => options.tvdb = number(&flag, &value()?)?,
+            "--releases" => options.releases = number(&flag, &value()?)?,
+            "--newest" => options.newest = number(&flag, &value()?)?,
+            "--step-seconds" => options.step_seconds = number(&flag, &value()?)?,
+            "--faults-file" => options.faults_file = Some(value()?.into()),
+            "--requests-file" => options.requests_file = Some(value()?.into()),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(options)
+}
+
+/// Appends a line for each request to `path`, and says how many it wrote.
+fn append_requests(path: &std::path::Path, seen: &[SeenRequest]) -> usize {
+    if seen.is_empty() {
+        return 0;
+    }
+    let mut text = String::new();
+    for request in seen {
+        let what = match &request.kind {
+            SeenKind::Caps => "caps".to_owned(),
+            SeenKind::Search(function) => format!("search {}", function.as_str()),
+            SeenKind::Download { guid } => format!("download {guid}"),
+            SeenKind::Other => "other".to_owned(),
+        };
+        text.push_str(&format!("{what} {}?{}\n", request.path, request.query));
+    }
+    let wrote = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    match wrote {
+        Ok(()) => seen.len(),
+        Err(error) => {
+            eprintln!("serve-indexer: {}: {error}", path.display());
+            0
+        }
+    }
+}
+
+fn run() -> Result<Infallible, String> {
+    let options = parse(std::env::args().skip(1))?;
+    let nzb = match &options.nzb {
+        Some(path) => {
+            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
+        }
+        None => ArticleSource::Synthetic {
+            seed: 1,
+            files: vec![("demo.bin".to_owned(), 100_000)],
+            part_size: 100_000,
+        }
+        .nzb("news.verify")
+        .into_bytes(),
+    };
+    let mut config = IndexerConfig::new(
+        options.api_key,
+        dated_episodes(
+            &options.show,
+            options.tvdb,
+            options.releases,
+            options.newest,
+            options.step_seconds,
+            &nzb,
+        ),
+    );
+    config.api_path = options.api_path;
+    config.faults = options.faults;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let server = IndexerServer::start(config)
+            .await
+            .map_err(|e| format!("cannot start the server: {e}"))?;
+        println!("listening {}", server.addr());
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut applied = None;
+        let mut written = 0;
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        loop {
+            tick.tick().await;
+            if let Some(path) = &options.requests_file {
+                written += append_requests(path, &server.requests()[written..]);
+            }
+            let Some(path) = &options.faults_file else {
+                continue;
+            };
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            if applied.as_ref() == Some(&text) {
+                continue;
+            }
+            match faults_from_text(&text) {
+                Ok(faults) => server.set_faults(faults),
+                Err(message) => eprintln!("serve-indexer: {}: {message}", path.display()),
+            }
+            applied = Some(text);
+        }
+    })
+}
+
+fn main() -> ExitCode {
+    let Err(message) = run();
+    eprintln!("serve-indexer: {message}\n\n{USAGE}");
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Options, String> {
+        parse(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn every_fault_flag_sets_its_fault() {
+        let options = parsed(&[
+            "--api-delay-ms",
+            "250",
+            "--download-delay-ms",
+            "500",
+            "--rate-limit",
+            "30",
+            "--error",
+            "503:900:Down for maintenance: back soon",
+            "--takedown",
+            "g-1:404",
+            "--takedown",
+            "g-2:410",
+            "--takedown",
+            "g-3:300",
+            "--non-nzb",
+            "g-4",
+            "--malformed",
+            "truncated",
+            "--missing-sizes",
+            "--api-limits",
+            "1:2:3:4",
+            "--page-cap",
+            "10",
+            "--total",
+            "100",
+            "--link-key",
+            "fetch",
+            "--link-origin",
+            "http://127.0.0.1:9",
+            "--redirect-download-to",
+            "http://169.254.169.254/",
+            "--hostile-strings",
+            "--key-in-extras",
+        ])
+        .unwrap();
+        let faults = options.faults;
+        assert_eq!(faults.api_delay, Some(Duration::from_millis(250)));
+        assert_eq!(faults.download_delay, Some(Duration::from_millis(500)));
+        assert_eq!(faults.rate_limit, Some(30));
+        assert_eq!(
+            faults.error,
+            Some(ErrorReply {
+                status: 503,
+                code: 900,
+                description: "Down for maintenance: back soon".to_owned()
+            })
+        );
+        assert_eq!(faults.takedowns["g-1"], Takedown::NotFound);
+        assert_eq!(faults.takedowns["g-2"], Takedown::Gone);
+        assert_eq!(faults.takedowns["g-3"], Takedown::ErrorDocument);
+        assert!(faults.non_nzb.contains("g-4"));
+        assert_eq!(faults.malformed, Some(Malformed::Truncated));
+        assert!(faults.missing_sizes && faults.hostile_strings && faults.key_in_extras);
+        assert_eq!(faults.api_limits.unwrap().grab_max, Some(4));
+        assert_eq!((faults.page_cap, faults.total), (Some(10), Some(100)));
+        assert_eq!(faults.link_key, LinkKey::FetchPath);
+        assert_eq!(faults.link_origin.as_deref(), Some("http://127.0.0.1:9"));
+        assert_eq!(
+            faults.redirect_download_to.as_deref(),
+            Some("http://169.254.169.254/")
+        );
+    }
+
+    #[test]
+    fn the_other_flags_set_what_is_listed() {
+        let options = parsed(&[
+            "--api-key",
+            "k",
+            "--api-path",
+            "/api/v1/api",
+            "--show",
+            "Other",
+            "--tvdb",
+            "5",
+            "--releases",
+            "3",
+            "--newest",
+            "10",
+            "--step-seconds",
+            "2",
+            "--faults-file",
+            "f",
+        ])
+        .unwrap();
+        assert_eq!(options.api_key, "k");
+        assert_eq!(options.api_path, "/api/v1/api");
+        assert_eq!(
+            (options.show.as_str(), options.tvdb, options.releases),
+            ("Other", 5, 3)
+        );
+        assert_eq!((options.newest, options.step_seconds), (10, 2));
+        assert_eq!(options.faults_file, Some(PathBuf::from("f")));
+    }
+
+    #[test]
+    fn a_flag_that_does_not_fit_is_an_error_that_names_it() {
+        for args in [
+            &["--nope"][..],
+            &["--rate-limit"],
+            &["--rate-limit", "soon"],
+            &["--error", "200:500"],
+            &["--takedown", "g"],
+            &["--takedown", "g:500"],
+            &["--malformed", "weird"],
+            &["--link-key", "weird"],
+            &["--api-limits", "1:2:3"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
+        assert_eq!(parsed(&["--nope"]).err().unwrap(), "unknown option --nope");
+    }
+
+    #[test]
+    fn a_faults_file_holds_one_flag_per_line_and_empty_means_none() {
+        let faults = faults_from_text(
+            "--rate-limit 7\n\n  --error 200:500:Request limit reached  \n--missing-sizes\n--takedown a:b:410\n",
+        )
+        .unwrap();
+        assert_eq!(faults.rate_limit, Some(7));
+        assert_eq!(faults.error.unwrap().description, "Request limit reached");
+        assert!(faults.missing_sizes);
+        assert_eq!(faults.takedowns["a:b"], Takedown::Gone);
+        let none = faults_from_text("").unwrap();
+        assert_eq!(none.rate_limit, None);
+        assert!(none.takedowns.is_empty());
+        assert!(faults_from_text("--api-key x").is_err(), "not a fault");
+        assert!(faults_from_text("--rate-limit").is_err(), "no value");
+    }
+}

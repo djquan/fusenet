@@ -16,7 +16,7 @@
 //! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
 //! [`Live::restart_pending`] says the process has not caught up.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,6 +137,9 @@ pub struct Snapshot {
     pub hosts: HostPolicy,
     /// Where jobs in progress and finished jobs are.
     pub dirs: Dirs,
+    /// Each indexer's key by its id, wherever its source puts it. An indexer whose key cannot
+    /// be read has none here, and is asked without one.
+    pub indexer_keys: BTreeMap<u16, Secret>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
 }
@@ -163,6 +166,15 @@ impl Snapshot {
         );
         let hosts = HostPolicy::new(names, &settings.web.allowed_hosts);
         let dirs = Dirs::read(file);
+        let indexer_keys = settings
+            .indexers
+            .iter()
+            .filter_map(|indexer| {
+                let source = indexer.api_key.as_ref()?;
+                let key = file.secret("[[indexer]]", "api_key", source).ok()?;
+                Some((indexer.id.get(), key))
+            })
+            .collect();
         let mut digest = Sha256::new();
         for secret in keys.secrets().chain(password_hash.as_ref()) {
             digest.update(secret.expose().len().to_le_bytes());
@@ -174,8 +186,15 @@ impl Snapshot {
             password_hash,
             hosts,
             dirs,
+            indexer_keys,
             credentials: digest.finalize().into(),
         })
+    }
+
+    /// The indexer with this id and its key, if the settings have it.
+    pub fn indexer(&self, id: u16) -> Option<(&fusenet_config::Indexer, Option<&str>)> {
+        let indexer = self.settings.indexers.iter().find(|i| i.id.get() == id)?;
+        Some((indexer, self.indexer_keys.get(&id).map(Secret::expose)))
     }
 
     /// Whether the first password has been set. Until then the setup token is the only way in

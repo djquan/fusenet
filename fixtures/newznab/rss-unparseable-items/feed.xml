@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<title>Partly broken</title>
+<item>
+ <title>item 0 is fine</title>
+ <guid>u0</guid>
+ <link>https://i.example.invalid/get/u0</link>
+</item>
+<item>
+ <guid>u1</guid>
+ <link>https://i.example.invalid/get/u1</link>
+ <description>item 1 has no title</description>
+</item>
+<item>
+ <title>item 2 is fine</title>
+ <guid>u2</guid>
+ <link>https://i.example.invalid/get/u2</link>
+</item>
+<item>
+ <title>item 3 has nothing to download</title>
+ <guid>u3</guid>
+</item>
+<item>
+ <title>item 4 closes the wrong tag</title>
+ <guid>u4</guid>
+ <link>https://i.example.invalid/get/u4</lnk>
+</item>
+<item>
+ <title>item 5 is fine</title>
+ <guid>u5</guid>
+ <link>https://i.example.invalid/get/u5</link>
+</item>
+<item>
+ <title>item 6 has a < in its title</title>
+ <guid>u6</guid>
+ <link>https://i.example.invalid/get/u6</link>
+</item>
+<item>
+ <title>item 7 is fine</title>
+ <guid>u7</guid>
+ <link>https://i.example.invalid/get/u7</link>
+</item>
+</channel>
+</rss>

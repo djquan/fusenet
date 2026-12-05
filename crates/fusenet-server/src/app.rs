@@ -15,6 +15,7 @@ use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
 use crate::http::auth::throttle::{FailureLog, LoginThrottle};
 use crate::http::key::{Credentials, KeyLevel, KeySource};
+use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
 
@@ -46,6 +47,7 @@ struct Inner {
     adder: Adder,
     writer: ConfigWriter,
     dispatcher: Dispatcher,
+    indexers: Indexers,
     hasher: Hasher,
     logins: Mutex<LoginThrottle>,
     failures: Mutex<FailureLog>,
@@ -63,6 +65,7 @@ impl AppState {
         store: Store,
         writer: ConfigWriter,
         dispatcher: Dispatcher,
+        indexers: Indexers,
         startup: Startup,
     ) -> Self {
         let wake = Wake::new();
@@ -75,6 +78,7 @@ impl AppState {
                 store,
                 writer,
                 dispatcher,
+                indexers,
                 hasher: Hasher::default(),
                 logins: Mutex::default(),
                 failures: Mutex::default(),
@@ -104,6 +108,11 @@ impl AppState {
     /// The dispatcher: what the queue and history actions ask, and the live snapshot they read.
     pub fn dispatcher(&self) -> &Dispatcher {
         &self.inner.dispatcher
+    }
+
+    /// The indexer client: the per-indexer feeds and the download proxy.
+    pub fn indexers(&self) -> &Indexers {
+        &self.inner.indexers
     }
 
     pub fn writer(&self) -> &ConfigWriter {

@@ -54,6 +54,11 @@ impl Keys {
         self.api.as_ref().map_or("", Secret::expose)
     }
 
+    /// The feed key, which the links in a Newznab feed carry. Empty when the settings have none.
+    pub fn feed_key(&self) -> &str {
+        self.feed.as_ref().map_or("", Secret::expose)
+    }
+
     /// The NZB key, as `get_config` shows it. Empty when the settings have none.
     pub fn nzb_key(&self) -> &str {
         self.nzb.as_ref().map_or("", Secret::expose)

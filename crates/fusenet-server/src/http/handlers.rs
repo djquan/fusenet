@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
 use super::sab::{self, Plan, StatusInput};
-use super::{api, login, native, reply, setup};
+use super::{api, login, native, newznab, reply, setup};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -28,9 +28,9 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::ProwlarrMeta | Route::ProwlarrV1 | Route::Metrics => {
             full_key_only(&ctx, "an API request")
         }
-        Route::AggregateViaApi | Route::Aggregate | Route::Indexer(_) | Route::Download(_) => {
-            feed_key_only(&ctx)
-        }
+        Route::Indexer(id) => newznab::indexer(ctx, id).await,
+        Route::Download(id) => newznab::download(ctx, id).await,
+        Route::AggregateViaApi | Route::Aggregate => feed_key_only(&ctx),
         Route::Static => reply::text(StatusCode::NOT_FOUND, "not found"),
     }
 }
@@ -72,14 +72,21 @@ fn full_key_only(ctx: &Ctx, what: &str) -> Response<Body> {
     reply::empty(StatusCode::UNAUTHORIZED)
 }
 
-/// The Newznab feeds and downloads: a feed key or the full key, and Newznab's error 100 for
-/// anyone else.
+/// The aggregate feed, which has no handler yet: a feed key or the full key, and Newznab's error
+/// 100 for anyone else.
 fn feed_key_only(ctx: &Ctx) -> Response<Body> {
+    refuse_without_feed_key(ctx)
+        .unwrap_or_else(|| reply::text(StatusCode::NOT_FOUND, "not implemented"))
+}
+
+/// The Newznab feeds: a feed key or the full key, and Newznab's error 100 for anyone else.
+/// `None` when the request has one.
+pub(super) fn refuse_without_feed_key(ctx: &Ctx) -> Option<Response<Body>> {
     if matches!(
         ctx.request.presented,
         Presented::Key(KeyLevel::Full | KeyLevel::Feed)
     ) {
-        return reply::text(StatusCode::NOT_FOUND, "not implemented");
+        return None;
     }
     ctx.app.refused(
         ctx.client.ip,
@@ -93,5 +100,5 @@ fn feed_key_only(ctx: &Ctx) -> Response<Body> {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/xml; charset=utf-8"),
     );
-    response
+    Some(response)
 }

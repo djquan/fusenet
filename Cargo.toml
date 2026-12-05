@@ -13,6 +13,7 @@ repository = "https://github.com/djquan/fusenet"
 [workspace.dependencies]
 fusenet = { path = "crates/fusenet", version = "0.1.0" }
 fusenet-nzb = { path = "crates/fusenet-nzb", version = "0.1.0" }
+fusenet-newznab = { path = "crates/fusenet-newznab", version = "0.1.0" }
 fusenet-yenc = { path = "crates/fusenet-yenc", version = "0.1.0" }
 fusenet-nntp = { path = "crates/fusenet-nntp", version = "0.1.0" }
 fusenet-par2 = { path = "crates/fusenet-par2", version = "0.1.0" }

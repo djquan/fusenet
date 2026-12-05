@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 crc32fast = "1.5.6"
 fusenet = { path = "../crates/fusenet", features = ["fuzzing"] }
+fusenet-newznab = { path = "../crates/fusenet-newznab" }
 fusenet-nntp = { path = "../crates/fusenet-nntp" }
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
 fusenet-par2 = { path = "../crates/fusenet-par2", features = ["fuzzing"] }
@@ -81,6 +82,20 @@ bench = false
 [[bin]]
 name = "gf_kernels"
 path = "fuzz_targets/gf_kernels.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "newznab_rss"
+path = "fuzz_targets/newznab_rss.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "newznab_caps"
+path = "fuzz_targets/newznab_caps.rs"
 test = false
 doc = false
 bench = false

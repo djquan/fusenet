@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<title>Tom &amp; Jerry &eacute;</title>
+<item>
+ <title>Predefined &amp; numeric: &lt;b&gt; &quot;q&quot; &apos;a&apos; &#233;&#xe9; &#x1F600;</title>
+ <guid>e1</guid>
+ <link>https://i.example.invalid/get/e1</link>
+ <description>Named: caf&eacute; na&iuml;ve&nbsp;&ndash;&mdash;&hellip; &copy; &euro;</description>
+</item>
+<item>
+ <title>Unknown &foo; entity, lone &amp; here, Tom & Jerry, and &#0; &#x110000; refs</title>
+ <guid>e2</guid>
+ <link>https://i.example.invalid/get/e2?t=get&id=e2&apikey=SECRETKEY</link>
+</item>
+<item>
+ <title><![CDATA[CDATA <title> & "quotes"]]></title>
+ <guid>e3</guid>
+ <link>https://i.example.invalid/get/e3</link>
+ <description><![CDATA[<b>bold</b> & <script>alert(1)</script>]]></description>
+ <newznab:attr name="poster" value="a &amp; b &eacute; &lt;c&gt;"/>
+ <newznab:attr name="coverurl" value="https://i.example.invalid/c.jpg?a=1&amp;r=SECRETKEY"/>
+</item>
+<item>
+ <title>Control&#1;char&#8; and raw ctrl  end</title>
+ <guid>e4</guid>
+ <link>https://i.example.invalid/get/e4</link>
+</item>
+</channel>
+</rss>

@@ -96,6 +96,8 @@ run serve-restart.sh PAYLOAD="a.bin:900000 b.bin:300000 c.bin:12345" -- --serve 
 run serve-hold.sh -- --serve --serve-news --serve-crash-points
 run serve-queue-control.sh PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" -- --part-size 100000 --serve --serve-news --slow 300000
 run serve-queue-suspend.sh PAYLOAD="a-big.bin:60000000 b-mid.bin:1000000 c-mid.bin:1000000" -- --part-size 100000 --serve --serve-news --slow 100000
+run serve-newznab-feed.sh -- --serve --serve-news --serve-indexer
+run serve-newznab-grab.sh -- --serve --serve-news --serve-indexer
 
 echo
 echo "journey|result|assertions passed|assertions failed"

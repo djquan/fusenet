@@ -32,6 +32,7 @@ use crate::http::body::BodyLimits;
 use crate::http::logged::Logged;
 use crate::http::router::{Router, RouterConfig};
 use crate::http::setup;
+use crate::indexers::{Clock, Indexers};
 use crate::logging::Logs;
 use crate::redact::Redactor;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
@@ -239,11 +240,18 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
     seed_default_categories(&store, &writer).await?;
     let dispatcher = start_dispatcher(&store, &live).await?;
 
+    let indexers = Indexers::open(store.clone(), Arc::clone(&live), Clock::system())
+        .await
+        .map_err(|error| ServeError::Io {
+            what: "the indexer client did not start",
+            source: io::Error::other(error),
+        })?;
     let app = AppState::new(
         Arc::clone(&live),
         store.clone(),
         writer.clone(),
         dispatcher.clone(),
+        indexers.clone(),
         startup,
     );
     let grabbing = app.adder().grabber().resume_grabs().await?;
@@ -283,6 +291,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         },
     ));
     tokio::spawn(sweep_sessions(store.clone()));
+    indexers.spawn_upkeep();
     tracing::info!(%listen, "listening");
 
     let mut terminate =

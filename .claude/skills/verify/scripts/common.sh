@@ -5,6 +5,7 @@ TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
 EVIDENCE=$TARGET/verify-evidence
 FUSENET=$TARGET/debug/fusenet
 SERVE=$TARGET/debug/examples/serve
+INDEXER=$TARGET/debug/examples/serve-indexer
 CA=$ROOT/fixtures/nntp/tls/ca.pem
 USER_NAME=verify
 USER_PASSWORD=verify-pw
@@ -160,8 +161,33 @@ wait_for_early() {
 
 # --- fusenet serve, driven as an app drives it: the SABnzbd API with the full key ------------------
 
+# A key of [web] in the server's config file. `fusenet serve` writes the keys to [web], and an
+# [[indexer]] table has an api_key of its own, so the table is part of the question.
+web_value() {
+  awk -v name="$1" '/^\[/ { inweb = ($0 == "[web]") }
+    inweb && index($0, name " = \"") == 1 { value = $0; sub(/^[^"]*"/, "", value); sub(/"$/, "", value); print value; exit }' \
+    "$WEB_DIR/config.toml"
+}
+
 # The full key (api_key), read from the server's config file.
-web_key() { sed -n 's/^api_key = "\(.*\)"/\1/p' "$WEB_DIR/config.toml" | head -1; }
+web_key() { web_value api_key; }
+
+# The feed key, which the links of a Newznab feed carry.
+feed_key() { web_value feed_key; }
+
+# feed_links FILE: the <link> of each <item> of an RSS file, one per line.
+feed_links() {
+  python3 -I -c 'import sys, xml.etree.ElementTree as E
+for item in E.parse(sys.argv[1]).getroot().iter("item"): print(item.findtext("link"))' "$1"
+}
+
+# db SQL: the rows SQL selects from the server's database, read-only, one line each with the
+# columns joined by "|".
+db() {
+  python3 -I -c 'import sqlite3, sys
+connection = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+for row in connection.execute(sys.argv[2]): print("|".join(str(value) for value in row))' "$WEB_DIR/fusenet.db" "$1"
+}
 
 # sab QUERY [curl args...]: the JSON answer to /api?QUERY, with the full key in X-Api-Key.
 sab() {
