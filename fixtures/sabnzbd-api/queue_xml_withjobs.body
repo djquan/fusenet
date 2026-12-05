@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<queue><version>4.5.4</version>
+<paused>False</paused>
+<pause_int>0</pause_int>
+<paused_all>False</paused_all>
+<diskspace1>44.49</diskspace1>
+<diskspace2>44.49</diskspace2>
+<diskspace1_norm>44.5 G</diskspace1_norm>
+<diskspace2_norm>44.5 G</diskspace2_norm>
+<diskspacetotal1>45.67</diskspacetotal1>
+<diskspacetotal2>45.67</diskspacetotal2>
+<speedlimit>100</speedlimit>
+<speedlimit_abs>0</speedlimit_abs>
+<have_warnings>7</have_warnings>
+<finishaction></finishaction>
+<quota>0 B</quota>
+<have_quota>False</have_quota>
+<left_quota>0 B</left_quota>
+<cache_art>0</cache_art>
+<cache_size>0 B</cache_size>
+<kbpersec>0.00</kbpersec>
+<speed>0</speed>
+<mbleft>0.00</mbleft>
+<mb>0.00</mb>
+<sizeleft>0 B</sizeleft>
+<size>0 B</size>
+<noofslots_total>0</noofslots_total>
+<noofslots>4</noofslots>
+<start>0</start>
+<limit>1</limit>
+<finish>1</finish>
+<status>Idle</status>
+<timeleft>0:00:00</timeleft>
+<slots><slot><index>0</index>
+<nzo_id>SABnzbd_nzo_bf3oed2s</nzo_id>
+<unpackopts>3</unpackopts>
+<priority>Normal</priority>
+<script>Default</script>
+<filename>Pw.Release {{s3cret}}</filename>
+<labels></labels>
+<password>hunter2</password>
+<cat>*</cat>
+<mbleft>0.29</mbleft>
+<mb>0.29</mb>
+<size>300 KB</size>
+<sizeleft>300 KB</sizeleft>
+<percentage>0</percentage>
+<mbmissing>0.00</mbmissing>
+<direct_unpack></direct_unpack>
+<status>Paused</status>
+<timeleft>0:00:00</timeleft>
+<avg_age>1116d</avg_age>
+<time_added>1796424445</time_added>
+</slot>
+</slots>
+</queue>
+

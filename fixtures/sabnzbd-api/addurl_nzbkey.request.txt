@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=addurl&name=http%3A%2F%2F127.0.0.1%3A18091%2FShow.S01E01.720p.nzb&nzbname=NzbKey.Url&priority=-2&apikey=fedcba9876543210fedcba9876543210&output=json'

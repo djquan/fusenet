@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<history><total_size>608 K</total_size>
+<month_size>608 K</month_size>
+<week_size>608 K</week_size>
+<day_size>608 K</day_size>
+<slots><slot><completed>1796424515</completed>
+<name>Show.S01E01.720p</name>
+<nzb_name>Show.S01E01.720p.nzb</nzb_name>
+<category>*</category>
+<pp>D</pp>
+<script>Default</script>
+<report></report>
+<url></url>
+<status>Completed</status>
+<nzo_id>SABnzbd_nzo_63jseyib</nzo_id>
+<storage>/tmp/sabrun/dl/complete/Show.S01E01.720p</storage>
+<path>/tmp/sabrun/dl/incomplete/Show.S01E01.720p</path>
+<script_line></script_line>
+<download_time>0</download_time>
+<postproc_time>0</postproc_time>
+<stage_log><slot><name>Source</name>
+<actions><item>Show.S01E01.720p.nzb</item>
+</actions>
+</slot>
+<slot><name>Download</name>
+<actions><item></item>
+</actions>
+</slot>
+<slot><name>Servers</name>
+<actions><item>unreachable=304 KB</item>
+</actions>
+</slot>
+<slot><name>Repair</name>
+<actions><item>Trying RAR renamer</item>
+<item>[Show.S01E01.720p] No par2 sets</item>
+</actions>
+</slot>
+</stage_log>
+<downloaded>306704</downloaded>
+<completeness></completeness>
+<fail_message></fail_message>
+<url_info></url_info>
+<bytes>306704</bytes>
+<meta></meta>
+<series></series>
+<md5sum>74f53feec8d4dd4865a0d3a22ddb2697</md5sum>
+<password></password>
+<duplicate_key>show/1/1</duplicate_key>
+<archive>False</archive>
+<time_added>1796424445</time_added>
+<size>300 KB</size>
+<action_line></action_line>
+<loaded>False</loaded>
+<retry>False</retry>
+</slot>
+</slots>
+<ppslots>0</ppslots>
+<noofslots>3</noofslots>
+<last_history_update>18</last_history_update>
+<version>4.5.4</version>
+</history>
+

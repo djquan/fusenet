@@ -1,0 +1,1 @@
+curl -X POST -F nzbfile=@/tmp/sabrun/web/Show.S01E01.720p.nzb;filename=Other.nzb;type=application/xml 'http://127.0.0.1:18090/api?mode=addfile&cat=*&priority=-100&nzbname=Renamed.By.Client&apikey=fedcba9876543210fedcba9876543210&output=json'

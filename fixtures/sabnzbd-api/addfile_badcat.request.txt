@@ -1,0 +1,1 @@
+curl -X POST -F name=@/tmp/sabrun/web/Show.S01E01.720p.nzb;filename=BadCat.nzb 'http://127.0.0.1:18090/api?mode=addfile&cat=nosuchcat&priority=-2&apikey=0123456789abcdef0123456789abcdef&output=json'

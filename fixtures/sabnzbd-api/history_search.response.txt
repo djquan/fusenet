@@ -1,0 +1,8 @@
+HTTP/1.1 200 OK
+Content-Type: application/json;charset=UTF-8
+Access-Control-Allow-Origin: *
+X-Frame-Options: SameOrigin
+Pragma: no-cache
+Vary: Accept-Encoding
+Content-Length: 1076
+

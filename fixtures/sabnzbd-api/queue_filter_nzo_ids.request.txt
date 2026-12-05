@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=queue&nzo_ids=SABnzbd_nzo_63jseyib,SABnzbd_nzo_iyb3p50y&apikey=0123456789abcdef0123456789abcdef&output=json'

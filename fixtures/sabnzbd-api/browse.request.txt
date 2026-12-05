@@ -1,0 +1,1 @@
+curl  'http://127.0.0.1:18090/api?mode=browse&name=/tmp/sabrun/dl&apikey=0123456789abcdef0123456789abcdef&output=json'
