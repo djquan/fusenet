@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sloppy in the ways indexers are: capitals, bad numbers, unknown names, a lone ampersand. -->
+<caps>
+  <server title="Caf&eacute; &amp; Bar Indexer &#8211; beta" unknown="1"/>
+  <limits max="lots" default="25"/>
+  <future-element><nested>text</nested></future-element>
+  <searching>
+    <search available="YES" supportedParams=" q , , futureparam "/>
+    <tv-search available="maybe" supportedParams="q,season"/>
+    <movie-search supportedParams="q"/>
+    <unknown-search available="yes" supportedParams="q"/>
+  </searching>
+  <categories>
+    <category id="x5000" name="Not a number">
+      <subcat id="5040" name="Orphan"/>
+    </category>
+    <category id="5000" name="TV & Radio">
+      <subcat id="five" name="Bad sub"/>
+      <subcat id="5040" name="TV/HD"/>
+    </category>
+  </categories>
+</caps>
