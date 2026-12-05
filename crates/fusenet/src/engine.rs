@@ -332,8 +332,10 @@ impl Engine {
         }
         while tasks.try_join_next().is_some() {}
         tasks.spawn(async move {
-            let _guard = guard;
             let result = scheduler.run().await;
+            // The id goes before the outcome, so whoever `wait` returns to can submit the job
+            // again at once.
+            drop(guard);
             let _ = outcome_tx.send(result);
         });
         Ok(handle)
