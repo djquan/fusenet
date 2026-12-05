@@ -3,6 +3,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod archives;
+pub mod arr;
 pub mod json;
 pub mod origin;
 pub mod sab;
