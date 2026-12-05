@@ -182,12 +182,12 @@ Decisions the plan left open:
 
 | What the new job is | `discard` | `pause` | `fail` | `tag` |
 | --- | --- | --- | --- | --- |
-| The same content or name as a job in the queue | paused, `ALTERNATIVE` | paused, `ALTERNATIVE` | paused, `ALTERNATIVE` | `DUPLICATE`, not paused |
+| The same content or name as a job in the queue | paused, `ALTERNATIVE` | paused, `ALTERNATIVE` | paused, `ALTERNATIVE` | `ALTERNATIVE`, not paused |
 | The same as a completed job | `{"status":false,"nzo_ids":[]}`, no row | paused, `DUPLICATE` | an id, and a `Failed` row in history that says `Duplicate NZB` | `DUPLICATE`, not paused |
 
 - **What counts.** The content is the SHA-256 of the NZB. The name is the job's name, compared as SQLite folds case, which is ASCII only. A job in the queue is any that is not finished (a grabbing one included, by its name) and carries no label, as in 4.5.4, where a job already marked as a duplicate is skipped, so alternatives are not what the next add is compared with. A completed job is one in history with the outcome `completed`, archived or not; a failed one is never a duplicate. The queue wins when both match.
 - **A Force job** is never a duplicate, as in 4.5.4's `handle_duplicate_action`.
-- **Tag.** The plan has `DUPLICATE` for a duplicate of a queued job under `tag`; 4.5.4's source has `ALTERNATIVE` there. No recording has `tag`, and the plan's word stands.
+- **Tag** adds a duplicate as it is and labels it by what it duplicates: `ALTERNATIVE` against a queued job and `DUPLICATE` against a completed one, as 4.5.4's `NzbObject.labels` does. No recording has `tag`, so the source decides, and the plan's table says the same since it was corrected (HP14).
 - **A link** is judged when its NZB arrives, with the name it gets then, because the link has no content until then. Its id was given out already, so what `discard` and `fail` refuse ends as a failed row in history that says `Duplicate NZB`, and the client finds its job. 4.5.4 lets the job vanish.
 - **A failed duplicate** keeps its NZB and is retried like any failed job, and a retry is no add: it is not judged again. Its folder is numbered past the job it duplicates.
 - **A discarded add** publishes its file before the transaction decides, because the file is the first step of every add, and the hourly prune removes it when no row needs it.

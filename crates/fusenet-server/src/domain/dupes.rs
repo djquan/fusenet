@@ -14,9 +14,10 @@ pub const DUPLICATE_MESSAGE: &str = "Duplicate NZB";
 /// The label SABnzbd shows on a duplicate in the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Label {
-    /// Another job with this content or name is in the queue: this one waits as an alternative.
+    /// Another job with this content or name is in the queue: this one waits as an alternative,
+    /// paused unless the policy is `tag`.
     Alternative,
-    /// A job with this content or name completed, or `tag` was asked for.
+    /// A job with this content or name completed.
     Duplicate,
 }
 
@@ -69,20 +70,22 @@ pub enum Verdict {
     Discard,
 }
 
-/// HP14's table, and SABnzbd's rule that a Force job is never a duplicate.
+/// HP14's table, and SABnzbd's rule that a Force job is never a duplicate. `tag` adds a duplicate
+/// as it is and labels it by what it duplicates, as 4.5.4's `labels` does: `ALTERNATIVE` for a
+/// queued job, `DUPLICATE` for a completed one.
 pub fn judge(policy: NoDupes, priority: Priority, found: Found) -> Verdict {
     if priority == Priority::Force {
         return Verdict::Add;
     }
     match (policy, found) {
         (NoDupes::Off, _) | (_, Found::Nothing) => Verdict::Add,
-        (NoDupes::Tag, _) => Verdict::Label {
-            label: Label::Duplicate,
-            pause: false,
-        },
         (_, Found::Queued) => Verdict::Label {
             label: Label::Alternative,
-            pause: true,
+            pause: policy != NoDupes::Tag,
+        },
+        (NoDupes::Tag, Found::Completed) => Verdict::Label {
+            label: Label::Duplicate,
+            pause: false,
         },
         (NoDupes::Discard, Found::Completed) => Verdict::Discard,
         (NoDupes::Pause, Found::Completed) => Verdict::Label {
@@ -221,7 +224,7 @@ mod tests {
             (NoDupes::Fail, alternative, Verdict::Fail),
             (
                 NoDupes::Tag,
-                label(Label::Duplicate, false),
+                label(Label::Alternative, false),
                 label(Label::Duplicate, false),
             ),
         ];

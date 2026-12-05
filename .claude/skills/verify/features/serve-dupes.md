@@ -7,8 +7,8 @@
 - `sdu-pause` a duplicate of a completed job is added `Paused` with the label `DUPLICATE`, by content under another name too.
 - `sdu-discard` `{"status":false,"nzo_ids":[]}`, and nothing is added to the queue or history. The *arr apps read it as rejected.
 - `sdu-fail` an id is answered, and the job is in history as `Failed` with the message `Duplicate NZB`, `retry` true, and not in the queue.
-- `sdu-tag` the job is labelled `DUPLICATE` and not paused.
-- `sdu-alternative` a duplicate of a job that waits in the queue is `Paused` with `ALTERNATIVE` under discard, pause and fail; a job that is itself an alternative is not what the next add is compared with.
+- `sdu-tag` the job is labelled `DUPLICATE` against a completed job, and `ALTERNATIVE` against one in the queue, and is not paused either way.
+- `sdu-alternative` a duplicate of a job that waits in the queue is `Paused` with `ALTERNATIVE` under discard, pause and fail (under tag it is `ALTERNATIVE` and not paused); a job that is itself an alternative is not what the next add is compared with.
 - `sdu-key` history's `duplicate_key` is `show/1/1` for `Show.S01E01.720p` and null for a name that names no episode.
 
 ## Driving it with scripts/serve-dupes.sh
