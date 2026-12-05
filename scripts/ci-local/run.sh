@@ -45,7 +45,7 @@ job_test() (
     taskset -c 0-3 cargo test --workspace --no-fail-fast
     taskset -c 0-3 cargo test -p fusenet --features crash-points --test crash
     taskset -c 0-3 cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
-    taskset -c 0-3 cargo test -p fusenet-cli --features crash-points --test serve_holds
+    taskset -c 0-3 cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers
 )
 
 job_fuzz() {
