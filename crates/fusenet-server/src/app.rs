@@ -28,6 +28,8 @@ pub struct Startup {
     pub url_base: UrlBase,
     /// The data directory: the lock, the database, the NZB files, the log.
     pub data_dir: PathBuf,
+    /// When the process began to start, which `fullstatus` counts its uptime from.
+    pub started: Instant,
 }
 
 /// Everything a handler needs. Cloning shares it.

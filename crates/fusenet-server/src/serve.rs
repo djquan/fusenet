@@ -11,7 +11,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusenet_config::{ConfigError, ConfigFile, Env, UrlBase, WriteError};
 use tokio::net::TcpListener;
@@ -145,6 +145,7 @@ fn level(verbosity: u8) -> Level {
 /// Runs the server until SIGTERM or SIGINT, and stops it gracefully. A second signal exits at
 /// once.
 pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
+    let started = Instant::now();
     let redactor = Redactor::new();
     let logs = Logs::new(redactor.clone());
     logs.install(level(options.verbosity));
@@ -214,6 +215,7 @@ pub async fn run(options: ServeOptions) -> Result<(), ServeError> {
         listen,
         url_base: url_base.clone(),
         data_dir: file.data_dir().to_owned(),
+        started,
     };
     let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone())
         .map_err(io_error("cannot start the config writer"))?;

@@ -16,6 +16,15 @@ pub struct SessionRow {
     pub last_seen: Timestamp,
 }
 
+/// A row of the `warning` table, which the System page and `fullstatus` list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WarningRow {
+    pub at: Timestamp,
+    /// What raised it, such as `auth`.
+    pub kind: String,
+    pub text: String,
+}
+
 pub(super) fn create(
     conn: &Connection,
     token_hash: &[u8; 32],
@@ -80,4 +89,23 @@ pub(super) fn add_warning(
     conn.prepare("INSERT INTO warning (at, kind, text) VALUES (?1, ?2, ?3)")?
         .execute((at.secs(), kind, text))?;
     Ok(())
+}
+
+/// The newest `limit` warnings, oldest first.
+pub(super) fn recent_warnings(
+    conn: &Connection,
+    limit: u32,
+) -> Result<Vec<WarningRow>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT at, kind, text FROM \
+           (SELECT id, at, kind, text FROM warning ORDER BY id DESC LIMIT ?1) ORDER BY id",
+    )?;
+    let rows = statement.query_map([limit], |row| {
+        Ok(WarningRow {
+            at: Timestamp::from_secs(row.get(0)?),
+            kind: row.get(1)?,
+            text: row.get(2)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }

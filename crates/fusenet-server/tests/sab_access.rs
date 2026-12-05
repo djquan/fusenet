@@ -450,3 +450,50 @@ mod parameters {
         }
     }
 }
+
+mod needs_status {
+    use fusenet_server::http::sab::needs_status;
+
+    use super::*;
+
+    fn needs(query: &str, presented: Presented) -> bool {
+        needs_status(&Params::from_query(Some(query)), presented)
+    }
+
+    #[test]
+    fn only_fullstatus_and_a_status_with_no_action_read_the_measured_numbers() {
+        let full = Presented::Key(KeyLevel::Full);
+        for query in [
+            "mode=fullstatus",
+            "mode=fullstatus&skip_dashboard=1",
+            "mode=status",
+            "mode=status&name=other",
+        ] {
+            assert!(needs(query, full), "{query}");
+        }
+        for query in [
+            "mode=version",
+            "mode=get_config",
+            "mode=get_cats",
+            "mode=queue",
+            "mode=status&name=delete_orphan",
+            "",
+            "output=json",
+            "mode=fullstatus&output=xml",
+        ] {
+            assert!(!needs(query, full), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_caller_the_key_check_refuses_costs_no_measuring() {
+        for presented in [
+            Presented::Nothing,
+            Presented::Wrong,
+            Presented::Key(KeyLevel::Nzb),
+            Presented::Key(KeyLevel::Feed),
+        ] {
+            assert!(!needs("mode=fullstatus", presented), "{presented:?}");
+        }
+    }
+}

@@ -354,9 +354,12 @@ async fn each_credential_opens_what_its_level_says_on_every_surface() {
     }
     // version and auth answer with no key; auth names the key it was shown.
     let version = serve.send(&sab(&serve, "mode=version")).await;
+    assert_eq!(version.status, 200);
+    let version = version.json();
+    assert_eq!(version.get("version").str(), "4.5.0");
     assert_eq!(
-        sab_body(&version),
-        (200, "{\"version\":\"4.5.4\"}".to_owned())
+        version.get("fusenet_version").str(),
+        env!("CARGO_PKG_VERSION")
     );
     for (key, answer) in [
         (String::new(), "apikey"),
@@ -424,11 +427,42 @@ async fn each_credential_opens_what_its_level_says_on_every_surface() {
             "a feed key as a bearer is not accepted"
         );
     }
-    // The row 4 answer needs no key, as SABnzbd's does not.
+    // A request with no mode is SABnzbd's, and a missing mode needs the full key: 4.5.4 answers
+    // a caller with no key 403 and says "not implemented" only to one it knows.
     let no_mode = serve.send(&Req::get("/api?output=json&foo=bar")).await;
     assert_eq!(
-        no_mode.text(),
-        "{\"status\":false,\"error\":\"not implemented\"}"
+        (no_mode.status, no_mode.text().as_str()),
+        (403, "API Key Required")
+    );
+    assert_eq!(
+        no_mode.header("content-type"),
+        Some("text/html;charset=utf-8")
+    );
+    let wrong = serve.send(&Req::get("/api?output=json&apikey=wrong")).await;
+    assert_eq!(
+        (wrong.status, wrong.text().as_str()),
+        (403, "API Key Incorrect")
+    );
+    for (what, key) in [("the NZB key", &nzb), ("the feed key", &feed)] {
+        let refused = serve
+            .send(&Req::get(&format!("/sabnzbd/api?output=json&apikey={key}")))
+            .await;
+        assert_eq!(
+            (refused.status, refused.text().as_str()),
+            (403, "API Key Incorrect"),
+            "{what}"
+        );
+    }
+    let known = serve
+        .send(&Req::get(&format!("/api?output=json&apikey={full}")))
+        .await;
+    assert_eq!(
+        (known.status, known.text().as_str()),
+        (200, "{\"status\":false,\"error\":\"not implemented\"}")
+    );
+    assert_eq!(
+        known.header("content-type"),
+        Some("application/json;charset=UTF-8")
     );
 }
 
@@ -979,7 +1013,7 @@ async fn a_url_base_nests_every_page_and_cookie_and_a_proxy_that_strips_it_works
     );
     assert_eq!(serve.get("/fusenet/ping").await.status, 200);
     let version = serve.get("/fusenet/api?mode=version").await;
-    assert_eq!(version.text(), "{\"version\":\"4.5.4\"}");
+    assert_eq!(version.json().get("version").str(), "4.5.0");
 
     // Set a password the way a user would from the shell, then log in under the base.
     let output = fusenet(

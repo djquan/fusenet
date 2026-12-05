@@ -617,9 +617,12 @@ dependencies = [
  "fusenet-server",
  "fusenet-testserver",
  "indicatif",
+ "quick-xml",
  "rusqlite",
+ "serde_json",
  "sha2",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

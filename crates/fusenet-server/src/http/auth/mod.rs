@@ -28,8 +28,10 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 /// The API keys of one settings snapshot, and what each opens.
 #[derive(Debug, Clone, Default)]
 pub struct Keys {
-    /// `api_key` and `prowlarr_api_key`: both open everything.
-    full: Vec<Secret>,
+    /// `api_key`, which a caller with the full key may read back.
+    api: Option<Secret>,
+    /// `prowlarr_api_key`, a second full key for imported setups.
+    prowlarr: Option<Secret>,
     nzb: Option<Secret>,
     feed: Option<Secret>,
 }
@@ -38,18 +40,23 @@ impl Keys {
     /// The keys `file` holds, wherever its sources put them.
     pub fn read(file: &ConfigFile) -> Result<Self, ConfigError> {
         let got = |which| file.web_secret(which);
-        let full = [WebSecret::ApiKey, WebSecret::ProwlarrApiKey]
-            .into_iter()
-            .map(got)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect();
         Ok(Self {
-            full,
+            api: got(WebSecret::ApiKey)?,
+            prowlarr: got(WebSecret::ProwlarrApiKey)?,
             nzb: got(WebSecret::NzbKey)?,
             feed: got(WebSecret::FeedKey)?,
         })
+    }
+
+    /// The full key, as `get_config` and `fullstatus` show it to a caller who has it. Empty when
+    /// the settings have none, which a first run never leaves.
+    pub fn api_key(&self) -> &str {
+        self.api.as_ref().map_or("", Secret::expose)
+    }
+
+    /// The NZB key, as `get_config` shows it. Empty when the settings have none.
+    pub fn nzb_key(&self) -> &str {
+        self.nzb.as_ref().map_or("", Secret::expose)
     }
 
     /// What `key` opens when it is shown by `source`. The full keys work anywhere. The NZB key
@@ -58,9 +65,9 @@ impl Keys {
     /// compared, so the time taken does not say which one matched.
     pub fn level(&self, key: &str, source: KeySource) -> Option<KeyLevel> {
         let matches = |secret: &Secret| ct_eq(secret.expose().as_bytes(), key.as_bytes());
-        let full = self
-            .full
-            .iter()
+        let full = [&self.api, &self.prowlarr]
+            .into_iter()
+            .flatten()
             .fold(false, |any, secret| matches(secret) | any);
         let nzb = self.nzb.as_ref().is_some_and(matches);
         let feed = self.feed.as_ref().is_some_and(matches);
@@ -77,7 +84,9 @@ impl Keys {
 
     /// The secrets themselves, for the redactor.
     pub fn secrets(&self) -> impl Iterator<Item = &Secret> {
-        self.full.iter().chain(&self.nzb).chain(&self.feed)
+        [&self.api, &self.prowlarr, &self.nzb, &self.feed]
+            .into_iter()
+            .flatten()
     }
 }
 
@@ -87,7 +96,8 @@ mod tests {
 
     fn keys() -> Keys {
         Keys {
-            full: vec![Secret::new("F".repeat(32)), Secret::new("P".repeat(32))],
+            api: Some(Secret::new("F".repeat(32))),
+            prowlarr: Some(Secret::new("P".repeat(32))),
             nzb: Some(Secret::new("N".repeat(32))),
             feed: Some(Secret::new("E".repeat(32))),
         }
@@ -101,6 +111,24 @@ mod tests {
         assert!(!ct_eq(b"abc", b"abcd"));
         assert!(!ct_eq(b"abcd", b"abc"));
         assert!(!ct_eq(b"", b"a"));
+    }
+
+    #[test]
+    fn the_keys_a_caller_may_read_back_are_the_api_key_and_the_nzb_key_and_not_the_prowlarr_one() {
+        let keys = keys();
+        assert_eq!(keys.api_key(), "F".repeat(32));
+        assert_eq!(keys.nzb_key(), "N".repeat(32));
+        let none = Keys::default();
+        assert_eq!((none.api_key(), none.nzb_key()), ("", ""));
+        let imported = Keys {
+            prowlarr: Some(Secret::new("P".repeat(32))),
+            ..Keys::default()
+        };
+        assert_eq!(
+            imported.api_key(),
+            "",
+            "an imported key is never the api_key"
+        );
     }
 
     #[test]

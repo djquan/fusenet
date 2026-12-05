@@ -9,6 +9,7 @@ pub mod fixtures;
 pub mod mutate;
 pub mod net;
 pub mod rawhttp;
+pub mod replay;
 pub mod server;
 pub mod shape;
 pub mod upload;

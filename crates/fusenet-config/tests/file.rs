@@ -271,6 +271,24 @@ fn the_engine_config_has_the_enabled_servers_their_logins_and_where_each_came_fr
 }
 
 #[test]
+fn work_dir_is_where_the_engine_would_work_before_any_server_exists() {
+    let scratch = Scratch::new("work-dir-alone");
+    let file = open(&scratch, "work_dir = \"~/jobs\"\n", env("/home/me"));
+    assert_eq!(file.work_dir().unwrap(), PathBuf::from("/home/me/jobs"));
+    let file = open(&scratch, "work_dir = \"relative/jobs\"\n", env("/home/me"));
+    assert_eq!(
+        file.work_dir().unwrap(),
+        PathBuf::from("relative/jobs"),
+        "relative to the working directory, as the README says"
+    );
+    let file = open(&scratch, "", env("/home/me"));
+    assert_eq!(
+        file.work_dir().unwrap(),
+        PathBuf::from("/home/me/.local/state/fusenet/work")
+    );
+}
+
+#[test]
 fn the_default_work_dir_is_under_the_state_directory_and_needs_a_home() {
     let scratch = Scratch::new("work-dir");
     let file = open(&scratch, "[[server]]\nhost = \"a\"\n", env("/home/me"));

@@ -53,6 +53,20 @@ fn post_setup(form: &[(&str, String)]) -> Req {
     Req::post("/setup").form(&fields)
 }
 
+/// A SABnzbd call with the full key, answered as JSON.
+async fn sab(serve: &Serve, query: &str) -> support::json::Json {
+    let key = serve.key("api_key");
+    let response = serve
+        .send(&Req::get(&format!("/api?{query}&apikey={key}")))
+        .await;
+    assert_eq!(response.status, 200, "{query}: {}", response.text());
+    response.json()
+}
+
+fn names(list: &support::json::Json) -> Vec<&str> {
+    list.arr().iter().map(|name| name.str()).collect()
+}
+
 fn meta(dir: &std::path::Path, key: &str) -> Option<Vec<u8>> {
     let conn = Connection::open(dir.join("fusenet.db")).unwrap();
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -89,6 +103,14 @@ async fn a_first_run_with_no_config_and_no_server_ends_with_the_engine_running_a
     assert_eq!(categories, ["tv", "movies", "music"]);
     assert!(!status.get("engine").get("running").bool());
     assert!(!status.get("auth").get("password_set").bool());
+    // A SABnzbd client sees the categories before there is a news server, and no server.
+    assert_eq!(
+        names(sab(&serve, "mode=get_cats").await.get("categories")),
+        ["*", "tv", "movies", "music"]
+    );
+    let before = sab(&serve, "mode=fullstatus&skip_dashboard=1").await;
+    assert!(before.get("status").get("servers").arr().is_empty());
+    assert_eq!(before.get("status").get("pid").uint(), u64::from(pid));
 
     // Every UI route goes to /setup, and /setup sets nothing without the token.
     for path in ["/", "/queue", "/history", "/settings/general", "/login"] {
@@ -179,6 +201,34 @@ async fn a_first_run_with_no_config_and_no_server_ends_with_the_engine_running_a
         .map(|c| c.str())
         .collect();
     assert_eq!(categories, ["tv", "movies", "music"]);
+
+    // The same through the SABnzbd API, which is how Sonarr sees it: the news server the form
+    // named, the two folders, the categories, and the same process.
+    let full = sab(&serve, "mode=fullstatus&skip_dashboard=1").await;
+    let full = full.get("status");
+    let servers = full.get("servers").arr();
+    assert_eq!(servers.len(), 1, "{servers:?}");
+    assert_eq!(servers[0].get("servername").str(), "127.0.0.1");
+    assert!(servers[0].get("serveractive").bool());
+    assert_eq!(full.get("downloaddir").str(), work.to_str().unwrap());
+    assert_eq!(full.get("completedir").str(), complete.to_str().unwrap());
+    assert_eq!(full.get("pid").uint(), u64::from(pid));
+    assert_eq!(full.get("apikey").str(), serve.key("api_key"));
+    assert_eq!(
+        names(sab(&serve, "mode=get_cats").await.get("categories")),
+        ["*", "tv", "movies", "music"]
+    );
+    let config = sab(&serve, "mode=get_config").await;
+    let config = config.get("config");
+    assert_eq!(config.get("servers").arr().len(), 1);
+    assert_eq!(
+        config.get("misc").get("complete_dir").str(),
+        complete.to_str().unwrap()
+    );
+    assert_eq!(
+        config.get("misc").get("download_dir").str(),
+        work.to_str().unwrap()
+    );
 
     // The setup page is gone, the token's hash with it, and the password is stored hashed.
     let after = serve.get("/setup").await;

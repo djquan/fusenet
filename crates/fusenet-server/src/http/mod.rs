@@ -12,7 +12,7 @@ pub mod sab;
 mod ctx;
 mod handlers;
 mod login;
-mod minimal_sab;
+mod measure;
 mod native;
 mod pages;
 mod reply;

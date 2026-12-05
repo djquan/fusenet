@@ -281,20 +281,25 @@ impl ConfigFile {
             servers.push(config);
             positions.push(position);
         }
-        let work_dir = match &self.settings.work_dir {
-            Some(dir) => self
-                .env
-                .expand(dir)
-                .map_err(|reason| self.invalid("work_dir", reason))?,
-            None => self.env.default_work_dir()?,
-        };
         Ok(EngineConfig {
             config: Config {
                 rate_limit: self.settings.rate_limit,
-                ..Config::new(servers, work_dir)
+                ..Config::new(servers, self.work_dir()?)
             },
             servers: positions,
         })
+    }
+
+    /// Where jobs in progress live: `work_dir` with `~` expanded, else the default under the
+    /// state directory. A relative `work_dir` stays relative to the working directory.
+    pub fn work_dir(&self) -> Result<PathBuf, ConfigError> {
+        match &self.settings.work_dir {
+            Some(dir) => self
+                .env
+                .expand(dir)
+                .map_err(|reason| self.invalid("work_dir", reason)),
+            None => self.env.default_work_dir(),
+        }
     }
 
     /// Changes the settings file: `change` edits the document, keeping its comments and order,
