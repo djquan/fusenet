@@ -12,7 +12,7 @@ use fusenet_testserver::{
 };
 
 use super::indexers::{NEWEST, World};
-use super::serve::Resp;
+use super::serve::{Req, Resp};
 use super::stack::{Make, Stack};
 
 /// One fake indexer.
@@ -206,6 +206,71 @@ impl Fleet {
                     .map_or(0, |offset| offset.parse().unwrap())
             })
             .collect()
+    }
+
+    /// A request to the server with the full key as `X-Api-Key`, as Prowlarr's clients send it.
+    pub async fn api(&self, path: &str) -> Resp {
+        self.stack
+            .serve
+            .send(&Req::get(path).header("X-Api-Key", &self.full_key()))
+            .await
+    }
+
+    /// `GET /api/v1/search?{query}`, read as a list of releases.
+    pub async fn search(&self, query: &str) -> Vec<serde_json::Value> {
+        let response = self.api(&format!("/api/v1/search?{query}")).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        serde_json::from_slice(&response.body).unwrap()
+    }
+
+    /// A POST of `body`, which a test writes as it likes, to `path`, with the full key.
+    pub async fn post(&self, path: &str, body: &str) -> Resp {
+        self.stack
+            .serve
+            .send(
+                &Req::post(path)
+                    .header("X-Api-Key", &self.full_key())
+                    .header("Content-Type", "application/json")
+                    .body(body.as_bytes().to_vec()),
+            )
+            .await
+    }
+
+    /// `POST /api/v1/search` for one release.
+    pub async fn grab(&self, indexer: u16, guid: &str) -> Resp {
+        let body = serde_json::json!({"guid": guid, "indexerId": indexer});
+        self.post("/api/v1/search", &body.to_string()).await
+    }
+
+    /// The id of a `release` row.
+    pub fn release_id(&self, indexer: u16, guid: &str) -> i64 {
+        self.db()
+            .query_row(
+                "SELECT id FROM release WHERE indexer_id = ?1 AND guid = ?2",
+                rusqlite::params![indexer, guid],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// The ids of the jobs that name a release by its title, oldest first.
+    pub fn jobs_named(&self, title: &str) -> Vec<String> {
+        let db = self.db();
+        let mut statement = db
+            .prepare("SELECT nzo_id FROM job WHERE release_title = ?1 ORDER BY id")
+            .unwrap();
+        statement
+            .query_map([title], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// How many jobs there are in all, in any stage.
+    pub fn jobs(&self) -> i64 {
+        self.db()
+            .query_row("SELECT COUNT(*) FROM job", [], |row| row.get(0))
+            .unwrap()
     }
 
     pub fn downloads(&self, id: u16) -> usize {
