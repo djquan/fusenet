@@ -641,6 +641,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fusenet-newznab"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "thiserror",
+]
+
+[[package]]
 name = "fusenet-nntp"
 version = "0.1.0"
 dependencies = [
