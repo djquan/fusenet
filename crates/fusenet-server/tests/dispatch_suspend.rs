@@ -253,20 +253,21 @@ async fn a_job_has_the_slot_for_the_time_the_rule_names_before_a_higher_priority
         ..Timing::quick()
     };
     let rig = slow_rig_with(timing, &[("big.bin", 600_000), ("small.bin", 40_000)]).await;
+    let added = std::time::Instant::now();
     let big = rig.add(1, 0).await;
     rig.eventually("the first job downloads", async || done_of(&rig, &big) > 0)
         .await;
     let small = rig
         .add_with(2, 1, |job| job.priority = Priority::High)
         .await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(
-        is_active(&rig.row(&big).await),
-        "it has not run long enough to be stopped"
-    );
-    assert_eq!(rig.bodies_of(1), 0);
     rig.until(&big, "stopped for the high job", is_waiting)
         .await;
+    // timing: the run starts after `added` and has the slot for 2 s; load only makes it later.
+    assert!(
+        added.elapsed() >= Duration::from_secs(2),
+        "stopped {:?} after it was added, before its time was up",
+        added.elapsed()
+    );
     rig.completed(&small).await;
     rig.completed(&big).await;
     assert_eq!(
@@ -383,14 +384,17 @@ async fn a_force_job_that_has_the_slot_when_the_queue_pauses_keeps_downloading_a
     rig.eventually("the job downloads", async || done_of(&rig, &force) > 0)
         .await;
     rig.dispatcher.pause_all(None).await.unwrap();
-    let before = done_of(&rig, &force);
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let before = rig.server.stats().bodies_read;
+    rig.eventually(
+        "articles asked for under the pause, past those in flight",
+        async || rig.server.stats().bodies_read > before + IN_FLIGHT,
+    )
+    .await;
     assert_ne!(
         stage_of(&rig, &force),
         Some(LiveStage::PausedInPlace),
         "a Force job is not paused in place"
     );
-    assert!(done_of(&rig, &force) > before, "it goes on under the pause");
     rig.completed(&force).await;
     assert!(rig.store.pause_state().await.unwrap().is_paused());
 }

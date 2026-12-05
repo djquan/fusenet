@@ -63,11 +63,10 @@ async fn the_queue_survives(faults: Faults) {
     assert!(!second.is_finished(), "{second:?}");
     assert!(is_waiting(&rig.row(&ids[2]).await));
     let attempts = rig.server.stats().connections_opened;
-    tokio::time::sleep(Duration::from_millis(3_500)).await;
-    assert!(
-        rig.server.stats().connections_opened > attempts,
-        "the held queue probes the servers again"
-    );
+    rig.eventually("the held queue probes the servers again", async || {
+        rig.server.stats().connections_opened > attempts
+    })
+    .await;
     for id in &ids {
         let row = rig.row(id).await;
         assert!(
