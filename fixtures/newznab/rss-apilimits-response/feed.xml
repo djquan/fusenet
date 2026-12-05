@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<title>nZEDb</title>
+<newznab:response offset="100" total="100"/>
+<newznab:apilimits apicurrent="12" apimax="500" grabcurrent="3" grabmax="50" apioldesttime="Sat, 14 Mar 2015 09:00:00 +0000" graboldesttime="Sat, 14 Mar 2015 10:30:00 +0000"/>
+<item>
+ <title>Only.One.2015.1080p.BluRay.x264-GRP</title>
+ <guid>abc123</guid>
+ <link>https://nzedb.example.invalid/getnzb/abc123&amp;i=1&amp;r=SECRETKEY</link>
+ <pubDate>Sat, 14 Mar 2015 17:10:42 +0000</pubDate>
+ <enclosure url="https://nzedb.example.invalid/getnzb/abc123&amp;i=1&amp;r=SECRETKEY" length="4000" type="application/x-nzb"/>
+</item>
+</channel>
+</rss>

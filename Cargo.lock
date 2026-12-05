@@ -717,6 +717,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fusenet-newznab"
+version = "0.1.0"
+dependencies = [
+ "quick-xml",
+ "thiserror",
+]
+
+[[package]]
 name = "fusenet-nntp"
 version = "0.1.0"
 dependencies = [
@@ -803,9 +811,12 @@ dependencies = [
 name = "fusenet-testserver"
 version = "0.1.0"
 dependencies = [
+ "axum",
+ "fusenet-newznab",
  "fusenet-nzb",
  "fusenet-yenc",
  "rustls",
+ "serde_urlencoded",
  "sha2",
  "tokio",
  "tokio-rustls",

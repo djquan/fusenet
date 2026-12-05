@@ -1,6 +1,6 @@
 # fusenet-testserver
 
-A real NNTP server for tests and benchmarks, with fault injection. It listens on a TCP socket on `127.0.0.1`, with implicit TLS if asked, and speaks enough of RFC 3977 to serve `BODY`, `STAT`, `GROUP`, `DATE` and `AUTHINFO`. It builds each article from an `ArticleSource` with the encoder of [`fusenet-yenc`](../fusenet-yenc/README.md). It knows nothing about the client under test.
+A real NNTP server and a fake Newznab indexer for tests and benchmarks, both with fault injection. It listens on a TCP socket on `127.0.0.1`, with implicit TLS if asked, and speaks enough of RFC 3977 to serve `BODY`, `STAT`, `GROUP`, `DATE` and `AUTHINFO`. It builds each article from an `ArticleSource` with the encoder of [`fusenet-yenc`](../fusenet-yenc/README.md). It knows nothing about the client under test.
 
 The crate is `publish = false`. The project's tests use it instead of mocks: a client test talks to this server over a real socket, and a failure case sets one of its `Faults`.
 
@@ -45,7 +45,70 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
-This example runs as a doctest (`cargo test -p fusenet-testserver --doc`). For whole downloads against the server, read `crates/fusenet/tests/support/` and `crates/fusenet-cli/tests/support/`.
+This example and the one below run as doctests (`cargo test -p fusenet-testserver --doc`). For whole downloads against the server, read `crates/fusenet/tests/support/` and `crates/fusenet-cli/tests/support/`.
+
+## The fake indexer
+
+`IndexerServer` is a Newznab indexer on `127.0.0.1`: a real HTTP server (axum) that answers `t=caps`, `t=search`, `t=tvsearch` and `t=movie`, and returns an NZB for a release's link. Its pages are written with [`fusenet-newznab`](../fusenet-newznab/README.md), so a client reads them as it would an indexer's. It is the other half of a grab that really downloads: give a `Release` the NZB of an `ArticleSource` that a `TestServer` serves, and the NZB the link returns points at articles that exist.
+
+| Item | Role |
+| --- | --- |
+| `IndexerServer::start(IndexerConfig)` | Binds a free port and serves until `shutdown()`. `addr()`, `url()` and `api_url()` say where |
+| `IndexerConfig::new(key, releases)` | The key, `api_path` (default `/api`), the `caps` (default `full_caps()`: `q`, `season`, `ep` and every TV id for `tvsearch`, `imdbid` and `tmdbid` for `movie`, the standard categories, pages of 100) and the first faults |
+| `Release` | An `Item` as the indexer lists it, plus the NZB bytes a download returns. `Release::new`, `Release::episode`, and `dated_episodes` for a run of them with dates `step_seconds` apart, so three indexers can have interleaved, dense and short date ranges |
+| `IndexerFaults` | `set_faults` swaps the whole set while the server runs; the next request sees it. See below |
+| `set_releases`, `requests()` | Replace the catalog; every request seen, with its method, path, query and a `SeenKind` (caps, a search function, the download of a guid, other) |
+
+A search answers newest first and honours `q` (every word, any case), `cat` (a parent finds its children), the ids and `season` and `ep` that the caps list for the function, `offset` and `limit` (at most the caps' `max`, 100 when `limit` is left out), and writes `<newznab:response offset total>`. Caps need no key. Every other route answers error 100 without it, a function the caps do not offer is 203, a missing, unknown or unreadable parameter is 200, 202 or 201, all with HTTP 200 as indexers send them. A link is `/api?t=get&id=GUID&apikey=KEY` unless a fault moves the key. A page that is short because the releases ran out needs no fault: give it a catalog whose size is not a multiple of the page size.
+
+| Fault | What the indexer does |
+| --- | --- |
+| `api_delay`, `download_delay` | Answers caps and searches, or downloads, that long after the request. A request that is waiting is released when the server shuts down |
+| `rate_limit` | Every request: `429`, `Retry-After`, and `<error code="500" description="Request limit reached"/>` |
+| `error` | Every request: this status and error document, for example `200` with code 100, 300 or 500 |
+| `takedowns` | The download of a guid answers `404`, `410`, or `200` with error 300. The release is still listed |
+| `non_nzb` | The download of a guid answers `200` with an HTML page |
+| `malformed` | `Items`: items 1, 3, 5 and 7 of every page have no title, no link, an unreadable size and date, and a mismatched tag. `Truncated`: 60 percent of the document. `Html`: a Cloudflare block page |
+| `missing_sizes` | No size anywhere, and `length="0"` |
+| `api_limits` | `<newznab:apilimits>` with these numbers on every page |
+| `page_cap` | At most this many items a page whatever `limit` says: a short page while older releases remain |
+| `total` | `<newznab:response total>` says this whatever was found, as DOGnzb does |
+| `link_key` | The key in `r=` after `&` in the path (`/getnzb/GUID.nzb&i=1&r=KEY`), or in the path (`/fetch/KEY/GUID.nzb`), and every such link works |
+| `link_origin` | Links and comment URLs start with this, for example a local listener |
+| `redirect_download_to` | A download that passes the key check answers `302` to this URL, for example `http://169.254.169.254/` |
+| `hostile_strings` | Markup and a `javascript:` URL in titles, descriptions and comments |
+| `key_in_extras` | The key in `comments` and in a `coverurl` attribute as well as the link |
+
+```rust
+use fusenet_testserver::{IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn get(server: &IndexerServer, target: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(server.addr()).await?;
+    let request = format!("GET {target} HTTP/1.1\r\nHost: indexer\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await?;
+    Ok(answer)
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let releases = dated_episodes("Show", 81189, 3, 1_700_000_000, 3600, b"<nzb/>");
+    let server = IndexerServer::start(IndexerConfig::new("KEY", releases)).await?;
+
+    let page = get(&server, "/api?t=tvsearch&cat=5000&apikey=KEY").await?;
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("Show.S01E01.1080p.WEB.h264-FUSE"));
+
+    server.set_faults(IndexerFaults { rate_limit: Some(60), ..IndexerFaults::default() });
+    let refused = get(&server, "/api?t=tvsearch&cat=5000&apikey=KEY").await?;
+    assert!(refused.starts_with("HTTP/1.1 429") && refused.contains("retry-after: 60"));
+
+    server.shutdown().await;
+    Ok(())
+}
+```
 
 ## Standalone server
 
@@ -57,6 +120,20 @@ cargo run -p fusenet-testserver --example serve -- --synthetic demo.bin:5000000 
 
 Run it with no arguments to list its options. The [`verify`](../../.claude/skills/verify/SKILL.md) skill and `bench/run.py` both drive it.
 
+## Standalone indexer
+
+`examples/serve-indexer.rs` runs an `IndexerServer` on its own so a person, an agent or a journey can point Sonarr, Prowlarr or `curl` at it. It lists episodes of one show, each of which downloads the same NZB (`--nzb FILE`, or one that no news server serves), prints `listening <addr>`, and serves until it is killed. Every fault is a flag, and `--faults-file FILE` is read again whenever it changes, one `flag value` per line, so a script can switch faults while it runs:
+
+```sh
+cargo run -p fusenet-testserver --example serve-indexer -- --releases 50 --faults-file /tmp/faults &
+echo '--rate-limit 30' > /tmp/faults    # now every request is a 429
+: > /tmp/faults                          # and now none is
+```
+
+Run it with an unknown flag to list the options.
+
 ## Tests
 
 `tests/protocol.rs` speaks NNTP to the server by hand over a plain socket and holds it to RFC 3977, RFC 4643 and its faults. It uses no client crate.
+
+`tests/indexer.rs` speaks HTTP to the fake indexer by hand and reads its answers with `fusenet-newznab`. It covers caps, search by text, category, ids, season and episode, paging, every link style, every fault, the faults changing while the server runs, a shutdown that does not wait for a delayed answer, and a grab that downloads the NZB and then the articles it names from a `TestServer`. The flag parsing of `serve-indexer` has unit tests in the example.

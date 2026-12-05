@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="1.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+<channel>
+<atom:link rel="self" type="application/rss+xml"/>
+<title>Prowlarr</title>
+<item>
+ <title>Show.Name.S01E02.1080p.WEB-DL.DD5.1.H.264-GROUP</title>
+ <description>Show.Name.S01E02.1080p.WEB-DL.DD5.1.H.264-GROUP</description>
+ <guid>https://indexer.example.invalid/details/0a1b2c3d</guid>
+ <prowlarrindexer id="12" type="private">NZBgeek</prowlarrindexer>
+ <comments>https://indexer.example.invalid/details/0a1b2c3d#comments</comments>
+ <pubDate>Sat, 14 Mar 2015 17:10:42 -0400</pubDate>
+ <size>1610612736</size>
+ <link>http://prowlarr.example.invalid:9696/12/download?apikey=PROWLARRKEY&amp;link=ZW5jcnlwdGVk&amp;file=Show.Name.S01E02</link>
+ <category>5000</category>
+ <category>5040</category>
+ <enclosure url="http://prowlarr.example.invalid:9696/12/download?apikey=PROWLARRKEY&amp;link=ZW5jcnlwdGVk&amp;file=Show.Name.S01E02" length="1610612736" type="application/x-nzb"/>
+ <newznab:attr name="category" value="5000"/>
+ <newznab:attr name="category" value="5040"/>
+ <newznab:attr name="tvdbid" value="81189"/>
+ <newznab:attr name="imdb" value="0903747"/>
+ <newznab:attr name="files" value="52"/>
+ <newznab:attr name="grabs" value="17"/>
+</item>
+</channel>
+</rss>

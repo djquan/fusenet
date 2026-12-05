@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<caps>
+  <server version="0.1" title="Example Indexer" strapline="Usenet for all" email="admin@indexer.example.invalid" url="https://indexer.example.invalid/" image="https://indexer.example.invalid/logo.png"/>
+  <limits max="200" default="50"/>
+  <registration available="yes" open="no"/>
+  <searching>
+    <search available="yes" supportedParams="q" searchEngine="sphinx"/>
+    <tv-search available="yes" supportedParams="q,rid,tvdbid,tvmazeid,imdbid,tmdbid,season,ep" searchEngine="raw"/>
+    <movie-search available="yes" supportedParams="q,imdbid,tmdbid,genre,year"/>
+    <music-search available="yes" supportedParams="q,album,artist,label,year,genre"/>
+    <audio-search available="yes" supportedParams="q,album,artist,label,year,genre"/>
+    <book-search available="no" supportedParams="q,author,title"/>
+  </searching>
+  <categories>
+    <category id="2000" name="Movies">
+      <subcat id="2030" name="Movies/SD"/>
+      <subcat id="2040" name="Movies/HD"/>
+    </category>
+    <category id="5000" name="TV">
+      <subcat id="5030" name="TV/SD"/>
+      <subcat id="5040" name="TV/HD"/>
+      <subcat id="5070" name="TV/Anime"/>
+    </category>
+    <category id="100123" name="Anime Specials"/>
+  </categories>
+</caps>

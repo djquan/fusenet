@@ -13,13 +13,14 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet-config` | The settings file shared by `fusenet download` and `fusenet serve`: `Settings`, its checks and messages, secrets (inline, `_env`, `_file`, `secrets.toml`), the engine `Config` built from it, and the writer that replaces the file safely | Any terminal output, HTTP, the database |
 | `fusenet-server` | `fusenet serve`: the accept loop, router and auth, the store (SQLite and the NZB files), the config writer task, the log and its redaction, `/setup` and `/login`, the startup order and the stop. Not published | Download logic (the engine does it), the config file's format (`fusenet-config`) |
 | `fusenet-nzb` | NZB parsing into an owned model. No IO | Deciding what to download |
+| `fusenet-newznab` | Newznab on both sides of the wire: the request model, the caps and RSS readers and writers, the standard category tree, error codes, RFC 822 dates. No IO | Fetching, caching, rate limits, the indexer's key at rest |
 | `fusenet-yenc` | yEnc decode, fused with NNTP dot-unstuffing and the terminator, and the encoder. No IO | Sockets |
 | `fusenet-nntp` | The async NNTP client: connect, TLS, login, `BODY` streamed into a sink, pipelining | Retries, failover, server choice. The engine does those |
 | `fusenet-par2` | PAR2 scan, verify, rename by hash, repair. Sync and CPU-bound | Fetching recovery volumes |
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
-| `fusenet-testserver` | A real NNTP server with fault injection, for tests and benchmarks. `publish = false` | Anything a user runs |
+| `fusenet-testserver` | A real NNTP server and a fake Newznab indexer (a real HTTP server), both with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
 
-`fusenet-cli` depends on `fusenet`, `fusenet-config` and `fusenet-server`. `fusenet-server` depends on `fusenet` and `fusenet-config`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-testserver` depends on `fusenet-yenc` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
+`fusenet-cli` depends on `fusenet`, `fusenet-config` and `fusenet-server`. `fusenet-server` depends on `fusenet` and `fusenet-config`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` depends on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
 Other top-level directories:
 
@@ -47,8 +48,8 @@ Other top-level directories:
 - The `fuzzing` features of `fusenet`, `fusenet-par2` and `fusenet-rar` expose internals to `fuzz/` and to tests (`src/fuzzing.rs`, `#[doc(hidden)]`). They are not a supported API.
 - The `crash-points` feature of `fusenet` is for tests and off in releases (`src/crash.rs`). `crash_point!("name")` aborts the process when `FUSENET_CRASH_AT` is `name`, and `FUSENET_TEST_TUNING=quick` makes the engine take `Tuning::quick()`. Without the feature the first expands to nothing and the second is ignored. The points are `mid_post` (after repair, before unpack) and `mid_publish` (after the first file is placed in the output).
 - Libraries return `thiserror` errors. Only `fusenet-cli` uses `anyhow`.
-- Input from an NZB, a server, a PAR2 file or a RAR archive is hostile. Check a length against the real input before you allocate for it. Turn an outside name into a path only through `crates/fusenet/src/names.rs` (engine) or `EntryPath` (`crates/fusenet-rar/src/path.rs`).
-- The Rust examples in the `README.md` of `fusenet`, `fusenet-config`, `fusenet-nzb`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
+- Input from an NZB, an indexer's caps or RSS, a server, a PAR2 file or a RAR archive is hostile. Check a length against the real input before you allocate for it. Turn an outside name into a path only through `crates/fusenet/src/names.rs` (engine) or `EntryPath` (`crates/fusenet-rar/src/path.rs`).
+- The Rust examples in the `README.md` of `fusenet`, `fusenet-config`, `fusenet-nzb`, `fusenet-newznab`, `fusenet-yenc`, `fusenet-nntp` and `fusenet-testserver` are doctests: each `lib.rs` includes its README under `#[cfg(doctest)]`. An API change must keep them compiling.
 - Every failure message the CLI prints is pinned in `crates/fusenet-cli/tests/messages.txt`. After a deliberate change, run the test with `FUSENET_BLESS=1` and review the diff of that file (`crates/fusenet-cli/src/messages.rs`).
 
 ### The one exception: SIMD kernels
@@ -92,7 +93,7 @@ Five tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 
 ## Fuzzing
 
-`fuzz/` has nine targets: `nzb_parse`, `yenc_decode`, `nntp_response`, `par2_scan`, `gf_kernels`, `rar_open`, `rar4_unpack`, `rar5_unpack` and `journal_replay`. `fuzz/README.md` gives each one's command, corpus seeding and `-max_len`. A crash found by fuzzing gets a regression test in the crate, as the `rar4_unpack` PPMd crash got `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. Record a long run in the README's "Last long run" table.
+`fuzz/` has eleven targets: `nzb_parse`, `yenc_decode`, `nntp_response`, `par2_scan`, `gf_kernels`, `rar_open`, `rar4_unpack`, `rar5_unpack`, `journal_replay`, `newznab_rss` and `newznab_caps`. `fuzz/README.md` gives each one's command, corpus seeding and `-max_len`. A crash found by fuzzing gets a regression test in the crate, as the `rar4_unpack` PPMd crash got `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. Record a long run in the README's "Last long run" table.
 
 ## Fixtures
 
