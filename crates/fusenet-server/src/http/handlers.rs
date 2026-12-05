@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
 use super::sab::{self, Plan, StatusInput};
-use super::{api, login, native, newznab, reply, setup};
+use super::{api, login, native, newznab, reply, search, setup};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -25,9 +25,8 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Logout => login::logout(ctx).await,
         Route::Ui => login::ui(ctx).await,
         Route::Native => native::handle(ctx).await,
-        Route::ProwlarrMeta | Route::ProwlarrV1 | Route::Metrics => {
-            full_key_only(&ctx, "an API request")
-        }
+        Route::ProwlarrMeta | Route::Metrics => full_key_only(&ctx, "an API request"),
+        Route::ProwlarrV1 => prowlarr_v1(ctx).await,
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
         Route::AggregateViaApi | Route::Aggregate => newznab::aggregate(ctx).await,
@@ -59,17 +58,35 @@ async fn sab(ctx: Ctx) -> Response<Body> {
     answer.into_response()
 }
 
-/// `/api/v1`, `/metrics` and the meta row: the full key, with 401 and no body for anyone else.
-/// Past the key there is nothing behind them yet.
+/// `/metrics` and the meta row: the full key, with 401 and no body for anyone else. Past the key
+/// there is nothing behind them yet.
 fn full_key_only(ctx: &Ctx, what: &str) -> Response<Body> {
+    refuse_without_full_key(ctx, what)
+        .unwrap_or_else(|| reply::text(StatusCode::NOT_FOUND, "not implemented"))
+}
+
+/// `/api/v1`: the full key, and the endpoints that are built, which are the search and the grab.
+async fn prowlarr_v1(ctx: Ctx) -> Response<Body> {
+    if let Some(refusal) = refuse_without_full_key(&ctx, "an API request") {
+        return refusal;
+    }
+    match ctx.request.path() {
+        "/api/v1/search" => search::handle(ctx).await,
+        _ => reply::text(StatusCode::NOT_FOUND, "not implemented"),
+    }
+}
+
+/// 401 with no body, and a note of it, for a request that has not shown the full key. `None` when
+/// it has.
+fn refuse_without_full_key(ctx: &Ctx, what: &str) -> Option<Response<Body>> {
     if ctx.request.presented == Presented::Key(KeyLevel::Full) {
-        return reply::text(StatusCode::NOT_FOUND, "not implemented");
+        return None;
     }
     ctx.app.refused(
         ctx.client.ip,
         &format!("{what} without the full key was refused"),
     );
-    reply::empty(StatusCode::UNAUTHORIZED)
+    Some(reply::empty(StatusCode::UNAUTHORIZED))
 }
 
 /// The Newznab feeds: a feed key or the full key, and Newznab's error 100 for anyone else.

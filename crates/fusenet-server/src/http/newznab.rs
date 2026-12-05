@@ -62,7 +62,7 @@ pub async fn download(ctx: Ctx, id: IndexerId) -> Response<Body> {
     respond(ctx.app.indexers().download(call).await)
 }
 
-fn who(ctx: &Ctx) -> Who {
+pub(super) fn who(ctx: &Ctx) -> Who {
     Who {
         user_agent: ctx
             .header("user-agent")
@@ -74,7 +74,7 @@ fn who(ctx: &Ctx) -> Who {
 /// Where a link should point: `public_url` when the settings have it, else the address the app
 /// used, in the form it used (with the base path only if it sent it). The link carries the feed
 /// key, whichever key the app used to ask.
-fn links(ctx: &Ctx) -> Links {
+pub(super) fn links(ctx: &Ctx) -> Links {
     let base = match &ctx.snap.settings.web.public_url {
         Some(url) => url.as_str().trim_end_matches('/').to_owned(),
         None => {
