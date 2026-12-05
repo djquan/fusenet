@@ -17,8 +17,9 @@
 //! one after the frame it has, and is sent the whole state: nothing is queued per client.
 //!
 //! Nothing runs while nobody watches. The tick does nothing with no stream connected, and the
-//! rows are read again only when the store has committed since the last read, so a queue that
-//! sits still costs one `statvfs` and a comparison a second.
+//! rows are read again only when a commit has changed a row of `job` since the last read (what the
+//! servers sent, a warning or a session do not count), so a queue that sits still costs a
+//! `statvfs`, the pause and a comparison a second.
 
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -63,7 +64,8 @@ pub struct Frame {
 struct Builder {
     rows: Vec<JobRow>,
     pause: PauseState,
-    /// How many commits the store had made when `rows` was read, or `None` before the first read.
+    /// How many changes of job rows the store had counted when `rows` was read, or `None` before
+    /// the first read.
     read_at: Option<u64>,
 }
 
@@ -197,17 +199,22 @@ impl Hub {
         let shared = &self.shared;
         let mut builder = shared.builder.lock().await;
         // Read the count before the rows: a commit that lands in between is read again next time.
-        let commits = shared.store.commits();
-        if builder.read_at != Some(commits) {
-            match tokio::try_join!(shared.store.jobs_in(&STAGES), shared.store.pause_state()) {
-                Ok((rows, pause)) => {
+        let changes = shared.store.job_changes();
+        if builder.read_at != Some(changes) {
+            match shared.store.jobs_in(&STAGES).await {
+                Ok(rows) => {
                     builder.rows = rows;
-                    builder.pause = pause;
-                    builder.read_at = Some(commits);
+                    builder.read_at = Some(changes);
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the queue could not be read: the page keeps what it had");
                 }
+            }
+        }
+        match shared.store.pause_state().await {
+            Ok(pause) => builder.pause = pause,
+            Err(error) => {
+                tracing::warn!(%error, "the pause could not be read: the page shows it as it was");
             }
         }
         let snapshot = shared.live.snapshot();

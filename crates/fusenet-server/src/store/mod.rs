@@ -311,11 +311,13 @@ impl Store {
             .await
     }
 
-    /// How many transactions have committed since the store opened. A reader that takes this
-    /// number before it reads has seen everything the commits up to it wrote, so a read that
-    /// finds the number unchanged has nothing new to find.
-    pub fn commits(&self) -> u64 {
-        self.inner.counters.commits.load(Ordering::Acquire)
+    /// How many times a commit has inserted, updated or deleted a row of `job` since the store
+    /// opened. Writes that touch no job (a session, a warning, what the servers sent, a setting)
+    /// do not move it. A reader that takes this number before it reads the jobs has seen
+    /// everything the commits up to it wrote, so a read that finds the number unchanged has
+    /// nothing new to find.
+    pub fn job_changes(&self) -> u64 {
+        self.inner.counters.jobs.load(Ordering::Acquire)
     }
 
     /// What the writer has done so far.
@@ -371,6 +373,25 @@ impl Store {
     }
 }
 
+/// Makes the writing connection count the rows of `job` that its transactions change, in a
+/// temporary table that its triggers bump in the same transaction as the change, so that the writer
+/// can read the number after each commit (`Store::job_changes`). Nothing of it is in the database
+/// file.
+fn count_job_changes(conn: &Connection) -> Result<(), StoreError> {
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.execute_batch(
+        "CREATE TEMP TABLE job_changes (n INTEGER NOT NULL);
+         INSERT INTO temp.job_changes VALUES (0);
+         CREATE TEMP TRIGGER job_changes_insert AFTER INSERT ON main.job
+           BEGIN UPDATE temp.job_changes SET n = n + 1; END;
+         CREATE TEMP TRIGGER job_changes_update AFTER UPDATE ON main.job
+           BEGIN UPDATE temp.job_changes SET n = n + 1; END;
+         CREATE TEMP TRIGGER job_changes_delete AFTER DELETE ON main.job
+           BEGIN UPDATE temp.job_changes SET n = n + 1; END;",
+    )?;
+    Ok(())
+}
+
 /// The writing connection: WAL, `synchronous=FULL`, foreign keys on, at the latest schema.
 fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     // SQLite gives the WAL and shm files the mode of the database file, so the database is
@@ -387,6 +408,7 @@ fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
     migrate::migrate(&mut conn, migrate::MIGRATIONS, &layout.backups())?;
+    count_job_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;
     }

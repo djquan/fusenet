@@ -144,9 +144,9 @@ fn atomically<T>(
 pub(super) struct Counters {
     pub(super) batches: AtomicU64,
     pub(super) commands: AtomicU64,
-    /// Transactions that have committed, counted after the commit: a reader that sees a count has
-    /// everything those commits wrote.
-    pub(super) commits: AtomicU64,
+    /// How many times a row of `job` was inserted, updated or deleted by a commit, counted after
+    /// the commit: a reader that sees a count has everything those commits wrote.
+    pub(super) jobs: AtomicU64,
 }
 
 pub(super) struct Writer {
@@ -350,9 +350,11 @@ impl Writer {
                     .zip(published)
                     .map(|(command, published)| command.apply(&tx, published))
                     .collect();
+                // What the triggers counted in this transaction, published once it has committed.
+                let changes = job_changes(&tx);
                 let committed = tx.commit().map_err(|error| error.to_string());
-                if committed.is_ok() {
-                    self.counters.commits.fetch_add(1, Ordering::Release);
+                if let (Ok(()), Some(changes)) = (&committed, changes) {
+                    self.counters.jobs.store(changes, Ordering::Release);
                 }
                 crash_point!("after_add_commit", if adds && committed.is_ok());
                 for answer in settled {
@@ -361,4 +363,14 @@ impl Writer {
             }
         }
     }
+}
+
+/// How many changes of `job` rows the temporary triggers of [`super::count_job_changes`] have
+/// counted on this connection, or `None` if it cannot say.
+fn job_changes(conn: &Connection) -> Option<u64> {
+    conn.query_row("SELECT n FROM temp.job_changes", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .ok()
+    .and_then(|changes| u64::try_from(changes).ok())
 }
