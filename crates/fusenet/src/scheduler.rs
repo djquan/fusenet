@@ -1027,7 +1027,10 @@ impl Scheduler {
             server_articles: self
                 .servers
                 .iter()
-                .map(|_| ServerArticles::default())
+                .map(|server| ServerArticles {
+                    fetched: server.stats.articles_fetched,
+                    missing: server.stats.articles_missing,
+                })
                 .collect(),
         };
         self.progress.send_replace(snapshot);
