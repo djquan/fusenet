@@ -261,3 +261,46 @@ async fn the_database_is_in_wal_mode_on_disk() {
     );
     store.shutdown().await.unwrap();
 }
+
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+#[tokio::test]
+async fn the_database_and_its_wal_are_readable_by_the_server_alone() {
+    let dir = TempDir::new("store-modes");
+    let store = open(&dir);
+    store.set_meta(MetaKey::BootId, "x").await.unwrap();
+    for name in ["fusenet.db", "fusenet.db-wal", "fusenet.db-shm"] {
+        let path = dir.path().join(name);
+        assert!(path.exists(), "{name} exists while the store is open");
+        assert_eq!(mode(&path), 0o600, "{name}");
+    }
+    store.shutdown().await.unwrap();
+    assert_eq!(mode(&db(&dir)), 0o600);
+}
+
+#[tokio::test]
+async fn a_database_an_older_run_left_with_looser_modes_is_made_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("store-converge");
+    let held_open = Connection::open(db(&dir)).unwrap();
+    held_open
+        .pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))
+        .unwrap();
+    held_open
+        .execute_batch("CREATE TABLE early (a); INSERT INTO early VALUES (1)")
+        .unwrap();
+    for name in ["fusenet.db", "fusenet.db-wal", "fusenet.db-shm"] {
+        let path = dir.path().join(name);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    let store = open(&dir);
+    for name in ["fusenet.db", "fusenet.db-wal", "fusenet.db-shm"] {
+        assert_eq!(mode(&dir.path().join(name)), 0o600, "{name}");
+    }
+    store.shutdown().await.unwrap();
+    drop(held_open);
+}
