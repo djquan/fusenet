@@ -742,7 +742,7 @@ mod links {
         assert_eq!(log[0].name, "Source");
         assert_eq!(log[0].actions, [shown], "the link with its key blanked");
         assert_eq!(log[1].name, "Download");
-        assert_eq!(log[1].actions, [message.clone()]);
+        assert_eq!(log[1].actions, std::slice::from_ref(&message));
         assert!(message.starts_with("gave up after 3 tries:"), "{message}");
         assert!(message.contains("502"), "{message}");
         assert!(!message.contains("S3CRET"), "{message}");

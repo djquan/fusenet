@@ -245,12 +245,7 @@ pub fn stage_log(
 ) -> Vec<StageEntry> {
     let mut log = vec![StageEntry {
         name: "Source".into(),
-        actions: vec![match source {
-            Source::Upload { file_name } | Source::Watched { file_name } => file_name.clone(),
-            Source::Url { url } => url.clone(),
-            Source::Local { path } => path.display().to_string(),
-            Source::Grab { .. } => "grabbed from an indexer".to_owned(),
-        }],
+        actions: vec![source.line()],
     }];
     let bytes: u64 = report.files.iter().map(|file| file.size).sum();
     let mut download = vec![format!(

@@ -18,7 +18,7 @@ use fusenet::{Engine, JobId};
 
 use crate::domain::dispatch::Failing;
 use crate::domain::{
-    FailKind, Failure, JobRow, Phase, PhaseKind, PostStep, Progress, QueueState, Timestamp,
+    FailKind, Failure, JobRow, Phase, PhaseKind, PostStep, Progress, QueueState, Report, Timestamp,
 };
 use crate::store::{MetaKey, Store, StoreError};
 
@@ -140,10 +140,14 @@ pub(super) async fn lose_nzbs(store: &Store) -> Result<(), StoreError> {
         tracing::error!(job = %row.nzo_id, "the NZB file of a queued job is gone");
         let failure = Failure {
             kind: failing.kind,
-            message: failing.message,
             storage: None,
             finished: Timestamp::now(),
-            report: None,
+            report: Some(Report::failed(
+                &row.source,
+                &failing.message,
+                row.bytes_done,
+            )),
+            message: failing.message,
         };
         match store.fail(&row.nzo_id, failure).await {
             Ok(()) | Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => {}

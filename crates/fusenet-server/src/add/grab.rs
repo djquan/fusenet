@@ -22,7 +22,7 @@ use super::name::{
 };
 use super::{Parses, Wake};
 use crate::domain::{
-    Credential, FailKind, Failure, JobRow, NzoId, Phase, PhaseKind, Target, Timestamp,
+    Credential, FailKind, Failure, JobRow, NzoId, Phase, PhaseKind, Report, Target, Timestamp,
 };
 use crate::http::key::KeyLevel;
 use crate::outbound::{BodyCap, BuildError, Error, Outbound, Purpose, Reply, StatusCode};
@@ -196,11 +196,11 @@ impl Grabber {
             let snap = self.inner.live.snapshot();
             match self.attempt(url.expose(), url.credential(), &snap).await {
                 Try::Got(reply) => return self.take(&row, &snap, reply).await,
-                Try::Fail(kind, message) => return self.fail(id, kind, message).await,
+                Try::Fail(kind, message) => return self.fail(&row, kind, message).await,
                 Try::Again(message, after) => {
                     let Some(&wait) = self.inner.policy.waits.get(*attempts as usize) else {
                         let message = format!("gave up after {} tries: {message}", attempts + 1);
-                        return self.fail(id, FailKind::FetchFailed, message).await;
+                        return self.fail(&row, FailKind::FetchFailed, message).await;
                     };
                     let wait = after.map_or(u64::from(wait), |after| {
                         u64::from(wait).max(after.as_secs().min(LONGEST_RETRY_AFTER))
@@ -260,7 +260,7 @@ impl Grabber {
                     IntakeError::Read(_) => FailKind::FetchFailed,
                     _ => FailKind::InvalidNzb,
                 };
-                return self.fail(&row.nzo_id, kind, error.to_string()).await;
+                return self.fail(row, kind, error.to_string()).await;
             }
         };
         let Phase::Grabbing { url, .. } = &row.phase else {
@@ -313,15 +313,15 @@ impl Grabber {
 
     /// Ends the job as failed, its link kept for a retry. A job that was deleted or moved in the
     /// meantime is left as it is.
-    async fn fail(&self, id: &NzoId, kind: FailKind, message: String) {
+    async fn fail(&self, row: &JobRow, kind: FailKind, message: String) {
         let failure = Failure {
             kind,
-            message,
             storage: None,
             finished: Timestamp::now(),
-            report: None,
+            report: Some(Report::failed(&row.source, &message, 0)),
+            message,
         };
-        match self.inner.store.fail(id, failure).await {
+        match self.inner.store.fail(&row.nzo_id, failure).await {
             Ok(()) | Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => {}
             Err(error) => tracing::warn!(%error, "an addurl job's failure could not be written"),
         }

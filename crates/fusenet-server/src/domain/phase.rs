@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use fusenet::JobId;
 use serde::{Deserialize, Serialize};
 
-use super::{FailKind, Target, Timestamp};
+use super::{FailKind, Source, Target, Timestamp};
 
 /// What a job has once its NZB is stored: the id of the NZB, which names its file in `nzb/` and
 /// its work directory, and where the job's folder goes.
@@ -282,6 +282,28 @@ pub struct Report {
     pub bytes_fetched: u64,
     /// The stages, in order.
     pub stage_log: Vec<StageEntry>,
+}
+
+impl Report {
+    /// What history shows of a job that ended in an error: where it came from, and why it ended.
+    /// SABnzbd writes the same two entries for a download that failed.
+    pub fn failed(source: &Source, message: &str, bytes_fetched: u64) -> Self {
+        Self {
+            download_secs: 0,
+            postproc_secs: 0,
+            bytes_fetched,
+            stage_log: vec![
+                StageEntry {
+                    name: "Source".into(),
+                    actions: vec![source.line()],
+                },
+                StageEntry {
+                    name: "Download".into(),
+                    actions: vec![message.to_owned()],
+                },
+            ],
+        }
+    }
 }
 
 /// How a finished job ended.

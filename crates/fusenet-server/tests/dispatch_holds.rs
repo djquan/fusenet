@@ -171,7 +171,7 @@ async fn a_job_whose_own_articles_fail_while_the_servers_answer_is_run_again_twi
     assert_eq!(log[1].name, "Download");
     assert_eq!(
         log[1].actions,
-        [message.clone()],
+        std::slice::from_ref(message),
         "the reason, as SABnzbd logs it"
     );
     assert_eq!(row.strikes, 3);

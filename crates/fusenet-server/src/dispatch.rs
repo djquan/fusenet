@@ -50,7 +50,7 @@ use crate::domain::dispatch::{
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
-    PostStep, Progress, QueueState, Target, Timestamp,
+    PostStep, Progress, QueueState, Report, Target, Timestamp,
 };
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
@@ -702,10 +702,14 @@ impl Actor {
                 &row.nzo_id,
                 Failure {
                     kind: failing.kind,
-                    message: failing.message,
                     storage,
                     finished: Timestamp::now(),
-                    report: None,
+                    report: Some(Report::failed(
+                        &row.source,
+                        &failing.message,
+                        row.bytes_done,
+                    )),
+                    message: failing.message,
                 },
             )
             .await;

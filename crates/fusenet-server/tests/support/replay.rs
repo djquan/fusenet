@@ -1,7 +1,8 @@
 //! The SABnzbd fixture replay of the plan, shared by the two ways of asking: the mapping in
 //! process (`sab_conformance.rs` and `sab_conformance_m3.rs` of this crate) and the running
 //! binary over HTTP (`fusenet-cli/tests/sab_conformance.rs`). This file picks the recorded
-//! requests that each milestone builds (M2's 28, and M3's add, queue and history), reads
+//! requests that each milestone builds (M2's 28, M3's add, queue and history, and M3's Tier 1
+//! actions), reads
 //! `sab-deviations.toml`, and judges a set of answers: each fixture must match its recording by
 //! status, content type and JSON type tree, or be listed there with its reason.
 
@@ -55,8 +56,8 @@ pub const REPLAYED: &[&str] = &[
 ];
 
 /// The recorded requests that M3 builds: `addfile`, `addurl`, and the list views of `queue` and
-/// `history`. The actions of the last two (delete, pause, rename and the rest) are the next
-/// lane's, and a request that is not one of these is not replayed here.
+/// `history`. The actions of the last two are [`REPLAYED_ACTIONS`] (the Tier 1 ones) and
+/// Tier 2's (rename, sort, purge and the rest), which a later milestone builds.
 pub const REPLAYED_M3: &[&str] = &[
     "addfile_badcat",
     "addfile_dup_discard",
@@ -113,6 +114,35 @@ pub const REPLAYED_M3: &[&str] = &[
     "queue_password_jobs",
     "queue_with_jobs",
     "queue_xml_withjobs",
+];
+
+/// The Tier 1 actions that change the queue and the history: pause and resume of the queue,
+/// the four actions of `queue` that M3 builds, and the history delete. They need a dispatcher,
+/// so only the running binary replays them (`fusenet-cli/tests/sab_conformance.rs`).
+pub const REPLAYED_ACTIONS: &[&str] = &[
+    "history_delete_all",
+    "history_delete_archive",
+    "history_delete_bad_id",
+    "history_delete_failed",
+    "pause_again",
+    "pause_global",
+    "pause_text_output",
+    "queue_delete_all",
+    "queue_delete_bad_id",
+    "queue_delete_legacy_mode",
+    "queue_delete_missing_value",
+    "queue_delete_multi_delfiles",
+    "queue_delete_one",
+    "queue_pause_one",
+    "queue_priority_bad_id",
+    "queue_priority_force",
+    "queue_priority_high",
+    "queue_resume_bad_id",
+    "queue_resume_list",
+    "queue_resume_one",
+    "resume_after_timed",
+    "resume_global",
+    "resume_global_start",
 ];
 
 /// The actions of `queue` and of `history` that are not list views.
@@ -189,6 +219,31 @@ fn is_m3(fixture: &Fixture, request: &CurlRequest) -> bool {
         "history" => !HISTORY_ACTIONS.contains(&name),
         _ => false,
     }
+}
+
+fn is_action(fixture: &Fixture, request: &CurlRequest) -> bool {
+    let (mode, name) = mode_and_name(request);
+    if fixture.name.starts_with("err_") || fixture.name == "error_xml" {
+        return false;
+    }
+    match mode.as_str() {
+        "pause" | "resume" => true,
+        "queue" => ["delete", "pause", "resume", "priority"].contains(&name.as_str()),
+        "history" => name == "delete",
+        _ => false,
+    }
+}
+
+/// The recorded Tier 1 actions, each with its recording.
+pub fn selected_actions() -> Vec<(Fixture, CurlRequest)> {
+    fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|fixture| {
+            let request = curl::parse(&fixture.request).unwrap();
+            is_action(&fixture, &request).then_some((fixture, request))
+        })
+        .collect()
 }
 
 /// The recorded requests that M3 answers, each with its recording.
@@ -336,8 +391,9 @@ impl Report {
         assert_eq!(self.replayed, expected);
         for name in deviations().keys() {
             let replayed_here = self.replayed.contains(name);
-            let replayed_elsewhere =
-                REPLAYED.contains(&name.as_str()) || REPLAYED_M3.contains(&name.as_str());
+            let replayed_elsewhere = REPLAYED.contains(&name.as_str())
+                || REPLAYED_M3.contains(&name.as_str())
+                || REPLAYED_ACTIONS.contains(&name.as_str());
             assert!(
                 replayed_here || replayed_elsewhere,
                 "{name} is not a replayed fixture"
@@ -354,6 +410,11 @@ pub fn judge(answers: &BTreeMap<String, Response>) -> Report {
 /// As [`judge`], for the fixtures M3 builds.
 pub fn judge_m3(answers: &BTreeMap<String, Response>) -> Report {
     judge_set(answers, selected_m3(), REPLAYED_M3)
+}
+
+/// As [`judge`], for the Tier 1 actions.
+pub fn judge_actions(answers: &BTreeMap<String, Response>) -> Report {
+    judge_set(answers, selected_actions(), REPLAYED_ACTIONS)
 }
 
 fn judge_set(
