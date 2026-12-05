@@ -39,7 +39,8 @@ pub struct DownloadArgs {
     /// its file name are tried after it.
     #[arg(long)]
     password: Option<String>,
-    /// The config file. `~/.config/fusenet/config.toml` by default.
+    /// The config file. `$XDG_CONFIG_HOME/fusenet/config.toml` by default, or
+    /// `~/.config/fusenet/config.toml` when `XDG_CONFIG_HOME` is not set.
     #[arg(long)]
     config: Option<PathBuf>,
     /// Verify and repair, but leave archives packed. The output then holds the archive volumes.

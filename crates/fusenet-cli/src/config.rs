@@ -1,4 +1,5 @@
-//! The config file: `~/.config/fusenet/config.toml`.
+//! The config file: `$XDG_CONFIG_HOME/fusenet/config.toml`, or `~/.config/fusenet/config.toml`
+//! when `XDG_CONFIG_HOME` is not set.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
