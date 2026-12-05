@@ -117,6 +117,7 @@ impl Dispatcher {
         let actor = Actor {
             store,
             engine_changes: slot.subscribe(),
+            servers_changes: slot.subscribe_servers(),
             slot,
             complete_dir,
             timing,
@@ -126,6 +127,7 @@ impl Dispatcher {
             run: None,
             probe: None,
             failed_probes: 0,
+            probe_now: false,
             deadline: None,
             commands_open: true,
             stopping: false,

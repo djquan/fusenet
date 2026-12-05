@@ -144,12 +144,16 @@ impl Actor {
                 }
             }
         }
+        let held = rows
+            .iter()
+            .find_map(|row| held_for(row, HoldKind::Servers).map(|hold| (row, hold)));
+        if held.is_none() {
+            self.probe_now = false;
+        }
         if self.probe.is_none()
             && let Some(engine) = engine
-            && let Some((row, hold)) = rows
-                .iter()
-                .find_map(|row| held_for(row, HoldKind::Servers).map(|hold| (row, hold)))
-            && due(hold, now)
+            && let Some((row, hold)) = held
+            && (self.probe_now || due(hold, now))
             && let Some(nzb) = row.nzb()
         {
             let task = tokio::spawn(ask_servers(
@@ -160,6 +164,7 @@ impl Actor {
                 why: Why::Held(row.nzo_id.clone()),
                 task,
             });
+            self.probe_now = false;
         }
         Ok(released)
     }

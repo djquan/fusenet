@@ -167,6 +167,7 @@ enum Event {
     Probed(Result<Probed, JoinError>),
     Wake,
     Engine,
+    Servers,
     Timer,
 }
 
@@ -174,6 +175,8 @@ struct Actor {
     store: Store,
     slot: EngineSlot,
     engine_changes: watch::Receiver<Option<Engine>>,
+    /// Changes when the settings give the engine other servers.
+    servers_changes: watch::Receiver<u64>,
     complete_dir: CompleteDir,
     timing: Timing,
     board: Board,
@@ -183,6 +186,9 @@ struct Actor {
     probe: Option<Probe>,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
+    /// The engine has other servers since the held ones were last asked, so they are asked at
+    /// once, with the new list.
+    probe_now: bool,
     deadline: Option<Instant>,
     /// Whether some handle can still send a command.
     commands_open: bool,
@@ -205,6 +211,7 @@ impl Actor {
                 answer = probed(&mut self.probe) => Event::Probed(answer),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
+                _ = self.servers_changes.changed() => Event::Servers,
                 () = nap(self.deadline) => Event::Timer,
             };
             let handled = match event {
@@ -216,6 +223,10 @@ impl Actor {
                 }
                 Event::Ran(done) => self.ran(done).await,
                 Event::Probed(answer) => self.probed(answer).await,
+                Event::Servers => {
+                    self.servers_replaced();
+                    Ok(())
+                }
                 Event::Wake | Event::Engine | Event::Timer => Ok(()),
             };
             if let Err(error) = handled {
@@ -231,6 +242,19 @@ impl Actor {
         }
         self.broadcaster.abort();
         let _ = self.stopped.send(true);
+    }
+
+    /// The engine has other servers: a probe in flight asked the old ones, so it is dropped, and
+    /// the held queue is probed again at once.
+    fn servers_replaced(&mut self) {
+        if let Some(probe) = self
+            .probe
+            .take_if(|probe| matches!(probe.why, Why::Held(_)))
+        {
+            probe.task.abort();
+        }
+        self.probe_now = true;
+        self.failed_probes = 0;
     }
 
     fn store_failed(&mut self, error: &StoreError) {
