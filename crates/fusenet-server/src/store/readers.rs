@@ -13,7 +13,14 @@ use super::{BUSY_TIMEOUT, CACHE_SIZE, StoreError};
 pub(super) struct Readers {
     permits: Arc<Semaphore>,
     idle: Arc<Mutex<Vec<Connection>>>,
+    #[cfg(test)]
+    pub(super) after_read: Arc<Mutex<Option<AfterRead>>>,
 }
+
+/// What a unit test runs on the reading thread after each read, before its caller goes on: the
+/// moment between two reads of one answer, where another task's write can land.
+#[cfg(test)]
+pub(crate) type AfterRead = Box<dyn FnMut() + Send>;
 
 /// A connection out of the pool. It goes back when this drops, a panic in the read included.
 struct Checkout {
@@ -47,6 +54,8 @@ impl Readers {
         Ok(Self {
             permits: Arc::new(Semaphore::new(count)),
             idle: Arc::new(Mutex::new(conns)),
+            #[cfg(test)]
+            after_read: Arc::default(),
         })
     }
 
@@ -61,6 +70,8 @@ impl Readers {
             .await
             .map_err(|_| StoreError::Closed)?;
         let idle = Arc::clone(&self.idle);
+        #[cfg(test)]
+        let after_read = Arc::clone(&self.after_read);
         tokio::task::spawn_blocking(move || {
             let conn = idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
             let checkout = Checkout { conn, idle };
@@ -70,6 +81,14 @@ impl Readers {
             };
             drop(checkout);
             drop(permit);
+            #[cfg(test)]
+            if let Some(hook) = after_read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                hook();
+            }
             result
         })
         .await

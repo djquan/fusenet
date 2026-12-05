@@ -6,7 +6,7 @@ use rusqlite::types::Value;
 
 use super::meta::{self, MetaKey};
 use super::{StoreError, job};
-use crate::domain::{CategoryName, JobRow, NzoId};
+use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind};
 
 /// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
 /// means "all", gets this many.
@@ -31,13 +31,18 @@ pub struct HistoryQuery {
     pub archived: bool,
 }
 
-/// A page of history, and how many rows match the filters in all.
+/// A page of history, how many rows match the filters in all, and the active jobs as they were
+/// when the page was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryPage {
     /// The rows that match the query's filters, whatever its `start` and `limit`.
     pub total: u64,
     /// The page, newest first.
     pub jobs: Vec<JobRow>,
+    /// Every active job, in dispatch order, whatever the filters. SABnzbd's history shows a job
+    /// at its top while the server works on it, and reading these with the page means a job that
+    /// finishes meanwhile is in one of the two.
+    pub active: Vec<JobRow>,
 }
 
 fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
@@ -77,7 +82,7 @@ fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
     (sql, args)
 }
 
-/// One page of history, its rows and their count read in one transaction.
+/// One page of history, its rows, their count and the active jobs read in one transaction.
 pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPage, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let (conditions, args) = filter(query);
@@ -96,9 +101,11 @@ pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPag
         &format!("{conditions} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
         args,
     )?;
+    let active = job::in_phases(&tx, &[PhaseKind::Active])?;
     Ok(HistoryPage {
         total: u64::try_from(total).unwrap_or(0),
         jobs,
+        active,
     })
 }
 

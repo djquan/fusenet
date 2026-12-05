@@ -84,6 +84,20 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     sender: broadcast::Sender<Arc<View>>,
+    #[cfg(test)]
+    after_end: Mutex<Option<AfterEnd>>,
+}
+
+/// What a unit test runs after the board lets a job go, before the caller of [`Board::end`]
+/// goes on.
+#[cfg(test)]
+struct AfterEnd(Box<dyn FnMut(&NzoId) + Send>);
+
+#[cfg(test)]
+impl std::fmt::Debug for AfterEnd {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AfterEnd")
+    }
 }
 
 /// The snapshot and its broadcaster. Cloning shares them.
@@ -110,6 +124,8 @@ impl Board {
             inner: Arc::new(Inner {
                 state: Mutex::new(State::default()),
                 sender,
+                #[cfg(test)]
+                after_end: Mutex::default(),
             }),
         }
     }
@@ -208,6 +224,26 @@ impl Board {
             view.jobs.retain(|job| &job.nzo_id != id);
             view.speed = 0;
         });
+        #[cfg(test)]
+        if let Some(hook) = self
+            .inner
+            .after_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            (hook.0)(id);
+        }
+    }
+
+    /// Runs `hook` after every [`end`](Self::end), on the caller's thread.
+    #[cfg(test)]
+    pub(crate) fn after_end(&self, hook: impl FnMut(&NzoId) + Send + 'static) {
+        *self
+            .inner
+            .after_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(AfterEnd(Box::new(hook)));
     }
 
     pub(crate) fn holds(&self, holds: Vec<(NzoId, HoldKind)>) {
