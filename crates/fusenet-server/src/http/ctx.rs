@@ -156,7 +156,10 @@ impl Ctx {
             return None;
         }
         let shown = host_name(self.host()).unwrap_or_else(|| "(none)".to_owned());
-        tracing::warn!(host = %shown, peer = %self.client.peer, "a request was refused: its Host is not allowed");
+        self.app.refused(
+            self.client.ip,
+            &format!("a request for the host {shown} was refused"),
+        );
         Some(reply::html(
             StatusCode::FORBIDDEN,
             crate::http::pages::refused(&shown, &self.app.startup().config_path),

@@ -379,14 +379,14 @@ async fn announce_setup(app: &AppState, logs: &Logs, listen: SocketAddr) -> Resu
     store
         .set_meta(MetaKey::SetupTokenHash, setup::token_hash(&token).to_vec())
         .await?;
-    let host = match listen.ip() {
-        ip if ip.is_unspecified() => "localhost".to_owned(),
-        ip => ip.to_string(),
+    let authority = if listen.ip().is_unspecified() {
+        format!("localhost:{}", listen.port())
+    } else {
+        listen.to_string()
     };
     let base = app.startup().url_base.as_str();
     logs.announce(&format!(
-        "fusenet: first run. Open http://{host}:{}{base}/setup and enter the setup token below.",
-        listen.port()
+        "fusenet: first run. Open http://{authority}{base}/setup and enter the setup token below."
     ));
     logs.announce(&format!("fusenet: setup token: {token}"));
     Ok(())
