@@ -3,7 +3,7 @@
 //! levels and texts of SABnzbd 4.5.4's `api.py` and `interface.py`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_support;
+use crate::sab_support;
 
 use axum::http::StatusCode;
 use fusenet_server::http::body::Params;

@@ -2,7 +2,7 @@
 //! single mutation of one that changes its type tree gets by.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 

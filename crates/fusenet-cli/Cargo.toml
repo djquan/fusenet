@@ -8,6 +8,7 @@ repository.workspace = true
 description = "Command-line interface for fusenet."
 keywords = ["usenet", "nzb", "nntp", "downloader", "cli"]
 categories = ["command-line-utilities"]
+autotests = false
 
 [[bin]]
 name = "fusenet"
@@ -49,3 +50,7 @@ crash-points = ["fusenet-server/crash-points"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "cli"
+path = "tests/main.rs"

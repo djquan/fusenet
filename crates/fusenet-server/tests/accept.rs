@@ -2,7 +2,7 @@
 //! evicted at it, and what a flood of idle connections costs a poll (HP8).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};

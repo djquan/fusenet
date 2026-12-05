@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use fusenet_newznab::{CapsCategory, Feed, Function, SearchParam, read_caps, read_feed};
 use fusenet_testserver::{ErrorReply, IndexerFaults, Malformed, SeenKind, full_caps};

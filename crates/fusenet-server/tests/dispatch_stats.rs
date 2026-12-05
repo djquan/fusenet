@@ -5,8 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod dispatch_kit;
+use crate::dispatch_kit;
 
 use std::time::Duration;
 

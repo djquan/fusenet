@@ -7,11 +7,11 @@
 //! seconds after the change, so a limit that only shows in a header, or only takes hold at the
 //! next job, fails.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_speedlimit`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_speedlimit::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

@@ -4,8 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod outbound_support;
+use crate::common;
+use crate::outbound_support;
 
 use std::io::Write;
 use std::path::PathBuf;

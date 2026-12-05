@@ -11,6 +11,8 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk
+        run: df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -21,6 +23,8 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk
+        run: df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -34,18 +38,27 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk
+        run: df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
       - run: rustup toolchain install
       - run: cargo test --workspace
       - run: cargo test -p fusenet --features crash-points --test crash
-      - run: cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
-      - run: cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers
+      - run: 'cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::'
+      - run: 'cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::'
+      - name: Disk after the build
+        if: always()
+        run: |
+          df -h /
+          du -sh target
 
   bench:
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk
+        run: df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -55,6 +68,8 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     steps:
+      - name: Free disk
+        run: df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false

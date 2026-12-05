@@ -1,0 +1,87 @@
+//! The integration tests of this crate, as one binary: each file beside this one is a module, and
+//! a test's name starts with its file (`cargo test --test <this target> <file>::`). A test binary
+//! links the whole crate, so one binary per file made the test build too big for a CI runner.
+//! A file not declared here does not build, and `every_file_beside_main_is_a_module` fails.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+mod config_check;
+mod direct;
+mod dod;
+mod download;
+mod exit_codes;
+mod failover;
+mod inspect;
+mod memory;
+mod passthrough;
+mod resume;
+mod sab_clients_dashboards;
+mod sab_clients_exporters;
+mod sab_clients_lunasea;
+mod sab_clients_managers;
+mod sab_conformance;
+mod scale;
+mod serve;
+mod serve_add;
+mod serve_addlocalfile;
+mod serve_aggregate;
+mod serve_auth;
+mod serve_categories;
+mod serve_clients;
+mod serve_config_edit;
+mod serve_config_misc;
+mod serve_control;
+mod serve_dupes;
+mod serve_files_warnings;
+mod serve_grab;
+mod serve_health;
+mod serve_holds;
+mod serve_indexer_feed;
+mod serve_indexer_grab;
+mod serve_indexer_limits;
+mod serve_indexer_safety;
+mod serve_indexer_secrets;
+mod serve_job_edit;
+mod serve_jobs;
+mod serve_limits;
+mod serve_metrics;
+mod serve_passwords;
+mod serve_post;
+mod serve_prowlarr_clients;
+mod serve_prowlarr_events;
+mod serve_prowlarr_indexers;
+mod serve_prowlarr_shapes;
+mod serve_prowlarr_system;
+mod serve_prowlarr_testall;
+mod serve_queue_edit;
+mod serve_retention;
+mod serve_retry;
+mod serve_search;
+mod serve_secrets;
+mod serve_servers;
+mod serve_speedlimit;
+mod serve_stats;
+mod serve_suspend;
+mod serve_tls;
+mod serve_watch;
+mod serve_watchdog;
+mod soak;
+mod sonarr_slice;
+
+#[test]
+fn every_file_beside_main_is_a_module() {
+    let main = include_str!("main.rs");
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for entry in std::fs::read_dir(tests).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            assert!(
+                stem == "main" || main.contains(&format!("\nmod {stem};\n")),
+                "tests/{stem}.rs is not a module of tests/main.rs, so it never runs: add `mod {stem};`"
+            );
+        }
+    }
+}

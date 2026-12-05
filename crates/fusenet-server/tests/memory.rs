@@ -1,8 +1,10 @@
-//! What the body rule costs in memory, on a real socket. One test, so `VmHWM` (the process's
-//! peak resident set) belongs to the cases that ran in order inside it.
+//! What the body rule costs in memory, on a real socket. `VmHWM` is the peak resident set of the
+//! whole process, which the other tests of this binary share, so the cases run in order in a
+//! child process of their own.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::common::rerun_as_child;
+use crate::support;
 
 use std::time::Duration;
 
@@ -67,8 +69,26 @@ async fn run(
     up.response.map(|r| r.status)
 }
 
+const CHILD_ENV: &str = "FUSENET_MEMORY_CHILD";
+
+#[test]
+fn a_streamed_file_is_not_buffered_and_a_part_header_that_never_ends_is_not_held() {
+    let run = rerun_as_child("memory::child_measures_the_body_rule")
+        .env(CHILD_ENV, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    let err = String::from_utf8_lossy(&run.stderr);
+    println!("{out}");
+    assert!(run.status.success(), "{out}\n{err}");
+    assert!(out.contains("1 passed"), "the child ran no test: {out}");
+}
+
 #[tokio::test]
-async fn a_streamed_file_is_not_buffered_and_a_part_header_that_never_ends_is_not_held() {
+async fn child_measures_the_body_rule() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
     let total = 50 * MIB;
     let base = peak_rss_kib();
     let file_part = format!(

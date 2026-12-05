@@ -10,7 +10,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use support::clients::{World, decimal, expect_kinds, ids, kind, slot_in, whole};
 use support::json::Json;

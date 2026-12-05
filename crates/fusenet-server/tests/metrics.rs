@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_rows;
+use crate::sab_rows;
 
 #[path = "support/prometheus.rs"]
 mod prometheus;

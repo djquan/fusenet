@@ -1,5 +1,6 @@
 //! What the server's tests share, so every conformance and routing test reads a request and an
-//! answer the same way. Each test file declares `mod support;` and uses the parts it needs.
+//! answer the same way. `tests/main.rs` declares it once, and each test file uses the parts it
+//! needs.
 
 #![allow(dead_code)]
 

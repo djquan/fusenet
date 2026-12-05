@@ -6,8 +6,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod jobs_kit;
+use crate::common;
+use crate::jobs_kit;
 
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;

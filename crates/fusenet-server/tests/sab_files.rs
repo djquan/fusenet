@@ -3,8 +3,8 @@
 //! jobs it lists are those on the queue, as `NzbQueue.get_nzo` finds them.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod sab_support;
+use crate::common;
+use crate::sab_support;
 
 use std::collections::HashSet;
 use std::sync::mpsc;
