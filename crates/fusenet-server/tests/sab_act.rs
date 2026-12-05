@@ -241,6 +241,13 @@ fn a_history_delete_archives_unless_the_client_says_archive_zero() {
         delete(true, false),
         "an empty value is no value"
     );
+    for other in ["false", "no", "00", "0.0", "%200", "x"] {
+        assert_eq!(
+            request(&format!("mode=history&name=delete&value=a&archive={other}")),
+            delete(true, false),
+            "only the text 0 turns the archive off, as in 4.5.4 (`archive={other}`)"
+        );
+    }
     assert_eq!(
         request("mode=history&name=delete"),
         SabRequest::Error(SabError::NoValue)
