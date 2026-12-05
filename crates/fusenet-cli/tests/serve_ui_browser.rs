@@ -396,6 +396,143 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
     browser.assert_clean("a page with a job that moves").await;
 }
 
+/// Waits until the page's rows are `ids`, in that order.
+async fn settled(browser: &Browser, ids: Vec<String>) {
+    let expr = format!(
+        "JSON.stringify(Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id.slice(4))) === {:?}",
+        serde_json::to_string(&ids).unwrap()
+    );
+    browser.wait_for(&expr, 20).await;
+}
+
+/// The ids of the queue's rows in the page, in order.
+const DOM_ORDER: &str = "JSON.stringify(Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id.slice(4)))";
+
+async fn dom_order(browser: &Browser) -> Vec<String> {
+    serde_json::from_str(browser.eval(DOM_ORDER).await.as_str().unwrap()).unwrap()
+}
+
+async fn api_order(stack: &Stack) -> Vec<String> {
+    stack
+        .call("mode=queue")
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("nzo_id").str().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_alone() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-reorder", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..12 {
+        ids.push(
+            stack
+                .add_nzb(&format!("Job.{n:02}"), &nzb(&format!("r{n}"), None), "")
+                .await,
+        );
+    }
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 12", 20)
+        .await;
+    // Every row is marked, so that a row the page made again is a row without the mark.
+    browser
+        .eval("document.querySelectorAll('#queue > li').forEach((e) => { e.dataset.kept = e.id; })")
+        .await;
+
+    // Whether each of `ids` is the element the page had at the start. A row whose priority
+    // changed is sent again, and is a new element in the same place.
+    let kept = |ids: Vec<String>| {
+        format!(
+            "JSON.stringify({ids:?}.map((id) => document.getElementById('job-' + id)?.dataset.kept === 'job-' + id))"
+        )
+    };
+    let untouched = |changed: &[&String]| -> String {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter(|id| !changed.contains(id))
+            .cloned()
+            .collect();
+        kept(ids)
+    };
+
+    // A row moves up and a row moves down.
+    let _ = stack
+        .call(&format!(
+            "mode=queue&name=priority&value={}&value2=2",
+            ids[9]
+        ))
+        .await;
+    settled(&browser, api_order(&stack).await).await;
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{}/move/last", ids[2])))
+        .await;
+    assert_eq!(moved.status, 200);
+    settled(&browser, api_order(&stack).await).await;
+    let order = dom_order(&browser).await;
+    assert_eq!(order[0], ids[9]);
+    assert_eq!(order[11], ids[2]);
+    assert_eq!(
+        browser.eval(&untouched(&[&ids[9]])).await.as_str().unwrap(),
+        serde_json::to_string(&vec![true; 11]).unwrap(),
+        "no other row was made again: the page moved the nodes it had"
+    );
+
+    // A job joins in the middle, and two rows swap sides, in one second.
+    let high = stack
+        .add_nzb("High.One", &nzb("high", None), "&priority=1")
+        .await;
+    for (id, priority) in [(&ids[4], 2), (&ids[5], -1)] {
+        let _ = stack
+            .call(&format!(
+                "mode=queue&name=priority&value={id}&value2={priority}"
+            ))
+            .await;
+    }
+    settled(&browser, api_order(&stack).await).await;
+    let order = dom_order(&browser).await;
+    assert!(order.contains(&high));
+    assert_eq!(
+        browser
+            .eval(&untouched(&[&ids[9], &ids[4], &ids[5]]))
+            .await
+            .as_str()
+            .unwrap(),
+        serde_json::to_string(&vec![true; 9]).unwrap(),
+        "the rows that did not change are the elements they were"
+    );
+    browser
+        .assert_clean("a page whose queue was reordered")
+        .await;
+
+    // A row the page does not have, which a placement follows, is no reason to show a wrong
+    // order: the page asks for the list again.
+    let last = api_order(&stack).await.last().unwrap().clone();
+    browser
+        .eval(&format!("document.getElementById('job-{last}').remove()"))
+        .await;
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{}/move/last", ids[0])))
+        .await;
+    assert_eq!(moved.status, 200);
+    settled(&browser, api_order(&stack).await).await;
+    browser
+        .assert_clean("a placement after a row the page lacks")
+        .await;
+}
+
 #[tokio::test]
 async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
