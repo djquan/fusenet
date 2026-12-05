@@ -31,9 +31,37 @@ fn big_source() -> ArticleSource {
     files_source(&[("a.bin", 3_000_000)], 100_000)
 }
 
+/// The server holds `big_source`'s last article, so its job cannot end until the test lifts
+/// the hold with `set_faults`.
+fn held_last() -> Faults {
+    Faults {
+        hold: [big_source().message_id(0, 30)].into(),
+        ..Faults::default()
+    }
+}
+
+/// A rig for `big_source` whose server holds its last article, under timings that never give
+/// up on a held one.
+async fn held_rig() -> Rig {
+    Rig::start_tuned(big_source(), held_last(), false, 2, holding()).await
+}
+
+/// Whether every article the server was asked for has been answered and written, apart from
+/// the ones it holds.
+fn landed(
+    server: &TestServer,
+    progress: &tokio::sync::watch::Receiver<fusenet::Progress>,
+    held: &[String],
+) -> bool {
+    let stats = server.stats();
+    let holding: u64 = held.iter().map(|id| stats.body_count(id)).sum();
+    stats.bodies_read - stats.bodies_finished == holding
+        && u64::from(progress.borrow().segments_done) == stats.bodies_finished
+}
+
 #[tokio::test]
 async fn cancel_stops_the_job_and_deletes_its_work_directory() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -85,7 +113,8 @@ async fn a_cancelled_job_leaves_the_engine_able_to_run_the_same_nzb_again() {
 
 #[tokio::test]
 async fn pause_stops_new_articles_and_resume_finishes_the_download() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
+    let held = [rig.source.message_id(0, 30)];
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -97,18 +126,15 @@ async fn pause_stops_new_articles_and_resume_finishes_the_download() {
     handle.pause().await;
     assert_eq!(progress.borrow().state, JobState::Paused);
     // Fetches under way finish; then nothing moves.
-    let mut last = (0, 0);
-    let mut calm = 0;
-    while calm < 10 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let now = (
-            progress.borrow().bytes_done,
-            rig.server.stats().total_bodies(),
-        );
-        calm = if now == last { calm + 1 } else { 0 };
-        last = now;
-    }
-    assert!(last.0 < 3_000_000, "paused too late to prove anything");
+    until("the fetches under way to land", || {
+        landed(&rig.server, &progress, &held)
+    })
+    .await;
+    let last = (
+        progress.borrow().bytes_done,
+        rig.server.stats().total_bodies(),
+    );
+    assert!(last.0 < 3_000_000, "the last article is held");
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         (
@@ -146,7 +172,7 @@ async fn pause_stops_new_articles_and_resume_finishes_the_download() {
 
 #[tokio::test]
 async fn a_paused_job_can_be_cancelled() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -211,10 +237,18 @@ async fn controlling_a_finished_job_returns_instead_of_hanging() {
 
 fn assert_remote<T: Clone + std::fmt::Debug + Send + Sync + 'static>() {}
 
+/// The server holds every article from the eleventh on, so the job has work left when it
+/// resumes, and then holds the last, so it is still running when it is cancelled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clone_of_the_controller_pauses_resumes_and_cancels_while_another_task_awaits_the_job() {
     assert_remote::<JobControl>();
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let source = big_source();
+    let later: Vec<String> = (11..=30).map(|part| source.message_id(0, part)).collect();
+    let faults = Faults {
+        hold: later.iter().cloned().collect(),
+        ..Faults::default()
+    };
+    let rig = Rig::start_tuned(source, faults, false, 2, holding()).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -232,7 +266,10 @@ async fn a_clone_of_the_controller_pauses_resumes_and_cancels_while_another_task
         .await
         .unwrap();
     assert_eq!(progress.borrow().state, JobState::Paused);
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    until("the fetches under way to land", || {
+        landed(&rig.server, &progress, &later)
+    })
+    .await;
     let paused_at = progress.borrow().bytes_done;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
@@ -242,6 +279,7 @@ async fn a_clone_of_the_controller_pauses_resumes_and_cancels_while_another_task
     );
     assert!(!follower.is_finished(), "pausing does not end the job");
 
+    rig.server.set_faults(held_last());
     let remote = control.clone();
     tokio::spawn(async move { remote.resume().await })
         .await
@@ -331,7 +369,7 @@ fn variant(nzb: &[u8], tag: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn jobs_queue_behind_each_other_and_a_queued_job_can_be_cancelled() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
     let first = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -983,7 +1021,7 @@ fn the_engine_refuses_a_config_it_cannot_use_instead_of_ignoring_it() {
 
 #[tokio::test]
 async fn a_job_paused_while_queued_starts_paused_and_runs_when_resumed() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
     let first = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -1042,7 +1080,7 @@ async fn a_job_paused_while_queued_starts_paused_and_runs_when_resumed() {
 #[tokio::test]
 async fn a_submit_that_races_shutdown_either_is_refused_or_is_stopped_by_it() {
     for _ in 0..10 {
-        let rig = Rig::start(big_source(), slow(), false, 2).await;
+        let rig = held_rig().await;
         let submitted = rig
             .engine
             .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly));
@@ -1050,9 +1088,8 @@ async fn a_submit_that_races_shutdown_either_is_refused_or_is_stopped_by_it() {
         match submitted {
             Err(SubmitError::EngineShutDown) => {}
             Ok(handle) => {
-                let outcome = tokio::time::timeout(Duration::from_secs(2), handle.wait())
-                    .await
-                    .expect("the job outlived the shutdown that was supposed to stop it");
+                // A job the shutdown missed would complete, or hang on the held article.
+                let outcome = patiently(handle.wait()).await;
                 assert!(
                     matches!(outcome, Err(JobError::Interrupted { .. })),
                     "{outcome:?}"
@@ -1065,7 +1102,7 @@ async fn a_submit_that_races_shutdown_either_is_refused_or_is_stopped_by_it() {
 
 #[tokio::test]
 async fn dropping_the_last_engine_stops_its_jobs_and_keeps_their_work_directories() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
     let Rig {
         server,
         engine,
@@ -1087,9 +1124,7 @@ async fn dropping_the_last_engine_stops_its_jobs_and_keeps_their_work_directorie
     until("some bytes", || progress.borrow().bytes_done > 0).await;
     let work = scratch.work().join(handle.id().to_string());
     drop(engine);
-    let outcome = tokio::time::timeout(Duration::from_secs(5), handle.wait())
-        .await
-        .expect("the job kept running after its engine was dropped");
+    let outcome = patiently(handle.wait()).await;
     assert!(matches!(outcome, Err(JobError::Internal(_))), "{outcome:?}");
     assert!(work.join("job.nzb").is_file());
     drop(server);
@@ -1131,13 +1166,6 @@ fn only_file(nzb: &[u8], name: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Times a suspend.
-async fn timed_suspend(control: &JobControl) -> (Suspension, Duration) {
-    let started = std::time::Instant::now();
-    let answer = patiently(control.suspend()).await;
-    (answer, started.elapsed())
-}
-
 /// The outcome of a job whose task has ended, which `wait` then returns without waiting.
 async fn ended(handle: fusenet::JobHandle) -> Result<fusenet::JobReport, JobError> {
     tokio::time::timeout(Duration::ZERO, handle.wait())
@@ -1153,11 +1181,18 @@ fn fetched_twice(server: &TestServer, ids: &[String]) -> u64 {
         .sum()
 }
 
+/// The server holds a.bin's articles from the eighth on, and nothing gives up on them, so a
+/// suspend that waited for the articles in flight would hang.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_while_downloading_frees_the_slot_at_once() {
     let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 600_000)], 100_000);
-    // Four connections with two requests in flight each: at most 8 articles are in flight.
-    let farm = Farm::start_pipelined(source, vec![(slow(), None)], 4, 2, Tuning::default()).await;
+    let held: Vec<String> = (8..=20).map(|part| source.message_id(0, part)).collect();
+    let faults = Faults {
+        hold: held.iter().cloned().collect(),
+        ..Faults::default()
+    };
+    // Four connections with two requests in flight each: 8 articles are in flight.
+    let farm = Farm::start_pipelined(source, vec![(faults, None)], 4, 2, holding()).await;
     let in_flight = 4 * 2;
     let a_nzb = only_file(&farm.nzb(), "a.bin");
     let b_nzb = only_file(&farm.nzb(), "b.bin");
@@ -1175,15 +1210,17 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
     let control = handle.controller();
     let progress = handle.progress();
     let events = handle.events();
-    until("seven articles of a.bin", || {
-        progress.borrow().segments_done >= 7
+    // A request pipelined behind a held one is read and not answered either.
+    until("seven articles of a.bin in and eight waiting", || {
+        let stats = farm.servers[0].stats();
+        progress.borrow().segments_done == 7
+            && stats.bodies_read - stats.bodies_finished == in_flight
     })
     .await;
     assert!(progress.borrow().first_pass);
-    let (answer, took) = timed_suspend(&control).await;
+    let answer = patiently(control.suspend()).await;
     let b = farm.engine.submit(b_nzb, b_options).await;
     assert_eq!(answer, Suspension::Suspended);
-    assert!(took < Duration::from_millis(50), "suspend took {took:?}");
     match ended(handle).await {
         Err(error @ JobError::Suspended { .. }) => {
             assert_eq!(error.kind(), fusenet::FailureKind::Suspended);
@@ -1206,7 +1243,6 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
             (JobState::Downloading, JobState::Cancelled)
         ]
     );
-    let kept = progress.borrow().segments_done;
 
     // The slot is free: b.bin starts at once and runs to its end.
     let b = b.expect("the job after a suspended one is taken at once");
@@ -1217,14 +1253,21 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
     .await;
     patiently(b.wait()).await.unwrap();
 
-    // a.bin resumes and fetches again only what was in flight.
+    // a.bin resumes and fetches again only what was in flight: the held articles the server got
+    // to, one per connection, as the ones pipelined behind them were never answered.
+    let stats = farm.servers[0].stats();
+    let held_asked = held.iter().filter(|id| stats.body_count(id) > 0).count() as u64;
+    assert_eq!(held_asked, 4);
+    farm.servers[0].set_faults(Faults::default());
     let handle = farm.engine.submit(a_nzb, farm.options()).await.unwrap();
     assert_eq!(handle.progress().borrow().state, JobState::Queued);
     let report = patiently(handle.wait()).await.unwrap();
-    assert!(report.resumed_segments >= kept, "{report:?}");
+    assert_eq!(report.resumed_segments, 7, "{report:?}");
     let twice = fetched_twice(&farm.servers[0], &farm.ids_of(0));
-    assert!(twice <= in_flight, "{twice} articles fetched twice");
-    eprintln!("suspend took {took:?}, {twice} articles fetched twice of {in_flight} in flight");
+    assert_eq!(
+        twice, held_asked,
+        "only the articles in flight are fetched twice"
+    );
     assert_eq!(
         sha256_file(&farm.output("a.bin")),
         farm.source.expected_sha256(0).unwrap()
@@ -1237,12 +1280,13 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn submit_right_after_suspend_or_wait_is_never_refused() {
-    // An article takes two seconds, so no cycle finishes the job.
+    // The server holds every article, so no cycle finishes the job.
+    let source = big_source();
     let faults = Faults {
-        slow_bytes_per_sec: Some(50_000),
+        hold: (1..=30).map(|part| source.message_id(0, part)).collect(),
         ..Faults::default()
     };
-    let rig = Rig::start(big_source(), faults, false, 2).await;
+    let rig = Rig::start_tuned(source, faults, false, 2, holding()).await;
     let submit = || {
         rig.engine
             .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -1320,9 +1364,19 @@ impl Dice {
     }
 }
 
+/// Each answer is forced once: a suspend while the server holds an article is Suspended, and
+/// one after the job completed is Ended. Then suspends land wherever they fall, and each answer
+/// must agree with the outcome.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_answer_agrees_with_outcome_whenever_it_lands() {
-    let rig = Rig::plain(fixture("dod4-stored-multivolume", &[])).await;
+    let rig = Rig::start_tuned(
+        fixture("dod4-stored-multivolume", &[]),
+        Faults::default(),
+        false,
+        4,
+        holding(),
+    )
+    .await;
     let options = |run: usize| fusenet::JobOptions {
         output_dir: rig.scratch.root.join(format!("out-{run}")),
         ..rig.options(PostProcess::Unpack)
@@ -1330,27 +1384,61 @@ async fn suspend_answer_agrees_with_outcome_whenever_it_lands() {
     let started = std::time::Instant::now();
     let handle = rig.engine.submit(rig.nzb(), options(0)).await.unwrap();
     let id = handle.id();
+    let control = handle.controller();
     patiently(handle.wait()).await.unwrap();
     let whole = started.elapsed();
+    assert_eq!(
+        patiently(control.suspend()).await,
+        Suspension::Ended,
+        "a suspend after the job completed"
+    );
     let reference = listing(&rig.scratch.root.join("out-0/job"));
     rig.engine.acknowledge(id).await.unwrap();
 
+    let last = rig.ids_of(0).pop().unwrap();
+    rig.server.set_faults(Faults {
+        hold: [last.clone()].into(),
+        ..Faults::default()
+    });
+    let handle = rig.engine.submit(rig.nzb(), options(1)).await.unwrap();
+    until("the held article asked for", || {
+        rig.server.stats().body_count(&last) > 0
+    })
+    .await;
+    let control = handle.controller();
+    assert_eq!(patiently(control.suspend()).await, Suspension::Suspended);
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Suspended { .. })
+    ));
+    rig.server.set_faults(Faults::default());
+    patiently(
+        rig.engine
+            .submit(rig.nzb(), options(1))
+            .await
+            .unwrap()
+            .wait(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listing(&rig.scratch.root.join("out-1/job")), reference);
+    rig.engine.acknowledge(id).await.unwrap();
+
     let mut dice = Dice(0x5EED);
-    let (mut suspended, mut ended) = (0, 0);
-    for run in 1..=60 {
+    for run in 2..=40 {
         let handle = rig.engine.submit(rig.nzb(), options(run)).await.unwrap();
         let control = handle.controller();
         let follower = tokio::spawn(handle.wait());
+        // timing: the sleep only picks where the suspend lands; no landing is required.
         tokio::time::sleep(whole.mul_f64(1.2 * dice.next())).await;
         let answer = patiently(control.suspend()).await;
         let outcome = follower.await.unwrap();
         match (answer, &outcome) {
             (Suspension::Suspended, Err(JobError::Suspended { .. })) => {
-                suspended += 1;
                 let handle = rig.engine.submit(rig.nzb(), options(run)).await.unwrap();
                 patiently(handle.wait()).await.unwrap();
             }
-            (Suspension::Ended, Ok(_)) => ended += 1,
+            (Suspension::Ended, Ok(_)) => {}
             other => panic!("run {run}: the answer and the outcome disagree: {other:?}"),
         }
         assert_eq!(
@@ -1360,15 +1448,11 @@ async fn suspend_answer_agrees_with_outcome_whenever_it_lands() {
         );
         rig.engine.acknowledge(id).await.unwrap();
     }
-    assert!(
-        suspended > 0 && ended > 0,
-        "{suspended} suspended, {ended} ended"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_of_a_queued_job() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = held_rig().await;
     let first = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -1394,9 +1478,10 @@ async fn suspend_of_a_queued_job() {
     let events = second.events();
     assert_eq!(progress.borrow().state, JobState::Queued);
     assert!(progress.borrow().first_pass);
-    let (answer, took) = timed_suspend(&second.controller()).await;
-    assert_eq!(answer, Suspension::Suspended);
-    assert!(took < Duration::from_millis(50), "suspend took {took:?}");
+    assert_eq!(
+        patiently(second.controller().suspend()).await,
+        Suspension::Suspended
+    );
     assert!(matches!(
         patiently(second.wait()).await,
         Err(JobError::Suspended { .. })
@@ -1426,23 +1511,34 @@ async fn suspend_of_a_queued_job() {
     );
 }
 
+/// The server holds the third article, so a fetch is under way while the job is paused, and
+/// nothing gives up on it: a suspend that waited for it would hang.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_of_a_paused_job() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let third = big_source().message_id(0, 3);
+    let faults = Faults {
+        hold: [third.clone()].into(),
+        ..Faults::default()
+    };
+    let rig = Rig::start_tuned(big_source(), faults, false, 2, holding()).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
         .await
         .unwrap();
     let progress = handle.progress();
-    until("the first bytes", || progress.borrow().bytes_done > 0).await;
+    until("the first bytes and the third article asked for", || {
+        progress.borrow().bytes_done > 0 && rig.server.stats().body_count(&third) > 0
+    })
+    .await;
     handle.pause().await;
     assert_eq!(progress.borrow().state, JobState::Paused);
     assert!(progress.borrow().first_pass);
     let events = handle.events();
-    let (answer, took) = timed_suspend(&handle.controller()).await;
-    assert_eq!(answer, Suspension::Suspended);
-    assert!(took < Duration::from_millis(50), "suspend took {took:?}");
+    assert_eq!(
+        patiently(handle.controller().suspend()).await,
+        Suspension::Suspended
+    );
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Suspended { .. })
@@ -1660,12 +1756,14 @@ async fn suspend_during_publish_completes_the_job_and_answers_ended() {
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), FILES);
 }
 
+/// Each of the four endings is forced once by order: a suspend that has its answer before the
+/// stop is sent ends the job suspended, and one sent after the stop was acknowledged finds it
+/// ended. Then the two race with random leads, and each answer must agree with the outcome.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn suspend_racing_cancel_and_shutdown() {
     let mut dice = Dice(0xACE);
-    let mut seen = std::collections::BTreeSet::new();
-    for round in 0..24 {
-        let rig = Rig::start(big_source(), slow(), false, 2).await;
+    for round in 0..28 {
+        let rig = held_rig().await;
         let handle = rig
             .engine
             .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -1678,28 +1776,47 @@ async fn suspend_racing_cancel_and_shutdown() {
         let rival = handle.controller();
         let late = handle.controller();
         let engine = rig.engine.clone();
-        let lead = Duration::from_micros((dice.next() * 400.0) as u64);
-        let suspend_first = round % 2 == 0;
-        let by_cancel = round % 4 < 2;
-        let suspending = tokio::spawn(async move {
-            if !suspend_first {
-                tokio::time::sleep(lead).await;
-            }
-            control.suspend().await
-        });
-        let stopping = tokio::spawn(async move {
-            if suspend_first {
-                tokio::time::sleep(lead).await;
-            }
+        let by_cancel = round % 2 == 0;
+        let stop = async move {
             if by_cancel {
                 rival.cancel().await;
             } else {
                 engine.shutdown().await;
             }
-        });
+        };
+        let answer = match round {
+            0 | 1 => {
+                let answer = patiently(control.suspend()).await;
+                patiently(stop).await;
+                assert_eq!(answer, Suspension::Suspended, "round {round}");
+                answer
+            }
+            2 | 3 => {
+                patiently(stop).await;
+                let answer = patiently(control.suspend()).await;
+                assert_eq!(answer, Suspension::Ended, "round {round}");
+                answer
+            }
+            _ => {
+                let lead = Duration::from_micros((dice.next() * 400.0) as u64);
+                let suspend_first = round % 4 < 2;
+                let suspending = tokio::spawn(async move {
+                    if !suspend_first {
+                        tokio::time::sleep(lead).await;
+                    }
+                    control.suspend().await
+                });
+                let stopping = tokio::spawn(async move {
+                    if suspend_first {
+                        tokio::time::sleep(lead).await;
+                    }
+                    stop.await;
+                });
+                patiently(stopping).await.unwrap();
+                patiently(suspending).await.unwrap()
+            }
+        };
         let outcome = patiently(handle.wait()).await;
-        let answer = patiently(suspending).await.unwrap();
-        patiently(stopping).await.unwrap();
         match (answer, &outcome, by_cancel) {
             (Suspension::Suspended, Err(JobError::Suspended { .. }), _) => {
                 assert!(work.join("journal").is_file());
@@ -1710,14 +1827,12 @@ async fn suspend_racing_cancel_and_shutdown() {
             }
             other => panic!("round {round}: {other:?}"),
         }
-        seen.insert((by_cancel, answer == Suspension::Suspended));
         assert_eq!(
             patiently(late.suspend()).await,
             answer,
             "a suspend after the job ended gets the same answer"
         );
     }
-    assert_eq!(seen.len(), 4, "each of the four endings happened: {seen:?}");
 }
 
 // What `files` lists: every file of the job in every phase, and nothing once it ended.
@@ -2101,17 +2216,20 @@ async fn check_server_logs_in_to_a_server_no_engine_uses() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
-    // The primary lacks every third article of a.bin, which the backup serves.
+    // The primary lacks every third article of a.bin, which the backup serves, and holds b.bin's
+    // last, so the first run is still downloading when it is suspended.
     let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 300_000)], 100_000);
     let lacking: HashSet<String> = (1..=20)
         .step_by(3)
         .map(|part| source.message_id(0, part))
         .collect();
+    let b_last = source.message_id(1, 3);
     let farm = Farm::start(
         source,
         vec![
             Faults {
                 missing: lacking.clone(),
+                hold: [b_last].into(),
                 ..slow()
             },
             Faults::default(),
@@ -2141,15 +2259,23 @@ async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
         );
     }
 
+    farm.servers[0].set_faults(Faults {
+        missing: lacking,
+        ..Faults::default()
+    });
+    // What the first run's connections were sent is counted before the second run starts: the
+    // held article goes out to its closed connection, and its session ends.
+    until("the first run's sessions to end", || {
+        farm.servers
+            .iter()
+            .all(|server| server.open_sessions() == 0)
+    })
+    .await;
     let before = [sent(0), sent(1)];
     let asked_before = [
         farm.servers[0].stats().total_bodies(),
         farm.servers[1].stats().total_bodies(),
     ];
-    farm.servers[0].set_faults(Faults {
-        missing: lacking,
-        ..Faults::default()
-    });
     let handle = farm
         .engine
         .submit(farm.nzb(), farm.options())
