@@ -13,7 +13,7 @@ publish = false
 [dependencies]
 askama.workspace = true
 axum.workspace = true
-fs4.workspace = true
+fs4 = { workspace = true, features = ["sync"] }
 fusenet.workspace = true
 fusenet-config.workspace = true
 futures-util.workspace = true
