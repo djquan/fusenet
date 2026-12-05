@@ -1435,7 +1435,7 @@ App sync converges: it diffs desired against remote state and changes only what 
 
 **Decision.** One broadcaster task samples the engine's `watch::Receiver<Progress>` and store changes, builds at most one snapshot per second, and sends it on a `tokio::sync::broadcast`. Each SSE stream sends the full snapshot first, then deltas. Progress goes as small JSON applied by about 100 lines of hand-written script, which writes `textContent` only, never `innerHTML`. Structural changes (row added, removed, moved) go as HTML fragments rendered by askama, escaped, that htmx swaps. A lagging client gets the latest snapshot ([web-stack A4](research/web-stack-and-features.md)). The XSS and CSP rules are in [Security model](#security-model).
 
-**Proof.** A real test in M8, not the throwaway S6 spike: a Chrome DevTools performance trace at 4x CPU throttle with 300 rows at 1 Hz shows no frame over 16.7 ms in a 30 s window, and a test with 50 SSE clients asserts server CPU stays inside the idle budget ([S-A10](reviews/build-security.md), [S-A11](reviews/build-security.md)).
+**Proof.** A real test in M8, not the throwaway S6 spike: a Chrome DevTools performance trace at 4x CPU throttle with 300 rows, updated at 1 Hz as the engine does (one job moves), shows no main-thread task over 16.7 ms in a 30 s window. With every row changing each second no stack S6 tried meets this, so the test does not ask it, and a test with 50 SSE clients asserts server CPU stays inside the idle budget ([S-A10](reviews/build-security.md), [S-A11](reviews/build-security.md)).
 
 ### HP19. Proving compatibility without the real apps
 
@@ -2065,7 +2065,7 @@ Deferred: UI.
 
 ### M8. UI
 
-Entry: M5, M7; spike S6 decided. S6 builds the Queue page twice, askama with htmx and SSE, and Preact over `/native/v1` as a vendored prebuilt ESM file with no bundler and no Node, with 300 jobs and 1 Hz updates. It picks htmx unless Preact is at least 30 % less code, or htmx shows a frame over 16.7 ms in a 30 s Chrome DevTools trace at 4x CPU throttle ([S-A10](reviews/build-security.md)).
+Entry: M5, M7; spike S6 decided. S6 builds the Queue page twice, askama with htmx and SSE, and Preact over `/native/v1` as a vendored prebuilt ESM file with no bundler and no Node, with 300 jobs and 1 Hz updates. It picks htmx unless Preact is at least 30 % less code, or htmx shows a frame over 16.7 ms in a 30 s Chrome DevTools trace at 4x CPU throttle ([S-A10](reviews/build-security.md)). S6 ran on 2026-12-05 and picked htmx: Preact was 59 % less code on the Queue page, but it went over HP18's frame and 50-client CPU budgets where htmx stayed under ([S6](spikes.md#s6-ui-bake-off)).
 
 Deliverables: login and sessions (expiry, **Log out everywhere**); Queue, History, Search, Indexers, Settings, System pages; SSE; settings edits through the config writer with live apply; the first-run page in its final form; the XSS and CSP rules; the Search page's queue and history marks and its category note.
 

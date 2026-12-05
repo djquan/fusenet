@@ -731,6 +731,17 @@ Each client of B receives 49 to 55 KB a second, because B sends the whole queue 
 
 How far to trust it. The 30 % is the plan's number for the Queue page only. Forms, Settings, Search, Indexers and System pages are mostly markup and POSTs where server-rendered HTML needs little script, and S6 did not build any of them. If M8's remaining pages are mostly forms, an operator can keep htmx for those and use Preact for the Queue; two stacks cost two vendored sets and two escaping rules. That was not decided here.
 
+### The lead's decision: htmx
+
+The plan's rule picks Preact on its first clause, and the lead overrides it for htmx. The rule tests only htmx against the frame budget, so it never asks whether Preact meets the budgets M8 must pass. S6 says it does not:
+
+| M8 acceptance budget | htmx (A) | Preact (B) |
+| --- | --- | --- |
+| No main-thread task over 16.7 ms at 4x, `realistic` (HP18) | 12.9 ms longest, median of 7 | 19.2 ms, 21 ms with a skipping row: over |
+| Server CPU with 50 SSE clients under the 0.2 % idle bound (HP18) | 0.17 % | 0.43 %: over |
+
+The code clause is measured on the Queue page only, and the other six pages are forms, which server-rendered HTML handles with little script. One stack is kept: htmx with its SSE extension, as the sign-off table already lists. M8 takes S6's findings below: the `htmx-config` meta that turns off the inline indicator styles, `<progress>` instead of styled widths, a check of an authenticated URL when the stream closes, askama for every fragment including the out-of-band ones, and a reorder that swaps the list only when the order changed. HP18's frame test runs the engine's real load (one job moves), as finding 1 says.
+
 ### Findings: what M8 needs
 
 1. **HP18's proof cannot be "300 rows moving at 1 Hz with no frame over 16.7 ms at 4x" as written.** No variant passes it with every row changing (32 to 36 tasks over, 60 to 148 ms). Write the test for the engine's real load (one job moves, which `realistic` is) and say so, or cut the floor first (fewer visible cells, a virtual list). With Preact, `realistic` is at the line (a longest task of 19 to 26 ms, 21 ms with a skipping row), so the test should be written against the build M8 ships and not assumed to pass.
