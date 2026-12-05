@@ -8,6 +8,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
+repository = "https://github.com/djquan/fusenet"
 
 [workspace.dependencies]
 fusenet = { path = "crates/fusenet", version = "0.1.0" }
@@ -16,7 +17,7 @@ fusenet-yenc = { path = "crates/fusenet-yenc", version = "0.1.0" }
 fusenet-nntp = { path = "crates/fusenet-nntp", version = "0.1.0" }
 fusenet-par2 = { path = "crates/fusenet-par2", version = "0.1.0" }
 fusenet-rar = { path = "crates/fusenet-rar", version = "0.1.0" }
-fusenet-testserver = { path = "crates/fusenet-testserver", version = "0.1.0" }
+fusenet-testserver = { path = "crates/fusenet-testserver" }
 aes = { version = "0.9.4", default-features = false }
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 cbc = { version = "0.2.1", default-features = false }

@@ -4,7 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "The fusenet engine: public facade crate that applications depend on."
+keywords = ["usenet", "nntp", "nzb", "par2", "downloader"]
+categories = ["network-programming"]
 
 [features]
 # Exposes the resume journal decoder to the fuzz targets, which sit outside the crate. Not a
