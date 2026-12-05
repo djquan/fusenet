@@ -371,6 +371,7 @@ Where the add path meets the rest, and how `serve::run` wires it:
 | `Wake` | `app.rs`, made in `AppState::new` from the dispatcher | `Adder` calls it after every upload that was added, and `Grabber` after every link that was fetched; it wakes the dispatcher |
 | `Grabber::resume_grabs()` | `add/grab.rs` | Called by `run` once the dispatcher exists. It reads the grabbing rows and starts a task for each with the key the row has, and says how many |
 | `http::sab::LiveProgress` | `http/sab/live.rs`, built by `http/api.rs::live` | What `queue` and `history` read of the engine: `engine`, `speed`, and a `JobProgress { stage, bytes_done }` for each job, from the dispatcher's `Board` |
+| `Watcher::new(live, adder, store).spawn()` | `serve.rs`, once the listener is up | The task of [the watched folder](#the-watched-folder): it reads `Snapshot::dirs.watch` at every poll, adds through `Adder::watched`, and ends when the store closes |
 | `Store::retarget(&id, wanted)` | `store/commands.rs` | Numbers a folder against every row and the disk. The dispatcher's `OutputExists` re-pick is one call with the target that was refused |
 | `StatusInput::paused`, `pause_left` | `http/measure.rs` | Read from `Store::pause_state()`, so `queue` shows the pause that `mode=pause` wrote, and not one that has run out |
 | `sab::Need::Act` | `http/sab/mod.rs`, `http/api.rs::act` | The actions of `queue` and `history` that M3 builds. Pause, resume and delete go through the dispatcher; a priority is `Store::set_priority` and a wake |
