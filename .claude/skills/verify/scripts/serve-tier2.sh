@@ -79,7 +79,7 @@ expect "t2-translate: translate gives its value back in {\"value\":...}, accents
   test "$(jq -r .value <<< "$answer")" = 'Grüße, wörld & co = 100%'
 expect "t2-translate: with no value it is {\"value\":\"\"}" answer_is "$(sab mode=translate)" '{"value":""}'
 answer=$(sab mode=get_scripts | tee "$d/get-scripts.json")
-expect "t2-scripts: get_scripts lists None and nothing else" answer_is "$answer" '{"scripts":["None"]}'
+expect "t2-scripts: with no scripts_dir, get_scripts is the empty list 4.5.4 gives" answer_is "$answer" '{"scripts":[]}'
 
 # --- t2-warnings: a refused key is written down, listed, and cleared
 answer=$(sab mode=warnings | tee "$d/warnings-before.json")
