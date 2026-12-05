@@ -162,12 +162,12 @@ pub fn apply(
 ) -> Result<(), NoCount> {
     match change {
         ConfigChange::SetCategory(set) => {
-            if let Some(tables) = categories(document, true) {
+            if let Some(tables) = tables(document, "category", true) {
                 set_category(tables, set);
             }
         }
         ConfigChange::DeleteCategory(name) => {
-            if let Some(tables) = categories(document, false) {
+            if let Some(tables) = tables(document, "category", false) {
                 let wanted = name.as_str().to_lowercase();
                 tables.retain(|table| !is_named(table, &wanted));
             }
@@ -229,15 +229,9 @@ fn set_download(document: &mut DocumentMut, key: &str, new: Option<Value>) {
     }
 }
 
-/// The file's `[[category]]` tables. A list written inline, `category = [{ name = "tv" }]`, is
-/// turned into tables so that it can be edited in place. With `create` false a file with no
-/// category has none.
-fn categories(document: &mut DocumentMut, create: bool) -> Option<&mut ArrayOfTables> {
-    array_of_tables(document, "category", create)
-}
-
-/// The file's `[[key]]` tables, as [`categories`] has them for `[[category]]`.
-pub(crate) fn array_of_tables<'a>(
+/// The file's `[[key]]` tables. A list written inline, `key = [{ name = "tv" }]`, is turned into
+/// tables so that it can be edited in place. With `create` false a file with none has none.
+pub(crate) fn tables<'a>(
     document: &'a mut DocumentMut,
     key: &str,
     create: bool,

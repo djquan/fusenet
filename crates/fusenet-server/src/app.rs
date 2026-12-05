@@ -20,6 +20,9 @@ use crate::indexers::Indexers;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
 
+/// How long the System page goes on saying that forwarded headers were ignored.
+const FORWARDED_FOR: Duration = Duration::from_secs(3600);
+
 /// What the process was started with and cannot change while it runs (HP15: `listen`,
 /// `url_base`, `data_dir`).
 #[derive(Debug, Clone)]
@@ -54,6 +57,7 @@ struct Inner {
     hasher: Hasher,
     hub: Hub,
     logins: Mutex<LoginThrottle>,
+    forwarded: Mutex<Option<(IpAddr, Instant)>>,
     failures: Mutex<FailureLog>,
     startup: Startup,
 }
@@ -87,6 +91,7 @@ impl AppState {
                 hasher: Hasher::default(),
                 hub,
                 logins: Mutex::default(),
+                forwarded: Mutex::default(),
                 failures: Mutex::default(),
                 startup,
             }),
@@ -166,6 +171,19 @@ impl AppState {
                 tracing::warn!(%error, "could not write a warning row");
             }
         });
+    }
+
+    /// Notes that a request arrived with forwarded headers from `peer`, which is not a trusted
+    /// proxy. The System page says so while it keeps happening.
+    pub fn note_forwarded(&self, peer: IpAddr) {
+        *locked(&self.inner.forwarded) = Some((peer, Instant::now()));
+    }
+
+    /// The last untrusted peer that sent forwarded headers, if one did in the last hour.
+    pub fn forwarded_from(&self) -> Option<IpAddr> {
+        locked(&self.inner.forwarded)
+            .filter(|(_, at)| at.elapsed() < FORWARDED_FOR)
+            .map(|(peer, _)| peer)
     }
 
     /// A new session: its token for the cookie. The database keeps only the token's hash.

@@ -7,6 +7,7 @@ use askama::Template;
 
 use super::chrome::{Chrome, Nav};
 use super::search;
+use super::settings::{Tab, Which, tabs};
 
 /// What a path of row 15 shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,10 @@ pub enum Page {
     SearchState(i64),
     /// The indexers, with their health and the forms that change them.
     Indexers,
+    /// A page of Settings.
+    Settings(Which),
+    /// The System page.
+    System,
     /// A page that another lane builds: its section, its name and what it is for.
     Stub(Stub),
     /// A path of row 15 that is no page.
@@ -36,7 +41,7 @@ pub struct Stub {
     pub what: &'static str,
 }
 
-const SETTINGS: [(&str, &str); 7] = [
+pub(super) const SETTINGS: [(&str, &str); 7] = [
     (
         "servers",
         "The news servers, their logins and connection counts.",
@@ -61,19 +66,24 @@ const SETTINGS: [(&str, &str); 7] = [
     ("advanced", "Every other setting."),
 ];
 
-const SYSTEM: [(&str, &str); 6] = [
-    ("status", "What the server is doing, and its disks."),
+pub(super) const SYSTEM: [(&str, &str); 3] = [
     (
-        "health",
-        "Checks that say what is wrong and what to do about it.",
+        "status",
+        "What the server is doing, its disks, what needs attention, and what it noted.",
     ),
     ("log", "The server's log, live."),
-    ("warnings", "What the server noted, with a way to clear it."),
     ("orphans", "Work folders that no job owns."),
-    ("about", "The version, the files and the keys' rotation."),
 ];
 
 fn sub_page(nav: Nav, table: &[(&'static str, &'static str)], name: &str) -> Page {
+    if nav == Nav::Settings
+        && let Some(which) = Which::named(name)
+    {
+        return Page::Settings(which);
+    }
+    if nav == Nav::System && name == "status" {
+        return Page::System;
+    }
     table
         .iter()
         .find(|(known, _)| *known == name)
@@ -88,13 +98,6 @@ fn sub_page(nav: Nav, table: &[(&'static str, &'static str)], name: &str) -> Pag
 
 /// The page at `path`, which has no `url_base` in front of it.
 pub fn of(path: &str) -> Page {
-    let stub = |nav, what| {
-        Page::Stub(Stub {
-            nav,
-            sub: None,
-            what,
-        })
-    };
     match path {
         "/" | "/queue" => Page::Queue,
         "/history" => Page::History,
@@ -114,9 +117,20 @@ pub fn of(path: &str) -> Page {
     }
 }
 
+/// The row of sub-pages above a stub of Settings or System, so the way on is not the rail alone.
+pub fn tabs_of(stub: &Stub, base: &str) -> Vec<Tab> {
+    let (section, table): (&str, &[(&str, &str)]) = match stub.nav {
+        Nav::Settings => ("settings", &SETTINGS),
+        Nav::System => ("system", &SYSTEM),
+        _ => return Vec::new(),
+    };
+    tabs(base, section, table, stub.sub.unwrap_or(""))
+}
+
 #[derive(Template)]
 #[template(path = "stub.html")]
 pub struct StubPage<'a> {
+    pub tabs: Vec<Tab>,
     pub chrome: &'a Chrome,
     pub name: &'static str,
     pub sub: Option<&'static str>,
@@ -143,7 +157,9 @@ mod tests {
                 (Nav::Queue, Page::Queue)
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
-                | (Nav::Indexers, Page::Indexers) => {}
+                | (Nav::Indexers, Page::Indexers)
+                | (Nav::Settings, Page::Settings(_))
+                | (Nav::System, Page::System) => {}
                 (_, Page::Stub(stub)) => assert_eq!(stub.nav, nav, "{}", nav.path()),
                 (_, other) => panic!("{} is {other:?}", nav.path()),
             }

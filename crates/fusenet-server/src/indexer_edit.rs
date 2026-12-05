@@ -10,7 +10,7 @@
 use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value, value};
 use fusenet_config::{HttpUrl, IndexerId, LimitsUnit};
 
-use crate::config_edit::{array_of_tables, put};
+use crate::config_edit::{put, tables};
 
 /// The longest name an indexer may be given.
 const NAME_MAX: usize = 100;
@@ -166,7 +166,7 @@ fn table_of(
 pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing> {
     match change {
         Change::Add { id, key, fields } => {
-            let tables = array_of_tables(document, "indexer", true).ok_or(Missing(*id))?;
+            let tables = tables(document, "indexer", true).ok_or(Missing(*id))?;
             let mut table = Table::new();
             table["id"] = value(i64::from(id.get()));
             tables.push(table);
@@ -176,7 +176,7 @@ pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing>
             write_fields(table, fields);
         }
         Change::Update { id, key, fields } => {
-            let tables = array_of_tables(document, "indexer", false).ok_or(Missing(*id))?;
+            let tables = tables(document, "indexer", false).ok_or(Missing(*id))?;
             let table = table_of(tables, *id)?;
             if let Some(key) = key {
                 table.remove("api_key_env");
@@ -186,7 +186,7 @@ pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing>
             write_fields(table, fields);
         }
         Change::Enable(id, on) => {
-            let tables = array_of_tables(document, "indexer", false).ok_or(Missing(*id))?;
+            let tables = tables(document, "indexer", false).ok_or(Missing(*id))?;
             let table = table_of(tables, *id)?;
             if *on {
                 table.remove("enabled");
@@ -195,7 +195,7 @@ pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing>
             }
         }
         Change::Delete(id) => {
-            let tables = array_of_tables(document, "indexer", false).ok_or(Missing(*id))?;
+            let tables = tables(document, "indexer", false).ok_or(Missing(*id))?;
             table_of(tables, *id)?;
             tables.retain(|table| id_of(table) != Some(i64::from(id.get())));
         }

@@ -161,6 +161,9 @@ pub struct Snapshot {
     /// Each indexer's key by its id, wherever its source puts it. An indexer whose key cannot
     /// be read has none here, and is asked without one.
     pub indexer_keys: BTreeMap<u16, Secret>,
+    /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
+    /// server with no password, or one whose source gives nothing, has none.
+    pub server_passwords: Vec<Option<Secret>>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
 }
@@ -196,6 +199,14 @@ impl Snapshot {
                 Some((indexer.id.get(), key))
             })
             .collect();
+        let server_passwords = settings
+            .servers
+            .iter()
+            .map(|server| {
+                let source = server.password.as_ref()?;
+                file.secret("[[server]]", "password", source).ok()
+            })
+            .collect();
         let mut digest = Sha256::new();
         for secret in keys.secrets().chain(password_hash.as_ref()) {
             digest.update(secret.expose().len().to_le_bytes());
@@ -208,6 +219,7 @@ impl Snapshot {
             hosts,
             dirs,
             indexer_keys,
+            server_passwords,
             credentials: digest.finalize().into(),
         })
     }

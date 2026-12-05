@@ -93,6 +93,12 @@ impl Ctx {
             .any(|range| range.contains(self.client.peer))
     }
 
+    /// The peer, when the request carries forwarded headers and the peer is not a proxy the
+    /// settings trust: a request that a proxy touched and the settings do not believe.
+    pub fn untrusted_forwarder(&self) -> Option<std::net::IpAddr> {
+        (self.client.forwarded && !self.peer_is_trusted()).then_some(self.client.peer)
+    }
+
     /// The name the client addressed: `Host`, or `X-Forwarded-Host` when a trusted proxy says so.
     pub fn host(&self) -> &str {
         let forwarded = self

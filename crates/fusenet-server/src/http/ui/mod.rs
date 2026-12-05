@@ -22,6 +22,8 @@ mod indexers;
 mod pages;
 mod queue;
 mod search;
+mod settings;
+mod system;
 
 use askama::Template;
 use axum::body::Body;
@@ -79,6 +81,9 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
     if let Some(refused) = ctx.refuse_host() {
         return refused;
     }
+    if let Some(peer) = ctx.untrusted_forwarder() {
+        ctx.app.note_forwarded(peer);
+    }
     let entry = ctx.entry().await;
     if !entry.is_somebody() {
         return signed_out(&ctx);
@@ -114,6 +119,8 @@ enum Button {
     History(history::Action),
     Search(search::Action),
     Indexers(indexers::Action),
+    Settings(settings::Action),
+    System(system::Action),
 }
 
 fn button(path: &str) -> Option<Button> {
@@ -122,6 +129,8 @@ fn button(path: &str) -> Option<Button> {
         .or_else(|| history::parse(path).map(Button::History))
         .or_else(|| search::parse(path).map(Button::Search))
         .or_else(|| indexers::parse(path).map(Button::Indexers))
+        .or_else(|| settings::parse(path).map(Button::Settings))
+        .or_else(|| system::parse(path).map(Button::System))
 }
 
 /// A button: the gate (the same site, the visitor's token), then what the button asks.
@@ -139,6 +148,12 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
         Button::History(action) => history::run(&visit, action).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
+        Button::Settings(action) => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let who = settings::Who::of(&ctx, &entry);
+            settings::run(&visit, &chrome, &who, action, &fields).await
+        }
+        Button::System(action) => system::run(&visit, action).await,
     }
 }
 
@@ -161,6 +176,14 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::Indexers));
             indexers::page(&Visit::of(&ctx), &chrome).await
         }
+        Page::Settings(which) => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            settings::page(which, &Visit::of(&ctx), &chrome).await
+        }
+        Page::System => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            system::page(&Visit::of(&ctx), &chrome).await
+        }
         Page::Stub(stub) => {
             let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));
             show(
@@ -170,6 +193,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
                     name: stub.nav.label(),
                     sub: stub.sub,
                     what: stub.what,
+                    tabs: pages::tabs_of(&stub, ctx.prefix()),
                 },
             )
         }

@@ -129,6 +129,12 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Whether `config.toml` is still what was read. It refuses with [`WriteError::Changed`] when
+    /// someone changed the file since, the refusal every edit would give, and writes nothing.
+    pub fn check_unchanged(&self) -> Result<(), WriteError> {
+        write::check_unchanged(&self.path, Some(&self.config.stamp))
+    }
+
     /// The path the file was opened by.
     pub fn path(&self) -> &Path {
         &self.path
