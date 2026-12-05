@@ -13,7 +13,8 @@ use axum::http::{HeaderMap, HeaderValue, Response};
 use fusenet_server::http::accept::{self, Limits};
 use fusenet_server::http::body::BodyLimits;
 use fusenet_server::http::key::{Credentials, KeyLevel, KeySource};
-use fusenet_server::http::router::{Handlers, Route, Routed, Router, RouterConfig, UrlBase};
+use fusenet_config::UrlBase;
+use fusenet_server::http::router::{Handlers, Route, Routed, Router, RouterConfig};
 use tokio::task::JoinHandle;
 
 use super::net::{Counters, CountingListener};
@@ -204,7 +205,7 @@ pub async fn start_with(options: Options) -> Served {
     let (listener, addr, counters) = CountingListener::bind().await;
     let uploads = TempDir::new("uploads");
     let config = RouterConfig {
-        url_base: UrlBase::new(options.url_base).unwrap(),
+        url_base: options.url_base.parse::<UrlBase>().unwrap(),
         upload_dir: uploads.path().to_owned(),
         body: options.body,
     };
