@@ -1,14 +1,14 @@
-//! What the rest of the server asks of the store about jobs. Each write is
+//! What the rest of the server asks of the store about jobs and the global pause. Each write is
 //! one command on the writer thread, answered after its transaction committed. A move names the
 //! stage it needs, and a job that is not in it, because another task moved it first, is
 //! [`StoreError::JobMoved`] with nothing written.
 
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
-use super::{Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job};
+use super::{Fetch, HistoryPage, HistoryQuery, NewGrab, Store, StoreError, history, job, pause};
 use crate::domain::{
-    Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PhaseKind, PostInput,
-    Priority, Progress, Target, Timestamp,
+    Completion, Failure, Fetched, Hold, HoldKind, JobRow, NzbFacts, NzoId, PauseState, PhaseKind,
+    PostInput, Priority, Progress, Target, Timestamp,
 };
 
 impl Store {
@@ -198,5 +198,28 @@ impl Store {
     /// SABnzbd's `last_history_update`: how many times history changed.
     pub async fn history_counter(&self) -> Result<u64, StoreError> {
         self.inner.readers.read(history::counter).await
+    }
+
+    /// The global pause.
+    pub async fn pause_state(&self) -> Result<PauseState, StoreError> {
+        self.inner.readers.read(pause::read).await
+    }
+
+    /// The user pauses the queue, for good or until `until`, and says the new state.
+    pub async fn pause_user(&self, until: Option<Timestamp>) -> Result<PauseState, StoreError> {
+        self.sql(move |conn| pause::change(conn, |state| state.pause_user(until)))
+            .await
+    }
+
+    /// The user resumes the queue, which ends a timed pause, and says the new state.
+    pub async fn resume_user(&self) -> Result<PauseState, StoreError> {
+        self.sql(|conn| pause::change(conn, PauseState::resume_user))
+            .await
+    }
+
+    /// The disk watchdog pauses downloading or lifts its pause, and says the new state.
+    pub async fn set_disk_pause(&self, on: bool) -> Result<PauseState, StoreError> {
+        self.sql(move |conn| pause::change(conn, |state| state.set_disk(on)))
+            .await
     }
 }

@@ -22,6 +22,7 @@ mod meta;
 mod migrate;
 mod moves;
 mod nzb;
+mod pause;
 mod readers;
 mod session;
 #[cfg(test)]

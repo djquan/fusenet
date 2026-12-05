@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::domain::{NzoId, PhaseKind, RowError, Unrepresentable};
+use crate::domain::{NzoId, PauseError, PhaseKind, RowError, Unrepresentable};
 
 /// Why a store call failed.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +41,9 @@ pub enum StoreError {
         /// What is wrong with it.
         source: RowError,
     },
+    /// The stored global pause is not a pause.
+    #[error(transparent)]
+    CorruptPause(#[from] PauseError),
     /// The writer could not put the database in WAL mode, which every durability promise here
     /// rests on. SQLite answers with the mode it kept, typically on a filesystem that cannot
     /// share memory between processes.
