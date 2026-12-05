@@ -21,8 +21,8 @@
 use std::path::PathBuf;
 
 use super::{
-    FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput, PostStep,
-    Priority, QueueState, Report, Target, Timestamp,
+    CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput,
+    PostStep, Pp, Priority, QueueState, Report, Target, Timestamp,
 };
 
 /// A move the job's stage does not allow. The job is as it was.
@@ -90,6 +90,16 @@ impl JobRow {
         WrongStage {
             wanted,
             found: self.kind(),
+        }
+    }
+
+    /// Whether the queue lists the job, which a finished job, and one the engine finished and the
+    /// server is moving, are not in.
+    fn in_queue(&self) -> Move {
+        if self.in_history() {
+            Err(self.wrong("a job the queue lists"))
+        } else {
+            Ok(())
         }
     }
 
@@ -295,6 +305,32 @@ impl JobRow {
             return Err(self.wrong("a job that is not finished"));
         }
         self.position = position;
+        Ok(())
+    }
+
+    /// Changes the job's name and, when `passwords` is given, the passwords it tries.
+    pub fn rename(&mut self, name: String, passwords: Option<Vec<String>>) -> Move {
+        self.in_queue()?;
+        self.name = name;
+        if let Some(passwords) = passwords {
+            self.passwords = passwords;
+        }
+        Ok(())
+    }
+
+    /// Puts the job in `category`, and gives it the post-processing level the category says.
+    pub fn set_category(&mut self, category: CategoryName, pp: Pp) -> Move {
+        self.in_queue()?;
+        self.category = category;
+        self.pp = pp;
+        Ok(())
+    }
+
+    /// Changes how far the job's post-processing goes. Only for a job the queue lists, which is
+    /// not one in history or in its server step.
+    pub fn set_pp(&mut self, pp: Pp) -> Move {
+        self.in_queue()?;
+        self.pp = pp;
         Ok(())
     }
 

@@ -20,6 +20,7 @@ mod adder;
 pub mod choice;
 mod grab;
 pub mod intake;
+pub mod local;
 pub mod name;
 
 use std::sync::{Arc, OnceLock};
@@ -27,7 +28,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
 
 pub use crate::domain::Credential;
-pub use adder::{AddError, Adder};
+pub use adder::{AddError, Adder, LocalError};
 pub use choice::{Chosen, Wanted};
 pub use grab::{Grabber, RetryPolicy};
 pub use intake::{Facts, Intake, IntakeError, NZB_CAP};
@@ -68,9 +69,9 @@ impl std::fmt::Debug for Wake {
 }
 
 /// The parses in flight, which are limited to two so that two NZBs at the cap are all the memory
-/// the add path ever holds of them.
+/// the add path ever holds of them. Whoever reads a stored NZB takes a place here too.
 #[derive(Clone, Debug)]
-pub(crate) struct Parses(Arc<Semaphore>);
+pub struct Parses(Arc<Semaphore>);
 
 impl Default for Parses {
     fn default() -> Self {
@@ -80,7 +81,7 @@ impl Default for Parses {
 
 impl Parses {
     /// Runs `work` on a blocking thread once one of the two places is free.
-    pub(crate) async fn run<T: Send + 'static>(
+    pub async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {

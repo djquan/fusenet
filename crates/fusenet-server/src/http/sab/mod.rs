@@ -11,7 +11,7 @@
 //!                                                ▼
 //!                                    SabRequest::parse ──► Version  Auth  GetConfig  GetCats  Error
 //!                                         │                                    answered at once
-//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  Act
+//!                                         └──► FullStatus  Queue  History  AddFile  AddUrl  AddLocal  Act  Edit
 //!                                                        a Need: the caller reads or does it
 //!                                                ▼
 //!                                       SabAnswer: status, content type, JSON bytes
@@ -21,15 +21,21 @@
 //! request's merged `Params` and what the router found it `Presented`, builds [`Facts`] from the
 //! app state, and either sends [`SabAnswer::into_response`] or runs the [`Need`] (`http/api.rs`)
 //! and calls the function of that mode: [`status::full_status`], [`queue::answer`],
-//! [`history::answer`], the add of `crate::add`, or the answer of [`act`].
+//! [`history::answer`], the add of `crate::add`, the answer of [`act`] or [`edit`], or the answer of
+//! [`set_config`].
 
 pub mod act;
 pub mod add;
 pub mod config;
+pub mod edit;
+pub mod files;
 pub mod format;
 pub mod history;
+pub mod info;
 pub mod live;
 pub mod queue;
+pub mod retry;
+pub mod set_config;
 pub mod slot;
 pub mod speed;
 pub mod stats;
@@ -47,11 +53,13 @@ use std::path::Path;
 use fusenet_config::Settings;
 
 use crate::add::Wanted;
+use crate::config_edit::ConfigChange;
 use crate::http::body::Params;
 use crate::http::key::{Credentials, KeyLevel, Presented};
 
 pub use access::{Access, Denial, authorize, required_access, reveals_secrets};
 pub use act::Action;
+pub use edit::JobEdit;
 pub use error::SabError;
 pub use history::{HistoryRequest, HistoryView, Totals};
 pub use live::{JobProgress, LiveProgress};
@@ -99,10 +107,20 @@ pub enum Need {
     AddFile(Wanted),
     /// `addurl`: the link.
     AddUrl { url: String, wanted: Wanted },
+    /// `addlocalfile`: the path the caller named, which the add reads only if it may.
+    AddLocal { path: String, wanted: Wanted },
     /// A change to the queue or the history, which the dispatcher makes.
     Act(Action),
+    /// An edit of the queue's order or of a job in it.
+    Edit(JobEdit),
     /// `server_stats`: what each server sent, by day.
     ServerStats,
+    /// `set_config` and `del_config`: a change to the settings file, which the config writer makes.
+    EditConfig(ConfigChange),
+    /// `get_files`: the files of the job `value` names.
+    Files { value: String },
+    /// `warnings`: the stored warnings, which `clear` first removes.
+    Warnings { clear: bool },
 }
 
 /// What a request comes to once its key is checked.
@@ -150,7 +168,14 @@ pub fn plan(
         SabRequest::History(request) => return need(Need::History(request)),
         SabRequest::AddFile(wanted) => return need(Need::AddFile(wanted)),
         SabRequest::AddUrl { url, wanted } => return need(Need::AddUrl { url, wanted }),
+        SabRequest::AddLocal { path, wanted } => return need(Need::AddLocal { path, wanted }),
         SabRequest::Act(action) => return need(Need::Act(action)),
+        SabRequest::Edit(edit) => return need(Need::Edit(edit)),
         SabRequest::ServerStats => return need(Need::ServerStats),
+        SabRequest::EditConfig(change) => return need(Need::EditConfig(change)),
+        SabRequest::Files { value } => return need(Need::Files { value }),
+        SabRequest::Scripts => info::scripts(),
+        SabRequest::Translate { value } => info::translate(&value),
+        SabRequest::Warnings { clear } => return need(Need::Warnings { clear }),
     })
 }

@@ -13,7 +13,7 @@ pub(super) fn read(conn: &Connection) -> Result<PauseState, StoreError> {
     read_in(&tx)
 }
 
-fn read_in(conn: &Connection) -> Result<PauseState, StoreError> {
+pub(super) fn read_in(conn: &Connection) -> Result<PauseState, StoreError> {
     let reasons = meta::get(conn, MetaKey::PauseReasons)?;
     let until = meta::get(conn, MetaKey::PauseUntil)?;
     Ok(PauseState::from_meta(reasons.as_deref(), until.as_deref())?)

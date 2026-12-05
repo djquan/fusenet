@@ -1,14 +1,15 @@
-//! `addfile` and `addurl`: the parameters they read, and the answer of each.
+//! `addfile`, `addurl` and `addlocalfile`: the parameters they read, and the answer of each.
 //!
 //! The add itself needs the store and, for a link, the network, so it is `crate::add`'s. What is
 //! here is only what a request says and what SABnzbd answers.
 
 use serde::Serialize;
 
+use super::error::SabError;
 use super::params::SabParams;
 use super::reply::SabAnswer;
 use crate::add::name::without_nzb_extension;
-use crate::add::{AddError, Wanted};
+use crate::add::{AddError, LocalError, Wanted};
 use crate::domain::NzoId;
 
 impl Wanted {
@@ -67,5 +68,15 @@ pub fn answer(added: Result<NzoId, AddError>) -> SabAnswer {
             tracing::warn!(%error, "a job could not be added");
             SabAnswer::internal_error()
         }
+    }
+}
+
+/// The answer to an `addlocalfile`: as `answer` for a file that was read, and one error for every
+/// path that may not be, which is 4.5.4's for a path that is not there.
+pub fn answer_local(added: Result<NzoId, LocalError>) -> SabAnswer {
+    match added {
+        Err(LocalError::Refused) => SabAnswer::error(SabError::NoPath),
+        Err(LocalError::Add(error)) => answer(Err(error)),
+        Ok(id) => self::added(&id),
     }
 }

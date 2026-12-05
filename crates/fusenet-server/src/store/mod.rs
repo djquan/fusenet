@@ -14,6 +14,7 @@
 
 mod commands;
 mod dupes;
+mod edit;
 mod error;
 mod files;
 mod history;
@@ -21,6 +22,7 @@ mod indexers;
 mod job;
 mod lock;
 mod meta;
+mod metrics;
 mod migrate;
 mod moves;
 mod nzb;
@@ -41,6 +43,7 @@ use fusenet::JobId;
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
+pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
 pub use indexers::{
@@ -50,6 +53,7 @@ pub use indexers::{
 pub use job::{Added, Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
 pub use meta::MetaKey;
+pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use session::{SessionRow, WarningRow};
@@ -309,6 +313,11 @@ impl Store {
             .readers
             .read(move |conn| session::recent_warnings(conn, limit))
             .await
+    }
+
+    /// Removes every row of the `warning` table, and says how many there were.
+    pub async fn clear_warnings(&self) -> Result<u64, StoreError> {
+        self.sql(session::clear_warnings).await
     }
 
     /// What the writer has done so far.

@@ -4,6 +4,9 @@
 //! the full key, levels 2 and 3 take the full key, and a mode that is not in the table is level
 //! 4, so the full key too. `version` and `auth` are level 1 but skip the key check altogether
 //! (`interface.py`, `check_apikey`). No name within a mode lowers its level, so a mode decides.
+//!
+//! One mode is higher here than in 4.5.4: `addlocalfile` is level 1 there and the full key's
+//! here, because it reads a path the caller chose (plan S-B15).
 
 use crate::http::key::{KeyLevel, Presented};
 
@@ -22,7 +25,7 @@ pub enum Access {
 const OPEN: [&str; 2] = ["version", "auth"];
 
 /// The modes of level 1 that do need one.
-const NZB: [&str; 3] = ["addfile", "addurl", "addlocalfile"];
+const NZB: [&str; 2] = ["addfile", "addurl"];
 
 pub fn required_access(mode: &str) -> Access {
     if OPEN.contains(&mode) {

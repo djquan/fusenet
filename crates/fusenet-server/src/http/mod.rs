@@ -7,11 +7,13 @@ pub mod auth;
 pub mod body;
 pub mod key;
 pub mod logged;
+pub mod metrics;
 pub mod read;
 pub mod router;
 pub mod sab;
 
 mod ctx;
+mod edit;
 mod handlers;
 mod login;
 mod measure;

@@ -401,9 +401,14 @@ impl Rig {
                         )
                         .await,
                 ),
-                Need::FullStatus { .. } | Need::Act(_) | Need::ServerStats => {
-                    panic!("not an M3 fixture")
-                }
+                Need::FullStatus { .. }
+                | Need::AddLocal { .. }
+                | Need::Act(_)
+                | Need::Edit(_)
+                | Need::ServerStats
+                | Need::EditConfig(_)
+                | Need::Warnings { .. }
+                | Need::Files { .. } => panic!("not an M3 fixture"),
             },
         };
         Response {

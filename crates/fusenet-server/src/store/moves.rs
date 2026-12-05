@@ -43,18 +43,23 @@ pub struct Removed {
 }
 
 /// Makes a new job of the failed `old` and removes `old`, in one transaction: no row is both
-/// there and gone. The new row is last in the queue. A taken `new` is
-/// [`StoreError::DuplicateNzoId`], and the old row is still there then.
+/// there and gone. The new row is last in the queue, and a `password` goes first in its list. A
+/// taken `new` is [`StoreError::DuplicateNzoId`], and the old row is still there then.
 pub(super) fn retry(
     conn: &Connection,
     old: &NzoId,
     new: NzoId,
     now: Timestamp,
+    password: Option<&str>,
 ) -> Result<(), StoreError> {
     let row = job::by_nzo_id(conn, old)?.ok_or_else(|| StoreError::NoSuchJob(old.clone()))?;
-    let fresh = row
+    let mut fresh = row
         .retried(new, now)
         .map_err(|wrong| job::moved(old, wrong))?;
+    if let Some(password) = password.filter(|password| !password.is_empty()) {
+        fresh.passwords.retain(|have| have != password);
+        fresh.passwords.insert(0, password.to_owned());
+    }
     job::delete(conn, old)?;
     job::insert(conn, &fresh)?;
     history::touch(conn)
@@ -88,18 +93,25 @@ pub(super) fn set_priority(
     id: &NzoId,
     priority: Priority,
 ) -> Result<u64, StoreError> {
-    let (first, last) = job::position_range(conn)?;
+    let range = job::position_range(conn)?;
     job::apply(conn, id, |row| {
-        let position = if row.priority == priority {
-            row.position
-        } else if priority == Priority::Force {
-            first.saturating_sub(1)
-        } else {
-            last.saturating_add(1)
-        };
-        row.set_priority(priority, position)
+        row.set_priority(priority, place_for(range, row, priority))
     })?;
     job::queue_index(conn, id)
+}
+
+/// The position `row` takes when it takes `priority`, given the lowest and highest position of the
+/// jobs that are not finished: where it is if it has the priority already, before every job if
+/// the priority is `Force`, and after every job if not.
+pub(super) fn place_for(range: (i64, i64), row: &JobRow, priority: Priority) -> i64 {
+    let (first, last) = range;
+    if row.priority == priority {
+        row.position
+    } else if priority == Priority::Force {
+        first.saturating_sub(1)
+    } else {
+        last.saturating_add(1)
+    }
 }
 
 /// Puts the job before or after every job that is not finished, which orders it first or last

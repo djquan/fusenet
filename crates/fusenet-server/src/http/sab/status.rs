@@ -62,13 +62,25 @@ pub struct StatusInput {
     pub warnings: Vec<Warning>,
 }
 
+/// A warning as `fullstatus` and `warnings` list it.
 #[derive(Serialize)]
-struct WarningEntry {
+pub(super) struct WarningEntry {
     #[serde(rename = "type")]
     kind: &'static str,
     text: String,
     time: i64,
     origin: String,
+}
+
+impl WarningEntry {
+    pub(super) fn of(warning: &Warning) -> Self {
+        Self {
+            kind: warning.kind.text(),
+            text: warning.text.clone(),
+            time: warning.time,
+            origin: warning.origin.clone(),
+        }
+    }
 }
 
 /// The fields `skip_dashboard` leaves out. SABnzbd probes addresses and DNS for them; fusenet
@@ -285,16 +297,7 @@ pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: b
         loglevel: "1",
         folders: Vec::new(),
         configfn: facts.config_file.to_string_lossy().into_owned(),
-        warnings: live
-            .warnings
-            .iter()
-            .map(|warning| WarningEntry {
-                kind: warning.kind.text(),
-                text: warning.text.clone(),
-                time: warning.time,
-                origin: warning.origin.clone(),
-            })
-            .collect(),
+        warnings: live.warnings.iter().map(WarningEntry::of).collect(),
         delayed_assembler: 0,
         loadavg: "",
         pystone: 0,
