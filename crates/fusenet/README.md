@@ -11,6 +11,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `Engine::new(Config)` | Checks the config and starts the engine. It runs one job at a time and queues the rest, so it never opens more connections than a server allows. Clones share one engine |
 | `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
 | `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, and `wait()` for the `JobReport` or a `JobError` |
+| `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()` and `cancel()`, so one task can `wait()` while another controls the job |
 | `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
 | `JobOptions`, `PostProcess` | Output directory, password, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |

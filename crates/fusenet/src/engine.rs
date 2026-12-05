@@ -16,7 +16,7 @@ use crate::connection::failure_from;
 use crate::error::SubmitError;
 use crate::events::{JobEvent, JobWarning, Progress};
 use crate::ids::{JobId, ServerId};
-use crate::job::JobHandle;
+use crate::job::{JobControl, JobHandle};
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
 use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
@@ -297,7 +297,7 @@ impl Engine {
             progress: progress_rx,
             first_events: Mutex::new(Some(first_events)),
             events: events.downgrade(),
-            control: inbox_tx.clone(),
+            control: JobControl::new(inbox_tx.clone()),
             outcome,
         };
         let resources = Resources {
@@ -434,6 +434,7 @@ fn finished_earlier(
         to: JobState::Completed,
     });
     let (control, _) = mpsc::channel(1);
+    let control = JobControl::new(control);
     let (outcome_tx, outcome) = oneshot::channel();
     let _ = outcome_tx.send(Ok(JobReport {
         id,

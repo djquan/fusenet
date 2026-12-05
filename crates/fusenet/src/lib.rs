@@ -53,7 +53,7 @@ pub use events::{
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
-pub use job::{EventReceiver, JobHandle};
+pub use job::{EventReceiver, JobControl, JobHandle};
 pub use options::{JobOptions, PostProcess};
 pub use report::{
     ArchiveFormat, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive, RepairReport,
