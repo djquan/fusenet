@@ -996,6 +996,7 @@ fn disk_full_at_submit_holds_the_job_for_the_disk_with_the_bytes_the_engine_name
     let error = SubmitError::DiskFull {
         path: "/work".into(),
         needed: 42,
+        promised: 30,
         available: 7,
     };
     let stopped = stop(on_refused(&error, false));

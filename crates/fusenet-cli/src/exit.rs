@@ -350,6 +350,7 @@ mod tests {
                 SubmitError::DiskFull {
                     path: path(),
                     needed: 2,
+                    promised: 0,
                     available: 1,
                 },
                 IO,

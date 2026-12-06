@@ -6,9 +6,11 @@
 //! reserves for everything that might be needed.
 //!
 //! The engine post-processes one job while it downloads the next, so two jobs write at once.
-//! Each job that has not ended keeps a promise of the room it was measured against, less what it
-//! has written since ([`SpaceReservations`]), and a job is measured against the free space less
-//! every promise.
+//! Each job that has not ended keeps a promise of the room it was measured against, on the
+//! filesystems that room is on, less what it has written since ([`SpaceReservations`]). A job is
+//! measured against the free space of each filesystem it needs less what the other jobs are
+//! promised there, and a refusal names the job's own need and those promises apart, because the
+//! promises change as the other jobs write and end, and the job's need does not.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -60,27 +62,22 @@ pub(crate) enum Place {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Shortfall {
     pub(crate) place: Place,
+    /// What the job itself needs on that filesystem.
     pub(crate) needed: u64,
+    /// What the other jobs are promised there.
+    pub(crate) promised: u64,
     pub(crate) available: u64,
 }
 
+/// What the other jobs are promised on the filesystem of the work directory and on that of the
+/// output directory, which are one number twice when the two share a filesystem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Promised {
+    pub(crate) work: u64,
+    pub(crate) output: u64,
+}
+
 impl Demand {
-    fn plus(self, other: Demand) -> Demand {
-        Demand {
-            work: self.work.saturating_add(other.work),
-            output: self.output.saturating_add(other.output),
-        }
-    }
-
-    /// What is left of the demand once `written` bytes of the download are on the work disk.
-    /// The output's copy is made when the job publishes, so it stays.
-    fn less_written(self, written: u64) -> Demand {
-        Demand {
-            work: self.work.saturating_sub(written),
-            output: self.output,
-        }
-    }
-
     /// What `plan` needs, less the segments `resume` already has on disk.
     pub(crate) fn of(plan: &Plan, resume: &Resume, post_process: PostProcess) -> Self {
         let held = resume
@@ -132,48 +129,74 @@ fn is_rar_volume(name: &str) -> bool {
             if first.is_ascii_digit() && second.is_ascii_digit())
 }
 
-/// The first filesystem that lacks room. A filesystem whose free space is unknown is not
-/// refused: the job then runs, and a full disk is still [`JobError::DiskFull`](crate::JobError).
-pub(crate) fn shortfall(demand: Demand, room: Room) -> Option<Shortfall> {
-    let lacking = |place, needed, available: Option<u64>| {
+/// The first filesystem that lacks room for `demand` beside what the other jobs are `promised`
+/// there. A filesystem whose free space is unknown is not refused: the job then runs, and a full
+/// disk is still [`JobError::DiskFull`](crate::JobError).
+pub(crate) fn shortfall(demand: Demand, room: Room, promised: Promised) -> Option<Shortfall> {
+    let lacking = |place, needed: u64, promised: u64, available: Option<u64>| {
         available
-            .filter(|&available| available < needed)
+            .filter(|&available| available < needed.saturating_add(promised))
             .map(|available| Shortfall {
                 place,
                 needed,
+                promised,
                 available,
             })
     };
     match room {
-        Room::Linked(available) => lacking(Place::Work, demand.work, available),
+        Room::Linked(available) => lacking(Place::Work, demand.work, promised.work, available),
         Room::Copied(available) => lacking(
             Place::Work,
             demand.work.saturating_add(demand.output),
+            promised.work,
             available,
         ),
-        Room::Separate { work, output } => lacking(Place::Work, demand.work, work)
-            .or_else(|| lacking(Place::Output, demand.output, output)),
+        Room::Separate { work, output } => lacking(Place::Work, demand.work, promised.work, work)
+            .or_else(|| lacking(Place::Output, demand.output, promised.output, output)),
     }
+}
+
+/// The filesystems a job's demand lands on: the work directory's, and the one its results are
+/// copied to, which is none when they reach the output directory as hard links.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Disks {
+    work: Option<Device>,
+    copy: Option<Device>,
 }
 
 /// Reads the free space of the filesystems that hold `work_dir` and `output_dir`, and, when they
 /// share one, whether it takes hard links, tried in `scratch`, a directory on it that only the
 /// caller writes.
-pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> Room {
+pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> (Room, Disks) {
     let work = Probe::of(work_dir);
     let output = Probe::of(output_dir);
     match (work, output) {
         (Some(work), Some(output)) if work.device == output.device => {
             if hard_links_work(scratch) {
-                Room::Linked(work.available)
+                let disks = Disks {
+                    work: Some(work.device),
+                    copy: None,
+                };
+                (Room::Linked(work.available), disks)
             } else {
-                Room::Copied(work.available)
+                let disks = Disks {
+                    work: Some(work.device.clone()),
+                    copy: Some(work.device),
+                };
+                (Room::Copied(work.available), disks)
             }
         }
-        (work, output) => Room::Separate {
-            work: work.and_then(|probe| probe.available),
-            output: output.and_then(|probe| probe.available),
-        },
+        (work, output) => {
+            let room = Room::Separate {
+                work: work.as_ref().and_then(|probe| probe.available),
+                output: output.as_ref().and_then(|probe| probe.available),
+            };
+            let disks = Disks {
+                work: work.map(|probe| probe.device),
+                copy: output.map(|probe| probe.device),
+            };
+            (room, disks)
+        }
     }
 }
 
@@ -197,11 +220,12 @@ impl Probe {
 }
 
 #[cfg(unix)]
-#[derive(PartialEq, Eq)]
-struct Device(u64);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Device(u64);
 
 #[cfg(unix)]
 impl Device {
+    /// The filesystem of `path`, which must exist.
     fn of(path: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(path).ok().map(|meta| Self(meta.dev()))
@@ -210,8 +234,8 @@ impl Device {
 
 /// Without device ids, two paths are on one filesystem when they start at the same drive.
 #[cfg(not(unix))]
-#[derive(PartialEq, Eq)]
-struct Device(Option<std::ffi::OsString>);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Device(Option<std::ffi::OsString>);
 
 #[cfg(not(unix))]
 impl Device {
@@ -222,28 +246,16 @@ impl Device {
     }
 }
 
-/// Refuses the job when a filesystem it needs has less free than `demand`. `scratch` is as for
-/// [`measure`].
-fn ensure_room(
-    demand: Demand,
-    work_dir: &Path,
-    output_dir: &Path,
-    scratch: &Path,
-) -> Result<(), SubmitError> {
-    match shortfall(demand, measure(work_dir, output_dir, scratch)) {
-        None => Ok(()),
-        Some(Shortfall {
-            place,
-            needed,
-            available,
-        }) => Err(SubmitError::DiskFull {
-            path: match place {
-                Place::Work => work_dir.to_owned(),
-                Place::Output => output_dir.to_owned(),
-            },
-            needed,
-            available,
-        }),
+/// The refusal of a job short of room on `place`.
+fn refusal(short: Shortfall, work_dir: &Path, output_dir: &Path) -> SubmitError {
+    SubmitError::DiskFull {
+        path: match short.place {
+            Place::Work => work_dir.to_owned(),
+            Place::Output => output_dir.to_owned(),
+        },
+        needed: short.needed,
+        promised: short.promised,
+        available: short.available,
     }
 }
 
@@ -255,24 +267,91 @@ pub(crate) struct SpaceReservations {
 
 struct Promise {
     demand: Demand,
-    written: Arc<AtomicU64>,
+    disks: Disks,
+    written: Arc<Writes>,
+}
+
+/// What a job has written on its work directory's filesystem since it was measured.
+#[derive(Debug, Default)]
+pub(crate) struct Writes {
+    /// Its download in this run.
+    download: AtomicU64,
+    /// The files its unpacking has made.
+    unpacked: AtomicU64,
+}
+
+impl Writes {
+    fn total(&self) -> u64 {
+        self.download
+            .load(Ordering::Relaxed)
+            .saturating_add(self.unpacked.load(Ordering::Relaxed))
+    }
+
+    /// Unpacking has written `bytes` more.
+    pub(crate) fn unpacked(&self, bytes: u64) {
+        self.unpacked.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    /// What unpacking has on the disk.
+    #[cfg(test)]
+    pub(crate) fn unpacked_bytes(&self) -> u64 {
+        self.unpacked.load(Ordering::Relaxed)
+    }
+
+    /// Unpacking has removed `bytes` of what it wrote.
+    pub(crate) fn removed(&self, bytes: u64) {
+        let _ = self
+            .unpacked
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |now| {
+                Some(now.saturating_sub(bytes))
+            });
+    }
+}
+
+impl Promise {
+    /// What the job still needs on `device`: what is left of its work demand on its work
+    /// directory's filesystem, and its copy into the output where the results are copied. The
+    /// copy is made when the job publishes, so it stays whole until then.
+    fn on(&self, device: &Device) -> u64 {
+        let work = if self.disks.work.as_ref() == Some(device) {
+            self.demand.work.saturating_sub(self.written.total())
+        } else {
+            0
+        };
+        let copy = if self.disks.copy.as_ref() == Some(device) {
+            self.demand.output
+        } else {
+            0
+        };
+        work.saturating_add(copy)
+    }
 }
 
 impl SpaceReservations {
-    /// What the jobs that hold a promise still need.
-    fn promised(promises: &HashMap<JobId, Promise>) -> Demand {
-        promises.values().fold(Demand::default(), |sum, promise| {
-            sum.plus(
-                promise
-                    .demand
-                    .less_written(promise.written.load(Ordering::Relaxed)),
-            )
+    /// What the jobs that hold a promise still need on `device`.
+    fn promised_on(promises: &HashMap<JobId, Promise>, device: Option<&Device>) -> u64 {
+        device.map_or(0, |device| {
+            promises
+                .values()
+                .fold(0, |sum, promise| sum.saturating_add(promise.on(device)))
         })
     }
 
-    /// Refuses the job when the disks lack room for `demand` on top of what the other jobs were
-    /// promised, and otherwise promises it the room. The measure and the promise are one step, so
-    /// two jobs submitted at once cannot both take the same room. Blocks on the disks.
+    /// What the jobs that have not ended still need on the filesystem of `path`, or of the
+    /// nearest directory above it that exists. Blocks on the disk.
+    pub(crate) fn promised_at(&self, path: &Path) -> u64 {
+        let device = path
+            .ancestors()
+            .find(|ancestor| ancestor.exists())
+            .and_then(Device::of);
+        let promises = self.promises.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::promised_on(&promises, device.as_ref())
+    }
+
+    /// Refuses the job when a filesystem it needs lacks room for `demand` beside what the other
+    /// jobs were promised there, and otherwise promises it the room. The measure and the promise
+    /// are one step, so two jobs submitted at once cannot both take the same room. Blocks on the
+    /// disks.
     pub(crate) fn reserve(
         self: &Arc<Self>,
         job: JobId,
@@ -282,13 +361,20 @@ impl SpaceReservations {
         scratch: &Path,
     ) -> Result<Reservation, SubmitError> {
         let mut promises = self.promises.lock().unwrap_or_else(PoisonError::into_inner);
-        let others = Self::promised(&promises);
-        ensure_room(demand.plus(others), work_dir, output_dir, scratch)?;
-        let written = Arc::new(AtomicU64::new(0));
+        let (room, disks) = measure(work_dir, output_dir, scratch);
+        let promised = Promised {
+            work: Self::promised_on(&promises, disks.work.as_ref()),
+            output: Self::promised_on(&promises, disks.copy.as_ref()),
+        };
+        if let Some(short) = shortfall(demand, room, promised) {
+            return Err(refusal(short, work_dir, output_dir));
+        }
+        let written = Arc::new(Writes::default());
         promises.insert(
             job,
             Promise {
                 demand,
+                disks,
                 written: Arc::clone(&written),
             },
         );
@@ -304,13 +390,19 @@ impl SpaceReservations {
 pub(crate) struct Reservation {
     reservations: Arc<SpaceReservations>,
     job: JobId,
-    written: Arc<AtomicU64>,
+    written: Arc<Writes>,
 }
 
 impl Reservation {
     /// The job has written `bytes` of its download in this run.
     pub(crate) fn wrote(&self, bytes: u64) {
-        self.written.store(bytes, Ordering::Relaxed);
+        self.written.download.store(bytes, Ordering::Relaxed);
+    }
+
+    /// What counts the files the job's unpacking makes, which take the room it was promised for
+    /// them.
+    pub(crate) fn written(&self) -> Arc<Writes> {
+        Arc::clone(&self.written)
     }
 }
 
@@ -388,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn a_promise_shrinks_by_what_its_job_wrote_and_goes_with_the_job() {
+    fn a_promise_shrinks_by_what_its_job_wrote_and_unpacked_and_goes_with_the_job() {
         let scratch = std::env::temp_dir().join(format!("fusenet-promise-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
         let reservations = Arc::new(SpaceReservations::default());
@@ -403,44 +495,60 @@ mod tests {
                 )
                 .unwrap()
         };
-        let promised = || SpaceReservations::promised(&reservations.promises.lock().unwrap());
+        // One filesystem with hard links: only the work demand takes room.
+        let promised = || reservations.promised_at(&scratch);
         let a = reserve(b"a", 100, 40);
         let b = reserve(b"b", 10, 5);
-        assert_eq!(
-            promised(),
-            Demand {
-                work: 110,
-                output: 45
-            }
-        );
+        assert_eq!(promised(), 110);
         a.wrote(30);
-        assert_eq!(
-            promised(),
-            Demand {
-                work: 80,
-                output: 45
-            }
-        );
+        assert_eq!(promised(), 80);
+        a.written().unpacked(20);
+        assert_eq!(promised(), 60, "what its unpacking made takes the room");
         a.wrote(500);
-        assert_eq!(
-            promised(),
-            Demand {
-                work: 10,
-                output: 45
-            },
-            "the copy into the output is still to come"
-        );
+        assert_eq!(promised(), 10, "a promise never goes below nothing");
         drop(a);
-        assert_eq!(
-            promised(),
-            Demand {
-                work: 10,
-                output: 5
-            }
-        );
+        assert_eq!(promised(), 10);
         drop(b);
-        assert_eq!(promised(), Demand::default());
+        assert_eq!(promised(), 0);
+        assert_eq!(
+            reservations.promised_at(&scratch.join("not").join("made")),
+            0,
+            "a path that does not exist is measured through its parent"
+        );
         std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    fn device(id: u64) -> Option<Device> {
+        #[cfg(unix)]
+        let device = Device(id);
+        #[cfg(not(unix))]
+        let device = Device(Some(id.to_string().into()));
+        Some(device)
+    }
+
+    #[test]
+    fn a_promise_counts_its_work_on_the_work_disk_and_its_copy_where_the_copy_goes() {
+        let promise = |work, copy| Promise {
+            demand: Demand {
+                work: 100,
+                output: 40,
+            },
+            disks: Disks { work, copy },
+            written: Arc::new(Writes::default()),
+        };
+        let (one, other) = (device(1).unwrap(), device(2).unwrap());
+        let linked = promise(device(1), None);
+        assert_eq!((linked.on(&one), linked.on(&other)), (100, 0));
+        let copied = promise(device(1), device(1));
+        assert_eq!((copied.on(&one), copied.on(&other)), (140, 0));
+        let separate = promise(device(1), device(2));
+        assert_eq!((separate.on(&one), separate.on(&other)), (100, 40));
+        separate.written.download.store(30, Ordering::Relaxed);
+        assert_eq!(
+            (separate.on(&one), separate.on(&other)),
+            (70, 40),
+            "the copy is made when the job publishes"
+        );
     }
 
     #[test]
@@ -458,7 +566,10 @@ mod tests {
             &scratch,
             &scratch,
         );
-        assert!(matches!(refused, Err(SubmitError::DiskFull { .. })));
+        assert!(matches!(
+            refused,
+            Err(SubmitError::DiskFull { promised: 0, .. })
+        ));
         assert!(reservations.promises.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&scratch).unwrap();
     }
@@ -587,6 +698,51 @@ mod tests {
         Demand { work, output }
     }
 
+    /// What lacks room for a job that is the only one.
+    fn alone(demand: Demand, room: Room) -> Option<Shortfall> {
+        shortfall(demand, room, Promised::default())
+    }
+
+    #[test]
+    fn the_promises_on_a_filesystem_are_added_to_the_need_and_named_apart() {
+        let demand = need(10 * GB, 8 * GB);
+        let promised = Promised {
+            work: 5 * GB,
+            output: 3 * GB,
+        };
+        assert_eq!(
+            shortfall(demand, Room::Linked(Some(15 * GB)), promised),
+            None
+        );
+        assert_eq!(
+            shortfall(demand, Room::Linked(Some(15 * GB - 1)), promised),
+            Some(Shortfall {
+                place: Place::Work,
+                needed: 10 * GB,
+                promised: 5 * GB,
+                available: 15 * GB - 1
+            })
+        );
+        assert_eq!(
+            shortfall(demand, Room::Copied(Some(23 * GB - 1)), promised).map(|s| s.needed),
+            Some(18 * GB),
+            "one filesystem without hard links: the work and the copy, beside the promises on it"
+        );
+        let room = Room::Separate {
+            work: Some(100 * GB),
+            output: Some(11 * GB - 1),
+        };
+        assert_eq!(
+            shortfall(demand, room, promised),
+            Some(Shortfall {
+                place: Place::Output,
+                needed: 8 * GB,
+                promised: 3 * GB,
+                available: 11 * GB - 1
+            })
+        );
+    }
+
     /// A directory only this test writes, for the hard link probe.
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("fusenet-space-{}-{name}", std::process::id()));
@@ -598,18 +754,19 @@ mod tests {
     #[test]
     fn one_filesystem_with_hard_links_is_asked_for_the_work_demand_alone() {
         let demand = need(10 * GB, 8 * GB);
-        assert_eq!(shortfall(demand, Room::Linked(Some(10 * GB))), None);
-        assert_eq!(shortfall(demand, Room::Linked(Some(20 * GB))), None);
+        assert_eq!(alone(demand, Room::Linked(Some(10 * GB))), None);
+        assert_eq!(alone(demand, Room::Linked(Some(20 * GB))), None);
         assert_eq!(
-            shortfall(demand, Room::Linked(Some(10 * GB - 1))),
+            alone(demand, Room::Linked(Some(10 * GB - 1))),
             Some(Shortfall {
                 place: Place::Work,
                 needed: 10 * GB,
+                promised: 0,
                 available: 10 * GB - 1
             })
         );
         assert_eq!(
-            shortfall(demand, Room::Linked(Some(0))).map(|short| short.available),
+            alone(demand, Room::Linked(Some(0))).map(|short| short.available),
             Some(0)
         );
     }
@@ -617,22 +774,23 @@ mod tests {
     #[test]
     fn one_filesystem_without_hard_links_is_asked_for_the_work_and_the_copy() {
         let demand = need(10 * GB, 8 * GB);
-        assert_eq!(shortfall(demand, Room::Copied(Some(18 * GB))), None);
+        assert_eq!(alone(demand, Room::Copied(Some(18 * GB))), None);
         assert_eq!(
-            shortfall(demand, Room::Copied(Some(18 * GB - 1))),
+            alone(demand, Room::Copied(Some(18 * GB - 1))),
             Some(Shortfall {
                 place: Place::Work,
                 needed: 18 * GB,
+                promised: 0,
                 available: 18 * GB - 1
             })
         );
         assert_eq!(
-            shortfall(need(u64::MAX, u64::MAX), Room::Copied(Some(u64::MAX - 1)))
+            alone(need(u64::MAX, u64::MAX), Room::Copied(Some(u64::MAX - 1)))
                 .map(|short| short.needed),
             Some(u64::MAX),
             "the sum saturates"
         );
-        assert_eq!(shortfall(need(u64::MAX, 1), Room::Copied(None)), None);
+        assert_eq!(alone(need(u64::MAX, 1), Room::Copied(None)), None);
     }
 
     #[test]
@@ -642,20 +800,22 @@ mod tests {
             work: Some(work),
             output: Some(output),
         };
-        assert_eq!(shortfall(demand, room(10 * GB, 8 * GB)), None);
+        assert_eq!(alone(demand, room(10 * GB, 8 * GB)), None);
         assert_eq!(
-            shortfall(demand, room(9 * GB, 100 * GB)),
+            alone(demand, room(9 * GB, 100 * GB)),
             Some(Shortfall {
                 place: Place::Work,
                 needed: 10 * GB,
+                promised: 0,
                 available: 9 * GB
             })
         );
         assert_eq!(
-            shortfall(demand, room(100 * GB, 7 * GB)),
+            alone(demand, room(100 * GB, 7 * GB)),
             Some(Shortfall {
                 place: Place::Output,
                 needed: 8 * GB,
+                promised: 0,
                 available: 7 * GB
             })
         );
@@ -663,7 +823,7 @@ mod tests {
 
     #[test]
     fn when_both_filesystems_lack_room_the_work_directory_is_named() {
-        let short = shortfall(
+        let short = alone(
             need(10, 8),
             Room::Separate {
                 work: Some(1),
@@ -676,9 +836,9 @@ mod tests {
     #[test]
     fn a_filesystem_that_reports_nothing_is_never_refused() {
         let demand = need(u64::MAX, u64::MAX);
-        assert_eq!(shortfall(demand, Room::Linked(None)), None);
+        assert_eq!(alone(demand, Room::Linked(None)), None);
         assert_eq!(
-            shortfall(
+            alone(
                 demand,
                 Room::Separate {
                     work: None,
@@ -688,7 +848,7 @@ mod tests {
             None
         );
         assert_eq!(
-            shortfall(
+            alone(
                 demand,
                 Room::Separate {
                     work: None,
@@ -699,7 +859,7 @@ mod tests {
             Some(Place::Output)
         );
         assert_eq!(
-            shortfall(
+            alone(
                 demand,
                 Room::Separate {
                     work: Some(0),
@@ -713,15 +873,15 @@ mod tests {
 
     #[test]
     fn a_job_that_needs_nothing_always_fits() {
-        assert_eq!(shortfall(need(0, 0), Room::Linked(Some(0))), None);
-        assert_eq!(shortfall(need(0, 0), Room::Copied(Some(0))), None);
+        assert_eq!(alone(need(0, 0), Room::Linked(Some(0))), None);
+        assert_eq!(alone(need(0, 0), Room::Copied(Some(0))), None);
     }
 
     #[test]
     fn a_path_that_does_not_exist_is_measured_through_its_nearest_parent() {
         let base = scratch("missing");
         let missing = base.join("a/b/c");
-        let room = measure(&missing, &base, &base);
+        let (room, _) = measure(&missing, &base, &base);
         assert!(matches!(room, Room::Linked(Some(_))), "{room:?}");
         std::fs::remove_dir_all(&base).unwrap();
     }
@@ -729,19 +889,22 @@ mod tests {
     #[test]
     fn a_real_filesystem_refuses_an_absurd_demand_and_accepts_none() {
         let dir = scratch("absurd");
-        assert!(shortfall(need(u64::MAX, u64::MAX), measure(&dir, &dir, &dir)).is_some());
-        assert!(shortfall(need(0, 0), measure(&dir, &dir, &dir)).is_none());
+        assert!(alone(need(u64::MAX, u64::MAX), measure(&dir, &dir, &dir).0).is_some());
+        assert!(alone(need(0, 0), measure(&dir, &dir, &dir).0).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_refusal_names_the_directory_of_the_disk_that_is_short() {
         let dir = scratch("names");
+        let reservations = Arc::new(SpaceReservations::default());
         let Err(SubmitError::DiskFull {
             path,
             needed,
+            promised,
             available,
-        }) = ensure_room(
+        }) = reservations.reserve(
+            JobId::from_nzb_bytes(b"absurd"),
             need(u64::MAX, u64::MAX),
             &dir.join("w"),
             &dir.join("o"),
@@ -751,9 +914,19 @@ mod tests {
             panic!("an absurd demand fits");
         };
         assert_eq!(path, dir.join("w"));
-        assert_eq!(needed, u64::MAX);
+        assert_eq!((needed, promised), (u64::MAX, 0));
         assert!(available < u64::MAX);
-        assert!(ensure_room(need(0, 0), &dir, &dir, &dir).is_ok());
+        drop(
+            reservations
+                .reserve(
+                    JobId::from_nzb_bytes(b"nothing"),
+                    need(0, 0),
+                    &dir,
+                    &dir,
+                    &dir,
+                )
+                .unwrap(),
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -764,9 +937,12 @@ mod tests {
         let root = Path::new("/dev");
         let (a, b) = (Device::of(&temp), Device::of(root));
         if a != b {
-            assert!(matches!(measure(&temp, root, &temp), Room::Separate { .. }));
+            assert!(matches!(
+                measure(&temp, root, &temp).0,
+                Room::Separate { .. }
+            ));
         }
-        assert!(matches!(measure(&temp, &temp, &temp), Room::Linked(_)));
+        assert!(matches!(measure(&temp, &temp, &temp).0, Room::Linked(_)));
         std::fs::remove_dir_all(&temp).unwrap();
     }
 
@@ -788,7 +964,7 @@ mod tests {
         let dir = Path::new(&mount).join(format!("space-unit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let room = measure(&dir.join("work"), &dir.join("out"), &dir);
+        let (room, _) = measure(&dir.join("work"), &dir.join("out"), &dir);
         assert!(matches!(room, Room::Copied(Some(_))), "{room:?}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();

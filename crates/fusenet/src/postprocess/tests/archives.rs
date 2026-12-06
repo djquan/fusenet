@@ -67,6 +67,11 @@ fn unpacking_that_is_told_to_stop_ends_with_an_error_and_removes_only_its_own_di
     assert!(outcome.is_err(), "{outcome:?}");
     assert_untouched(&rig, &before);
     assert!(unpacking.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(
+        rig.written.unpacked_bytes(),
+        0,
+        "what it unpacked is gone, and so is its count against the job's room"
+    );
 }
 
 #[test]
@@ -85,6 +90,11 @@ fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted()
     assert_eq!(recorder.stages(), [Stage::Verify, Stage::Extract]);
     assert_eq!(done.report.extracted_files, 3);
     assert_eq!(done.report.extracted_bytes, 224_000);
+    assert_eq!(
+        rig.written.unpacked_bytes(),
+        224_000,
+        "the unpacked files take the room the job was promised for them"
+    );
     for result in &done.results {
         assert!(result.path.starts_with(extracted_dir(&rig)), "{result:?}");
         assert!(result.path.is_file());

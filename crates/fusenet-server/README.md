@@ -1005,10 +1005,10 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `Suspended` | Nothing. The dispatcher committed the row as waiting before it asked the engine to suspend, and the next pass submits the head |
 | `AllServersFailed` | Held for `servers`. Probed after 30 s, 1, 2, 5 and 10 minutes, then every 10, by `check_article` on the first segment of the largest file of the first held job. A server that answers, with a body or a `430`, releases every `servers` hold |
 | `ServersFailed` | Probe at once, with the job still `active`. No answer: held for `servers`. An answer: submit again with a strike |
-| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room and `download_free` on top, looked at on every pass and every 5 s |
+| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room beside what the engine's running jobs are promised there (`Engine::promised_at`), and `download_free` on top, looked at on every pass and every 5 s |
 | `Io` with `EIO`, `SubmitError::Io` | Held as `busy` with a strike and a warning, tried again after 30 s |
 | `SubmitError::AlreadyRunning`, `WorkDirInUse` | Held as `busy`, no strike, tried again after 30 s |
-| `SubmitError::DiskFull` | Held for `disk`, and the next head that fits is dispatched |
+| `SubmitError::DiskFull` | Held for `disk` with the job's own need (the refusal names the running jobs' promises apart, because they change as those jobs write and end), and the next head that fits is dispatched |
 | `SubmitError::OutputExists` | With no work directory for the NZB: the next free folder number is committed and the job submitted again. With one: failed, "output folder occupied" |
 | `Interrupted`, `SubmitError::EngineShutDown` | Nothing. The row stays `active` for the next start |
 | anything else | Failed with the error's kind and text |
@@ -1088,7 +1088,7 @@ flowchart LR
   pause --> rule["the rule: a Force job runs, the active job is paused in place, nothing is submitted"]
 ```
 
-A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs and `download_free` on top, so a job is not released into the pause its own files would cause. The pause is stored, so a restart keeps it and judges it by the same rule.
+A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs beside what the engine's running jobs are promised there, and `download_free` on top, so a job is not released into the pause its own files would cause, nor refused again by the engine. The pause is stored, so a restart keeps it and judges it by the same rule.
 
 ### The speed limit and `pause_int`
 

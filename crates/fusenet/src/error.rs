@@ -45,20 +45,24 @@ pub enum SubmitError {
         /// The directory.
         path: PathBuf,
     },
-    /// A disk the job needs has less free space than the job does, so it would fail part way
-    /// with a full disk. Nothing was fetched, and a work directory made for it is gone.
+    /// A disk the job needs has less free space than the job needs beside what the engine's
+    /// other jobs are promised there, so it would fail part way with a full disk. Nothing was
+    /// fetched, and a work directory made for it is gone. The job fits once the disk has
+    /// `needed` free beside what is promised then ([`Engine::promised_at`](crate::Engine::promised_at)).
     ///
     /// The figures are the NZB's sizes, which are about 2% over the decoded files, and a job
     /// that unpacks counts its archives twice.
     #[error(
-        "not enough free space on the disk that holds {}: the job needs {} and {} is free",
-        path.display(), human_size(*needed), human_size(*available)
+        "not enough free space on the disk that holds {}: the job needs {} and {} is free{}",
+        path.display(), human_size(*needed), human_size(*available), promised_to_others(*promised)
     )]
     DiskFull {
         /// The work or output directory on the disk that is short.
         path: PathBuf,
-        /// Bytes the job needs on that disk.
+        /// Bytes the job itself needs on that disk.
         needed: u64,
+        /// Bytes the engine's jobs that have not ended are still promised on that disk.
+        promised: u64,
         /// Bytes that disk has free.
         available: u64,
     },
@@ -336,6 +340,17 @@ pub enum DiscardError {
         #[source]
         source: io::Error,
     },
+}
+
+fn promised_to_others(promised: u64) -> String {
+    if promised == 0 {
+        String::new()
+    } else {
+        format!(
+            ", of which {} is promised to the jobs already running",
+            human_size(promised)
+        )
+    }
 }
 
 fn plural(count: u32, noun: &str) -> String {
@@ -687,11 +702,22 @@ mod tests {
         let error = SubmitError::DiskFull {
             path: "/work".into(),
             needed: 3 * 1024 * 1024 * 1024,
+            promised: 0,
             available: 1536,
         };
         assert_eq!(
             error.to_string(),
             "not enough free space on the disk that holds /work: the job needs 3.0 GiB and 1.5 KiB is free"
+        );
+        let beside = SubmitError::DiskFull {
+            path: "/work".into(),
+            needed: 3 * 1024 * 1024 * 1024,
+            promised: 2 * 1024 * 1024 * 1024,
+            available: 4 * 1024 * 1024 * 1024,
+        };
+        assert_eq!(
+            beside.to_string(),
+            "not enough free space on the disk that holds /work: the job needs 3.0 GiB and 4.0 GiB is free, of which 2.0 GiB is promised to the jobs already running"
         );
     }
 
@@ -956,6 +982,7 @@ mod tests {
                 SubmitError::DiskFull {
                     path: path.clone(),
                     needed: 2,
+                    promised: 0,
                     available: 1,
                 },
                 SubmitKind::DiskFull,

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fusenet_rar::{
     Archive, Entry, EntryKind, EntryPath, Format, LabelReader, OpenOptions, RarError, VolumeSource,
@@ -17,6 +18,7 @@ use crate::error::{ExtractFailure, JobError};
 use crate::fsutil::move_file;
 use crate::names::numbered;
 use crate::report::{ArchiveFormat, PackedArchive};
+use crate::space::Writes;
 
 /// Where entries are written under a temporary name until their checksum has passed. It is
 /// inside the staging directory, so a rename out of it never crosses a filesystem, and no
@@ -424,6 +426,9 @@ pub(super) struct Unpack<'a> {
     /// The paths that other files of the result have, which unpacked files must not take.
     pub(super) claims: &'a Claims,
     pub(super) observe: &'a Observe<'a>,
+    /// Counts what is unpacked while it is on the disk: a run that fails takes back its count
+    /// with its files.
+    pub(super) written: &'a Writes,
 }
 
 impl Unpack<'_> {
@@ -435,9 +440,11 @@ impl Unpack<'_> {
     /// The archive's own failures as [`JobError`]: a password that is missing or wrong, an
     /// unsupported feature, damage, and a full or failing disk.
     pub(super) fn run(&self) -> Result<Unpacked, JobError> {
-        let outcome = self.unpack_all();
+        let made = AtomicU64::new(0);
+        let outcome = self.unpack_all(&made);
         if outcome.is_err() {
             let _ = fs::remove_dir_all(self.staging);
+            self.written.removed(made.load(Ordering::Relaxed));
         }
         outcome
     }
@@ -490,7 +497,7 @@ impl Unpack<'_> {
 
     /// Lists every set before it writes a file, so that a set that cannot be unpacked fails the
     /// run first, and closes each set again before it opens the next.
-    fn unpack_all(&self) -> Result<Unpacked, JobError> {
+    fn unpack_all(&self, made: &AtomicU64) -> Result<Unpacked, JobError> {
         prepare(self.staging)?;
         let mut ordered = Vec::with_capacity(self.sets.len());
         let mut total = 0u64;
@@ -513,7 +520,11 @@ impl Unpack<'_> {
         }
 
         let meter = Meter::new(self.observe, total);
-        let written = |bytes| meter.add(bytes);
+        let written = |bytes| {
+            made.fetch_add(bytes, Ordering::Relaxed);
+            self.written.unpacked(bytes);
+            meter.add(bytes)
+        };
         let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);
         for (set, (paths, labels)) in self.sets.iter().zip(ordered) {
             let mut archive = self.open(set, paths, &labels)?;

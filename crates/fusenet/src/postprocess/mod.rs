@@ -71,6 +71,7 @@ use crate::hashing::WrittenHashes;
 use crate::ids::FileIndex;
 use crate::options::PostProcess;
 use crate::report::{PackedArchive, SkippedFile, UncoveredMissing};
+use crate::space::Writes;
 use crate::state::JobState;
 use crate::workdir::WorkDir;
 
@@ -151,6 +152,8 @@ pub(crate) struct PostInput {
     pub(crate) total_segments: u32,
     /// The sets that are being unpacked while the download runs, or have been.
     pub(crate) direct: Vec<DirectUnpack>,
+    /// Counts what unpacking writes, which takes the room the job was promised for it.
+    pub(crate) written: Arc<Writes>,
 }
 
 /// Where unpacked files are made before they are published.
@@ -297,6 +300,7 @@ pub(crate) struct PostProcessor {
     /// Where files in the PAR2 set were found damaged by the first verification.
     damaged: HashSet<usize>,
     direct: Vec<DirectUnpack>,
+    written: Arc<Writes>,
     announced: bool,
     /// The archive volumes that were unpacked, which are intermediates.
     unpacked_volumes: HashSet<usize>,
@@ -320,6 +324,7 @@ impl PostProcessor {
             par2: Par2State::Unloaded,
             damaged: HashSet::new(),
             direct: input.direct,
+            written: input.written,
             announced: false,
             unpacked_volumes: HashSet::new(),
             report: PostReport::default(),
@@ -741,6 +746,7 @@ impl PostProcessor {
                 staging: &staging,
                 claims,
                 observe,
+                written: &self.written,
             }
             .run();
             match outcome {

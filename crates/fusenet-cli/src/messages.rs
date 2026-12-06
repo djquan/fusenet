@@ -336,6 +336,7 @@ fn submit_cases(list: &mut List) {
             SubmitError::DiskFull {
                 path: work,
                 needed: 48_318_382_080,
+                promised: 0,
                 available: 12_884_901_888,
             },
         ),
@@ -344,6 +345,7 @@ fn submit_cases(list: &mut List) {
             SubmitError::DiskFull {
                 path: path.clone(),
                 needed: 1536,
+                promised: 0,
                 available: 0,
             },
         ),

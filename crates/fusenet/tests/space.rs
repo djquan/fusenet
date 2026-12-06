@@ -36,12 +36,14 @@ async fn an_nzb_larger_than_the_disk_is_refused_before_a_connection_and_leaves_n
         let SubmitError::DiskFull {
             path,
             needed,
+            promised,
             available,
         } = &refused
         else {
             panic!("{mode:?}: {refused:?}");
         };
         assert_eq!(path, &rig.scratch.work(), "{mode:?}");
+        assert_eq!(*promised, 0, "{mode:?}: no other job runs");
         assert!(*available < *needed, "{mode:?}");
         assert!(
             refused
@@ -191,11 +193,17 @@ async fn a_job_is_refused_the_room_promised_to_a_job_that_has_not_ended() {
     let SubmitError::DiskFull {
         path,
         needed,
+        promised,
         available,
     } = &refused
     else {
         panic!("{refused:?}");
     };
+    assert!(
+        promised.abs_diff(free * 3 / 5) <= free / 100,
+        "the first job's room is named apart: {promised} of {free}"
+    );
+    assert!(needed + promised > *available);
     assert_eq!(path, &rig.scratch.work());
     let own = free * 3 / 5;
     assert!(

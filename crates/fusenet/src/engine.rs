@@ -376,6 +376,16 @@ impl Engine {
         &self.inner.work_dir
     }
 
+    /// The bytes this engine's jobs that have not ended are still promised on the filesystem
+    /// that holds `path` (or the nearest directory above it that exists): the room each was
+    /// measured against at submit, less what it has downloaded and unpacked since. A job is
+    /// refused when its own need and this are more than the filesystem has free
+    /// ([`SubmitError::DiskFull`]), so a caller that holds a refused job back asks this again to
+    /// know when it would fit. Reads the filesystem's id, so it blocks briefly.
+    pub fn promised_at(&self, path: &Path) -> u64 {
+        self.inner.reservations.promised_at(path)
+    }
+
     /// Drops the record that a job which completed leaves in the work directory. Until it is
     /// dropped, submitting the same job again returns [`JobReport::finished_earlier`] with its
     /// file list instead of [`SubmitError::OutputExists`], so call it once the result of the
