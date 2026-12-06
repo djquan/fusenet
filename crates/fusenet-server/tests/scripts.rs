@@ -526,10 +526,6 @@ mod ending {
         )
         .await;
         let took = started.elapsed();
-        let pid = fs::read_to_string(&pid_file).unwrap();
-        // The sleeper outlives the script (no signal reaches a process group without a libc
-        // binding); end it so the test leaves nothing behind.
-        let _ = std::process::Command::new("kill").arg(pid.trim()).status();
         assert!(
             matches!(outcome.as_ref().unwrap().ended, Ended::TimedOut(_)),
             "{outcome:?}"
@@ -543,6 +539,156 @@ mod ending {
         assert_eq!(
             verdict.output().line,
             "Timed out after 1 s: waiting for the indexer"
+        );
+    }
+
+    /// The pid a script wrote to `file`.
+    fn pid_in(file: &Path) -> u32 {
+        fs::read_to_string(file).unwrap().trim().parse().unwrap()
+    }
+
+    /// Whether `pid` is a process that can still run: not gone, and not a zombie waiting to be
+    /// reaped.
+    fn alive(pid: u32) -> bool {
+        match fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let after_name = stat.rsplit_once(')').unwrap().1.trim_start();
+                !after_name.starts_with('Z')
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Waits up to `limit` for every pid to end, and ends what is left, so a failed test leaves
+    /// nothing behind. The pids that were still alive.
+    async fn survivors(pids: &[u32], limit: Duration) -> Vec<u32> {
+        let end = Instant::now() + limit;
+        while pids.iter().any(|pid| alive(*pid)) && Instant::now() < end {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let left: Vec<u32> = pids.iter().copied().filter(|pid| alive(*pid)).collect();
+        for pid in &left {
+            let _ = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        left
+    }
+
+    #[tokio::test]
+    async fn the_processes_a_script_leaves_at_the_timeout_are_ended() {
+        let folder = Folder::new("scripts-leftovers");
+        let pids = folder.elsewhere.join("pids");
+        // The script forks a sleeper, which forks one of its own, and hangs on both.
+        folder.script(
+            "fork.sh",
+            &format!(
+                "#!/bin/sh\necho $$ > '{pids}.script'\n\
+                 sh -c 'sleep 300 & echo $! > \"{pids}.grandchild\"; echo $$ > \"{pids}.child\"; wait' &\n\
+                 sleep 300 &\necho $! > '{pids}.sleeper'\nwait\n",
+                pids = pids.display()
+            ),
+        );
+        let outcome = run_for(
+            &folder.scripts,
+            "fork.sh",
+            &folder.elsewhere,
+            |_| None,
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(
+            matches!(outcome.as_ref().unwrap().ended, Ended::TimedOut(_)),
+            "{outcome:?}"
+        );
+        let all: Vec<u32> = ["script", "sleeper", "child", "grandchild"]
+            .iter()
+            .map(|which| pid_in(&folder.elsewhere.join(format!("pids.{which}"))))
+            .collect();
+        let left = survivors(&all, Duration::from_secs(5)).await;
+        assert_eq!(
+            left,
+            Vec::<u32>::new(),
+            "processes of the script's group are still running"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_that_ignores_term_is_killed_after_the_grace_with_what_it_started() {
+        let folder = Folder::new("scripts-ignore-term");
+        let pids = folder.elsewhere.join("pids");
+        // An ignored signal stays ignored in what the script starts, so only SIGKILL ends them.
+        folder.script(
+            "stubborn.sh",
+            &format!(
+                "#!/bin/sh\ntrap '' TERM\necho $$ > '{pids}.script'\n\
+                 sleep 300 &\necho $! > '{pids}.sleeper'\nwhile :; do sleep 1; done\n",
+                pids = pids.display()
+            ),
+        );
+        let started = Instant::now();
+        let outcome = run_for(
+            &folder.scripts,
+            "stubborn.sh",
+            &folder.elsewhere,
+            |_| None,
+            Duration::from_secs(1),
+        )
+        .await;
+        let took = started.elapsed();
+        assert!(
+            matches!(outcome.as_ref().unwrap().ended, Ended::TimedOut(_)),
+            "{outcome:?}"
+        );
+        assert!(
+            took >= Duration::from_secs(1) + script::GRACE,
+            "SIGTERM is given the grace before SIGKILL: {took:?}"
+        );
+        assert!(
+            took < Duration::from_secs(1) + script::GRACE + Duration::from_secs(5),
+            "{took:?}"
+        );
+        let all: Vec<u32> = ["script", "sleeper"]
+            .iter()
+            .map(|which| pid_in(&folder.elsewhere.join(format!("pids.{which}"))))
+            .collect();
+        let left = survivors(&all, Duration::from_secs(5)).await;
+        assert_eq!(
+            left,
+            Vec::<u32>::new(),
+            "processes of the script's group are still running"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_that_ends_by_itself_is_not_signalled_again() {
+        let folder = Folder::new("scripts-no-signal");
+        let pids = folder.elsewhere.join("pids");
+        // The sleeper is in the script's group and outlives it, but the script ended in time:
+        // what it left is not the server's to end, as in SABnzbd.
+        folder.script(
+            "leaves.sh",
+            &format!(
+                "#!/bin/sh\nsleep 5 > /dev/null 2>&1 &\necho $! > '{pids}.sleeper'\nexit 0\n",
+                pids = pids.display()
+            ),
+        );
+        let outcome = run_for(
+            &folder.scripts,
+            "leaves.sh",
+            &folder.elsewhere,
+            |_| None,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap();
+        assert_eq!(exit_code(&outcome), Some(0));
+        let sleeper = pid_in(&folder.elsewhere.join("pids.sleeper"));
+        let still = alive(sleeper);
+        let _ = survivors(&[sleeper], Duration::from_millis(1)).await;
+        assert!(
+            still,
+            "a script that ended in time is not followed by a signal to its group"
         );
     }
 
