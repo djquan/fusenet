@@ -16,6 +16,7 @@ use std::time::Duration;
 use fusenet_server::domain::LiveStage;
 use fusenet_server::domain::stats::DayCount;
 use fusenet_server::domain::{Hold, Priority};
+use fusenet_server::indexers::CachedBytes;
 use fusenet_server::http::metrics::{
     CONTENT_TYPE, DAYS, IndexerGrabs, Numbers, Queue, Stage, render, stage_of,
 };
@@ -137,6 +138,7 @@ fn numbers() -> Numbers {
         servers: Vec::new(),
         days: Vec::new(),
         indexers: Vec::new(),
+        cached: CachedBytes::default(),
     }
 }
 
@@ -322,7 +324,7 @@ mod the_text {
     use super::*;
 
     /// The metrics a scrape has, in order, and what each is.
-    const FAMILIES: [(&str, &str); 11] = [
+    const FAMILIES: [(&str, &str); 12] = [
         ("fusenet_build_info", "gauge"),
         ("fusenet_uptime_seconds", "gauge"),
         ("fusenet_queue_jobs", "gauge"),
@@ -334,6 +336,7 @@ mod the_text {
         ("fusenet_server_articles_total", "counter"),
         ("fusenet_server_day_bytes", "gauge"),
         ("fusenet_indexer_grabs_total", "counter"),
+        ("fusenet_indexer_cache_bytes", "gauge"),
     ];
 
     #[test]
@@ -381,6 +384,29 @@ mod the_text {
         assert_eq!(
             exposition(&given).value("fusenet_queue_paused", &[]),
             Some(0.0)
+        );
+    }
+
+    #[test]
+    fn the_indexer_caches_are_one_series_each_with_the_bytes_given() {
+        let mut given = numbers();
+        let found = exposition(&given);
+        assert_eq!(
+            found.label_values("fusenet_indexer_cache_bytes", "cache"),
+            ["responses", "searches"]
+        );
+        given.cached = CachedBytes {
+            responses: 8 << 20,
+            searches: 123_456,
+        };
+        let found = exposition(&given);
+        assert_eq!(
+            found.value("fusenet_indexer_cache_bytes", &[("cache", "responses")]),
+            Some(8_388_608.0)
+        );
+        assert_eq!(
+            found.value("fusenet_indexer_cache_bytes", &[("cache", "searches")]),
+            Some(123_456.0)
         );
     }
 
