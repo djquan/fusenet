@@ -29,6 +29,9 @@ FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/usr/local/bin/fusenet /usr/local/bin/fusenet
 COPY --from=build --chown=65532:65532 /out/config /config
 ENV FUSENET_CONFIG=/config/config.toml
+# glibc's malloc, as packaging/README.md ("Memory") says and the systemd unit sets too.
+ENV MALLOC_ARENA_MAX=1
+ENV MALLOC_TRIM_THRESHOLD_=131072
 USER 65532:65532
 VOLUME /config
 EXPOSE 7272

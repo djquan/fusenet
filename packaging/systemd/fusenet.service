@@ -28,6 +28,11 @@ StateDirectory=fusenet
 StateDirectoryMode=0700
 # fusenet serve keeps up to 256 connections and a job's articles open, and warns below 4096.
 LimitNOFILE=65536
+# glibc's malloc: one arena, and a fixed trim threshold, which also keeps blocks of
+# 128 KiB and more in their own mappings, so memory a burst of adds or searches used goes back to
+# the system (packaging/README.md, "Memory"). The Dockerfile and the Unraid template say the same.
+Environment=MALLOC_ARENA_MAX=1
+Environment=MALLOC_TRIM_THRESHOLD_=131072
 
 # Hardening that leaves the server whole. MemoryDenyWriteExecute and a narrower SystemCallFilter
 # are left off because post-processing scripts (M11) run as children of the server and inherit them.

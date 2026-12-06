@@ -184,7 +184,7 @@ volumes:
   fusenet-config:
 ```
 
-- The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`.
+- The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`. It sets `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072`, which keep the server's memory near its idle size after a burst of adds or searches ([packaging](packaging/README.md#memory)).
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
 - A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
 - `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
@@ -208,7 +208,7 @@ sudo systemctl enable --now fusenet
 journalctl -u fusenet | grep -A1 'first run'      # the address and the setup token
 ```
 
-The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536` and `ProtectSystem=strict`. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
+The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536`, `ProtectSystem=strict` and the image's two malloc variables. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
 
 ### Behind a reverse proxy
 

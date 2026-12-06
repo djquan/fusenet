@@ -23,6 +23,7 @@ import json
 import os
 import platform
 import random
+import re
 import shutil
 import socket
 import sqlite3
@@ -1191,6 +1192,25 @@ class Nzbget:
 SERVE_KEY = "be4c4be4c4be4c4be4c4be4c4be4c4be"
 
 
+def package_env():
+    """The glibc malloc settings the packages give `fusenet serve`, which every server the bench
+    starts runs with: the `MALLOC_*` variables of the systemd unit, the Dockerfile and the Unraid
+    template, which must agree, or the bench would measure a server that no package runs."""
+    def found(name, pattern):
+        return dict(re.findall(pattern, (REPO / name).read_text(), re.M))
+    sources = {
+        "packaging/systemd/fusenet.service": found("packaging/systemd/fusenet.service",
+                                                   r"^Environment=(MALLOC_\w+)=(\S+)$"),
+        "Dockerfile": found("Dockerfile", r"^ENV (MALLOC_\w+)=(\S+)$"),
+        "packaging/unraid/fusenet.xml": found("packaging/unraid/fusenet.xml",
+                                              r'<Config [^>]*Target="(MALLOC_\w+)"[^>]*>([^<]*)<'),
+    }
+    first = next(iter(sources.values()))
+    if not first or any(env != first for env in sources.values()):
+        raise RunFailed(f"the packages disagree on the malloc settings: {sources}")
+    return first
+
+
 def child_of(pid):
     """The one child process of `pid` (the program GNU time runs), or None."""
     for task in os.listdir(f"/proc/{pid}/task"):
@@ -1246,7 +1266,7 @@ class Serve:
         self.stderr = tempfile.TemporaryFile()
         self.process = subprocess.Popen(
             [*(probe or []), str(self.binary), "serve", "--config", str(self.config)],
-            stdout=self.stderr, stderr=subprocess.STDOUT)
+            stdout=self.stderr, stderr=subprocess.STDOUT, env=dict(os.environ, **package_env()))
         wait_until("fusenet serve", lambda: self.get("/ping") == 200, 60, self.process,
                    self.stderr, every=0.05)
         self.pid = child_of(self.process.pid) if probe else self.process.pid
@@ -1280,8 +1300,8 @@ class FusenetServe:
     """`fusenet serve` driven through its SABnzbd API exactly as `Sabnzbd` drives SABnzbd: a
     fresh config per run with one server, `addlocalfile` of the NZB (its folder is the one
     `local_roots` entry), and `history&nzo_ids=` until the job is Completed or Failed. The wall
-    time starts and ends at the same API events as SABnzbd's and holds the `Moving` step's
-    fsync. Stopped with SIGTERM."""
+    time starts and ends at the same API events as SABnzbd's and holds the `Moving` step.
+    Stopped with SIGTERM."""
 
     name = "fusenet-serve"
     http_port = 17272

@@ -44,7 +44,7 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 ## Unraid
 
-[`unraid/fusenet.xml`](unraid/fusenet.xml) is a Community Applications style template (`<Container version="2">`) with the WebUI port 7272, `/config` at `/mnt/user/appdata/fusenet`, `/downloads` at `/mnt/user/downloads`, and `ExtraParams` of `--user 99:100 --ulimit nofile=65536:65536 --restart=on-failure --stop-timeout=30`. The plan says the template uses the Docker image unchanged, and it does. It sets no environment variable.
+[`unraid/fusenet.xml`](unraid/fusenet.xml) is a Community Applications style template (`<Container version="2">`) with the WebUI port 7272, `/config` at `/mnt/user/appdata/fusenet`, `/downloads` at `/mnt/user/downloads`, and `ExtraParams` of `--user 99:100 --ulimit nofile=65536:65536 --restart=on-failure --stop-timeout=30`. The plan says the template uses the Docker image unchanged, and it does. Its two variables, `MALLOC_ARENA_MAX` and `MALLOC_TRIM_THRESHOLD_`, are shown under the advanced view with the values the image sets anyway ([Memory](#memory)).
 
 - **`--user 99:100`** is `nobody:users`, who owns Unraid's shares and what the other containers write, so Sonarr and Radarr can import what fusenet finishes and the appdata folder needs no `chown`. The image's own user (65532) would own files that nothing else on the server can change.
 - **No console.** The image has no shell, so the container's Console button has nothing to run. `docker exec -i fusenet fusenet auth set-password` runs a command with no shell, with the password on standard input.
@@ -71,9 +71,31 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 Left out on purpose: `MemoryDenyWriteExecute` and a narrower `SystemCallFilter`, because the post-processing scripts of a later milestone run as children of the server and inherit both. `ProcSubset=pid` is out too, because it hides `/proc/sys`, which the Host check reads. `systemd-analyze security` rates the unit 1.7 OK (offline; the remaining exposure is the network, which a downloader needs).
 
-`systemd/test-unit.sh` (as root, with the binaries built) runs the unit's 27 settings from the file as a transient service with a dynamic user, and shows: the first run on an empty state directory (config mode 0600, directory 0700, no open-file warning), a SIGTERM that logs `stopped`, a start on a config that names a news server, a 3 MB post that downloads and completes with the news server's SHA-256, a SIGHUP that reloads, and a stop. It changes nothing that it does not remove: a directory under `/opt` and the state directory. It ran green on this machine (systemd 259). It does not test the `User=fusenet` line (a dynamic user stands in), the `ExecStart` path, or `sysusers.conf`; `systemd-analyze verify` accepts the file.
+`systemd/test-unit.sh` (as root, with the binaries built) runs the unit's 29 settings from the file as a transient service with a dynamic user, and shows: the first run on an empty state directory (config mode 0600, directory 0700, no open-file warning), a SIGTERM that logs `stopped`, a start on a config that names a news server, a 3 MB post that downloads and completes with the news server's SHA-256, a SIGHUP that reloads, and a stop. It changes nothing that it does not remove: a directory under `/opt` and the state directory. It ran green on this machine (systemd 259). It does not test the `User=fusenet` line (a dynamic user stands in), the `ExecStart` path, or `sysusers.conf`; `systemd-analyze verify` accepts the file.
 
 To listen on a port under 1024, such as 443 for the built-in HTTPS, a drop-in adds `AmbientCapabilities=CAP_NET_BIND_SERVICE` and `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`.
+
+## Memory
+
+All three packages run `fusenet serve` with two settings of glibc's malloc. The Dockerfile sets them with `ENV`, the systemd unit with `Environment=`, and the Unraid template shows the same two as variables. A server started by hand (`fusenet serve` in a terminal) runs without them unless you export them.
+
+| Variable | Value | What it does |
+| --- | --- | --- |
+| `MALLOC_ARENA_MAX` | `1` | One malloc arena for every thread. Without it, glibc gives the busy threads up to eight per core, and each one keeps the memory it was given after the program frees it |
+| `MALLOC_TRIM_THRESHOLD_` | `131072` | Free memory at the top of an arena above 128 KiB goes back to the system. Setting it also stops glibc from raising its mmap threshold as the program runs, so a block of 128 KiB or more (an indexer's page, a queue read) gets its own mapping and is unmapped when freed |
+
+**Why.** The plan's budgets ([web server plan](../docs/web-server/plan.md#performance-and-footprint-budgets)) allow 1,000 waiting jobs at most 5 MB over an idle server, and a season-search burst at most 20 MB. With glibc's defaults they measured +8.3 MB and +27.4 MB. heaptrack put the live heap at about 4 MB at the 1,000-job point: the rest was memory the program had freed and glibc kept in its arenas. The program cannot set these itself without `unsafe` (`mallopt`), which the workspace denies, so the operator chose environment variables in the packages on 2026-12-06.
+
+**How the values were chosen.** `bench/run.py`'s `serve-idle` and `api --api-parts burst` sections on the Framework 13, 3 rounds each, the arena count varied with the trim threshold at 128 KiB (glibc's default mmap threshold, which it then keeps):
+
+| `MALLOC_ARENA_MAX` | 1,000 waiting jobs over idle (budget 5 MB) | season burst over idle (budget 20 MB) |
+| --- | --- | --- |
+| glibc's defaults (no variables), 5 rounds | +8.3 MB (7.8 to 10.0) | +27.4 MB (25.2 to 29.4) |
+| 1 | +4.0 MB (3.9 to 4.2) | +14.8 MB (14.8 to 15.5) |
+| 2 | +4.2 MB (4.1 to 4.5) | +17.0 MB (16.5 to 17.4) |
+| 4 | +4.5 MB (4.5 to 4.8) | +20.8 MB (19.0 to 21.1) |
+
+Two arenas passed in these 3 rounds, but in the 5 rounds of the budget run one of them measured +5.05 MB, over the budget, whose verdict takes the worst run. One arena keeps the most room on both; the engine's threads then share its lock, and what that costs a download is the CPU row of the budget table, measured with this setting. The idle server is 15.4 MB in each. The bench runs every `fusenet serve` with these variables, read from the three files, and stops when the files disagree, so its numbers are the packages' ([benchmarks](../docs/benchmarks.md)). What they cost a download is in the benchmarks' budget table.
 
 ## Decisions the plan left open
 
