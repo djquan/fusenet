@@ -246,3 +246,48 @@ fn caps_as_served(caps: &fusenet_newznab::Caps) -> fusenet_newznab::Caps {
     served.problems.clear();
     served
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The caches are bounded in bytes of memory (HP16), so what a release counts covers the heap
+    /// it holds: the item itself, the buffer of each string, and the attribute pairs.
+    #[test]
+    fn a_releases_count_covers_the_memory_it_holds() {
+        let item = Item {
+            title: "Show.S01E01.1080p.WEB.h264-GRP".to_owned(),
+            guid: "g".repeat(40),
+            description: Some("d".repeat(2000)),
+            poster: Some("poster@example.com".to_owned()),
+            group: Some("alt.binaries.example".to_owned()),
+            categories: vec![5000, 5040],
+            attrs: (0..12)
+                .map(|n| (format!("attr{n}"), "v".repeat(10)))
+                .collect(),
+            ..Item::default()
+        };
+        let strings: usize = [&item.title, &item.guid]
+            .into_iter()
+            .chain(
+                [&item.description, &item.poster, &item.group]
+                    .into_iter()
+                    .flatten(),
+            )
+            .map(String::capacity)
+            .sum();
+        let attrs = item.attrs.capacity() * size_of::<(String, String)>()
+            + item
+                .attrs
+                .iter()
+                .map(|(name, value)| name.capacity() + value.capacity())
+                .sum::<usize>();
+        let held =
+            size_of::<Item>() + strings + attrs + item.categories.capacity() * size_of::<u32>();
+        assert!(
+            item_bytes(&item) >= held,
+            "counted {} for {held} bytes held",
+            item_bytes(&item)
+        );
+    }
+}
