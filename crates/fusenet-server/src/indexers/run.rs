@@ -33,6 +33,9 @@ pub(super) struct Runtime {
     pub queries: Counter,
     pub grabs: Counter,
     pub caps: Option<Arc<CapsEntry>>,
+    /// Held while a page is asked of the indexer, read and cached: one at a time (HP16).
+    /// tokio's mutex is fair, so the searches waiting for it are served in turn.
+    pub page_slot: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// An indexer's settings and its key.

@@ -117,6 +117,14 @@ impl Indexers {
         if let Some(page) = lock(&self.inner.pages).get(&cache_key, now) {
             return Ok(page);
         }
+        let slot = self.with(view.id(), |runtime| Arc::clone(&runtime.page_slot));
+        let _one_page = slot.lock().await;
+        // The search ahead in line may have fetched this very page, or failed and set a backoff.
+        let now = self.now().secs();
+        if let Some(page) = lock(&self.inner.pages).get(&cache_key, now) {
+            return Ok(page);
+        }
+        self.blocked(view)?;
         self.reserve(view, Counted::Query)?;
         let url = upstream::url(
             view.cfg.url.as_str(),
