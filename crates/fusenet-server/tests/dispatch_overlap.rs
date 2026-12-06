@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use dispatch_kit::*;
 use fusenet::Tuning;
+use fusenet_server::dispatch::Timing;
 use fusenet_server::domain::{Hold, JobRow, LiveStage, Phase, PostStep, QueueState, ScriptName};
 use fusenet_testserver::{ArticleSource, Faults};
 
@@ -131,6 +132,8 @@ fn big_delivered(rig: &Rig, n: u32) {
     );
 }
 
+/// The dispatcher's timed looks are ten minutes apart here, so only the engine's own word that
+/// the first job's download is over can bring the second job in while the first post-processes.
 #[tokio::test]
 async fn the_next_job_is_submitted_while_the_last_fetches_its_recovery_volumes() {
     let source = repair_and_big();
@@ -138,6 +141,10 @@ async fn the_next_job_is_submitted_while_the_last_fetches_its_recovery_volumes()
         source: Some(source.clone()),
         faults: faults(&source, true, None),
         tuning: patient(),
+        timing: Timing {
+            disk_recheck: Duration::from_secs(600),
+            ..Timing::quick()
+        },
         ..Setup::new(&[])
     })
     .await;
