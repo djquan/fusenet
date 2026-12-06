@@ -1,0 +1,96 @@
+---
+title: "Job N post-processes while job N+1 downloads"
+---
+stateDiagram-v2
+  direction LR
+  state "Legend" as legend {
+    lg0: download
+    lg1: lent
+    lg2: post
+  }
+  class lg0 blue
+  class lg1 orange
+  class lg2 purple
+  state "At the same time" as all {
+    state "Job N" as r0 {
+      s0: Not submitted
+      s1: Waiting to post-process
+      s2: Waiting for a turn
+      s3: Post-processing
+      s4: Stopping
+      s5: Downloading
+      s6: Ended
+      s7: Waiting for a recovery turn
+      s8: Fetching recovery volumes
+      s9: Yielded, connections closed
+      s10: Yielding: articles in flight finish
+      [*] --> s0
+      s0 --> s1: submitted with nothing left to fetch [unless Downloading or Waiting for a turn]
+      s0 --> s2: the dispatcher submits it [unless Downloading or Waiting for a turn]
+      s1 --> s3: it takes the post gate [unless Fetching recovery volumes or Post-processing or Waiting for a recovery turn]
+      s1 --> s4: cancelled, suspended or failed
+      s2 --> s4: cancelled, suspended or failed
+      s2 --> s5: the gate grants it [unless Fetching recovery volumes or Waiting for a recovery turn]
+      s3 --> s6: it publishes
+      s3 --> s7: it needs recovery volumes [unless Yielded, connections closed]
+      s3 --> s4: cancelled, suspended or failed
+      s4 --> s6: its task ends
+      s5 --> s1: every article is in
+      s5 --> s4: cancelled, suspended or failed
+      s7 --> s4: cancelled, suspended or failed
+      s7 --> s8: it gets a recovery turn [unless Downloading or Yielding: articles in flight finish]
+      s2 --> s9: granted while told to yield: it yields [when Stopping or Waiting for a recovery turn]
+      s8 --> s4: cancelled, suspended or failed
+      s8 --> s3: the volumes are in
+      s9 --> s4: cancelled, suspended or failed
+      s5 --> s10: a recovery request makes it yield [when Ended or Stopping or Waiting for a recovery turn]
+      s10 --> s4: cancelled, suspended or failed
+      s10 --> s9: its connections are closed and the slot is lent [unless Ended]
+      s9 --> s5: the slot comes back [unless Fetching recovery volumes or Waiting for a recovery turn]
+      s10 --> s5: the recovery request is gone, so it keeps the slot [when Ended]
+    }
+    --
+    state "Job N+1" as r1 {
+      s11: Not submitted
+      s12: Waiting to post-process
+      s13: Waiting for a turn
+      s14: Post-processing
+      s15: Stopping
+      s16: Downloading
+      s17: Ended
+      s18: Waiting for a recovery turn
+      s19: Fetching recovery volumes
+      s20: Yielded, connections closed
+      s21: Yielding: articles in flight finish
+      [*] --> s11
+      s11 --> s12: submitted with nothing left to fetch [unless Downloading or Waiting for a turn]
+      s11 --> s13: the dispatcher submits it [unless Downloading or Waiting for a turn]
+      s12 --> s14: it takes the post gate [unless Fetching recovery volumes or Post-processing or Waiting for a recovery turn]
+      s12 --> s15: cancelled, suspended or failed
+      s13 --> s15: cancelled, suspended or failed
+      s13 --> s16: the gate grants it [unless Fetching recovery volumes or Waiting for a recovery turn]
+      s14 --> s17: it publishes
+      s14 --> s18: it needs recovery volumes [unless Yielded, connections closed]
+      s14 --> s15: cancelled, suspended or failed
+      s15 --> s17: its task ends
+      s16 --> s12: every article is in
+      s16 --> s15: cancelled, suspended or failed
+      s18 --> s15: cancelled, suspended or failed
+      s18 --> s19: it gets a recovery turn [unless Downloading or Yielding: articles in flight finish]
+      s13 --> s20: granted while told to yield: it yields [when Stopping or Waiting for a recovery turn]
+      s19 --> s15: cancelled, suspended or failed
+      s19 --> s14: the volumes are in
+      s20 --> s15: cancelled, suspended or failed
+      s16 --> s21: a recovery request makes it yield [when Ended or Stopping or Waiting for a recovery turn]
+      s21 --> s15: cancelled, suspended or failed
+      s21 --> s20: its connections are closed and the slot is lent [unless Ended]
+      s20 --> s16: the slot comes back [unless Fetching recovery volumes or Waiting for a recovery turn]
+      s21 --> s16: the recovery request is gone, so it keeps the slot [when Ended]
+    }
+  }
+  class s3 purple
+  class s5 blue
+  class s7 purple
+  class s8 blue
+  class s9 orange
+  class s10 blue

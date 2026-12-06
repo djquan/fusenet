@@ -1778,25 +1778,36 @@ Not in phase 1: a server `name` in the engine. The server maps `server_bytes` po
 SABnzbd downloads job N+1 while it repairs and unpacks job N. Freeing the slot when the download ends breaks two invariants: job N's connections stay open until post-processing ends, and post-processing may need recovery volumes, which need connections while job N+1 holds the slot ([engine-survey §3.15](research/engine-survey.md)).
 
 ```rust
+// crates/fusenet/src/gate.rs
 /// Replaces the `turn` semaphore. One holder downloads; waiters are ordered by class, then FIFO.
-pub(crate) struct DownloadGate { state: Mutex<GateState>, changed: Notify }
+pub(crate) struct DownloadGate { state: Mutex<GateState> }
 struct GateState {
-    holder: Option<(JobId, HolderState, mpsc::Sender<Inbound>)>,
-    waiters: VecDeque<(JobId, Class, oneshot::Sender<GatePermit>)>,
+    holder: Option<(Entry, HolderState)>,
+    /// The recovery job the yielded holder lent the slot to.
+    borrower: Option<Entry>,
+    waiters: VecDeque<Entry>,
 }
-enum HolderState { Downloading, Yielded } // a yielded holder cannot be resumed by a user resume
+struct Entry { seat: u64, class: Class, turn: watch::Sender<Turn> }
+/// A yielded holder cannot be resumed by a user resume: only the gate's give-back reopens it.
+enum HolderState { Downloading, Yielding, Yielded }
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Class { Recovery, Fresh } // recovery fetches go first
+/// What the gate tells one job. The job acts on the latest value wherever it waits.
+pub(crate) enum Turn { Wait, Go, Yield }
+/// A job's place at the gate, from its request until it is dropped, which leaves the gate
+/// whatever the job held there or waited for.
+pub(crate) struct Seat { gate: Arc<DownloadGate>, id: u64, turn: watch::Receiver<Turn> }
 
-/// One job post-processes at a time.
-pub(crate) struct PostGate(Semaphore);
-/// Free space promised to every job that has not published yet.
-pub(crate) struct SpaceReservations(Mutex<HashMap<JobId, u64>>);
+/// One job post-processes at a time: a `Semaphore` of one permit, in the engine.
+/// Free space promised to every job that has not ended: its demand less what it has written.
+pub(crate) struct SpaceReservations(Mutex<HashMap<JobId, Promise>>);
 ```
 
-Flow: download done, close connections, release `DownloadGate`, take `PostGate`, post-process. A job that needs recovery volumes waits as `Class::Recovery`; the gate tells the holder to yield (pause, close connections, keep writers), lends the slot, and gives it back. A job with nothing left to fetch skips the download gate. `ensure_room` checks free space minus every reservation.
+Flow: download done, close connections, release `DownloadGate`, take `PostGate`, post-process. A job that needs recovery volumes waits as `Class::Recovery`; the gate tells the holder to yield (it hands out no article, lets the ones in flight finish, closes its connections, keeps its writers, shows `Queued`, and calls `yielded`), lends the slot, and gives it back when the borrower leaves. A holder told to yield while it has no connection (granted while a recovery request waits, or given the slot back and told to yield again before it reopened) yields at once. A job with nothing left to fetch skips the download gate. `ensure_room` checks free space minus every reservation, and the check and the new promise are one step under the reservations' lock.
 
 Entry criteria ([E-F15](reviews/engine-state.md)): a TLA+ model of the gate, checked with the **statechart** skill, that includes user pause and resume, suspend, cancel and shutdown of both holder and borrower, and the dispatcher's submit, and shows no deadlock, no starvation of a recovery fetch, and no state where a yielded holder and a borrower both hold connections.
+
+**The model checks** ([models/gate](models/gate/README.md), 2026-12-06, TLC 2.19). `DownloadGate.tla` models three jobs that are submitted in any order, with or without anything to fetch, through the caller's pause and resume, suspend, cancel, a failure and the engine's shutdown in every state. With one recovery round and one pause a job, 113,716 distinct states at depth 24; with two of each, 1,068,584 states at depth 39. Every invariant holds (`OneJobConnected`: no two jobs hold connections at once; `ConnectedOnlyWithTheSlot`: a yielded holder holds none, whatever the user resumes; the slot is never left with an ended job; one post at a time), there is no deadlock, a recovery request is never starved even when the user never resumes a paused holder, and, when a pause is lifted sooner or later, a yielded holder gets its slot back and every job ends. TLC's first run found a counterexample of 14 steps: a holder given the slot back and told to yield again before it heard of the give-back waited for ever, because only a downloading job listened for a yield. The fix is the "yields at once" rule above: a job reads the latest `Turn` wherever it waits.
 
 Server invariants that change: the restart path may find two `active` rows and resubmits the one with nothing left to fetch first; `ppslots` can be 1 while a job downloads; the live snapshot has a download stage and a post stage at once; the dispatcher may submit the next job while the previous one post-processes.
 
