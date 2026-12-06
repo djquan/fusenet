@@ -50,11 +50,12 @@ The sections run in this order. Before each one the suite waits until the one-mi
 6. **memory.** 5 GB and 50 GB synthetic posts at 50 connections, unthrottled, 5 rounds: peak RSS, and the level over the second half of the run.
 7. **posts.** Builds the RAR and PAR2 posts of the comparison into `--data`, only when they are absent or their recipe or the rar and par2 versions changed (`data/manifest.json` records what each was built from).
 8. **compare.** Every scenario against every installed downloader, 20 connections, one discarded warmup round in which each downloader runs once (the first also fills the server's cache), then 5 rounds that rotate which downloader goes first. Each run starts after an untimed `sync`, so the output the run before left in the page cache is not written back on this run's time. Every output file is checked by SHA-256, and the articles the server was asked for are counted. A downloader whose warmup run fails is left out of that scenario, with the reason in the results.
-9. **api.** `fusenet serve`'s SABnzbd and Newznab APIs under an app's load, in three parts:
+9. **overlap.** The missing post queued twice at once through `fusenet serve`'s SABnzbd API: `addlocalfile` of two NZBs that differ only in a comment, so each job downloads the whole post, then repairs and unpacks it. The server paces each session to `--overlap-slow` bytes a second (default 25 MB/s, so 20 sessions carry 500 MB/s and a download takes about as long as a repair). `fusenet-serve` and, with `--base-rev`, `fusenet-serve-base`, one discarded warmup round each, then 5 rounds that rotate which goes first. The wall time runs from the first add to the second job Completed, and the first job's end is kept too; both jobs' output is checked by SHA-256. Since M13 the second job downloads while the first repairs; before, it waited for the first to end.
+10. **api.** `fusenet serve`'s SABnzbd and Newznab APIs under an app's load, in three parts:
    - **poll**: fusenet serve, SABnzbd and NZBGet each hold 1,000 jobs waiting in a paused queue and 10,000 history rows, then take Sonarr's poll (`mode=queue&start=0&limit=0` and `mode=history&start=0&limit=60&cat=tv`; NZBGet's `listgroups` and `history`) every 50 ms, 1,000 polls or 120 s a round, on one kept-alive connection, 5 rounds rotating which goes first. The history is one real job of a 2 MB post copied in each program's own store while it is stopped (fusenet's `job` table, SABnzbd's `history1.db`); NZBGet has no store the harness can copy into, so its 9,999 are NZBs of one article added paused and deleted through its API, with `FlushQueue=no` and `DupeCheck=no` while it loads. Latency runs from sending a request to having read its whole answer; CPU is the program's process tree's over the polls less its idle rate over the 10 s before.
    - **search**: one aggregate search at a time (`/api?t=tvsearch&cat=5000&q=...`) over five fake indexers of 100 releases each that answer 20, 40, 60, 80 and 100 ms late, 20 searches a round, each with a text no search before used (so neither cache answers it), timed beside the same search sent straight to the slowest indexer just before. Transient RSS is VmHWM after the search less VmRSS before it, with the peak reset (`clear_refs` 5) in between.
    - **burst**: a season search: 20 searches at once over eight fake indexers whose pages are 316 KB (100 releases with 2 KB descriptions), answering 50 ms late, on a fresh server each round that has read the indexers' caps and nothing else. RSS is the peak during the burst less the RSS before it; the caches are read from `fusenet_indexer_cache_bytes` in `/metrics` after it.
-10. **serve-idle.** A fresh `fusenet serve` each round with five fake indexers, a news server and one client on the Queue page's live stream (`/native/v1/events`, by key): its CPU and RSS over 60 s alone, then over 60 s more with 1,000 jobs added (`addlocalfile`, 100 articles each) to a paused queue. 5 rounds.
+11. **serve-idle.** A fresh `fusenet serve` each round with five fake indexers, a news server and one client on the Queue page's live stream (`/native/v1/events`, by key): its CPU and RSS over 60 s alone, then over 60 s more with 1,000 jobs added (`addlocalfile`, 100 articles each) to a paused queue. 5 rounds.
 
 The scenarios, built with the resolved rar and par2:
 
@@ -88,6 +89,25 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - `--slow N` paces each server session to `N` bytes per second, so 20 connections carry 20 times that: the way the unpacking-while-downloading numbers in the history were taken.
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
+
+## Two queued posts: post-processing overlaps the next download (M13, 2026-12-06)
+
+`suite --only posts overlap --base-rev 8c7781a` on `web-m13` at `330fae6` (the bench harness's overlap section uncommitted then, which is in no binary), against `fusenet-serve-base` built from main at `8c7781a`. Full results: `~/fusenet-bench/results/m13-overlap.json` on fw13, with `m13-overlap.log` and `m13-overlap-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
+
+The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone) queued twice at once through `addlocalfile`, each of 20 sessions paced to 25 MB/s, one warmup round a side, then 5 interleaved rounds that rotate which build goes first. Both jobs' output checked by SHA-256 in all 12 runs.
+
+**Conditions.** `powerprofilesctl launch -p performance` (governor and EPP performance, boost on, 5.16 GHz highest); the clocks held. On AC through the 60 W port, the battery between 55 and 60 %. The load did not settle under 1.0 in 900 s, because other sessions' test runs shared the machine: it was 3.3 to 5.8 before the measured runs. The builds were interleaved, so both met the same load.
+
+| | both done s | first done s | CPU s | peak RSS MB | runs | output |
+|---|---|---|---|---|---|---|
+| fusenet-serve (M13) | **110.6** (108.8 to 111.9) | 67.1 (65.3 to 68.4) | 320 (307 to 329) | 37 (37 to 38) | 5 | ok |
+| fusenet-serve-base (main) | 129.8 (127.9 to 130.0) | 64.9 (63.1 to 65.2) | 318 (315 to 327) | 35 (35 to 36) | 5 | ok |
+
+**Verdict: the two posts finish 19.2 s (15 %) sooner, ranges apart.** Each job downloads for 45 s and post-processes for 16 to 21 s (the history's `download_time` and `postproc_time`). Main runs the two one after the other: 2 x (45 + 18) s and the steps between, 130 s. With M13 the second job downloads while the first repairs and unpacks, so the first job's post-processing leaves the critical path: 45 + 45 + 18 s, 111 s. The saving is the first job's post-processing time, the most the overlap can save when a download lasts longer than a post (inferred from the stage times; with a post longer than the download it would be the download instead).
+
+- **What limits it:** the second download, 45 s at the paced rate. Unpaced, the download of this post takes about 3 s and the overlap could save at most that (inferred).
+- **The first job ends 2.2 s later** (ranges apart): its repair and unpack share the CPU and the disk with the second job's download. CPU in all is the same (ranges overlap), and peak RSS is 2 MB higher with two jobs in the engine at once.
+- The same 29,406 articles were asked for in every run of both builds: the overlap fetches nothing twice.
 
 ## fusenet serve against the plan's budgets, after the operator's two calls (M12, 2026-12-06)
 

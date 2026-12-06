@@ -45,8 +45,8 @@ PART_SIZE = 716_800
 SAMPLE_EVERY = 0.2
 GNU_TIME = Path("/usr/bin/time")
 CRITERION_BENCHES = ("decode", "body", "gf", "verify", "repair", "unpack5", "download")
-SECTIONS = ("binary", "criterion", "pipeline", "cpu", "memory", "posts", "compare", "api",
-            "serve-idle")
+SECTIONS = ("binary", "criterion", "pipeline", "cpu", "memory", "posts", "compare", "overlap",
+            "api", "serve-idle")
 
 
 class RunFailed(Exception):
@@ -1462,6 +1462,140 @@ def compare_run(args, kit, server, expected, scenario_name, name, round_number):
 
 
 # ---------------------------------------------------------------------------------------------
+# Section: two queued posts through fusenet serve, whose post-processing overlaps the next
+# download from M13
+
+OVERLAP_SCENARIO = "missing"
+
+
+def section_overlap(args, kit, results, section):
+    """The missing post queued twice at once through fusenet serve's SABnzbd API, as two NZBs that
+    differ only in a comment: each job downloads, then repairs and unpacks. The wall time runs
+    from the first `addlocalfile` to the second job Completed. fusenet-serve-base (with
+    `--base-rev`) runs the same, interleaved; before M13 it downloads the second job only once
+    the first has ended. The server paces each session to `--overlap-slow` bytes a second, so
+    the download takes about as long as the repair, as on a fast line."""
+    data, scratch = Path(args.data), Path(args.scratch)
+    scenario = SCENARIOS[OVERLAP_SCENARIO]
+    post = data / f"post-{scenario['post']}"
+    if not (post / "post.par2").is_file():
+        reason = f"no {post}; run the posts section"
+        log(f"skipping overlap: {reason}")
+        section.setdefault("skipped", {})["overlap"] = reason
+        return
+    names = [name for name in ("fusenet-serve", "fusenet-serve-base")
+             if not DOWNLOADERS[name].missing(kit)]
+    expected = read_expected(data / f"{scenario['post']}.sha256")
+    server = Server(kit.serve, scratch / "server-overlap", dir=post, threads=args.server_threads,
+                    cache=True, missing_percent=scenario["missing_percent"],
+                    slow=args.overlap_slow)
+    folder = fresh(scratch / "overlap-nzbs")
+    text = server.nzb.read_text()
+    nzbs = []
+    for tag in ("first", "second"):
+        nzb = folder / f"queued-{tag}.nzb"
+        nzb.write_text(f"{text}\n<!-- {tag} -->\n")
+        nzbs.append(nzb)
+    try:
+        order = list(names)
+        for round_number in range(-args.warmup, args.rounds):
+            for name in order:
+                check_clocks(section)
+                section["runs"].append(overlap_run(args, kit, server, expected, nzbs, name,
+                                                   round_number))
+                results.save()
+            order = order[1:] + order[:1]
+    finally:
+        server.stop()
+    print(markdown_overlap(section["runs"]))
+
+
+def overlap_run(args, kit, server, expected, nzbs, name, round_number):
+    run_dir = fresh(Path(args.scratch) / "run")
+    os.sync()
+    load = load_average()[0]
+    before = server.counters()
+    log("overlap", name, "round", round_number, "load", f"{load:.1f}")
+    row = {"downloader": name, "round": round_number, "warmup": round_number < 0,
+           "slow_bytes_per_s_per_connection": args.overlap_slow,
+           "connections": args.connections, "started": now(), "load_before": load,
+           "power": power()}
+    serve = Serve(DOWNLOADERS[name].pick(kit), run_dir / "serve", FusenetServe.http_port,
+                  news_port=server.port, connections=args.connections,
+                  local_roots=[nzbs[0].parent])
+    try:
+        serve.start()
+        try:
+            idle_cpu = tree_usage(serve.process.pid)[1]
+            started = time.monotonic()
+            ids = [serve.api(mode="addlocalfile", name=str(nzb))["nzo_ids"][0] for nzb in nzbs]
+            ended = {}
+
+            def finished():
+                history = serve.api(mode="history", nzo_ids=",".join(ids))["history"]
+                for slot in history["slots"]:
+                    if slot["status"] in ("Completed", "Failed") and slot["nzo_id"] not in ended:
+                        ended[slot["nzo_id"]] = (time.monotonic() - started, slot)
+                return len(ended) == len(ids) or None
+
+            wait_until("both jobs to finish", finished, 7200, serve.process, serve.stderr,
+                       every=HISTORY_POLL_EVERY)
+            wall = time.monotonic() - started
+        finally:
+            total_cpu, peak_mb = serve.stop()
+        after = server.counters()
+        ends = [ended[nzo][0] for nzo in ids]
+        slots = [ended[nzo][1] for nzo in ids]
+        wrong = []
+        for number, slot in enumerate(slots, 1):
+            if slot["status"] != "Completed":
+                wrong.append(f"job {number}: {slot['status']} {slot.get('fail_message')}")
+                continue
+            errors, _ = check_output(slot["storage"], expected)
+            wrong += [f"job {number}: {error}" for error in errors]
+        row.update(wall=wall, first_end=ends[0], second_end=ends[1], cpu=total_cpu - idle_cpu,
+                   peak_rss_mb=peak_mb, output_errors=wrong,
+                   failed="; ".join(wrong) if wrong else None,
+                   articles_asked=after["bodies"] - before.get("bodies", 0),
+                   stages=[{"download": slot.get("download_time"),
+                            "postproc": slot.get("postproc_time")} for slot in slots])
+    except (RunFailed, OSError, http.client.HTTPException, KeyError, ValueError) as error:
+        row.update(failed=f"{type(error).__name__}: {error}", output_errors=["not checked"])
+    row["load_after"] = load_average()[0]
+    log(json.dumps(row))
+    shutil.rmtree(run_dir, ignore_errors=True)
+    return row
+
+
+def markdown_overlap(runs):
+    runs = measured(runs)
+    if not runs:
+        return ""
+    loads = [r["load_before"] for r in runs]
+    paced = runs[0]["slow_bytes_per_s_per_connection"]
+    out = [f"Load before each run {min(loads):.1f} to {max(loads):.1f}; each of "
+           f"{runs[0]['connections']} sessions paced to "
+           f"{paced / 1e6:g} MB/s." if paced else
+           f"Load before each run {min(loads):.1f} to {max(loads):.1f}; sessions not paced.", "",
+           "| | both done s | first done s | CPU s | peak RSS MB | runs | output |",
+           "|---|---|---|---|---|---|---|"]
+    for name in [n for n in DOWNLOADERS if any(r["downloader"] == n for r in runs)]:
+        mine = [r for r in runs if r["downloader"] == name]
+        good = [r for r in mine if not r.get("failed")]
+        out.append(f"| {name} | {spread([r['wall'] for r in good])} | "
+                   f"{spread([r['first_end'] for r in good])} | "
+                   f"{spread([r['cpu'] for r in good], 0)} | "
+                   f"{spread([r['peak_rss_mb'] for r in good], 0)} | {len(mine)} | "
+                   f"{ok_text(mine)} |")
+    return "\n".join(out)
+
+
+def render_overlap(section):
+    skipped = [f"- skipped {name}: {why}" for name, why in section.get("skipped", {}).items()]
+    return skipped + ([""] if skipped else []) + [markdown_overlap(section["runs"])]
+
+
+# ---------------------------------------------------------------------------------------------
 # Sections: fusenet serve at rest, and its API under an app's polls and searches
 
 INDEXER_KEY = "bench-indexer-key"
@@ -2439,7 +2573,7 @@ def budgets(doc):
 RENDERERS = {"binary": render_binary, "criterion": render_criterion,
              "pipeline": render_pipeline, "cpu": render_download_only,
              "memory": render_download_only, "posts": render_posts, "compare": render_compare,
-             "api": render_api, "serve-idle": render_serve_idle}
+             "overlap": render_overlap, "api": render_api, "serve-idle": render_serve_idle}
 
 
 def metrics(doc):
@@ -2476,6 +2610,14 @@ def metrics(doc):
         add(f"compare {key[0]} {key[1]} peak RSS MB", [r["peak_rss_mb"] for r in rows])
         add(f"compare {key[0]} {key[1]} after the download s",
             [(r.get("stages") or {}).get("after_download") for r in rows])
+    runs = [r for r in measured(sections.get("overlap", {}).get("runs", []))
+            if not r.get("failed")]
+    for name in sorted({r["downloader"] for r in runs}):
+        rows = [r for r in runs if r["downloader"] == name]
+        add(f"overlap {name} both done s", [r["wall"] for r in rows])
+        add(f"overlap {name} first done s", [r["first_end"] for r in rows])
+        add(f"overlap {name} CPU s", [r["cpu"] for r in rows])
+        add(f"overlap {name} peak RSS MB", [r["peak_rss_mb"] for r in rows])
     return found
 
 
@@ -2507,7 +2649,8 @@ def diff(old, new):
 
 SECTION_RUNNERS = {"binary": section_binary, "criterion": section_criterion,
                    "pipeline": section_pipeline, "cpu": section_cpu, "memory": section_memory,
-                   "posts": section_posts, "compare": section_compare, "api": section_api,
+                   "posts": section_posts, "compare": section_compare,
+                   "overlap": section_overlap, "api": section_api,
                    "serve-idle": section_serve_idle}
 
 SECTION_PARAMS = {
@@ -2519,6 +2662,7 @@ SECTION_PARAMS = {
     "posts": (),
     "compare": ("scenario", "downloader", "connections", "rounds", "warmup", "server_threads",
                 "slow"),
+    "overlap": ("connections", "rounds", "warmup", "server_threads", "overlap_slow"),
     "api": ("api_parts", "api_targets", "queue_jobs", "queue_segments", "history_rows", "polls",
             "poll_every", "poll_seconds", "search_indexers", "searches", "burst_indexers", "burst_searches",
             "rounds"),
@@ -2623,6 +2767,9 @@ def main():
                        "once per round, and the first also fills the server's cache")
     suite.add_argument("--slow", type=int, help="pace each server session to this many bytes "
                        "per second, so the link carries this times --connections in all")
+    suite.add_argument("--overlap-slow", type=int, default=25_000_000,
+                       help="the overlap section paces each server session to this many bytes "
+                            "a second, so a download lasts about as long as a repair")
     suite.add_argument("--binary-base", default="ef15455",
                        help="the binary section's base: main when the web server plan landed")
     suite.add_argument("--queue-jobs", type=int, default=1000,
