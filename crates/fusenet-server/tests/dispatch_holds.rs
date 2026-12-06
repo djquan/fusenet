@@ -37,7 +37,10 @@ async fn warned(rig: &Rig, kind: &str) -> bool {
 }
 
 /// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids
-/// and nothing reaches history, and when the fault clears all three complete.
+/// and nothing reaches history, and when the fault clears all three complete. A first job whose
+/// download ends with its articles lost, and whose post-processing then fails for the servers,
+/// has left its download first: the dispatcher may have given the second job to the engine
+/// meanwhile (M13), and that one is held in turn. Nothing is submitted behind a held job.
 async fn the_queue_survives(faults: Faults) {
     let rig = Rig::with(Setup {
         faults,
@@ -56,7 +59,9 @@ async fn the_queue_survives(faults: Faults) {
         "{held:?}"
     );
     assert_eq!(held.strikes, 1);
-    assert!(is_waiting(&rig.row(&ids[1]).await) && is_waiting(&rig.row(&ids[2]).await));
+    let second = rig.row(&ids[1]).await;
+    assert!(!second.is_finished(), "{second:?}");
+    assert!(is_waiting(&rig.row(&ids[2]).await));
     let attempts = rig.server.stats().connections_opened;
     tokio::time::sleep(Duration::from_millis(3_500)).await;
     assert!(
@@ -74,8 +79,14 @@ async fn the_queue_survives(faults: Faults) {
         rig.store.history(Default::default()).await.unwrap().total,
         0
     );
+    let second = rig.row(&ids[1]).await;
     assert!(
-        is_waiting(&rig.row(&ids[1]).await),
+        is_waiting(&second) || is_held(&second),
+        "the second job waits, or the engine had it before the first was held and it is held \
+         too: {second:?}"
+    );
+    assert!(
+        is_waiting(&rig.row(&ids[2]).await),
         "nothing behind a held job is submitted"
     );
     assert!(

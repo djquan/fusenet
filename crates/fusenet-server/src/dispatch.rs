@@ -702,6 +702,7 @@ impl Actor {
             removing: Arc::clone(&removing),
             rules: Arc::clone(&self.rules),
             stats_flush: self.timing.stats_flush,
+            wake: Arc::clone(&self.wake),
         }));
         self.runs.push(Run::Following(Following {
             nzo,
