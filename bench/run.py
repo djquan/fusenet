@@ -1293,8 +1293,12 @@ class FusenetServe:
     def __init__(self, kit, run_dir, port, connections):
         self.kit, self.run_dir, self.port, self.connections = kit, run_dir, port, connections
 
+    @staticmethod
+    def pick(kit):
+        return kit.fusenet
+
     def run(self, nzb):
-        serve = Serve(self.kit.fusenet, self.run_dir / "serve", self.http_port,
+        serve = Serve(self.pick(self.kit), self.run_dir / "serve", self.http_port,
                       news_port=self.port, connections=self.connections,
                       local_roots=[Path(nzb).parent])
         serve.start()
@@ -1330,8 +1334,22 @@ class FusenetServe:
                 "output": serve.complete, "rss_samples": sampler.samples}
 
 
-DOWNLOADERS = {d.name: d for d in (Fusenet, FusenetBase, FusenetNoDirect, FusenetServe, Sabnzbd,
-                                   Nzbget)}
+class FusenetServeBase(FusenetServe):
+    """`fusenet serve` built from `--base-rev` (or `--base-binary`)."""
+
+    name = "fusenet-serve-base"
+
+    @staticmethod
+    def missing(kit):
+        return FusenetBase.missing(kit) or FusenetServe.missing(kit)
+
+    @staticmethod
+    def pick(kit):
+        return kit.base[0]
+
+
+DOWNLOADERS = {d.name: d for d in (Fusenet, FusenetBase, FusenetNoDirect, FusenetServe,
+                                   FusenetServeBase, Sabnzbd, Nzbget)}
 
 SCENARIOS = {
     "clean": {"post": "stored"},
@@ -2580,7 +2598,8 @@ def main():
     suite.add_argument("--memory-connections", type=int, default=50)
     suite.add_argument("--scenario", nargs="+", choices=list(SCENARIOS), default=list(SCENARIOS))
     suite.add_argument("--downloader", nargs="+", choices=list(DOWNLOADERS),
-                       default=["fusenet", "fusenet-base", "fusenet-serve", "sabnzbd", "nzbget"])
+                       default=["fusenet", "fusenet-base", "fusenet-serve", "fusenet-serve-base",
+                                "sabnzbd", "nzbget"])
     suite.add_argument("--connections", type=int, default=20)
     suite.add_argument("--warmup", type=int, default=1,
                        help="discarded rounds before the measured ones; each downloader runs "
