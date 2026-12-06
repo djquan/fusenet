@@ -110,11 +110,13 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// The engine's job in its first pass, 31 s old, with 120 s to go: one that a higher priority may
-/// stop.
+/// The engine's job in its first pass, holding the download slot, 31 s old, with 120 s to go:
+/// one that a higher priority may stop.
 fn downloading() -> Running {
     Running {
         first_pass: true,
+        holds_slot: true,
+        waiting_to_post: false,
         age: secs(31),
         time_left: Some(secs(120)),
     }
@@ -600,9 +602,9 @@ fn the_timing_is_the_one_the_world_names() {
         waiting(2, Priority::High, 0),
     ];
     let running = Running {
-        first_pass: true,
         age: secs(2),
         time_left: Some(secs(3)),
+        ..downloading()
     };
     let quick = Preemption {
         after: secs(1),
@@ -816,8 +818,103 @@ fn post_and_download(second_paused: bool) -> [JobRow; 3] {
 fn past() -> Running {
     Running {
         first_pass: false,
+        holds_slot: false,
         ..downloading()
     }
+}
+
+/// Downloaded, and waiting for the engine's post gate, which another job holds.
+fn waiting_to_post() -> Running {
+    Running {
+        waiting_to_post: true,
+        ..past()
+    }
+}
+
+#[test]
+fn while_a_job_waits_for_the_post_gate_the_next_is_not_submitted() {
+    let rows = [
+        prioritised(1, Priority::Normal),
+        prioritised(2, Priority::Normal),
+        waiting(3, Priority::High, 0),
+    ];
+    let jobs = [(nzo(1), past()), (nzo(2), waiting_to_post())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Wait(Wait::PostGate),
+        "one job post-processes and one waits to: a third would only wait too"
+    );
+    let jobs = [(nzo(1), past()), (nzo(2), past())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Submit(nzo(3)),
+        "once it takes the post gate the head goes to the engine"
+    );
+    let rows = [
+        prioritised(2, Priority::Normal),
+        waiting(3, Priority::Low, 0),
+    ];
+    let jobs = [(nzo(2), waiting_to_post())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Wait(Wait::PostGate),
+        "the bound counts the jobs that wait, whatever post-processes"
+    );
+}
+
+#[test]
+fn a_job_that_waits_for_the_post_gate_is_past_its_download_and_never_suspended() {
+    let mut rows = [
+        prioritised(1, Priority::Low),
+        waiting(2, Priority::Force, 0),
+    ];
+    rows[0].paused = true;
+    let jobs = [(nzo(1), waiting_to_post())];
+    for pause in [PauseState::running(), user_pause()] {
+        assert_eq!(
+            with_jobs(&rows, &pause, &jobs),
+            Next::Wait(Wait::PostGate),
+            "{pause:?}"
+        );
+    }
+}
+
+/// A restart gives both active rows engine jobs, the one with the least left first, so the second
+/// in queue order holds the slot and the first waits for it. The rule is about the job that
+/// holds it.
+#[test]
+fn of_two_jobs_in_their_first_pass_the_one_with_the_slot_is_the_one_that_downloads() {
+    let rows = post_and_download(true);
+    let waits_for_the_slot = Running {
+        holds_slot: false,
+        ..downloading()
+    };
+    let jobs = [(nzo(1), waits_for_the_slot), (nzo(2), downloading())];
+    let (pause, owned) = (PauseState::running(), [content(1), content(2)]);
+    let world = World {
+        rows: &rows,
+        pause: &pause,
+        engine: true,
+        owned: &owned,
+        running: &jobs,
+        preemption: Preemption::default(),
+    };
+    assert_eq!(
+        downloading_row(&world).map(|(row, _)| row.nzo_id.clone()),
+        Some(nzo(2))
+    );
+    assert_eq!(
+        next(world),
+        Next::Suspend(Suspend::Paused),
+        "the user paused the job with the slot, not the one waiting for it"
+    );
+    let unpaused = post_and_download(false);
+    let jobs = [(nzo(1), waits_for_the_slot), (nzo(2), waits_for_the_slot)];
+    assert_eq!(
+        with_jobs(&unpaused, &PauseState::running(), &jobs),
+        Next::Suspend(Suspend::Preempted),
+        "with neither holding it, the first in queue order counts"
+    );
 }
 
 #[test]
