@@ -52,6 +52,9 @@ const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// are one sweep.
 const SETTLE: Duration = Duration::from_secs(1);
 
+/// A run that failed this recently is not run again for a change that it already saw.
+const RECENT_SECS: i64 = 60;
+
 /// What a call to an app waits for. A save is slow because the app tests the entry first, which
 /// reaches fusenet and, for an indexer, the indexer behind it.
 const TIMEOUTS: Timeouts = Timeouts {
@@ -207,14 +210,18 @@ impl AppSync {
         }
     }
 
-    /// Whether the last run of `name` was good and was made from what the settings say now.
+    /// Whether the last run of `name` was made from what the settings say now, and either went
+    /// well or ended a minute ago at most, so that a run that has just failed is not run again by
+    /// the change that caused it.
     fn is_current(&self, snap: &Snapshot, name: &str) -> bool {
         let Some(wanted) = snap.app_inputs.get(name) else {
             return false;
         };
-        self.reports()
-            .get(name)
-            .is_some_and(|kept| kept.inputs == *wanted && kept.report.is_ok())
+        self.reports().get(name).is_some_and(|kept| {
+            kept.inputs == *wanted
+                && (kept.report.is_ok()
+                    || Timestamp::now().secs() - kept.report.at.secs() < RECENT_SECS)
+        })
     }
 
     async fn run_one(&self, snap: &Snapshot, app: &App, task: Task) -> Report {
@@ -409,9 +416,7 @@ impl Run<'_> {
             .find(|row| row.kind == RemoteKind::Client)
             .map(owned_of);
         let change = plan_client(Some(&wanted), owned, &remote);
-        let (effect, id) = self
-            .apply_client(&change, &wanted.0, wanted.1, &listed)
-            .await;
+        let (effect, id) = self.apply_client(&change, &wanted, &listed).await;
         lines.push(line(CLIENT, effect));
         id
     }
@@ -419,10 +424,10 @@ impl Run<'_> {
     async fn apply_client(
         &self,
         change: &Change,
-        spec: &ClientSpec,
-        digest: KeyDigest,
+        wanted: &(ClientSpec, KeyDigest),
         listed: &[Value],
     ) -> (Effect, Option<i64>) {
+        let (spec, digest) = (&wanted.0, wanted.1);
         let key = self.snap.keys.api_key();
         let record = |remote_id| AppRemote {
             kind: RemoteKind::Client,
@@ -485,6 +490,16 @@ impl Run<'_> {
                 }
                 (Effect::Unchanged, Some(*remote_id))
             }
+            Change::Delete { .. } | Change::Forget | Change::Wait(_) | Change::Absent(_) => {
+                self.leave_client(change).await
+            }
+        }
+    }
+
+    /// A change of the client that makes nothing: it removes the entry, drops its row, or is a
+    /// word. Gives the entry's number while the app still has it.
+    async fn leave_client(&self, change: &Change) -> (Effect, Option<i64>) {
+        match change {
             Change::Delete { remote_id, why } => {
                 match self.arr.delete(Resource::Client, *remote_id).await {
                     Ok(()) => match self.forget(RemoteKind::Client, 0).await {
@@ -500,6 +515,11 @@ impl Run<'_> {
             },
             Change::Wait(why) => (Effect::Waiting(why.clone()), None),
             Change::Absent(why) => (Effect::NotWanted(*why), None),
+            Change::Keep { remote_id, .. } => (Effect::Unchanged, Some(*remote_id)),
+            Change::Create | Change::Update { .. } => (
+                Effect::Failed("fusenet wants no download client".to_owned()),
+                None,
+            ),
         }
     }
 
@@ -728,8 +748,7 @@ impl Run<'_> {
                         .filter_map(|value| wire::parse_client(self.facts, value))
                         .collect();
                     let change = plan_client(None, client_owned, &remote);
-                    let spec = wanted_client(self.app, "");
-                    let (effect, _) = self.apply_client(&change, &spec.0, spec.1, &listed).await;
+                    let (effect, _) = self.leave_client(&change).await;
                     lines.push(line(CLIENT, effect));
                 }
                 Err(effect) => lines.push(line(CLIENT, effect)),
