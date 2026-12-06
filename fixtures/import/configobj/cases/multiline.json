@@ -1,0 +1,7 @@
+{
+ "a": "one\ntwo\nthree",
+ "b": "x",
+ "c": "inline",
+ "d": "with \"double\" and 'single' inside",
+ "e": "first\n second # not a comment\nlast"
+}
