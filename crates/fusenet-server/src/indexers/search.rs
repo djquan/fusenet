@@ -30,27 +30,47 @@ pub(super) struct Page {
 impl Page {
     /// About how many bytes it takes, for the cache's bound.
     fn bytes(&self) -> usize {
-        self.items
-            .iter()
-            .map(|(item, _)| item_bytes(item))
-            .sum::<usize>()
-            + 64
+        size_of::<Self>()
+            + buffer(self.items.capacity() * size_of::<(Arc<Item>, i64)>())
+            + self
+                .items
+                .iter()
+                .map(|(item, _)| item_bytes(item))
+                .sum::<usize>()
     }
 }
 
-/// About how many bytes a release takes in memory.
+/// What the allocator adds to each block it gives: a header, and the rounding up to 16 bytes.
+const PER_BLOCK: usize = 16;
+
+/// The heap a buffer of `capacity` bytes takes: nothing when it is empty.
+pub(super) fn buffer(capacity: usize) -> usize {
+    if capacity == 0 {
+        0
+    } else {
+        capacity + PER_BLOCK
+    }
+}
+
+/// About how many bytes a release takes in memory: its block (the `Arc`'s two counts and the
+/// item) and every buffer the item owns.
 pub(super) fn item_bytes(item: &Item) -> usize {
-    let text = |value: &Option<String>| value.as_ref().map_or(0, String::len);
-    256 + item.title.len()
-        + item.guid.len()
-        + text(&item.comments)
-        + text(&item.description)
-        + text(&item.poster)
-        + text(&item.group)
+    let text = |value: &String| buffer(value.capacity());
+    let maybe = |value: &Option<String>| value.as_ref().map_or(0, text);
+    buffer(2 * size_of::<usize>() + size_of::<Item>())
+        + text(&item.title)
+        + text(&item.guid)
+        + text(&item.download_url)
+        + maybe(&item.comments)
+        + maybe(&item.description)
+        + maybe(&item.poster)
+        + maybe(&item.group)
+        + buffer(item.categories.capacity() * size_of::<u32>())
+        + buffer(item.attrs.capacity() * size_of::<(String, String)>())
         + item
             .attrs
             .iter()
-            .map(|(name, value)| name.len() + value.len() + 32)
+            .map(|(name, value)| text(name) + text(value))
             .sum::<usize>()
 }
 

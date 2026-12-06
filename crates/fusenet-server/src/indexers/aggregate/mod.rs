@@ -70,8 +70,11 @@ impl Entry {
         self.item.posted.unwrap_or(0)
     }
 
-    /// About how many bytes it takes, for the cache's bound.
+    /// About how many bytes it takes, for the cache's bound. The release is counted whole,
+    /// though the response cache may hold it too: a merged search keeps it after the page goes.
     pub fn bytes(&self) -> usize {
-        super::search::item_bytes(&self.item) + self.title.len() + 32
+        size_of::<Self>()
+            + super::search::item_bytes(&self.item)
+            + super::search::buffer(self.title.capacity())
     }
 }
