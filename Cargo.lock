@@ -694,6 +694,7 @@ dependencies = [
  "fusenet-server",
  "fusenet-testserver",
  "indicatif",
+ "quick-xml",
  "rusqlite",
  "rustls",
  "serde_json",

@@ -35,6 +35,7 @@ flate2.workspace = true
 fs4.workspace = true
 fusenet-newznab.workspace = true
 fusenet-testserver.workspace = true
+quick-xml.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
