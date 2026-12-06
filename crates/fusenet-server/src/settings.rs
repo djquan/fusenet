@@ -86,7 +86,7 @@ pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
     }
 }
 
-/// The folders the setup page starts with: the Docker and Unraid layout when `/downloads`
+/// The folders the setup page starts with: the Docker layout when `/downloads`
 /// exists, else folders under the data directory.
 pub fn default_folders(data_dir: &Path) -> (PathBuf, PathBuf) {
     default_folders_under(Path::new("/downloads"), data_dir)

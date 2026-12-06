@@ -7,8 +7,9 @@ Three ways to run the server, and the tests that run each. The text for a user i
 | [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore) | A multi-stage build: the pinned toolchain compiles a release `fusenet`, and the image is distroless `cc-debian12` plus that binary |
 | [`systemd/fusenet.service`](systemd/fusenet.service), [`systemd/sysusers.conf`](systemd/sysusers.conf) | A hardened unit and the user it runs as |
 | [`systemd/test-unit.sh`](systemd/test-unit.sh) | Runs the unit's settings on a real post, as root |
-| [`unraid/fusenet.xml`](unraid/fusenet.xml) | A template for Unraid's Docker tab, for the same image |
+| [`compose.yaml`](compose.yaml) | A sample Docker Compose file for the same image |
 | [`test-image.sh`](test-image.sh) | Builds the image and runs it four ways |
+| [`test-compose.sh`](test-compose.sh) | Brings `compose.yaml` up and checks it |
 
 ## The image
 
@@ -23,9 +24,9 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 - **Health check.** `HEALTHCHECK CMD ["fusenet", "health"]` every 30 s. With no shell there is nothing to run `curl` in, so `fusenet health` reads the config file, asks the server for `/ping`, and for a server with its own certificate trusts that certificate. It exits 0 only on a 200.
 - **Build arguments.** `RUST_VERSION` (default 1.100.1, which `test-image.sh` checks against `rust-toolchain.toml`) and `CARGO_BUILD_JOBS`. The build does not use BuildKit, so it works with the classic builder and with `buildx`. It takes 2 min 26 s from nothing on four pinned cores of the Framework 13 (`docker build --no-cache --cpuset-cpus 0-3 --build-arg CARGO_BUILD_JOBS=4 .`, with other builds running on the machine), plus the first pull of the 2.2 GB Rust image.
 - **Files and users.** `/config` is owned by 65532 and mode 0755, because `COPY` makes its destination directory with that mode whatever the source's. Everything the server writes inside it is 0600, and its directories 0700 (`logs/`, `nzb/`). A bind mount takes the host folder's owner and mode instead, so run the container as that owner (`--user "$(id -u):$(id -g)"`) or `chown` the folder to 65532.
-- **Open files.** Docker 29 starts a container with a soft limit of 1,024 files. `--ulimit nofile=65536:65536` removes the server's warning about it (the Unraid template and the Compose example set it).
+- **Open files.** Docker 29 starts a container with a soft limit of 1,024 files. `--ulimit nofile=65536:65536` removes the server's warning about it (`compose.yaml` sets it).
 - **Stopping.** `docker stop` sends SIGTERM. The server stops listening (requests in flight get up to 3 s), stops dispatching, gives the engine 8 s and the followers 5 s, writes the clean-exit flag and exits 0. That is about 16 s in the worst case and under a second when idle, so `--stop-timeout 30` (Compose `stop_grace_period: 30s`) keeps Docker's 10 s from killing a stop that has not finished. A kill is a crash by the plan's rules and loses nothing.
-- **Restarting.** The SABnzbd API's `restart` and `restart_repair` end the process with exit code 75, and `shutdown` with 0; the server never starts itself. `--restart on-failure` (Compose `restart: on-failure`) starts the container again after 75 and leaves it down after 0. `unless-stopped` and `always` restart on every exit, so `shutdown` is a restart too. The README and the Unraid template use `on-failure`. The Docker side was not run here (there is no Docker on this machine); the exit codes and the systemd side are what `serve_process.rs` and `systemd/test-unit.sh` show.
+- **Restarting.** The SABnzbd API's `restart` and `restart_repair` end the process with exit code 75, and `shutdown` with 0; the server never starts itself. `--restart on-failure` (Compose `restart: on-failure`) starts the container again after 75 and leaves it down after 0. `unless-stopped` and `always` restart on every exit, so `shutdown` is a restart too. The README and `compose.yaml` use `on-failure`. The Docker side was not run here (there is no Docker on this machine); the exit codes and the systemd side are what `serve_process.rs` and `systemd/test-unit.sh` show.
 
 ### What `test-image.sh` shows
 
@@ -42,15 +43,14 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 `.github/workflows/ci.yml` runs on every push and every pull request, and each of its jobs takes a few minutes. This one would not: the image build is 2.5 min on four fast cores here and would be longer on a runner's four slower ones (**inferred**, not measured there), with the pull of the Rust image, the build of the test servers and the four runs after it. The tests it adds beyond `cargo test` (the image's `HEALTHCHECK`, the CA bundle, a non-root volume, the stop) change only when the Dockerfile does. Run it by hand when the Dockerfile or `fusenet health` changes. A job that runs only for a change to `Dockerfile`, `packaging/**` or `crates/fusenet-cli/src/health.rs` is the way to add it if the operator wants one.
 
-## Unraid
+## Compose
 
-[`unraid/fusenet.xml`](unraid/fusenet.xml) is a Community Applications style template (`<Container version="2">`) with the WebUI port 7272, `/config` at `/mnt/user/appdata/fusenet`, `/downloads` at `/mnt/user/downloads`, and `ExtraParams` of `--user 99:100 --ulimit nofile=65536:65536 --restart=on-failure --stop-timeout=30`. The plan says the template uses the Docker image unchanged, and it does. Its two variables, `MALLOC_ARENA_MAX` and `MALLOC_TRIM_THRESHOLD_`, are shown under the advanced view with the values the image sets anyway ([Memory](#memory)).
+[`compose.yaml`](compose.yaml) is a sample Compose file for the image, the one ready-made way to run the container. `build: ..` builds the image from the repository's Dockerfile, `image: ${FUSENET_IMAGE:-fusenet}` names it, and `FUSENET_DOWNLOADS` (default `/srv/downloads`) is the host folder bound to `/downloads`. It sets `restart: on-failure`, `stop_grace_period: 30s`, the `nofile` limit of 65,536, port 7272 and a named volume for `/config`. The malloc variables come from the image ([Memory](#memory)).
 
-- **`--user 99:100`** is `nobody:users`, who owns Unraid's shares and what the other containers write, so Sonarr and Radarr can import what fusenet finishes and the appdata folder needs no `chown`. The image's own user (65532) would own files that nothing else on the server can change.
-- **No console.** The image has no shell, so the container's Console button has nothing to run. `docker exec -i fusenet fusenet auth set-password` runs a command with no shell, with the password on standard input.
-- **The image name** `ghcr.io/djquan/fusenet:latest` is where the repository's owner would publish it. Nothing publishes it yet, so the template does not install until it exists; `docker build -t fusenet .` on the server and the **Repository** `fusenet` work now.
-- **Appdata on the array** is slower for the database than a cache pool (**inferred**). `/mnt/cache/appdata/fusenet` is the faster path, and the same container uses it.
-- **Not run here.** There is no Unraid server to try the template on. It is checked as XML, and its image, paths, user and ulimit are what run A, B and D use.
+- **Users.** The image runs as 65532. A bind-mounted downloads folder needs `chown -R 65532:65532`, or `user: "UID:GID"` on the service with the folder's owner, so that other programs on the host can import what fusenet finishes.
+- **No console.** The image has no shell. `docker compose exec fusenet fusenet auth set-password` runs a command with no shell, with the password on standard input.
+
+`test-compose.sh [--no-build]` runs the file as it is written: `docker compose build` from it (or `--no-build` to use `$FUSENET_IMAGE`, default `fusenet-compose-test`), `up -d --wait` against a temporary downloads folder under a project name of its own, then checks that the service reports healthy, the log has the setup token and the first-run line, `/ping` answers on the published port 7272, the compose file's `ulimit`, restart policy and stop timeout reach the container (`docker inspect`), and the open-file warning is absent. It ends with `docker compose down -v` and removes the folder and, with a build, the image. It needs port 7272 free on the host.
 
 ## systemd
 
@@ -77,7 +77,7 @@ To listen on a port under 1024, such as 443 for the built-in HTTPS, a drop-in ad
 
 ## Memory
 
-All three packages run `fusenet serve` with two settings of glibc's malloc. The Dockerfile sets them with `ENV`, the systemd unit with `Environment=`, and the Unraid template shows the same two as variables. A server started by hand (`fusenet serve` in a terminal) runs without them unless you export them.
+Both packages run `fusenet serve` with two settings of glibc's malloc. The Dockerfile sets them with `ENV` and the systemd unit with `Environment=`. A server started by hand (`fusenet serve` in a terminal) runs without them unless you export them.
 
 | Variable | Value | What it does |
 | --- | --- | --- |
