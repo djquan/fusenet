@@ -49,9 +49,9 @@ async fn overlapped(mut n: watch::Receiver<Progress>, mut next: watch::Receiver<
 /// Job N's post-processing needs recovery volumes while job N+1 downloads, the case the gate's
 /// model is about. N+1 starts as soon as N's download ends, and yields the slot to N's recovery
 /// fetch: while N borrows it, N+1 holds no connection and reports no speed, a pause and a
-/// resume of N+1 open none, and the server has no more sessions than one job opens. The slot comes back to N+1 when
-/// N's volumes are in, paused because the user paused it while it was yielded, and a resume
-/// finishes it.
+/// resume of N+1 open none, and the server has no more sessions than one job opens. A pause of
+/// N holds nothing of its fetch. The slot comes back to N+1 when N's volumes are in, paused
+/// because the user paused it while it was yielded, and a resume finishes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_recovery_fetch() {
     const SLICE: usize = 128 * 1024;
@@ -113,6 +113,7 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
         .await
         .unwrap();
     let n_progress = n.progress();
+    let n_control = n.controller();
     until("job N to download", || {
         n_progress.borrow().state == JobState::Downloading
     })
@@ -168,6 +169,15 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
     assert_eq!(bodies_of_n1(), asked, "nor does it fetch");
     assert!(server.open_sessions() <= u64::from(CONNECTIONS));
     n1_control.pause().await;
+
+    // A pause that reaches N while it fetches its volumes holds nothing: the fetch is part of its
+    // post-processing, and a paused borrower would keep the slot from N+1 for as long as it lasts.
+    n_control.pause().await;
+    assert_eq!(
+        n_progress.borrow().state,
+        JobState::Downloading,
+        "the recovery fetch goes on"
+    );
 
     // N's volume arrives: N repairs, unpacks and completes, and N+1 gets the slot back paused.
     server.set_faults(faults(false, false));
