@@ -1,6 +1,6 @@
 # bench
 
-`run.py` is the benchmark suite. It builds fusenet and the test server, runs the criterion benches, and times fusenet against SABnzbd and NZBGet on four posts served over loopback by `fusenet-testserver`. It uses the Python standard library only.
+`run.py` is the benchmark suite. It builds fusenet and the test server, runs the criterion benches, times fusenet, and `fusenet serve` through its SABnzbd API, against SABnzbd and NZBGet on four posts served over loopback by `fusenet-testserver`, and measures the web server plan's budgets: the API under Sonarr's polls and searches against fake indexers, the idle server, and the binary's size. It uses the Python standard library only.
 
 ```sh
 python3 -I bench/run.py suite
