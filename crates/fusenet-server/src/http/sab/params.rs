@@ -54,6 +54,17 @@ impl<'a> SabParams<'a> {
         self.params.get(key)
     }
 
+    /// Every value of `key`, in the order it was sent, none split on commas: what CherryPy hands a
+    /// mode as a list when a parameter repeats, as `set_config_default` takes its `keyword`.
+    pub fn all(&self, key: &str) -> Vec<&'a str> {
+        let params: &'a Params = self.params;
+        params
+            .iter()
+            .filter(|(name, _)| *name == key)
+            .map(|(_, value)| value)
+            .collect()
+    }
+
     /// A number as Python's `int()` reads it, or none: SABnzbd takes a value that is not one for
     /// the default.
     pub fn integer(&self, key: &str) -> Option<i64> {

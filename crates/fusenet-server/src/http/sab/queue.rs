@@ -11,7 +11,9 @@ use super::format::{kb_per_sec, mb2, percent, time_left, units, units_b};
 use super::live::LiveProgress;
 use super::params::SabParams;
 use super::reply::SabAnswer;
-use super::slot::{Listed, NO_SERVER_LABEL, Status, classify, hold_label, priority_name};
+use super::slot::{
+    Listed, NO_SERVER_LABEL, Status, classify, hold_label, priority_name, script_shown,
+};
 use super::status::{disk_fields, pause_int, speed_limit};
 use super::{Facts, VERSION};
 use crate::domain::{JobRow, LiveStage, Phase, Priority, QueueState, Source, Timestamp};
@@ -95,7 +97,7 @@ struct Slot {
     nzo_id: String,
     unpackopts: String,
     priority: &'static str,
-    script: &'static str,
+    script: String,
     filename: String,
     labels: Vec<String>,
     password: String,
@@ -208,7 +210,7 @@ fn slot(row: &JobRow, status: Status, index: u32, view: &QueueView<'_>, speed: u
         nzo_id: row.nzo_id.to_string(),
         unpackopts: row.pp.number().to_string(),
         priority: priority_name(row.priority),
-        script: "None",
+        script: script_shown(row),
         filename,
         labels,
         password: row.passwords.first().cloned().unwrap_or_default(),

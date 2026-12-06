@@ -15,3 +15,4 @@ pub mod replay;
 pub mod server;
 pub mod shape;
 pub mod upload;
+pub mod xml;

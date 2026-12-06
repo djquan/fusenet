@@ -18,10 +18,13 @@ use std::io;
 use std::sync::Arc;
 
 use fusenet_config::toml_edit::DocumentMut;
-use fusenet_config::{ConfigError, ConfigFile, Secret, SecretHome, WebSecret, WriteError};
+use fusenet_config::{
+    ConfigError, ConfigFile, Secret, SecretHome, WebSecret, WriteError, generate_key,
+};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::settings::{Applied, Live};
+use crate::admin::Key;
+use crate::settings::{Applied, KeysChanged, Live};
 use crate::store::{MetaKey, Store, StoreError};
 
 /// Why a change to the settings did not happen, or did not finish.
@@ -37,6 +40,15 @@ pub enum ConfigWriterError {
     /// Ending the sessions after a key or the password changed failed.
     #[error("the settings were saved, but the sessions could not be ended: {0}")]
     Sessions(#[source] StoreError),
+    /// A new key was stored, and another source of that key takes precedence over where it went,
+    /// so the key stored is not the key in use.
+    #[error(
+        "`{key}` was saved, but another source of it takes precedence, so it is not the key in use"
+    )]
+    Shadowed {
+        /// The key.
+        key: &'static str,
+    },
     /// The writer thread is gone.
     #[error("the config writer has stopped")]
     Stopped,
@@ -143,6 +155,32 @@ impl ConfigWriter {
         self.run(move |file| file.store_secrets(items)).await
     }
 
+    /// Replaces `which` with a new random key, and returns it. The key goes where the old one was
+    /// written (`ConfigFile::store_secrets` says where), is the live one when this returns, and ends
+    /// every session. A key whose source is an environment variable or a file that holds it is
+    /// refused with the source named, and nothing changes.
+    ///
+    /// The key is read back from the file the writer applied, on the writer's thread, so that what
+    /// this returns is a key that opens the API: if some other source of it takes precedence, the
+    /// answer is [`ConfigWriterError::Shadowed`] and not a key that opens nothing. Rotations that
+    /// run at once run one after the other, and each returns the key it made, which was the live one
+    /// from its apply until the next rotation's.
+    pub async fn rotate_key(&self, which: Key) -> Result<Secret, ConfigWriterError> {
+        let secret = which.secret();
+        let key = generate_key()?;
+        let shown = key.clone();
+        let stored = self
+            .run(move |file| {
+                file.store_secrets(vec![(secret, key)])?;
+                file.web_secret(secret).map_err(WriteError::Read)
+            })
+            .await?;
+        match stored {
+            Some(found) if found.expose() == shown.expose() => Ok(shown),
+            _ => Err(ConfigWriterError::Shadowed { key: secret.key() }),
+        }
+    }
+
     /// Reads both files again. The way to take up a change someone made by hand, and to write
     /// again after one.
     pub async fn reload(&self) -> Result<(), ConfigWriterError> {
@@ -158,7 +196,31 @@ impl ConfigWriter {
         if applied.credentials_changed {
             self.end_sessions().await?;
         }
+        if applied.keys.any() {
+            self.resync_apps(applied.keys);
+        }
         Ok(())
+    }
+
+    /// Where a key that apps hold has changed and is known to the server, whichever way it changed:
+    /// the config API's `set_apikey`, `fusenet auth rotate-key` through a reload, the UI, an edit by
+    /// hand and a reload. [`Applied`] says it once, here, after the settings are live and the
+    /// sessions are ended.
+    ///
+    /// M10 (plan, HP15 and S-A12) puts the re-sync here: for every `[[app]]`, push the new full key
+    /// to its download client when `changed.full`, and the new feed key to its indexers when
+    /// `changed.feed`, by the same diff of desired against remote state that the 6-hour sync makes,
+    /// so running it twice changes nothing. `changed.nzb` is the key of a SABnzbd client such as
+    /// nzb360, which no app holds, so M10 does nothing for it. A key that changed while the server
+    /// was stopped is not seen by an apply, since nothing is applied at the start: `serve.rs`
+    /// finds it by the digest of the credentials, and the 6-hour sync converges on it.
+    fn resync_apps(&self, changed: KeysChanged) {
+        tracing::debug!(
+            full = changed.full,
+            nzb = changed.nzb,
+            feed = changed.feed,
+            "a key that apps and clients hold changed"
+        );
     }
 
     /// Ends every session and remembers the digest of the credentials that ended them. Called

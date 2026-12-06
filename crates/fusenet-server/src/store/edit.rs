@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use super::{Store, StoreError, job, moves, target};
-use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Pp, Priority, Target};
+use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Pp, Priority, ScriptName, Target};
 
 /// What a change of category gives a job: the category and what it says (HP13), and where the
 /// job's folder goes if it can still move.
@@ -16,6 +16,8 @@ pub struct CategoryChange {
     pub pp: Pp,
     /// The priority the category gives.
     pub priority: Priority,
+    /// The script the category gives.
+    pub script: Option<ScriptName>,
     /// The folder the job asks for, when the engine has not begun it: the category's directory
     /// and the job's own folder name. `None` keeps the job's target.
     pub target: Option<Target>,
@@ -60,6 +62,7 @@ impl Store {
                 category,
                 pp,
                 priority,
+                script,
                 target,
             } = change;
             let wanted = target
@@ -67,7 +70,7 @@ impl Store {
                 .transpose()?;
             let range = job::position_range(conn)?;
             job::apply(conn, &id, |row| {
-                row.set_category(category, pp)?;
+                row.set_category(category, pp, script)?;
                 row.set_priority(priority, moves::place_for(range, row, priority))?;
                 wanted.map_or(Ok(()), |target| row.retarget(target))
             })
@@ -80,6 +83,18 @@ impl Store {
     pub async fn set_pp(&self, id: &NzoId, pp: Pp) -> Result<(), StoreError> {
         let id = id.clone();
         self.sql(move |conn| job::apply(conn, &id, |row| row.set_pp(pp)))
+            .await
+    }
+
+    /// Changes the script a job runs. A job that is finished or in its server step is
+    /// `JobMoved`.
+    pub async fn set_script(
+        &self,
+        id: &NzoId,
+        script: Option<ScriptName>,
+    ) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.set_script(script)))
             .await
     }
 

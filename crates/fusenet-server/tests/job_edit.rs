@@ -215,6 +215,7 @@ async fn a_category_change_gives_the_job_the_category_the_level_the_priority_and
                 category: movies(),
                 pp: Pp::Repair,
                 priority: Priority::High,
+                script: None,
                 target: asked("/data/complete/films", "Show.1"),
             },
         )
@@ -258,6 +259,7 @@ async fn a_category_change_with_no_folder_keeps_the_job_where_the_engine_has_it(
                     category: movies(),
                     pp: Pp::Download,
                     priority: Priority::Normal,
+                    script: None,
                     target: None,
                 },
             )
@@ -297,6 +299,7 @@ async fn a_category_change_takes_the_first_free_folder_in_the_new_directory() {
                 category: movies(),
                 pp: Pp::Unpack,
                 priority: Priority::Normal,
+                script: None,
                 target: asked("/data/complete/films", "Show.1"),
             },
         )
@@ -325,6 +328,7 @@ async fn a_job_that_changes_priority_with_its_category_goes_where_set_priority_p
         category: movies(),
         pp: Pp::Unpack,
         priority,
+        script: None,
         target: None,
     };
     store

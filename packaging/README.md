@@ -24,7 +24,8 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 - **Build arguments.** `RUST_VERSION` (default 1.100.1, which `test-image.sh` checks against `rust-toolchain.toml`) and `CARGO_BUILD_JOBS`. The build does not use BuildKit, so it works with the classic builder and with `buildx`. It takes 2 min 26 s from nothing on four pinned cores of the Framework 13 (`docker build --no-cache --cpuset-cpus 0-3 --build-arg CARGO_BUILD_JOBS=4 .`, with other builds running on the machine), plus the first pull of the 2.2 GB Rust image.
 - **Files and users.** `/config` is owned by 65532 and mode 0755, because `COPY` makes its destination directory with that mode whatever the source's. Everything the server writes inside it is 0600, and its directories 0700 (`logs/`, `nzb/`). A bind mount takes the host folder's owner and mode instead, so run the container as that owner (`--user "$(id -u):$(id -g)"`) or `chown` the folder to 65532.
 - **Open files.** Docker 29 starts a container with a soft limit of 1,024 files. `--ulimit nofile=65536:65536` removes the server's warning about it (the Unraid template and the Compose example set it).
-- **Stopping.** `docker stop` sends SIGTERM. The server stops listening, stops dispatching, gives the engine 8 s and the followers 5 s, writes the clean-exit flag and exits 0, inside Docker's 10 s.
+- **Stopping.** `docker stop` sends SIGTERM. The server stops listening (requests in flight get up to 3 s), stops dispatching, gives the engine 8 s and the followers 5 s, writes the clean-exit flag and exits 0. That is about 16 s in the worst case and under a second when idle, so `--stop-timeout 30` (Compose `stop_grace_period: 30s`) keeps Docker's 10 s from killing a stop that has not finished. A kill is a crash by the plan's rules and loses nothing.
+- **Restarting.** The SABnzbd API's `restart` and `restart_repair` end the process with exit code 75, and `shutdown` with 0; the server never starts itself. `--restart on-failure` (Compose `restart: on-failure`) starts the container again after 75 and leaves it down after 0. `unless-stopped` and `always` restart on every exit, so `shutdown` is a restart too. The README and the Unraid template use `on-failure`. The Docker side was not run here (there is no Docker on this machine); the exit codes and the systemd side are what `serve_process.rs` and `systemd/test-unit.sh` show.
 
 ### What `test-image.sh` shows
 
@@ -43,7 +44,7 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 ## Unraid
 
-[`unraid/fusenet.xml`](unraid/fusenet.xml) is a Community Applications style template (`<Container version="2">`) with the WebUI port 7272, `/config` at `/mnt/user/appdata/fusenet`, `/downloads` at `/mnt/user/downloads`, and `ExtraParams` of `--user 99:100 --ulimit nofile=65536:65536`. The plan says the template uses the Docker image unchanged, and it does. It sets no environment variable.
+[`unraid/fusenet.xml`](unraid/fusenet.xml) is a Community Applications style template (`<Container version="2">`) with the WebUI port 7272, `/config` at `/mnt/user/appdata/fusenet`, `/downloads` at `/mnt/user/downloads`, and `ExtraParams` of `--user 99:100 --ulimit nofile=65536:65536 --restart=on-failure --stop-timeout=30`. The plan says the template uses the Docker image unchanged, and it does. It sets no environment variable.
 
 - **`--user 99:100`** is `nobody:users`, who owns Unraid's shares and what the other containers write, so Sonarr and Radarr can import what fusenet finishes and the appdata folder needs no `chown`. The image's own user (65532) would own files that nothing else on the server can change.
 - **No console.** The image has no shell, so the container's Console button has nothing to run. `docker exec -i fusenet fusenet auth set-password` runs a command with no shell, with the password on standard input.
@@ -58,7 +59,8 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 | Setting | Why |
 | --- | --- |
 | `LimitNOFILE=65536` | The server keeps up to 256 connections and a job's articles open, and warns below 4,096 |
-| `TimeoutStopSec=30` | A stop is graceful and takes at most about 13 s |
+| `Restart=on-failure`, `RestartSec=5` | The SABnzbd API's `restart` and `restart_repair` exit 75, which `on-failure` starts again; `shutdown` exits 0 and stays down. `SuccessExitStatus` and `RestartPreventExitStatus` must not name 75 |
+| `TimeoutStopSec=30` | A stop is graceful and takes at most about 16 s: 3 s for requests in flight, 8 s for the engine, 5 s for the followers |
 | `ExecReload=/bin/kill -HUP $MAINPID` | `systemctl reload` reads the config file again, as SIGHUP does |
 | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp`, `PrivateDevices` | The server writes only to its state directory and its downloads folders |
 | `ReadWritePaths=-/srv/downloads` | Where a download may be written. The `-` lets the unit start when the folder does not exist. Edit it, or set it in a drop-in |
@@ -69,7 +71,7 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 Left out on purpose: `MemoryDenyWriteExecute` and a narrower `SystemCallFilter`, because the post-processing scripts of a later milestone run as children of the server and inherit both. `ProcSubset=pid` is out too, because it hides `/proc/sys`, which the Host check reads. `systemd-analyze security` rates the unit 1.7 OK (offline; the remaining exposure is the network, which a downloader needs).
 
-`systemd/test-unit.sh` (as root, with the binaries built) runs the unit's 25 settings from the file as a transient service with a dynamic user, and shows: the first run on an empty state directory (config mode 0600, directory 0700, no open-file warning), a SIGTERM that logs `stopped`, a start on a config that names a news server, a 3 MB post that downloads and completes with the news server's SHA-256, a SIGHUP that reloads, and a stop. It changes nothing that it does not remove: a directory under `/opt` and the state directory. It ran green on this machine (systemd 259). It does not test the `User=fusenet` line (a dynamic user stands in), the `ExecStart` path, or `sysusers.conf`; `systemd-analyze verify` accepts the file.
+`systemd/test-unit.sh` (as root, with the binaries built) runs the unit's 27 settings from the file as a transient service with a dynamic user, and shows: the first run on an empty state directory (config mode 0600, directory 0700, no open-file warning), a SIGTERM that logs `stopped`, a start on a config that names a news server, a 3 MB post that downloads and completes with the news server's SHA-256, a SIGHUP that reloads, and a stop. It changes nothing that it does not remove: a directory under `/opt` and the state directory. It ran green on this machine (systemd 259). It does not test the `User=fusenet` line (a dynamic user stands in), the `ExecStart` path, or `sysusers.conf`; `systemd-analyze verify` accepts the file.
 
 To listen on a port under 1024, such as 443 for the built-in HTTPS, a drop-in adds `AmbientCapabilities=CAP_NET_BIND_SERVICE` and `CapabilityBoundingSet=CAP_NET_BIND_SERVICE`.
 

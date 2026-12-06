@@ -50,6 +50,7 @@ pub fn waiting(n: u32) -> JobRow {
         paused: false,
         position: i64::from(n),
         pp: Pp::UnpackDelete,
+        script: None,
         passwords: Vec::new(),
         source: Source::Upload {
             file_name: format!("Show.{n}.nzb"),
@@ -128,6 +129,7 @@ pub fn report() -> Report {
             name: "Download".to_owned(),
             actions: vec!["3 files".to_owned()],
         }],
+        script: None,
     }
 }
 

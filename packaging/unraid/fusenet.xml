@@ -12,7 +12,7 @@
   <Category>Downloaders:</Category>
   <WebUI>http://[IP]:[PORT:7272]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/djquan/fusenet/main/packaging/unraid/fusenet.xml</TemplateURL>
-  <ExtraParams>--user 99:100 --ulimit nofile=65536:65536</ExtraParams>
+  <ExtraParams>--user 99:100 --ulimit nofile=65536:65536 --restart=on-failure --stop-timeout=30</ExtraParams>
   <PostArgs/>
   <CPUset/>
   <DateInstalled/>

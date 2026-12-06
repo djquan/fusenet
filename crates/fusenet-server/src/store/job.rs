@@ -15,8 +15,8 @@ use fusenet_config::NoDupes;
 use super::{StagedNzb, StoreError, dupes, history, target};
 use crate::domain::{
     CategoryName, DUPLICATE_MESSAGE, FailKind, Failure, FetchUrl, Fetched, HoldKind, JobColumns,
-    JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, Source, Target, Timestamp, Verdict,
-    WrongStage, judge,
+    JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, ScriptName, Source, Target,
+    Timestamp, Verdict, WrongStage, judge,
 };
 
 /// A job to add: everything the table needs for a row that is waiting in the queue.
@@ -32,6 +32,8 @@ pub struct NewJob {
     pub priority: Priority,
     /// How far post-processing goes.
     pub pp: Pp,
+    /// The script the job runs once its files are in place.
+    pub script: Option<ScriptName>,
     /// Whether the job starts paused.
     pub paused: bool,
     /// The passwords to try on an encrypted archive, in order.
@@ -85,6 +87,7 @@ impl NewJob {
             paused: self.paused,
             position: 0,
             pp: self.pp,
+            script: self.script.clone(),
             passwords: self.passwords.clone(),
             source: self.source.clone(),
             release: None,
@@ -120,6 +123,8 @@ pub struct NewGrab {
     pub priority: Priority,
     /// How far post-processing goes.
     pub pp: Pp,
+    /// The script the job runs once its files are in place.
+    pub script: Option<ScriptName>,
     /// Whether the job starts paused.
     pub paused: bool,
     /// The passwords to try on an encrypted archive, in order.
@@ -142,6 +147,7 @@ impl NewGrab {
             paused: self.paused,
             position: 0,
             pp: self.pp,
+            script: self.script.clone(),
             passwords: self.passwords.clone(),
             source: Source::Url {
                 url: self.shown_url.clone(),
@@ -217,6 +223,7 @@ job_columns!(
     paused,
     position,
     pp,
+    script,
     passwords,
     source,
     source_name,
@@ -241,6 +248,7 @@ job_columns!(
     first_submit,
     post_step,
     post_input,
+    script_started,
     outcome,
     fail_kind,
     fail_message,
@@ -250,6 +258,8 @@ job_columns!(
     postproc_secs,
     bytes_fetched,
     stage_log,
+    script_line,
+    script_log,
     archived,
     journal_untrusted,
     label,

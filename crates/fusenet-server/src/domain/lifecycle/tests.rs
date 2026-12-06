@@ -5,7 +5,7 @@ use crate::domain::row::shapes::{
     active, at, busy_hold, completed, disk_hold, failed, failed_fetch, fetched, grabbing, held,
     legal, moving, nzo, post_input, report, servers_hold, target, waiting,
 };
-use crate::domain::{Credential, FailKind, FetchUrl};
+use crate::domain::{Credential, FailKind, FetchUrl, ScriptName};
 
 fn progress() -> Progress {
     Progress {
@@ -150,7 +150,28 @@ fn every_move() -> Vec<Case> {
         },
         Case {
             name: "set_category",
-            run: |row| row.set_category(CategoryName::new("movies").unwrap(), Pp::Repair),
+            run: |row| row.set_category(CategoryName::new("movies").unwrap(), Pp::Repair, None),
+            from: |row| !row.in_history(),
+        },
+        Case {
+            name: "begin_running",
+            run: |row| row.begin_running(at(40)),
+            from: |row| {
+                row.script.is_some()
+                    && matches!(
+                        row.phase,
+                        Phase::Queued {
+                            state: QueueState::Active {
+                                post: Some(PostStep::Moving(_))
+                            },
+                            ..
+                        }
+                    )
+            },
+        },
+        Case {
+            name: "set_script",
+            run: |row| row.set_script(ScriptName::new("other.sh")),
             from: |row| !row.in_history(),
         },
         Case {
@@ -263,15 +284,20 @@ fn a_rename_sets_the_name_and_the_passwords_only_when_it_has_some() {
 }
 
 #[test]
-fn a_category_change_sets_the_category_and_the_pp_and_nothing_else() {
+fn a_category_change_sets_the_category_the_pp_and_the_script_and_nothing_else() {
     for row in [grabbing(1), waiting(2), active(3)] {
         let mut changed = row.clone();
         changed
-            .set_category(CategoryName::new("movies").unwrap(), Pp::Download)
+            .set_category(
+                CategoryName::new("movies").unwrap(),
+                Pp::Download,
+                ScriptName::new("movies.sh"),
+            )
             .unwrap();
         let mut expected = row.clone();
         expected.category = CategoryName::new("movies").unwrap();
         expected.pp = Pp::Download;
+        expected.script = ScriptName::new("movies.sh");
         assert_eq!(changed, expected);
     }
 }
@@ -652,4 +678,55 @@ fn a_fetched_nzb_adds_the_password_of_its_name_after_the_ones_the_job_has() {
         row.fetched(fetched(), facts).unwrap();
         assert_eq!(row.passwords, expected, "{had:?} {brought:?}");
     }
+}
+
+#[test]
+fn running_keeps_what_moving_stored_and_says_when_the_script_began() {
+    let mut row = moving(1);
+    row.script = ScriptName::new("post.sh");
+    row.begin_running(at(40)).unwrap();
+    assert_eq!(
+        row.phase,
+        Phase::Queued {
+            nzb: fetched(),
+            state: QueueState::Active {
+                post: Some(PostStep::Running {
+                    input: post_input(),
+                    started: at(40),
+                }),
+            },
+        }
+    );
+    assert_eq!(
+        JobRow::from_columns(row.columns().unwrap()).as_ref(),
+        Ok(&row)
+    );
+    let mut again = row.clone();
+    assert!(again.begin_running(at(41)).is_err(), "a script starts once");
+    assert!(
+        again.set_script(None).is_err(),
+        "a running job keeps its script"
+    );
+}
+
+#[test]
+fn a_job_with_no_script_never_runs_one() {
+    let mut row = moving(1);
+    assert!(row.begin_running(at(40)).is_err());
+    assert_eq!(row, moving(1));
+}
+
+#[test]
+fn a_running_job_completes_or_fails_and_a_retry_keeps_its_script() {
+    let mut running = moving(1);
+    running.script = ScriptName::new("post.sh");
+    running.begin_running(at(40)).unwrap();
+    let mut done = running.clone();
+    done.complete(completion()).unwrap();
+    assert_eq!(done.kind(), PhaseKind::Finished);
+    let mut broke = running;
+    broke.fail(failure(FailKind::Script)).unwrap();
+    let again = broke.retried(nzo(9), at(50)).unwrap();
+    assert_eq!(again.script, ScriptName::new("post.sh"));
+    assert_eq!(again.kind(), PhaseKind::Waiting);
 }

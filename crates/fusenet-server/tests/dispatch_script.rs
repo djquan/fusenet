@@ -1,0 +1,248 @@
+//! The `Running` step end to end: a real engine and NNTP server download a job, the server step
+//! puts its folder in place, and a real script the test wrote runs on it. What history keeps of
+//! the run, how each end of the script ends the job, and what a script that is not there, or no
+//! longer the file that was listed, comes to.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::dispatch_kit;
+
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use dispatch_kit::*;
+use fusenet_server::domain::{
+    FailKind, JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Report, ScriptName,
+};
+use fusenet_server::post::script;
+
+fn write_script(path: &Path, body: &str) {
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A rig whose jobs look for scripts in its own folder, and the folder.
+async fn rig_with_scripts(timeout: Duration) -> (Rig, PathBuf) {
+    let rig = Rig::start(&[("a.bin", 120_000)]).await;
+    let dir = rig.scripts_dir();
+    rig.set_scripts(Some(dir.clone()), timeout);
+    (rig, dir)
+}
+
+async fn add_running(rig: &Rig, n: u32, script: &str) -> NzoId {
+    let script = ScriptName::new(script).unwrap();
+    rig.add_with(n, 0, |job| job.script = Some(script)).await
+}
+
+fn report_of(row: &JobRow) -> &Report {
+    match &row.phase {
+        Phase::Finished(Outcome::Completed { report, .. }) => report,
+        Phase::Finished(Outcome::Failed {
+            report: Some(report),
+            ..
+        }) => report,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn script_stage(row: &JobRow) -> Vec<String> {
+    report_of(row)
+        .stage_log
+        .iter()
+        .find(|stage| stage.name == "Script")
+        .unwrap_or_else(|| panic!("no Script stage: {row:?}"))
+        .actions
+        .clone()
+}
+
+#[tokio::test]
+async fn a_script_runs_on_the_finished_folder_and_exit_0_completes_the_job() {
+    let (rig, dir) = rig_with_scripts(Duration::from_secs(60)).await;
+    let seen = rig.places.path().join("seen");
+    write_script(
+        &dir.join("post.sh"),
+        &format!(
+            "#!/bin/sh\nls \"$1\" > '{seen}'\necho 'checking the folder'\necho \"imported $3\"\n",
+            seen = seen.display()
+        ),
+    );
+    let id = add_running(&rig, 1, "post.sh").await;
+    let row = rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap(),
+        "a.bin\n",
+        "the script saw the folder with its files in place"
+    );
+    assert_eq!(row.script, ScriptName::new("post.sh"));
+    let report = report_of(&row);
+    let output = report.script.as_ref().unwrap();
+    assert_eq!(output.line, "imported Job.1");
+    assert_eq!(output.log, "checking the folder\nimported Job.1\n");
+    assert_eq!(script_stage(&row), ["imported Job.1"]);
+    assert_eq!(
+        report.stage_log.last().unwrap().name,
+        "Script",
+        "the script is the last stage"
+    );
+    let Phase::Finished(Outcome::Completed { storage, .. }) = &row.phase else {
+        panic!();
+    };
+    assert_eq!(storage, &rig.folder(1));
+}
+
+#[tokio::test]
+async fn an_exit_code_that_is_not_0_fails_the_job_with_the_scripts_last_line() {
+    let (rig, dir) = rig_with_scripts(Duration::from_secs(60)).await;
+    write_script(
+        &dir.join("picky.sh"),
+        "#!/bin/sh\necho 'looking up the show'\necho 'no such show' >&2\nexit 3\n",
+    );
+    let id = add_running(&rig, 1, "picky.sh").await;
+    let row = rig.failed(&id).await;
+    let Phase::Finished(Outcome::Failed {
+        kind,
+        message,
+        storage,
+        ..
+    }) = &row.phase
+    else {
+        panic!();
+    };
+    assert_eq!(*kind, FailKind::Script);
+    assert_eq!(message, "Exit(3): no such show");
+    assert_eq!(storage.as_deref(), Some(rig.folder(1).as_path()));
+    rig.assert_delivered(1, 0);
+    let output = report_of(&row).script.clone().unwrap();
+    assert_eq!(output.line, "Exit(3): no such show");
+    assert_eq!(output.log, "looking up the show\nno such show\n");
+}
+
+#[tokio::test]
+async fn a_script_that_runs_past_the_timeout_is_killed_and_fails_the_job() {
+    let (rig, dir) = rig_with_scripts(Duration::from_secs(1)).await;
+    write_script(
+        &dir.join("slow.sh"),
+        "#!/bin/sh\necho 'transcoding'\nexec sleep 300\n",
+    );
+    let id = add_running(&rig, 1, "slow.sh").await;
+    let row = rig.failed(&id).await;
+    let Phase::Finished(Outcome::Failed { kind, message, .. }) = &row.phase else {
+        panic!();
+    };
+    assert_eq!(*kind, FailKind::Script);
+    assert_eq!(message, "Timed out after 1 s: transcoding");
+}
+
+#[tokio::test]
+async fn history_says_running_while_the_script_runs_and_the_step_is_stored_first() {
+    let (rig, dir) = rig_with_scripts(Duration::from_secs(60)).await;
+    let go = rig.places.path().join("go");
+    write_script(
+        &dir.join("wait.sh"),
+        &format!(
+            "#!/bin/sh\nwhile [ ! -e '{go}' ]; do sleep 0.05; done\necho released\n",
+            go = go.display()
+        ),
+    );
+    let id = add_running(&rig, 1, "wait.sh").await;
+    let row = rig
+        .until(&id, "ran its script", |row| {
+            matches!(
+                row.phase,
+                Phase::Queued {
+                    state: QueueState::Active {
+                        post: Some(PostStep::Running { .. })
+                    },
+                    ..
+                }
+            )
+        })
+        .await;
+    assert!(row.in_history());
+    rig.eventually("the live stage is Running", async || {
+        rig.dispatcher
+            .board()
+            .view()
+            .job(&id)
+            .is_some_and(|job| job.stage == LiveStage::Running)
+    })
+    .await;
+    rig.assert_delivered(1, 0);
+    fs::write(&go, b"").unwrap();
+    let row = rig.completed(&id).await;
+    assert_eq!(script_stage(&row), ["released"]);
+}
+
+#[tokio::test]
+async fn a_script_that_is_gone_when_the_job_ends_runs_nothing_and_the_job_completes_with_a_warning()
+{
+    let (rig, _dir) = rig_with_scripts(Duration::from_secs(60)).await;
+    let id = add_running(&rig, 1, "gone.sh").await;
+    let row = rig.completed(&id).await;
+    let line = "Cannot run script gone.sh: it is not in scripts_dir";
+    assert_eq!(script_stage(&row), [line]);
+    assert_eq!(report_of(&row).script.as_ref().unwrap().line, line);
+    let warnings = rig.store.recent_warnings(10).await.unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.kind == "script" && warning.text == line),
+        "{warnings:?}"
+    );
+}
+
+#[tokio::test]
+async fn with_no_scripts_dir_no_script_runs() {
+    let rig = Rig::start(&[("a.bin", 120_000)]).await;
+    let id = add_running(&rig, 1, "post.sh").await;
+    let row = rig.completed(&id).await;
+    assert_eq!(
+        script_stage(&row),
+        ["Cannot run script post.sh: scripts_dir is not set"]
+    );
+}
+
+#[tokio::test]
+async fn a_script_replaced_by_a_link_out_of_scripts_dir_after_it_was_listed_is_not_run() {
+    let (rig, dir) = rig_with_scripts(Duration::from_secs(60)).await;
+    let ran = rig.places.path().join("evil-ran");
+    let elsewhere = rig.places.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    write_script(
+        &elsewhere.join("evil.sh"),
+        &format!("#!/bin/sh\ntouch '{}'\n", ran.display()),
+    );
+    write_script(&dir.join("post.sh"), "#!/bin/sh\necho fine\n");
+    assert_eq!(
+        script::listed(Some(&dir), "post.sh"),
+        ScriptName::new("post.sh"),
+        "the name was listed when the job took it"
+    );
+    fs::remove_file(dir.join("post.sh")).unwrap();
+    symlink(elsewhere.join("evil.sh"), dir.join("post.sh")).unwrap();
+    let id = add_running(&rig, 1, "post.sh").await;
+    let row = rig.completed(&id).await;
+    assert_eq!(
+        script_stage(&row),
+        ["Cannot run script post.sh: it leads outside scripts_dir"]
+    );
+    assert!(!ran.exists(), "the file outside scripts_dir never ran");
+}
+
+#[tokio::test]
+async fn a_job_with_no_script_completes_with_no_script_stage() {
+    let (rig, _dir) = rig_with_scripts(Duration::from_secs(60)).await;
+    let id = rig.add(1, 0).await;
+    let row = rig.completed(&id).await;
+    assert_eq!(row.script, None);
+    assert!(report_of(&row).script.is_none());
+    assert!(
+        report_of(&row)
+            .stage_log
+            .iter()
+            .all(|stage| stage.name != "Script")
+    );
+}

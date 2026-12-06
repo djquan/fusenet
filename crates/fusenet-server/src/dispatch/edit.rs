@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Actor, hold};
 use crate::add::name::folder_of;
-use crate::domain::{CategoryName, NzoId, Pp, Priority, Target};
+use crate::domain::{CategoryName, NzoId, Pp, Priority, ScriptName, Target};
 use crate::store::{CategoryChange, StoreError};
 
 /// What the SABnzbd API changes about a queued job.
@@ -23,6 +23,7 @@ pub enum JobChange {
         category: CategoryName,
         pp: Pp,
         priority: Priority,
+        script: Option<ScriptName>,
         output_dir: PathBuf,
     },
 }
@@ -57,6 +58,7 @@ impl Actor {
                 category,
                 pp,
                 priority,
+                script,
                 output_dir,
             } => {
                 let target = unbegun.map(|nzb| Target {
@@ -67,6 +69,7 @@ impl Actor {
                     category,
                     pp,
                     priority,
+                    script,
                     target,
                 };
                 self.store.change_category(id, change).await

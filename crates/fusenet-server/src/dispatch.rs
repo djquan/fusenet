@@ -25,11 +25,13 @@
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
 //! run, the power-loss rule and the NZBs that went missing in `reconcile.rs`.
 
+mod bulk;
 mod edit;
 mod handle;
 mod hold;
 mod reconcile;
 mod remove;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod timing;
@@ -46,10 +48,14 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 pub use crate::domain::dispatch::Files;
+pub use bulk::{HistoryBulk, Which, delete_history as delete_history_bulk};
 pub use edit::JobChange;
 use handle::Command;
-pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ServerLabel};
+pub use handle::{
+    DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, ServerLabel,
+};
 pub use reconcile::{RunStart, begin_run, current_boot_id};
+pub use surface::{Discarded, PostCancel};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{
@@ -58,7 +64,8 @@ use crate::domain::dispatch::{
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
-    PostStep, Progress, QueueState, Report, Target, Timestamp,
+    PostStep, Progress, QueueState, Report, ScriptName, ScriptOutput, StageEntry, Target,
+    Timestamp,
 };
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
@@ -416,6 +423,17 @@ impl Actor {
             }
             return Ok(false);
         }
+        if let Phase::Queued {
+            state:
+                QueueState::Active {
+                    post: Some(PostStep::Running { .. }),
+                },
+            ..
+        } = &row.phase
+        {
+            self.script_cut_short(row).await?;
+            return Ok(true);
+        }
         let Some(engine) = engine else {
             return Ok(false);
         };
@@ -423,7 +441,7 @@ impl Actor {
             Phase::Queued {
                 state:
                     QueueState::Active {
-                        post: Some(PostStep::Moving(input) | PostStep::Running(input)),
+                        post: Some(PostStep::Moving(input)),
                     },
                 ..
             } => {
@@ -639,6 +657,7 @@ impl Actor {
         let task = {
             let nzo = nzo.clone();
             tokio::spawn(async move {
+                let downloads = rules();
                 Step {
                     store: &store,
                     engine: &engine,
@@ -646,7 +665,8 @@ impl Actor {
                     nzo: &nzo,
                     content: nzb.content,
                     target: &nzb.target,
-                    permissions: rules().permissions,
+                    permissions: downloads.permissions,
+                    scripts: downloads.scripts,
                 }
                 .resume(input)
                 .await
@@ -809,6 +829,45 @@ impl Actor {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// A job whose script an earlier run started and did not see end: the process stopped or
+    /// crashed while it ran. Whatever the script did is outside what the server can redo or undo,
+    /// so it is not run a second time, and history says why the job failed.
+    async fn script_cut_short(&self, row: &JobRow) -> Result<(), StoreError> {
+        let Some(nzb) = row.nzb() else {
+            return Ok(());
+        };
+        let script = row.script.as_ref().map_or("", ScriptName::as_str);
+        let line = format!("The script {script} was stopped by a restart; it is not run again");
+        tracing::warn!(job = %row.nzo_id, "{line}");
+        let result = self
+            .store
+            .fail(
+                &row.nzo_id,
+                Failure {
+                    kind: FailKind::Script,
+                    storage: Some(nzb.target.output_dir.join(&nzb.target.folder)),
+                    finished: Timestamp::now(),
+                    report: Some(Report {
+                        stage_log: vec![StageEntry {
+                            name: "Script".into(),
+                            actions: vec![line.clone()],
+                        }],
+                        script: Some(ScriptOutput {
+                            line: line.clone(),
+                            log: String::new(),
+                        }),
+                        ..Report::default()
+                    }),
+                    message: line,
+                },
+            )
+            .await;
+        match result {
+            Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => Ok(()),
+            other => other,
         }
     }
 
@@ -990,6 +1049,7 @@ impl Actor {
                 };
                 let _ = reply.send(result.map_err(DispatchError::from));
             }
+            Command::Surface(command) => self.surface(command).await,
             Command::Stop { reply } => {
                 self.stopping = true;
                 if let Some(probe) = self.probe.take() {

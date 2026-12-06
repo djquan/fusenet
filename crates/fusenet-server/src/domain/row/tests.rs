@@ -139,7 +139,7 @@ fn what_the_table_cannot_hold_is_refused_when_a_job_is_written() {
 #[test]
 fn history_shows_a_finished_job_and_one_the_server_is_moving_and_no_other() {
     for (what, row) in legal() {
-        let server_step = what.contains("moving") || what.contains("script");
+        let server_step = what.contains("moving") || what.contains("running its script");
         assert_eq!(row.in_history(), row.is_finished() || server_step, "{what}");
     }
 }

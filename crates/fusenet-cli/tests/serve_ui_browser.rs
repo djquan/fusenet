@@ -347,7 +347,7 @@ const HISTORY_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE'].includes(t)),
   xss: window.__xss ?? null,
   marker: window.__marker ?? null,
 })";
@@ -547,6 +547,125 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         "after the buttons replaced rows",
     );
     browser.assert_clean("the History page").await;
+}
+
+/// What a script writes: markup that would make an element, close the page's own, and run, then
+/// a line on its standard error.
+const SCRIPT_OUTPUT: &str = "<img src=x onerror=\"window.__xss=1\">\n\
+    </pre></details><script>window.__xss=2;</script>\n\
+    <svg onload=window.__xss=3> &amp; &lt;b&gt;\n\
+    a line on stderr";
+
+#[tokio::test]
+async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack(
+        "browser-script-log",
+        false,
+        "scripts_dir = \"scripts\"\n\n[[category]]\nname = \"tv\"\ndir = \"tv\"\nscript = \"probe.sh\"\n",
+    )
+    .await;
+    let scripts = stack.serve.config.parent().unwrap().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    let probe = scripts.join("probe.sh");
+    std::fs::write(
+        &probe,
+        format!(
+            "#!/bin/sh\ncat <<'EOF'\n{}\nEOF\ncase \"$3\" in *Broken*) echo 'a line on stderr' >&2; exit 2;; esac\n",
+            SCRIPT_OUTPUT.rsplit_once('\n').unwrap().0
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    let ran = stack.add_nzb("Ran.Fine", stack.nzb.as_bytes(), "").await;
+    stack.completed(&ran).await;
+    let broken = stack.add_nzb("Ran.Broken", stack.nzb.as_bytes(), "").await;
+    stack.failed(&broken).await;
+    let silent = stack
+        .add_nzb("Ran.Nothing", stack.nzb.as_bytes(), "&script=None")
+        .await;
+    stack.completed(&silent).await;
+
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 3",
+            15,
+        )
+        .await;
+
+    let facts = |id: &str| {
+        format!(
+            "JSON.stringify((() => {{ const d = document.querySelector('#job-{id} details'); \
+             return d && {{ open: d.open, summary: d.querySelector('summary').textContent, \
+             log: d.querySelector('pre[data-f=script-log]').textContent, \
+             shown: d.querySelector('pre').checkVisibility() }}; }})())"
+        )
+    };
+    let read = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
+
+    let fine = read(browser.eval(&facts(&ran)).await);
+    assert!(
+        !fine.is_null(),
+        "the row of a job that ran a script has no output to open"
+    );
+    assert_eq!(
+        fine["log"].as_str().unwrap().trim_end(),
+        SCRIPT_OUTPUT.rsplit_once('\n').unwrap().0,
+        "{fine}"
+    );
+    assert!(
+        fine["summary"].as_str().unwrap().contains("Script"),
+        "{fine}"
+    );
+    assert_eq!(fine["open"], false, "the output is behind its summary");
+    assert_eq!(fine["shown"], false);
+
+    let bad = read(browser.eval(&facts(&broken)).await);
+    assert!(
+        !bad.is_null(),
+        "the row of a failed script has no output to open"
+    );
+    assert_eq!(
+        bad["log"].as_str().unwrap().trim_end(),
+        SCRIPT_OUTPUT,
+        "a failed script's output is shown too, standard error after standard output: {bad}"
+    );
+    assert!(
+        bad["summary"].as_str().unwrap().contains("Exit(2)"),
+        "{bad}"
+    );
+
+    assert_eq!(
+        browser
+            .eval(&format!("{}.querySelector('details')", row_of(&silent)))
+            .await,
+        Value::Null,
+        "a job that ran no script has no output to show"
+    );
+
+    browser.click(&format!("#job-{ran} details summary")).await;
+    browser
+        .wait_for(
+            &format!("{}.querySelector('details').open", row_of(&ran)),
+            5,
+        )
+        .await;
+    assert_eq!(read(browser.eval(&facts(&ran)).await)["shown"], true);
+
+    assert_text_only(
+        &history_dom(&browser).await,
+        "with a script's output in the rows",
+    );
+    browser
+        .assert_clean("the History page with script output")
+        .await;
 }
 
 #[tokio::test]

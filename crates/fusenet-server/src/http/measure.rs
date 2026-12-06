@@ -15,6 +15,22 @@ use crate::store::WarningRow;
 /// How many warnings `fullstatus` lists, the newest.
 const WARNINGS: u32 = 20;
 
+/// The most names `fullstatus` lists as `folders`.
+pub const FOLDERS: usize = 1_000;
+
+/// The names of the engine's work directories that no job has, at most [`FOLDERS`], which
+/// `fullstatus` lists. A dispatcher that cannot say lists none, since a status page must answer.
+pub async fn folders(app: &AppState) -> Vec<String> {
+    app.dispatcher()
+        .orphans()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .take(FOLDERS)
+        .map(|orphan| orphan.to_string())
+        .collect()
+}
+
 /// Reads the numbers of one `fullstatus`. The disks are read on a blocking thread, so a slow
 /// mount cannot hold a runtime thread, and a disk or a store that cannot be read is reported as
 /// empty, since a status page must answer when the system is unwell.
@@ -38,6 +54,7 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
             .into_iter()
             .map(warning)
             .collect(),
+        folders: Vec::new(),
     }
 }
 

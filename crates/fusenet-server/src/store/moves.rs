@@ -185,6 +185,18 @@ pub(super) fn retain(
     delete_history(conn, &ids, Removal::Delete)
 }
 
+/// The finished jobs among `ids`, left as they are, each with what is safe to remove from its
+/// disk. An id that names no finished job is skipped.
+pub(super) fn finished(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Removed>, StoreError> {
+    let mut found = Vec::new();
+    for id in ids {
+        if let Some(row) = job::by_nzo_id(conn, id)?.filter(JobRow::is_finished) {
+            found.push(removed(conn, row)?);
+        }
+    }
+    Ok(found)
+}
+
 /// Deletes or archives finished jobs, and gives back each one it removed from the list. An id that
 /// names no finished job is skipped.
 pub(super) fn delete_history(

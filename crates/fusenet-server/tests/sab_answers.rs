@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::sab_support;
+use crate::support;
 
 use axum::http::StatusCode;
 use fusenet_server::http::body::Params;
@@ -112,17 +113,12 @@ mod gate {
     #[test]
     fn a_mode_that_is_not_built_yet_answers_not_implemented_after_the_key_check() {
         let world = World::default();
-        let answer = answer_for(&world, "mode=rss_now", FULL_KEY);
+        let answer = answer_for(&world, "mode=bogus", FULL_KEY);
         assert_eq!(
             json_of(&answer),
             json!({"status": false, "error": "not implemented"})
         );
-        let answer = answer_for(&world, "mode=queue&name=delete&value=all", FULL_KEY);
-        assert_eq!(
-            json_of(&answer),
-            json!({"status": false, "error": "not implemented"})
-        );
-        let answer = answer_for(&world, "mode=rss_now", Presented::Nothing);
+        let answer = answer_for(&world, "mode=bogus", Presented::Nothing);
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     }
 
@@ -135,7 +131,7 @@ mod gate {
     }
 
     #[test]
-    fn output_xml_is_refused_until_the_xml_writer_exists() {
+    fn output_xml_is_the_xml_of_the_json_for_every_mode_that_needs_nothing_of_the_store() {
         let world = World::default();
         for mode in [
             "version",
@@ -145,12 +141,17 @@ mod gate {
             "fullstatus",
             "bogus",
         ] {
-            let answer = answer_for(&world, &format!("mode={mode}&output=xml"), FULL_KEY);
-            assert_eq!(
-                json_of(&answer),
-                json!({"status": false, "error": "Format not supported"}),
-                "{mode}"
-            );
+            let json = answer_for(&world, &format!("mode={mode}"), FULL_KEY);
+            let xml = answer_for(&world, &format!("mode={mode}&output=xml"), FULL_KEY);
+            assert_eq!(xml.status(), StatusCode::OK, "{mode}");
+            assert_eq!(xml.content_type(), "text/xml;charset=utf-8", "{mode}");
+            let root = support::xml::parse(xml.body()).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            let mut value = json_of(&json);
+            if mode == "version" {
+                value.as_object_mut().unwrap().remove("fusenet_version");
+            }
+            support::xml::is_document_of(&value, &root, false)
+                .unwrap_or_else(|error| panic!("{mode}: {error}"));
         }
     }
 
@@ -311,12 +312,21 @@ mod config {
         })
     }
 
+    /// `actual` has every key of `wanted` with its value, and may have more: the rest of the keys
+    /// of `misc` are the table's (`sab_config_full.rs`).
+    fn has_all(actual: &Value, wanted: &Value) {
+        for (key, value) in wanted.as_object().unwrap() {
+            assert_eq!(actual.get(key), Some(value), "{key}");
+        }
+    }
+
     #[test]
-    fn with_no_section_it_is_misc_categories_and_servers() {
-        assert_eq!(
-            get("mode=get_config"),
-            json!({"config": {"misc": misc(), "categories": categories(), "servers": servers()}})
-        );
+    fn with_no_section_it_is_every_section_and_misc_has_the_values_the_settings_give_it() {
+        let value = get("mode=get_config");
+        has_all(&value["config"]["misc"], &misc());
+        assert_eq!(value["config"]["categories"], categories());
+        assert_eq!(value["config"]["servers"], servers());
+        assert_eq!(value["config"].as_object().unwrap().len(), 12);
     }
 
     #[test]
@@ -328,9 +338,9 @@ mod config {
     }
 
     #[test]
-    fn misc_is_the_pinned_keys_and_never_the_category_lists_sonarr_cannot_read() {
+    fn misc_has_the_pinned_keys_and_never_the_category_lists_sonarr_cannot_read() {
         let value = get("mode=get_config&section=misc");
-        assert_eq!(value, json!({"config": {"misc": misc()}}));
+        has_all(&value["config"]["misc"], &misc());
         let misc = value["config"]["misc"].as_object().unwrap();
         for key in ["tv_categories", "movie_categories", "date_categories"] {
             assert!(!misc.contains_key(key), "{key}");
@@ -369,12 +379,13 @@ mod config {
         for query in [
             "mode=get_config&section=misc&keyword=nope",
             "mode=get_config&section=misc&keyword=API_KEY",
-            "mode=get_config&section=misc&keyword=host",
+            "mode=get_config&section=misc&keyword=Host",
             "mode=get_config&section=categories&keyword=TV",
             "mode=get_config&section=servers&keyword=NEWS",
             "mode=get_config&section=bogus",
             "mode=get_config&section=sorters",
-            "mode=get_config&section=logging",
+            "mode=get_config&section=rss",
+            "mode=get_config&section=Logging",
             "mode=get_config&section=Misc",
         ] {
             assert_eq!(get(query), json!({"config": {}}), "{query}");
@@ -606,9 +617,9 @@ mod secrets {
                 NZB,
                 PASSWORD,
                 "**********",
-                "api_key",
-                "nzb_key",
-                "password",
+                "\"api_key\":",
+                "\"nzb_key\":",
+                "\"password\":",
             ] {
                 assert!(!text.contains(secret), "{reader:?} sees {secret}");
             }

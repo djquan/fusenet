@@ -12,6 +12,7 @@ use crate::add::name::{name_job, password_list};
 use crate::dispatch::{DispatchError, JobChange};
 use crate::domain::order::{self, Direction, SortKey, SwitchTo};
 use crate::domain::{JobRow, NzoId, PhaseKind, Pp, Priority};
+use crate::post::script::listed;
 
 /// Runs `edit` and answers it.
 pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
@@ -24,13 +25,9 @@ pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
             change_category(call, &ids, &category).await.map(status)
         }
         JobEdit::ChangePp { ids, pp } => change_pp(call, &ids, pp).await.map(status),
-        JobEdit::ChangeScript { ids, accepted } => {
-            if accepted {
-                any_listed(call, &ids).await.map(status)
-            } else {
-                Ok(status(false))
-            }
-        }
+        JobEdit::ChangeScript { ids, script } => change_script(call, &ids, script.as_deref())
+            .await
+            .map(status),
         JobEdit::Purge { search, del_files } => purge(call, search.as_deref(), del_files)
             .await
             .map(|ids| act::handled(&ids)),
@@ -90,6 +87,7 @@ async fn change_category(
             category: chosen.category.clone(),
             pp: chosen.pp,
             priority: chosen.priority,
+            script: chosen.script.clone(),
             output_dir: chosen.output_dir.clone(),
         };
         found |= changed(call, &id, change).await?;
@@ -114,20 +112,41 @@ async fn change_pp(call: &Call<'_>, ids: &[String], pp: Pp) -> Result<bool, Disp
     Ok(found)
 }
 
-/// Whether the queue lists any of the jobs the ids name.
-async fn any_listed(call: &Call<'_>, ids: &[String]) -> Result<bool, DispatchError> {
+/// `change_script`: `None` takes the script away, and a name is taken only when a fresh listing of
+/// `scripts_dir` holds it, as 4.5.4's `is_valid_script` asks. The answer says whether a job the
+/// queue lists took it; one in history or in its server step keeps the script it has.
+async fn change_script(
+    call: &Call<'_>,
+    ids: &[String],
+    script: Option<&str>,
+) -> Result<bool, DispatchError> {
+    let script = match script {
+        None => None,
+        Some(name) => {
+            let (dir, name) = (call.snap.dirs.scripts.clone(), name.to_owned());
+            let found = tokio::task::spawn_blocking(move || listed(dir.as_deref(), &name))
+                .await
+                .ok()
+                .flatten();
+            match found {
+                Some(found) => Some(found),
+                None => return Ok(false),
+            }
+        }
+    };
+    let mut found = false;
     for id in parsed(ids) {
-        if call
-            .app
-            .store()
-            .job(&id)
-            .await?
-            .is_some_and(|row| !row.in_history())
-        {
-            return Ok(true);
+        match call.app.store().set_script(&id, script.clone()).await {
+            Ok(()) => found = true,
+            Err(error) => {
+                let error = DispatchError::from(error);
+                if !is_gone(&error) {
+                    return Err(error);
+                }
+            }
         }
     }
-    Ok(false)
+    Ok(found)
 }
 
 /// `queue` `sort`: the jobs the queue lists in their new order, and the dispatcher looks again,

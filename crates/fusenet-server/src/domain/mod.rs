@@ -12,6 +12,7 @@ pub mod order;
 mod pause;
 mod phase;
 mod row;
+mod script;
 pub mod stats;
 pub mod watchdog;
 
@@ -29,3 +30,4 @@ pub use phase::{
 #[cfg(test)]
 pub(crate) use row::shapes;
 pub use row::{JobColumns, JobRow, RowError, Unrepresentable};
+pub use script::{ScriptName, ScriptOutput, is_no_script};

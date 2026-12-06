@@ -83,6 +83,7 @@ pub fn new_job(nzo_id: NzoId, nzb: StagedNzb) -> NewJob {
         category: CategoryName::new("tv").unwrap(),
         priority: Priority::Normal,
         pp: Pp::UnpackDelete,
+        script: None,
         paused: false,
         passwords: Vec::new(),
         source: Source::Upload {

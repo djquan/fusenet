@@ -162,7 +162,8 @@ pub enum Key {
 }
 
 impl Key {
-    fn secret(self) -> WebSecret {
+    /// The `[web]` secret this key is.
+    pub fn secret(self) -> WebSecret {
         match self {
             Self::Api => WebSecret::ApiKey,
             Self::Nzb => WebSecret::NzbKey,

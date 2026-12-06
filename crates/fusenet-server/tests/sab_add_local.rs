@@ -121,6 +121,7 @@ mod what_is_asked {
                 priority: Some(-100),
                 pp: Some(2),
                 password: Some("hunter2".into()),
+                script: Some("post.sh".into()),
             }
         );
         assert_eq!(local("mode=addlocalfile&name=/a.nzb").1, Wanted::default());

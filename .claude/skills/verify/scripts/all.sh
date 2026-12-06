@@ -110,6 +110,9 @@ run serve-ui.sh PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" 
 run serve-search-grab.sh PAYLOAD="a.bin:2000000" -- --part-size 100000 --serve --serve-news --serve-indexer --slow 100000
 run serve-settings.sh -- --serve --serve-news
 run serve-tier2.sh -- --serve --serve-news
+run serve-tier3.sh -- --serve --serve-news
+run serve-tier3-process.sh PAYLOAD="big.bin:3000000" -- --serve --serve-news --slow 150000
+run serve-scripts.sh -- --serve --serve-news
 run serve-prowlarr-reads.sh -- --serve --serve-news --serve-indexer
 
 echo

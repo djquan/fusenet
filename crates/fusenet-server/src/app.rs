@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use fusenet_config::UrlBase;
+use tokio::sync::Semaphore;
 
 use crate::add::{Adder, Wake};
 use crate::config_writer::ConfigWriter;
@@ -15,16 +16,20 @@ use crate::http::auth::password::Hasher;
 use crate::http::auth::session;
 use crate::http::auth::throttle::{FailureLog, LoginThrottle, Try};
 use crate::http::key::{Credentials, KeyLevel, KeySource};
+use crate::http::sab::server_test::AT_ONCE;
 use crate::http::ui::Hub;
 use crate::indexers::Indexers;
+use crate::logging::Logs;
 use crate::settings::{Live, Snapshot};
+use crate::stop::StopRequest;
 use crate::store::Store;
+use crate::watch::ScanNow;
 
 /// How long the System page goes on saying that forwarded headers were ignored.
 const FORWARDED_FOR: Duration = Duration::from_secs(3600);
 
 /// What the process was started with and cannot change while it runs (HP15: `listen`,
-/// `url_base`, `data_dir`, the TLS files).
+/// `url_base`, `data_dir`, the TLS files), and the two handles a request has on the process itself: its log and its stop.
 #[derive(Debug, Clone)]
 pub struct Startup {
     /// The config file in use.
@@ -41,6 +46,10 @@ pub struct Startup {
     pub started: Instant,
     /// The same moment on the wall clock, for the dates an API tells of it.
     pub started_at: Timestamp,
+    /// The log: `showlog` reads the end of it and `purge_log_files` empties it.
+    pub logs: Logs,
+    /// The stop that `shutdown` and `restart` ask for.
+    pub stop: StopRequest,
 }
 
 /// Everything a handler needs. Cloning shares it.
@@ -61,6 +70,10 @@ struct Inner {
     logins: Mutex<LoginThrottle>,
     forwarded: Mutex<Option<(IpAddr, Instant)>>,
     failures: Mutex<FailureLog>,
+    /// The places of the tests of a news server that may run at once.
+    server_tests: Semaphore,
+    /// What `watched_now` asks the watcher of the watched folder with.
+    scan_now: ScanNow,
     startup: Startup,
 }
 
@@ -127,6 +140,8 @@ impl AppState {
                 logins: Mutex::default(),
                 forwarded: Mutex::default(),
                 failures: Mutex::default(),
+                server_tests: Semaphore::new(AT_ONCE),
+                scan_now: ScanNow::new(),
                 startup,
             }),
         }
@@ -166,6 +181,18 @@ impl AppState {
 
     pub fn hasher(&self) -> &Hasher {
         &self.inner.hasher
+    }
+
+    /// The places of `config&name=test_server`: a test takes one while it runs, and one that finds
+    /// none is told so.
+    pub fn server_tests(&self) -> &Semaphore {
+        &self.inner.server_tests
+    }
+
+    /// The way to ask the watcher of the watched folder for a look now, which the watcher is
+    /// given when it starts.
+    pub fn scan_now(&self) -> &ScanNow {
+        &self.inner.scan_now
     }
 
     /// The live queue every browser's stream is fed from.

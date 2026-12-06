@@ -60,6 +60,9 @@ pub struct StatusInput {
     /// The disk of the complete directory.
     pub complete_disk: DiskSpace,
     pub warnings: Vec<Warning>,
+    /// The names of the engine's work directories that no job has, which `fullstatus` lists as
+    /// `folders`, as 4.5.4 lists the folders of its download directory that no job owns.
+    pub folders: Vec<String>,
 }
 
 /// A warning as `fullstatus` and `warnings` list it.
@@ -176,23 +179,24 @@ struct StatusReply {
     status: FullStatus,
 }
 
-/// `speedlimit` is a percent of `bandwidth_max` and `speedlimit_abs` bytes a second, both text.
-/// `rate_limit` is an absolute cap, so its percent is its share of `bandwidth_max` (at least 1,
-/// at most 100), or 100 where there is no `bandwidth_max` to take a share of. Without a cap the
-/// percent is 100 and the absolute limit 0, as in SABnzbd.
-pub(super) fn speed_limit(settings: &Settings) -> (String, String) {
-    let Some(rate) = settings.rate_limit else {
-        return ("100".to_owned(), "0".to_owned());
+/// The percent of `bandwidth_max` that `rate_limit`, an absolute cap, is: at least 1 and at most
+/// 100, or 100 where there is no cap or no `bandwidth_max` to take a share of.
+pub(super) fn speed_percent(settings: &Settings) -> u8 {
+    let (Some(rate), Some(max)) = (settings.rate_limit, settings.downloads.bandwidth_max) else {
+        return 100;
     };
     let limit = u128::from(rate.bytes_per_second());
-    let percent = match settings.downloads.bandwidth_max {
-        Some(max) => {
-            let max = u128::from(max.bytes_per_second());
-            ((limit * 100 + max / 2) / max).clamp(1, 100)
-        }
-        None => 100,
-    };
-    (percent.to_string(), limit.to_string())
+    let max = u128::from(max.bytes_per_second());
+    u8::try_from(((limit * 100 + max / 2) / max).clamp(1, 100)).unwrap_or(100)
+}
+
+/// `speedlimit` is a percent of `bandwidth_max` and `speedlimit_abs` bytes a second, both text.
+/// Without a cap the percent is 100 and the absolute limit 0, as in SABnzbd.
+pub(super) fn speed_limit(settings: &Settings) -> (String, String) {
+    let limit = settings
+        .rate_limit
+        .map_or(0, |rate| rate.bytes_per_second());
+    (speed_percent(settings).to_string(), limit.to_string())
 }
 
 /// `pause_int`: `M:SS` of the time a timed pause has left, or `0`.
@@ -295,7 +299,7 @@ pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: b
         logfile: "",
         weblogfile: None,
         loglevel: "1",
-        folders: Vec::new(),
+        folders: live.folders.clone(),
         configfn: facts.config_file.to_string_lossy().into_owned(),
         warnings: live.warnings.iter().map(WarningEntry::of).collect(),
         delayed_assembler: 0,

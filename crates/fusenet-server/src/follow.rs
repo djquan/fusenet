@@ -174,6 +174,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     if removing.load(Ordering::SeqCst) {
         return Followed::Finished;
     }
+    let downloads = rules();
     let step = Step {
         store: &store,
         engine: &engine,
@@ -181,7 +182,8 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         nzo: &nzo,
         content,
         target: &target,
-        permissions: rules().permissions,
+        permissions: downloads.permissions,
+        scripts: downloads.scripts,
     };
     match step.finish(&row.source, &report, &notes.lines).await {
         Ok(()) => Followed::Completed,

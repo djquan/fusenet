@@ -9,7 +9,7 @@
 use crate::sab_support;
 use crate::support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::http::HeaderMap;
 use fusenet_server::http::body::Params;
@@ -21,9 +21,13 @@ use support::replay;
 use support::shape::Response;
 
 /// What the recording's session had, so that every list that is not empty in a recording is not
-/// empty here: one news server, a category besides the default, and warnings.
+/// empty here: one news server, a category besides the default, a name in the host whitelist and
+/// warnings.
 const SCENARIO: &str = r#"
 work_dir = "/tmp/sabrun/dl/incomplete"
+
+[web]
+allowed_hosts = ["box1"]
 
 [[server]]
 name = "unreachable"
@@ -66,12 +70,78 @@ fn answer(world: &World, request: &CurlRequest) -> Response {
 
 #[test]
 fn every_m2_fixture_matches_its_recording_or_deviates_on_purpose() {
-    let world = World::new(SCENARIO);
+    let mut world = World::new(SCENARIO);
+    // The recording's session had folders in its incomplete folder that no job owned, which
+    // `fullstatus` lists: the work directories of the engine that no job has.
+    world.status.folders = [
+        "3a1c5f0c9d4b7e2a8f6d0b1e4c7a9d2f5b8e1c4a7d0f3b6e9c2a5d8f1b4e7c0a",
+        "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0",
+    ]
+    .map(str::to_owned)
+    .to_vec();
     let answers: BTreeMap<String, Response> = replay::selected()
         .into_iter()
         .map(|(fixture, request)| (fixture.name.clone(), answer(&world, &request)))
         .collect();
     replay::judge(&answers).assert_clean("through the mapping");
+}
+
+/// The recordings M11 owns, whichever lane has built them: the plan's Tier 3 row.
+const M11: [&str; 12] = [
+    "browse",
+    "config_set_apikey_refused",
+    "config_set_apikey_rotates",
+    "eval_sort",
+    "gc_stats",
+    "old_key_after_rotation",
+    "qstatus",
+    "rss_now",
+    "set_config_default",
+    "showlog_head",
+    "shutdown",
+    "watched_now",
+];
+
+#[test]
+fn every_recording_is_in_exactly_one_list() {
+    let recorded: BTreeSet<String> = fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .map(|fixture| fixture.name)
+        .collect();
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for (list, names) in replay::LISTS {
+        for name in names {
+            if let Some(first) = seen.insert(name, list) {
+                panic!("{name} is in {first} and in {list}");
+            }
+            assert!(
+                recorded.contains(*name),
+                "{list} names {name}, which has no recording"
+            );
+        }
+    }
+    let unlisted: Vec<&String> = recorded
+        .iter()
+        .filter(|name| !seen.contains_key(name.as_str()))
+        .collect();
+    assert!(unlisted.is_empty(), "in no list: {unlisted:?}");
+}
+
+#[test]
+fn all_twelve_recordings_m11_owns_are_replayed_and_none_waits() {
+    assert!(
+        replay::NOT_YET.is_empty(),
+        "built by no lane: {:?}",
+        replay::NOT_YET
+    );
+    let ours: BTreeSet<&str> = replay::REPLAYED_M11.iter().copied().collect();
+    assert_eq!(ours, BTreeSet::from(M11));
+    assert_eq!(
+        replay::REPLAYED_M11.len(),
+        M11.len(),
+        "a recording of M11 is listed twice"
+    );
 }
 
 #[test]

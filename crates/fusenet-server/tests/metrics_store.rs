@@ -43,6 +43,7 @@ async fn add(store: &Store, n: u32) -> NzoId {
         category: CategoryName::new("tv").unwrap(),
         priority: Priority::Normal,
         pp: Pp::UnpackDelete,
+        script: None,
         paused: false,
         passwords: Vec::new(),
         source: Source::Upload {
@@ -127,6 +128,7 @@ async fn the_queue_is_every_job_that_is_not_finished_and_history_counts_how_the_
             category: CategoryName::none(),
             priority: Priority::Normal,
             pp: Pp::UnpackDelete,
+            script: None,
             paused: false,
             passwords: Vec::new(),
             shown_url: "http://indexer.test/get?apikey=".into(),

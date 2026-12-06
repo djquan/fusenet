@@ -127,14 +127,18 @@ async fn a_refused_key_is_a_warning_with_the_clients_address_and_a_name_that_is_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn translate_gives_the_text_back_and_scripts_are_none_until_scripts_exist() {
+async fn translate_gives_the_text_back_and_with_no_scripts_dir_there_are_no_scripts() {
     let stack = start("files-translate").await;
     let answer = stack.call("mode=translate&value=ping").await;
     assert_eq!(answer, Json::parse(r#"{"value":"ping"}"#));
     let empty = stack.call("mode=translate").await;
     assert_eq!(empty, Json::parse(r#"{"value":""}"#));
     let scripts = stack.call("mode=get_scripts").await;
-    assert_eq!(scripts, Json::parse(r#"{"scripts":["None"]}"#));
+    assert_eq!(
+        scripts,
+        Json::parse(r#"{"scripts":[]}"#),
+        "4.5.4 lists nothing, not even None, when it has no folder to read"
+    );
 }
 
 /// The job `id`'s files as `mode=get_files` lists them.

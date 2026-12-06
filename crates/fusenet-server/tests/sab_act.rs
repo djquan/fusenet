@@ -4,9 +4,10 @@
 //! `queue_delete_*`, `queue_priority_*`, `history_delete_*`, `pause_global`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fusenet_server::dispatch::{HistoryBulk, Which};
 use fusenet_server::http::body::Params;
 use fusenet_server::http::sab::act;
-use fusenet_server::http::sab::{Action, SabError, SabParams, SabRequest};
+use fusenet_server::http::sab::{Action, JobEdit, SabError, SabParams, SabRequest, Surface};
 
 fn request(query: &str) -> SabRequest {
     SabRequest::parse(&SabParams::new(&Params::from_query(Some(query))))
@@ -90,19 +91,126 @@ fn a_queue_delete_names_its_jobs_and_whether_to_take_the_files() {
 }
 
 #[test]
-fn the_words_that_mean_many_jobs_are_not_implemented_and_never_an_id_that_matches_nothing() {
-    for query in [
-        "mode=queue&name=delete&value=all",
-        "mode=queue&name=delete&value=ALL",
-        "mode=queue&name=delete&value=a,all",
-        "mode=history&name=delete&value=all",
-        "mode=history&name=delete&value=failed",
-        "mode=history&name=delete&value=completed&del_files=1",
+fn all_is_the_whole_value_of_a_queue_delete_and_is_a_purge() {
+    for (query, search, del_files) in [
+        ("mode=queue&name=delete&value=all", None, false),
+        ("mode=queue&name=delete&value=ALL", None, false),
+        ("mode=queue&name=delete&value=aLl&del_files=1", None, true),
+        (
+            "mode=queue&name=delete&value=all&search=Some.Show&del_files=0",
+            Some("some.show"),
+            false,
+        ),
+        ("mode=queue&name=delete&value=all&search=", None, false),
     ] {
         assert_eq!(
             request(query),
-            SabRequest::Error(SabError::NotImplemented),
+            SabRequest::Edit(JobEdit::Purge {
+                search: search.map(str::to_owned),
+                del_files
+            }),
             "{query}"
+        );
+    }
+}
+
+#[test]
+fn a_word_in_a_list_of_a_queue_delete_is_an_id_that_names_nothing() {
+    for (query, wanted) in [
+        ("mode=queue&name=delete&value=a,all", ids(&["a", "all"])),
+        ("mode=queue&name=delete&value=all,a", ids(&["all", "a"])),
+        ("mode=queue&name=delete&value=%20all", ids(&["all"])),
+        ("mode=queue&name=delete&value=failed", ids(&["failed"])),
+        (
+            "mode=queue&name=delete&value=completed",
+            ids(&["completed"]),
+        ),
+        ("mode=queue&name=delete&value=allx", ids(&["allx"])),
+    ] {
+        assert_eq!(
+            request(query),
+            SabRequest::Act(Action::DeleteQueued {
+                ids: wanted,
+                del_files: false
+            }),
+            "{query}"
+        );
+    }
+}
+
+fn bulk(which: Which, search: Option<&str>, archive: bool, del_files: bool) -> SabRequest {
+    SabRequest::Surface(Surface::HistoryBulk(HistoryBulk {
+        which,
+        search: search.map(str::to_owned),
+        archive,
+        del_files,
+    }))
+}
+
+#[test]
+fn all_failed_and_completed_are_the_whole_value_of_a_history_delete_in_any_case() {
+    for (query, which) in [
+        ("value=all", Which::All),
+        ("value=ALL", Which::All),
+        ("value=failed", Which::Failed),
+        ("value=Failed", Which::Failed),
+        ("value=COMPLETED", Which::Completed),
+        ("value=completed", Which::Completed),
+    ] {
+        assert_eq!(
+            request(&format!("mode=history&name=delete&{query}")),
+            bulk(which, None, true, false),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn a_bulk_history_delete_reads_search_archive_and_del_files() {
+    let base = "mode=history&name=delete&value=failed";
+    assert_eq!(
+        request(&format!("{base}&search=Some.Show")),
+        bulk(Which::Failed, Some("Some.Show"), true, false),
+        "the search keeps its case: the list's search ignores it"
+    );
+    assert_eq!(
+        request(&format!("{base}&search=")),
+        bulk(Which::Failed, None, true, false)
+    );
+    assert_eq!(
+        request(&format!("{base}&archive=0")),
+        bulk(Which::Failed, None, false, false)
+    );
+    assert_eq!(
+        request(&format!("{base}&archive=1&del_files=1")),
+        bulk(Which::Failed, None, true, true)
+    );
+    assert_eq!(
+        request(&format!("{base}&del_files=0&archive=")),
+        bulk(Which::Failed, None, true, false)
+    );
+    assert_eq!(
+        request("mode=history&name=delete&value=all&archive=0&del_files=1&search=x"),
+        bulk(Which::All, Some("x"), false, true)
+    );
+}
+
+#[test]
+fn a_word_in_a_list_of_a_history_delete_is_an_id_that_names_nothing() {
+    for (value, wanted) in [
+        ("all,failed", ids(&["all", "failed"])),
+        ("a,completed", ids(&["a", "completed"])),
+        ("%20all", ids(&["all"])),
+        ("allx", ids(&["allx"])),
+    ] {
+        assert_eq!(
+            request(&format!("mode=history&name=delete&value={value}")),
+            SabRequest::Act(Action::DeleteHistory {
+                ids: wanted,
+                del_files: false,
+                archive: true
+            }),
+            "{value}"
         );
     }
 }
@@ -133,6 +241,13 @@ fn a_history_delete_archives_unless_the_client_says_archive_zero() {
         delete(true, false),
         "an empty value is no value"
     );
+    for other in ["false", "no", "00", "0.0", "%200", "x"] {
+        assert_eq!(
+            request(&format!("mode=history&name=delete&value=a&archive={other}")),
+            delete(true, false),
+            "only the text 0 turns the archive off, as in 4.5.4 (`archive={other}`)"
+        );
+    }
     assert_eq!(
         request("mode=history&name=delete"),
         SabRequest::Error(SabError::NoValue)
@@ -147,11 +262,7 @@ fn a_history_delete_archives_unless_the_client_says_archive_zero() {
 }
 
 #[test]
-fn the_other_action_of_the_queue_is_still_not_implemented_and_a_stranger_lists_the_queue() {
-    assert_eq!(
-        request("mode=queue&name=delete_nzf&value=a"),
-        SabRequest::Error(SabError::NotImplemented)
-    );
+fn a_stranger_lists_the_queue() {
     assert!(matches!(
         request("mode=queue&name=bogus"),
         SabRequest::Queue(_)

@@ -13,7 +13,7 @@ use super::format::{units, units_b};
 use super::live::LiveProgress;
 use super::params::SabParams;
 use super::reply::SabAnswer;
-use super::slot::{Listed, Status, classify};
+use super::slot::{Listed, Status, classify, script_shown};
 use super::{Facts, VERSION};
 use crate::domain::{
     JobRow, Outcome, Phase, Pp, QueueState, Source, StageEntry, Timestamp, series_key,
@@ -121,14 +121,14 @@ struct Slot {
     nzb_name: String,
     category: String,
     pp: &'static str,
-    script: &'static str,
+    script: String,
     report: &'static str,
     url: Option<String>,
     status: &'static str,
     nzo_id: String,
     storage: Option<String>,
     path: String,
-    script_line: &'static str,
+    script_line: String,
     download_time: u64,
     postproc_time: u64,
     stage_log: Vec<StageEntry>,
@@ -238,14 +238,11 @@ fn slot(row: &JobRow, status: Status, work_dir: &Path, now: Timestamp) -> Slot {
     let size = row.bytes_total;
     Slot {
         completed: completed.secs(),
-        nzb_name: match &row.source {
-            Source::Upload { file_name } | Source::Watched { file_name } => file_name.clone(),
-            _ => format!("{}.nzb", row.name),
-        },
+        nzb_name: row.nzb_name(),
         name,
         category: row.category.to_string(),
         pp: pp_letter(row.pp),
-        script: "None",
+        script: script_shown(row),
         report: "",
         url: match &row.source {
             Source::Url { url } => Some(url.clone()),
@@ -260,7 +257,9 @@ fn slot(row: &JobRow, status: Status, work_dir: &Path, now: Timestamp) -> Slot {
                 .to_string_lossy()
                 .into_owned()
         }),
-        script_line: "",
+        script_line: report
+            .and_then(|report| report.script.as_ref())
+            .map_or_else(String::new, |script| script.line.clone()),
         download_time: report.map_or(0, |report| report.download_secs),
         postproc_time: report.map_or(0, |report| report.postproc_secs),
         stage_log: report.map_or_else(Vec::new, |report| report.stage_log.clone()),

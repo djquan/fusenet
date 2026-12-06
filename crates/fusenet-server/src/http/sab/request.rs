@@ -1,13 +1,19 @@
 //! The typed request: which mode a caller asked for, with its parameters read once.
 
 use super::act::{self, Action};
+use super::browse::Browse;
 use super::edit::{self, JobEdit};
 use super::error::SabError;
 use super::history::HistoryRequest;
+use super::inert::Inert;
+use super::keys::Rotated;
 use super::params::SabParams;
 use super::queue::QueueQuery;
 use super::retry;
+use super::server_test::ServerTest;
 use super::set_config;
+use super::stop::Stop;
+use super::surface::{self, Surface};
 use crate::add::Wanted;
 use crate::config_edit::ConfigChange;
 
@@ -46,11 +52,13 @@ pub enum SabRequest {
     History(HistoryRequest),
     /// A change to the queue or the history.
     Act(Action),
+    /// A mode that acts on the history as a whole, the engine's folders or work in progress.
+    Surface(Surface),
     /// An edit of the queue's order or of a job in it.
     Edit(JobEdit),
     /// `server_stats`.
     ServerStats,
-    /// `set_config` and `del_config`, as far as the allowlist lets them go.
+    /// `set_config`, `del_config` and `set_config_default`, as far as the allowlist lets them go.
     EditConfig(ConfigChange),
     /// `get_files` for the job `value` names, which may name none.
     Files {
@@ -66,23 +74,26 @@ pub enum SabRequest {
     Warnings {
         clear: bool,
     },
+    /// `config` `set_apikey` and `set_nzbkey`.
+    RotateKey(Rotated),
+    /// `config` `test_server`: the test, or the text that says it cannot be made.
+    TestServer(Result<ServerTest, String>),
+    /// `config` `create_backup`.
+    CreateBackup,
+    /// `shutdown`, `restart` and `restart_repair`.
+    Stop(Stop),
+    /// `showlog`.
+    ShowLog,
+    /// `browse`.
+    Browse(Browse),
+    /// `config` `purge_log_files`.
+    PurgeLogs,
+    /// A mode no feature stands behind, which answers as 4.5.4 does with the feature empty.
+    Inert(Inert),
     /// What SABnzbd answers without looking at any state: an unknown mode, a mode this build
     /// does not answer yet, or parameters it refuses.
     Error(SabError),
 }
-
-/// The actions of `mode=queue` this build does not answer yet. A `name` that is none of them and
-/// none of those it does lists the queue, as in SABnzbd.
-const QUEUE_ACTIONS: [&str; 1] = ["delete_nzf"];
-
-/// The actions of `mode=status`. Any other name is `fullstatus`.
-const STATUS_ACTIONS: [&str; 5] = [
-    "unblock_server",
-    "delete_orphan",
-    "delete_all_orphan",
-    "add_orphan",
-    "add_all_orphan",
-];
 
 impl SabRequest {
     pub fn parse(params: &SabParams<'_>) -> Self {
@@ -96,10 +107,10 @@ impl SabRequest {
             },
             "get_cats" => Self::GetCats,
             "fullstatus" => Self::full_status(params),
-            "status" if STATUS_ACTIONS.contains(&params.name()) => {
-                Self::Error(SabError::NotImplemented)
-            }
-            "status" => Self::full_status(params),
+            "status" => surface::of_status(params).map_or_else(
+                || Self::full_status(params),
+                |parsed| parsed.map_or_else(Self::Error, Self::Surface),
+            ),
             "addfile" => Self::AddFile(Wanted::from_params(params)),
             "addurl" => match params
                 .text("name")
@@ -119,11 +130,12 @@ impl SabRequest {
                 },
                 None => Self::Error(SabError::NoValue),
             },
-            "config" => {
-                act::of_config(params).map_or(Self::Error(SabError::NotImplemented), Self::Act)
-            }
+            "config" => Self::of_config(params),
+            "showlog" => Self::ShowLog,
+            "browse" => Self::Browse(Browse::parse(params)),
             "server_stats" => Self::ServerStats,
             "set_config" => Self::config_edited(set_config::of_set(params)),
+            "set_config_default" => Self::config_edited(set_config::of_default(params)),
             "del_config" => Self::config_edited(set_config::of_del(params)),
             "retry" => Self::acted(retry::of_retry(params)),
             "retry_all" => Self::Act(Action::RetryAll),
@@ -141,26 +153,66 @@ impl SabRequest {
                 "clear" => Self::Warnings { clear: true },
                 _ => Self::Error(SabError::NotImplemented),
             },
+            "move_nzf_bulk" => {
+                surface::move_nzf_bulk(params).map_or_else(Self::Error, Self::Surface)
+            }
+            "cancel_pp" => surface::cancel_pp(params).map_or_else(Self::Error, Self::Surface),
+            "pause_pp" | "resume_pp" => Self::Error(SabError::NotImplemented),
+            "disconnect" => Self::Surface(Surface::Disconnect),
+            "watched_now" => Self::Surface(Surface::WatchedNow),
             "pause" => Self::Act(Action::PauseAll),
             "resume" => Self::Act(Action::ResumeAll),
             "switch" => Self::edited(edit::switch(params)),
             "change_cat" => Self::edited(edit::change_category(params)),
             "change_opts" => Self::edited(edit::change_opts(params)),
             "change_script" => Self::edited(edit::change_script(params)),
-            "queue" => match (act::of_queue(params), edit::of_queue(params)) {
-                (Some(acted), _) => Self::acted(acted),
-                (None, Some(edited)) => Self::edited(edited),
-                (None, None) if QUEUE_ACTIONS.contains(&params.name()) => {
-                    Self::Error(SabError::NotImplemented)
-                }
-                (None, None) => Self::Queue(QueueQuery::parse(params)),
-            },
-            "history" if params.name() == "delete" => Self::acted(act::history_delete(params)),
+            "queue" => Self::of_queue(params),
+            "history" if params.name() == "delete" => {
+                surface::history_delete_bulk(params, act::archive_wanted(params))
+                    .map_or_else(|| Self::acted(act::history_delete(params)), Self::Surface)
+            }
             "history" if params.name() == "mark_as_completed" => {
                 Self::acted(retry::of_mark_completed(params))
             }
             "history" => Self::History(HistoryRequest::parse(params)),
-            _ => Self::Error(SabError::NotImplemented),
+            mode => match Stop::of(mode) {
+                Some(stop) => Self::Stop(stop),
+                None => Inert::of(mode, params.name())
+                    .map_or(Self::Error(SabError::NotImplemented), Self::Inert),
+            },
+        }
+    }
+
+    /// `mode=queue`: the action `name` says, or the list.
+    fn of_queue(params: &SabParams<'_>) -> Self {
+        if params.name() == "delete"
+            && let Some(purge) = surface::queue_delete_all(params)
+        {
+            return Self::Edit(purge);
+        }
+        if let Some(nzf) = surface::delete_nzf(params) {
+            return nzf.map_or_else(Self::Error, Self::Surface);
+        }
+        match (act::of_queue(params), edit::of_queue(params)) {
+            (Some(acted), _) => Self::acted(acted),
+            (None, Some(edited)) => Self::edited(edited),
+            (None, None) => Self::Queue(QueueQuery::parse(params)),
+        }
+    }
+
+    /// `mode=config`, which does what its `name` says.
+    fn of_config(params: &SabParams<'_>) -> Self {
+        if let Some(which) = Rotated::of(params.name()) {
+            return Self::RotateKey(which);
+        }
+        match params.name() {
+            "test_server" => Self::TestServer(ServerTest::parse(params)),
+            "create_backup" => Self::CreateBackup,
+            "purge_log_files" => Self::PurgeLogs,
+            name => act::of_config(params)
+                .map(Self::Act)
+                .or_else(|| Inert::of("config", name).map(Self::Inert))
+                .unwrap_or(Self::Error(SabError::NotImplemented)),
         }
     }
 
