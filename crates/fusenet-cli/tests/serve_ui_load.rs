@@ -5,16 +5,19 @@
 //! apart (`overBudgetGarbageCollection`): a page of 7,000 elements pays a major collection of 11
 //! to 33 ms at 4x now and then, whatever it does, and the test prints it.
 //!
-//! Both are `#[ignore]`d: each takes about a minute, and they measure, so they want a machine that
-//! is not busy. Run them with
+//! They are `#[ignore]`d: each takes about a minute, and they measure, so they want a machine that
+//! is not busy, and they run one at a time (`--test-threads=1`) since one's load would be another's
+//! number. What they measure is the server process, whose pid the test holds, and the Chrome it
+//! drives, so the other tests of the `cli` binary do not matter to them when they are filtered out
+//! as below. Run them with
 //!
-//!   cargo test -p fusenet-cli --test serve_ui_load -- --ignored --nocapture
+//!   cargo test -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::
 //!
 //! and read the numbers they print.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -114,7 +117,7 @@ fn cpu_seconds(pid: u32) -> f64 {
 }
 
 #[tokio::test]
-#[ignore = "takes a minute and measures: cargo test -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+#[ignore = "takes a minute and measures: cargo test -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
 async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_throttle() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
@@ -218,7 +221,7 @@ async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_t
 /// The plan's idle budget: an idle server with one stream open costs at most 0.2 % of a core over
 /// 60 s. It is a release build's budget, which the other numbers of the plan are too.
 #[tokio::test]
-#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
 async fn an_idle_server_with_one_stream_open_costs_less_than_the_idle_budget() {
     let stack = support::ui::stack("load-idle", false, "").await;
     let visit = Visit::of(&stack).await;
@@ -324,7 +327,7 @@ fn build() -> &'static str {
 /// and does nothing add at most 0.2 % of a core to what the idle server uses. The streams see the
 /// queue and then nothing: the hub looks at 300 rows a second, and no stream is sent anything.
 #[tokio::test]
-#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
 async fn fifty_streams_on_an_idle_queue_of_300_cost_less_than_the_idle_budget() {
     let stack = Stack::start(
         "load-idle-queue",
@@ -375,7 +378,7 @@ async fn fifty_streams_on_an_idle_queue_of_300_cost_less_than_the_idle_budget() 
 /// second), against the cost of the server with nobody watching, in three rounds of each since the
 /// engine's own cost moves: the median of the differences is the streams'.
 #[tokio::test]
-#[ignore = "takes two minutes and measures: cargo test --release -p fusenet-cli --test serve_ui_load -- --ignored --nocapture"]
+#[ignore = "takes two minutes and measures: cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
 async fn fifty_streams_while_a_job_downloads_cost_what_they_cost() {
     let (stack, head) = queue_of_300("load-streams").await;
     let visit = Visit::of(&stack).await;

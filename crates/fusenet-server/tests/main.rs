@@ -1,0 +1,105 @@
+//! The integration tests of this crate, as one binary: each file beside this one is a module, and
+//! a test's name starts with its file (`cargo test --test <this target> <file>::`). A test binary
+//! links the whole crate, so one binary per file made the test build too big for a CI runner.
+//! A file not declared here does not build, and `every_file_beside_main_is_a_module` fails.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![recursion_limit = "256"]
+
+mod common;
+mod dispatch_kit;
+mod jobs_kit;
+mod outbound_support;
+mod sab_rows;
+mod sab_support;
+mod support;
+
+mod accept;
+mod add_choice;
+mod add_intake;
+mod add_local;
+mod add_names;
+mod adder;
+mod aggregate_rules;
+mod body;
+mod config_edit;
+mod config_writer;
+mod crash_points;
+mod dispatch;
+mod dispatch_cleanup;
+mod dispatch_crash;
+mod dispatch_disk;
+mod dispatch_holds;
+mod dispatch_post;
+mod dispatch_restart;
+mod dispatch_retention;
+mod dispatch_rule;
+mod dispatch_stats;
+mod dispatch_suspend;
+mod dupes;
+mod folders;
+mod grab_category;
+mod harness;
+mod history;
+mod history_retention;
+mod indexer_rules;
+mod indexers_clock;
+mod job_edit;
+mod jobs;
+mod lifecycle;
+mod lifecycle_crash;
+mod lock;
+mod mark_completed;
+mod memory;
+mod metrics;
+mod metrics_store;
+mod outbound;
+mod outbound_address;
+mod outbound_bodies;
+mod outbound_logs;
+mod pause;
+mod post_permissions;
+mod prowlarr_shape;
+mod queue_control;
+mod queue_order;
+mod retry;
+mod routes;
+mod sab_access;
+mod sab_act;
+mod sab_add;
+mod sab_add_local;
+mod sab_answers;
+mod sab_conformance;
+mod sab_conformance_m3;
+mod sab_files;
+mod sab_format;
+mod sab_history;
+mod sab_info;
+mod sab_job_edit;
+mod sab_mark_completed;
+mod sab_queue;
+mod sab_retry;
+mod sab_set_config;
+mod server_day;
+mod sessions;
+mod shape;
+mod store;
+mod store_crash;
+mod tls;
+mod watch;
+
+#[test]
+fn every_file_beside_main_is_a_module() {
+    let main = include_str!("main.rs");
+    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    for entry in std::fs::read_dir(tests).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let stem = path.file_stem().unwrap().to_str().unwrap();
+            assert!(
+                stem == "main" || main.contains(&format!("\nmod {stem};\n")),
+                "tests/{stem}.rs is not a module of tests/main.rs, so it never runs: add `mod {stem};`"
+            );
+        }
+    }
+}

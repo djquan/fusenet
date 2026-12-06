@@ -9,9 +9,9 @@
 //! M5) matches by shape alone.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod sab_support;
-mod support;
+use crate::common;
+use crate::sab_support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

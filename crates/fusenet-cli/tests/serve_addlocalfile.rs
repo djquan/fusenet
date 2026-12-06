@@ -2,11 +2,11 @@
 //! on the server's disk is added with the full key, from under `[downloads] local_roots` only,
 //! and every path that may not be read gets one answer that says nothing of why or of the path.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_addlocalfile`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_addlocalfile::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};

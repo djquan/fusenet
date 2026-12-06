@@ -2,11 +2,11 @@
 //! own step (M5), through the running binary: the files of an obfuscated post named for the
 //! folder, and `[downloads] permissions` on the folder and every file in it.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_post`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_post::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

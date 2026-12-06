@@ -7,12 +7,12 @@
 //! refused login a hold in seconds (`FUSENET_TEST_TUNING=quick`). Without the feature this file is
 //! empty.
 //!
-//! Run with `cargo test -p fusenet-cli --features crash-points --test serve_servers`.
+//! Run with `cargo test -p fusenet-cli --features crash-points --test cli serve_servers::`.
 
 #![cfg(feature = "crash-points")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use support::stack::{Make, Stack};

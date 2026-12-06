@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Runs the jobs of .github/workflows/ci.yml on Linux the way a GitHub ubuntu-latest runner does:
-# tests on 4 CPUs, with a fresh target directory and TMPDIR on disk, and, where the CPU can fault
-# CPUID, with AVX-512, GFNI and VBMI2 hidden from the tests as on the runner's AMD EPYC.
+# tests on 4 CPUs, with a target directory of their own and TMPDIR on disk, and, where the CPU can
+# fault CPUID, with AVX-512, GFNI and VBMI2 hidden from the tests as on the runner's AMD EPYC. The
+# test build must fit in TEST_BUILD_BUDGET_GIB, which a runner's free disk holds with room to spare
+# (the workflow's first step prints what it has): a build bigger than that fails here before it
+# fills the runner's disk.
 #
 #   scripts/ci-local/run.sh [fmt|clippy|bench|test|fuzz]...   (no argument runs them all)
 #
@@ -18,6 +21,9 @@ cd "$root"
 job_fmt() {
     cargo fmt --all --check
     cargo fmt --manifest-path fuzz/Cargo.toml --check
+    # GitHub refuses a workflow it cannot parse and runs no job at all, so a local pass would say
+    # nothing. A plain `run:` holding ": " is the usual cause.
+    ruby -ryaml -e 'ARGV.each { |f| YAML.load_file(f) }' .github/workflows/*.yml
 }
 
 job_clippy() {
@@ -30,6 +36,28 @@ job_clippy() {
 
 job_bench() {
     cargo bench --workspace --no-run
+}
+
+# Each run of the test job, as cargo test arguments. The job builds them all, checks the size of
+# the build, then runs them.
+test_runs=(
+    "--workspace --no-fail-fast"
+    "-p fusenet --features crash-points --test crash"
+    "-p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::"
+    "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::"
+)
+TEST_BUILD_BUDGET_GIB=10
+
+build_tests() {
+    local run args
+    for run in "${test_runs[@]}"; do
+        read -ra args <<< "$run"
+        taskset -c 0-3 cargo test --no-run "${args[@]}"
+    done
+}
+
+target_gib() {
+    du -s --block-size=1G "$CARGO_TARGET_DIR" | cut -f1
 }
 
 job_test() (
@@ -47,10 +75,27 @@ job_test() (
     # The UI's browser tests need Chrome and Node 22, as the runner has; here they are required
     # too, so a machine without them says so and does not pass without having looked at a page.
     export FUSENET_REQUIRE_BROWSER=1
-    taskset -c 0-3 cargo test --workspace --no-fail-fast
-    taskset -c 0-3 cargo test -p fusenet --features crash-points --test crash
-    taskset -c 0-3 cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash
-    taskset -c 0-3 cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers
+    build_tests
+    if [ "$(target_gib)" -gt "$TEST_BUILD_BUDGET_GIB" ]; then
+        # The directory outlives a run, and holds what older builds left. A runner starts empty.
+        echo "ci-local: $CARGO_TARGET_DIR is $(target_gib) GiB; building again from empty" >&2
+        rm -rf "$CARGO_TARGET_DIR"
+        build_tests
+    fi
+    local size
+    size=$(target_gib)
+    if [ "$size" -gt "$TEST_BUILD_BUDGET_GIB" ]; then
+        echo "ci-local: the test build is $size GiB, over the $TEST_BUILD_BUDGET_GIB GiB budget, and would fill a GitHub runner's disk." >&2
+        echo "ci-local: the size is test binaries: each [[test]] target links the whole crate and its dependencies." >&2
+        echo "ci-local: add a test as a module of the crate's tests/main.rs, not as a new binary, and keep debug info to line tables (Cargo.toml)." >&2
+        exit 1
+    fi
+    echo "ci-local: the test build is $size GiB of the $TEST_BUILD_BUDGET_GIB GiB budget"
+    local run args
+    for run in "${test_runs[@]}"; do
+        read -ra args <<< "$run"
+        taskset -c 0-3 cargo test "${args[@]}"
+    done
 )
 
 job_fuzz() {

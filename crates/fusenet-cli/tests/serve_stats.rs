@@ -4,11 +4,11 @@
 //! reference: the sums are what it wrote on the wire, across a job that was suspended and
 //! resumed, a job that failed, two servers, and a restart.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_stats`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_stats::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::collections::HashSet;
 use std::time::Duration;

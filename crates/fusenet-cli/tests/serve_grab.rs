@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use fusenet_testserver::{IndexerFaults, Release, Takedown};
 use serde_json::{Value, json};

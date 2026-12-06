@@ -41,8 +41,9 @@ impl Drop for TempDir {
     }
 }
 
-/// The command line that runs this test binary again, running only the test `entry`. The test is
-/// a no-op unless the child's environment asks for it, so a plain `cargo test` passes over it.
+/// The command line that runs this test binary again, running only the test `entry`, named in
+/// full (`lock::child_holds_the_lock`). The test is a no-op unless the child's environment asks
+/// for it, so a plain `cargo test` passes over it.
 pub fn child_invocation(entry: &str) -> Vec<String> {
     vec![
         std::env::current_exe().unwrap().display().to_string(),

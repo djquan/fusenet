@@ -5,8 +5,8 @@
 //! a bare status because `GUIHandler.clear()` hands `report()` no data.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod sab_support;
+use crate::common;
+use crate::sab_support;
 
 use common::TempDir;
 use fusenet_server::domain::Timestamp;

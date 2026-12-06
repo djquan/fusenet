@@ -6,8 +6,8 @@
 //! fixtures go through the running binary in `fusenet-cli/tests/sab_conformance.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_support;
-mod support;
+use crate::sab_support;
+use crate::support;
 
 use std::collections::BTreeMap;
 

@@ -2,7 +2,7 @@
 //! corpus, so a routing test can trust the bytes it sends.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use support::corpus;
 use support::curl;

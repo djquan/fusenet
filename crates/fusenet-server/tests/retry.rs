@@ -5,9 +5,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod dispatch_kit;
-mod outbound_support;
+use crate::common;
+use crate::dispatch_kit;
+use crate::outbound_support;
 
 use std::fs::OpenOptions;
 use std::sync::Arc;

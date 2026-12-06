@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod jobs_kit;
+use crate::common;
+use crate::jobs_kit;
 
 use common::{TempDir, nzo};
 use fusenet_server::domain::{CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, PhaseKind};

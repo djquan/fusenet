@@ -15,8 +15,12 @@ cargo fmt --manifest-path fuzz/Cargo.toml --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
 cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
+cargo clippy -p fusenet-server --features crash-points --all-targets -- -D warnings
+cargo clippy -p fusenet-cli --features crash-points --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p fusenet --features crash-points --test crash
+cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::
+cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::
 cargo bench --workspace --no-run
 ```
 

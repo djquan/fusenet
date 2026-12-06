@@ -12,7 +12,7 @@
 //! `soak_subset` runs in the default suite. The full run is ignored:
 //!
 //! ```text
-//! cargo test -p fusenet-cli --test soak -- --ignored --nocapture soak_full
+//! cargo test -p fusenet-cli --test cli -- --ignored --nocapture soak::soak_full
 //! ```
 //!
 //! It prints its seed; `FUSENET_SOAK_SEED` replays one and `FUSENET_SOAK_ROUNDS` sets how many
@@ -20,7 +20,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::io::Read;

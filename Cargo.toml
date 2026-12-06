@@ -68,11 +68,17 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
+# Line tables are what a backtrace needs to name a file and line. Full debug info made each test
+# binary about 180 MB and the test build 45 GB, more than a CI runner's disk holds.
+[profile.dev]
+debug = "line-tables-only"
+
 # Unoptimised, the RAR decompressor and the hashes and ciphers under it take minutes over the
 # fixture corpus (hundreds of MB of output, thousands of PBKDF2 rounds). Overflow checks and
 # debug assertions stay on.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.dev.package.fusenet-rar]
 opt-level = 2

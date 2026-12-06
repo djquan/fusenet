@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod sab_rows;
-mod sab_support;
+use crate::sab_rows;
+use crate::sab_support;
 
 use std::time::Duration;
 

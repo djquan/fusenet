@@ -39,6 +39,7 @@ Other top-level directories:
 - A tool manager can shadow the pin. mise, for example, sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. Run `rustup show active-toolchain` and check that it prints `1.100.1` before you trust a build.
 - Nightly Rust is for the fuzz targets only (`cargo +nightly fuzz`). The formal checks need Kani (`cargo kani`); the `par2-gf` and `yenc-roundtrip` skills say how to run them.
 - The dev profile builds dependencies and `fusenet-rar` at `opt-level = 2`, because the RAR and crypto tests take minutes unoptimised (`Cargo.toml`). Overflow checks and debug assertions stay on.
+- The dev profile keeps line tables only (`debug = "line-tables-only"`), and dependencies no debug info: a backtrace still names each frame's file and line. Full debug info made the test build 45 GB, more than a GitHub runner's disk holds.
 
 ## Code rules
 
@@ -70,21 +71,24 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 - A behaviour change lands as two commits: first `Tests: ...`, which fails without the change, then the change. For example, `e96378d` then `959b20c`, and `5a7b6ae` then `a5c3fb1`.
 - A test must not depend on the machine's CPU count or speed. The fixes merged in `2fe58a0` made two tests pass on the 4-CPU CI runner.
 - A test must not depend on the free space of a filesystem that other tests share. One that needs a disk that cannot hold a job takes a `fusenet_testserver::DiskFiller` (one filler on the machine at a time, and a job size read after the filling), and a verify journey that reads a server counter or the indexer's request file waits for it with `stats_idle`, `stats_quiet` or `indexer_synced` from `scripts/common.sh`, never with `sleep`.
+- The integration tests of `fusenet-server` and `fusenet-cli` are one test binary per crate, `server` and `cli`, because each test binary links the whole crate: `autotests = false`, one `[[test]]`, and `tests/main.rs` declares every other `tests/*.rs` file as a module. A test's name starts with its file, so `cargo test -p fusenet-server --test server dispatch_suspend::` runs one file. To add a file, write `tests/<name>.rs` and add `mod <name>;` to `tests/main.rs`; the test `every_file_beside_main_is_a_module` fails until you do. The shared helpers (`support`, `common` and the kits) are declared once in `tests/main.rs`, and a file uses them with `use crate::support;`. A test that reads or sets something of the whole process (the peak resident set, a global `tracing` subscriber) shares that process with every other test of the binary, so it runs in a child process of its own, as `memory.rs` and `outbound_logs.rs` do with `common::rerun_as_child`, which takes the child's full name (`memory::child_measures_the_body_rule`). The other crates keep one binary per file.
 - Kernel tests run every kernel that `is_supported()` on the machine and skip the rest without failing. A pass on a CPU without AVX-512 or GFNI says nothing about those kernels. The GitHub runner has neither.
 
 | To run | Command |
 | --- | --- |
 | Everything CI runs | `cargo test --workspace` |
-| The UI in headless Chrome | `cargo test -p fusenet-cli --test serve_ui_browser` |
-| HP18's frame test and the CPU of 50 streams | `cargo test -p fusenet-cli --test serve_ui_load -- --ignored --nocapture` |
+| The UI in headless Chrome | `cargo test -p fusenet-cli --test cli serve_ui_browser::` |
+| HP18's frame test | `cargo test -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::the_queue_page` |
+| HP18's CPU tests (a release build's budget) | `cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::` |
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
+| One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |
 | The crash points | `cargo test -p fusenet --features crash-points --test crash` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 
 The browser tests of the UI drive Chrome from Node 22 (`crates/fusenet-cli/tests/browser/drive.mjs`, no npm packages). On a machine with neither they say SKIP and pass; `FUSENET_REQUIRE_BROWSER=1` makes that a failure, and CI and `scripts/ci-local/run.sh` set it. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
 
-`scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a target directory and `TMPDIR` of its own on disk, under `~/fusenet-ci-local/<hash of the checkout path>`, so two worktrees never share a build. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests.
+`scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a target directory and `TMPDIR` of its own on disk, under `~/fusenet-ci-local/<hash of the checkout path>`, so two worktrees never share a build. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests. It builds every test first and fails when the build is over 10 GiB (`TEST_BUILD_BUDGET_GIB`), a size a runner's free disk holds with room to spare; a target directory over it from older builds is emptied and built again once before the verdict. Each CI job prints its free disk as its first step.
 
 Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`, and the four of `crates/fusenet-cli/tests/serve_ui_load.rs`. The two `child_` tests of `crates/fusenet/tests/crash.rs` are `#[ignore]`d too: they are the processes the other tests of that file start, and a plain run leaves them alone.
 
@@ -124,7 +128,7 @@ Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` and `fusenet-cli` with `--features crash-points` |
-| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test crash_points --test dispatch_crash`, and `cargo test -p fusenet-cli --features crash-points --test serve_holds --test serve_suspend --test serve_servers` |
+| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::`, and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 

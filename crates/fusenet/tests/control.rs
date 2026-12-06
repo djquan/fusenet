@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use fusenet::{
@@ -1852,57 +1853,127 @@ async fn files_lists_every_file_while_queued_and_downloading_and_none_once_the_j
     patiently(second.wait()).await.unwrap();
 }
 
+/// Waits until the job enters `state`.
+async fn entered(events: &mut fusenet::EventReceiver, state: JobState) {
+    while let Some(event) = patiently(events.recv()).await {
+        if matches!(event, JobEvent::StateChanged { to, .. } if to == state) {
+            return;
+        }
+    }
+    panic!("the job ended before it was {state}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn files_answers_while_the_job_verifies_and_repairs() {
     const SLICE: usize = 128 * 1024;
-    let post = support::post::RarPar2Post::new(noise(43, 16 * SLICE), SLICE, 4);
+    let mut post = support::post::RarPar2Post::new(noise(43, 16 * SLICE), SLICE, 4);
+    // Repair needs two blocks and takes the smaller volume for them, so this one stays skipped.
+    let spare = support::post::Par2Set::new(SLICE, &[("post.rar", &post.files[0].1)]).volume(4..12);
+    post.files.push(("post.vol04+08.par2".to_owned(), spare));
     let source = post.source();
-    let rar = (0..source.file_count())
-        .find(|&file| source.file_name(file) == Some("post.rar"))
-        .unwrap();
-    let faults = Faults {
-        missing: [3, 9]
-            .iter()
-            .map(|&part| source.message_id(rar, part))
-            .collect(),
-        ..Faults::default()
+    let position = |name| {
+        (0..source.file_count())
+            .find(|&file| source.file_name(file) == Some(name))
+            .unwrap()
     };
-    let rig = Rig::start(source, faults, false, 4).await;
-    let handle = rig
-        .engine
-        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
-        .await
-        .unwrap();
-    let control = handle.controller();
-    let mut events = handle.events();
-    let mut seen = Vec::new();
-    while let Some(event) = patiently(events.recv()).await {
-        let JobEvent::StateChanged { to, .. } = event else {
-            continue;
-        };
-        if matches!(to, JobState::Verifying | JobState::Repairing) && !seen.contains(&to) {
-            seen.push(to);
-            let files = control.files().await.expect("the job runs");
-            let rar = files.iter().find(|file| file.name == "post.rar").unwrap();
-            assert_eq!(rar.stage, FileStage::Done, "{to}");
-            assert_eq!(rar.bytes, post.files[0].1.len() as u64);
-            assert_eq!((rar.segments, rar.segments_missing), (17, 2), "{rar:?}");
-            assert_eq!(rar.segments_done, 15);
-            assert_eq!(rar.bytes_done, rar.bytes - 2 * SLICE as u64);
-            assert_eq!(stage_of(&files, "post.par2"), FileStage::Done);
-            let volume = stage_of(&files, "post.vol00+04.par2");
-            match to {
-                JobState::Verifying => assert_eq!(volume, FileStage::Skipped),
-                _ => assert_eq!(volume, FileStage::Done),
-            }
+    let (rar, volume) = (position("post.rar"), position("post.vol00+04.par2"));
+    let missing: HashSet<String> = [3, 9]
+        .iter()
+        .map(|&part| source.message_id(rar, part))
+        .collect();
+    // The server holds the volume repair fetches, so the job stays short of repairing, and so
+    // running, until the test lets it go.
+    let held: HashSet<String> = (1..=source.part_count(volume).unwrap())
+        .map(|part| source.message_id(volume, part))
+        .collect();
+    let held_asks = |server: &TestServer| {
+        let stats = server.stats();
+        held.iter().map(|id| stats.body_count(id)).sum::<u64>()
+    };
+    // From the first verify to the end, post.rar has lost two segments, the index is in, and
+    // the spare volume is skipped. Returns the volume repair fetches.
+    let check = |files: Vec<FileStatus>| {
+        let rar = files.iter().find(|file| file.name == "post.rar").unwrap();
+        assert_eq!(rar.stage, FileStage::Done);
+        assert_eq!(rar.bytes, post.files[0].1.len() as u64);
+        assert_eq!((rar.segments, rar.segments_missing), (17, 2), "{rar:?}");
+        assert_eq!(rar.segments_done, 15);
+        assert_eq!(rar.bytes_done, rar.bytes - 2 * SLICE as u64);
+        assert_eq!(stage_of(&files, "post.par2"), FileStage::Done);
+        assert_eq!(stage_of(&files, "post.vol04+08.par2"), FileStage::Skipped);
+        files
+            .into_iter()
+            .find(|file| file.name == "post.vol00+04.par2")
+            .unwrap()
+    };
+    let rig = Rig::start(source, Faults::default(), false, 4).await;
+    // Nothing holds the job once the volume is in, so it can end before the question asked when
+    // it starts repairing arrives. Then it runs again.
+    for attempt in 0.. {
+        assert!(
+            attempt < 5,
+            "every run ended before it was asked while repairing"
+        );
+        rig.server.set_faults(Faults {
+            missing: missing.clone(),
+            hold: held.clone(),
+            ..Faults::default()
+        });
+        let asked_before = held_asks(&rig.server);
+        let output_dir = rig.scratch.root.join(format!("out-{attempt}"));
+        let handle = rig
+            .engine
+            .submit(
+                rig.nzb(),
+                fusenet::JobOptions {
+                    output_dir: output_dir.clone(),
+                    ..rig.options(PostProcess::Unpack)
+                },
+            )
+            .await
+            .unwrap();
+        let control = handle.controller();
+        let progress = handle.progress();
+        let mut events = handle.events();
+
+        entered(&mut events, JobState::Verifying).await;
+        // Verifying may have asked for the volume already, but none of it can have come.
+        let fetched = check(control.files().await.expect("the job runs"));
+        assert_eq!(
+            (fetched.segments_done, fetched.bytes_done),
+            (0, 0),
+            "{fetched:?}"
+        );
+
+        until("the job to ask for the volume", || {
+            held_asks(&rig.server) > asked_before
+        })
+        .await;
+        assert_eq!(progress.borrow().state, JobState::Downloading);
+        let fetched = check(control.files().await.expect("the job runs"));
+        assert_eq!(fetched.stage, FileStage::Downloading, "{fetched:?}");
+        assert_eq!((fetched.segments_done, fetched.bytes_done), (0, 0));
+
+        rig.server.set_faults(Faults {
+            missing: missing.clone(),
+            ..Faults::default()
+        });
+        entered(&mut events, JobState::Repairing).await;
+        let repairing = control.files().await;
+        let report = patiently(handle.wait()).await.unwrap();
+        assert_eq!(
+            sha256_file(&output_dir.join("job/payload.bin")),
+            sha256(&post.payload)
+        );
+        rig.engine.acknowledge(report.id).await.unwrap();
+        if let Some(files) = repairing {
+            let fetched = check(files);
+            assert_eq!(fetched.stage, FileStage::Done, "{fetched:?}");
+            assert_eq!(fetched.segments_done, fetched.segments);
+            assert_eq!(fetched.bytes_done, fetched.bytes);
+            break;
         }
     }
-    assert_eq!(seen, [JobState::Verifying, JobState::Repairing]);
-    patiently(handle.wait()).await.unwrap();
-    assert_eq!(
-        sha256_file(&rig.output("payload.bin")),
-        sha256(&post.payload)
-    );
 }
 
 // The server list: a submitted job keeps the list it was submitted with, the next one takes
@@ -1974,17 +2045,14 @@ async fn a_job_keeps_the_servers_it_was_submitted_with_and_the_next_job_uses_the
         asked_old, 30,
         "the first job ran on the list it was submitted with"
     );
-    assert_eq!(
-        new.stats().total_bodies(),
-        0,
-        "and nothing of it came from the new one"
-    );
     patiently(second.wait()).await.unwrap();
     assert_eq!(old.stats().total_bodies(), asked_old);
+    // The second job starts the moment the first ends, so the new server is counted once both
+    // are over: the second job's 30 articles, and none of the first's.
     assert_eq!(
         new.stats().total_bodies(),
         30,
-        "the second job ran on the new list"
+        "the second job ran on the new list, and nothing of the first came from it"
     );
     assert_eq!(
         sha256_file(&scratch.out().join("second/a.bin")),
@@ -2078,7 +2146,7 @@ async fn check_server_logs_in_to_a_server_no_engine_uses() {
 async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
     // The primary lacks every third article of a.bin, which the backup serves.
     let source = files_source(&[("a.bin", 2_000_000), ("b.bin", 300_000)], 100_000);
-    let lacking: std::collections::HashSet<String> = (1..=20)
+    let lacking: HashSet<String> = (1..=20)
         .step_by(3)
         .map(|part| source.message_id(0, part))
         .collect();

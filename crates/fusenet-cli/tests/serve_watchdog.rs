@@ -5,11 +5,11 @@
 //!
 //! A test cannot fill a disk, so the setting is the lever. The watchdog looks every 5 seconds.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_watchdog`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_watchdog::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use std::time::{Duration, Instant};
 

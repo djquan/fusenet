@@ -2,7 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod outbound_support;
+use crate::common::rerun_as_child;
+use crate::outbound_support;
 
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -63,8 +64,9 @@ fn leaks(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Every line the process logs, at debug and up. One subscriber for the whole binary, because a
-/// subscriber set for one thread is missed by a call site another thread reached first.
+/// Every line the process logs, at debug and up. One subscriber for the whole process, because a
+/// subscriber set for one thread is missed by a call site another thread reached first, and so a
+/// process of its own: the other tests of this binary would log into it.
 fn captured() -> &'static Captured {
     static LOG: OnceLock<Captured> = OnceLock::new();
     LOG.get_or_init(|| {
@@ -79,8 +81,25 @@ fn captured() -> &'static Captured {
     })
 }
 
+const CHILD_ENV: &str = "FUSENET_OUTBOUND_LOGS_CHILD";
+
+#[test]
+fn no_line_a_failed_call_logs_holds_a_key() {
+    let run = rerun_as_child("outbound_logs::child_logs_failed_calls")
+        .env(CHILD_ENV, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{out}\n{err}");
+    assert!(out.contains("1 passed"), "the child ran no test: {out}");
+}
+
 #[tokio::test]
-async fn no_line_a_failed_call_logs_holds_a_key() {
+async fn child_logs_failed_calls() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
     let captured = captured();
 
     let redactor = Redactor::new();

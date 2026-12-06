@@ -2,11 +2,11 @@
 //! the full key only, with the numbers of a real job read back from the news server's own count,
 //! and names that are hostile text written so that they cannot break the format.
 //!
-//! Run with `cargo test -p fusenet-cli --test serve_metrics`.
+//! Run with `cargo test -p fusenet-cli --test cli serve_metrics::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 #[path = "../../fusenet-server/tests/support/prometheus.rs"]
 mod prometheus;

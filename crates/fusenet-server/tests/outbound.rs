@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
-mod outbound_support;
+use crate::common;
+use crate::outbound_support;
 
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -692,7 +692,7 @@ fn a_process_with_proxy_variables_set_still_refuses_and_never_contacts_the_proxy
     let proxy = origin_saying("PROXIED");
     let target = origin_saying("DIRECT");
     let proxy_url = proxy.url("");
-    let mut command = rerun_as_child("child_with_proxy_variables_set");
+    let mut command = rerun_as_child("outbound::child_with_proxy_variables_set");
     for name in [
         "HTTP_PROXY",
         "http_proxy",

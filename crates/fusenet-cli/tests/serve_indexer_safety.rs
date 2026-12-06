@@ -4,7 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod support;
+use crate::support;
 
 use fusenet_testserver::{IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use support::indexers::{INDEXER_KEY, NEWEST, Opts, World};

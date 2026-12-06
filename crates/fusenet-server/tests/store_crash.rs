@@ -14,7 +14,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-mod common;
+use crate::common;
 #[path = "store_crash/strace.rs"]
 mod strace;
 
@@ -33,7 +33,7 @@ use fusenet_server::domain::NzoId;
 use fusenet_server::store::{DataDirLock, Store};
 use rusqlite::Connection;
 
-const ENTRY: &str = "store_child";
+const ENTRY: &str = "store_crash::store_child";
 const DIR: &str = "FUSENET_TEST_CHILD_DIR";
 const GENERATION: &str = "FUSENET_TEST_CHILD_GEN";
 const CLIENTS: &str = "FUSENET_TEST_CHILD_CLIENTS";

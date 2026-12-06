@@ -9,6 +9,6 @@ Two files are third party. Both were downloaded from the npm registry tarballs o
 
 Every other file in this directory (`app.css`, `app.js`) is fusenet's own.
 
-To update a file: download the new tarball into a new, empty directory, copy the file here, put its version, source and checksum in this table, and change the checksum in the unit test. Then run `cargo test -p fusenet-cli --test serve_ui_browser`, which loads every page in Chrome and fails on any CSP violation or script error.
+To update a file: download the new tarball into a new, empty directory, copy the file here, put its version, source and checksum in this table, and change the checksum in the unit test. Then run `cargo test -p fusenet-cli --test cli serve_ui_browser::`, which loads every page in Chrome and fails on any CSP violation or script error.
 
 htmx is configured by the `<meta name="htmx-config">` of the layout: `allowEval` is false, so no `hx-on` or `js:` expression runs, and `includeIndicatorStyles` is false, because htmx would otherwise inject an inline `<style>` that the CSP blocks.
