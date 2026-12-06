@@ -842,9 +842,12 @@ impl Scheduler {
 
     fn control(&mut self, control: Control) -> Result<(), Stop> {
         match control {
-            // A job that waits for the slot remembers a pause for when the slot comes.
+            // A job that waits for the slot remembers a pause for when the slot comes. A job past
+            // its download takes none: the recovery volumes it fetches are post-processing,
+            // which no pause holds, and a paused borrower would keep the slot from its holder.
             Control::Pause(ack) => {
                 match self.state {
+                    _ if !self.first_pass => {}
                     JobState::Downloading => {
                         self.enter(JobState::Paused)?;
                         self.direct_pause(true);
