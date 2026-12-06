@@ -323,11 +323,13 @@ fn build() -> &'static str {
     }
 }
 
-/// HP18's CPU test, at the plan's idle budget: 50 streams on a server whose queue holds 300 jobs
-/// and does nothing add at most 0.2 % of a core to what the idle server uses. The streams see the
-/// queue and then nothing: the hub looks at 300 rows a second, and no stream is sent anything.
+/// HP18's CPU test, at the plan's idle budget: a server whose queue holds 300 jobs and does nothing
+/// uses at most 0.2 % of a core over 60 s with 50 streams open, the budget of the idle server with
+/// one stream. The budget is the server's whole cost, not what the streams add to it, so the
+/// server's cost with nobody watching is printed beside it and not taken off it. The streams see
+/// the queue and then nothing: the hub looks at 300 rows a second, and no stream is sent anything.
 #[tokio::test]
-#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
+#[ignore = "takes two minutes and measures: cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
 async fn fifty_streams_on_an_idle_queue_of_300_cost_less_than_the_idle_budget() {
     let stack = Stack::start(
         "load-idle-queue",
@@ -345,18 +347,16 @@ async fn fifty_streams_on_an_idle_queue_of_300_cost_less_than_the_idle_budget() 
     }
     let visit = Visit::of(&stack).await;
     let pid = stack.serve.pid();
-    let window = Duration::from_secs(30);
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let nobody = cpu_over(pid, window).await;
+    let nobody = cpu_over(pid, Duration::from_secs(30)).await;
     let streams = Streams::open(&stack, &visit, 50).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
     let load = load_average();
-    let fifty = cpu_over(pid, window).await;
+    let fifty = cpu_over(pid, Duration::from_secs(60)).await;
     let events = streams.close().await;
     let build = build();
-    let added = fifty - nobody;
     println!(
-        "{build} build, load average {load:.2}: a server with {JOBS} jobs waiting and nothing moving used {nobody:.4} % of one core over 30 s with nobody watching and {fifty:.4} % with 50 streams open, so {added:.4} % for the streams; they received {events} events between them (their snapshots, and a comment now and then)"
+        "{build} build, load average {load:.2}: a server with {JOBS} jobs waiting and nothing moving used {nobody:.4} % of one core over 30 s with nobody watching and {fifty:.4} % over 60 s with 50 streams open; they received {events} events between them (their snapshots, and a comment now and then)"
     );
     assert!(
         events < 50 * 8,
@@ -368,8 +368,9 @@ async fn fifty_streams_on_an_idle_queue_of_300_cost_less_than_the_idle_budget() 
         );
     } else {
         assert!(
-            added < 0.2,
-            "50 streams add {added:.4} % of a core to an idle server, the idle budget is 0.2 %"
+            fifty < 0.2,
+            "a server with {JOBS} jobs waiting and 50 streams open used {fifty:.4} % of a core, \
+             the idle budget is 0.2 % (nobody watching: {nobody:.4} %)"
         );
     }
 }
