@@ -27,7 +27,7 @@
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -52,6 +52,17 @@ const RECHECK: Duration = Duration::from_secs(5);
 /// How often a stream reads its session itself whatever was deleted, which is what lets a page
 /// that stays open keep its session fresh, and ends the stream of a session that ran out.
 const READ_SESSION: Duration = Duration::from_secs(300);
+
+/// An interval of `period` whose ticks fall on the same instants for every stream, the multiples
+/// of `period` since the first stream. A timer that starts when its stream does wakes the runtime
+/// on its own, so 50 streams woke it 50 times in a period; on a shared beat they wake it once, and
+/// that is most of what 50 idle streams cost.
+fn on_the_beat(period: Duration) -> Interval {
+    static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    let into = ORIGIN.elapsed().as_nanos() % period.as_nanos();
+    let until = period - Duration::from_nanos(u64::try_from(into).unwrap_or(0));
+    interval_at(Instant::now() + until, period)
+}
 
 /// One event, as the bytes to send.
 fn event(name: &str, data: &str) -> Bytes {
@@ -283,7 +294,6 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
             Some(first.state.history)
         }
     };
-    let start = Instant::now();
     let client = Client {
         app: app.clone(),
         frames,
@@ -293,8 +303,8 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
         base,
         gate,
         pending,
-        keepalive: interval_at(start + KEEPALIVE, KEEPALIVE),
-        recheck: interval_at(start + RECHECK, RECHECK),
+        keepalive: on_the_beat(KEEPALIVE),
+        recheck: on_the_beat(RECHECK),
     };
     let mut response = Response::new(Body::from_stream(unfold(client, next)));
     *response.status_mut() = StatusCode::OK;
@@ -327,6 +337,22 @@ mod tests {
             b"event: queue\ndata: one\ndata: two\ndata: three\n\n"
         );
         assert_eq!(&event("queue", "")[..], b"event: queue\ndata: \n\n");
+    }
+
+    #[tokio::test]
+    async fn the_timers_of_streams_that_start_apart_tick_together() {
+        let period = Duration::from_millis(400);
+        let mut first = on_the_beat(period);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mut second = on_the_beat(period);
+        first.tick().await;
+        let apart = Instant::now();
+        second.tick().await;
+        assert!(
+            apart.elapsed() < Duration::from_millis(60),
+            "the second stream's timer ticked {:?} after the first's, which began 150 ms before it",
+            apart.elapsed()
+        );
     }
 
     fn params(query: &str) -> Params {
