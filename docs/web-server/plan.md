@@ -2140,6 +2140,8 @@ Acceptance: imports of real files from the operator's installs, compared field b
 
 Deferred: NZBHydra2 and NZBGet imports.
 
+As built ([`crates/fusenet-import`](../../crates/fusenet-import/README.md)): `fusenet import sabnzbd` and `fusenet import prowlarr` take `--config`, `--dry-run` and `--replace`. They read the real files, compare them with the config and write through the config writer, and they never print a key or a password. Where the config holds an item with other values they leave it and list it, and `--replace` sets the keys the source gives and keeps the rest of the table. A reader of `configobj`'s dialect, checked against `configobj` itself on 3,200 made-up lines, replaces the hand parser the plan guessed would do. `zip` is read only, and the database is opened on a private copy. What is imported and what is left behind is in `.claude/skills/verify/features/serve-import.md`. The acceptance run on the operator's own files is theirs: `fusenet import sabnzbd <their sabnzbd.ini> --dry-run`, then `fusenet import prowlarr <their backup> --dry-run`.
+
 Later, not scheduled: real Sonarr and Radarr in nightly CI (after Q9), NZBIndex, auto-retry with the next-best release for fusenet's own grabs, schedules, notifications, and Prowlarr Tier 3 unless Q1 says otherwise.
 
 ## Performance and footprint budgets

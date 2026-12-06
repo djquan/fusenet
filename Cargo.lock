@@ -699,6 +699,7 @@ dependencies = [
  "fs4",
  "fusenet",
  "fusenet-config",
+ "fusenet-import",
  "fusenet-newznab",
  "fusenet-server",
  "fusenet-testserver",
@@ -727,6 +728,21 @@ dependencies = [
  "thiserror",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "fusenet-import"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "fusenet-config",
+ "fusenet-server",
+ "getrandom 0.4.3",
+ "quick-xml",
+ "rusqlite",
+ "serde_json",
+ "thiserror",
+ "zip",
 ]
 
 [[package]]

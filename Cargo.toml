@@ -21,6 +21,7 @@ fusenet-rar = { path = "crates/fusenet-rar", version = "0.1.0" }
 fusenet-testserver = { path = "crates/fusenet-testserver" }
 fusenet-config = { path = "crates/fusenet-config", version = "0.1.0" }
 fusenet-server = { path = "crates/fusenet-server", version = "0.1.0" }
+fusenet-import = { path = "crates/fusenet-import", version = "0.1.0" }
 aes = { version = "0.9.4", default-features = false }
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
