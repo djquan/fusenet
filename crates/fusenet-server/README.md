@@ -871,7 +871,7 @@ What each step of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-cr
 | Step | Calls |
 | --- | --- |
 | Submit | `submit`, and only after it returns, `Engine::submit`. The commit comes first, so a crash leaves an active row and nothing submitted |
-| Engine finishes | `begin_moving` with the input, then `Engine::acknowledge`, the renames and the syncs, then `complete` |
+| Engine finishes | `begin_moving` with the input, then `Engine::acknowledge`, the renames and the permissions, then `complete` |
 | A stop with a cause | `hold` with the bytes fetched and the strikes, or `record_progress` for a resubmit with a strike |
 | Suspend | `suspend` with the bytes fetched, and only after it returns, `JobControl::suspend` (the crash point `after_suspend_commit` is between them). The end of the job as `Suspended` writes nothing |
 | Retry | `Engine::discard` first if the old row's `journal_untrusted` is set, then `retry` |
@@ -935,7 +935,7 @@ flowchart TB
   h["handlers: wake(), pause_job, pause_all, delete_queued, delete_history"] --> d
   slot["engine slot"] --> d
   d["Dispatcher task: read rows and pause, ask the rule, act"] -->|"store.submit, then Engine::submit"| f["follower task per job: wait(), events(), progress()"]
-  f -->|"Ok: sync, begin_moving, acknowledge, renames, sync, complete"| st[("store")]
+  f -->|"Ok: begin_moving, acknowledge, renames, complete"| st[("store")]
   f -->|"Err: Followed::Ended"| d
   d -->|"suspend: commit waiting, then JobControl::suspend"| f
   d -->|"hold, record_progress, fail"| st
@@ -975,7 +975,7 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `stop()`, `stopped()` | `stop` before `Engine::shutdown`: nothing more is submitted or held. `stopped` after: the followers have committed what finished. A job that ends `Interrupted` stays `active` |
 | `begin_run(&store, boot_id)` | The start of a run, which `serve::run` calls first: stores `clean_exit = 0` and the boot id, and the power-loss marker when the machine rebooted after an unclean stop |
 
-`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. [Deobfuscation and permissions](#the-server-step-and-the-numbers-m5) are in `post.rs`.
+`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it commits `post_step` and `post_input`, acknowledges the engine, makes the renames, and only then commits `Completed`. [Deobfuscation and permissions](#the-server-step-and-the-numbers-m5) are in `post.rs`.
 
 ### What an end or a refusal does
 
@@ -998,7 +998,7 @@ A strike is an end with no new bytes since the last: one, two, and the third fai
 ### The start of a run
 
 1. `begin_run` runs before the settings build the engine. A reboot after an unclean stop writes the `power_loss` marker in `meta` first, then `clean_exit = 0` and the new boot id, so no crash leaves the new boot id without the marker.
-2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, because its files were synced before the step was stored.
+2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, as a completed one is: the engine finished it.
 3. Queued jobs whose NZB file is gone are failed `nzb_lost`. Work directories that no row has are logged and listed by `orphans()`.
 4. The first pass: the active row is submitted again, or, when it is in its `Moving` step, `post::Step::resume` runs from its stored input, or, when it is in its `Running` step, the job is failed and its script is not run again ([scripts](#scripts-m11)). Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
 
@@ -1010,8 +1010,7 @@ The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_s
 - **A servers hold costs a strike**, as any other end does. A night of failing probes costs nothing, because no job ends meanwhile.
 - **Orphans are listed and kept**, as the plan's restart sequence says, not discarded by the server of its own accord. They are discarded or made jobs again only when the full key's `status` actions name them ([the orphans](docs/sabnzbd-tier3.md#the-orphans)).
 - **The power-loss marker** (`MetaKey::PowerLoss`) lets the rule wait for an engine that does not exist yet and survive a crash in the middle. A job in its server step is left out of it.
-- **Files are synced before `post_input` is committed**, so a row in its server step after a power loss has data that reached the disk, and only directory entries can be missing, which the redo makes. The plan syncs after the commit.
-- **`output_dir`'s parent is synced as well**, in case a category's folder was made for the job.
+- **No final sync.** The `Moving` step does not sync the published files or their folders before `Completed`, as `fusenet download` does not; the operator chose speed over a final sync on 2026-12-06. A power loss can take files that history already says are Completed, as it can for the CLI's output.
 - **A queue delete of the active job removes its work directory** with or without `del_files`, because the engine's `cancel()` does. A job that was suspended is waiting, so `del_files` decides, as for any queued job.
 - **`OutputExists` re-pick** is one call, `Store::retarget` with the target that was refused. The store numbers it past the disk and every other row (`folder.1`, `folder.2`, ...), and only when the engine has no work directory for the content, because a job with one is continuing its own publish into its own folder.
 - **A server step that fails** (a file lost, a rename that would replace one, an I/O error) fails the job `io`, with its folder as `storage`.
@@ -1032,7 +1031,7 @@ The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_s
 | `tests/dispatch_rule.rs` | One case for every row of HP1's "From M4" column, HP1's `SubmitError` table and HP20's outcome table, the strike count, the numbered folder, and the probe's article. The preemption rule is held at its boundaries (30 s, 60 s, no speed, the timing the world names, a job past its first pass, a row held for the servers, a paused or owned or equal candidate) |
 | `tests/dispatch_suspend.rs` | The rows of M4 against a real engine and server: a pause suspends the job and frees the slot (the row waiting and paused with its bytes, the next job running, nothing fetched meanwhile, no failure and no warning, at most the articles in flight fetched again, a restart, a delete with and without `del_files`); a higher priority takes the slot after the timing rule, by the rule's own timer; a job with little left keeps it; a `Force` job takes the slot under the pause and the pause then holds the rest; a `Force` job that has the slot is not paused in place; and, in a repair's recovery fetch (the `dod2-repair` fixture, six articles missing, a server that answers after 600 ms), a pause, a higher priority and a `Force` job do not stop the job |
 | `tests/dispatch_cleanup.rs` | What a delete leaves to remove from the disk: for a queued, a cancelled, a finished-anyway, a completed and a failed job, with and without `del_files`, with a folder or an NZB another row shares, and the folders a delete may never touch |
-| `src/live.rs`, `src/post.rs`, `src/dispatch/timing.rs` unit tests | Stage mapping and the one message for a burst of changes; the rename rule, the directories to sync, the `pp` mapping; the plan's probe schedule |
+| `src/live.rs`, `src/post.rs`, `src/dispatch/timing.rs` unit tests | Stage mapping and the one message for a burst of changes; the rename rule, the `pp` mapping; the plan's probe schedule |
 | `tests/dispatch.rs` | A job runs to `Completed` with files that match the post and nothing left in the work directory; history never shows `Completed` before the folder is whole; priority and position order with two jobs never at once; the queue's pause keeps the slot with the job paused in place, and resuming it runs it on; a user's pause survives a pause and a resume of the queue; a timed pause; no engine, then an engine with no restart; queue delete of the active job; history deletes with and without `del_files`; the live view |
 | `tests/dispatch_holds.rs` | A queue held for the servers with its next probe an hour away is probed at once with the new list when the servers change. Three queued jobs under a refused login, under a server that drops every body and under one that closes every session: all held under their ids, history empty, all complete when the fault clears. A job whose own articles fail while the servers answer: two resubmits, then Failed `incomplete`, never held. A disk hold released when the room returns while a job that fits runs. A busy hold with no strike. A held job deleted with its work directory |
 | `tests/dispatch_restart.rs` | A graceful stop and a start resume the active job under its id. A job in its server step finishes from its stored input, with each rename made once, and fails rather than replace or lose a file. A lost NZB file. Orphans are kept. `begin_run` for each combination of clean exit and boot id. The power-loss rule: every article fetched again, strikes and progress gone, a failed job's files kept and its journal marked; a job a user pause suspended loses its files and its progress and keeps its pause (V8); not applied after a clean stop; waiting for an engine |
@@ -1049,7 +1048,7 @@ What the run side of the downloader does to a finished job, and what it keeps co
 | --- | --- |
 | `post/deobfuscate.rs` | `renames(files, folder)`, a pure planner over the published files and their sizes. The largest file's stem (its name before the last dot) must be 16 or more hex digits, or 24 or more base32 characters, with at least one letter and one digit. That file and every file in its directory that has the stem (`<stem>.mkv`, `<stem>.en.srt`, a bare `<stem>`) become the folder's name followed by what came after the stem. Nothing is planned when a new name is taken by a file of the post (in any case) or would pass 255 bytes |
 | `post.rs` | `plan` puts the renames in the step's input, which `begin_moving` commits with `post_step` before the first rename, so a restart makes what is left of the same plan (the crash point `mid_rename` is in the loop). History's `Moving` stage says each rename |
-| `post/permissions.rs` | `apply(folder, mode)` after the renames, before the syncs: the folder and every folder under it get `mode`, every file `mode` without its execute bits. A folder is changed before it is read, a link is never followed, and the walk keeps its own list of folders. A path it cannot change is a `warning` row, not a failed job |
+| `post/permissions.rs` | `apply(folder, mode)` after the renames: the folder and every folder under it get `mode`, every file `mode` without its execute bits. A folder is changed before it is read, a link is never followed, and the walk keeps its own list of folders. A path it cannot change is a `warning` row, not a failed job |
 | `dispatch/hold.rs`, `domain/watchdog.rs` | The disk watchdog: every `Timing::disk_recheck` (5 s) `judge` reads the free space of the work and complete disks against `download_free` |
 | `http/sab/speed.rs`, `http/api.rs` | `config&name=speedlimit` and `set_pause` |
 | `follow.rs`, `store/stats.rs`, `domain/stats.rs`, `http/sab/stats.rs` | `server_day`, `server_stats` and the sizes of the history header |
@@ -1114,7 +1113,7 @@ A job's post-processing script, with SABnzbd 4.5.4's arguments inside the plan's
 
 ```mermaid
 flowchart LR
-  m["Moving: renames, permissions, syncs"] --> r{"the job has a script?"}
+  m["Moving: renames, permissions"] --> r{"the job has a script?"}
   r -->|"no"| c["Completed"]
   r -->|"yes"| s["commit Running, script_started"]
   s --> j{"judge: in a fresh look at scripts_dir?"}

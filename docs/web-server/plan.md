@@ -79,7 +79,7 @@ v3 applies the v2 verification ([V1 to V21](reviews/v2-verify.md)) and the resul
 | G5 | Prowlarr API: Tier 1 (Newznab feeds and downloads) at [M6](#m6-indexers-and-newznab-tier-1) and [M7](#m7-search-and-grab), Tier 2 (the read and search endpoints dashboards use) at [M9](#m9-tier-2-for-both-apis), with the search endpoints early, in M7. Tier 3, management parity, is not built by default ([Q1](#open-questions-for-the-operator)). | Newznab and `/api/v1` shape tests, the client request corpus, and the fake-indexer journeys. |
 | G6 | "Connect Sonarr, Radarr or Lidarr" in one step: fusenet becomes the app's indexers and its download client. | The connect journey against a real Sonarr once containers are approved ([Q9](#open-questions-for-the-operator)), else a recorded run. |
 | G7 | Keep fusenet's lead. `fusenet serve` driven through its SABnzbd API still beats SABnzbd and NZBGet on wall time, CPU and peak memory on every benchmark post. | The extended bench in [Performance and footprint budgets](#performance-and-footprint-budgets). |
-| G8 | Crash safety. No acknowledged add is lost on process death or power loss. An interrupted job resumes after process death. After a power loss its downloaded data is fetched again ([M3](#m3-first-usable-slice-sonarr-imports-a-download)). History says `Completed` only for synced files. | Crash tests at every named crash point, and a sync-order test. |
+| G8 | Crash safety. No acknowledged add is lost on process death or power loss. An interrupted job resumes after process death. After a power loss its downloaded data is fetched again ([M3](#m3-first-usable-slice-sonarr-imports-a-download)). History says `Completed` only once the files are in place, not synced, like `fusenet download`: the operator chose speed over a final sync on 2026-12-06. | Crash tests at every named crash point, and a sync-order test of the add. |
 | G9 | Safe by default on a LAN. First run cannot be taken over by another host or a web page. A malicious indexer, NZB or web page cannot reach the LAN or run script in the UI. | The security tests in [Security model](#security-model). |
 
 ### Non-goals
@@ -297,7 +297,7 @@ New crates follow the workspace's naming. Existing crates change only as listed.
 | `store/` | Schema, migrations (`PRAGMA user_version`, about 30 lines, no crate), the writer actor, the `nzb/` files, read queries | IO |
 | `dispatch.rs` | Which job the engine runs; submit, suspend, cancel, holds and probes; restart reconciliation | IO |
 | `follow.rs` | Per active job: reads `events()`, samples `progress()`, timestamps the stage log, hands the outcome to `post.rs` | IO |
-| `post.rs` | Server steps after `wait`: store the step input, acknowledge the engine, deobfuscate, set permissions, sync, (M11) script, then the outcome | IO, with the rename planner pure |
+| `post.rs` | Server steps after `wait`: store the step input, acknowledge the engine, deobfuscate, set permissions, (M11) script, then the outcome | IO, with the rename planner pure |
 | `live.rs` | The in-memory snapshot (speed, per-job progress, active stage, holds) and one coalescing broadcaster at 1 Hz | in memory |
 | `grab.rs` | Release lookup, NZB fetch through `indexers/`, validation, add | IO |
 | `indexers/` | Indexer client, caps cache, limits, backoff, the shared response cache, fan-out search, dedup, ranking | IO, with dedup and rank pure |
@@ -426,7 +426,7 @@ stateDiagram-v2
   Failed --> [*]
 ```
 
-`Moving` and `Running` are server steps after the engine finishes. They exist so that history never says `Completed` before every step that touches the folder has finished and the files are synced ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)). `Held` never passes through `Failed`, so the arrs never see a Failed row for an outage ([HP20](#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them)).
+`Moving` and `Running` are server steps after the engine finishes. They exist so that history never says `Completed` before every step that touches the folder has finished ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)). `Held` never passes through `Failed`, so the arrs never see a Failed row for an outage ([HP20](#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them)).
 
 ### Data model
 
@@ -769,7 +769,7 @@ sequenceDiagram
   E-->>F: wait() Ok(JobReport)
   F->>W: post_step moving, post_input {files, planned renames}
   F->>E: acknowledge(content): the engine drops its finished record
-  F->>F: renames (idempotent), permissions, fsync files and folder
+  F->>F: renames (idempotent), permissions
   F->>W: phase finished, outcome completed, storage, stage_log, NZB file released
   S->>H: mode=history (sees Completed, imports from storage)
 ```
@@ -864,7 +864,7 @@ sequenceDiagram
   loop each active row (at most one before M13)
     alt post_step set (the engine had finished)
       D->>E: acknowledge(content), idempotent
-      D->>D: redo the renames in post_input (skip when from is gone and to exists), sync
+      D->>D: redo the renames in post_input (skip when from is gone and to exists)
       D->>W: outcome (a script that started is not rerun from M11, history says so)
     else engine work, and the engine slot holds an Engine
       D->>E: submit(same bytes, same output_dir and folder, same options)
@@ -971,7 +971,7 @@ What a `SubmitError` does in dispatch. The restart path uses the same table ([E-
 | --- | --- |
 | Add | The handler streams the NZB to `nzb/tmp/<random>` and fsyncs it. The writer renames it to `nzb/<content>.nzb`, fsyncs `nzb/`, and commits the row with its `output_dir` and `folder`, in one step. Then the reply carries the `nzo_id`. |
 | Submit | Commit `phase = active` (and `first_submit` the first time), then call `submit`. `output_dir` and `folder` are frozen once the engine has a work dir for the content. Before that, an `OutputExists` re-picks the folder in one writer step ([V21](reviews/v2-verify.md)). |
-| Engine finishes | `wait()` returns `Ok`. Commit `post_step = moving` and `post_input` (the published file list and the planned renames). Call `Engine::acknowledge(content)`. Do the renames, set permissions, fsync every file, the job folder, and the folder's parent `output_dir` on `spawn_blocking`, so the job folder's own entry is durable too ([V19](reviews/v2-verify.md)). A rename into another category's `dir` also fsyncs the parent it left. Commit the outcome. |
+| Engine finishes | `wait()` returns `Ok`. Commit `post_step = moving` and `post_input` (the published file list and the planned renames). Call `Engine::acknowledge(content)`. Do the renames and set permissions on `spawn_blocking`. Commit the outcome. Nothing is synced first, as `fusenet download` syncs nothing at its end: the operator chose speed over a final sync on 2026-12-06 (it replaced [V19](reviews/v2-verify.md)'s syncs of every file, the job folder and `output_dir`). |
 | Engine stops with a hold cause | Commit the hold, `strikes` and `bytes_done` ([HP20](#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them)). |
 | Suspend (M4) | Commit the row's new state, await `suspend()`, then submit the next head. `suspend()` returns only after the job has ended. |
 | Retry | One transaction: insert the new row with the old row's `output_dir` and `folder`, delete the old row. A retry picks a new folder only when the old folder no longer exists ([E-F10](reviews/engine-state.md)). When the old row has `journal_untrusted`, call `Engine::discard(content)` before the new row is submitted. |
@@ -989,8 +989,8 @@ What a crash at each point leaves, and what startup does. Each point has a name 
 | `mid_post` (engine) | Row `active`, files intact | Resubmit. Verify, repair and unpack rerun from the files. |
 | `mid_publish` (engine) | Row `active`, half-filled target, publishing marker | Resubmit into the same `output_dir` and `folder`. The engine continues the publish (`finish.rs:31-40`). |
 | `after_wait_ok` | Row `active`, full folder, engine finished record kept | Resubmit returns `finished_earlier` with the file list. Continue as after `wait()`. A `pp = 0` job with gaps has no record, by the engine's design, and ends Failed with "output folder occupied". |
-| `after_post_step_commit`, `after_acknowledge`, `mid_rename` | Row with `post_step` and `post_input` | Redo the renames from `post_input`. Each rename is skipped when `from` is gone and `to` exists. Sync. Commit. |
-| `before_outcome_commit` | Renamed and synced folder, row with `post_step` | Same as above. Every step is idempotent. |
+| `after_post_step_commit`, `after_acknowledge`, `mid_rename` | Row with `post_step` and `post_input` | Redo the renames from `post_input`. Each rename is skipped when `from` is gone and `to` exists. Commit. |
+| `before_outcome_commit` | Renamed folder, row with `post_step` | Same as above. Every step is idempotent. |
 | `after_suspend_commit` (M4) | Row `waiting`, journal | Normal queue. The job resumes when it is the head again. |
 | `mid_delete` | Row gone, folder still there | An orphan folder. Logged; nothing points at it. |
 
@@ -999,7 +999,7 @@ Power loss adds three cases ([E-F7](reviews/engine-state.md)):
 | Case | Handling |
 | --- | --- |
 | The rename of an NZB file was not durable when the row was | Cannot happen: `nzb/` is fsynced before the commit. |
-| History says `Completed` but the published pages never reached the disk | Cannot happen: files and folder are fsynced before the commit. The cost is one flush of pages that are mostly written back already. |
+| History says `Completed` but the published pages never reached the disk | Can happen, as it can for the output of `fusenet download`, SABnzbd and NZBGet: the operator chose speed over a final sync on 2026-12-06. The sync cost 2 to 7 s a job on the comparison posts on fw13, where the kernel had written back almost none of the 9.3 GiB a 10 GB post unpacks ([benchmarks](../benchmarks.md#fusenet-serve-against-the-plans-budgets-m12-2026-12-05)). A job in its server step is left alone by the power-loss rule, as a completed one is. |
 | The engine's journal survived and the data pages did not, so a resumed job trusts zero-filled segments | From M3: when `meta.boot_id` differs and `clean_exit` is 0, the server calls `Engine::discard` for the work dir of every waiting, held or active row, whatever its phase, before any submit. That covers a job a user pause suspended (from M4) and a job held after an outage. A retryable Failed row gets `journal_untrusted = 1`, and its retry discards first, so its files stay inspectable until then ([V8](reviews/v2-verify.md)). A target that was half published before the power loss is left in place, and the resubmit takes the next folder number, because the engine now has no work dir for the content. The half folder is logged as an orphan. |
 
 **Why.** The engine is idempotent per job given the same bytes, `output_dir` and name ([engine-survey §3.5](research/engine-survey.md)). The server persists the bytes, the resolved target and the post-step input before each step that needs them, and never re-picks a folder the engine has started on.
@@ -1008,7 +1008,7 @@ Power loss adds three cases ([E-F7](reviews/engine-state.md)):
 
 - `crates/fusenet-server/tests/crash.rs` builds `fusenet serve` with `crash-points`, and for every named point runs a job against `fusenet-testserver` with `FUSENET_CRASH_AT=<point>`. The process aborts at the point. The test restarts it and asserts the end state in the table: the job ends `Completed` with output matching `expected.sha256` under the same `nzo_id`, or the row is absent and the client never got an id.
 - A second test adds 200 NZBs while killing the process at random times, and asserts every acknowledged `nzo_id` is still there and the database passes `PRAGMA integrity_check`.
-- A sync-order test runs one job under `strace -f -e trace=fsync,fdatasync,rename,renameat,syncfs` and asserts that each acknowledged state is preceded by its sync, the fsync of `output_dir` before the `Completed` commit included. It needs no root. It is skipped, with a message, where `strace` is missing. Kill tests alone cannot replace it: a store at `synchronous=OFF` passes every SIGKILL test, because the page cache survives the kill ([S4](spikes.md#s4-store)).
+- A sync-order test runs adds under `strace -f -e trace=fsync,fdatasync,rename,renameat,renameat2,pwrite64,openat` and asserts that each acknowledged add is preceded by its syncs: the staged file, `nzb/` and the WAL. It needs no root. It is skipped, with a message, where `strace` is missing. Kill tests alone cannot replace it: a store at `synchronous=OFF` passes every SIGKILL test, because the page cache survives the kill ([S4](spikes.md#s4-store)).
 - A power-loss test starts the server with a different boot id (the `crash-points` override `FUSENET_BOOT_ID`) after an unclean stop. It asserts that the work dirs of an active row and a held row were discarded and both jobs refetched and completed, and that a retryable Failed row keeps its files and is discarded at its retry. From M4 the same test adds a row a user pause suspended.
 
 ### HP3. Mapping job states onto SABnzbd statuses and JSON types
@@ -1032,7 +1032,7 @@ Power loss adds three cases ([E-F7](reviews/engine-state.md)):
 | Active | Verifying | history | `Verifying` | Post-processing jobs sit at the top of history and count in `ppslots`, as in SABnzbd. |
 | Active | Repairing | history | `Repairing` | |
 | Active | Extracting | history | `Extracting` | Includes the engine's publish. |
-| Active, `post_step = moving` | | history | `Moving` | Renames, permissions, sync. |
+| Active, `post_step = moving` | | history | `Moving` | Renames, permissions. |
 | Active, `post_step = running` | | history | `Running` | Script, from M11. |
 | Finished | Completed | history | `Completed` | |
 | Finished | Failed | history | `Failed` | `storage` is `null` for a failed fetch. |
@@ -1081,7 +1081,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | `misc.complete_dir` | Always absolute, so the arrs never need the `fullstatus` fallback. `fullstatus.completedir` exists anyway. |
 | Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. Absolute paths only in `config.toml` ([S-B15](reviews/build-security.md)). |
 | Permissions (M5) | `[downloads] permissions`, when set, is applied to the folder and every file in the `Moving` step. In Docker, Sonarr often runs as another user and cannot import 0600 files ([S-A8](reviews/build-security.md)). |
-| When history says `Completed` | Only after `wait()` returned `Ok`, the server steps finished, and the files, the folder and `output_dir` are fsynced. |
+| When history says `Completed` | Only after `wait()` returned `Ok` and the server steps finished, with the files in place. They are not synced first: the operator chose speed over a final sync on 2026-12-06. |
 | Deobfuscation (M5) | When the largest file's stem looks random (a long hex or base32 run, no spaces or dots), rename it and same-stem siblings to the folder name. A pure planner over the file list, whose output is stored in `post_input` before the first rename ([E-F6](reviews/engine-state.md)). Skipped when PAR2 already restored names. |
 | `del_files=1` on a history row | Completed: remove the folder if it is inside `complete_dir`, it still exists, and no other row names the same target. A folder already gone is success, because Sonarr deletes a Completed folder itself before it calls delete ([C, checked and sound](reviews/compat.md)). Failed: `Engine::discard(content)` unless another unfinished row has the same content. `discard` is groundwork, so this works from M3 ([V5](reviews/v2-verify.md)). Sonarr calls this delete for every failed download, because `removeFailedDownloads` defaults to on. |
 
@@ -2012,7 +2012,7 @@ Deliverables:
 - Add: `addfile` (parts `name` and `nzbfile`), `addurl` (query, form body, empty POST; retries; the Grabbing slot; an address refusal fails at once), `.nzb.gz`; the writer-owned `nzb/` store; one `password=` per job. The job name is `nzbname` when given, else the uploaded file name without `.nzb` or `.nzb.gz`, else the NZB title; Sonarr sends no `nzbname`. `priority=-100` means Normal and `pp` defaults to `[downloads] default_pp` until M5's category settings ([V14](reviews/v2-verify.md)).
 - `[[category]]` with `name` and `dir`, and `*`. The folder layout, the target resolved at add with `fusenet::folder_name`, numbering across every row ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)).
 - The serial dispatcher ([HP1](#hp1-a-one-job-engine-under-a-live-queue), M3 column): priority and position order, pause keeping the slot, global pause and resume with persisted pause reasons, the `SubmitError` table with the `OutputExists` re-pick, the outcome table and the holds for servers, disk and busy with strikes and the `check_article` probe ([HP20](#hp20-outages-and-full-disks-hold-jobs-instead-of-failing-them)), and the free-space re-check that releases disk holds ([HP17](#hp17-disk-space)). With an empty engine slot it submits nothing and labels waiting rows.
-- Follower, the `Moving` step (acknowledge, fsync), history rows, the stage log.
+- Follower, the `Moving` step (acknowledge, renames), history rows, the stage log.
 - `queue` and `history` with their Tier 1 filters and actions, deletes of live rows included.
 - Restart reconciliation, grabbing rows included; the crash points of [HP2](#hp2-queue-ownership-and-crash-safety); the power-loss rule (`boot_id` and `clean_exit`, then `discard` for every unfinished row with a work dir, and `journal_untrusted` on retryable Failed rows) ([V8](reviews/v2-verify.md)).
 
@@ -2154,7 +2154,7 @@ fusenet's selling point is its lead. These budgets keep it. Today's numbers ([do
 
 How the bench grows (`bench/run.py`):
 
-- **`fusenet-serve` downloader.** A class beside `Sabnzbd` that writes `config.toml` the way `Fusenet` does, starts `fusenet serve`, adds with `mode=addlocalfile` (the post folder is a `local_root`) and polls `mode=history&nzo_ids=`, exactly as the `Sabnzbd` class drives SABnzbd (`bench/run.py:975-1075`). Wall time then starts and ends at the same API events for both. It stops with SIGTERM. The `Moving` step's fsync is part of the measured wall time, as it is part of what the user waits for.
+- **`fusenet-serve` downloader.** A class beside `Sabnzbd` that writes `config.toml` the way `Fusenet` does, starts `fusenet serve`, adds with `mode=addlocalfile` (the post folder is a `local_root`) and polls `mode=history&nzo_ids=`, exactly as the `Sabnzbd` class drives SABnzbd (`bench/run.py:975-1075`). Wall time then starts and ends at the same API events for both. It stops with SIGTERM. The `Moving` step is part of the measured wall time, as it is part of what the user waits for.
 - **`api` section.** A poller that mimics Sonarr's cadence against `fusenet serve`, SABnzbd (its own API) and NZBGet (its JSON-RPC `listgroups` and `history`), with the same synthetic queue loaded into each. It records latency percentiles, CPU from `wait4` deltas, and RSS.
 - **`serve-idle` section.** Starts the server, waits 60 s, samples RSS and CPU.
 - Every new number follows the **benchmark-checklist**: what limits it, the spread over 5 runs, and the load around it.
@@ -2167,7 +2167,7 @@ How the bench grows (`bench/run.py`):
 | A grab from Sonarr does not link to its release | Low: Sonarr, Radarr and Lidarr upload the bytes unchanged (**read**, `UsenetClientBase.cs` lines 57-90, [C-m13](reviews/compat.md)) | History lacks the release link | The newest grab with the same content wins; the link is a convenience, not a dependency |
 | Real indexers vary more than the fake one | High | Parse gaps | The reader records what it could not parse; a corpus from the operator's own indexers before release ([Q34](#open-questions-for-the-operator)) |
 | The web stack costs more memory than the sample measured | Low | Budget missed | S5 before M2; bounded caches |
-| The fsync before `Completed` costs wall time on a cross-filesystem publish | Medium | The serve bench misses its 3 % | Most pages are written back by then; measure in M12; `syncfs` on the output filesystem if per-file fsync is slow |
+| The fsync before `Completed` costs wall time on a cross-filesystem publish | Happened in M12: 2 to 7 s a job on fw13 | The serve bench missed its 3 % | Removed: the operator chose speed over a final sync on 2026-12-06 |
 | Holds hide a permanent failure | Low | A dead account keeps the queue held | A warning from the first hold; three strikes without new bytes fail the job; **Fail now** |
 | A server that logs in and drops every body holds the only slot for hours before the job ends `ServersFailed` | Low (a broken proxy, TLS interception, a provider spool outage) | Downloads stop for about 2.7 h at default tuning (**inferred** from S7) | The server-status warning from `ServerPenalised` events appears within minutes; the optional engine follow-up ([Q45](#other-questions)) ends the shape in about 3 minutes |
 | A suspend past the first download pass loses minutes of verify, repair and extraction on a large job | Low: the dispatcher never does it | About 1 s more verify per 400 MB, repair and extraction from scratch (**measured** in S1) | The first-pass rule in [HP1](#hp1-a-one-job-engine-under-a-live-queue); `Progress::first_pass` |

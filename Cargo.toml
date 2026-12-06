@@ -82,3 +82,10 @@ debug = false
 
 [profile.dev.package.fusenet-rar]
 opt-level = 2
+
+# One codegen unit and whole-program LTO: the stripped binary is 17.0 MB, not 21.6 MB, and the
+# server's resident code pages shrink with it (idle `fusenet serve` 14.3 MB, not 16.8 MB). The
+# release build takes about a minute longer. docs/benchmarks.md has the measurements.
+[profile.release]
+lto = "fat"
+codegen-units = 1

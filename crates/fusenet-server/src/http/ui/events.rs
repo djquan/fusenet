@@ -66,7 +66,13 @@ fn on_the_beat(period: Duration) -> Interval {
 
 /// One event, as the bytes to send.
 fn event(name: &str, data: &str) -> Bytes {
-    let mut text = format!("event: {name}\n");
+    // Sized once: the markup of a queue can be a megabyte, and growing to it by doubling leaves
+    // each smaller copy behind.
+    let lines = data.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let mut text = String::with_capacity(name.len() + data.len() + lines * "data: \n".len() + 9);
+    text.push_str("event: ");
+    text.push_str(name);
+    text.push('\n');
     for line in data.split('\n') {
         text.push_str("data: ");
         text.push_str(line.trim_end_matches('\r'));

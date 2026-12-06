@@ -393,7 +393,7 @@ async fn a_crash_after_the_acknowledge_leaves_a_row_in_its_server_step_the_start
 }
 
 #[tokio::test]
-async fn a_crash_before_the_outcome_commit_leaves_a_synced_folder_and_a_row_in_its_server_step() {
+async fn a_crash_before_the_outcome_commit_leaves_a_full_folder_and_a_row_in_its_server_step() {
     survives("before_outcome_commit", |scene, row| {
         assert!(in_server_step(row));
         assert!(scene.folder().join("a.bin").is_file());

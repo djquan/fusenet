@@ -18,10 +18,10 @@ use crate::store::{EventKind, NewEvent, NewRelease};
 
 /// An indexer's answer to a search: the releases as fusenet serves them, each with the id of its
 /// `release` row. No field holds the key, and none holds a link, because a link is made for each
-/// request from the release's id.
+/// request from the release's id. A merged search shares the releases rather than copying them.
 #[derive(Debug)]
 pub(super) struct Page {
-    pub items: Vec<(Item, i64)>,
+    pub items: Vec<(Arc<Item>, i64)>,
     /// How many `<item>`s the document held, those that were unusable too. A page that holds as
     /// many as were asked for may be followed by another.
     pub in_document: usize,
@@ -30,27 +30,47 @@ pub(super) struct Page {
 impl Page {
     /// About how many bytes it takes, for the cache's bound.
     fn bytes(&self) -> usize {
-        self.items
-            .iter()
-            .map(|(item, _)| item_bytes(item))
-            .sum::<usize>()
-            + 64
+        size_of::<Self>()
+            + buffer(self.items.capacity() * size_of::<(Arc<Item>, i64)>())
+            + self
+                .items
+                .iter()
+                .map(|(item, _)| item_bytes(item))
+                .sum::<usize>()
     }
 }
 
-/// About how many bytes a release takes in memory.
+/// What the allocator adds to each block it gives: a header, and the rounding up to 16 bytes.
+const PER_BLOCK: usize = 16;
+
+/// The heap a buffer of `capacity` bytes takes: nothing when it is empty.
+pub(super) fn buffer(capacity: usize) -> usize {
+    if capacity == 0 {
+        0
+    } else {
+        capacity + PER_BLOCK
+    }
+}
+
+/// About how many bytes a release takes in memory: its block (the `Arc`'s two counts and the
+/// item) and every buffer the item owns.
 pub(super) fn item_bytes(item: &Item) -> usize {
-    let text = |value: &Option<String>| value.as_ref().map_or(0, String::len);
-    256 + item.title.len()
-        + item.guid.len()
-        + text(&item.comments)
-        + text(&item.description)
-        + text(&item.poster)
-        + text(&item.group)
+    let text = |value: &String| buffer(value.capacity());
+    let maybe = |value: &Option<String>| value.as_ref().map_or(0, text);
+    buffer(2 * size_of::<usize>() + size_of::<Item>())
+        + text(&item.title)
+        + text(&item.guid)
+        + text(&item.download_url)
+        + maybe(&item.comments)
+        + maybe(&item.description)
+        + maybe(&item.poster)
+        + maybe(&item.group)
+        + buffer(item.categories.capacity() * size_of::<u32>())
+        + buffer(item.attrs.capacity() * size_of::<(String, String)>())
         + item
             .attrs
             .iter()
-            .map(|(name, value)| name.len() + value.len() + 32)
+            .map(|(name, value)| text(name) + text(value))
             .sum::<usize>()
 }
 
@@ -117,6 +137,14 @@ impl Indexers {
         if let Some(page) = lock(&self.inner.pages).get(&cache_key, now) {
             return Ok(page);
         }
+        let slot = self.with(view.id(), |runtime| Arc::clone(&runtime.page_slot));
+        let _one_page = slot.lock().await;
+        // The search ahead in line may have fetched this very page, or failed and set a backoff.
+        let now = self.now().secs();
+        if let Some(page) = lock(&self.inner.pages).get(&cache_key, now) {
+            return Ok(page);
+        }
+        self.blocked(view)?;
         self.reserve(view, Counted::Query)?;
         let url = upstream::url(
             view.cfg.url.as_str(),
@@ -127,6 +155,10 @@ impl Indexers {
         )
         .ok_or_else(|| Failure::of(Verdict::Unavailable, None))?;
         let fetched = self.fetch(view, &url, BodyCap::Rss, view.cfg.timeout).await;
+        let millis = fetched.millis;
+        let judged = self.judge(&fetched, read_feed);
+        // The body is read: it goes before the releases are scrubbed and stored.
+        drop(fetched);
         let event = |ok: bool, error: Option<String>| NewEvent {
             indexer_id: view.id(),
             at: self.now(),
@@ -136,12 +168,12 @@ impl Indexers {
                 EventKind::Query
             },
             ok,
-            millis: Some(fetched.millis),
+            millis: Some(millis),
             user_agent: who.user_agent.clone(),
             host: who.host.clone(),
             error,
         };
-        match self.judge(&fetched, read_feed) {
+        match judged {
             Err(judged) => {
                 self.settle(view, judged.verdict, &judged.text, None).await;
                 let row = event(false, Some(judged.text));
@@ -178,7 +210,7 @@ impl Indexers {
                     items: prepared
                         .into_iter()
                         .zip(ids)
-                        .map(|(prepared, id)| (prepared.item, id))
+                        .map(|(prepared, id)| (Arc::new(prepared.item), id))
                         .collect(),
                     in_document,
                 };
@@ -196,7 +228,7 @@ impl Indexers {
             .iter()
             .map(|(item, release)| Item {
                 download_url: self.link(links, view.id(), *release, &item.title),
-                ..item.clone()
+                ..Item::clone(item)
             })
             .collect();
         write_feed(&Feed {
@@ -233,4 +265,49 @@ fn caps_as_served(caps: &fusenet_newznab::Caps) -> fusenet_newznab::Caps {
     served.server_title = Some("fusenet".to_owned());
     served.problems.clear();
     served
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The caches are bounded in bytes of memory (HP16), so what a release counts covers the heap
+    /// it holds: the item itself, the buffer of each string, and the attribute pairs.
+    #[test]
+    fn a_releases_count_covers_the_memory_it_holds() {
+        let item = Item {
+            title: "Show.S01E01.1080p.WEB.h264-GRP".to_owned(),
+            guid: "g".repeat(40),
+            description: Some("d".repeat(2000)),
+            poster: Some("poster@example.com".to_owned()),
+            group: Some("alt.binaries.example".to_owned()),
+            categories: vec![5000, 5040],
+            attrs: (0..12)
+                .map(|n| (format!("attr{n}"), "v".repeat(10)))
+                .collect(),
+            ..Item::default()
+        };
+        let strings: usize = [&item.title, &item.guid]
+            .into_iter()
+            .chain(
+                [&item.description, &item.poster, &item.group]
+                    .into_iter()
+                    .flatten(),
+            )
+            .map(String::capacity)
+            .sum();
+        let attrs = item.attrs.capacity() * size_of::<(String, String)>()
+            + item
+                .attrs
+                .iter()
+                .map(|(name, value)| name.capacity() + value.capacity())
+                .sum::<usize>();
+        let held =
+            size_of::<Item>() + strings + attrs + item.categories.capacity() * size_of::<u32>();
+        assert!(
+            item_bytes(&item) >= held,
+            "counted {} for {held} bytes held",
+            item_bytes(&item)
+        );
+    }
 }

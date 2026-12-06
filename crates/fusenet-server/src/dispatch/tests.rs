@@ -394,3 +394,123 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
     store.shutdown().await.unwrap();
     server.shutdown().await;
 }
+
+/// A job for the queue, with no engine to run it.
+fn waiting_job(n: usize, nzb: crate::store::StagedNzb, complete: &std::path::Path) -> NewJob {
+    let name = format!("Some.Show.S01E{n:03}");
+    NewJob {
+        nzo_id: NzoId::parse(&format!("SABnzbd_nzo_b{n:07}")).unwrap(),
+        name: name.clone(),
+        category: CategoryName::new("tv").unwrap(),
+        priority: Priority::Normal,
+        pp: Pp::UnpackDelete,
+        script: None,
+        paused: false,
+        passwords: Vec::new(),
+        source: Source::Upload {
+            file_name: format!("{name}.nzb"),
+        },
+        target: Target {
+            output_dir: complete.join("tv"),
+            folder: name,
+        },
+        bytes_total: 1000,
+        files_total: 1,
+        added: Timestamp::now(),
+        nzb,
+        dupes: fusenet_config::NoDupes::Off,
+    }
+}
+
+/// Each pass reads the whole queue, so a pass for every add of a burst reads it once per add:
+/// 1,000 adds read 500,000 rows, and what the readers allocate for them stays in the process
+/// (HP16: nothing grows with the queue). Woken by a burst, the dispatcher looks at once and then
+/// at most every `LOOKS_APART`, and the look after the burst reads what it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
+    const LOOKS_APART: Duration = Duration::from_millis(250);
+    const JOBS: usize = 60;
+    let data = TempDir::new("dispatch-burst");
+    let places = TempDir::new("dispatch-burst-places");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    begin_run(&store, Some("boot-1")).await.unwrap();
+    let complete = places.path().join("complete");
+    let rules: Rules = {
+        let complete = complete.clone();
+        Arc::new(move || DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: None,
+            download_free: None,
+            servers: Vec::new(),
+            history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: Duration::from_secs(60),
+            },
+        })
+    };
+    let hour = Duration::from_secs(3600);
+    let dispatcher = Dispatcher::start(Inputs {
+        store: store.clone(),
+        engine: EngineSlot::default(),
+        rules,
+        timing: Timing {
+            disk_recheck: hour,
+            retention_every: hour,
+            stats_flush: hour,
+            broadcast: hour,
+            ..Timing::quick()
+        },
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(LOOKS_APART * 2).await;
+
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    store.after_each_read(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let read = || reads.load(std::sync::atomic::Ordering::SeqCst);
+
+    // What the adds read without the dispatcher.
+    for n in 0..JOBS {
+        let nzb = store
+            .stage(format!("<nzb>{n}</nzb>").into_bytes())
+            .await
+            .unwrap();
+        store.add_job(waiting_job(n, nzb, &complete)).await.unwrap();
+    }
+    let by_adds = read();
+
+    // The same adds, each followed by a wake.
+    let before = read();
+    let started = std::time::Instant::now();
+    for n in JOBS..2 * JOBS {
+        let nzb = store
+            .stage(format!("<nzb>{n}</nzb>").into_bytes())
+            .await
+            .unwrap();
+        store.add_job(waiting_job(n, nzb, &complete)).await.unwrap();
+        dispatcher.wake();
+    }
+    let elapsed = started.elapsed();
+    let by_dispatcher = (read() - before).saturating_sub(by_adds);
+    // A look reads the pause and the queue.
+    let looks = usize::try_from(elapsed.as_millis() / LOOKS_APART.as_millis()).unwrap() + 2;
+    assert!(
+        by_dispatcher <= 2 * looks,
+        "{by_dispatcher} reads by the dispatcher for {JOBS} adds in {elapsed:?}"
+    );
+
+    let settled = read();
+    tokio::time::sleep(LOOKS_APART * 3).await;
+    assert!(
+        read() > settled,
+        "a look after the burst reads the queue it left"
+    );
+
+    dispatcher.stop().await;
+    dispatcher.stopped().await;
+    store.shutdown().await.unwrap();
+}

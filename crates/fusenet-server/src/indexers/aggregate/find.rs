@@ -4,6 +4,8 @@
 //! through the same checks as a per-indexer feed: its backoff, its query limit, the response
 //! cache, the key kept out of what is stored.
 
+use std::sync::Arc;
+
 use fusenet_config::Indexer;
 use fusenet_newznab::{ApiError, Request, code};
 use futures_util::future::join_all;
@@ -241,7 +243,7 @@ impl Indexers {
         let entries = page
             .items
             .iter()
-            .map(|(item, release)| Entry::new(id, cfg.priority, *release, item.clone()))
+            .map(|(item, release)| Entry::new(id, cfg.priority, *release, Arc::clone(item)))
             .collect();
         Ok((entries, page.in_document))
     }

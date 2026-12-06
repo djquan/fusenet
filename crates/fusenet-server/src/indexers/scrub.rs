@@ -78,45 +78,44 @@ pub struct Prepared {
 }
 
 /// The first of each guid, scrubbed of `key`. The reader gives an item with no `guid` its
-/// download URL, so the guid is scrubbed like every other field.
+/// download URL, so the guid is scrubbed like every other field. A field with no key in it is
+/// kept as it was read, not copied.
 pub fn prepare(items: Vec<Item>, key: &str) -> Vec<Prepared> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let guid = hide(&item.guid, key).into_owned();
+    for mut item in items {
+        let guid = scrubbed(std::mem::take(&mut item.guid), key);
         if !seen.insert(guid.clone()) {
             continue;
         }
-        let upstream_url = hide(&item.download_url, key).into_owned();
+        let upstream_url = scrubbed(std::mem::take(&mut item.download_url), key);
         let info_url = item
             .comments
-            .as_deref()
-            .filter(|url| is_web_url(url) && !contains(url, key))
-            .map(str::to_owned);
-        let clean = |text: &str| hide(text, key).into_owned();
-        let scrubbed = Item {
-            title: clean(&item.title),
-            guid,
-            download_url: String::new(),
-            comments: info_url.clone(),
-            description: item.description.as_deref().map(clean),
-            poster: item.poster.as_deref().map(clean),
-            group: item.group.as_deref().map(clean),
-            attrs: item
-                .attrs
-                .iter()
-                .filter(|(name, value)| !contains(name, key) && !contains(value, key))
-                .cloned()
-                .collect(),
-            ..item
-        };
+            .take()
+            .filter(|url| is_web_url(url) && !contains(url, key));
+        item.guid = guid;
+        item.title = scrubbed(std::mem::take(&mut item.title), key);
+        item.comments.clone_from(&info_url);
+        item.description = item.description.take().map(|text| scrubbed(text, key));
+        item.poster = item.poster.take().map(|text| scrubbed(text, key));
+        item.group = item.group.take().map(|text| scrubbed(text, key));
+        item.attrs
+            .retain(|(name, value)| !contains(name, key) && !contains(value, key));
         out.push(Prepared {
-            item: scrubbed,
+            item,
             upstream_url,
             info_url,
         });
     }
     out
+}
+
+/// `text` with the key hidden, the same `String` when the key is not in it.
+fn scrubbed(text: String, key: &str) -> String {
+    match hide(&text, key) {
+        Cow::Owned(clean) => clean,
+        Cow::Borrowed(_) => text,
+    }
 }
 
 fn is_web_url(url: &str) -> bool {

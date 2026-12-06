@@ -239,9 +239,9 @@ pub struct PostInput {
 /// row is `active` until the step is done and the outcome is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PostStep {
-    /// Renames, permissions, and the syncs that make the folder durable.
+    /// Renames and permissions.
     Moving(PostInput),
-    /// The job's script, after the `Moving` step made the folder durable. It is stored before the
+    /// The job's script, after the `Moving` step put the folder in place. It is stored before the
     /// script starts, so a restart that finds it knows the script may have run, and does not run
     /// it twice.
     Running {
@@ -319,7 +319,7 @@ impl Report {
 /// How a finished job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Every file is in `storage`, and the folder and its parent are synced.
+    /// Every file is in `storage`.
     Completed {
         /// The NZB and the target.
         nzb: Fetched,
@@ -369,7 +369,7 @@ pub enum LiveStage {
     Repairing,
     /// Extracting, the engine's publish included.
     Extracting,
-    /// The server's step after the engine, renames and syncs.
+    /// The server's step after the engine, renames and permissions.
     Moving,
     /// The job's script.
     Running,

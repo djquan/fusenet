@@ -14,14 +14,19 @@ numbers were read. Every downloader is driven as a black box against the same
 import argparse
 import base64
 import concurrent.futures
+import contextlib
 import datetime
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import platform
 import random
+import re
 import shutil
+import socket
+import sqlite3
 import statistics
 import subprocess
 import sys
@@ -40,7 +45,8 @@ PART_SIZE = 716_800
 SAMPLE_EVERY = 0.2
 GNU_TIME = Path("/usr/bin/time")
 CRITERION_BENCHES = ("decode", "body", "gf", "verify", "repair", "unpack5", "download")
-SECTIONS = ("criterion", "pipeline", "cpu", "memory", "posts", "compare")
+SECTIONS = ("binary", "criterion", "pipeline", "cpu", "memory", "posts", "compare", "api",
+            "serve-idle")
 
 
 class RunFailed(Exception):
@@ -132,8 +138,8 @@ def tool_version(name, path):
 class Kit:
     """Everything the sections run, resolved once."""
 
-    def __init__(self, fusenet, serve, base=None):
-        self.fusenet, self.serve, self.base = fusenet, serve, base
+    def __init__(self, fusenet, serve, indexer, base=None):
+        self.fusenet, self.serve, self.indexer, self.base = fusenet, serve, indexer, base
         self.tools = {name: tool(name) for name in TOOLS}
         self.nzbget_template = nzbget_template(self.tools["nzbget"])
         self.sab_par2 = sab_par2(self.tools["sabnzbd"])
@@ -153,14 +159,15 @@ def build_current(criterion):
     and the criterion benches compiled so their build is not inside the section."""
     log("building fusenet and the test server (release)")
     subprocess.run(["cargo", "build", "--release", "--quiet", "-p", "fusenet-cli",
-                    "-p", "fusenet-testserver", "--example", "serve", "--bin", "fusenet"],
-                   cwd=REPO, check=True)
+                    "-p", "fusenet-testserver", "--example", "serve", "--example", "serve-indexer",
+                    "--bin", "fusenet"], cwd=REPO, check=True)
     if criterion:
         log("compiling the criterion benches")
         subprocess.run(["cargo", "bench", "--no-run", "--quiet", "--workspace",
                         *[f"--bench={name}" for name in CRITERION_BENCHES]], cwd=REPO, check=True)
     target = target_dir()
-    return target / "release/fusenet", target / "release/examples/serve"
+    release = target / "release"
+    return release / "fusenet", release / "examples/serve", release / "examples/serve-indexer"
 
 
 def git(*args, cwd=REPO):
@@ -967,6 +974,10 @@ def wait_until(what, check, timeout, process, stderr, every=0.5):
     raise RunFailed(f"timed out waiting for {what}")
 
 
+# How often SABnzbd, NZBGet and fusenet serve are asked whether the job has finished. A run's wall time
+# ends at the first answer that says so, up to this much after the job ended.
+HISTORY_POLL_EVERY = 0.25
+
 # The settings recorded with each SABnzbd run, so the tuning shows in the results.
 SAB_SETTINGS = ("cache_limit", "direct_unpack", "direct_unpack_threads", "receive_threads",
                 "par_option", "pipelining_requests", "enable_unrar", "ignore_samples")
@@ -1052,7 +1063,7 @@ class Sabnzbd:
                 return None
 
             slot = wait_until("SABnzbd to finish", finished, 7200, self.process, self.stderr,
-                              every=0.25)
+                              every=HISTORY_POLL_EVERY)
             wall = time.monotonic() - started
         finally:
             if sampler:
@@ -1090,7 +1101,7 @@ class Nzbget:
         absent = [name for name, path in needs.items() if path is None]
         return f"not found: {', '.join(absent)}" if absent else None
 
-    def __init__(self, kit, run_dir, port, connections):
+    def __init__(self, kit, run_dir, port, connections, extra=None):
         self.kit, self.run_dir = kit, run_dir
         self.conf = run_dir / "nzbget.conf"
         main = run_dir / "nzbget"
@@ -1102,7 +1113,7 @@ class Nzbget:
             "Server1.Encryption": "no", "Server1.Username": "", "Server1.Password": "",
             "Server1.Connections": str(connections), "UnrarCmd": str(kit.tools["unrar"]),
             "OutputMode": "log", "LogFile": str(main / "nzbget.log"),
-            "DestDir": str(main / "dst"),
+            "DestDir": str(main / "dst"), **(extra or {}),
         }
         lines, values = [], {}
         for line in kit.nzbget_template.read_text().splitlines():
@@ -1122,14 +1133,26 @@ class Nzbget:
         reply = http_json(f"http://127.0.0.1:{self.control_port}/jsonrpc", body, self.auth)
         return reply["result"]
 
-    def run(self, nzb):
-        stderr = tempfile.TemporaryFile()
+    def start(self):
+        self.stderr = tempfile.TemporaryFile()
         self.process = subprocess.Popen([str(self.kit.tools["nzbget"]), "-c", str(self.conf),
-                                         "-s"], stdout=stderr, stderr=subprocess.STDOUT,
+                                         "-s"], stdout=self.stderr, stderr=subprocess.STDOUT,
                                         env=dict(os.environ, LIBC_FATAL_STDERR_="1"))
+        wait_until("the NZBGet API", lambda: self.rpc("version"), 60, self.process, self.stderr)
+
+    def stop(self):
+        """Asks NZBGet to shut down and returns the CPU seconds it and its reaped children used
+        in all."""
+        try:
+            self.rpc("shutdown")
+        except (OSError, http.client.HTTPException):
+            pass
+        return reap(self.process, timeout=60)[0]
+
+    def run(self, nzb):
+        self.start()
         sampler = None
         try:
-            wait_until("the NZBGet API", lambda: self.rpc("version"), 60, self.process, stderr)
             idle_cpu = tree_usage(self.process.pid)[1]
             sampler = Sampler(self.process.pid)
             sampler.start()
@@ -1146,17 +1169,13 @@ class Nzbget:
                         return item
                 return None
 
-            item = wait_until("NZBGet to finish", finished, 7200, self.process, stderr,
-                              every=0.25)
+            item = wait_until("NZBGet to finish", finished, 7200, self.process, self.stderr,
+                              every=HISTORY_POLL_EVERY)
             wall = time.monotonic() - started
         finally:
             if sampler:
                 sampler.stop()
-            try:
-                self.rpc("shutdown")
-            except (OSError, http.client.HTTPException):
-                pass
-            total_cpu = reap(self.process, timeout=60)[0]
+            total_cpu = self.stop()
         cpu = total_cpu - idle_cpu
         keys = ("Status", "DownloadTimeSec", "PostTotalTimeSec", "ParTimeSec", "RepairTimeSec",
                 "UnpackTimeSec", "ParStatus", "UnpackStatus", "Health", "FailedArticles",
@@ -1169,7 +1188,188 @@ class Nzbget:
                 "output": self.output, "rss_samples": sampler.samples}
 
 
-DOWNLOADERS = {d.name: d for d in (Fusenet, FusenetBase, FusenetNoDirect, Sabnzbd, Nzbget)}
+# The full key every `fusenet serve` of the bench is given; the servers listen on loopback only.
+SERVE_KEY = "be4c4be4c4be4c4be4c4be4c4be4c4be"
+
+
+def package_env():
+    """The glibc malloc settings the packages give `fusenet serve`, which every server the bench
+    starts runs with: the `MALLOC_*` variables of the systemd unit, the Dockerfile and the Unraid
+    template, which must agree, or the bench would measure a server that no package runs."""
+    def found(name, pattern):
+        return dict(re.findall(pattern, (REPO / name).read_text(), re.M))
+    sources = {
+        "packaging/systemd/fusenet.service": found("packaging/systemd/fusenet.service",
+                                                   r"^Environment=(MALLOC_\w+)=(\S+)$"),
+        "Dockerfile": found("Dockerfile", r"^ENV (MALLOC_\w+)=(\S+)$"),
+        "packaging/unraid/fusenet.xml": found("packaging/unraid/fusenet.xml",
+                                              r'<Config [^>]*Target="(MALLOC_\w+)"[^>]*>([^<]*)<'),
+    }
+    first = next(iter(sources.values()))
+    if not first or any(env != first for env in sources.values()):
+        raise RunFailed(f"the packages disagree on the malloc settings: {sources}")
+    return first
+
+
+def child_of(pid):
+    """The one child process of `pid` (the program GNU time runs), or None."""
+    for task in os.listdir(f"/proc/{pid}/task"):
+        children = read(f"/proc/{pid}/task/{task}/children")
+        if children:
+            return int(children.split()[0])
+    return None
+
+
+def proc_status_kb(pid, field):
+    """`VmRSS`, `VmHWM` and the like of /proc/<pid>/status, in KB."""
+    for line in (read(f"/proc/{pid}/status") or "").splitlines():
+        if line.startswith(field + ":"):
+            return int(line.split()[1])
+    return None
+
+
+def reset_peak(pid):
+    """Sets the process's VmHWM back to its VmRSS (Linux, `clear_refs` 5), so the next read of
+    VmHWM is the peak since now."""
+    Path(f"/proc/{pid}/clear_refs").write_text("5")
+
+
+class Serve:
+    """`fusenet serve` with a fresh data folder: a config file with the bench's full key, a
+    `[downloads]` folder pair, an optional news server, `local_roots` and `[[indexer]]`s. It runs
+    under GNU time, as `fusenet download` does in `run_fusenet`, so its peak RSS is exact."""
+
+    def __init__(self, binary, home, port, *, news_port=None, connections=20, local_roots=(),
+                 indexers=()):
+        self.binary, self.home, self.port = binary, fresh(home), port
+        self.url = f"http://127.0.0.1:{port}"
+        self.home.chmod(0o700)
+        self.complete = home / "complete"
+        lines = [f'work_dir = "{home / "work"}"', "", "[web]", f'listen = "127.0.0.1:{port}"',
+                 f'api_key = "{SERVE_KEY}"', "", "[downloads]",
+                 f'complete_dir = "{self.complete}"']
+        if local_roots:
+            lines.append("local_roots = [" + ", ".join(f'"{root}"' for root in local_roots) + "]")
+        if news_port:
+            lines += ["", "[[server]]", 'host = "127.0.0.1"', f"port = {news_port}", "tls = false",
+                      f"connections = {connections}", "pipeline_depth = 1"]
+        for number, (indexer_port, key) in enumerate(indexers, 1):
+            lines += ["", "[[indexer]]", f"id = {number}", f'name = "Fake {number}"',
+                      f'url = "http://127.0.0.1:{indexer_port}"', f'api_key = "{key}"',
+                      "allow_private = true"]
+        self.config = home / "config.toml"
+        self.config.write_text("\n".join(lines) + "\n")
+        self.config.chmod(0o600)
+
+    def start(self):
+        probe, self.report = peak_probe()
+        self.stderr = tempfile.TemporaryFile()
+        self.process = subprocess.Popen(
+            [*(probe or []), str(self.binary), "serve", "--config", str(self.config)],
+            stdout=self.stderr, stderr=subprocess.STDOUT, env=dict(os.environ, **package_env()))
+        wait_until("fusenet serve", lambda: self.get("/ping") == 200, 60, self.process,
+                   self.stderr, every=0.05)
+        self.pid = child_of(self.process.pid) if probe else self.process.pid
+
+    def get(self, path, timeout=30):
+        with urllib.request.urlopen(self.url + path, timeout=timeout) as response:
+            response.read()
+            return response.status
+
+    def api(self, **params):
+        params.update(apikey=SERVE_KEY, output="json")
+        return http_json(f"{self.url}/api?" + urllib.parse.urlencode(params))
+
+    def rss_kb(self):
+        return proc_status_kb(self.pid, "VmRSS")
+
+    def stop(self):
+        """SIGTERM to the server, as a service manager stops it; returns the CPU seconds it used
+        in all and its peak RSS in MB (GNU time's on Linux, else `wait4`'s)."""
+        os.kill(self.pid, 15)
+        cpu, peak_mb = reap(self.process, timeout=60)
+        if self.report:
+            peak_mb = probed_peak_mb(self.report)
+        if self.process.returncode != 0:
+            raise RunFailed(f"fusenet serve exited {self.process.returncode} on SIGTERM: "
+                            f"{tail_of(self.stderr)}")
+        return cpu, peak_mb
+
+
+class FusenetServe:
+    """`fusenet serve` driven through its SABnzbd API exactly as `Sabnzbd` drives SABnzbd: a
+    fresh config per run with one server, `addlocalfile` of the NZB (its folder is the one
+    `local_roots` entry), and `history&nzo_ids=` until the job is Completed or Failed. The wall
+    time starts and ends at the same API events as SABnzbd's and holds the `Moving` step.
+    Stopped with SIGTERM."""
+
+    name = "fusenet-serve"
+    http_port = 17272
+
+    @staticmethod
+    def missing(kit):
+        return None if sys.platform == "linux" else "fusenet serve is measured on Linux only"
+
+    def __init__(self, kit, run_dir, port, connections):
+        self.kit, self.run_dir, self.port, self.connections = kit, run_dir, port, connections
+
+    @staticmethod
+    def pick(kit):
+        return kit.fusenet
+
+    def run(self, nzb):
+        serve = Serve(self.pick(self.kit), self.run_dir / "serve", self.http_port,
+                      news_port=self.port, connections=self.connections,
+                      local_roots=[Path(nzb).parent])
+        serve.start()
+        sampler = None
+        try:
+            idle_cpu = tree_usage(serve.process.pid)[1]
+            sampler = Sampler(serve.process.pid)
+            sampler.start()
+            started = time.monotonic()
+            nzo = serve.api(mode="addlocalfile", name=str(nzb))["nzo_ids"][0]
+
+            def finished():
+                history = serve.api(mode="history", nzo_ids=nzo)["history"]["slots"]
+                if history and history[0]["status"] in ("Completed", "Failed"):
+                    return history[0]
+                return None
+
+            slot = wait_until("fusenet serve to finish", finished, 7200, serve.process,
+                              serve.stderr, every=HISTORY_POLL_EVERY)
+            wall = time.monotonic() - started
+        finally:
+            if sampler:
+                sampler.stop()
+            total_cpu, peak_mb = serve.stop()
+        stages = {"download": slot.get("download_time"), "postproc": slot.get("postproc_time"),
+                  "stage_log": slot.get("stage_log"), "status": slot["status"],
+                  "fail_message": slot.get("fail_message")}
+        return {"wall": wall, "cpu": total_cpu - idle_cpu, "peak_rss_mb": peak_mb,
+                "sampled_peak_rss_mb": sampler.peak_kb / 1024, "stages": stages,
+                "stage_source": "the history API (download_time, postproc_time, stage_log)",
+                "failed": slot.get("fail_message") or (None if slot["status"] == "Completed"
+                                                       else slot["status"]),
+                "output": serve.complete, "rss_samples": sampler.samples}
+
+
+class FusenetServeBase(FusenetServe):
+    """`fusenet serve` built from `--base-rev` (or `--base-binary`)."""
+
+    name = "fusenet-serve-base"
+
+    @staticmethod
+    def missing(kit):
+        return FusenetBase.missing(kit) or FusenetServe.missing(kit)
+
+    @staticmethod
+    def pick(kit):
+        return kit.base[0]
+
+
+DOWNLOADERS = {d.name: d for d in (Fusenet, FusenetBase, FusenetNoDirect, FusenetServe,
+                                   FusenetServeBase, Sabnzbd, Nzbget)}
 
 SCENARIOS = {
     "clean": {"post": "stored"},
@@ -1233,6 +1433,9 @@ def section_compare(args, kit, results, section):
 
 def compare_run(args, kit, server, expected, scenario_name, name, round_number):
     run_dir = fresh(Path(args.scratch) / "run")
+    # The run before left gigabytes of its output in the page cache; written back during this
+    # run, they would be charged to it, most of all to fusenet serve, which syncs its own.
+    os.sync()
     load = load_average()[0]
     before = server.counters()
     log(scenario_name, name, "round", round_number, "load", f"{load:.1f}")
@@ -1258,6 +1461,631 @@ def compare_run(args, kit, server, expected, scenario_name, name, round_number):
     log(json.dumps({k: v for k, v in row.items() if k != "rss_samples"}))
     shutil.rmtree(run_dir, ignore_errors=True)
     return row
+
+
+# ---------------------------------------------------------------------------------------------
+# Sections: fusenet serve at rest, and its API under an app's polls and searches
+
+INDEXER_KEY = "bench-indexer-key"
+
+
+def nzb_text(name, segments):
+    """An NZB of one file of `segments` articles that no news server serves."""
+    subject = f"&quot;{name}.mkv&quot; yEnc (1/{segments})"
+    lines = ['<?xml version="1.0" encoding="utf-8"?>',
+             '<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">',
+             f'<file poster="bench@fusenet.test" date="1700000000" subject="{subject}">',
+             "<groups><group>alt.binaries.fusenet.test</group></groups>", "<segments>"]
+    lines += [f'<segment bytes="{PART_SIZE}" number="{k}">{name}.{k}@bench.fusenet.test'
+              "</segment>" for k in range(1, segments + 1)]
+    return "\n".join(lines + ["</segments>", "</file>", "</nzb>"]) + "\n"
+
+
+def queue_nzbs(folder, count, segments):
+    """`count` NZBs named as episodes: jobs that wait in a paused queue."""
+    folder = fresh(folder)
+    for n in range(count):
+        name = f"Show.S{n // 100 + 1:02d}E{n % 100 + 1:02d}.1080p.WEB.h264-FUSE"
+        (folder / f"{name}.nzb").write_text(nzb_text(name, segments))
+    return sorted(folder.glob("*.nzb"))
+
+
+class FakeIndexers:
+    """`count` fake Newznab indexers (`serve-indexer`), each listing `releases` episodes of one
+    show, the answers of the n-th coming `delays[n]` ms late, every release with a description
+    of `description_bytes`. Each writes the requests it gets to a file."""
+
+    def __init__(self, binary, folder, count, *, releases, delays=None, description_bytes=0):
+        folder = fresh(folder)
+        self.processes, self.ports, self.request_files = [], [], []
+        try:
+            for n in range(count):
+                requests = folder / f"indexer-{n + 1}.requests"
+                cmd = [str(binary), "--api-key", INDEXER_KEY, "--releases", str(releases),
+                       "--requests-file", str(requests)]
+                if delays:
+                    cmd += ["--api-delay-ms", str(delays[n])]
+                if description_bytes:
+                    cmd += ["--description-bytes", str(description_bytes)]
+                process = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+                self.processes.append(process)
+                line = process.stdout.readline().strip()
+                if not line.startswith("listening "):
+                    raise RunFailed(f"serve-indexer did not start: {line!r}")
+                self.ports.append(int(line.rsplit(":", 1)[1]))
+                self.request_files.append(requests)
+        except BaseException:
+            self.stop()
+            raise
+
+    def entries(self):
+        return [(port, INDEXER_KEY) for port in self.ports]
+
+    def searches(self):
+        """How many searches each indexer has been asked, from its requests file (written
+        every 100 ms)."""
+        time.sleep(0.25)
+        return [sum(line.startswith("search ") for line in (read(path) or "").splitlines())
+                for path in self.request_files]
+
+    def stop(self):
+        for process in self.processes:
+            process.terminate()
+            process.wait()
+
+
+class EventStream(threading.Thread):
+    """One client on the Queue page's live stream (`/native/v1/events`), by the full key,
+    reading all it is sent until it is closed."""
+
+    def __init__(self, serve):
+        super().__init__(daemon=True)
+        self.connection = http.client.HTTPConnection("127.0.0.1", serve.port, timeout=None)
+        self.connection.request("GET", "/native/v1/events", headers={"X-Api-Key": SERVE_KEY})
+        self.response = self.connection.getresponse()
+        if self.response.status != 200:
+            raise RunFailed(f"the live stream answered {self.response.status}")
+        self.bytes = 0
+        self.start()
+
+    def run(self):
+        try:
+            while chunk := self.response.read1(1 << 16):
+                self.bytes += len(chunk)
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+
+    def close(self):
+        try:
+            self.connection.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.join(5)
+        self.connection.close()
+
+
+def add_local(serve, paths, category):
+    """Adds each NZB with `addlocalfile`; returns the seconds it took."""
+    started = time.monotonic()
+    for path in paths:
+        answer = serve.api(mode="addlocalfile", name=str(path), cat=category)
+        if not answer.get("nzo_ids"):
+            raise RunFailed(f"addlocalfile of {path.name} answered {answer}")
+    return time.monotonic() - started
+
+
+def at_rest(serve, seconds, label):
+    """The server's CPU and RSS over `seconds` in which nothing asks anything of it."""
+    reset_peak(serve.pid)
+    cpu_before, started = tree_usage(serve.process.pid)[1], time.monotonic()
+    time.sleep(seconds)
+    elapsed = time.monotonic() - started
+    cpu = tree_usage(serve.process.pid)[1] - cpu_before
+    return {f"{label}_seconds": elapsed, f"{label}_cpu_s": cpu,
+            f"{label}_cpu_percent": cpu / elapsed * 100,
+            f"{label}_rss_mb": serve.rss_kb() / 1024,
+            f"{label}_hwm_mb": proc_status_kb(serve.pid, "VmHWM") / 1024}
+
+
+def section_serve_idle(args, kit, results, section):
+    """`fusenet serve` with no jobs, `--idle-indexers` indexers and one client on the live
+    stream, left alone for `--idle-seconds`; then the same with `--queue-jobs` jobs waiting in
+    a paused queue. A fresh server each round."""
+    scratch = Path(args.scratch)
+    news = Server(kit.serve, scratch / "idle-news", synthetic=[("idle.bin", PART_SIZE)],
+                  threads=2)
+    indexers = None
+    try:
+        indexers = FakeIndexers(kit.indexer, scratch / "idle-indexers", args.idle_indexers,
+                                releases=100)
+        nzbs = queue_nzbs(scratch / "idle-nzbs", args.queue_jobs, args.queue_segments)
+        for round_number in range(args.rounds):
+            check_clocks(section)
+            row = {"round": round_number, "started": now(), "load": load_average()[0],
+                   "indexers": args.idle_indexers, "jobs": args.queue_jobs}
+            serve = Serve(kit.fusenet, scratch / "idle-serve", FusenetServe.http_port,
+                          news_port=news.port, local_roots=[nzbs[0].parent],
+                          indexers=indexers.entries())
+            serve.start()
+            stream = None
+            try:
+                stream = EventStream(serve)
+                row.update(at_rest(serve, args.idle_seconds, "idle"))
+                serve.api(mode="pause")
+                row["add_seconds"] = add_local(serve, nzbs, "tv")
+                queue = serve.api(mode="queue", start=0, limit=1)["queue"]
+                row["queued"] = int(queue["noofslots"])
+                row.update(at_rest(serve, args.idle_seconds, "loaded"))
+                row["stream_bytes"] = stream.bytes
+            finally:
+                if stream:
+                    stream.close()
+                row["cpu_total"], row["peak_rss_mb"] = serve.stop()
+            row["loaded_minus_idle_mb"] = row["loaded_rss_mb"] - row["idle_rss_mb"]
+            row["load_after"] = load_average()[0]
+            if row["queued"] != args.queue_jobs:
+                row["failed"] = f"the queue holds {row['queued']} jobs, not {args.queue_jobs}"
+            log(json.dumps(row))
+            section["runs"].append(row)
+            results.save()
+    finally:
+        news.stop()
+        if indexers:
+            indexers.stop()
+
+
+def clone_history(db, table, count, id_of):
+    """Copies the one finished row of `table` in the SQLite file `db` until there are `count`,
+    each with its own id (`id_of(n)`), name and time, as if `count` jobs had finished a minute
+    apart. Every copy is a row the program wrote itself."""
+    with sqlite3.connect(db) as conn:
+        columns = [r[1] for r in conn.execute(f"PRAGMA table_info({table})") if r[1] != "id"]
+        place = {name: n for n, name in enumerate(columns)}
+        rows = conn.execute(f"SELECT {', '.join(columns)} FROM {table}").fetchall()
+        if len(rows) != 1:
+            raise RunFailed(f"{db} has {len(rows)} rows in {table}, not the one finished job")
+        stamp = "finished" if "finished" in place else "completed"
+        copies = []
+        for n in range(1, count):
+            row = list(rows[0])
+            row[place["nzo_id"]] = id_of(n)
+            row[place["name"]] = f"{row[place['name']]}.{n}"
+            row[place[stamp]] = row[place[stamp]] - 60 * n
+            copies.append(row)
+        conn.executemany(f"INSERT INTO {table} ({', '.join(columns)}) VALUES "
+                         f"({', '.join('?' * len(columns))})", copies)
+
+
+def wait_history(what, ask, process, stderr):
+    def done():
+        slots = ask()
+        return slots and slots[0]["status"] in ("Completed", "Failed") and slots[0]
+    slot = wait_until(what, done, 600, process, stderr, every=0.1)
+    if slot["status"] != "Completed":
+        raise RunFailed(f"{what}: {slot['status']} {slot.get('fail_message')}")
+
+
+@contextlib.contextmanager
+def stopped_on_error(program):
+    """Stops `program` (a `Serve`, `Sabnzbd` or `Nzbget`) if the block fails, so a failed
+    load leaves nothing running."""
+    try:
+        yield
+    except BaseException:
+        try:
+            program.stop()
+        except (RunFailed, OSError):
+            pass
+        raise
+
+
+class ServePolled:
+    """`fusenet serve` with `jobs` jobs waiting in a paused queue and `history` rows: one real
+    job of the news server's post, copied in the store while the server is stopped."""
+
+    name = "fusenet-serve"
+
+    def __init__(self, kit, scratch, news, nzbs, history):
+        self.serve = Serve(kit.fusenet, scratch / "api-serve", FusenetServe.http_port,
+                           news_port=news.port, connections=4,
+                           local_roots=[news.nzb.parent, nzbs[0].parent])
+        self.serve.start()
+        with stopped_on_error(self.serve):
+            nzo = self.serve.api(mode="addlocalfile", name=str(news.nzb), cat="tv")["nzo_ids"][0]
+            wait_history("the seed job", lambda: self.serve.api(mode="history", nzo_ids=nzo)[
+                "history"]["slots"], self.serve.process, self.serve.stderr)
+        self.serve.stop()
+        clone_history(self.serve.home / "fusenet.db", "job", history,
+                      lambda n: f"SABnzbd_nzo_bh{n:06d}")
+        self.serve.start()
+        with stopped_on_error(self.serve):
+            self.serve.api(mode="pause")
+            add_local(self.serve, nzbs, "tv")
+        self.port, self.root = self.serve.port, self.serve.process.pid
+        key = urllib.parse.quote(SERVE_KEY)
+        self.requests = [
+            ("queue", "GET", f"/api?mode=queue&start=0&limit=0&apikey={key}&output=json",
+             None, {}),
+            ("history", "GET", f"/api?mode=history&start=0&limit=60&cat=tv&apikey={key}"
+             "&output=json", None, {})]
+
+    def counts(self):
+        return {"queue": int(self.serve.api(mode="queue", limit=1)["queue"]["noofslots"]),
+                "history": int(self.serve.api(mode="history", limit=1)["history"]["noofslots"])}
+
+    def stop(self):
+        return self.serve.stop()[0]
+
+
+class SabnzbdPolled:
+    """SABnzbd loaded the same way: one real job, its history row copied while it is
+    stopped, then the jobs added to its paused queue."""
+
+    name = "sabnzbd"
+
+    def __init__(self, kit, scratch, news, nzbs, history):
+        self.sab = Sabnzbd(kit, fresh(scratch / "api-sab"), news.port, 4)
+        self.sab.start()
+        with stopped_on_error(self.sab):
+            self.sab.configure()
+            nzo = self.sab.api(mode="addlocalfile", name=str(news.nzb), cat="tv")["nzo_ids"][0]
+            wait_history("SABnzbd's seed job", lambda: self.sab.api(
+                mode="history", nzo_ids=nzo)["history"]["slots"], self.sab.process,
+                self.sab.stderr)
+        self.sab.stop()
+        clone_history(self.sab.ini.parent / "admin/history1.db", "history", history,
+                      lambda n: f"SABnzbd_nzo_bh{n:06d}")
+        self.sab.start()
+        with stopped_on_error(self.sab):
+            self.sab.api(mode="pause")
+            for path in nzbs:
+                if not self.sab.api(mode="addlocalfile", name=str(path), cat="tv").get(
+                        "nzo_ids"):
+                    raise RunFailed(f"SABnzbd did not add {path.name}")
+            wait_until("SABnzbd's queue", lambda: self.counts()["queue"] == len(nzbs), 600,
+                       self.sab.process, self.sab.stderr)
+        self.port, self.root = self.sab.http_port, self.sab.process.pid
+        key = urllib.parse.quote(self.sab.key)
+        self.requests = [
+            ("queue", "GET", f"/api?mode=queue&start=0&limit=0&apikey={key}&output=json",
+             None, {}),
+            ("history", "GET", f"/api?mode=history&start=0&limit=60&cat=tv&apikey={key}"
+             "&output=json", None, {})]
+
+    def counts(self):
+        return {"queue": int(self.sab.api(mode="queue", limit=1)["queue"]["noofslots"]),
+                "history": int(self.sab.api(mode="history", limit=1)["history"]["noofslots"])}
+
+    def stop(self):
+        return self.sab.stop()
+
+
+class NzbgetPolled:
+    """NZBGet loaded through its own API: one real job, then `history` NZBs of their own added
+    paused and deleted, which NZBGet keeps in its history, then the jobs added paused. Loading
+    runs with `FlushQueue=no`, `DupeCheck=no`, 32 adds at a time (NZBGet takes about 0.1 s to
+    answer each) and deletes in batches of 500, since an add takes longer the longer the queue.
+    Sonarr asks it `listgroups` and `history`."""
+
+    name = "nzbget"
+
+    def __init__(self, kit, scratch, news, nzbs, history):
+        self.nzbget = Nzbget(kit, fresh(scratch / "api-nzbget"), news.port, 4,
+                             extra={"FlushQueue": "no", "DupeCheck": "no"})
+        self.nzbget.start()
+        with stopped_on_error(self.nzbget):
+            self.load(news, nzbs, history)
+        self.port, self.root = self.nzbget.control_port, self.nzbget.process.pid
+        auth = base64.b64encode(":".join(self.nzbget.auth).encode()).decode()
+        headers = {"Authorization": f"Basic {auth}", "Content-Type": "application/json"}
+        self.requests = [
+            (name, "POST", "/jsonrpc", json.dumps({"method": method, "params": params}).encode(),
+             headers) for name, method, params in (("queue", "listgroups", [0]),
+                                                   ("history", "history", [False]))]
+
+    def load(self, news, nzbs, history):
+        seed = self.append(news.nzb.read_bytes(), news.nzb.name, paused=False)
+        wait_until("NZBGet's seed job", lambda: any(
+            item["NZBID"] == seed and item["Status"].startswith("SUCCESS")
+            for item in self.nzbget.rpc("history", False)), 600, self.nzbget.process,
+            self.nzbget.stderr, every=0.1)
+        with concurrent.futures.ThreadPoolExecutor(32) as pool:
+            for start in range(1, history, 500):
+                batch = list(pool.map(lambda n: self.append(
+                    nzb_text(f"History.{n}", 1).encode(), f"History.{n}.nzb", paused=True),
+                    range(start, min(start + 500, history))))
+                if not self.nzbget.rpc("editqueue", "GroupDelete", "", batch):
+                    raise RunFailed("NZBGet did not delete the history jobs")
+        self.nzbget.rpc("pausedownload")
+        with concurrent.futures.ThreadPoolExecutor(32) as pool:
+            list(pool.map(lambda path: self.append(path.read_bytes(), path.name, paused=True),
+                          nzbs))
+
+    def append(self, nzb, name, paused):
+        """Adds an NZB; NZBGet refuses some of many adds at once (-1), so each is tried again,
+        up to five times."""
+        for _ in range(5):
+            nzb_id = self.nzbget.rpc("append", name, base64.b64encode(nzb).decode(), "tv", 0,
+                                     False, paused, "", 0, "SCORE", [])
+            if nzb_id > 0:
+                return nzb_id
+            time.sleep(0.2)
+        raise RunFailed(f"NZBGet refused {name} ({nzb_id})")
+
+    def counts(self):
+        return {"queue": len(self.nzbget.rpc("listgroups", 0)),
+                "history": len(self.nzbget.rpc("history", False))}
+
+    def stop(self):
+        return self.nzbget.stop()
+
+
+POLLED = {target.name: target for target in (ServePolled, SabnzbdPolled, NzbgetPolled)}
+
+
+
+def percentile(values, share):
+    ordered = sorted(values)
+    return ordered[min(len(ordered) - 1, int(share * len(ordered)))]
+
+
+def poll(target, count, every, idle_seconds, longest):
+    """`count` polls of `target`, one every `every` s and none started after `longest` s, each
+    the requests a Sonarr poll makes,
+    on one kept-alive connection as Sonarr's HTTP client keeps it. Latency is from sending a
+    request to having read its whole answer. CPU is the target's process tree's over the polls,
+    less what it uses idle (measured just before, over `idle_seconds`)."""
+    idle_before = tree_usage(target.root)[1]
+    time.sleep(idle_seconds)
+    idle_rate = (tree_usage(target.root)[1] - idle_before) / idle_seconds
+    connection = http.client.HTTPConnection("127.0.0.1", target.port, timeout=120)
+    latency = {name: [] for name, *_ in target.requests}
+    sizes = {name: 0 for name, *_ in target.requests}
+    errors = 0
+    sampler = Sampler(target.root)
+    sampler.start()
+    cpu_before, started = tree_usage(target.root)[1], time.monotonic()
+    done = 0
+    while done < count and time.monotonic() - started < longest:
+        wait = started + done * every - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        done += 1
+        for name, method, path, body, headers in target.requests:
+            sent = time.perf_counter()
+            try:
+                connection.request(method, path, body=body, headers=headers)
+                response = connection.getresponse()
+                sizes[name] = len(response.read())
+                errors += response.status != 200
+            except (OSError, http.client.HTTPException):
+                connection.close()
+                errors += 1
+            latency[name].append(time.perf_counter() - sent)
+    elapsed = time.monotonic() - started
+    cpu = tree_usage(target.root)[1] - cpu_before
+    sampler.stop()
+    connection.close()
+    row = {"polls": done, "every_s": every, "seconds": elapsed, "errors": errors,
+           "cpu_s": cpu, "idle_cpu_per_s": idle_rate,
+           "cpu_s_per_1000_polls": (cpu - idle_rate * elapsed) / done * 1000,
+           "peak_rss_mb": sampler.peak_kb / 1024, "answer_bytes": sizes}
+    for name, values in latency.items():
+        row[f"{name}_ms"] = {"p50": percentile(values, 0.5) * 1e3,
+                             "p90": percentile(values, 0.9) * 1e3,
+                             "p99": percentile(values, 0.99) * 1e3, "max": max(values) * 1e3}
+    return row
+
+
+def api_polls(args, kit, results, section, scratch):
+    """Every target loaded with the same queue and history, then polled in turn, round by
+    round, the first target rotating."""
+    names = []
+    for name in args.api_targets:
+        reason = DOWNLOADERS[name].missing(kit)
+        if reason:
+            section.setdefault("skipped", {})[name] = reason
+            log(f"skipping {name}: {reason}")
+        else:
+            names.append(name)
+    news = Server(kit.serve, scratch / "api-news", synthetic=[("seed.bin", 3 * PART_SIZE)],
+                  threads=2)
+    nzbs = queue_nzbs(scratch / "api-nzbs", args.queue_jobs, args.queue_segments)
+    targets = {}
+    try:
+        for name in names:
+            log("loading", name, "with", args.queue_jobs, "waiting jobs and", args.history_rows,
+                "history rows")
+            started = time.monotonic()
+            targets[name] = POLLED[name](kit, scratch, news, nzbs, args.history_rows)
+            counts = targets[name].counts()
+            section.setdefault("loaded", {})[name] = {
+                **counts, "seconds": round(time.monotonic() - started, 1)}
+            log(name, "holds", json.dumps(counts))
+            results.save()
+        order = list(targets)
+        for round_number in range(args.rounds):
+            for name in order:
+                check_clocks(section)
+                row = {"part": "poll", "target": name, "round": round_number, "started": now(),
+                       "load": load_average()[0]}
+                row.update(poll(targets[name], args.polls, args.poll_every, 10,
+                                args.poll_seconds))
+                row["load_after"] = load_average()[0]
+                log(json.dumps(row))
+                section["runs"].append(row)
+                results.save()
+            order = order[1:] + order[:1]
+    finally:
+        for name, target in targets.items():
+            try:
+                target.stop()
+            except RunFailed as error:
+                log(f"stopping {name}: {error}")
+        news.stop()
+
+
+def search_queries():
+    """Distinct texts that every release's title holds (`Show...-FUSE`, in any case), so each
+    search misses both caches."""
+    for show in itertools.product(*[(c.lower(), c.upper()) for c in "show"]):
+        for fuse in itertools.product(*[(c.lower(), c.upper()) for c in "fuse"]):
+            yield f"{''.join(show)} {''.join(fuse)}"
+
+
+def feed_path(query):
+    return "/api?" + urllib.parse.urlencode({"t": "tvsearch", "cat": "5000", "q": query,
+                                             "extended": "1", "offset": "0", "limit": "100"})
+
+
+def timed_get(port, path):
+    """Seconds to send `path` and read its whole answer, the status and the size."""
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+    sent = time.perf_counter()
+    connection.request("GET", path)
+    response = connection.getresponse()
+    body = response.read()
+    took = time.perf_counter() - sent
+    connection.close()
+    return took, response.status, body
+
+
+def api_search(args, kit, results, section, scratch, queries):
+    """One aggregate search at a time over `--search-indexers` indexers of 100 releases each,
+    answering 20 ms apart; each search is timed beside the same search sent straight to the
+    slowest indexer, just before it."""
+    count = args.search_indexers
+    delays = [20 * (n + 1) for n in range(count)]
+    indexers = FakeIndexers(kit.indexer, scratch / "search-indexers", count, releases=100,
+                            delays=delays)
+    serve = Serve(kit.fusenet, scratch / "search-serve", FusenetServe.http_port + 1,
+                  indexers=indexers.entries())
+    serve.start()
+    key = urllib.parse.quote(SERVE_KEY)
+    slowest = indexers.ports[-1]
+    try:
+        timed_get(serve.port, feed_path(next(queries)) + f"&apikey={key}")
+        for round_number in range(args.rounds):
+            check_clocks(section)
+            for _ in range(args.searches):
+                query = next(queries)
+                path = feed_path(query)
+                asked_before = indexers.searches()
+                direct, direct_status, _ = timed_get(slowest, path + f"&apikey={INDEXER_KEY}")
+                rss_before = serve.rss_kb()
+                reset_peak(serve.pid)
+                took, status, body = timed_get(serve.port, path + f"&apikey={key}")
+                hwm = proc_status_kb(serve.pid, "VmHWM")
+                asked = [a - b for a, b in zip(indexers.searches(), asked_before)]
+                row = {"part": "search", "target": "fusenet-serve", "round": round_number,
+                       "query": query, "indexers": count, "delays_ms": delays,
+                       "seconds": took, "slowest_direct_seconds": direct,
+                       "beyond_slowest_ms": (took - direct) * 1e3,
+                       "transient_rss_mb": (hwm - rss_before) / 1024,
+                       "rss_before_mb": rss_before / 1024, "items": body.count(b"<item>"),
+                       "answer_bytes": len(body), "indexer_searches": asked,
+                       "failed": None if status == direct_status == 200 else
+                       f"status {status}, direct {direct_status}"}
+                section["runs"].append(row)
+            log(json.dumps(row))
+            results.save()
+    finally:
+        serve.stop()
+        indexers.stop()
+
+
+def metric(serve, name):
+    """The samples of one family in /metrics: {labels text: value}."""
+    request = urllib.request.Request(serve.url + "/metrics", headers={"X-Api-Key": SERVE_KEY})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        text = response.read().decode()
+    found = {}
+    for line in text.splitlines():
+        if line.startswith(name + "{") or line.startswith(name + " "):
+            labels, _, value = line[len(name):].rpartition(" ")
+            found[labels.strip()] = float(value)
+    return found
+
+
+def api_burst(args, kit, results, section, scratch, queries):
+    """A season search: `--burst-searches` searches at once over `--burst-indexers` indexers
+    whose pages are about 300 KB (100 releases with 2 KB descriptions), on a fresh server each
+    round that has read the indexers' caps and nothing else. RSS is the peak during the burst
+    less the RSS before it; the caches are read from /metrics after it."""
+    count = args.burst_indexers
+    indexers = FakeIndexers(kit.indexer, scratch / "burst-indexers", count, releases=100,
+                            delays=[50] * count, description_bytes=2000)
+    key = urllib.parse.quote(SERVE_KEY)
+    try:
+        page = timed_get(indexers.ports[0], feed_path("show") + f"&apikey={INDEXER_KEY}")[2]
+        for round_number in range(args.rounds):
+            check_clocks(section)
+            serve = Serve(kit.fusenet, scratch / "burst-serve", FusenetServe.http_port + 2,
+                          indexers=indexers.entries())
+            serve.start()
+            try:
+                timed_get(serve.port, f"/api?t=caps&apikey={key}")
+                time.sleep(1)
+                batch = [next(queries) for _ in range(args.burst_searches)]
+                asked_before = indexers.searches()
+                rss_before = serve.rss_kb()
+                reset_peak(serve.pid)
+                started = time.perf_counter()
+                with concurrent.futures.ThreadPoolExecutor(len(batch)) as pool:
+                    answers = list(pool.map(lambda query: timed_get(
+                        serve.port, feed_path(query) + f"&apikey={key}"), batch))
+                took = time.perf_counter() - started
+                hwm = proc_status_kb(serve.pid, "VmHWM")
+                asked = [a - b for a, b in zip(indexers.searches(), asked_before)]
+                caches = metric(serve, "fusenet_indexer_cache_bytes")
+                rss_after = serve.rss_kb()
+            finally:
+                serve.stop()
+            bad = [status for _, status, _ in answers if status != 200]
+            row = {"part": "burst", "target": "fusenet-serve", "round": round_number,
+                   "searches": len(batch), "indexers": count, "indexer_page_bytes": len(page),
+                   "seconds": took, "rss_before_mb": rss_before / 1024,
+                   "peak_rss_mb": hwm / 1024, "burst_rss_mb": (hwm - rss_before) / 1024,
+                   "rss_after_mb": rss_after / 1024, "cache_bytes": caches,
+                   "items": [answer[2].count(b"<item>") for answer in answers],
+                   "indexer_searches": asked,
+                   "failed": f"statuses {bad}" if bad else None}
+            log(json.dumps(row))
+            section["runs"].append(row)
+            results.save()
+    finally:
+        indexers.stop()
+
+
+def section_api(args, kit, results, section):
+    """Sonarr-shaped polls of fusenet serve, SABnzbd and NZBGet under the same load; then
+    fusenet serve's aggregate search and a season-search burst against fake indexers."""
+    scratch = Path(args.scratch)
+    queries = search_queries()
+    if "poll" in args.api_parts:
+        api_polls(args, kit, results, section, scratch)
+    if "search" in args.api_parts:
+        api_search(args, kit, results, section, scratch, queries)
+    if "burst" in args.api_parts:
+        api_burst(args, kit, results, section, scratch, queries)
+
+
+def section_binary(args, kit, results, section):
+    """Stripped sizes of the `fusenet` built here and of `--binary-base`, built in a
+    temporary worktree as `--base-rev` is."""
+    base, commit = build_base(args.binary_base, Path(args.scratch))
+    strip = shutil.which("strip")
+    if strip is None:
+        raise RunFailed("no strip on PATH")
+    for label, binary, rev in (("fusenet", kit.fusenet, git("rev-parse", "HEAD")),
+                               ("base", base, commit)):
+        stripped = Path(args.scratch) / f"{label}.stripped"
+        subprocess.run([strip, "-o", str(stripped), str(binary)], check=True)
+        section["runs"].append({"binary": label, "commit": rev, "bytes": binary.stat().st_size,
+                                "stripped_bytes": stripped.stat().st_size})
+        stripped.unlink()
+    sizes = {row["binary"]: row["stripped_bytes"] for row in section["runs"]}
+    section["growth_bytes"] = sizes["fusenet"] - sizes["base"]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1291,14 +2119,14 @@ def ok_text(rows):
 
 def stage_text(row):
     stages = row.get("stages") or {}
+    if "postproc" in stages:
+        return f"download {stages.get('download')}, post-processing {stages.get('postproc')}"
     if row["downloader"].startswith("fusenet"):
         parts = [f"{key} {stages[key]:.2f}" for key in ("download", "verify", "repair",
                                                         "extract") if stages.get(key)]
         if stages.get("direct_unpack"):
             parts.append("direct unpack")
         return ", ".join(parts)
-    if row["downloader"] == "sabnzbd":
-        return f"download {stages.get('download')}, post-processing {stages.get('postproc')}"
     keys = (("download", "DownloadTimeSec"), ("par", "ParTimeSec"), ("repair", "RepairTimeSec"),
             ("unpack", "UnpackTimeSec"))
     return ", ".join(f"{label} {stages.get(key)}" for label, key in keys if stages.get(key))
@@ -1380,6 +2208,9 @@ def report(doc):
                 f"power {json.dumps(context.get('power'))}"
                 + (f"; {section['reason']}" if section.get("reason") else ""), ""]
         out += RENDERERS.get(name, lambda s: [])(section) + [""]
+    judged = budgets(doc)
+    if judged:
+        out += ["### The plan's budgets", ""] + judged + [""]
     return "\n".join(out)
 
 
@@ -1440,9 +2271,177 @@ def render_compare(section):
     return skipped + ([""] if skipped else []) + [markdown_compare(section["runs"])]
 
 
-RENDERERS = {"criterion": render_criterion, "pipeline": render_pipeline,
-             "cpu": render_download_only, "memory": render_download_only,
-             "posts": render_posts, "compare": render_compare}
+def render_binary(section):
+    out = ["| binary | commit | stripped MB | unstripped MB |", "|---|---|---|---|"]
+    for row in section["runs"]:
+        out.append(f"| {row['binary']} | `{row['commit'][:12]}` | "
+                   f"{row['stripped_bytes'] / 1e6:.2f} | {row['bytes'] / 1e6:.2f} |")
+    if "growth_bytes" in section:
+        out += ["", f"Stripped growth: {section['growth_bytes'] / 1e6:.2f} MB (10^6 bytes)."]
+    return out
+
+
+def render_serve_idle(section):
+    rows = [r for r in section["runs"] if not r.get("failed")]
+    out = ["| | median (range) |", "|---|---|"]
+    for label, key, digits in (
+            ("idle RSS MB", "idle_rss_mb", 1), ("idle CPU % of one core", "idle_cpu_percent", 3),
+            ("loaded RSS MB", "loaded_rss_mb", 1),
+            ("loaded less idle MB", "loaded_minus_idle_mb", 2),
+            ("loaded CPU % of one core", "loaded_cpu_percent", 3),
+            ("seconds to add the jobs", "add_seconds", 2),
+            ("peak RSS over the run MB", "peak_rss_mb", 1)):
+        out.append(f"| {label} | {spread([r.get(key) for r in rows], digits)} |")
+    failed = len(section["runs"]) - len(rows)
+    out += ["", f"{len(rows)} runs" + (f", {failed} failed" if failed else "") + "; "
+            f"{rows[0]['jobs'] if rows else '?'} jobs, {rows[0]['indexers'] if rows else '?'} "
+            "indexers, one client on the live stream."]
+    return out
+
+
+def render_api(section):
+    out = [f"- loaded {name}: {json.dumps(facts)}" for name, facts in
+           section.get("loaded", {}).items()]
+    out += [f"- skipped {name}: {why}" for name, why in section.get("skipped", {}).items()]
+    polls = [r for r in section["runs"] if r.get("part") == "poll"]
+    if polls:
+        out += ["", "| target | queue p50 ms | queue p99 ms | history p50 ms | history p99 ms | "
+                "CPU s per 1,000 polls | peak RSS MB | polls a round | errors | answer KB "
+                "(queue, history) |", "|---|---|---|---|---|---|---|---|---|---|"]
+        for name in dict.fromkeys(r["target"] for r in polls):
+            rows = [r for r in polls if r["target"] == name]
+            sizes = rows[-1]["answer_bytes"]
+            out.append(
+                f"| {name} | {spread([r['queue_ms']['p50'] for r in rows], 2)} | "
+                f"{spread([r['queue_ms']['p99'] for r in rows], 2)} | "
+                f"{spread([r['history_ms']['p50'] for r in rows], 2)} | "
+                f"{spread([r['history_ms']['p99'] for r in rows], 2)} | "
+                f"{spread([r['cpu_s_per_1000_polls'] for r in rows], 2)} | "
+                f"{spread([r['peak_rss_mb'] for r in rows], 1)} | "
+                f"{spread([r['polls'] for r in rows], 0)} | "
+                f"{sum(r['errors'] for r in rows)} | "
+                f"{sizes['queue'] / 1e3:.0f}, {sizes['history'] / 1e3:.0f} |")
+    searches = [r for r in section["runs"] if r.get("part") == "search"]
+    if searches:
+        good = [r for r in searches if not r.get("failed")]
+        out += ["", "| aggregate search | median (range) |", "|---|---|",
+                f"| beyond the slowest indexer ms | "
+                f"{spread([r['beyond_slowest_ms'] for r in good], 2)} |",
+                f"| whole search ms | {spread([r['seconds'] * 1e3 for r in good], 1)} |",
+                f"| slowest indexer alone ms | "
+                f"{spread([r['slowest_direct_seconds'] * 1e3 for r in good], 1)} |",
+                f"| transient RSS MB | {spread([r['transient_rss_mb'] for r in good], 2)} |",
+                f"| items in the answer | {spread([r['items'] for r in good], 0)} |", "",
+                f"{len(good)} searches of {len(searches)} answered 200, each over "
+                f"{good[0]['indexers'] if good else '?'} indexers answering "
+                f"{good[0]['delays_ms'] if good else '?'} ms late."]
+    bursts = [r for r in section["runs"] if r.get("part") == "burst"]
+    if bursts:
+        good = [r for r in bursts if not r.get("failed")]
+        out += ["", "| season-search burst | median (range) |", "|---|---|",
+                f"| RSS over the RSS before MB | {spread([r['burst_rss_mb'] for r in good], 1)} |",
+                f"| RSS before MB | {spread([r['rss_before_mb'] for r in good], 1)} |",
+                f"| response cache MiB | {spread([cache_mib(r, 'responses') for r in good], 2)} |",
+                f"| search cache MiB | {spread([cache_mib(r, 'searches') for r in good], 2)} |",
+                f"| burst s | {spread([r['seconds'] for r in good], 2)} |", "",
+                f"{len(good)} bursts of {len(bursts)} answered 200, each "
+                f"{good[0]['searches'] if good else '?'} searches over "
+                f"{good[0]['indexers'] if good else '?'} indexers with pages of "
+                f"{good[0]['indexer_page_bytes'] / 1e3 if good else 0:.0f} KB."]
+    return out
+
+
+def cache_mib(row, cache):
+    value = row.get("cache_bytes", {}).get(f'{{cache="{cache}"}}')
+    return None if value is None else value / 2**20
+
+
+def budgets(doc):
+    """The plan's performance and footprint budgets, judged from a results file: every row
+    names its number, its spread and pass or fail."""
+    sections = doc.get("sections", {})
+    out = ["| budget | limit | measured: median (range) | verdict |", "|---|---|---|---|"]
+
+    def verdict(ok):
+        return "pass" if ok else "FAIL"
+
+    idle = [r for r in sections.get("serve-idle", {}).get("runs", []) if not r.get("failed")]
+    if idle:
+        rss = [r["idle_rss_mb"] for r in idle]
+        cpu = [r["idle_cpu_percent"] for r in idle]
+        extra = [r["loaded_minus_idle_mb"] for r in idle]
+        out += [f"| Idle RSS | at most 20 MB | {spread(rss, 1)} MB | {verdict(max(rss) <= 20)} |",
+                f"| Idle CPU | at most 0.2 % of one core | {spread(cpu, 3)} % | "
+                f"{verdict(max(cpu) <= 0.2)} |",
+                f"| {idle[0]['jobs']} waiting jobs | RSS at most idle + 5 MB | +{spread(extra, 2)}"
+                f" MB | {verdict(max(extra) <= 5)} |"]
+    runs = [r for r in measured(sections.get("compare", {}).get("runs", []))
+            if not r.get("failed")]
+    for scenario in [s for s in SCENARIOS if any(r["scenario"] == s for r in runs)]:
+        side = {name: [r for r in runs if r["scenario"] == scenario and r["downloader"] == name]
+                for name in ("fusenet", "fusenet-serve", "sabnzbd", "nzbget")}
+        if not side["fusenet-serve"] or not side["fusenet"]:
+            continue
+        for key, label, unit in (("wall", "wall", "s"), ("cpu", "CPU", "s")):
+            cli = statistics.median(r[key] for r in side["fusenet"])
+            serve = [r[key] for r in side["fusenet-serve"]]
+            ratio = statistics.median(serve) / cli
+            out.append(f"| {scenario}: {label} through the API | within 3 % of the CLI's "
+                       f"{cli:.2f} {unit} | {spread(serve, 2)} {unit}, "
+                       f"{(ratio - 1) * 100:+.1f} % | {verdict(ratio <= 1.03)} |")
+        cli = statistics.median(r["peak_rss_mb"] for r in side["fusenet"])
+        serve = [r["peak_rss_mb"] for r in side["fusenet-serve"]]
+        out.append(f"| {scenario}: peak RSS through the API | at most the CLI's {cli:.1f} + 10 "
+                   f"MB | {spread(serve, 1)} MB | {verdict(statistics.median(serve) <= cli + 10)} |")
+        for key, label in (("wall", "wall"), ("cpu", "CPU"), ("peak_rss_mb", "peak RSS")):
+            rivals = [r[key] for name in ("sabnzbd", "nzbget") for r in side[name]]
+            if not rivals:
+                continue
+            worst = max(r[key] for r in side["fusenet-serve"])
+            out.append(f"| {scenario}: {label}, every run better than SABnzbd and NZBGet | "
+                       f"below their best, {min(rivals):.1f} | worst run {worst:.1f} | "
+                       f"{verdict(worst < min(rivals))} |")
+    api = sections.get("api", {}).get("runs", [])
+    polls = [r for r in api if r.get("part") == "poll" and r["target"] == "fusenet-serve"]
+    if polls:
+        for name in ("queue", "history"):
+            p99 = [r[f"{name}_ms"]["p99"] for r in polls]
+            out.append(f"| Sonarr poll, {name}: p99 | under 25 ms | {spread(p99, 2)} ms | "
+                       f"{verdict(max(p99) < 25)} |")
+        others = [f"{name} {spread([r['cpu_s_per_1000_polls'] for r in api if r.get('part') == 'poll' and r['target'] == name], 2)}"
+                  for name in dict.fromkeys(r["target"] for r in api if r.get("part") == "poll")]
+        out.append(f"| Sonarr poll: CPU s per 1,000 polls | reported | {'; '.join(others)} | "
+                   "reported |")
+    searches = [r for r in api if r.get("part") == "search" and not r.get("failed")]
+    if searches:
+        beyond = [r["beyond_slowest_ms"] for r in searches]
+        transient = [r["transient_rss_mb"] for r in searches]
+        out += [f"| Aggregate search: time beyond the slowest indexer | under 10 ms | "
+                f"{spread(beyond, 2)} ms | {verdict(statistics.median(beyond) < 10)} "
+                f"(median; worst {max(beyond):.1f}) |",
+                f"| Aggregate search: transient RSS | under 5 MB | {spread(transient, 2)} MB | "
+                f"{verdict(max(transient) < 5)} |"]
+    bursts = [r for r in api if r.get("part") == "burst" and not r.get("failed")]
+    if bursts:
+        extra = [r["burst_rss_mb"] for r in bursts]
+        cache = [cache_mib(r, "responses") for r in bursts]
+        out.append(f"| Season-search burst: RSS | at most idle + 20 MB | +{spread(extra, 1)} MB | "
+                   f"{verdict(max(extra) <= 20)} |")
+        if None not in cache:
+            out.append(f"| Season-search burst: shared cache | at most 8 MiB | "
+                       f"{spread(cache, 2)} MiB | {verdict(max(cache) <= 8)} |")
+    binary = sections.get("binary", {})
+    if "growth_bytes" in binary:
+        growth = binary["growth_bytes"] / 1e6
+        out.append(f"| Binary: stripped growth | at most 6 MB | {growth:.2f} MB (one build) | "
+                   f"{verdict(growth <= 6)} |")
+    return out if len(out) > 2 else []
+
+
+RENDERERS = {"binary": render_binary, "criterion": render_criterion,
+             "pipeline": render_pipeline, "cpu": render_download_only,
+             "memory": render_download_only, "posts": render_posts, "compare": render_compare,
+             "api": render_api, "serve-idle": render_serve_idle}
 
 
 def metrics(doc):
@@ -1508,11 +2507,13 @@ def diff(old, new):
 # ---------------------------------------------------------------------------------------------
 # Commands
 
-SECTION_RUNNERS = {"criterion": section_criterion, "pipeline": section_pipeline,
-                   "cpu": section_cpu, "memory": section_memory, "posts": section_posts,
-                   "compare": section_compare}
+SECTION_RUNNERS = {"binary": section_binary, "criterion": section_criterion,
+                   "pipeline": section_pipeline, "cpu": section_cpu, "memory": section_memory,
+                   "posts": section_posts, "compare": section_compare, "api": section_api,
+                   "serve-idle": section_serve_idle}
 
 SECTION_PARAMS = {
+    "binary": ("binary_base",),
     "criterion": (),
     "pipeline": ("latency", "depth", "articles", "rounds"),
     "cpu": ("cpu_gigabytes", "cpu_connections", "rate", "rounds", "server_threads"),
@@ -1520,6 +2521,10 @@ SECTION_PARAMS = {
     "posts": (),
     "compare": ("scenario", "downloader", "connections", "rounds", "warmup", "server_threads",
                 "slow"),
+    "api": ("api_parts", "api_targets", "queue_jobs", "queue_segments", "history_rows", "polls",
+            "poll_every", "poll_seconds", "search_indexers", "searches", "burst_indexers", "burst_searches",
+            "rounds"),
+    "serve-idle": ("idle_indexers", "idle_seconds", "queue_jobs", "queue_segments", "rounds"),
 }
 
 
@@ -1529,13 +2534,13 @@ def command_suite(args):
         Path(path).mkdir(parents=True, exist_ok=True)
     results = Results(args.results)
     log("results go to", results.path)
-    fusenet, serve = build_current("criterion" in chosen)
+    fusenet, serve, indexer = build_current("criterion" in chosen)
     base = None
     if args.base_rev:
         base = build_base(args.base_rev, Path(args.scratch))
     elif args.base_binary:
         base = (Path(args.base_binary), os.environ.get("FUSENET_BASE_LABEL", "unknown"))
-    kit = Kit(fusenet, serve, base)
+    kit = Kit(fusenet, serve, indexer, base)
     for name, path in kit.tools.items():
         log(f"{name}: {path or 'not found'}")
     results.doc.update(machine=machine(args.data), versions=versions(kit))
@@ -1612,13 +2617,35 @@ def main():
     suite.add_argument("--memory-connections", type=int, default=50)
     suite.add_argument("--scenario", nargs="+", choices=list(SCENARIOS), default=list(SCENARIOS))
     suite.add_argument("--downloader", nargs="+", choices=list(DOWNLOADERS),
-                       default=["fusenet", "fusenet-base", "sabnzbd", "nzbget"])
+                       default=["fusenet", "fusenet-base", "fusenet-serve", "fusenet-serve-base",
+                                "sabnzbd", "nzbget"])
     suite.add_argument("--connections", type=int, default=20)
     suite.add_argument("--warmup", type=int, default=1,
                        help="discarded rounds before the measured ones; each downloader runs "
                        "once per round, and the first also fills the server's cache")
     suite.add_argument("--slow", type=int, help="pace each server session to this many bytes "
                        "per second, so the link carries this times --connections in all")
+    suite.add_argument("--binary-base", default="ef15455",
+                       help="the binary section's base: main when the web server plan landed")
+    suite.add_argument("--queue-jobs", type=int, default=1000,
+                       help="jobs waiting in the paused queue in api and serve-idle")
+    suite.add_argument("--queue-segments", type=int, default=100,
+                       help="articles in each of those jobs' NZB")
+    suite.add_argument("--history-rows", type=int, default=10_000)
+    suite.add_argument("--api-parts", nargs="+", choices=("poll", "search", "burst"),
+                       default=["poll", "search", "burst"])
+    suite.add_argument("--api-targets", nargs="+", choices=("fusenet-serve", "sabnzbd", "nzbget"),
+                       default=["fusenet-serve", "sabnzbd", "nzbget"])
+    suite.add_argument("--polls", type=int, default=1000, help="Sonarr polls per target a round")
+    suite.add_argument("--poll-every", type=float, default=0.05)
+    suite.add_argument("--poll-seconds", type=float, default=120,
+                       help="no poll of a round starts after this many seconds")
+    suite.add_argument("--search-indexers", type=int, default=5)
+    suite.add_argument("--searches", type=int, default=20, help="aggregate searches a round")
+    suite.add_argument("--burst-indexers", type=int, default=8)
+    suite.add_argument("--burst-searches", type=int, default=20)
+    suite.add_argument("--idle-indexers", type=int, default=5)
+    suite.add_argument("--idle-seconds", type=float, default=60)
 
     report_parser = commands.add_parser("report", help="the Markdown tables of a results file")
     report_parser.add_argument("results")

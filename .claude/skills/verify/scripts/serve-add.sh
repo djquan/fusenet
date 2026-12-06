@@ -88,8 +88,19 @@ expect "addurl, everything in the query and an empty POST body with no Content-T
 expect "addurl, a urlencoded form body (Mylar): one id" answers_one_id url-mylar
 expect "addurl, a plain GET: one id" answers_one_id url-get
 
-# --- what is no NZB leaves nothing behind
+# --- every job completes, one after another
+names=(Some.Show.S01E01 Other.Movie.2024 Gzipped.Show.S01E03 Prowlarr.S01E04 Mylar.S01E05 Plain.S01E06)
+cats=(tv movies tv tv tv tv)
+labels=(upload-name upload-nzbfile upload-gz url-prowlarr url-mylar url-get)
+ids=()
+for label in "${labels[@]}"; do ids+=("$(id_of "$label")"); done
+expect "the six ids are all different" test "$(printf '%s\n' "${ids[@]}" | sort -u | wc -l | tr -d ' ')" = 6
 expect "the link server has been asked for the three links" wait_until 20 links_asked 3
+for id in "${ids[@]}"; do
+  wait_until 120 state_is "$id" history:Completed
+done
+
+# --- what is no NZB leaves nothing behind. The six jobs have settled, so the counts hold still.
 rows_before="$(history_total) $(queue_total) $(nzb_files)"
 printf 'this is not an NZB\n' > "$RUN/not-an-nzb.txt"
 printf 'not gzip either' > "$RUN/broken.nzb.gz"
@@ -105,16 +116,6 @@ expect "they added no row to the queue or to history, and stored no NZB" \
   test "$(history_total) $(queue_total) $(nzb_files)" = "$rows_before"
 expect "no upload was left in nzb/tmp" test -z "$(ls -A "$WEB_DIR/nzb/tmp")"
 
-# --- every job completes, one after another
-names=(Some.Show.S01E01 Other.Movie.2024 Gzipped.Show.S01E03 Prowlarr.S01E04 Mylar.S01E05 Plain.S01E06)
-cats=(tv movies tv tv tv tv)
-labels=(upload-name upload-nzbfile upload-gz url-prowlarr url-mylar url-get)
-ids=()
-for label in "${labels[@]}"; do ids+=("$(id_of "$label")"); done
-expect "the six ids are all different" test "$(printf '%s\n' "${ids[@]}" | sort -u | wc -l | tr -d ' ')" = 6
-for id in "${ids[@]}"; do
-  wait_until 120 state_is "$id" history:Completed
-done
 for n in "${!ids[@]}"; do
   id=${ids[$n]} name=${names[$n]} cat=${cats[$n]}
   d=$RUN/evidence/serve-add-job-$name

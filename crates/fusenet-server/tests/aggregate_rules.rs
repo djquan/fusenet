@@ -234,7 +234,7 @@ fn entry(indexer: u16, priority: u8, guid: &str, title: &str, date: i64) -> Entr
 }
 
 fn with(mut entry: Entry, change: impl FnOnce(&mut Item)) -> Entry {
-    let mut item = entry.item.clone();
+    let mut item = Item::clone(&entry.item);
     change(&mut item);
     entry = Entry::new(entry.indexer, entry.priority, entry.release, item);
     entry

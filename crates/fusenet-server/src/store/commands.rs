@@ -142,8 +142,7 @@ impl Store {
             .await
     }
 
-    /// Active, in a server step, to completed. The caller synced the files, the folder and its
-    /// parent before it asked.
+    /// Active, in a server step, to completed, once the caller has put the files in place.
     pub async fn complete(&self, id: &NzoId, done: Completion) -> Result<(), StoreError> {
         let id = id.clone();
         self.sql(move |conn| job::apply(conn, &id, |row| row.complete(done)))
