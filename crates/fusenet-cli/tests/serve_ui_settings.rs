@@ -87,10 +87,11 @@ async fn signed_in(name: &str, no_server: bool, extra: &str) -> (Stack, Visit) {
     (stack, visit)
 }
 
-const PAGES: [&str; 5] = [
+const PAGES: [&str; 6] = [
     "/settings/servers",
     "/settings/categories",
     "/settings/downloads",
+    "/settings/apps",
     "/settings/security",
     "/system/status",
 ];
@@ -132,17 +133,17 @@ async fn every_page_has_its_tabs_the_headers_and_a_token_in_each_form() {
             );
         }
     }
-    for tab in ["servers", "categories", "downloads", "security"] {
+    for tab in ["servers", "categories", "downloads", "apps", "security"] {
         let html = page(&stack, &visit, &format!("/settings/{tab}")).await;
         assert!(
             html.contains(&format!("href=\"/settings/{tab}\" aria-current=\"page\"")),
             "{tab}"
         );
     }
-    let apps = page(&stack, &visit, "/settings/apps").await;
-    assert!(apps.contains("This page is not built yet."));
+    let import = page(&stack, &visit, "/settings/import").await;
+    assert!(import.contains("This page is not built yet."));
     assert!(
-        apps.contains("href=\"/settings/servers\""),
+        import.contains("href=\"/settings/servers\""),
         "a stub still has the tabs"
     );
 }

@@ -1,0 +1,618 @@
+//! The Apps page through the real binary (M10): the form that connects Sonarr, Radarr or Lidarr,
+//! what each wrong value and each wrong app is told, what is written and what is not, and a key
+//! that is never printed. The apps here are real listeners that answer as an app would answer a
+//! wrong request, or with what a real Sonarr and a real Radarr said (`fixtures/apps/`); the
+//! journey `serve-connect-app` runs the rest against real containers.
+//!
+//! Run with `cargo test -p fusenet-cli --test serve_ui_apps`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::path::Path;
+
+use support::origin::{Origin, Page};
+use support::serve::{Req, Resp};
+use support::stack::{Make, Stack};
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
+
+const MASK: &str = "**********";
+const APP_KEY: &str = "0123456789abcdef0123456789abcdef";
+
+fn recorded(kind: &str, name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/apps")
+        .join(kind)
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+fn config(stack: &Stack) -> String {
+    std::fs::read_to_string(&stack.serve.config).unwrap()
+}
+
+fn table(stack: &Stack) -> toml::Table {
+    config(stack).parse().unwrap()
+}
+
+async fn post(stack: &Stack, visit: &Visit, path: &str, fields: &[(&str, &str)]) -> Resp {
+    let mut all: Vec<(&str, &str)> = vec![("csrf", &visit.token)];
+    all.extend_from_slice(fields);
+    let request = Req::post(path)
+        .cookie(&visit.session)
+        .header("Origin", &format!("http://{}", stack.serve.addr))
+        .form(&all);
+    stack.serve.send(&request).await
+}
+
+async fn page(stack: &Stack, visit: &Visit) -> String {
+    let response = stack.serve.send(&visit.get("/settings/apps")).await;
+    assert_eq!(response.status, 200);
+    response.text()
+}
+
+fn location(response: &Resp) -> String {
+    response.header("location").unwrap_or_default().to_owned()
+}
+
+/// The part of the page that is the section with this id.
+fn section<'a>(html: &'a str, id: &str) -> &'a str {
+    let marker = format!("<section class=\"panel\" id=\"{id}\">");
+    let rest = html
+        .split(&marker)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {id}"));
+    rest.split("</section>").next().unwrap()
+}
+
+fn error_of(html: &str, id: &str) -> Option<String> {
+    let marker = format!("<span class=\"field-error\" id=\"{id}-note\">");
+    let rest = html.split(&marker).nth(1)?;
+    Some(rest.split("</span>").next().unwrap().to_owned())
+}
+
+fn input_value(html: &str, id: &str) -> String {
+    let at = html
+        .find(&format!("id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no field {id}"));
+    let tag = &html[html[..at].rfind('<').unwrap()..];
+    let tag = &tag[..tag.find('>').unwrap()];
+    tag.split("value=\"")
+        .nth(1)
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .unwrap_or_default()
+}
+
+/// A stack that has `tables` in its settings from the start (an app, say), with a password set.
+async fn with_config(name: &str, tables: &str, env: &[(&str, &str)]) -> (Stack, Visit) {
+    let stack = Stack::start(
+        name,
+        Make {
+            files: vec![("a.bin", 300_000)],
+            part_size: 100_000,
+            downloads: format!("{tables}\n"),
+            env: env
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect(),
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let visit = Visit::another(&stack, "/settings/apps").await;
+    (stack, visit)
+}
+
+async fn signed_in(name: &str) -> (Stack, Visit) {
+    with_config(name, "", &[]).await
+}
+
+/// A loopback address that nothing listens on.
+fn nobody() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    format!("http://{addr}")
+}
+
+fn connect_fields<'a>(url: &'a str, key: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("kind", "sonarr"),
+        ("name", ""),
+        ("url", url),
+        ("api_key", key),
+        ("fusenet_url", "http://fusenet:7272"),
+        ("category", ""),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apps_page_has_the_form_that_connects_an_app_and_the_address_this_browser_used() {
+    let (stack, visit) = signed_in("apps-page").await;
+    let html = page(&stack, &visit).await;
+    assert!(!html.contains("not built yet"), "the Apps page is built");
+    assert!(html.contains("href=\"/settings/apps\" aria-current=\"page\""));
+    let form = section(&html, "app-new");
+    assert!(form.contains("<option value=\"sonarr\" selected>Sonarr</option>"));
+    for kind in ["Radarr", "Lidarr"] {
+        assert!(form.contains(&format!(">{kind}</option>")), "{kind}");
+    }
+    assert_eq!(
+        input_value(form, "anew-fusenet_url"),
+        format!("http://{}", stack.serve.addr),
+        "the address of fusenet starts as the one the visitor used"
+    );
+    assert_eq!(input_value(form, "anew-api_key"), "", "no key is offered");
+    assert!(form.contains("action=\"/settings/apps/new/connect\""));
+    assert!(
+        form.contains(&format!("name=\"csrf\" value=\"{}\"", visit.token)),
+        "the form carries the visitor's token"
+    );
+    assert!(
+        html.contains("<div id=\"apps\">\n</div>"),
+        "no app is connected yet"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_post_of_the_apps_page_is_refused_without_the_token_from_another_site_or_signed_out()
+{
+    let (stack, visit) = signed_in("apps-csrf").await;
+    let before = config(&stack);
+    let origin = format!("http://{}", stack.serve.addr);
+    for path in [
+        "/settings/apps/new/connect",
+        "/settings/apps/0/save",
+        "/settings/apps/0/sync",
+        "/settings/apps/0/test",
+        "/settings/apps/0/disconnect",
+        "/settings/apps/0/forget",
+    ] {
+        let no_token = Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", &origin)
+            .form(&[("url", "http://evil.example")]);
+        assert_eq!(stack.serve.send(&no_token).await.status, 403, "{path}");
+        let other_site = Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", "http://evil.example")
+            .form(&[("csrf", &visit.token), ("url", "http://evil.example")]);
+        assert_eq!(stack.serve.send(&other_site).await.status, 403, "{path}");
+        let signed_out = Req::post(path)
+            .header("Origin", &origin)
+            .form(&[("csrf", &visit.token)]);
+        let response = stack.serve.send(&signed_out).await;
+        assert_eq!(response.status, 303, "{path}");
+        assert!(location(&response).ends_with("/login"), "{path}");
+    }
+    for path in [
+        "/settings/apps/new/save",
+        "/settings/apps/x/save",
+        "/settings/apps/0",
+    ] {
+        let response = post(&stack, &visit, path, &[]).await;
+        assert_eq!(response.status, 404, "{path}");
+    }
+    assert_eq!(config(&stack), before, "nothing was written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_form_with_wrong_values_says_what_is_wrong_on_each_field_and_writes_nothing() {
+    let (stack, visit) = signed_in("apps-wrong-values").await;
+    let before = config(&stack);
+    let long_name = "x".repeat(65);
+    let response = post(
+        &stack,
+        &visit,
+        "/settings/apps/new/connect",
+        &[
+            ("kind", "readarr"),
+            ("name", &long_name),
+            ("url", "sonarr:8989"),
+            ("api_key", ""),
+            ("fusenet_url", "ftp://fusenet"),
+            ("category", "*"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, 422);
+    let html = response.text();
+    for (id, text) in [
+        ("anew-kind", "Choose Sonarr, Radarr or Lidarr"),
+        ("anew-name", "at most 64"),
+        ("anew-url", "http or https URL"),
+        ("anew-api_key", "Paste the API key"),
+        ("anew-fusenet_url", "http or https URL"),
+        ("anew-category", "not `*`"),
+    ] {
+        let error = error_of(&html, id).unwrap_or_else(|| panic!("no error on {id}"));
+        assert!(error.contains(text), "{id}: {error}");
+    }
+    assert_eq!(
+        input_value(&html, "anew-url"),
+        "sonarr:8989",
+        "what was typed is still in the form"
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_key_is_not_connected()
+ {
+    let (stack, visit) = signed_in("apps-refused").await;
+    let before = config(&stack);
+    let connect = |url: String, key: &'static str| {
+        let (stack, visit) = (&stack, &visit);
+        async move {
+            let response = post(
+                stack,
+                visit,
+                "/settings/apps/new/connect",
+                &connect_fields(&url, key),
+            )
+            .await;
+            assert_eq!(response.status, 422, "{url}");
+            response.text()
+        }
+    };
+
+    let html = connect(nobody(), APP_KEY).await;
+    let error = error_of(&html, "anew-url").unwrap();
+    assert!(error.contains("Could not reach Sonarr"), "{error}");
+
+    let radarr = Origin::start().await;
+    radarr.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("radarr", "system-status.json")),
+    );
+    let html = connect(radarr.url(""), APP_KEY).await;
+    assert_eq!(
+        error_of(&html, "anew-url").as_deref(),
+        Some("That address is Radarr, not Sonarr."),
+        "a real Radarr's answer"
+    );
+
+    let locked = Origin::start().await;
+    locked.set("/api/v3/system/status", Page::status(401));
+    let html = connect(locked.url(""), APP_KEY).await;
+    let error = error_of(&html, "anew-api_key").unwrap();
+    assert!(error.contains("did not accept the API key"), "{error}");
+    assert!(
+        locked.requests()[0].contains(&format!("apikey={APP_KEY}")),
+        "the app got the key it was given"
+    );
+
+    let behind = Origin::start().await;
+    let target = Origin::start().await;
+    target.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    behind.set(
+        "/api/v3/system/status",
+        Page::status(302).header("Location", &target.url("/api/v3/system/status")),
+    );
+    let html = connect(behind.url(""), APP_KEY).await;
+    let error = error_of(&html, "anew-url").unwrap();
+    assert!(error.contains("redirect"), "{error}");
+    assert_eq!(
+        target.connections(),
+        0,
+        "a redirect is not followed: nothing reached where it pointed"
+    );
+
+    let login = Origin::start().await;
+    login.set(
+        "/api/v3/system/status",
+        Page::ok(b"<html><body>Please log in</body></html>".to_vec()),
+    );
+    let html = connect(login.url(""), APP_KEY).await;
+    let error = error_of(&html, "anew-url").unwrap();
+    assert!(error.contains("not JSON"), "{error}");
+
+    assert_eq!(config(&stack), before, "nothing was written");
+    assert!(
+        !stack.serve.log().contains(APP_KEY) && !stack.serve.stderr_text().contains(APP_KEY),
+        "the app's key is in no log"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connecting_writes_the_app_and_its_category_with_the_comments_kept_and_never_prints_the_key()
+ {
+    let (stack, visit) = with_config("apps-connect", "", &[]).await;
+    std::fs::write(
+        &stack.serve.config,
+        format!(
+            "# my settings\n{}",
+            config(&stack).replace("[web]", "[web]  # where")
+        ),
+    )
+    .unwrap();
+    stack.serve.reload().await;
+    let sonarr = Origin::start().await;
+    sonarr.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    let url = sonarr.url("");
+    let mut fields = connect_fields(&url, APP_KEY);
+    fields.push(("category", "shows"));
+    fields.retain(|(name, value)| !(*name == "category" && value.is_empty()));
+    let response = post(&stack, &visit, "/settings/apps/new/connect", &fields).await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    assert!(
+        location(&response).starts_with("/settings/apps?saved=1#app-0"),
+        "{}",
+        location(&response)
+    );
+    let text = config(&stack);
+    assert!(text.starts_with("# my settings\n"), "{text}");
+    assert!(text.contains("[web]  # where"));
+    let apps = &table(&stack)["app"];
+    assert_eq!(apps.as_array().unwrap().len(), 1);
+    assert_eq!(apps[0]["name"].as_str(), Some("sonarr"));
+    assert_eq!(apps[0]["kind"].as_str(), Some("sonarr"));
+    assert_eq!(apps[0]["url"].as_str(), Some(sonarr.url("").as_str()));
+    assert_eq!(apps[0]["api_key"].as_str(), Some(APP_KEY));
+    assert_eq!(apps[0]["fusenet_url"].as_str(), Some("http://fusenet:7272"));
+    assert_eq!(apps[0]["category"].as_str(), Some("shows"));
+    assert_eq!(
+        apps[0]["sync"].as_str(),
+        Some("off"),
+        "a box that was not checked is sync off"
+    );
+    let categories = table(&stack)["category"].clone();
+    let shows = categories
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"].as_str() == Some("shows"))
+        .expect("the category of its downloads is made");
+    assert_eq!(shows["dir"].as_str(), Some("shows"));
+    assert_eq!(shows["newznab"][0].as_integer(), Some(5000));
+
+    let html = page(&stack, &visit).await;
+    let card = section(&html, "app-0");
+    assert_eq!(input_value(card, "a0-api_key"), MASK, "the key is the mask");
+    assert!(!html.contains(APP_KEY), "the key is nowhere on the page");
+    assert!(card.contains("<h3>sonarr</h3>"));
+
+    let again = post(
+        &stack,
+        &visit,
+        "/settings/apps/new/connect",
+        &connect_fields(&sonarr.url(""), APP_KEY),
+    )
+    .await;
+    assert_eq!(again.status, 422);
+    assert!(
+        error_of(&again.text(), "anew-name")
+            .unwrap()
+            .contains("connected already"),
+        "a name is used once"
+    );
+    assert!(
+        !stack.serve.log().contains(APP_KEY) && !stack.serve.stderr_text().contains(APP_KEY),
+        "the key is in no log"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_refuses_what_fusenet_asks_is_connected_and_says_what_failed_on_each_line() {
+    let (stack, visit) = signed_in("apps-failing-sync").await;
+    let sonarr = Origin::start().await;
+    sonarr.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    sonarr.set(
+        "/api/v3/downloadclient",
+        Page::status(500).header("Content-Type", "application/json"),
+    );
+    let url = sonarr.url("");
+    let mut fields = connect_fields(&url, APP_KEY);
+    fields.push(("sync", "on"));
+    let response = post(&stack, &visit, "/settings/apps/new/connect", &fields).await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    let html = page(&stack, &visit).await;
+    let card = section(&html, "app-0");
+    assert!(card.contains("chip--bad"), "{card}");
+    assert!(card.contains("Needs attention"), "{card}");
+    assert!(
+        card.contains("Download client fusenet</span> <span class=\"step-text\">failed: Sonarr answered HTTP 500."),
+        "{card}"
+    );
+    assert!(!html.contains(APP_KEY));
+    let db = rusqlite::Connection::open_with_flags(
+        stack.serve.data_dir().join("fusenet.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM app_remote", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "nothing is remembered of what was never made");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_forms_and_sync_off_asks_nothing()
+ {
+    let quiet = Origin::start().await;
+    let tables = format!(
+        "[[app]]\nname = \"inline\"\nkind = \"radarr\"\nurl = \"{quiet}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"movies\"\nsync = \"off\"\n\n\
+         [[app]]\nname = \"from-env\"\nkind = \"lidarr\"\nurl = \"{quiet}\"\napi_key_env = \"LIDARR_KEY_FOR_TEST\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"music\"\nsync = \"off\"\n\n\
+         [[app]]\nname = \"{HOSTILE}\"\nkind = \"sonarr\"\nurl = \"{quiet}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+        quiet = quiet.url("")
+    );
+    let (stack, visit) = with_config(
+        "apps-existing",
+        &tables,
+        &[("LIDARR_KEY_FOR_TEST", "env-key-value-1")],
+    )
+    .await;
+    let html = page(&stack, &visit).await;
+    assert!(
+        !html.contains(APP_KEY) && !html.contains("env-key-value-1"),
+        "no key is printed"
+    );
+    let inline = section(&html, "app-0");
+    assert_eq!(input_value(inline, "a0-api_key"), MASK);
+    assert!(inline.contains("Sync is off"), "{inline}");
+    let env = section(&html, "app-1");
+    assert!(env.contains("disabled"), "{env}");
+    assert!(
+        env.contains(
+            "The key comes from the environment variable LIDARR_KEY_FOR_TEST. Change it there."
+        ),
+        "{env}"
+    );
+    assert_eq!(
+        input_value(env, "a1-api_key"),
+        "",
+        "nothing of the key is in the field"
+    );
+    assert!(html.contains(HOSTILE_ESCAPED), "a hostile name is text");
+    assert!(!html.contains(HOSTILE));
+
+    let before = config(&stack);
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/apps/1/save",
+        &[
+            ("was", "from-env"),
+            ("url", &quiet.url("")),
+            ("api_key", "typed-over-the-environment"),
+            ("fusenet_url", "http://fusenet:7272"),
+            ("category", "music"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let html = refused.text();
+    assert!(
+        html.contains("LIDARR_KEY_FOR_TEST"),
+        "the refusal names the variable"
+    );
+    assert!(
+        !html.contains("typed-over-the-environment"),
+        "a typed key is never sent back"
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/save",
+        &[
+            ("was", "inline"),
+            ("kind", "lidarr"),
+            ("name", "renamed"),
+            ("url", &quiet.url("")),
+            ("api_key", MASK),
+            ("fusenet_url", "http://fusenet-elsewhere:7272"),
+            ("category", "movies2"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let apps = table(&stack)["app"].clone();
+    assert_eq!(
+        apps[0]["name"].as_str(),
+        Some("inline"),
+        "the name does not change"
+    );
+    assert_eq!(
+        apps[0]["kind"].as_str(),
+        Some("radarr"),
+        "the kind does not change"
+    );
+    assert_eq!(
+        apps[0]["api_key"].as_str(),
+        Some(APP_KEY),
+        "the mask keeps the key"
+    );
+    assert_eq!(
+        apps[0]["fusenet_url"].as_str(),
+        Some("http://fusenet-elsewhere:7272")
+    );
+    assert_eq!(apps[0]["category"].as_str(), Some("movies2"));
+    assert_eq!(
+        apps[0]["sync"].as_str(),
+        Some("off"),
+        "an unchecked box turns sync off"
+    );
+
+    assert_eq!(
+        quiet.connections(),
+        0,
+        "an app that is left alone is not asked anything, by the page or by the sweep"
+    );
+    let stale = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/save",
+        &[("was", "someone else"), ("url", &quiet.url(""))],
+    )
+    .await;
+    assert_eq!(
+        stale.status, 409,
+        "a page that is out of date changes no other app"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_fusenet_made_nothing_in_is_disconnected_without_asking_it_and_forget_removes_it_too()
+ {
+    let nobody = nobody();
+    let tables = format!(
+        "[[app]]\nname = \"gone\"\nkind = \"sonarr\"\nurl = \"{nobody}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n\n\
+         [[app]]\nname = \"stays\"\nkind = \"radarr\"\nurl = \"{nobody}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"movies\"\n"
+    );
+    let (stack, visit) = with_config("apps-disconnect", &tables, &[]).await;
+    let response = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/disconnect",
+        &[("was", "gone")],
+    )
+    .await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    let apps = table(&stack)["app"].clone();
+    assert_eq!(apps.as_array().unwrap().len(), 1, "{}", config(&stack));
+    assert_eq!(apps[0]["name"].as_str(), Some("stays"));
+
+    let wrong = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/forget",
+        &[("was", "gone")],
+    )
+    .await;
+    assert_eq!(
+        wrong.status, 409,
+        "the app at that place is another one now"
+    );
+    let forget = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/forget",
+        &[("was", "stays")],
+    )
+    .await;
+    assert_eq!(forget.status, 303);
+    assert!(
+        table(&stack)
+            .get("app")
+            .is_none_or(|apps| apps.as_array().unwrap().is_empty())
+    );
+    assert!(
+        !config(&stack).contains(APP_KEY),
+        "the key left with the app"
+    );
+    let html = page(&stack, &visit).await;
+    assert!(html.contains("<div id=\"apps\">\n</div>"));
+}
