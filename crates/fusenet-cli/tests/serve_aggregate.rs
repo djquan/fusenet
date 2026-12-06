@@ -919,3 +919,53 @@ mod secrets {
         assert_eq!(events, [(1, "rss".to_owned()), (2, "rss".to_owned())]);
     }
 }
+
+mod bounds {
+    use super::*;
+
+    use std::time::Duration;
+
+    /// How long each indexer takes to answer a search.
+    const LATE: Duration = Duration::from_millis(150);
+
+    /// HP16: a search fan-out holds one upstream page per indexer at a time. An indexer's next
+    /// search can arrive only after it answered the one before, which is at least `LATE` after
+    /// that one arrived, whatever the machine's speed.
+    #[tokio::test]
+    async fn searches_at_once_ask_each_indexer_for_one_page_at_a_time() {
+        let late = IndexerFaults {
+            api_delay: Some(LATE),
+            ..IndexerFaults::default()
+        };
+        let fleet = Fleet::start(
+            "agg-one-page",
+            vec![
+                Spec::new(1, "Alpha", 1001).faults(late.clone()),
+                Spec::new(2, "Beta", 1002).faults(late),
+            ],
+        )
+        .await;
+        assert_eq!(fleet.aggregate("t=caps").await.status, 200);
+        let (a, b, c, d) = tokio::join!(
+            fleet.aggregate("t=tvsearch&cat=5000&q=one"),
+            fleet.aggregate("t=tvsearch&cat=5000&q=two"),
+            fleet.aggregate("t=tvsearch&cat=5000&q=three"),
+            fleet.aggregate("t=tvsearch&cat=5000&q=four"),
+        );
+        for answer in [a, b, c, d] {
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        }
+        for id in [1, 2] {
+            let mut arrived: Vec<Duration> =
+                fleet.searches(id).iter().map(|seen| seen.at).collect();
+            arrived.sort();
+            assert_eq!(arrived.len(), 4, "indexer {id}: one search for each");
+            for pair in arrived.windows(2) {
+                assert!(
+                    pair[1] - pair[0] >= LATE,
+                    "indexer {id} was asked again before it answered: {arrived:?}"
+                );
+            }
+        }
+    }
+}
