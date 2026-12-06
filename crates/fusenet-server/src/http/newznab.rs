@@ -75,19 +75,8 @@ pub(super) fn who(ctx: &Ctx) -> Who {
 /// used, in the form it used (with the base path only if it sent it). The link carries the feed
 /// key, whichever key the app used to ask.
 pub(super) fn links(ctx: &Ctx) -> Links {
-    let base = match &ctx.snap.settings.web.public_url {
-        Some(url) => url.as_str().trim_end_matches('/').to_owned(),
-        None => {
-            let scheme = if ctx.secure() { "https" } else { "http" };
-            let host = match ctx.host() {
-                "" => ctx.app.startup().listen.to_string(),
-                host => host.to_owned(),
-            };
-            format!("{scheme}://{host}{}", ctx.prefix())
-        }
-    };
     Links {
-        base,
+        base: ctx.address(),
         feed_key: ctx.snap.keys.feed_key().to_owned(),
     }
 }

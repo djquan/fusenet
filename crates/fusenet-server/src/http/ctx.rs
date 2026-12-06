@@ -129,6 +129,22 @@ impl Ctx {
         format!("{}{path}", self.prefix())
     }
 
+    /// Where a link back to fusenet should point: `public_url` when the settings have it, else the
+    /// address this request used, in the form it used (with the base path only if it carried it).
+    pub fn address(&self) -> String {
+        match &self.snap.settings.web.public_url {
+            Some(url) => url.as_str().trim_end_matches('/').to_owned(),
+            None => {
+                let scheme = if self.secure() { "https" } else { "http" };
+                let host = match self.host() {
+                    "" => self.app.startup().listen.to_string(),
+                    host => host.to_owned(),
+                };
+                format!("{scheme}://{host}{}", self.prefix())
+            }
+        }
+    }
+
     /// The cookie's `Path`.
     pub fn cookie_path(&self) -> &str {
         match self.app.startup().url_base.as_str() {

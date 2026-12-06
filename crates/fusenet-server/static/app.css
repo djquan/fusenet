@@ -1706,3 +1706,45 @@ input:disabled {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Apps: what the last run did to each entry, one line each. */
+
+.standing {
+  margin: 0 0 0.5rem;
+  color: var(--ink-soft);
+}
+
+.steps {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 0.75rem;
+  padding: 0.2rem 0;
+  border-top: 1px solid var(--rule);
+}
+
+.step-subject {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.step-text {
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.step--bad .step-text {
+  color: var(--red);
+}
+
+.app-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}

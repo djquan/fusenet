@@ -1,0 +1,14 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Apps - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2>Apps</h2>
+<p class="lede">Connect Sonarr, Radarr or Lidarr in one step. fusenet adds itself to the app as its indexers, one for each of its own, and as its SABnzbd download client with the category you choose, then keeps them right: every 6 hours, and when a key, an indexer or an app here changes. fusenet changes only what it made, and never an indexer or a download client you added to the app yourself.</p>
+<div id="apps">
+{% for card in cards %}{% call m::app_card(card, chrome.csrf, frame.reload) %}{% endcall %}
+{% endfor %}</div>
+{% call m::app_card(new, chrome.csrf, frame.reload) %}{% endcall %}
+{% endblock %}
