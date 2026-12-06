@@ -78,8 +78,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | --- | --- |
 | Everything CI runs | `cargo test --workspace` |
 | The UI in headless Chrome | `cargo test -p fusenet-cli --test cli serve_ui_browser::` |
-| HP18's frame test | `cargo test -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::the_queue_page` |
-| HP18's CPU tests (a release build's budget) | `cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::` |
+| HP18's frame test and CPU tests (a release build's budgets, one at a time) | `cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::` |
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
 | One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |

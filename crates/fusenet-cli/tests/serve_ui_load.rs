@@ -5,13 +5,13 @@
 //! apart (`overBudgetGarbageCollection`): a page of 7,000 elements pays a major collection of 11
 //! to 33 ms at 4x now and then, whatever it does, and the test prints it.
 //!
-//! They are `#[ignore]`d: each takes about a minute, and they measure, so they want a machine that
-//! is not busy, and they run one at a time (`--test-threads=1`) since one's load would be another's
-//! number. What they measure is the server process, whose pid the test holds, and the Chrome it
-//! drives, so the other tests of the `cli` binary do not matter to them when they are filtered out
-//! as below. Run them with
+//! They are `#[ignore]`d: each takes a minute or two, and they measure, so they want a machine that
+//! is not busy and they run one at a time (`--test-threads=1`), since one's load is another's
+//! number. They measure the server process, whose pid the test holds, and the Chrome it drives,
+//! not the test binary, so the filter below only keeps the rest of the `cli` binary from being a
+//! load. A release build is what the plan's budgets are for. Run them with
 //!
-//!   cargo test -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::
+//!   cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::
 //!
 //! and read the numbers they print.
 
@@ -117,7 +117,7 @@ fn cpu_seconds(pid: u32) -> f64 {
 }
 
 #[tokio::test]
-#[ignore = "takes a minute and measures: cargo test -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
+#[ignore = "takes a minute and measures: cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::"]
 async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_throttle() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
