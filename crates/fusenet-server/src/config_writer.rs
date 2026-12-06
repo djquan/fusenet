@@ -101,6 +101,31 @@ impl ConfigWriter {
         Ok(value)
     }
 
+    /// Reads the file on the writer's thread, between edits, and applies nothing. What a page
+    /// shows of the file as the writer has it, such as whether it changed on disk, comes from here.
+    pub async fn inspect<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&ConfigFile) -> T + Send + 'static,
+    ) -> Result<T, ConfigWriterError> {
+        let (reply, answer) = oneshot::channel();
+        let job: Job = Box::new(move |file, _| {
+            let _ = reply.send(read(file));
+        });
+        self.jobs
+            .send(job)
+            .await
+            .map_err(|_| ConfigWriterError::Stopped)?;
+        answer.await.map_err(|_| ConfigWriterError::Stopped)
+    }
+
+    /// Whether `config.toml` was changed by someone else since the writer read it, so that every
+    /// edit is refused until a reload. A file that cannot be looked at is not called changed.
+    pub async fn changed_on_disk(&self) -> bool {
+        self.inspect(|file| matches!(file.check_unchanged(), Err(WriteError::Changed { .. })))
+            .await
+            .unwrap_or(false)
+    }
+
     /// Edits the settings document, keeping its comments and order. The result is checked by
     /// `Settings::parse` before it is written.
     pub async fn edit(

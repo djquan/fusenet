@@ -25,3 +25,4 @@ mod prowlarr;
 mod reply;
 mod search;
 pub(crate) mod setup;
+pub mod ui;

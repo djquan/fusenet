@@ -1,0 +1,19 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Downloads - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2>Downloads</h2>
+<p class="lede">Where jobs are kept, how fast and how far to go, and what to do with duplicates. A change is in use by the next job, except the folder for downloads in progress, which waits for a restart.</p>
+{% for message in errors %}<p class="alert" role="alert">{{ message }}</p>
+{% endfor %}{% if changed %}<div class="alert">{% call m::reload(frame.reload, chrome.csrf) %}{% endcall %}</div>{% endif %}
+<form method="post" action="{{ save }}">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+{% for group in groups %}<fieldset class="group"><legend>{{ group.title }}</legend>
+<div class="fields">{% for f in group.fields %}{% call m::field(f) %}{% endcall %}{% endfor %}</div>
+</fieldset>
+{% endfor %}<p class="actions"><button class="btn btn--primary" type="submit">Save</button></p>
+</form>
+{% endblock %}

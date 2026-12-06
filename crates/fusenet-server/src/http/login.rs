@@ -1,4 +1,4 @@
-//! `/login` and `/logout`, and the pages behind them until the UI milestone.
+//! `/login` and `/logout`.
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -7,29 +7,7 @@ use super::auth::session;
 use super::ctx::{Ctx, Entry, field};
 use super::pages;
 use super::reply;
-
-/// The pages of rows 15: `/`, `/queue` and the rest. Until the UI milestone they are one page
-/// that says whether the engine is running; what matters here is who gets to see it.
-pub async fn ui(ctx: Ctx) -> Response<Body> {
-    if let Some(refused) = ctx.refuse_host() {
-        return refused;
-    }
-    let entry = ctx.entry().await;
-    if !entry.is_somebody() {
-        let to = if ctx.snap.password_set() {
-            "/login"
-        } else {
-            "/setup"
-        };
-        return reply::redirect(&ctx.at(to));
-    }
-    let logout = match entry {
-        Entry::Session(_) => ctx.at("/logout"),
-        _ => String::new(),
-    };
-    let engine_running = ctx.app.live().engine().get().is_some();
-    reply::html(StatusCode::OK, pages::home(engine_running, &logout))
-}
+use super::ui::Chrome;
 
 pub async fn login(mut ctx: Ctx) -> Response<Body> {
     if !ctx.snap.password_set() {
@@ -46,7 +24,10 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
         if ctx.entry().await.is_somebody() {
             return reply::redirect(&ctx.at("/"));
         }
-        return reply::html(StatusCode::OK, pages::login(&action, None));
+        return reply::html(
+            StatusCode::OK,
+            pages::login(&Chrome::bare(&ctx), &action, None),
+        );
     }
     if !ctx.same_origin() {
         return Ctx::refuse_origin();
@@ -75,7 +56,11 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
         attempt.failed("a login with a wrong password failed");
         return reply::html(
             StatusCode::UNAUTHORIZED,
-            pages::login(&action, Some("That is not the password.")),
+            pages::login(
+                &Chrome::bare(&ctx),
+                &action,
+                Some("That is not the password."),
+            ),
         );
     }
     attempt.succeeded();
@@ -88,20 +73,49 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
             tracing::error!(%error, "could not start a session");
             reply::html(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                pages::login(&action, Some("The session could not be started.")),
+                pages::login(
+                    &Chrome::bare(&ctx),
+                    &action,
+                    Some("The session could not be started."),
+                ),
             )
         }
     }
 }
 
-pub async fn logout(ctx: Ctx) -> Response<Body> {
-    if !ctx.same_origin() {
-        return Ctx::refuse_origin();
+/// `POST /logout` ends this visitor's session, and `POST /logout/everywhere` ends every session
+/// there is, this one too. Both take the cookie away and go to the login. A visitor with no
+/// session has nothing to end, and ends nothing.
+pub async fn logout(mut ctx: Ctx) -> Response<Body> {
+    if let Some(refused) = ctx.refuse_host() {
+        return refused;
     }
-    if let Entry::Session(hash) = ctx.entry().await
-        && let Err(error) = ctx.app.store().delete_session(hash).await
-    {
-        tracing::warn!(%error, "could not end the session");
+    let entry = ctx.entry().await;
+    let everywhere = ctx.request.path() == "/logout/everywhere";
+    if entry.is_somebody() {
+        if let Err(refused) = ctx.guarded_post(&entry).await {
+            return refused;
+        }
+        let ended = if everywhere {
+            ctx.app.store().delete_sessions().await.map(Some)
+        } else if let Entry::Session(hash) = entry {
+            ctx.app.store().delete_session(hash).await.map(|()| None)
+        } else {
+            Ok(None)
+        };
+        match ended {
+            Ok(Some(count)) => tracing::info!(count, "log out everywhere: every session ended"),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not end the session");
+                return reply::text(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "the session could not be ended",
+                );
+            }
+        }
+    } else if !ctx.same_origin() {
+        return Ctx::refuse_origin();
     }
     reply::with_cookie(
         reply::redirect(&ctx.at("/login")),

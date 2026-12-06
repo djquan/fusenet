@@ -1,0 +1,390 @@
+//! What the Search form asks, read from its query string: the type, the text, the season and
+//! episode of a TV search, the category filter, the indexer, and the page. Pure, so that every
+//! way a person (or a link someone made up) can get it wrong has a test.
+
+use fusenet_config::Settings;
+use fusenet_newznab::{Episode, Function, Request, Season};
+
+use crate::http::body::Params;
+
+/// How many releases a page of results lists.
+pub const PAGE_SIZE: u32 = 50;
+
+/// The longest text a search may carry. An indexer's own limit is lower; this keeps a link
+/// someone made up from becoming a request of kilobytes.
+const TEXT_MAX: usize = 200;
+
+/// What kind of release is wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Anything: `t=search`.
+    Any,
+    /// A TV episode or season: `t=tvsearch`.
+    Tv,
+    /// A film: `t=movie`.
+    Movie,
+    /// Music: `t=music`.
+    Music,
+}
+
+impl Kind {
+    pub const ALL: [Self; 4] = [Self::Any, Self::Tv, Self::Movie, Self::Music];
+
+    /// The value of the form's `type`.
+    pub const fn value(self) -> &'static str {
+        match self {
+            Self::Any => "search",
+            Self::Tv => "tv",
+            Self::Movie => "movie",
+            Self::Music => "music",
+        }
+    }
+
+    /// What the form calls it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Any => "Anything",
+            Self::Tv => "TV",
+            Self::Movie => "Movie",
+            Self::Music => "Music",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.value() == text)
+    }
+
+    /// The standard Newznab category of the kind, which a search of the kind is limited to when
+    /// no category was picked: an indexer that has no search of its own for the kind (a movie
+    /// search with no id, a music search with no artist) is asked for a plain search, and this
+    /// keeps what comes back to the kind.
+    const fn standard(self) -> Option<u32> {
+        match self {
+            Self::Any => None,
+            Self::Tv => Some(5000),
+            Self::Movie => Some(2000),
+            Self::Music => Some(3000),
+        }
+    }
+
+    const fn function(self) -> Function {
+        match self {
+            Self::Any => Function::Search,
+            Self::Tv => Function::TvSearch,
+            Self::Movie => Function::Movie,
+            Self::Music => Function::Music,
+        }
+    }
+}
+
+/// A search the form asked for, checked. Its fields are what the form shows again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    pub kind: Kind,
+    pub text: String,
+    pub season: String,
+    pub episode: String,
+    /// The name of the category whose Newznab numbers filter the search, or empty.
+    pub category: String,
+    /// The indexer to ask, or none for every one.
+    pub indexer: Option<u16>,
+    /// How many releases come before the page.
+    pub offset: u32,
+}
+
+impl Asked {
+    /// The Newznab request every indexer is sent a form of.
+    pub fn request(&self, settings: &Settings) -> Request {
+        let mut request = Request::new(self.kind.function());
+        request.query = Some(self.text.clone()).filter(|text| !text.is_empty());
+        if self.kind == Kind::Tv {
+            request.season = Season::parse(&self.season);
+            request.episode = Episode::parse(&self.episode);
+        }
+        match settings
+            .categories
+            .iter()
+            .find(|category| category.name == self.category)
+        {
+            Some(category) => request.categories.clone_from(&category.newznab),
+            None => request.categories.extend(self.kind.standard()),
+        }
+        request.limit = Some(PAGE_SIZE);
+        request.offset = Some(self.offset).filter(|offset| *offset > 0);
+        request
+    }
+
+    /// The query string of the same search at another `offset`.
+    pub fn query(&self, offset: u32) -> String {
+        let mut pairs = vec![("type", self.kind.value()), ("q", self.text.as_str())];
+        let indexer = self.indexer.map(|id| id.to_string());
+        if self.kind == Kind::Tv {
+            pairs.push(("season", &self.season));
+            pairs.push(("ep", &self.episode));
+        }
+        pairs.push(("cat", &self.category));
+        if let Some(indexer) = &indexer {
+            pairs.push(("indexer", indexer));
+        }
+        let offset = offset.to_string();
+        if offset != "0" {
+            pairs.push(("offset", &offset));
+        }
+        serde_urlencoded::to_string(pairs).unwrap_or_default()
+    }
+}
+
+/// What a visit to the page asked: nothing, or a search that is wrong, or a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Visit {
+    /// No search yet: the form, empty.
+    Blank,
+    /// A search that cannot be made, and why, in a sentence. The form shows what was typed.
+    Wrong(Typed, String),
+    /// A search to make.
+    Search(Asked),
+}
+
+/// What the form holds when it is shown again, whether or not it was a good search.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Typed {
+    pub kind: Option<Kind>,
+    pub text: String,
+    pub season: String,
+    pub episode: String,
+    pub category: String,
+    pub indexer: String,
+}
+
+/// Reads the query string of `GET /search`. A visit with neither a `q` nor a `type` is no search.
+pub fn read(params: &Params, settings: &Settings) -> Visit {
+    if !params.has("q") && !params.has("type") {
+        return Visit::Blank;
+    }
+    let get = |name: &str| params.get(name).map_or("", str::trim);
+    let typed = Typed {
+        kind: Kind::parse(get("type")),
+        text: get("q").to_owned(),
+        season: get("season").to_owned(),
+        episode: get("ep").to_owned(),
+        category: get("cat").to_owned(),
+        indexer: get("indexer").to_owned(),
+    };
+    match check(&typed, get("type"), get("offset"), settings) {
+        Ok(asked) => Visit::Search(asked),
+        Err(problem) => Visit::Wrong(typed, problem),
+    }
+}
+
+fn check(typed: &Typed, kind: &str, offset: &str, settings: &Settings) -> Result<Asked, String> {
+    let kind = if kind.is_empty() {
+        Kind::Any
+    } else {
+        Kind::parse(kind).ok_or("The type must be anything, TV, movie or music.")?
+    };
+    if typed.text.chars().count() > TEXT_MAX || typed.text.chars().any(char::is_control) {
+        return Err(format!(
+            "The search text is at most {TEXT_MAX} characters, with no control characters."
+        ));
+    }
+    if kind == Kind::Tv {
+        if !typed.season.is_empty() && Season::parse(&typed.season).is_none() {
+            return Err("Season is a number, like 1, or a year for a daily show.".to_owned());
+        }
+        if !typed.episode.is_empty() {
+            if typed.season.is_empty() {
+                return Err("Episode needs a season: fill in the season too.".to_owned());
+            }
+            if Episode::parse(&typed.episode).is_none() {
+                return Err("Episode is a number, like 3, or a date as month/day.".to_owned());
+            }
+        }
+    }
+    if !typed.category.is_empty()
+        && !settings
+            .categories
+            .iter()
+            .any(|category| category.name == typed.category && !category.newznab.is_empty())
+    {
+        return Err("That category has no Newznab categories to filter by.".to_owned());
+    }
+    let indexer = if typed.indexer.is_empty() {
+        None
+    } else {
+        let id = typed.indexer.parse::<u16>().ok().filter(|id| {
+            settings
+                .indexers
+                .iter()
+                .any(|indexer| indexer.id.get() == *id)
+        });
+        Some(id.ok_or("That indexer is not one of yours.")?)
+    };
+    let offset = if offset.is_empty() {
+        0
+    } else {
+        offset
+            .parse::<u32>()
+            .map_err(|_| "Offset is a whole number of 0 or more.".to_owned())?
+    };
+    Ok(Asked {
+        kind,
+        text: typed.text.clone(),
+        season: typed.season.clone(),
+        episode: typed.episode.clone(),
+        category: typed.category.clone(),
+        indexer,
+        offset,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> Settings {
+        Settings::parse(
+            "[[category]]\nname = \"tv\"\nnewznab = [5000]\n\n[[category]]\nname = \"misc\"\n\n\
+             [[indexer]]\nid = 3\nname = \"Three\"\nurl = \"http://three.example\"\napi_key = \"k\"\n",
+        )
+        .unwrap()
+    }
+
+    fn params(query: &str) -> Params {
+        Params::from_query(Some(query))
+    }
+
+    fn asked(query: &str) -> Asked {
+        match read(&params(query), &settings()) {
+            Visit::Search(asked) => asked,
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+
+    fn wrong(query: &str) -> String {
+        match read(&params(query), &settings()) {
+            Visit::Wrong(_, problem) => problem,
+            other => panic!("{query}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_visit_with_no_q_and_no_type_is_no_search_and_an_empty_q_is_the_newest_releases() {
+        assert_eq!(read(&params(""), &settings()), Visit::Blank);
+        assert_eq!(read(&params("cat=tv"), &settings()), Visit::Blank);
+        let latest = asked("q=");
+        assert_eq!(latest.kind, Kind::Any);
+        assert_eq!(latest.request(&settings()).query, None);
+    }
+
+    #[test]
+    fn each_type_is_the_function_it_names_and_a_tv_search_carries_its_season_and_episode() {
+        let settings = settings();
+        for (kind, function) in [
+            ("search", Function::Search),
+            ("tv", Function::TvSearch),
+            ("movie", Function::Movie),
+            ("music", Function::Music),
+        ] {
+            let request = asked(&format!("type={kind}&q=x")).request(&settings);
+            assert_eq!(request.function, function);
+            assert_eq!(request.query.as_deref(), Some("x"));
+        }
+        let tv = asked("type=tv&q=x&season=02&ep=7").request(&settings);
+        assert_eq!(tv.season, Some(Season(2)));
+        assert_eq!(tv.episode, Some(Episode::Number(7)));
+        let daily = asked("type=tv&q=x&season=2024&ep=12/25").request(&settings);
+        assert_eq!(daily.episode, Some(Episode::Daily { month: 12, day: 25 }));
+        let movie = asked("type=movie&q=x&season=2&ep=3").request(&settings);
+        assert_eq!(
+            (movie.season, movie.episode),
+            (None, None),
+            "only TV has them"
+        );
+    }
+
+    #[test]
+    fn a_type_with_no_category_picked_is_limited_to_the_standard_category_of_its_kind() {
+        let settings = settings();
+        for (query, numbers) in [
+            ("q=x", vec![]),
+            ("type=tv&q=x", vec![5000]),
+            ("type=movie&q=x", vec![2000]),
+            ("type=music&q=x", vec![3000]),
+            ("type=movie&q=x&cat=tv", vec![5000]),
+        ] {
+            assert_eq!(
+                asked(query).request(&settings).categories,
+                numbers,
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_category_is_the_newznab_numbers_it_covers_and_the_page_is_fifty() {
+        let request = asked("q=x&cat=tv").request(&settings());
+        assert_eq!(request.categories, vec![5000]);
+        assert_eq!((request.limit, request.offset), (Some(50), None));
+        let request = asked("q=x&offset=100").request(&settings());
+        assert_eq!(request.offset, Some(100));
+        assert!(request.categories.is_empty());
+    }
+
+    #[test]
+    fn what_cannot_be_asked_is_said_and_nothing_is_searched() {
+        for (query, word) in [
+            ("type=book&q=x", "type"),
+            ("type=TV&q=x", "type"),
+            ("type=tv&q=x&season=one", "Season"),
+            ("type=tv&q=x&season=-1", "Season"),
+            ("type=tv&q=x&ep=3", "season"),
+            ("type=tv&q=x&season=1&ep=x", "Episode"),
+            ("type=tv&q=x&season=1&ep=13/40", "Episode"),
+            ("q=x&cat=misc", "category"),
+            ("q=x&cat=nonesuch", "category"),
+            ("q=x&cat=*", "category"),
+            ("q=x&indexer=4", "indexer"),
+            ("q=x&indexer=abc", "indexer"),
+            ("q=x&indexer=-3", "indexer"),
+            ("q=x&offset=-1", "Offset"),
+            ("q=x&offset=1.5", "Offset"),
+            ("q=x&offset=99999999999", "Offset"),
+        ] {
+            assert!(wrong(query).contains(word), "{query}: {}", wrong(query));
+        }
+        let long = format!("q={}", "x".repeat(201));
+        assert!(wrong(&long).contains("200"));
+        assert!(wrong("q=a%07b").contains("control"));
+        assert_eq!(asked(&format!("q={}", "x".repeat(200))).text.len(), 200);
+    }
+
+    #[test]
+    fn a_season_is_not_checked_for_a_search_that_is_not_tv_and_a_wrong_one_is_shown_again() {
+        assert_eq!(asked("type=movie&q=x&season=one").kind, Kind::Movie);
+        match read(&params("type=tv&q=Show&season=one&cat=tv"), &settings()) {
+            Visit::Wrong(typed, _) => {
+                assert_eq!(typed.text, "Show");
+                assert_eq!(typed.season, "one");
+                assert_eq!(typed.category, "tv");
+                assert_eq!(typed.kind, Some(Kind::Tv));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_link_to_another_page_is_the_same_search_at_another_offset() {
+        let search = asked("type=tv&q=a+b%26c&season=1&ep=2&cat=tv&indexer=3");
+        let query = search.query(50);
+        assert_eq!(asked(&query).offset, 50);
+        assert_eq!(
+            Asked {
+                offset: 0,
+                ..asked(&query)
+            },
+            search
+        );
+        assert!(!search.query(0).contains("offset"));
+        assert!(query.contains("a+b%26c"), "{query}");
+    }
+}

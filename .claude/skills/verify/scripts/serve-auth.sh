@@ -220,7 +220,10 @@ get login-page "$WEB_URL/login"
 get login-wrong -d 'password=not-the-password' "$WEB_URL/login"
 get login-right -d "password=$password" "$WEB_URL/login"
 get host-evil-after -H 'Host: evil.example.com' "$WEB_URL/"
-expect "/ with the session: 200 and says the engine is running" body_has home-session 'engine is running'
+expect "/ with the session: 200 and is the Queue page, with its navigation" \
+  sh -c "[ \"$(status_of serve-auth-home-session)\" = 200 ] && grep -q '<title>Queue - fusenet</title>' '$RUN/evidence/serve-auth-home-session/stdout.txt' && [ \"\$(grep -c 'aria-label=\"Main\"' '$RUN/evidence/serve-auth-home-session/stdout.txt')\" = 1 ]"
+expect "the Queue page carries the page's CSP, with no inline script or style" \
+  sh -c "grep -qi \"^content-security-policy: default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'\" '$RUN/evidence/serve-auth-home-session/stdout.txt' && ! grep -q ' style=' '$RUN/evidence/serve-auth-home-session/stdout.txt'"
 expect "/ with no session goes to /login" test "$(header_of serve-auth-home-none location)" = /login
 expect "/login is a page" is login-page 200
 expect "a wrong password: 401 and no cookie" test "$(status_of serve-auth-login-wrong)" = 401 -a -z "$(header_of serve-auth-login-wrong set-cookie)"
@@ -228,10 +231,49 @@ expect "the right password: 303 and a cookie" \
   test "$(status_of serve-auth-login-right)" = 303 -a -n "$(header_of serve-auth-login-right set-cookie)"
 expect "with a password set, a foreign Host reaches the login, not a 403" \
   test "$(status_of serve-auth-host-evil-after)" = 303 -a "$(header_of serve-auth-host-evil-after location)" = /login
-get logout -b "fusenet_session=$session" -X POST "$WEB_URL/logout"
+csrf=$(body_of serve-auth-home-session | sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' | head -1)
+expect "the page carries the visitor's CSRF token, 64 hex characters" test "${#csrf}" = 64
+get logout-no-token -b "fusenet_session=$session" -X POST "$WEB_URL/logout"
+get home-after-refused-logout -b "fusenet_session=$session" "$WEB_URL/"
+expect "a logout with no token is refused with 403 and the session lives on" \
+  test "$(status_of serve-auth-logout-no-token)" = 403 -a "$(status_of serve-auth-home-after-refused-logout)" = 200
+get logout-foreign-origin -b "fusenet_session=$session" -H 'Origin: http://evil.example.com' -d "csrf=$csrf" "$WEB_URL/logout"
+expect "a logout from another site is refused even with the token" is logout-foreign-origin 403
+get logout -b "fusenet_session=$session" -d "csrf=$csrf" -X POST "$WEB_URL/logout"
 get home-after-logout -b "fusenet_session=$session" "$WEB_URL/"
-expect "logout takes the cookie away" test "$(header_of serve-auth-logout set-cookie | grep -c 'Max-Age=0')" = 1
+expect "logout with the token takes the cookie away" test "$(header_of serve-auth-logout set-cookie | grep -c 'Max-Age=0')" = 1
 expect "the session is dead after logout" test "$(header_of serve-auth-home-after-logout location)" = /login
+
+# Log out everywhere ends every session, and the stream of one of them
+login_session() { curl -si -m 20 -d "password=$password" "$WEB_URL/login" | sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1; }
+token_of() { curl -s -m 20 -b "fusenet_session=$1" "$WEB_URL/queue" | sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' | head -1; }
+s1=$(login_session)
+s2=$(login_session)
+t1=$(token_of "$s1")
+get everywhere -b "fusenet_session=$s1" -d "csrf=$t1" "$WEB_URL/logout/everywhere"
+get s1-after -b "fusenet_session=$s1" "$WEB_URL/"
+get s2-after -b "fusenet_session=$s2" "$WEB_URL/"
+expect "Log out everywhere: 303 to the login and the cookie taken away" \
+  test "$(status_of serve-auth-everywhere)" = 303 -a "$(header_of serve-auth-everywhere location)" = /login -a "$(header_of serve-auth-everywhere set-cookie | grep -c 'Max-Age=0')" = 1
+expect "it ended the session that asked, and the other one too" \
+  test "$(header_of serve-auth-s1-after location)" = /login -a "$(header_of serve-auth-s2-after location)" = /login
+expect "the password still logs in" test -n "$(login_session)"
+
+# A session ends 30 days after it was last used, and the row goes
+s3=$(login_session)
+age_session() { python3 -I -c 'import hashlib, sqlite3, sys, time
+token, days = sys.argv[2], int(sys.argv[3])
+connection = sqlite3.connect(sys.argv[1], timeout=10)
+connection.execute("UPDATE session SET last_seen = ? WHERE token_hash = ?", (int(time.time()) - days * 86400, hashlib.sha256(token.encode()).digest()))
+connection.commit()' "$WEB_DIR/fusenet.db" "$1" "$2"; }
+age_session "$s3" 29
+get s3-29-days -b "fusenet_session=$s3" "$WEB_URL/"
+age_session "$s3" 31
+get s3-31-days -b "fusenet_session=$s3" "$WEB_URL/"
+expect "a session idle 29 days is still good" is s3-29-days 200
+expect "one idle 31 days is not: the login" test "$(header_of serve-auth-s3-31-days location)" = /login
+expired_rows_gone() { [ "$(db "SELECT COUNT(*) FROM session WHERE last_seen < strftime('%s','now') - 30 * 86400")" = 0 ]; }
+expect "and its row is removed from the database" wait_until 10 expired_rows_gone
 
 # --- a second server on the same data directory
 "$here/capture.sh" serve-auth-second -- "$FUSENET" serve --config "$config" --listen 127.0.0.1:1

@@ -1,0 +1,938 @@
+//! The Queue page and the live stream behind it, through the real binary: the rows the page
+//! shows against what the SABnzbd API says of the same jobs, the actions of each row and of the
+//! whole queue, and what `/native/v1/events` sends and when.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::time::Duration;
+
+use fusenet_testserver::Faults;
+use support::json::Json;
+use support::sab::nzb;
+use support::serve::Req;
+use support::sse::{Event, Sse};
+use support::stack::{Make, Stack};
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password, stack};
+
+/// One row of the page, as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Row {
+    id: String,
+    name: String,
+    status: String,
+    category: String,
+    priority: String,
+    note: String,
+    html: String,
+}
+
+/// The text of the element with `data-f="key"` in `html`, as the page escaped it.
+fn field(html: &str, key: &str) -> String {
+    let marker = format!("data-f=\"{key}\">");
+    html.split(&marker)
+        .nth(1)
+        .map(|rest| rest.split('<').next().unwrap().to_owned())
+        .unwrap_or_default()
+}
+
+fn rows(page: &str) -> Vec<Row> {
+    page.split("<li class=\"job")
+        .skip(1)
+        .map(|chunk| {
+            let html = chunk.split("</li>").next().unwrap().to_owned();
+            let id = html
+                .split("id=\"job-")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_owned();
+            Row {
+                id,
+                name: field(&html, "name"),
+                status: field(&html, "status"),
+                category: field(&html, "category"),
+                priority: field(&html, "priority"),
+                note: field(&html, "note"),
+                html,
+            }
+        })
+        .collect()
+}
+
+/// The ids of the queue as the SABnzbd API lists them, in order.
+async fn api_order(stack: &Stack) -> Vec<String> {
+    let queue = stack.call("mode=queue").await;
+    queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("nzo_id").str().to_owned())
+        .collect()
+}
+
+async fn api_slot(stack: &Stack, id: &str) -> Option<Json> {
+    let queue = stack.call("mode=queue").await;
+    queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .find(|slot| slot.get("nzo_id").str() == id)
+        .cloned()
+}
+
+async fn add(stack: &Stack, name: &str, tag: &str) -> String {
+    stack.add_nzb(name, &nzb(tag, None), "").await
+}
+
+fn ids_in(html: &str) -> Vec<String> {
+    html.split("id=\"job-")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_page_lists_the_queue_in_the_order_of_the_api_with_its_state_as_escaped_text() {
+    let stack = stack("queue-page", true, "").await;
+    let first = add(&stack, "Alpha.S01E01", "alpha").await;
+    let hostile = add(&stack, HOSTILE, "hostile").await;
+    let third = add(&stack, "Gamma.S01E03", "gamma").await;
+    let _ = stack
+        .call(&format!("mode=queue&name=priority&value={third}&value2=1"))
+        .await;
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={hostile}"))
+        .await;
+    let visit = Visit::of(&stack).await;
+
+    let response = stack.serve.send(&visit.get("/queue")).await;
+    let html = response.text();
+    assert!(!html.contains("<img"), "a name is text, never an element");
+    assert!(html.contains(HOSTILE_ESCAPED), "{html}");
+    let page = rows(&html);
+    let order = api_order(&stack).await;
+    assert_eq!(
+        page.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        order.iter().map(String::as_str).collect::<Vec<_>>(),
+        "the page lists the jobs in the order the dispatcher runs them"
+    );
+    assert_eq!(page.len(), 3);
+    for row in &page {
+        let slot = api_slot(&stack, &row.id).await.unwrap();
+        assert_eq!(row.status, slot.get("status").str(), "{}", row.id);
+        assert_eq!(row.priority, slot.get("priority").str(), "{}", row.id);
+        assert_eq!(row.category, "tv");
+    }
+    let by_id = |id: &str| page.iter().find(|row| row.id == id).unwrap().clone();
+    assert_eq!(by_id(&first).name, "Alpha.S01E01");
+    assert_eq!(by_id(&hostile).name, HOSTILE_ESCAPED);
+    assert_eq!(by_id(&hostile).status, "Paused");
+    assert_eq!(by_id(&third).priority, "High");
+    assert!(
+        by_id(&first).note.contains("no news server"),
+        "a job that waits for a server says so: {:?}",
+        by_id(&first).note
+    );
+    for row in &page {
+        assert!(row.html.contains("<progress"), "{}", row.html);
+        assert!(row.html.contains("max=\"1000\""), "{}", row.html);
+    }
+    assert_eq!(field(&html, "speed"), "0 B/s");
+}
+
+#[tokio::test]
+async fn an_empty_queue_says_what_to_do() {
+    let stack = stack("queue-empty", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let html = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(rows(&html).is_empty());
+    assert!(html.contains("The queue is empty"), "{html}");
+}
+
+#[tokio::test]
+async fn each_action_of_a_row_changes_the_job_and_answers_with_what_the_page_should_show() {
+    let stack = stack("queue-actions", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let b = add(&stack, "Bravo", "bravo").await;
+    let c = add(&stack, "Charlie", "charlie").await;
+    let visit = Visit::of(&stack).await;
+    let post = |path: String| {
+        let request = visit.htmx(&stack, &path);
+        let serve = &stack.serve;
+        async move { serve.send(&request).await }
+    };
+
+    let paused = post(format!("/queue/{b}/pause")).await;
+    assert_eq!(paused.status, 200, "{}", paused.text());
+    let row = &rows(&paused.text())[0];
+    assert_eq!(
+        (row.id.as_str(), row.status.as_str()),
+        (b.as_str(), "Paused")
+    );
+    assert!(
+        paused.text().trim_start().starts_with("<li"),
+        "one row, to replace the old one"
+    );
+    assert_eq!(
+        api_slot(&stack, &b).await.unwrap().get("status").str(),
+        "Paused"
+    );
+    let resumed = post(format!("/queue/{b}/resume")).await;
+    assert_eq!(rows(&resumed.text())[0].status, "Queued");
+    assert_eq!(
+        api_slot(&stack, &b).await.unwrap().get("status").str(),
+        "Queued"
+    );
+
+    for (number, name) in [(2, "Force"), (1, "High"), (0, "Normal"), (-1, "Low")] {
+        let changed = post(format!("/queue/{c}/priority/{number}")).await;
+        assert_eq!(changed.status, 200, "{number}: {}", changed.text());
+        assert_eq!(rows(&changed.text())[0].priority, name);
+        assert_eq!(
+            api_slot(&stack, &c).await.unwrap().get("priority").str(),
+            name
+        );
+    }
+    assert_eq!(post(format!("/queue/{c}/priority/0")).await.status, 200);
+
+    assert_eq!(post(format!("/queue/{a}/move/last")).await.status, 200);
+    assert_eq!(api_order(&stack).await.last(), Some(&a));
+    assert_eq!(post(format!("/queue/{a}/move/first")).await.status, 200);
+    assert_eq!(api_order(&stack).await.first(), Some(&a));
+
+    let deleted = post(format!("/queue/{b}/delete")).await;
+    assert_eq!(deleted.status, 200);
+    assert!(deleted.body.is_empty(), "the row goes: {}", deleted.text());
+    assert!(api_slot(&stack, &b).await.is_none());
+    let again = post(format!("/queue/{b}/delete")).await;
+    assert_eq!(
+        (again.status, again.body.len()),
+        (200, 0),
+        "deleting twice is the same as once"
+    );
+    let with_files = post(format!("/queue/{c}/delete/files")).await;
+    assert_eq!((with_files.status, with_files.body.len()), (200, 0));
+    assert_eq!(api_order(&stack).await, std::slice::from_ref(&a));
+}
+
+#[tokio::test]
+async fn an_action_on_a_job_that_is_not_there_or_that_is_no_action_is_a_404_and_changes_nothing() {
+    let stack = stack("queue-actions-404", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let visit = Visit::of(&stack).await;
+    for path in [
+        "/queue/SABnzbd_nzo_zzzzzzzz/pause".to_owned(),
+        "/queue/SABnzbd_nzo_zzzzzzzz/resume".to_owned(),
+        "/queue/SABnzbd_nzo_zzzzzzzz/priority/1".to_owned(),
+        "/queue/SABnzbd_nzo_zzzzzzzz/move/first".to_owned(),
+        "/queue/not-an-id/pause".to_owned(),
+        format!("/queue/{a}/priority/9"),
+        format!("/queue/{a}/priority/high"),
+        format!("/queue/{a}/priority"),
+        format!("/queue/{a}/move/sideways"),
+        format!("/queue/{a}/explode"),
+        format!("/queue/{a}"),
+        "/queue/pause/0".to_owned(),
+        "/queue/pause/abc".to_owned(),
+        "/queue/pause/-5".to_owned(),
+        "/queue/add/x".to_owned(),
+    ] {
+        let response = stack.serve.send(&visit.htmx(&stack, &path)).await;
+        assert_eq!(response.status, 404, "{path}: {}", response.text());
+    }
+    assert_eq!(
+        api_slot(&stack, &a).await.unwrap().get("status").str(),
+        "Queued"
+    );
+    // A GET never acts.
+    for path in [format!("/queue/{a}/pause"), format!("/queue/{a}/delete")] {
+        let response = stack.serve.send(&visit.get(&path)).await;
+        assert_eq!(response.status, 404, "{path}");
+    }
+    assert!(api_slot(&stack, &a).await.is_some());
+}
+
+#[tokio::test]
+async fn the_whole_queue_pauses_resumes_and_pauses_for_a_time() {
+    let stack = stack("queue-pause-all", true, "").await;
+    let _ = add(&stack, "Alpha", "alpha").await;
+    let visit = Visit::of(&stack).await;
+    let paused_state = |json: Json| json.get("queue").get("paused").bool();
+
+    let paused = stack.serve.send(&visit.htmx(&stack, "/queue/pause")).await;
+    assert_eq!(paused.status, 200, "{}", paused.text());
+    let html = paused.text();
+    assert!(html.contains("id=\"queue-controls\""), "{html}");
+    assert!(
+        html.contains("Resume"),
+        "a paused queue offers to resume: {html}"
+    );
+    assert!(paused_state(stack.call("mode=queue").await));
+
+    let resumed = stack.serve.send(&visit.htmx(&stack, "/queue/resume")).await;
+    assert!(resumed.text().contains("Pause"), "{}", resumed.text());
+    assert!(!paused_state(stack.call("mode=queue").await));
+
+    let timed = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/pause/15"))
+        .await;
+    assert_eq!(timed.status, 200);
+    assert!(timed.text().contains("15 minutes"), "{}", timed.text());
+    let queue = stack.call("mode=queue").await;
+    assert!(paused_state(queue.clone()));
+    assert_ne!(queue.get("queue").get("pause_int").str(), "0", "{queue:?}");
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(
+        page.contains("Resume"),
+        "the page shows the pause that was asked for"
+    );
+}
+
+#[tokio::test]
+async fn a_post_that_is_not_htmx_goes_back_to_the_queue_and_one_without_a_way_in_does_not_act() {
+    let stack = stack("queue-plain", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let visit = Visit::of(&stack).await;
+    let origin = format!("http://{}", stack.serve.addr);
+    let plain = Req::post(&format!("/queue/{a}/pause"))
+        .cookie(&visit.session)
+        .header("Origin", &origin)
+        .form(&[("csrf", &visit.token)]);
+    let response = stack.serve.send(&plain).await;
+    assert_eq!(response.status, 303);
+    assert_eq!(response.header("location"), Some("/queue"));
+    assert_eq!(
+        api_slot(&stack, &a).await.unwrap().get("status").str(),
+        "Paused"
+    );
+
+    let paths = [
+        format!("/queue/{a}/resume"),
+        format!("/queue/{a}/delete"),
+        "/queue/resume".to_owned(),
+        "/queue/pause".to_owned(),
+    ];
+    for path in &paths {
+        // No token.
+        let bare = Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", &origin)
+            .header("HX-Request", "true");
+        assert_eq!(stack.serve.send(&bare).await.status, 403, "{path}");
+        // A token of another visit.
+        let other = Visit::another(&stack, "/history").await;
+        let wrong = Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", &origin)
+            .header("X-CSRF-Token", &other.token)
+            .header("HX-Request", "true");
+        assert_eq!(stack.serve.send(&wrong).await.status, 403, "{path}");
+        // The token, from another site.
+        let foreign = Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", "http://evil.example.com")
+            .header("X-CSRF-Token", &visit.token)
+            .header("HX-Request", "true");
+        assert_eq!(stack.serve.send(&foreign).await.status, 403, "{path}");
+        // No session: htmx is sent to the login, a form is redirected there.
+        let signed_out = Req::post(path)
+            .header("Origin", &origin)
+            .header("HX-Request", "true");
+        let response = stack.serve.send(&signed_out).await;
+        assert_eq!(response.status, 401, "{path}");
+        assert_eq!(response.header("hx-redirect"), Some("/login"), "{path}");
+        let form = Req::post(path)
+            .header("Origin", &origin)
+            .form(&[("csrf", &visit.token)]);
+        let response = stack.serve.send(&form).await;
+        assert_eq!(
+            (response.status, response.header("location")),
+            (303, Some("/login")),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        api_slot(&stack, &a).await.unwrap().get("status").str(),
+        "Paused",
+        "nothing of that acted"
+    );
+}
+
+fn json_of(event: &Event) -> Json {
+    Json::parse(&event.data)
+}
+
+fn within() -> Duration {
+    Duration::from_secs(4)
+}
+
+async fn stream(stack: &Stack, visit: &Visit) -> Sse {
+    let sse = Sse::open(&stack.serve, &visit.get("/native/v1/events")).await;
+    assert_eq!(sse.status, 200);
+    sse
+}
+
+#[tokio::test]
+async fn the_stream_needs_a_session_or_the_full_key_and_says_what_it_is() {
+    let stack = stack("events-auth", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let none = stack.serve.send(&Req::get("/native/v1/events")).await;
+    assert_eq!(none.status, 401);
+    assert_eq!(none.header("content-type"), Some("application/json"));
+    let feed = stack
+        .serve
+        .send(&Req::get("/native/v1/events").header("X-Api-Key", &stack.serve.key("feed_key")))
+        .await;
+    assert_eq!(feed.status, 401, "the feed key opens feeds, not the UI");
+    let bad_cookie = stack
+        .serve
+        .send(&Req::get("/native/v1/events").cookie(&"0".repeat(64)))
+        .await;
+    assert_eq!(bad_cookie.status, 401);
+    let foreign = Sse::open(
+        &stack.serve,
+        &visit.get("/native/v1/events").host("evil.example.com"),
+    )
+    .await;
+    assert_eq!(
+        foreign.status, 200,
+        "with a password set, the Host is not checked"
+    );
+
+    for request in [
+        visit.get("/native/v1/events"),
+        Req::get("/native/v1/events").header("X-Api-Key", &stack.key()),
+        Req::get(&format!("/native/v1/events?apikey={}", stack.key())),
+    ] {
+        let sse = Sse::open(&stack.serve, &request).await;
+        assert_eq!(sse.status, 200);
+        assert_eq!(
+            sse.header("content-type"),
+            Some("text/event-stream; charset=utf-8")
+        );
+        assert_eq!(sse.header("cache-control"), Some("no-store"));
+        assert_eq!(sse.header("x-accel-buffering"), Some("no"));
+        assert_eq!(sse.header("x-content-type-options"), Some("nosniff"));
+    }
+    let post = stack
+        .serve
+        .send(&visit.htmx(&stack, "/native/v1/events"))
+        .await;
+    assert_eq!(post.status, 405, "{}", post.text());
+}
+
+#[tokio::test]
+async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
+    let stack = stack("events-deltas", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let b = add(&stack, "Bravo", "bravo").await;
+    let c = add(&stack, "Charlie", "charlie").await;
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+
+    // The snapshot: the list, the controls and the numbers.
+    let list = sse.event_named("queue", within()).await.expect("the list");
+    assert!(
+        list.data
+            .starts_with("<ol id=\"queue\" hx-swap-oob=\"innerHTML\">"),
+        "{}",
+        list.data
+    );
+    assert_eq!(ids_in(&list.data), [a.clone(), b.clone(), c.clone()]);
+    let controls = sse
+        .event_named("controls", within())
+        .await
+        .expect("the controls");
+    assert!(
+        controls.data.contains("id=\"queue-controls\""),
+        "{}",
+        controls.data
+    );
+    assert!(
+        controls.data.contains("hx-swap-oob=\"true\""),
+        "{}",
+        controls.data
+    );
+    let numbers = sse
+        .event_named("numbers", within())
+        .await
+        .expect("the numbers");
+    let numbers = json_of(&numbers);
+    for key in ["speed", "left", "size_left", "free"] {
+        assert!(!numbers.get(key).str().is_empty(), "{key}: {numbers:?}");
+    }
+    assert!(numbers.get("rows").arr().is_empty(), "no job runs");
+
+    // Nothing changed: nothing but a keep-alive may come.
+    let quiet = sse.events_for(Duration::from_millis(2500)).await;
+    assert_eq!(quiet, [], "an idle queue sends no event");
+
+    // One row changes: that row is replaced and nothing else is sent.
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={b}"))
+        .await;
+    let replaced = sse
+        .event_named("queue", within())
+        .await
+        .expect("a replaced row");
+    assert_eq!(
+        ids_in(&replaced.data),
+        std::slice::from_ref(&b),
+        "{}",
+        replaced.data
+    );
+    assert!(
+        replaced.data.starts_with("<li class=\"job")
+            && replaced.data.contains("hx-swap-oob=\"true\""),
+        "{}",
+        replaced.data
+    );
+    assert!(replaced.data.contains("Paused"));
+
+    // A job is added at the end: it is appended, and the list is not sent again.
+    let d = add(&stack, "Delta", "delta").await;
+    let appended = sse
+        .event_named("queue", within())
+        .await
+        .expect("an appended row");
+    assert!(
+        appended.data.contains("hx-swap-oob=\"beforeend:#queue\""),
+        "{}",
+        appended.data
+    );
+    assert_eq!(ids_in(&appended.data), std::slice::from_ref(&d));
+    assert!(!appended.data.contains("innerHTML"));
+
+    // A job is deleted: the ids that left are a message of their own, which the script acts on and
+    // which does nothing for a row that is already gone (an htmx delete of a missing row is an error
+    // in the console, and the page's own Delete has taken the row away by then).
+    let _ = stack
+        .call(&format!("mode=queue&name=delete&value={a}"))
+        .await;
+    let removed = sse
+        .event_named("gone", within())
+        .await
+        .expect("the ids that left");
+    assert_eq!(json_of(&removed).arr().len(), 1, "{removed:?}");
+    assert_eq!(json_of(&removed).arr()[0].str(), a);
+    assert!(
+        !removed.data.contains("<"),
+        "ids are not markup: {removed:?}"
+    );
+
+    // A job moves up in the order: its row is sent as it is now, and a placement says where it
+    // goes. The list is not sent again.
+    let _ = stack
+        .call(&format!("mode=queue&name=priority&value={d}&value2=2"))
+        .await;
+    let replaced = sse
+        .event_named("queue", within())
+        .await
+        .expect("the moved row");
+    assert_eq!(ids_in(&replaced.data), std::slice::from_ref(&d));
+    assert!(!replaced.data.contains("innerHTML"), "{}", replaced.data);
+    let placed = sse
+        .event_named("place", within())
+        .await
+        .expect("a placement");
+    assert_eq!(
+        json_of(&placed),
+        Json::parse(&format!("[[\"{d}\", null]]")),
+        "{placed:?}"
+    );
+    assert_eq!(api_order(&stack).await[0], d);
+}
+
+/// Applies the placements of a `place` event to the order a page has, as `app.js` does.
+fn place(order: &mut Vec<String>, placed: &Json) {
+    for step in placed.arr() {
+        let id = step.arr()[0].str().to_owned();
+        let at = order.iter().position(|known| *known == id).unwrap();
+        order.remove(at);
+        let to = match &step.arr()[1] {
+            Json::Null => 0,
+            after => order.iter().position(|known| known == after.str()).unwrap() + 1,
+        };
+        order.insert(to, id);
+    }
+}
+
+/// What a page that keeps up with the stream holds, from the events of one change: the rows it was
+/// sent, put at the end when they are new, and then placed.
+async fn follow(sse: &mut Sse, order: &mut Vec<String>, what: &str) {
+    let events = sse.events_for(Duration::from_millis(2500)).await;
+    for event in events.iter().filter(|event| event.name == "queue") {
+        assert!(
+            !event.data.contains("innerHTML"),
+            "{what}: the list is not sent again: {}",
+            event.data
+        );
+        if let Some((_, appended)) = event.data.split_once("beforeend:#queue") {
+            order.extend(ids_in(appended));
+        }
+    }
+    for event in events.iter().filter(|event| event.name == "gone") {
+        order.retain(|id| !json_of(event).arr().iter().any(|gone| gone.str() == id));
+    }
+    for event in events.iter().filter(|event| event.name == "place") {
+        place(order, &json_of(event));
+    }
+}
+
+#[tokio::test]
+async fn a_change_of_order_in_a_long_queue_sends_the_rows_that_moved_and_where_they_go() {
+    let stack = stack("events-place", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..30 {
+        ids.push(add(&stack, &format!("Job.{n:02}"), &format!("j{n}")).await);
+    }
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    sse.event_named("numbers", within())
+        .await
+        .expect("the snapshot");
+    let mut order = api_order(&stack).await;
+    assert_eq!(order, ids);
+
+    // A priority change moves one row to the top: one row of markup and one placement.
+    let _ = stack
+        .call(&format!(
+            "mode=queue&name=priority&value={}&value2=2",
+            ids[20]
+        ))
+        .await;
+    let queue = sse.event_named("queue", within()).await.expect("the row");
+    assert_eq!(ids_in(&queue.data), [ids[20].clone()], "{}", queue.data);
+    assert!(!queue.data.contains("innerHTML"), "{}", queue.data);
+    let placed = sse.event_named("place", within()).await.expect("the place");
+    assert_eq!(
+        json_of(&placed),
+        Json::parse(&format!("[[\"{}\", null]]", ids[20])),
+        "{placed:?}"
+    );
+    place(&mut order, &json_of(&placed));
+    assert_eq!(order, api_order(&stack).await);
+
+    // Move to the bottom, through the button of the page: the placement names the row it follows.
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{}/move/last", ids[3])))
+        .await;
+    assert_eq!(moved.status, 200, "{}", moved.text());
+    let placed = sse.event_named("place", within()).await.expect("the place");
+    assert_eq!(
+        json_of(&placed),
+        Json::parse(&format!("[[\"{}\", \"{}\"]]", ids[3], ids[29])),
+        "{placed:?}"
+    );
+    place(&mut order, &json_of(&placed));
+    assert_eq!(order, api_order(&stack).await);
+
+    // A job that joins in the middle is appended with the others and placed: a job of High
+    // priority goes after the Force one and before every job of Normal priority.
+    let high = stack
+        .add_nzb("High.One", &nzb("high", None), "&priority=1")
+        .await;
+    follow(&mut sse, &mut order, "a job joins at the top").await;
+    assert_eq!(order, api_order(&stack).await);
+    assert_eq!(order[1], high);
+
+    // Three rows change place in one second: still no list, and the page ends in the API's order.
+    for (id, priority) in [(&ids[10], 2), (&ids[11], 1), (&ids[12], -1)] {
+        let _ = stack
+            .call(&format!(
+                "mode=queue&name=priority&value={id}&value2={priority}"
+            ))
+            .await;
+    }
+    follow(&mut sse, &mut order, "three rows change place").await;
+    assert_eq!(order, api_order(&stack).await);
+
+    // A row that left in the same change as another moved is not a placement to follow.
+    let _ = stack
+        .call(&format!("mode=queue&name=delete&value={}", ids[5]))
+        .await;
+    let _ = stack
+        .call(&format!(
+            "mode=queue&name=priority&value={}&value2=2",
+            ids[6]
+        ))
+        .await;
+    follow(&mut sse, &mut order, "a delete and a move").await;
+    assert_eq!(order, api_order(&stack).await);
+}
+
+#[tokio::test]
+async fn a_stream_whose_page_has_the_list_is_sent_the_numbers_and_not_the_list_again() {
+    let stack = stack("events-rev", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let b = add(&stack, "Bravo", "bravo").await;
+    let visit = Visit::of(&stack).await;
+    let html = stack.serve.send(&visit.get("/queue")).await.text();
+    let rev = html
+        .split("events?rev=")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(rev.len(), 16, "{rev}");
+    assert!(rev.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    // The page's list is the queue's: the stream starts with the numbers of every row.
+    let mut sse = Sse::open(
+        &stack.serve,
+        &visit.get(&format!("/native/v1/events?rev={rev}")),
+    )
+    .await;
+    let first = sse.event(within()).await.unwrap();
+    assert_eq!(first.name, "numbers", "{first:?}");
+    let numbers = json_of(&first);
+    let rows: Vec<&str> = numbers
+        .get("rows")
+        .arr()
+        .iter()
+        .map(|row| row.arr()[0].str())
+        .collect();
+    assert_eq!(rows, [a.as_str(), b.as_str()]);
+    assert_eq!(
+        sse.events_for(Duration::from_millis(1500)).await,
+        [],
+        "no list and no controls"
+    );
+
+    // A change after the page was rendered makes the rev stale, and the stream sends it all.
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={a}"))
+        .await;
+    let mut stale = Sse::open(
+        &stack.serve,
+        &visit.get(&format!("/native/v1/events?rev={rev}")),
+    )
+    .await;
+    let list = stale.event(within()).await.unwrap();
+    assert_eq!(list.name, "queue", "the page is out of date: {list:?}");
+    assert!(list.data.contains("Paused"));
+    for wrong in ["", "zz", "0", "ffffffffffffffffffff"] {
+        let mut sse = Sse::open(
+            &stack.serve,
+            &visit.get(&format!("/native/v1/events?rev={wrong}")),
+        )
+        .await;
+        assert_eq!(
+            sse.event(within()).await.unwrap().name,
+            "queue",
+            "{wrong:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_controls_are_sent_again_only_when_the_pause_or_the_holds_change() {
+    let stack = stack("events-controls", true, "").await;
+    let _ = add(&stack, "Alpha", "alpha").await;
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    let first = sse.event_named("controls", within()).await.unwrap();
+    assert!(
+        first.data.contains("no news server"),
+        "a queue that waits for a server says so"
+    );
+    let _ = sse.event_named("numbers", within()).await.unwrap();
+    assert_eq!(
+        sse.events_for(Duration::from_millis(2200)).await,
+        [],
+        "the pause and the holds did not change"
+    );
+    let _ = stack.call("mode=pause").await;
+    let paused = sse
+        .event_named("controls", within())
+        .await
+        .expect("the pause");
+    assert!(paused.data.contains("Resume"), "{}", paused.data);
+    let _ = stack.call("mode=resume").await;
+    let resumed = sse
+        .event_named("controls", within())
+        .await
+        .expect("the resume");
+    assert!(!resumed.data.contains("Resume"), "{}", resumed.data);
+}
+
+#[tokio::test]
+async fn hostile_names_in_the_stream_are_escaped_like_those_of_the_page() {
+    let stack = stack("events-hostile", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    let _ = sse.event_named("queue", within()).await;
+    let id = add(&stack, HOSTILE, "hostile").await;
+    let appended = sse.event_named("queue", within()).await.unwrap();
+    assert_eq!(ids_in(&appended.data), std::slice::from_ref(&id));
+    assert!(!appended.data.contains("<img"), "{}", appended.data);
+    assert!(appended.data.contains(HOSTILE_ESCAPED), "{}", appended.data);
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={id}"))
+        .await;
+    let replaced = sse.event_named("queue", within()).await.unwrap();
+    assert!(!replaced.data.contains("<img"), "{}", replaced.data);
+    assert!(replaced.data.contains(HOSTILE_ESCAPED));
+    // The numbers carry no name.
+    let numbers = sse.event_named("numbers", Duration::from_millis(100)).await;
+    assert!(numbers.is_none_or(|event| !event.data.contains("img")));
+}
+
+#[tokio::test]
+async fn changes_within_a_second_are_one_message_and_a_stream_sends_at_most_one_a_second() {
+    let stack = stack("events-coalesce", true, "").await;
+    let a = add(&stack, "Alpha", "alpha").await;
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    let _ = sse.events_for(Duration::from_millis(1500)).await;
+    for _ in 0..6 {
+        let _ = stack
+            .call(&format!("mode=queue&name=pause&value={a}"))
+            .await;
+        let _ = stack
+            .call(&format!("mode=queue&name=resume&value={a}"))
+            .await;
+    }
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={a}"))
+        .await;
+    let events = sse.events_for(Duration::from_millis(3200)).await;
+    let queue: Vec<&Event> = events
+        .iter()
+        .filter(|event| event.name == "queue")
+        .collect();
+    assert!(
+        (1..=2).contains(&queue.len()),
+        "thirteen changes are one or two frames: {events:?}"
+    );
+    assert!(
+        queue.last().unwrap().data.contains("Paused"),
+        "what was sent last is how the job ended"
+    );
+}
+
+#[tokio::test]
+async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_markup() {
+    let stack = Stack::start(
+        "events-progress",
+        Make {
+            files: vec![("a.bin", 1_000_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Alpha").await;
+    let visit = Visit::of(&stack).await;
+    stack
+        .until(&id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    let mut sse = stream(&stack, &visit).await;
+    let _ = sse.event_named("queue", within()).await.expect("the list");
+    let mut seen = Vec::new();
+    let started = std::time::Instant::now();
+    while seen.len() < 3 && started.elapsed() < Duration::from_secs(10) {
+        let Some(event) = sse.event(Duration::from_secs(3)).await else {
+            continue;
+        };
+        if event.name != "numbers" {
+            continue;
+        }
+        let numbers = json_of(&event);
+        let rows = numbers.get("rows").arr().to_vec();
+        if let Some(row) = rows.iter().find(|row| row.arr()[0].str() == id) {
+            let row = row.arr();
+            seen.push((
+                row[1].num() as i64,
+                row[2].str().to_owned(),
+                row[3].str().to_owned(),
+                row[4].str().to_owned(),
+                row[5].str().to_owned(),
+                numbers.get("speed").str().to_owned(),
+            ));
+        }
+    }
+    assert!(
+        seen.len() >= 3,
+        "a number a second for a running job: {seen:?}"
+    );
+    for pair in seen.windows(2) {
+        assert!(pair[1].0 >= pair[0].0, "progress never goes back: {seen:?}");
+    }
+    assert!(seen.last().unwrap().0 > seen[0].0, "and it moves: {seen:?}");
+    let (permille, percent, done, speed, eta, total_speed) = &seen[2];
+    assert!(*permille > 0 && percent.ends_with('%'), "{seen:?}");
+    assert!(
+        done.contains('B') && speed.ends_with("/s") && !eta.is_empty(),
+        "{seen:?}"
+    );
+    assert!(
+        total_speed.ends_with("/s") && total_speed != "0 B/s",
+        "{seen:?}"
+    );
+    // Pausing the running job through the UI suspends it and the stream says so.
+    let paused = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{id}/pause")))
+        .await;
+    assert_eq!(paused.status, 200, "{}", paused.text());
+    let replaced = sse
+        .event_named("queue", Duration::from_secs(6))
+        .await
+        .expect("the row");
+    assert!(replaced.data.contains("Paused"), "{}", replaced.data);
+}
+
+#[tokio::test]
+async fn log_out_everywhere_ends_the_streams_of_the_sessions_it_ended_and_not_a_key_streams() {
+    let stack = stack("events-logout", true, "").await;
+    let (watching, acting) = (Visit::of(&stack).await, Visit::of(&stack).await);
+    let mut by_session = stream(&stack, &watching).await;
+    let mut by_key = Sse::open(
+        &stack.serve,
+        &Req::get("/native/v1/events").header("X-Api-Key", &stack.key()),
+    )
+    .await;
+    let _ = by_session.event_named("queue", within()).await.unwrap();
+    let _ = by_key.event_named("queue", within()).await.unwrap();
+    let done = stack
+        .serve
+        .send(
+            &Req::post("/logout/everywhere")
+                .cookie(&acting.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[("csrf", &acting.token)]),
+        )
+        .await;
+    assert_eq!(done.status, 303);
+    assert!(
+        by_session.ends_within(Duration::from_secs(12)).await,
+        "the stream of an ended session ends"
+    );
+    assert!(
+        !by_key.ends_within(Duration::from_millis(500)).await,
+        "a call by key has no session to end"
+    );
+    let reconnect = stack
+        .serve
+        .send(&Req::get("/native/v1/events").cookie(&watching.session))
+        .await;
+    assert_eq!(reconnect.status, 401, "and it cannot come back");
+}

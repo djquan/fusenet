@@ -8,15 +8,17 @@ use serde_json::json;
 use super::ctx::{Ctx, Entry};
 use super::key::{KeyLevel, Presented};
 use super::reply;
+use super::ui::events;
 use crate::app::AppState;
 
-pub async fn handle(ctx: Ctx) -> Response<Body> {
+pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     let by_key = ctx.request.presented == Presented::Key(KeyLevel::Full);
+    let mut entry = Entry::Nobody;
     if !by_key {
         if let Some(refused) = ctx.refuse_host() {
             return refused;
         }
-        let entry = ctx.entry().await;
+        entry = ctx.entry().await;
         if !entry.is_somebody() {
             ctx.app.refused(
                 ctx.client.ip,
@@ -24,17 +26,26 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
             );
             return reply::json(StatusCode::UNAUTHORIZED, &json!({"error": "unauthorized"}));
         }
-        if ctx.is_post() && !matches!(entry, Entry::Nobody) && !ctx.same_origin() {
-            return Ctx::refuse_origin();
+        if ctx.is_post()
+            && let Err(refused) = ctx.guarded_post(&entry).await
+        {
+            return refused;
         }
     }
     match (ctx.request.path(), ctx.is_post()) {
+        ("/native/v1/events", false) => {
+            let gate = events::Gate::of(&ctx, &entry);
+            let feed = events::Feed::of(&ctx.request.params);
+            events::stream(ctx.app.clone(), ctx.prefix().to_owned(), gate, feed).await
+        }
         ("/native/v1/reload", true) => reload(&ctx.app).await,
         ("/native/v1/status", false) => status(&ctx),
-        ("/native/v1/reload", false) | ("/native/v1/status", true) => reply::json(
-            StatusCode::METHOD_NOT_ALLOWED,
-            &json!({"error": "method not allowed"}),
-        ),
+        ("/native/v1/reload", false) | ("/native/v1/status" | "/native/v1/events", true) => {
+            reply::json(
+                StatusCode::METHOD_NOT_ALLOWED,
+                &json!({"error": "method not allowed"}),
+            )
+        }
         _ => reply::json(StatusCode::NOT_FOUND, &json!({"error": "not found"})),
     }
 }

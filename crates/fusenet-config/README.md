@@ -17,6 +17,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | `ConfigFile::edit(\|doc\| ..)` | Changes the file through a `toml_edit` document. The result goes through `Settings::parse` before anything is written |
 | `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the three keys fusenet generates |
 | `ConfigFile::create(path, env, text)` | Makes a missing file for a first run, with mode 0600 in a 0700 directory |
+| `ConfigFile::check_unchanged()` | Whether the file is still what was read: `WriteError::Changed` if someone changed it since, the refusal every edit would give, and nothing written |
 | `ConfigFile::reload()` | Reads both files again. Until then a file that changed on disk refuses every write |
 | `generate_key()` | 32 hexadecimal characters from the system's random source |
 | `parse_rate`, `parse_size`, `parse_duration` | `50MB/s`, `10GB`, `15s` |

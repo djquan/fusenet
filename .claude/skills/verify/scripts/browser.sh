@@ -1,0 +1,48 @@
+# Sourced by the journeys that drive a browser (serve-ui). A headless Chrome, spoken to over the
+# DevTools protocol by crates/fusenet-cli/tests/browser/drive.mjs: the same driver as the tests of
+# the UI, one JSON command a line on its stdin and one JSON answer a line on its stdout. Nothing is
+# installed: it needs Chrome (google-chrome, chromium) and Node 22 or later, whose WebSocket it uses.
+
+# browser_start WIDTH HEIGHT SCHEME: starts the browser. Fails, saying why on stderr, when there is
+# no Chrome or no Node 22 to start. SCHEME is light or dark.
+browser_start() {
+  local chrome node version port
+  chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser) \
+    || { echo "no Chrome on the PATH" >&2; return 1; }
+  node=$(command -v node) || { echo "no node on the PATH" >&2; return 1; }
+  version=$("$node" --version | sed 's/^v\([0-9]*\).*/\1/')
+  [ "${version:-0}" -ge 22 ] || { echo "node $version is older than 22, which has no WebSocket" >&2; return 1; }
+  port=$(free_port) || return 1
+  coproc DRIVER {
+    "$node" "$ROOT/crates/fusenet-cli/tests/browser/drive.mjs" \
+      "$(jq -nc --arg chrome "$chrome" --argjson port "$port" --argjson w "$1" --argjson h "$2" --arg scheme "$3" \
+        '{chrome: $chrome, port: $port, width: $w, height: $h, scheme: $scheme}')" 2> "$RUN/evidence/browser.err"
+  }
+  local ready
+  read -r -t 60 ready <&"${DRIVER[0]}" || { echo "the browser did not start: $(cat "$RUN/evidence/browser.err")" >&2; return 1; }
+  BROWSER_VERSION=$(jq -r .value <<< "$ready")
+}
+
+# b JSON: runs one command of the driver and prints its value. Fails, with the driver's error on
+# stderr, when the command did.
+b() {
+  local reply
+  printf '%s\n' "$1" >&"${DRIVER[1]}"
+  read -r -t 130 reply <&"${DRIVER[0]}" || { echo "the browser did not answer: $1" >&2; return 1; }
+  jq -r 'if .ok then (.value | if type == "string" then . else tojson end) else (.error | halt_error(1)) end' <<< "$reply"
+}
+
+b_goto() { b "$(jq -nc --arg url "$1" '{cmd: "goto", url: $url}')"; }
+b_eval() { b "$(jq -nc --arg expr "$1" '{cmd: "eval", expr: $expr}')"; }
+b_click() { b "$(jq -nc --arg selector "$1" '{cmd: "click", selector: $selector}')"; }
+b_wait() { b "$(jq -nc --arg expr "$1" --argjson seconds "${2:-10}" '{cmd: "waitFor", expr: $expr, timeoutMs: ($seconds * 1000)}')"; }
+b_shot() { b "$(jq -nc --arg path "$1" '{cmd: "screenshot", path: $path}')"; }
+b_scheme() { b "$(jq -nc --arg value "$1" '{cmd: "scheme", value: $value}')"; }
+b_viewport() { b "$(jq -nc --argjson w "$1" --argjson h "$2" --argjson mobile "${3:-false}" '{cmd: "viewport", width: $w, height: $h, mobile: $mobile}')"; }
+b_problems() { b '{"cmd": "problems"}'; }
+
+# browser_stop: tells the driver to quit, which closes Chrome.
+browser_stop() {
+  printf '%s\n' '{"cmd": "quit"}' >&"${DRIVER[1]}" 2> /dev/null
+  wait "$DRIVER_PID" 2> /dev/null
+}

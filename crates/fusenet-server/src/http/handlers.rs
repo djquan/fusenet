@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
 use super::sab::{self, Plan, StatusInput};
-use super::{api, login, metrics, native, newznab, prowlarr, reply, search, setup};
+use super::{api, login, metrics, native, newznab, prowlarr, reply, search, setup, ui};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -23,7 +23,7 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Setup => setup::handle(ctx).await,
         Route::Login => login::login(ctx).await,
         Route::Logout => login::logout(ctx).await,
-        Route::Ui => login::ui(ctx).await,
+        Route::Ui => ui::handle(ctx).await,
         Route::Native => native::handle(ctx).await,
         Route::ProwlarrMeta => meta(&ctx),
         Route::Metrics => metrics(ctx).await,
@@ -31,7 +31,7 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
         Route::AggregateViaApi | Route::Aggregate => newznab::aggregate(ctx).await,
-        Route::Static => reply::text(StatusCode::NOT_FOUND, "not found"),
+        Route::Static => ui::assets::serve(&ctx),
     }
 }
 
