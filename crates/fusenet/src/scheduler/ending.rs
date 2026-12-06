@@ -3,16 +3,22 @@
 use super::*;
 
 impl Scheduler {
-    /// The download is done: verify, repair and unpack what it brought, publish the results, and
-    /// say goodbye.
+    /// The download is done: say goodbye to the servers, leave the download gate, and verify,
+    /// repair and unpack what it brought once the post gate lets the job in, then publish the
+    /// results.
     pub(super) async fn complete(mut self) -> Result<JobReport, JobError> {
         self.first_pass = false;
+        // The next job downloads while this one post-processes.
+        self.close_connections(true).await;
+        self.seat = None;
+        if let Err(stop) = self.take_post_gate().await {
+            return self.stop(stop).await;
+        }
         let done = match self.post_process().await {
             Ok(done) => done,
             Err(stop) => return self.stop(stop).await,
         };
-        let downloaded = self.started.elapsed();
-        self.close_connections(true).await;
+        let downloaded = self.started.elapsed().saturating_sub(self.waited);
         self.close_writers().await;
         self.journal.close().await;
         if self.cancel_requested {

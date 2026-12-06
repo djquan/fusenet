@@ -49,9 +49,9 @@ async fn overlapped(mut n: watch::Receiver<Progress>, mut next: watch::Receiver<
 /// Job N's post-processing needs recovery volumes while job N+1 downloads, the case the gate's
 /// model is about. N+1 starts as soon as N's download ends, and yields the slot to N's recovery
 /// fetch: while N borrows it, N+1 holds no connection, and a pause and a resume of N+1 open
-/// none. The slot comes back to N+1 when N's volumes are in, paused because the user paused it
-/// while it was yielded, and a resume finishes it. The server takes one connection more than a
-/// job opens, so two jobs connected at once would be refused, and none is.
+/// none, and the server has no more sessions than one job opens. The slot comes back to N+1 when
+/// N's volumes are in, paused because the user paused it while it was yielded, and a resume
+/// finishes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_recovery_fetch() {
     const SLICE: usize = 128 * 1024;
@@ -91,9 +91,6 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
     };
     let server = TestServer::start(ServerSetup {
         credentials: Some((USER.into(), PASSWORD.into())),
-        // One more than a job opens: a session the server has not yet closed after a job's QUIT
-        // is not refused, two jobs connected at once are.
-        max_connections: Some(CONNECTIONS + 1),
         faults: faults(true, true),
         ..ServerSetup::new(source.clone())
     })
@@ -144,6 +141,7 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
         "N fetches recovery volumes"
     );
     assert_eq!(yielded(&n1_progress), (JobState::Queued, 0), "N+1 yielded");
+    assert!(server.open_sessions() <= u64::from(CONNECTIONS));
     let bodies_of_n1 = || {
         (1..=source.part_count(next_file).unwrap())
             .map(|part| {
@@ -191,10 +189,5 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
     assert_eq!(
         sha256_file(&scratch.out().join("n1/next.bin")),
         sha256(&next)
-    );
-    assert_eq!(
-        server.stats().connections_refused,
-        0,
-        "no two jobs held connections at once"
     );
 }

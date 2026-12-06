@@ -257,6 +257,13 @@ impl ServerState {
         }
     }
 
+    /// The job closed every connection and starts `target` new ones, none of them parked.
+    pub(crate) fn reset_connections(&mut self) {
+        self.idle_linked.clear();
+        self.idle_unlinked.clear();
+        self.active = self.target;
+    }
+
     /// A connection of the server has nothing to do. `linked` says whether it still holds a
     /// socket, which makes it the first to be given work.
     pub(crate) fn make_idle(&mut self, conn: ConnId, linked: bool) {

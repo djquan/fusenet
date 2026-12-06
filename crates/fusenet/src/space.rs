@@ -4,17 +4,26 @@
 //! percent more than the file it decodes to, and the surplus is the room the journal and a few
 //! PAR2 recovery blocks fetched later need. The check refuses only what cannot fit; it never
 //! reserves for everything that might be needed.
+//!
+//! The engine post-processes one job while it downloads the next, so two jobs write at once.
+//! Each job that has not ended keeps a promise of the room it was measured against, less what it
+//! has written since ([`SpaceReservations`]), and a job is measured against the free space less
+//! every promise.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::SubmitError;
 use crate::fsutil::hard_links_work;
+use crate::ids::JobId;
 use crate::options::PostProcess;
 use crate::plan::Plan;
 use crate::resume::Resume;
 
 /// What a job needs from the disks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Demand {
     /// On the work directory's filesystem: what is still to download, and for a job that
     /// unpacks, the archives' size again, because the volumes stay until the unpacked files are
@@ -56,6 +65,22 @@ pub(crate) struct Shortfall {
 }
 
 impl Demand {
+    fn plus(self, other: Demand) -> Demand {
+        Demand {
+            work: self.work.saturating_add(other.work),
+            output: self.output.saturating_add(other.output),
+        }
+    }
+
+    /// What is left of the demand once `written` bytes of the download are on the work disk.
+    /// The output's copy is made when the job publishes, so it stays.
+    fn less_written(self, written: u64) -> Demand {
+        Demand {
+            work: self.work.saturating_sub(written),
+            output: self.output,
+        }
+    }
+
     /// What `plan` needs, less the segments `resume` already has on disk.
     pub(crate) fn of(plan: &Plan, resume: &Resume, post_process: PostProcess) -> Self {
         let held = resume
@@ -199,7 +224,7 @@ impl Device {
 
 /// Refuses the job when a filesystem it needs has less free than `demand`. `scratch` is as for
 /// [`measure`].
-pub(crate) fn ensure_room(
+fn ensure_room(
     demand: Demand,
     work_dir: &Path,
     output_dir: &Path,
@@ -219,6 +244,83 @@ pub(crate) fn ensure_room(
             needed,
             available,
         }),
+    }
+}
+
+/// The room promised to every job of an engine that has not ended.
+#[derive(Default)]
+pub(crate) struct SpaceReservations {
+    promises: Mutex<HashMap<JobId, Promise>>,
+}
+
+struct Promise {
+    demand: Demand,
+    written: Arc<AtomicU64>,
+}
+
+impl SpaceReservations {
+    /// What the jobs that hold a promise still need.
+    fn promised(promises: &HashMap<JobId, Promise>) -> Demand {
+        promises.values().fold(Demand::default(), |sum, promise| {
+            sum.plus(
+                promise
+                    .demand
+                    .less_written(promise.written.load(Ordering::Relaxed)),
+            )
+        })
+    }
+
+    /// Refuses the job when the disks lack room for `demand` on top of what the other jobs were
+    /// promised, and otherwise promises it the room. The measure and the promise are one step, so
+    /// two jobs submitted at once cannot both take the same room. Blocks on the disks.
+    pub(crate) fn reserve(
+        self: &Arc<Self>,
+        job: JobId,
+        demand: Demand,
+        work_dir: &Path,
+        output_dir: &Path,
+        scratch: &Path,
+    ) -> Result<Reservation, SubmitError> {
+        let mut promises = self.promises.lock().unwrap_or_else(PoisonError::into_inner);
+        let others = Self::promised(&promises);
+        ensure_room(demand.plus(others), work_dir, output_dir, scratch)?;
+        let written = Arc::new(AtomicU64::new(0));
+        promises.insert(
+            job,
+            Promise {
+                demand,
+                written: Arc::clone(&written),
+            },
+        );
+        Ok(Reservation {
+            reservations: Arc::clone(self),
+            job,
+            written,
+        })
+    }
+}
+
+/// A job's promise of room, which lasts until it is dropped with the job.
+pub(crate) struct Reservation {
+    reservations: Arc<SpaceReservations>,
+    job: JobId,
+    written: Arc<AtomicU64>,
+}
+
+impl Reservation {
+    /// The job has written `bytes` of its download in this run.
+    pub(crate) fn wrote(&self, bytes: u64) {
+        self.written.store(bytes, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.reservations
+            .promises
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.job);
     }
 }
 
@@ -283,6 +385,82 @@ mod tests {
 
     fn demand(mode: PostProcess, resume: &Resume) -> Demand {
         Demand::of(&Plan::build(post(), mode).unwrap(), resume, mode)
+    }
+
+    #[test]
+    fn a_promise_shrinks_by_what_its_job_wrote_and_goes_with_the_job() {
+        let scratch = std::env::temp_dir().join(format!("fusenet-promise-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let reservations = Arc::new(SpaceReservations::default());
+        let reserve = |job: &[u8], work, output| {
+            reservations
+                .reserve(
+                    JobId::from_nzb_bytes(job),
+                    Demand { work, output },
+                    &scratch,
+                    &scratch,
+                    &scratch,
+                )
+                .unwrap()
+        };
+        let promised = || SpaceReservations::promised(&reservations.promises.lock().unwrap());
+        let a = reserve(b"a", 100, 40);
+        let b = reserve(b"b", 10, 5);
+        assert_eq!(
+            promised(),
+            Demand {
+                work: 110,
+                output: 45
+            }
+        );
+        a.wrote(30);
+        assert_eq!(
+            promised(),
+            Demand {
+                work: 80,
+                output: 45
+            }
+        );
+        a.wrote(500);
+        assert_eq!(
+            promised(),
+            Demand {
+                work: 10,
+                output: 45
+            },
+            "the copy into the output is still to come"
+        );
+        drop(a);
+        assert_eq!(
+            promised(),
+            Demand {
+                work: 10,
+                output: 5
+            }
+        );
+        drop(b);
+        assert_eq!(promised(), Demand::default());
+        std::fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    #[test]
+    fn a_job_the_disk_cannot_hold_beside_the_promises_is_refused_and_promised_nothing() {
+        let scratch = std::env::temp_dir().join(format!("fusenet-refused-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let reservations = Arc::new(SpaceReservations::default());
+        let refused = reservations.reserve(
+            JobId::from_nzb_bytes(b"huge"),
+            Demand {
+                work: u64::MAX / 2,
+                output: 0,
+            },
+            &scratch,
+            &scratch,
+            &scratch,
+        );
+        assert!(matches!(refused, Err(SubmitError::DiskFull { .. })));
+        assert!(reservations.promises.lock().unwrap().is_empty());
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

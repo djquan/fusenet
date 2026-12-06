@@ -16,6 +16,7 @@ mod fsutil;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
+mod gate;
 mod growth;
 mod hashing;
 mod ids;
