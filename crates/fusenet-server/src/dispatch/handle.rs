@@ -184,6 +184,7 @@ impl Dispatcher {
             failed_probes: 0,
             probe_now: false,
             deadline: None,
+            woken: None,
             commands_open: true,
             stopping: false,
             engine_shut: false,

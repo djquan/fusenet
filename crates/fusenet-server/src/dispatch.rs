@@ -81,6 +81,11 @@ const LEAST_NAP: Duration = Duration::from_millis(100);
 const AGAIN: u32 = 5;
 /// How many times an occupied folder is picked again for one submit.
 const MAX_REPICKS: u32 = 100;
+/// The least time between two passes that wakes make. A pass reads the whole queue, so a burst of
+/// adds that each woke a pass read it once per add; a wake within this of the last wake that made
+/// a pass is answered by one pass when it is over. Commands, the engine and the timers still make
+/// a pass at once.
+const LOOKS_APART: Duration = Duration::from_millis(250);
 
 /// A follower, or a server step that a restart finishes, for the active row.
 enum Run {
@@ -202,6 +207,8 @@ struct Actor {
     /// once, with the new list.
     probe_now: bool,
     deadline: Option<Instant>,
+    /// When a wake last made a pass.
+    woken: Option<Instant>,
     /// Whether some handle can still send a command.
     commands_open: bool,
     stopping: bool,
@@ -233,6 +240,16 @@ impl Actor {
                 _ = self.servers_changes.changed() => Event::Servers,
                 () = nap(self.deadline) => Event::Timer,
             };
+            if matches!(event, Event::Wake) {
+                let now = Instant::now();
+                if let Some(due) = self.woken.map(|woken| woken + LOOKS_APART)
+                    && now < due
+                {
+                    self.deadline = Some(self.deadline.map_or(due, |deadline| deadline.min(due)));
+                    continue;
+                }
+                self.woken = Some(now);
+            }
             let handled = match event {
                 Event::Command(command) => self.command(command).await,
                 Event::Closed => {
