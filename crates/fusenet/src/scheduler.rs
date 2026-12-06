@@ -114,6 +114,8 @@ pub(crate) struct Job {
     pub(crate) keep_intermediates: bool,
     /// Unpack a RAR set while it downloads, if the NZB's names allow it.
     pub(crate) direct_unpack: bool,
+    /// Put what is unpacked on the disk as it is written.
+    pub(crate) write_back: bool,
     pub(crate) plan: Plan,
     pub(crate) work: WorkDir,
     /// What an earlier run left in the work directory.

@@ -103,7 +103,8 @@ pub fn engine_post_process(pp: Pp) -> (PostProcess, bool) {
 }
 
 /// What the engine is asked to do for `row`: put the job in the folder the row names, under
-/// exactly that name, so the folder the *arr apps import from is the history `name` (HP4).
+/// exactly that name, so the folder the *arr apps import from is the history `name` (HP4), and
+/// write what it unpacks to the disk as it goes, so that `Moving`'s sync finds it written.
 pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
     let (post_process, keep_intermediates) = engine_post_process(row.pp);
     JobOptions {
@@ -115,6 +116,7 @@ pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
         passwords: row.passwords.clone(),
         post_process,
         keep_intermediates,
+        write_back: true,
         ..JobOptions::new(&target.output_dir)
     }
 }

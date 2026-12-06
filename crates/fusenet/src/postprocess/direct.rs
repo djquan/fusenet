@@ -278,6 +278,8 @@ pub(crate) struct Settings {
     pub(crate) dictionary_cap: u64,
     /// Bytes the download still has to write.
     pub(crate) remaining: u64,
+    /// Put what is unpacked on the disk as it is written.
+    pub(crate) write_back: bool,
 }
 
 /// How often [`DirectUnpack::finish`] asks whether to go on waiting.
@@ -750,7 +752,13 @@ fn run(
         since_check: Cell::new(CHECK_EVERY),
     };
     let written: &Written<'_> = &|bytes| room.wrote(bytes);
-    let mut extraction = Extraction::new(&settings.staging, Claims::reserving(&[]), written);
+    let mut extraction = Extraction::new(
+        &settings.staging,
+        Claims::reserving(&[]),
+        written,
+        settings.write_back,
+    )
+    .map_err(|e| why(&e))?;
     let mut index = 0;
     while let Some(entry) = archive.entry(index).map_err(|e| why(&e))? {
         let (kind, encrypted) = (entry.kind, entry.encrypted);
@@ -765,7 +773,7 @@ fn run(
         index += 1;
     }
     Ok(Done {
-        unpacked: extraction.finish(),
+        unpacked: extraction.finish().map_err(|e| why(&e))?,
         staging: settings.staging.clone(),
         volumes: archive.volumes_read(),
         password: settings.password.clone(),
@@ -1055,6 +1063,7 @@ mod tests {
                 password: None,
                 dictionary_cap: u64::MAX,
                 remaining: 0,
+                write_back: false,
             },
             arrived,
             growing,
@@ -1118,6 +1127,7 @@ mod tests {
                 password: None,
                 dictionary_cap: u64::MAX,
                 remaining: 0,
+                write_back: false,
             },
             arrived,
             Vec::new(),

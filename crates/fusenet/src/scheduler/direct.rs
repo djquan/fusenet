@@ -253,6 +253,7 @@ impl Scheduler {
             password: self.job.passwords.first().cloned(),
             dictionary_cap: self.resources.dictionary_cap,
             remaining: self.bytes_remaining(),
+            write_back: self.job.write_back,
         };
         let started = DirectUnpack::start(
             self.direct.plan.name(set).to_owned(),
