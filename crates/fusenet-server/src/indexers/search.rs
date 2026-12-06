@@ -18,10 +18,10 @@ use crate::store::{EventKind, NewEvent, NewRelease};
 
 /// An indexer's answer to a search: the releases as fusenet serves them, each with the id of its
 /// `release` row. No field holds the key, and none holds a link, because a link is made for each
-/// request from the release's id.
+/// request from the release's id. A merged search shares the releases rather than copying them.
 #[derive(Debug)]
 pub(super) struct Page {
-    pub items: Vec<(Item, i64)>,
+    pub items: Vec<(Arc<Item>, i64)>,
     /// How many `<item>`s the document held, those that were unusable too. A page that holds as
     /// many as were asked for may be followed by another.
     pub in_document: usize,
@@ -135,6 +135,10 @@ impl Indexers {
         )
         .ok_or_else(|| Failure::of(Verdict::Unavailable, None))?;
         let fetched = self.fetch(view, &url, BodyCap::Rss, view.cfg.timeout).await;
+        let millis = fetched.millis;
+        let judged = self.judge(&fetched, read_feed);
+        // The body is read: it goes before the releases are scrubbed and stored.
+        drop(fetched);
         let event = |ok: bool, error: Option<String>| NewEvent {
             indexer_id: view.id(),
             at: self.now(),
@@ -144,12 +148,12 @@ impl Indexers {
                 EventKind::Query
             },
             ok,
-            millis: Some(fetched.millis),
+            millis: Some(millis),
             user_agent: who.user_agent.clone(),
             host: who.host.clone(),
             error,
         };
-        match self.judge(&fetched, read_feed) {
+        match judged {
             Err(judged) => {
                 self.settle(view, judged.verdict, &judged.text, None).await;
                 let row = event(false, Some(judged.text));
@@ -186,7 +190,7 @@ impl Indexers {
                     items: prepared
                         .into_iter()
                         .zip(ids)
-                        .map(|(prepared, id)| (prepared.item, id))
+                        .map(|(prepared, id)| (Arc::new(prepared.item), id))
                         .collect(),
                     in_document,
                 };
@@ -204,7 +208,7 @@ impl Indexers {
             .iter()
             .map(|(item, release)| Item {
                 download_url: self.link(links, view.id(), *release, &item.title),
-                ..item.clone()
+                ..Item::clone(item)
             })
             .collect();
         write_feed(&Feed {

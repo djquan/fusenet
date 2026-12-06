@@ -24,6 +24,8 @@ mod fold;
 mod merge;
 mod route;
 
+use std::sync::Arc;
+
 use fusenet_newznab::Item;
 
 pub use caps::union_caps;
@@ -43,14 +45,16 @@ pub struct Entry {
     pub priority: u8,
     /// The `release` row.
     pub release: i64,
-    /// The release, with the indexer's key out of every field and no download URL.
-    pub item: Item,
+    /// The release, with the indexer's key out of every field and no download URL. It is the
+    /// one the indexer's page in the response cache holds, not a copy.
+    pub item: Arc<Item>,
     title: String,
 }
 
 impl Entry {
     /// An entry for `item`.
-    pub fn new(indexer: u16, priority: u8, release: i64, item: Item) -> Self {
+    pub fn new(indexer: u16, priority: u8, release: i64, item: impl Into<Arc<Item>>) -> Self {
+        let item = item.into();
         let title = normalized(&item.title);
         Self {
             indexer,
