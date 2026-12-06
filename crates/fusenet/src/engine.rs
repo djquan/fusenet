@@ -916,4 +916,68 @@ mod tests {
         #[cfg(target_os = "linux")]
         assert!(physical_cores().is_some_and(|cores| cores >= 1));
     }
+
+    /// Another job holds the post gate. A job whose download is over waits for it, and its
+    /// progress says so: past its first pass, every byte written, no connection and no speed.
+    /// The dispatcher reads `first_pass` to submit the next job, and the board to show it
+    /// waiting.
+    #[tokio::test]
+    async fn a_job_that_waits_for_the_post_gate_says_its_download_is_over() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), vec![7u8; 600_000])],
+            part_size: 100_000,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-post-wait-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup {
+            faults: Faults {
+                slow_bytes_per_sec: Some(1_000_000),
+                ..Faults::default()
+            },
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        let engine = Engine::new(Config::new(vec![setup], root.join("work"))).unwrap();
+        let other_post = Arc::clone(&engine.inner.post)
+            .acquire_owned()
+            .await
+            .unwrap();
+        let handle = engine
+            .submit(
+                source.nzb("news.test").into_bytes(),
+                JobOptions {
+                    name: Some("job".into()),
+                    post_process: PostProcess::Verify,
+                    ..JobOptions::new(root.join("out"))
+                },
+            )
+            .await
+            .unwrap();
+        let mut progress = handle.progress();
+        let waiting = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let seen = progress.borrow_and_update().clone();
+                if !seen.first_pass {
+                    return seen;
+                }
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the job never said its download was over");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let still = progress.borrow().clone();
+        drop(other_post);
+        handle.wait().await.unwrap();
+        let _ = fs::remove_dir_all(&root);
+        for seen in [&waiting, &still] {
+            assert_eq!(seen.state, JobState::Downloading);
+            assert_eq!(seen.bytes_done, seen.bytes_total, "{seen:?}");
+            assert_eq!(seen.connections_active, 0, "{seen:?}");
+            assert_eq!(seen.bytes_per_sec, 0, "{seen:?}");
+        }
+    }
 }

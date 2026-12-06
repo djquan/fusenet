@@ -48,8 +48,8 @@ async fn overlapped(mut n: watch::Receiver<Progress>, mut next: watch::Receiver<
 
 /// Job N's post-processing needs recovery volumes while job N+1 downloads, the case the gate's
 /// model is about. N+1 starts as soon as N's download ends, and yields the slot to N's recovery
-/// fetch: while N borrows it, N+1 holds no connection, and a pause and a resume of N+1 open
-/// none, and the server has no more sessions than one job opens. The slot comes back to N+1 when
+/// fetch: while N borrows it, N+1 holds no connection and reports no speed, a pause and a
+/// resume of N+1 open none, and the server has no more sessions than one job opens. The slot comes back to N+1 when
 /// N's volumes are in, paused because the user paused it while it was yielded, and a resume
 /// finishes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -134,13 +134,17 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
     .await;
     let yielded = |progress: &watch::Receiver<Progress>| {
         let now = progress.borrow();
-        (now.state, now.connections_active)
+        (now.state, now.connections_active, now.bytes_per_sec)
     };
     assert!(
         !n_progress.borrow().first_pass,
         "N fetches recovery volumes"
     );
-    assert_eq!(yielded(&n1_progress), (JobState::Queued, 0), "N+1 yielded");
+    assert_eq!(
+        yielded(&n1_progress),
+        (JobState::Queued, 0, 0),
+        "N+1 yielded: no connection and no speed"
+    );
     assert!(server.open_sessions() <= u64::from(CONNECTIONS));
     let bodies_of_n1 = || {
         (1..=source.part_count(next_file).unwrap())
@@ -158,7 +162,7 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         yielded(&n1_progress),
-        (JobState::Queued, 0),
+        (JobState::Queued, 0, 0),
         "a resume does not reopen a yielded job"
     );
     assert_eq!(bodies_of_n1(), asked, "nor does it fetch");
