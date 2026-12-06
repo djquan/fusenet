@@ -293,10 +293,8 @@ fn run() -> Result<Infallible, String> {
     );
     if options.description_bytes > 0 {
         for release in &mut releases {
-            release.item.description = Some(description(
-                &release.item.title,
-                options.description_bytes,
-            ));
+            release.item.description =
+                Some(description(&release.item.title, options.description_bytes));
         }
     }
     let mut config = IndexerConfig::new(options.api_key, releases);

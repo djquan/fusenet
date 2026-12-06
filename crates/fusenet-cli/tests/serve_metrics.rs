@@ -17,8 +17,8 @@ use fusenet_server::domain::Timestamp;
 use fusenet_server::domain::stats::Calendar;
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use prometheus::Exposition;
-use support::sab::{added, api, upload, urlencode};
 use support::fleet::{Fleet, Spec};
+use support::sab::{added, api, upload, urlencode};
 use support::serve::{Opts, Req, Resp, Serve};
 use support::{PASSWORD, USER, files_source};
 

@@ -16,10 +16,10 @@ use std::time::Duration;
 use fusenet_server::domain::LiveStage;
 use fusenet_server::domain::stats::DayCount;
 use fusenet_server::domain::{Hold, Priority};
-use fusenet_server::indexers::CachedBytes;
 use fusenet_server::http::metrics::{
     CONTENT_TYPE, DAYS, IndexerGrabs, Numbers, Queue, Stage, render, stage_of,
 };
+use fusenet_server::indexers::CachedBytes;
 use prometheus::Exposition;
 use sab_rows::{active, completed, failed, grabbing, held, live, moving, waiting};
 
