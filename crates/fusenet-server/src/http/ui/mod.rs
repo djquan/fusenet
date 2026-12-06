@@ -56,6 +56,9 @@ pub struct Visit {
     pub htmx: bool,
     /// The query string of the request: what a page that is a search or a filter reads.
     pub params: Params,
+    /// Where the visitor reached fusenet (see `Ctx::address`): what a page that tells an app where
+    /// fusenet is starts from.
+    pub address: String,
 }
 
 impl Visit {
@@ -66,6 +69,7 @@ impl Visit {
             base: ctx.prefix().to_owned(),
             htmx: ctx.header("hx-request") == Some("true"),
             params: ctx.request.params.clone(),
+            address: ctx.address(),
         }
     }
 

@@ -12,6 +12,7 @@
 //! tasks ──Store::meta ─────▶ 4 read-only connections, on spawn_blocking
 //! ```
 
+mod apps;
 mod commands;
 mod dupes;
 mod edit;
@@ -45,6 +46,7 @@ use fusenet::JobId;
 use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
+pub use apps::{AppRemote, RemoteKind};
 pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use events::{

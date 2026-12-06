@@ -1,7 +1,7 @@
-//! The Settings pages: News servers, Categories, Downloads and Security.
+//! The Settings pages: News servers, Categories, Downloads, Apps and Security.
 //!
 //! ```text
-//!   GET  /settings/{servers,categories,downloads,security} ──► Frame (tabs, notices) + the page
+//!   GET  /settings/{servers,categories,downloads,apps,security} ──► Frame (tabs, notices) + the page
 //!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
 //!                                                       │                      │
 //!                                  the page again, 422, with each message ◄────┘ refused
@@ -14,6 +14,7 @@
 //! the file refuses is shown on the field it is about. A secret is never printed: a password is
 //! the mask, and a secret that lives in the environment or a file is not the form's to change.
 
+mod apps;
 mod categories;
 mod downloads;
 mod form;
@@ -34,14 +35,16 @@ pub enum Which {
     Servers,
     Categories,
     Downloads,
+    Apps,
     Security,
 }
 
 impl Which {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Servers,
         Self::Categories,
         Self::Downloads,
+        Self::Apps,
         Self::Security,
     ];
 
@@ -50,6 +53,7 @@ impl Which {
             Self::Servers => "servers",
             Self::Categories => "categories",
             Self::Downloads => "downloads",
+            Self::Apps => "apps",
             Self::Security => "security",
         }
     }
@@ -65,6 +69,7 @@ pub enum Action {
     Servers(servers::Action),
     Categories(categories::Action),
     Downloads,
+    Apps(apps::Action),
     Security(security::Action),
     /// Read the settings file again, and go back to the page named.
     Reload(&'static str),
@@ -78,6 +83,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "save"] => Some(Action::Downloads),
+        ["apps", rest @ ..] => apps::parse(rest).map(Action::Apps),
         ["security", rest @ ..] => security::parse(rest).map(Action::Security),
         ["reload"] => Some(Action::Reload("servers")),
         ["reload", name] => Which::named(name).map(|which| Action::Reload(which.name())),
@@ -182,6 +188,7 @@ pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body
         Which::Servers => servers::page(visit, chrome).await,
         Which::Categories => categories::page(visit, chrome).await,
         Which::Downloads => downloads::page(visit, chrome).await,
+        Which::Apps => apps::page(visit, chrome).await,
         Which::Security => security::page(visit, chrome).await,
     }
 }
@@ -197,6 +204,7 @@ pub async fn run(
         Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
+        Action::Apps(action) => apps::run(visit, chrome, who, action, fields).await,
         Action::Security(action) => security::run(visit, chrome, who, action, fields).await,
         Action::Reload(back) => reload(visit, back).await,
     }
@@ -264,6 +272,11 @@ mod tests {
             Some(Action::Servers(servers::Action::Save(servers::Target::New)))
         );
         assert_eq!(parse("/settings/downloads/save"), Some(Action::Downloads));
+        assert_eq!(
+            parse("/settings/apps/new/connect"),
+            Some(Action::Apps(apps::Action::Connect))
+        );
+        assert_eq!(parse("/settings/reload/apps"), Some(Action::Reload("apps")));
         assert_eq!(parse("/settings/reload"), Some(Action::Reload("servers")));
         assert_eq!(
             parse("/settings/reload/security"),
@@ -277,7 +290,7 @@ mod tests {
             "/settings/downloads",
             "/settings/downloads/save/x",
             "/settings/reload/nothing",
-            "/settings/reload/apps",
+            "/settings/reload/import",
             "/settings/nothing/save",
             "/queue/pause",
         ] {
@@ -290,7 +303,7 @@ mod tests {
         for which in Which::ALL {
             assert_eq!(Which::named(which.name()), Some(which));
         }
-        assert_eq!(Which::named("apps"), None);
+        assert_eq!(Which::named("import"), None);
     }
 
     #[test]

@@ -12,6 +12,7 @@
 - M8, the foundation of [the UI](#the-ui): the shell, the assets, sessions and CSRF, the live stream and the Queue page. [Settings and System](#settings-and-system) are built on it.
 - M9, the SABnzbd half of Tier 2, which [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md) describes: [`set_config` and `del_config`](docs/sabnzbd-tier2.md#set_config-and-del_config), [the queue and job edits](docs/sabnzbd-tier2.md#the-queue-and-job-edits) (`rename`, `sort`, `purge`, `switch`, `change_cat` and the rest), [the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side) (`get_files`, `get_scripts`, `translate`, `warnings`, `retry`, `retry_all`, `mark_as_completed`), [`addlocalfile`](docs/sabnzbd-tier2.md#addlocalfile) and [`/metrics`](docs/sabnzbd-tier2.md#metrics). A [summary](#sabnzbd-tier-2-m9) is below.
 - M9, Prowlarr's side: [Tier 2 of Prowlarr's API](#prowlarrs-tier-2): the reads that dashboards make of `/api/v1`.
+- M10, [connecting an app in one step](docs/connect-apps.md): Settings, Apps adds fusenet to Sonarr, Radarr or Lidarr as its Newznab indexers and its SABnzbd download client, and keeps them right. A [summary](#connecting-apps-m10) is below.
 - M11, the SABnzbd full surface, which [`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md) describes, part by part: [`output=xml`](docs/sabnzbd-tier3.md#output-as-xml) for every mode, [`get_config` in full](docs/sabnzbd-tier3.md#get_config-in-full-and-set_config_default), [the keys, `test_server` and the backups](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty), and [the bulk deletes, the orphans and the modes that act on the engine's work](docs/sabnzbd-tier3.md#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress).
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 (the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise) and of the dashboards and apps of Tier 2 ([`set_config`, the edits of a job, `retry`, `addlocalfile`, `/metrics`](#sabnzbd-tier-2-m9)). [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
@@ -41,6 +42,7 @@ flowchart TB
 | Module | Owns |
 | --- | --- |
 | `serve.rs`, `stop.rs` | `run`, `ServeOptions`, `ServeError`, the signals, the stop. `stop.rs` is how a request asks for the stop: `StopRequest` (the first ask decides) and `Stopped`, which `run` returns and the CLI turns into the exit code (0, or 75 for a restart) |
+| `apps/`, `domain/appsync.rs`, `store/apps.rs` | [Connecting apps](#connecting-apps-m10): `AppSync` (the probe, the sweeps, one run against one app, the reports), `arr.rs` (the client of an app's API), `wire.rs` (an app's JSON as the diff reads it and as it is written), the pure diff of what fusenet wants against what the app holds, and `app_remote` |
 | `settings.rs` | `Live`: the snapshot every request reads (keys, password hash, `Host` list), the engine slot (`EngineSlot`, a `watch` that holds the one `Engine` once an enabled server exists, and tells the dispatcher when its servers change), live apply of a changed file (the servers and `rate_limit` reach the engine), the default categories |
 | `config_writer.rs` | `ConfigWriter`: one thread that owns the `ConfigFile`. Every edit, reload and secret store runs on it, one at a time, and is applied to `Live` before the caller hears of it. A key or password change ends every session |
 | `app.rs` | `AppState`: what a handler reaches (settings, store, writer, the dispatcher, the add path, hasher, the login limits). It makes the add path's `Wake` from the dispatcher, so an add or a fetched NZB wakes the queue |
@@ -138,8 +140,10 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 - `tests/sab_act.rs` holds what a pause, a resume, a delete and a priority read of a request (a comma list with its blanks dropped, `del_files`, `archive` defaulting to archiving, the words that mean many jobs) and the answers.
 - `tests/sab_access.rs`, `tests/sab_answers.rs` and `tests/sab_format.rs` hold the level of every mode of 4.5.4's `_api_table`, the `(access, credential)` grid with the feed key, each refusal and error body, the values of every M2 answer, that a secret is absent for every credential but the full key, and the formatters against numbers 4.5.4's own functions printed.
 - `tests/shape.rs` and `tests/harness.rs` test the harness itself. The shape comparator (`tests/support/shape.rs`) is what the SABnzbd conformance tests will use: 150 of 150 recorded answers match themselves, and no single mutation that changes a type tree gets by.
+- `tests/app_remote.rs` runs the store's `app_remote` commands against a real database file: the rows of an app read back with their key digests across a restart, a row replaced and not doubled, one app never seeing another's, and the rows of an app that left the settings dropped. The diff of [connecting apps](docs/connect-apps.md#the-diff) and the JSON of each app, from the schemas of the real ones, are unit tests in `src/domain/appsync.rs` and `src/apps/wire.rs`.
 - `tests/config_writer.rs` runs the config writer against real files, a store and the live settings: 32 concurrent edits all land with the comments kept, an invalid edit changes nothing, a file changed behind its back is refused until reloaded, a key or password change ends the sessions, the first enabled server builds the engine, and then a server edit (a new port, another server, a disabled one, a changed password) shows in what the engine logs in to with no restart, a server edit the engine cannot take is saved with its reason, `rate_limit` reaches the engine and lifting it does too, and `work_dir` waits for a restart.
 - `tests/sessions.rs` covers the store's session, meta-delete and warning commands. `tests/crash_points.rs` (feature `crash-points`) aborts a child at each of the store's three crash points and reads the end state.
+- `fusenet-cli`'s `tests/serve_ui_apps.rs` drives the Apps page through the binary against listeners that answer as a real Sonarr and a real Radarr did, with a 401, a redirect and a login page: [what each wrong value and each wrong app is told](docs/connect-apps.md#tests). The journey `serve-connect-app` runs the rest against real containers.
 - `fusenet-cli`'s `tests/serve*.rs`, `sonarr_slice.rs` and `sab_conformance.rs` run the whole server as a process, with a news server behind it where a job downloads: Sonarr, Radarr and Lidarr add, poll, import and remove a job; the corpus requests of Prowlarr and NZBHydra2 add and download; the three outages, the disk hold and the power loss hold and release the queue (with `--features crash-points`); the recorded requests replay. The README of `fusenet-cli` lists them.
 - Unit tests in `src/http/` cover the credential grid, the table's matching and `UrlBase`, and, on a body that arrives chunk by chunk, that the rule pulls at most 64 KiB and one chunk before a key.
 
@@ -465,7 +469,7 @@ Decisions the plan left open: a slot's `script` is the job's script, or `None` (
 
 ## The UI
 
-The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 200 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system); the other pages (Settings' Apps, Import and Advanced, System's Log and Orphans) are stubs that say so, for the page lanes.
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 200 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system); the other pages (Settings' Import and Advanced, System's Log and Orphans) are stubs that say so, for the page lanes.
 
 ```mermaid
 flowchart LR
@@ -544,7 +548,7 @@ Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` w
 
 ### Settings and System
 
-Settings has four built pages (`/settings/servers`, `categories`, `downloads`, `security`); Apps, Import and Advanced are still stubs, and the Indexers page owns `[[indexer]]` (Settings only links to it). System is one page, `/system/status`, with Log and Orphans still stubs: health, warnings and about are sections of it, not pages.
+Settings has five built pages (`/settings/servers`, `categories`, `downloads`, `apps`, `security`); Import and Advanced are still stubs, and the Indexers page owns `[[indexer]]` (Settings only links to it). The Apps page is [its own section](#connecting-apps-m10). System is one page, `/system/status`, with Log and Orphans still stubs: health, warnings and about are sections of it, not pages.
 
 ```mermaid
 flowchart LR
@@ -676,7 +680,7 @@ The SABnzbd half of M9 is in [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md), o
 
 ## The outbound client
 
-`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and the indexer client and the calls to apps will. Nothing else in the crate builds a `reqwest::Client`.
+`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and so do the indexer client and the calls to apps. Nothing else in the crate builds a `reqwest::Client`.
 
 ```mermaid
 flowchart TB
@@ -700,7 +704,7 @@ flowchart TB
 | `Outbound::get(url, cap)`, `Outbound::send(method, url, payload, cap)` | A call. `url` is text, parsed here, so `addurl`'s untrusted URL needs no parsing first. Any status is a `Reply`: a 429 and its `Retry-After` are the caller's to read |
 | `Purpose` | `Indexer { allow_private }`, `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
 | `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
-| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `Caps` 1 MiB, all counted after decompression |
+| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Caps` 1 MiB, all counted after decompression |
 | `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut`, `Failed`. No variant holds a URL and every message has been through the redactor |
 | `classify(IpAddr) -> Class`, `host_address(&Url)` | The classifier: `Never`, `Private` or `Public`, after unwrapping an IPv4 address embedded in an IPv6 one, and the address a URL's host is (the URL parser has already read `2130706433`, `0x7f.1` and `0177.0.0.1` as `127.0.0.1`) |
 
@@ -715,7 +719,7 @@ Decisions the plan left open:
 - **`addurl_allowed_hosts` matches the host as the URL parser writes it**, in any case and without a final dot. `http://2130706433/` is `127.0.0.1`, so the list must hold `127.0.0.1`. Listing a name does not list the address it resolves to, and nothing in the list opens a `Never` address.
 - **A gzip NZB is told by its first two bytes**, not by a name or a header, and only for `BodyCap::Nzb`. Members are read one after another, as `gzip -d` does. `Content-Encoding: gzip` is undone for every cap, and both can apply (a `.nzb.gz` sent encoded), each held to the cap. A gzip file is held compressed (at most the cap) and then unzipped (at most the cap).
 - **Timeouts** are the plan's silence filled: 10 s to connect, 30 s with nothing read (also to the first byte), 10 minutes in all. `Timeouts` is public so a test can shorten them.
-- **An app's reply** is read under `BodyCap::Caps`, 1 MiB: the plan names no cap for it.
+- **An app's reply** is read under `BodyCap::App`, 16 MiB: the plan names no cap for it, and an indexer weighs 8 KB in Sonarr's list, so a hundred of them pass 1 MiB.
 - **A `Location` the HTTP layer cannot turn into a URL with a host** (`file:///x`, `data:...`) is never offered to the redirect policy, and the 3xx comes back as the `Reply`. Nothing was fetched from it.
 - **HTTP/1.1 only**, because the workspace's reqwest has no `http2`. The user agent is `fusenet/<version>`. The user name and password of a URL are not logged.
 - **One log line per call**: `debug` with the status and size, `warn` with the error. The URL in it is redacted by value and by name, with its user name, password and fragment dropped.
@@ -747,6 +751,21 @@ Where the add path meets the rest, and how `serve::run` wires it:
 | `Store::retarget(&id, wanted)` | `store/commands.rs` | Numbers a folder against every row and the disk. The dispatcher's `OutputExists` re-pick is one call with the target that was refused |
 | `StatusInput::paused`, `pause_left` | `http/measure.rs` | Read from `Store::pause_state()`, so `queue` shows the pause that `mode=pause` wrote, and not one that has run out |
 | `sab::Need::Act` | `http/sab/mod.rs`, `http/api.rs::act` | The actions of `queue` and `history` that M3 builds. Pause, resume and delete go through the dispatcher; a priority is `Store::set_priority` and a wake |
+
+## Connecting apps (M10)
+
+Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes the app's Newznab indexers (one for each of its own, with the feed key) and its SABnzbd download client (the full key), makes the category if it is missing, and keeps them in step. [`docs/connect-apps.md`](docs/connect-apps.md) has the flow, what is written in the app, the diff, every decision the plan left open, and the tests.
+
+| Module | Owns |
+| --- | --- |
+| `domain/appsync.rs` | Pure. `Wanted`, `Owned`, `RemoteClient` and `RemoteIndexer`, and `plan_client` and `plan_indexers`, which say one `Change` for each entry: create, update (with the fields that differ), keep, delete, forget, wait. Whose entry it is: the row of `app_remote`, else an address that is unmistakably fusenet's (adopted), else the user's, which is never touched |
+| `apps/arr.rs` | The calls a sync makes of an app, through `Outbound` of `Purpose::App` (no redirect, private addresses allowed, the key in the query), with the app's own words when it refuses |
+| `apps/wire.rs` | An app's JSON as the diff reads it, and a new or changed entry as the app's own schema writes it, filling only the fields fusenet sets |
+| `apps/mod.rs` | `AppSync`: the probe, `run(app, Sync \| Test \| Disconnect)` under one lock, the sweep every 6 hours and 20 seconds after start and when the settings signal a change, and the report of each app's last run |
+| `store/apps.rs` | `app_remote` and its key digests |
+| `http/ui/settings/apps.rs` | The page and its six buttons |
+
+`ConfigWriter::follow_up` signals the syncer through `Applied::apps`: an `[[app]]`, an app's key, the full key, the feed key, or an indexer's number, name, state or priority changed, by the UI, the config API's `set_apikey`, `fusenet auth rotate-key` and a reload, or an edit by hand and a reload. The NZB key is no reason, since no app holds it.
 
 ## The job model
 
@@ -923,7 +942,6 @@ Run them with `cargo test -p fusenet-server`.
 
 - SABnzbd's Tier 3 (M11): `pause_pp` and `resume_pp`. `output=xml` is built ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#output-as-xml)), and so are the keys, `test_server`, `create_backup` and the modes that answer empty ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty)), the stop, the log and the folders of the machine ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#the-stop-the-log-and-the-folders-of-the-machine)). Nothing sends a notification, runs an RSS feed or applies a sorter, and a `test_*` mode says so in 4.5.4's words.
 - The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
-- Commands for `app_remote`. The schema has the table.
 - S4 ran on NVMe only. Run it again on a spinning disk or a NAS share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
 
 ## The dispatcher

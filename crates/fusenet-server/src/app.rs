@@ -9,6 +9,7 @@ use fusenet_config::UrlBase;
 use tokio::sync::Semaphore;
 
 use crate::add::{Adder, Wake};
+use crate::apps::AppSync;
 use crate::config_writer::ConfigWriter;
 use crate::dispatch::Dispatcher;
 use crate::domain::Timestamp;
@@ -65,6 +66,7 @@ struct Inner {
     writer: ConfigWriter,
     dispatcher: Dispatcher,
     indexers: Indexers,
+    apps: AppSync,
     hasher: Hasher,
     hub: Hub,
     logins: Mutex<LoginThrottle>,
@@ -121,6 +123,7 @@ impl AppState {
         writer: ConfigWriter,
         dispatcher: Dispatcher,
         indexers: Indexers,
+        apps: AppSync,
         startup: Startup,
     ) -> Self {
         let wake = Wake::new();
@@ -135,6 +138,7 @@ impl AppState {
                 writer,
                 dispatcher,
                 indexers,
+                apps,
                 hasher: Hasher::default(),
                 hub,
                 logins: Mutex::default(),
@@ -173,6 +177,11 @@ impl AppState {
     /// The indexer client: the per-indexer feeds and the download proxy.
     pub fn indexers(&self) -> &Indexers {
         &self.inner.indexers
+    }
+
+    /// Connecting Sonarr, Radarr and Lidarr, and keeping them in step.
+    pub fn apps(&self) -> &AppSync {
+        &self.inner.apps
     }
 
     pub fn writer(&self) -> &ConfigWriter {

@@ -247,7 +247,7 @@ flowchart TD
   store -->|"written"| read["web_secret: read the key back"]
   read -->|"another source wins"| shadow["Shadowed: not the key in use"]
   read -->|"the new key"| apply["Live::apply: snapshot, redactor,<br/>Applied { keys }"]
-  apply --> follow["follow_up: end every session,<br/>resync_apps(keys)"]
+  apply --> follow["follow_up: end every session,<br/>resync_apps"]
   follow --> answer["{apikey: new}"]
 ```
 
@@ -264,9 +264,9 @@ What an answer promises:
 
 ### The seam for app re-sync
 
-HP15 says a change of the full or the feed key re-syncs every app. M10 builds that, and this lane leaves the place for it. `Applied` now has `keys: KeysChanged { full, nzb, feed }`, computed by `KeysChanged::between` over the keys of the snapshot before and after an apply, so each change is said by exactly one apply. `ConfigWriter::follow_up` calls `resync_apps(keys)` when any is set, after the settings are live and the sessions are ended. The function logs one debug line and does nothing else, and its doc says what M10 does there: push the new full key to each app's download client and the new feed key to its indexers by the same diff the 6-hour sync makes, and nothing for the NZB key, which no app holds.
+HP15 says a change of the full or the feed key re-syncs every app. M10 builds that ([connecting apps](connect-apps.md)), in the place this lane left for it. `Applied` now has `keys: KeysChanged { full, nzb, feed }`, computed by `KeysChanged::between` over the keys of the snapshot before and after an apply, so each change is said by exactly one apply. `Applied` has `apps` besides, true when anything an app is synced from changed, the keys among them. `ConfigWriter::follow_up` calls `resync_apps` when it is set, after the settings are live and the sessions are ended, which signals the syncer, which pushes the new full key to each app's download client and the new feed key to its indexers by the same diff the 6-hour sync makes. The NZB key changes nothing there, since no app holds it.
 
-Every way a key can change passes through `Live::apply`, so this one place sees them all: the config API, a reload after `fusenet auth rotate-key`, an edit by hand and a reload, and the UI. `prowlarr_api_key` is not a key of the three, since no app is ever given it, so its change ends sessions and says nothing to the seam. A key that changed while the server was stopped is not seen by an apply, because nothing is applied at the start. `serve.rs` notices it by the digest of the credentials, and the doc of `resync_apps` names that as the place for M10 to look.
+Every way a key can change passes through `Live::apply`, so this one place sees them all: the config API, a reload after `fusenet auth rotate-key`, an edit by hand and a reload, and the UI. `prowlarr_api_key` is not a key of the three, since no app is ever given it, so its change ends sessions and says nothing to the seam. A key that changed while the server was stopped is not seen by an apply, because nothing is applied at the start. The syncer's first sweep, 20 seconds after the start, finds it: an app's key is a digest in `app_remote`, and a different one is an update.
 
 ### Testing a server
 

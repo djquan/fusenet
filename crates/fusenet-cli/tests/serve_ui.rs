@@ -324,7 +324,7 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
 async fn the_pages_that_other_lanes_build_say_so_and_the_nav_reaches_them() {
     let serve = Serve::start("ui-stubs", with_password("")).await;
     let session = sign_in(&serve).await;
-    for (path, name) in [("/settings/apps", "Settings"), ("/system/log", "System")] {
+    for (path, name) in [("/settings/import", "Settings"), ("/system/log", "System")] {
         let page = serve.send(&Req::get(path).cookie(&session)).await.text();
         assert!(page.contains(&format!("<h1>{name}</h1>")), "{path}");
         assert!(page.contains("not built yet"), "{path}");

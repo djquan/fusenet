@@ -1,0 +1,841 @@
+//! Connecting Sonarr, Radarr and Lidarr (M10 of `docs/web-server/plan.md`): fusenet becomes the
+//! app's Newznab indexers and its SABnzbd download client, and keeps them so.
+//!
+//! ```text
+//!   Connect form ──► probe (status, key) ──► [[app]] and its category written ──► sync
+//!   a key, an indexer or an [[app]] changes ─► signal ─┐
+//!   every 6 hours, and 20 s after start ───────────────┴─► sweep ──► sync of each app
+//!
+//!   sync: status ─► category ─► download client ─► each indexer
+//!           │                       │                   │
+//!           │       plan_client ◄───┴── plan_indexers ◄─┘    (domain::appsync: pure)
+//!           └─► one Line each, a Report kept for the page; app_remote written as each entry lands
+//! ```
+//!
+//! A run holds one lock, so a sweep and a click never work on one app at once. The report of the
+//! last run of each app lives in memory: the page shows it, and a restart starts with none until
+//! the first sweep. What fusenet made in each app is not in memory but in `app_remote`.
+
+pub mod arr;
+mod report;
+pub mod wire;
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use fusenet_config::{App, AppKind, HttpUrl, SyncMode};
+use serde_json::Value;
+use tokio::task::JoinHandle;
+
+use crate::config_writer::ConfigWriter;
+use crate::domain::Timestamp;
+use crate::domain::appsync::{
+    self, Change, ClientSpec, Facts, IndexerInfo, IndexerSpec, KeyDigest, Owned, RemoteClient,
+    RemoteIndexer, Wanted, facts, plan_client, plan_indexers, wanted_client, wanted_indexer,
+};
+use crate::indexers::Indexers;
+use crate::outbound::{BuildError, Outbound, Purpose, Timeouts};
+use crate::settings::{Live, Snapshot, ensure_category};
+use crate::store::{AppRemote, RemoteKind, Store};
+use arr::{Arr, ArrError, Resource, Status};
+pub use report::{Effect, Line, Outcome, Report, Task};
+
+/// A sweep of every app comes this long after the server starts, which finds a key that changed
+/// while it was stopped.
+const FIRST_SWEEP: Duration = Duration::from_secs(20);
+
+/// The sweep of every app that HP15 calls the 6-hour sync.
+const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
+
+/// A change of the settings waits this long for the next, so that three indexers added in a row
+/// are one sweep.
+const SETTLE: Duration = Duration::from_secs(1);
+
+/// A run that failed this recently is not run again for a change that it already saw.
+const RECENT_SECS: i64 = 60;
+
+/// What a call to an app waits for. A save is slow because the app tests the entry first, which
+/// reaches fusenet and, for an indexer, the indexer behind it.
+const TIMEOUTS: Timeouts = Timeouts {
+    connect: Duration::from_secs(10),
+    idle: Duration::from_secs(90),
+    total: Duration::from_secs(180),
+};
+
+/// What a sweep is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// The time came, or the server started: look at every app.
+    Schedule,
+    /// The settings changed: look at the apps whose inputs differ from the last run's.
+    Changed,
+}
+
+/// The last report of an app and what it was made from.
+#[derive(Debug, Clone)]
+struct Kept {
+    report: Report,
+    inputs: [u8; 32],
+}
+
+/// Connects apps and keeps them in step. Cloning shares it.
+#[derive(Clone)]
+pub struct AppSync {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    live: Arc<Live>,
+    store: Store,
+    indexers: Indexers,
+    writer: ConfigWriter,
+    out: Outbound,
+    running: tokio::sync::Mutex<()>,
+    reports: Mutex<BTreeMap<String, Kept>>,
+}
+
+impl AppSync {
+    /// The syncer of the settings `live` holds. It waits on the signal of `writer`, which says that
+    /// something an app holds changed.
+    pub fn new(
+        live: Arc<Live>,
+        store: Store,
+        indexers: Indexers,
+        writer: ConfigWriter,
+    ) -> Result<Self, BuildError> {
+        let out = Outbound::with_timeouts(Purpose::App, live.redactor().clone(), TIMEOUTS)?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                live,
+                store,
+                indexers,
+                writer,
+                out,
+                running: tokio::sync::Mutex::new(()),
+                reports: Mutex::default(),
+            }),
+        })
+    }
+
+    /// The task that keeps every app in step: a sweep 20 s after start, one every 6 hours, and
+    /// one soon after the settings change. It runs until it is dropped.
+    pub fn spawn(&self) -> JoinHandle<()> {
+        let this = self.clone();
+        let signal = self.inner.writer.apps_signal();
+        tokio::spawn(async move {
+            tokio::time::sleep(FIRST_SWEEP).await;
+            this.sweep(Why::Schedule).await;
+            loop {
+                tokio::select! {
+                    () = signal.notified() => {
+                        tokio::time::sleep(SETTLE).await;
+                        this.sweep(Why::Changed).await;
+                    }
+                    () = tokio::time::sleep(SWEEP_EVERY) => this.sweep(Why::Schedule).await,
+                }
+            }
+        })
+    }
+
+    /// The report of the last run against `app`, if there was one since the server started.
+    pub fn report(&self, app: &str) -> Option<Report> {
+        self.reports().get(app).map(|kept| kept.report.clone())
+    }
+
+    fn reports(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Kept>> {
+        self.inner
+            .reports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Asks the app at `url` who it is, with `key`: the check the Connect form makes before it
+    /// writes anything.
+    pub async fn probe(&self, kind: AppKind, url: &HttpUrl, key: &str) -> Result<Status, ArrError> {
+        Arr::new(self.inner.out.clone(), kind, url, key)
+            .status()
+            .await
+    }
+
+    /// Runs `task` against the app named `name` now, and keeps and returns its report. `None` when
+    /// the settings have no such app.
+    pub async fn run(&self, name: &str, task: Task) -> Option<Report> {
+        let _alone = self.inner.running.lock().await;
+        let snap = self.inner.live.snapshot();
+        let app = snap.settings.apps.iter().find(|app| app.name == name)?;
+        let report = self.run_one(&snap, app, task).await;
+        let inputs = snap.app_inputs.get(name).copied().unwrap_or_default();
+        self.reports().insert(
+            name.to_owned(),
+            Kept {
+                report: report.clone(),
+                inputs,
+            },
+        );
+        Some(report)
+    }
+
+    /// Forgets the report of an app that was taken out of the settings.
+    pub fn forget(&self, name: &str) {
+        self.reports().remove(name);
+    }
+
+    async fn sweep(&self, why: Why) {
+        let snap = self.inner.live.snapshot();
+        let names: Vec<String> = snap
+            .settings
+            .apps
+            .iter()
+            .map(|app| app.name.clone())
+            .collect();
+        self.reports().retain(|name, _| names.contains(name));
+        match self.inner.store.keep_app_remotes_of(names.clone()).await {
+            Ok(0) => {}
+            Ok(dropped) => tracing::info!(
+                dropped,
+                "rows of apps that are not in the settings were dropped"
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "could not drop the rows of apps that left the settings")
+            }
+        }
+        for name in names {
+            if why == Why::Changed && self.is_current(&snap, &name) {
+                continue;
+            }
+            if let Some(report) = self.run(&name, Task::Sync).await {
+                log_run(&name, &report);
+            }
+        }
+    }
+
+    /// Whether the last run of `name` was made from what the settings say now, and either went
+    /// well or ended a minute ago at most, so that a run that has just failed is not run again by
+    /// the change that caused it.
+    fn is_current(&self, snap: &Snapshot, name: &str) -> bool {
+        let Some(wanted) = snap.app_inputs.get(name) else {
+            return false;
+        };
+        self.reports().get(name).is_some_and(|kept| {
+            kept.inputs == *wanted
+                && (kept.report.is_ok()
+                    || Timestamp::now().secs() - kept.report.at.secs() < RECENT_SECS)
+        })
+    }
+
+    async fn run_one(&self, snap: &Snapshot, app: &App, task: Task) -> Report {
+        let failed = |why: String| Report {
+            task,
+            at: Timestamp::now(),
+            outcome: Outcome::Failed(why),
+            lines: Vec::new(),
+        };
+        if task == Task::Sync && app.sync == SyncMode::Off {
+            return Report {
+                task,
+                at: Timestamp::now(),
+                outcome: Outcome::Off,
+                lines: Vec::new(),
+            };
+        }
+        if task == Task::Disconnect
+            && matches!(self.inner.store.app_remotes(&app.name).await, Ok(rows) if rows.is_empty())
+        {
+            return Report {
+                task,
+                at: Timestamp::now(),
+                outcome: Outcome::Done,
+                lines: Vec::new(),
+            };
+        }
+        let Some(key) = snap.app_keys.get(&app.name) else {
+            return failed(
+                "fusenet has no API key for this app: none is set, or the environment variable or file that holds it gives none."
+                    .to_owned(),
+            );
+        };
+        let run = Run {
+            sync: self,
+            snap,
+            app,
+            facts: facts(app.kind),
+            arr: Arr::new(self.inner.out.clone(), app.kind, &app.url, key.expose()),
+        };
+        if let Err(error) = run.arr.status().await {
+            return failed(error.to_string());
+        }
+        let mut lines = Vec::new();
+        match task {
+            Task::Sync => run.sync(&mut lines).await,
+            Task::Test => run.test(&mut lines).await,
+            Task::Disconnect => run.disconnect(&mut lines).await,
+        }
+        Report {
+            task,
+            at: Timestamp::now(),
+            outcome: Outcome::Done,
+            lines,
+        }
+    }
+}
+
+fn log_run(name: &str, report: &Report) {
+    match &report.outcome {
+        Outcome::Done if report.is_ok() => {
+            if report.changed() > 0 {
+                tracing::info!(app = name, changed = report.changed(), "an app was synced");
+            } else {
+                tracing::debug!(app = name, "an app was already in step");
+            }
+        }
+        Outcome::Done => tracing::warn!(app = name, "an app was synced, and some entries failed"),
+        Outcome::Failed(why) => tracing::warn!(app = name, %why, "an app could not be synced"),
+        Outcome::Off => {}
+    }
+}
+
+/// One run against one app.
+struct Run<'a> {
+    sync: &'a AppSync,
+    snap: &'a Snapshot,
+    app: &'a App,
+    facts: &'static Facts,
+    arr: Arr,
+}
+
+fn line(subject: impl Into<String>, effect: Effect) -> Line {
+    Line {
+        subject: subject.into(),
+        effect,
+    }
+}
+
+fn failure(error: impl std::fmt::Display) -> Effect {
+    Effect::Failed(error.to_string())
+}
+
+const CLIENT: &str = "Download client fusenet";
+
+impl Run<'_> {
+    fn store(&self) -> &Store {
+        &self.sync.inner.store
+    }
+
+    /// The rows of what fusenet made here, or the line that says they could not be read.
+    async fn rows(&self, lines: &mut Vec<Line>) -> Option<Vec<AppRemote>> {
+        match self.store().app_remotes(&self.app.name).await {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                lines.push(line("What fusenet made here", failure(error)));
+                None
+            }
+        }
+    }
+
+    async fn list(&self, resource: Resource) -> Result<Vec<Value>, Effect> {
+        self.arr.list(resource).await.map_err(failure)
+    }
+
+    async fn remember(&self, remote: AppRemote) -> Result<(), Effect> {
+        self.store()
+            .set_app_remote(&self.app.name, remote)
+            .await
+            .map_err(|error| {
+                Effect::Failed(format!(
+                    "the app has it, but fusenet could not write that down: {error}"
+                ))
+            })
+    }
+
+    async fn forget(&self, kind: RemoteKind, local_id: u16) -> Result<(), Effect> {
+        self.store()
+            .forget_app_remote(&self.app.name, kind, local_id)
+            .await
+            .map_err(failure)
+    }
+
+    // ---- sync
+
+    async fn sync(&self, lines: &mut Vec<Line>) {
+        if let Some(effect) = self.ensure_category().await {
+            lines.push(line(format!("Category {}", self.app.category), effect));
+        }
+        let Some(rows) = self.rows(lines).await else {
+            return;
+        };
+        let client = self.sync_client(&rows, lines).await;
+        self.sync_indexers(&rows, client, lines).await;
+    }
+
+    /// The category the app's downloads go in, made when fusenet has none by that name.
+    async fn ensure_category(&self) -> Option<Effect> {
+        let name = &self.app.category;
+        if name == "*"
+            || self
+                .snap
+                .settings
+                .categories
+                .iter()
+                .any(|category| category.name.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        let (name, newznab) = (name.clone(), self.facts.default_newznab);
+        Some(
+            match self
+                .sync
+                .inner
+                .writer
+                .edit(move |document| ensure_category(document, &name, newznab))
+                .await
+            {
+                Ok(()) => Effect::Created,
+                Err(error) => failure(error),
+            },
+        )
+    }
+
+    /// The download client: made, brought into line, or kept. Gives its number in the app when it
+    /// has one.
+    async fn sync_client(&self, rows: &[AppRemote], lines: &mut Vec<Line>) -> Option<i64> {
+        let listed = match self.list(Resource::Client).await {
+            Ok(listed) => listed,
+            Err(effect) => {
+                lines.push(line(CLIENT, effect));
+                return None;
+            }
+        };
+        let remote: Vec<RemoteClient> = listed
+            .iter()
+            .filter_map(|value| wire::parse_client(self.facts, value))
+            .collect();
+        let wanted = wanted_client(self.app, self.snap.keys.api_key());
+        let owned = rows
+            .iter()
+            .find(|row| row.kind == RemoteKind::Client)
+            .map(owned_of);
+        let change = plan_client(Some(&wanted), owned, &remote);
+        let (effect, id) = self.apply_client(&change, &wanted, &listed).await;
+        lines.push(line(CLIENT, effect));
+        id
+    }
+
+    async fn apply_client(
+        &self,
+        change: &Change,
+        wanted: &(ClientSpec, KeyDigest),
+        listed: &[Value],
+    ) -> (Effect, Option<i64>) {
+        let (spec, digest) = (&wanted.0, wanted.1);
+        let key = self.snap.keys.api_key();
+        let record = |remote_id| AppRemote {
+            kind: RemoteKind::Client,
+            local_id: 0,
+            remote_id,
+            key: Some(digest),
+        };
+        match change {
+            Change::Create => {
+                let made = async {
+                    let schema = self.arr.schema(Resource::Client).await.map_err(failure)?;
+                    let body = wire::new_client(self.facts, &schema, spec, key);
+                    let made = self
+                        .arr
+                        .create(Resource::Client, &body)
+                        .await
+                        .map_err(failure)?;
+                    let id = made.get("id").and_then(Value::as_i64).ok_or_else(|| {
+                        Effect::Failed(
+                            "the app did not say the number of the client it made".to_owned(),
+                        )
+                    })?;
+                    Ok::<_, Effect>(id)
+                }
+                .await;
+                match made {
+                    Ok(id) => match self.remember(record(id)).await {
+                        Ok(()) => (Effect::Created, Some(id)),
+                        Err(effect) => (effect, Some(id)),
+                    },
+                    Err(effect) => (effect, None),
+                }
+            }
+            Change::Update {
+                remote_id, fields, ..
+            } => {
+                let Some(base) = find(listed, *remote_id) else {
+                    return (
+                        Effect::Failed("the app no longer lists it".to_owned()),
+                        None,
+                    );
+                };
+                let body = wire::client_resource(
+                    self.facts,
+                    base.clone(),
+                    spec,
+                    fields.contains(&appsync::Field::Key).then_some(key),
+                );
+                match self.arr.update(Resource::Client, *remote_id, &body).await {
+                    Ok(()) => match self.remember(record(*remote_id)).await {
+                        Ok(()) => (Effect::Updated(fields.clone()), Some(*remote_id)),
+                        Err(effect) => (effect, Some(*remote_id)),
+                    },
+                    Err(error) => (failure(error), Some(*remote_id)),
+                }
+            }
+            Change::Keep { remote_id, adopted } => {
+                if *adopted && let Err(effect) = self.remember(record(*remote_id)).await {
+                    return (effect, Some(*remote_id));
+                }
+                (Effect::Unchanged, Some(*remote_id))
+            }
+            Change::Delete { .. } | Change::Forget | Change::Wait(_) | Change::Absent(_) => {
+                self.leave_client(change).await
+            }
+        }
+    }
+
+    /// A change of the client that makes nothing: it removes the entry, drops its row, or is a
+    /// word. Gives the entry's number while the app still has it.
+    async fn leave_client(&self, change: &Change) -> (Effect, Option<i64>) {
+        match change {
+            Change::Delete { remote_id, why } => {
+                match self.arr.delete(Resource::Client, *remote_id).await {
+                    Ok(()) => match self.forget(RemoteKind::Client, 0).await {
+                        Ok(()) => (Effect::Removed(*why), None),
+                        Err(effect) => (effect, None),
+                    },
+                    Err(error) => (failure(error), Some(*remote_id)),
+                }
+            }
+            Change::Forget => match self.forget(RemoteKind::Client, 0).await {
+                Ok(()) => (Effect::Forgotten, None),
+                Err(effect) => (effect, None),
+            },
+            Change::Wait(why) => (Effect::Waiting(why.clone()), None),
+            Change::Absent(why) => (Effect::NotWanted(*why), None),
+            Change::Keep { remote_id, .. } => (Effect::Unchanged, Some(*remote_id)),
+            Change::Create | Change::Update { .. } => (
+                Effect::Failed("fusenet wants no download client".to_owned()),
+                None,
+            ),
+        }
+    }
+
+    /// What fusenet's indexers give a sync to go on, caps included.
+    async fn infos(&self) -> Vec<IndexerInfo> {
+        let mut infos = Vec::new();
+        for indexer in &self.snap.settings.indexers {
+            let id = indexer.id.get();
+            let (caps, caps_error) = if indexer.enabled {
+                match self.sync.inner.indexers.category_ids(self.snap, id).await {
+                    Ok(caps) => (Some(caps), String::new()),
+                    Err(why) => (None, why),
+                }
+            } else {
+                (None, String::new())
+            };
+            infos.push(IndexerInfo {
+                id,
+                name: indexer.name.clone(),
+                enabled: indexer.enabled,
+                caps,
+                caps_error,
+            });
+        }
+        infos
+    }
+
+    async fn sync_indexers(&self, rows: &[AppRemote], client: Option<i64>, lines: &mut Vec<Line>) {
+        let listed = match self.list(Resource::Indexer).await {
+            Ok(listed) => listed,
+            Err(effect) => {
+                lines.push(line("Indexers", effect));
+                return;
+            }
+        };
+        let remote: Vec<RemoteIndexer> = listed.iter().filter_map(wire::parse_indexer).collect();
+        let feed = self.snap.keys.feed_key();
+        let infos = self.infos().await;
+        let wanted: BTreeMap<u16, Wanted> = infos
+            .iter()
+            .map(|info| (info.id, wanted_indexer(self.app, info, feed)))
+            .collect();
+        let owned = indexer_rows(rows);
+        let plan = plan_indexers(&wanted, &owned, &remote, client);
+        let mut schema: Option<Value> = None;
+        for (local, change) in &plan {
+            let name = names(&infos, &remote, &wanted, &plan, *local);
+            let effect = self
+                .apply_indexer(
+                    *local,
+                    change,
+                    wanted.get(local),
+                    &listed,
+                    client,
+                    &mut schema,
+                )
+                .await;
+            lines.push(line(name, effect));
+        }
+    }
+
+    async fn apply_indexer(
+        &self,
+        local: u16,
+        change: &Change,
+        wanted: Option<&Wanted>,
+        listed: &[Value],
+        client: Option<i64>,
+        schema: &mut Option<Value>,
+    ) -> Effect {
+        let Some(Wanted::Entry { spec, key: digest }) = wanted else {
+            return self.leave_indexer(local, change).await;
+        };
+        let feed = self.snap.keys.feed_key();
+        let record = |remote_id| AppRemote {
+            kind: RemoteKind::Indexer,
+            local_id: local,
+            remote_id,
+            key: Some(*digest),
+        };
+        match change {
+            Change::Create => {
+                if schema.is_none() {
+                    match self.arr.schema(Resource::Indexer).await {
+                        Ok(found) => *schema = Some(found),
+                        Err(error) => return failure(error),
+                    }
+                }
+                let Some(schema) = schema.as_ref() else {
+                    return Effect::Failed("the app did not give a schema".to_owned());
+                };
+                let priority = self
+                    .snap
+                    .settings
+                    .indexers
+                    .iter()
+                    .find(|indexer| indexer.id.get() == local)
+                    .map_or(25, |indexer| indexer.priority);
+                let body = wire::new_indexer(schema, spec, client, feed, priority);
+                match self.arr.create(Resource::Indexer, &body).await {
+                    Ok(made) => match made.get("id").and_then(Value::as_i64) {
+                        Some(id) => self
+                            .remember(record(id))
+                            .await
+                            .map_or_else(|effect| effect, |()| Effect::Created),
+                        None => Effect::Failed(
+                            "the app did not say the number of the indexer it made".to_owned(),
+                        ),
+                    },
+                    Err(error) => failure(error),
+                }
+            }
+            Change::Update {
+                remote_id, fields, ..
+            } => {
+                let Some(base) = find(listed, *remote_id) else {
+                    return Effect::Failed("the app no longer lists it".to_owned());
+                };
+                let body = wire::indexer_resource(
+                    base.clone(),
+                    spec,
+                    client,
+                    fields.contains(&appsync::Field::Key).then_some(feed),
+                );
+                match self.arr.update(Resource::Indexer, *remote_id, &body).await {
+                    Ok(()) => self
+                        .remember(record(*remote_id))
+                        .await
+                        .map_or_else(|effect| effect, |()| Effect::Updated(fields.clone())),
+                    Err(error) => failure(error),
+                }
+            }
+            Change::Keep { remote_id, adopted } => {
+                if *adopted && let Err(effect) = self.remember(record(*remote_id)).await {
+                    return effect;
+                }
+                Effect::Unchanged
+            }
+            Change::Delete { .. } | Change::Forget | Change::Wait(_) | Change::Absent(_) => {
+                self.leave_indexer(local, change).await
+            }
+        }
+    }
+
+    /// A change of an indexer that makes nothing: it removes an entry, drops a row, or is a word.
+    async fn leave_indexer(&self, local: u16, change: &Change) -> Effect {
+        match change {
+            Change::Delete { remote_id, why } => {
+                match self.arr.delete(Resource::Indexer, *remote_id).await {
+                    Ok(()) => self
+                        .forget(RemoteKind::Indexer, local)
+                        .await
+                        .map_or_else(|effect| effect, |()| Effect::Removed(*why)),
+                    Err(error) => failure(error),
+                }
+            }
+            Change::Forget => self
+                .forget(RemoteKind::Indexer, local)
+                .await
+                .map_or_else(|effect| effect, |()| Effect::Forgotten),
+            Change::Wait(why) => Effect::Waiting(why.clone()),
+            Change::Absent(why) => Effect::NotWanted(*why),
+            Change::Keep { .. } => Effect::Unchanged,
+            Change::Create | Change::Update { .. } => {
+                Effect::Failed("fusenet wants no entry for this indexer".to_owned())
+            }
+        }
+    }
+
+    // ---- test
+
+    async fn test(&self, lines: &mut Vec<Line>) {
+        let Some(rows) = self.rows(lines).await else {
+            return;
+        };
+        for (resource, label) in [(Resource::Client, CLIENT), (Resource::Indexer, "Indexers")] {
+            let kind = match resource {
+                Resource::Client => RemoteKind::Client,
+                Resource::Indexer => RemoteKind::Indexer,
+            };
+            let mine: Vec<&AppRemote> = rows.iter().filter(|row| row.kind == kind).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let listed = match self.list(resource).await {
+                Ok(listed) => listed,
+                Err(effect) => {
+                    lines.push(line(label, effect));
+                    continue;
+                }
+            };
+            for row in mine {
+                let Some(value) = find(&listed, row.remote_id) else {
+                    lines.push(line(
+                        subject_of(resource, label, None),
+                        Effect::Failed(
+                            "the app does not have it any more: sync to make it again".to_owned(),
+                        ),
+                    ));
+                    continue;
+                };
+                let effect = match self.arr.test(resource, value).await {
+                    Ok(()) => Effect::Passed,
+                    Err(error) => failure(error),
+                };
+                lines.push(line(subject_of(resource, label, Some(value)), effect));
+            }
+        }
+    }
+
+    // ---- disconnect
+
+    async fn disconnect(&self, lines: &mut Vec<Line>) {
+        let Some(rows) = self.rows(lines).await else {
+            return;
+        };
+        let client_owned = rows
+            .iter()
+            .find(|row| row.kind == RemoteKind::Client)
+            .map(owned_of);
+        if client_owned.is_some() {
+            match self.list(Resource::Client).await {
+                Ok(listed) => {
+                    let remote: Vec<RemoteClient> = listed
+                        .iter()
+                        .filter_map(|value| wire::parse_client(self.facts, value))
+                        .collect();
+                    let change = plan_client(None, client_owned, &remote);
+                    let (effect, _) = self.leave_client(&change).await;
+                    lines.push(line(CLIENT, effect));
+                }
+                Err(effect) => lines.push(line(CLIENT, effect)),
+            }
+        }
+        let owned = indexer_rows(&rows);
+        if owned.is_empty() {
+            return;
+        }
+        let listed = match self.list(Resource::Indexer).await {
+            Ok(listed) => listed,
+            Err(effect) => {
+                lines.push(line("Indexers", effect));
+                return;
+            }
+        };
+        let remote: Vec<RemoteIndexer> = listed.iter().filter_map(wire::parse_indexer).collect();
+        let plan = plan_indexers(&BTreeMap::new(), &owned, &remote, None);
+        for (local, change) in &plan {
+            let name = remote
+                .iter()
+                .find(|entry| {
+                    matches!(change, Change::Delete { remote_id, .. } if *remote_id == entry.id)
+                })
+                .map_or_else(|| format!("Indexer {local}"), |entry| entry.name.clone());
+            let effect = self.leave_indexer(*local, change).await;
+            lines.push(line(name, effect));
+        }
+    }
+}
+
+/// What a line about an entry of the app calls it: the download client is always the same one, and
+/// an indexer is the name the app has for it.
+fn subject_of(resource: Resource, label: &str, entry: Option<&Value>) -> String {
+    match (
+        resource,
+        entry.and_then(|entry| entry.get("name")?.as_str()),
+    ) {
+        (Resource::Indexer, Some(name)) => name.to_owned(),
+        _ => label.to_owned(),
+    }
+}
+
+fn owned_of(row: &AppRemote) -> Owned {
+    Owned {
+        remote_id: row.remote_id,
+        key: row.key,
+    }
+}
+
+fn indexer_rows(rows: &[AppRemote]) -> BTreeMap<u16, Owned> {
+    rows.iter()
+        .filter(|row| row.kind == RemoteKind::Indexer)
+        .map(|row| (row.local_id, owned_of(row)))
+        .collect()
+}
+
+/// The resource of `listed` that has this number.
+fn find(listed: &[Value], id: i64) -> Option<&Value> {
+    listed
+        .iter()
+        .find(|value| value.get("id").and_then(Value::as_i64) == Some(id))
+}
+
+/// What a line about one of fusenet's indexers calls it: the name it has or would have in the app,
+/// else the name fusenet gives it.
+fn names(
+    infos: &[IndexerInfo],
+    remote: &[RemoteIndexer],
+    wanted: &BTreeMap<u16, Wanted>,
+    plan: &BTreeMap<u16, Change>,
+    local: u16,
+) -> String {
+    if let Some(Wanted::Entry {
+        spec: IndexerSpec { name, .. },
+        ..
+    }) = wanted.get(&local)
+    {
+        return name.clone();
+    }
+    if let Some(Change::Delete { remote_id, .. }) = plan.get(&local)
+        && let Some(entry) = remote.iter().find(|entry| entry.id == *remote_id)
+    {
+        return entry.name.clone();
+    }
+    infos
+        .iter()
+        .find(|info| info.id == local)
+        .map_or_else(|| format!("Indexer {local}"), |info| info.name.clone())
+}

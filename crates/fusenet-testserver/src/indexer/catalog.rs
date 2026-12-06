@@ -69,6 +69,37 @@ impl Release {
     }
 }
 
+impl Release {
+    /// A movie in the categories 2000 and 2040: title `Movie.<name>.2008.1080p.BluRay.x264-FUSE`,
+    /// guid `imdb<imdb>`, the IMDb id.
+    pub fn movie(name: &str, imdb: u32, posted: i64, nzb: impl Into<Arc<[u8]>>) -> Self {
+        let mut release = Self::new(
+            &format!("Movie.{name}.2008.1080p.BluRay.x264-FUSE"),
+            &format!("imdb{imdb}"),
+            posted,
+            4_000_000_000,
+            nzb,
+        );
+        release.item.categories = vec![2000, 2040];
+        release.item.ids.imdb = Some(imdb);
+        release
+    }
+
+    /// An album in the categories 3000 and 3010: title `Artist-Album-2008-FLAC-FUSE`, guid
+    /// `album-<artist>-<album>`.
+    pub fn album(artist: &str, album: &str, posted: i64, nzb: impl Into<Arc<[u8]>>) -> Self {
+        let mut release = Self::new(
+            &format!("{artist}-{album}-2008-FLAC-FUSE"),
+            &format!("album-{artist}-{album}"),
+            posted,
+            300_000_000,
+            nzb,
+        );
+        release.item.categories = vec![3000, 3010];
+        release
+    }
+}
+
 /// `count` episodes of season 1 of a show, the first posted at `newest` and each of the others
 /// `step_seconds` before the one before it. Give three indexers different `newest` and `step`
 /// values for date ranges that interleave, and one a small step for a dense one.

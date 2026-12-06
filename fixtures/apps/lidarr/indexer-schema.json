@@ -1,0 +1,87 @@
+[
+  {
+    "configContract": "NewznabSettings",
+    "downloadClientId": 0,
+    "enableAutomaticSearch": false,
+    "enableInteractiveSearch": false,
+    "enableRss": false,
+    "fields": [
+      {
+        "advanced": false,
+        "isFloat": false,
+        "label": "URL",
+        "name": "baseUrl",
+        "order": 0,
+        "privacy": "normal",
+        "type": "textbox"
+      },
+      {
+        "advanced": true,
+        "helpText": "Path to the api, usually /api",
+        "isFloat": false,
+        "label": "API Path",
+        "name": "apiPath",
+        "order": 1,
+        "privacy": "normal",
+        "type": "textbox",
+        "value": "/api"
+      },
+      {
+        "advanced": false,
+        "isFloat": false,
+        "label": "API Key",
+        "name": "apiKey",
+        "order": 2,
+        "privacy": "apiKey",
+        "type": "textbox"
+      },
+      {
+        "advanced": false,
+        "helpText": "Drop down list; at least one category must be selected.",
+        "isFloat": false,
+        "label": "Categories",
+        "name": "categories",
+        "order": 3,
+        "privacy": "normal",
+        "selectOptionsProviderAction": "newznabCategories",
+        "type": "select",
+        "value": [
+          3000,
+          3010,
+          3030,
+          3040
+        ]
+      },
+      {
+        "advanced": true,
+        "helpText": "Time before release date Lidarr will download from this indexer, empty is no limit",
+        "isFloat": false,
+        "label": "Early Download Limit",
+        "name": "earlyReleaseLimit",
+        "order": 4,
+        "privacy": "normal",
+        "type": "number",
+        "unit": "days"
+      },
+      {
+        "advanced": true,
+        "helpText": "Additional Newznab parameters",
+        "isFloat": false,
+        "label": "Additional Parameters",
+        "name": "additionalParameters",
+        "order": 5,
+        "privacy": "normal",
+        "type": "textbox"
+      }
+    ],
+    "implementation": "Newznab",
+    "implementationName": "Newznab",
+    "infoLink": "https://wiki.servarr.com/lidarr/supported#newznab",
+    "name": "",
+    "priority": 25,
+    "protocol": "UsenetDownloadProtocol",
+    "supportsRss": true,
+    "supportsSearch": true,
+    "tags": []
+  }
+]

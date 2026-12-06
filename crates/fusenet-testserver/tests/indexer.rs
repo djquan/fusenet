@@ -1176,3 +1176,25 @@ async fn every_listed_item_has_a_guid_a_link_a_size_and_a_date_that_read_back() 
     );
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_movie_and_an_album_are_listed_in_their_own_categories_and_found_by_their_searches() {
+    let nzb = nzb();
+    let server = start(vec![
+        Release::episode("Alpha", 1001, 1, 1, NEWEST, nzb.clone()),
+        Release::movie("One", 1_000_001, NEWEST - 10, nzb.clone()),
+        Release::album("Artist", "Album1", NEWEST - 20, nzb),
+    ])
+    .await;
+    let movies = api(&server, "t=movie&cat=2000").await.feed();
+    assert_eq!(titles(&movies), ["Movie.One.2008.1080p.BluRay.x264-FUSE"]);
+    assert_eq!(movies.items[0].ids.imdb, Some(1_000_001));
+    assert_eq!(movies.items[0].categories, [2000, 2040]);
+    let by_id = api(&server, "t=movie&imdbid=1000001").await.feed();
+    assert_eq!(by_id.items.len(), 1);
+    let music = api(&server, "t=search&cat=3000").await.feed();
+    assert_eq!(titles(&music), ["Artist-Album1-2008-FLAC-FUSE"]);
+    assert_eq!(music.items[0].categories, [3000, 3010]);
+    let tv = api(&server, "t=tvsearch&cat=5000").await.feed();
+    assert_eq!(tv.items.len(), 1, "a movie and an album are not TV");
+}

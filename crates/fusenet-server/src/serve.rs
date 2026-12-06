@@ -27,6 +27,7 @@ use tracing::Level;
 
 use crate::admin;
 use crate::app::{AppState, Startup};
+use crate::apps::AppSync;
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
 use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, ServerLabel, Timing};
 use crate::domain::Timestamp;
@@ -273,12 +274,23 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
             what: "the indexer client did not start",
             source: io::Error::other(error),
         })?;
+    let apps = AppSync::new(
+        Arc::clone(&live),
+        store.clone(),
+        indexers.clone(),
+        writer.clone(),
+    )
+    .map_err(|error| ServeError::Io {
+        what: "the client for apps did not start",
+        source: io::Error::other(error),
+    })?;
     let app = AppState::new(
         Arc::clone(&live),
         store.clone(),
         writer.clone(),
         dispatcher.clone(),
         indexers.clone(),
+        apps.clone(),
         startup,
     );
     let grabbing = app.adder().grabber().resume_grabs().await?;
@@ -330,6 +342,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     };
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
+    apps.spawn();
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
         .asked_by(app.scan_now().clone())
         .spawn();

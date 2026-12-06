@@ -1,0 +1,8 @@
+{
+  "appName": "Radarr",
+  "authentication": "none",
+  "branch": "master",
+  "isDocker": true,
+  "urlBase": "",
+  "version": "7.0.3.10918"
+}

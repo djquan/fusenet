@@ -179,8 +179,8 @@ sequenceDiagram
   F->>S: GET /system/status (test the key)
   F->>F: create category "tv" if missing
   F->>S: GET /downloadclient/schema, GET /downloadclient
-  F->>S: POST or PUT /downloadclient (Sabnzbd: host, port, useSsl, urlBase, apiKey = full key, tvCategory = tv)
-  F->>S: POST /downloadclient/test
+  F->>S: POST or PUT /downloadclient?forceSave=true (Sabnzbd: host, port, useSsl, urlBase, apiKey = full key, tvCategory = tv)
+  S->>F: the app tests it as it saves: SABnzbd's version, get_config and get_cats
   F->>S: GET /indexer/schema, GET /indexer
   loop each enabled fusenet indexer that shares a category with the app
     F->>S: POST or PUT /indexer?forceSave=true (Newznab: baseUrl {fusenet}/{id}/, apiPath /api, apiKey = feed key, categories, downloadClientId)
@@ -203,6 +203,7 @@ Download-client fields, read from each app's `SabnzbdSettings.cs` ([C-M4](review
 - The download-client half is new: Prowlarr never syncs download clients ([web-stack B2](research/web-stack-and-features.md)).
 - Readarr and Whisparr are not Connect targets. Readarr is archived. Whisparr would be one more table row and waits for a user who asks.
 - The sync repeats on indexer changes and every 6 hours. It converges by diffing desired and remote state, so a rerun changes nothing ([HP15](#hp15-config-authority-and-live-apply)).
+- As built ([M10](#m10-connect-an-app-in-one-step)): the app tests an entry when it saves it, and `forceSave=true` passes only what the app calls a warning, so Sonarr takes an indexer that lists nothing in its categories and Radarr and Lidarr refuse it, with their own words, which the line for that indexer shows. A separate test call is the page's Test button and nothing else. An app lists a key as `********`, so `app_remote` has a `key_digest` and a changed key is an update ([the doc of the build](../../crates/fusenet-server/docs/connect-apps.md)).
 
 ## Architecture
 
@@ -556,7 +557,8 @@ CREATE TABLE server_day (                      -- SABnzbd server_stats and histo
 CREATE TABLE session (token_hash BLOB PRIMARY KEY, created INTEGER NOT NULL, last_seen INTEGER NOT NULL);
 CREATE TABLE warning (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL);
 CREATE TABLE app_remote (app TEXT NOT NULL, kind TEXT NOT NULL, local_id INTEGER NOT NULL, -- 0 for the download client
-  remote_id INTEGER NOT NULL, PRIMARY KEY (app, kind, local_id));
+  remote_id INTEGER NOT NULL, key_digest BLOB, -- SHA-256 of the key the entry was last given; the app shows `********`
+  PRIMARY KEY (app, kind, local_id));
 ```
 
 Files beside the database. Directories are 0700 and files 0600.
@@ -2095,6 +2097,8 @@ Entry: M8. The field names are already read from source ([Connect](#connect-sona
 Deliverables: the Apps page; the connect flow for Sonarr, Radarr and Lidarr with the field table, `useSsl` from `fusenet_url`, the feed key on indexers and `downloadClientId`; the 6-hour sync; `app_remote` bookkeeping.
 
 Acceptance: a pure test of the sync diff; journey `serve-connect-app` against a real Sonarr once containers are approved, else a recorded manual run on the operator's Sonarr.
+
+Built: [`crates/fusenet-server/docs/connect-apps.md`](../../crates/fusenet-server/docs/connect-apps.md) has the flow, the diff, what each app holds, the decisions the plan left open, and the tests. The journey `serve-connect-app` ran against Sonarr 4.0.20.3014, Radarr 7.0.3.10918 and Lidarr 3.1.6.5079 (images pinned by digest in [`features/serve-connect-app.md`](../../.claude/skills/verify/features/serve-connect-app.md)).
 
 Deferred: Whisparr, Mylar, LazyLibrarian targets.
 

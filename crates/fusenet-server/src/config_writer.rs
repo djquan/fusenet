@@ -21,10 +21,10 @@ use fusenet_config::toml_edit::DocumentMut;
 use fusenet_config::{
     ConfigError, ConfigFile, Secret, SecretHome, WebSecret, WriteError, generate_key,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::admin::Key;
-use crate::settings::{Applied, KeysChanged, Live};
+use crate::settings::{Applied, Live};
 use crate::store::{MetaKey, Store, StoreError};
 
 /// Why a change to the settings did not happen, or did not finish.
@@ -62,6 +62,8 @@ pub struct ConfigWriter {
     jobs: mpsc::Sender<Job>,
     live: Arc<Live>,
     store: Store,
+    /// Notified when something an `[[app]]` is synced from changed.
+    apps: Arc<Notify>,
 }
 
 impl std::fmt::Debug for ConfigWriter {
@@ -83,7 +85,12 @@ impl ConfigWriter {
                     job(&mut file, &thread_live);
                 }
             })?;
-        Ok(Self { jobs, live, store })
+        Ok(Self {
+            jobs,
+            live,
+            store,
+            apps: Arc::new(Notify::new()),
+        })
     }
 
     /// Runs `change` on the file, alone, then applies the file to the live settings. `change`
@@ -196,31 +203,26 @@ impl ConfigWriter {
         if applied.credentials_changed {
             self.end_sessions().await?;
         }
-        if applied.keys.any() {
-            self.resync_apps(applied.keys);
+        if applied.apps {
+            self.resync_apps();
         }
         Ok(())
     }
 
-    /// Where a key that apps hold has changed and is known to the server, whichever way it changed:
-    /// the config API's `set_apikey`, `fusenet auth rotate-key` through a reload, the UI, an edit by
-    /// hand and a reload. [`Applied`] says it once, here, after the settings are live and the
-    /// sessions are ended.
-    ///
-    /// M10 (plan, HP15 and S-A12) puts the re-sync here: for every `[[app]]`, push the new full key
-    /// to its download client when `changed.full`, and the new feed key to its indexers when
-    /// `changed.feed`, by the same diff of desired against remote state that the 6-hour sync makes,
-    /// so running it twice changes nothing. `changed.nzb` is the key of a SABnzbd client such as
-    /// nzb360, which no app holds, so M10 does nothing for it. A key that changed while the server
-    /// was stopped is not seen by an apply, since nothing is applied at the start: `serve.rs`
-    /// finds it by the digest of the credentials, and the 6-hour sync converges on it.
-    fn resync_apps(&self, changed: KeysChanged) {
-        tracing::debug!(
-            full = changed.full,
-            nzb = changed.nzb,
-            feed = changed.feed,
-            "a key that apps and clients hold changed"
-        );
+    /// The signal the app syncer waits on: notified each time what an `[[app]]` is synced from
+    /// changed, whichever way it changed (the config API's `set_apikey`, `fusenet auth rotate-key`
+    /// through a reload, the UI, an edit by hand and a reload, an indexer added or turned off).
+    /// [`Applied`] says it once, after the settings are live and the sessions are ended.
+    pub fn apps_signal(&self) -> Arc<Notify> {
+        Arc::clone(&self.apps)
+    }
+
+    /// Asks the syncer to look at the apps (HP15 and S-A12: a change of the full or the feed key,
+    /// or of an app or an indexer, re-syncs every app). It decides from what the app was last
+    /// synced with which apps need it, and does a sweep once the settings are quiet. The NZB key
+    /// is the key of a SABnzbd client such as nzb360, which no app holds, so it is not a reason.
+    fn resync_apps(&self) {
+        self.apps.notify_one();
     }
 
     /// Ends every session and remembers the digest of the credentials that ended them. Called
