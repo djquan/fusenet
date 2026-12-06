@@ -1,6 +1,7 @@
 //! The server's domain types. Each one is parsed once at the edge (a client's number, a stored
 //! column, a config name), so nothing past the edge re-checks it.
 
+pub mod appsync;
 mod category;
 pub mod dispatch;
 mod dupes;

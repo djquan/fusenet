@@ -23,6 +23,8 @@ mod add_names;
 mod add_stored;
 mod adder;
 mod aggregate_rules;
+mod app_inputs;
+mod app_remote;
 mod backup;
 mod body;
 mod browse;
