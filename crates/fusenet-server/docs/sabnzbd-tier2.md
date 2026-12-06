@@ -245,6 +245,7 @@ Decisions the plan left open:
 | `fusenet_server_bytes_total`, `fusenet_server_articles_total` | counter | `server`; and `result` `requested` or `received` |
 | `fusenet_server_day_bytes` | gauge | `server`, `day` (`YYYY-MM-DD`, UTC) |
 | `fusenet_indexer_grabs_total` | counter | `indexer` |
+| `fusenet_indexer_cache_bytes` | gauge | `cache` `responses` or `searches`: the bytes each of the indexer client's caches holds, as it counts them, each at most 8 MiB (HP16) |
 
 Decisions the plan left open:
 

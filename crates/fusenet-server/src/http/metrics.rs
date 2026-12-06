@@ -6,7 +6,8 @@
 //!   Store::scrape ───────┐ one transaction: the jobs not finished, the pause, history by
 //!                        │ outcome, server_day, the grabs of each indexer
 //!   Dispatcher::board ───┼──► Numbers ──► render ──► text/plain; version=0.0.4
-//!   settings, uptime ────┘
+//!   settings, uptime ────┤
+//!   indexer caches ──────┘
 //! ```
 //!
 //! A name in a label (a server's, an indexer's) is text from a file that a UI will edit, so a
@@ -29,6 +30,7 @@ use super::sab::slot::{Listed, Status, classify};
 use super::{measure, reply};
 use crate::domain::stats::DayCount;
 use crate::domain::{JobRow, Phase, Priority, QueueState, Timestamp};
+use crate::indexers::CachedBytes;
 use crate::store::StoreError;
 
 /// The `Content-Type` of the exposition format 0.0.4.
@@ -173,6 +175,8 @@ pub struct Numbers {
     pub days: Vec<DayCount>,
     /// The indexers in the settings, with what each served.
     pub indexers: Vec<IndexerGrabs>,
+    /// What the indexer client's caches hold.
+    pub cached: CachedBytes,
 }
 
 /// What a server has sent, summed over the days.
@@ -340,6 +344,18 @@ pub fn render(numbers: &Numbers) -> String {
     for (name, count) in grabs {
         text.sample("fusenet_indexer_grabs_total", &[("indexer", name)], count);
     }
+
+    text.family(
+        "fusenet_indexer_cache_bytes",
+        "gauge",
+        "Bytes the indexer client holds in each of its caches, each indexer's responses and the merged searches. Neither passes 8 MiB.",
+    );
+    for (cache, bytes) in [
+        ("responses", numbers.cached.responses),
+        ("searches", numbers.cached.searches),
+    ] {
+        text.sample("fusenet_indexer_cache_bytes", &[("cache", cache)], bytes);
+    }
     text.0
 }
 
@@ -399,6 +415,7 @@ async fn collect(call: &Call<'_>) -> Result<Numbers, StoreError> {
             .collect(),
         days: scraped.days,
         indexers,
+        cached: call.app.indexers().cached_bytes(),
     })
 }
 

@@ -459,7 +459,7 @@ async fn a_server_and_an_indexer_named_with_every_character_that_could_break_the
         !text.lines().any(|line| line.starts_with("fusenet_evil")),
         "the name wrote a line of its own: {text}"
     );
-    assert_eq!(found.names().len(), 11);
+    assert_eq!(found.names().len(), 12);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -183,8 +183,11 @@ impl Indexers {
 
     /// How many bytes the response cache and the cache of merged searches hold now. Neither
     /// passes 8 MiB (HP16).
-    pub fn cached_bytes(&self) -> usize {
-        lock(&self.inner.pages).bytes() + lock(&self.inner.aggregates).bytes()
+    pub fn cached_bytes(&self) -> CachedBytes {
+        CachedBytes {
+            responses: lock(&self.inner.pages).bytes(),
+            searches: lock(&self.inner.aggregates).bytes(),
+        }
     }
 
     /// The id a new indexer gets: the lowest one no indexer has ever had.
@@ -220,6 +223,15 @@ impl Indexers {
             }
         })
     }
+}
+
+/// The bytes each cache of the client holds, as the caches count them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CachedBytes {
+    /// The response cache: each indexer's pages, shared by every search.
+    pub responses: usize,
+    /// The cache of merged searches.
+    pub searches: usize,
 }
 
 /// A std mutex, whose poisoning is not a reason to stop serving.

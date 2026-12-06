@@ -779,7 +779,7 @@ mod hostile_names {
         let text = render(&given);
         let found = Exposition::parse(&text).unwrap();
         let names: Vec<&str> = found.names();
-        assert_eq!(names.len(), 11);
+        assert_eq!(names.len(), 12);
         assert!(names.iter().all(|name| name.starts_with("fusenet_")));
         assert!(!text.lines().any(|line| line.starts_with("fusenet_evil")));
         assert!(!text.lines().any(|line| line.starts_with("# TYPE evil")));
