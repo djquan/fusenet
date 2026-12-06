@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use fusenet::{Engine, JobError, JobOptions, PostProcess};
+use fusenet::{Engine, JobError, JobOptions, JobState, PostProcess};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
 use support::*;
 
@@ -241,4 +241,72 @@ fn the_quick_tuning_the_environment_asks_for_reaches_an_engine_that_was_given_th
         "{:?}",
         started.elapsed()
     );
+}
+
+/// A job a dead process left between repair and unpack has nothing left to fetch, so a restart
+/// post-processes it at once, beside a job that downloads, instead of waiting for that job's
+/// whole download: the restart order the server relies on with two active rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_with_nothing_left_to_fetch_post_processes_while_another_job_downloads() {
+    let scratch = Scratch::new("crash-skip");
+    let crashed = child(
+        &scratch.root,
+        CHILD_POST,
+        &[("FUSENET_CRASH_AT", "mid_post")],
+    );
+    assert_eq!(crashed.status.signal(), Some(SIGABRT), "{}", said(&crashed));
+
+    // The engine of the restart knows only the downloading job's server: the job the dead
+    // process left asks no server for anything.
+    let other = files_source(&[("other.bin", 12_000_000)], 100_000);
+    let server = serving(
+        &other,
+        Faults {
+            slow_bytes_per_sec: Some(600_000),
+            ..Faults::default()
+        },
+    )
+    .await;
+    let engine = Engine::new(engine_config(&server, false, scratch.work(), 2)).unwrap();
+    let downloading = engine
+        .submit(
+            other.nzb("news.test").into_bytes(),
+            JobOptions {
+                name: Some("other".into()),
+                post_process: PostProcess::DownloadOnly,
+                ..JobOptions::new(scratch.root.join("other-out"))
+            },
+        )
+        .await
+        .unwrap();
+    let progress = downloading.progress();
+    patiently(async {
+        while progress.borrow().bytes_done == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    let options = JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::Unpack,
+        ..JobOptions::new(scratch.out())
+    };
+    let left = engine
+        .submit(fixture(CASE, &[]).nzb("news.test").into_bytes(), options)
+        .await
+        .unwrap();
+    let report = patiently(left.wait()).await.unwrap();
+    assert_eq!(
+        progress.borrow().state,
+        JobState::Downloading,
+        "the other job still downloads"
+    );
+    assert!(
+        report.resumed_segments > 0,
+        "it took what the dead process wrote"
+    );
+    assert_eq!(files_under(&scratch.out().join("job")), unpacked());
+    downloading.cancel().await;
+    let _ = patiently(downloading.wait()).await;
 }
