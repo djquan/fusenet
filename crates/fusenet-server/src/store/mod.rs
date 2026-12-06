@@ -22,6 +22,7 @@ mod history;
 mod indexers;
 mod job;
 mod lock;
+mod marks;
 mod meta;
 mod metrics;
 mod migrate;
@@ -56,6 +57,7 @@ pub use indexers::{
 };
 pub use job::{Added, Fetch, NewGrab, NewJob};
 pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
+pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
@@ -331,6 +333,22 @@ impl Store {
             .await
     }
 
+    /// How many sessions commits have deleted since the store opened: a user's log out, Log out
+    /// everywhere, a password or key change, and the sweep of the expired. A stream that is
+    /// open reads its session again when this moves.
+    pub fn session_ends(&self) -> u64 {
+        self.inner.counters.sessions.load(Ordering::Acquire)
+    }
+
+    /// How many times a commit has inserted, updated or deleted a row of `job` since the store
+    /// opened. Writes that touch no job (a session, a warning, what the servers sent, a setting)
+    /// do not move it. A reader that takes this number before it reads the jobs has seen
+    /// everything the commits up to it wrote, so a read that finds the number unchanged has
+    /// nothing new to find.
+    pub fn job_changes(&self) -> u64 {
+        self.inner.counters.jobs.load(Ordering::Acquire)
+    }
+
     /// Removes every row of the `warning` table, and says how many there were.
     pub async fn clear_warnings(&self) -> Result<u64, StoreError> {
         self.sql(session::clear_warnings).await
@@ -389,6 +407,28 @@ impl Store {
     }
 }
 
+/// Makes the writing connection count two things its transactions do, in a temporary table that
+/// temporary triggers bump in the same transaction as the change, so that the writer can read the
+/// numbers after each commit (`Store::job_changes`, `Store::session_ends`): the rows of `job` that
+/// were inserted, updated or deleted, and the rows of `session` that were deleted. Nothing of it is
+/// in the database file.
+fn count_changes(conn: &Connection) -> Result<(), StoreError> {
+    conn.pragma_update(None, "temp_store", "MEMORY")?;
+    conn.execute_batch(
+        "CREATE TEMP TABLE changes (jobs INTEGER NOT NULL, sessions INTEGER NOT NULL);
+         INSERT INTO temp.changes VALUES (0, 0);
+         CREATE TEMP TRIGGER job_inserted AFTER INSERT ON main.job
+           BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
+         CREATE TEMP TRIGGER job_updated AFTER UPDATE ON main.job
+           BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
+         CREATE TEMP TRIGGER job_deleted AFTER DELETE ON main.job
+           BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
+         CREATE TEMP TRIGGER session_deleted AFTER DELETE ON main.session
+           BEGIN UPDATE temp.changes SET sessions = sessions + 1; END;",
+    )?;
+    Ok(())
+}
+
 /// The writing connection: WAL, `synchronous=FULL`, foreign keys on, at the latest schema.
 fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     // SQLite gives the WAL and shm files the mode of the database file, so the database is
@@ -405,6 +445,7 @@ fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
     migrate::migrate(&mut conn, migrate::MIGRATIONS, &layout.backups())?;
+    count_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;
     }

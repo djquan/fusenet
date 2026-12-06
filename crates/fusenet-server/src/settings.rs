@@ -172,10 +172,10 @@ pub struct Snapshot {
     /// Each indexer's key by its id, wherever its source puts it. An indexer whose key cannot
     /// be read has none here, and is asked without one.
     pub indexer_keys: BTreeMap<u16, Secret>,
-    /// Each news server's password by the server's name, wherever its source puts it. A server
-    /// whose password cannot be read, or has none, is not here. A test of a server with a masked
-    /// password reads it.
-    server_passwords: BTreeMap<String, Secret>,
+    /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
+    /// server with no password, or one whose source gives nothing, has none. A test of a server
+    /// with a masked password reads it.
+    pub server_passwords: Vec<Option<Secret>>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
 }
@@ -214,10 +214,9 @@ impl Snapshot {
         let server_passwords = settings
             .servers
             .iter()
-            .filter_map(|server| {
+            .map(|server| {
                 let source = server.password.as_ref()?;
-                let password = file.secret("[[server]]", "password", source).ok()?;
-                Some((server.name.clone(), password))
+                file.secret("[[server]]", "password", source).ok()
             })
             .collect();
         let mut digest = Sha256::new();
@@ -245,7 +244,11 @@ impl Snapshot {
 
     /// The password stored for the news server named `name`, if it has one.
     pub fn server_password(&self, name: &str) -> Option<&str> {
-        self.server_passwords.get(name).map(Secret::expose)
+        let index = self.settings.servers.iter().position(|s| s.name == name)?;
+        self.server_passwords
+            .get(index)?
+            .as_ref()
+            .map(Secret::expose)
     }
 
     /// Whether the first password has been set. Until then the setup token is the only way in

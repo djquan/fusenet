@@ -14,6 +14,7 @@ pub mod dispatch;
 pub mod domain;
 mod follow;
 pub mod http;
+pub mod indexer_edit;
 pub mod indexers;
 pub mod live;
 pub mod logging;

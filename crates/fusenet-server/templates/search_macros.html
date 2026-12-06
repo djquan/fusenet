@@ -1,0 +1,15 @@
+{#- The state cell of a result's row: the Grab button when no job has the release, else what the
+    job is doing. The page prints it with each row and the answer to the Grab button and to the
+    poll prints it alone, so the three agree. A cell that is not done asks the server again every
+    two seconds, and the answer, which replaces it, has no `hx-trigger` once the job is. -#}
+{%- macro state(base, id, mark) -%}
+<div class="result-state" id="state-{{ id }}"{% if mark.poll %} hx-get="{{ base }}/search/state/{{ id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+{%- if !mark.label.is_empty() -%}
+<span class="chip chip--{{ mark.look }}" data-f="mark">{{ mark.label }}</span>
+{%- if !mark.percent.is_empty() -%}<span class="result-pct" data-f="pct">{{ mark.percent }}</span>{%- endif -%}
+{%- endif -%}
+{%- if mark.offer -%}
+<button class="btn{% if mark.label.is_empty() %} btn--primary{% endif %}" type="button" data-grab hx-post="{{ base }}/search/grab/{{ id }}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %}</button>
+{%- endif -%}
+</div>
+{%- endmacro -%}

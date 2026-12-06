@@ -60,6 +60,17 @@ pub struct Found {
     pub total: u32,
 }
 
+/// What a search made of each indexer it asked: the page, and the failures of the indexers that
+/// gave nothing, which the UI names one by one.
+#[derive(Debug)]
+pub struct Searched {
+    /// The page, or the first failure when no indexer gave anything.
+    pub found: Result<Found, Failure>,
+    /// The indexers that failed, by number, in the order they failed. Empty for an answer that came
+    /// from the cache, which holds only searches that no indexer failed.
+    pub failed: Vec<(u16, Failure)>,
+}
+
 /// The page of `merged` that starts at `offset`.
 fn found(merged: &Merged, offset: usize, limit: usize) -> Found {
     Found {
@@ -101,6 +112,11 @@ impl Indexers {
     /// merged. An indexer that fails is left out of the answer; the search fails only when no
     /// indexer that was asked gave anything, with the first failure.
     pub async fn find(&self, search: Search<'_>) -> Result<Found, Failure> {
+        self.search(search).await.found
+    }
+
+    /// [`find`](Self::find), and which indexer failed with what.
+    pub async fn search(&self, search: Search<'_>) -> Searched {
         self.remember_ids().await;
         let request = search.request;
         let offset = usize::try_from(request.offset.unwrap_or(0)).unwrap_or(usize::MAX);
@@ -116,10 +132,13 @@ impl Indexers {
         let key = request_key(&search, &candidates);
         let now = self.now().secs();
         let cached = lock(&self.inner.aggregates).get(&key, now);
-        let mut failures = Vec::new();
+        let mut failures: Vec<(u16, Failure)> = Vec::new();
         let mut merged = match cached {
             Some(merged) if merged.next_fetch(wanted).is_empty() => {
-                return Ok(found(&merged, offset, limit));
+                return Searched {
+                    found: Ok(found(&merged, offset, limit)),
+                    failed: Vec::new(),
+                };
             }
             Some(merged) => (*merged).clone(),
             None => {
@@ -147,7 +166,7 @@ impl Indexers {
                 match page {
                     Ok((entries, in_document)) => merged.add_page(*id, entries, in_document),
                     Err(failure) => {
-                        failures.push(failure);
+                        failures.push((*id, failure));
                         merged.fail(*id);
                     }
                 }
@@ -155,14 +174,21 @@ impl Indexers {
         }
         let nobody_answered = merged.lanes().iter().all(Lane::failed) && !failures.is_empty();
         if nobody_answered {
-            return Err(failures.swap_remove(0));
+            let first = failures[0].1.clone();
+            return Searched {
+                found: Err(first),
+                failed: failures,
+            };
         }
         let found = found(&merged, offset, limit);
         if failures.is_empty() {
             let bytes = merged.bytes();
             lock(&self.inner.aggregates).put(key, merged, bytes, now);
         }
-        Ok(found)
+        Searched {
+            found: Ok(found),
+            failed: failures,
+        }
     }
 
     /// A lane for each indexer that has caps and can answer the request, and the failure of each
@@ -171,7 +197,7 @@ impl Indexers {
         &self,
         search: &Search<'_>,
         candidates: &[(&Indexer, Option<&str>)],
-    ) -> (Vec<Lane>, Vec<Failure>) {
+    ) -> (Vec<Lane>, Vec<(u16, Failure)>) {
         let looked = join_all(candidates.iter().map(|&(cfg, key)| async move {
             let view = View { cfg, key };
             self.ready(&view).await;
@@ -188,7 +214,7 @@ impl Indexers {
                         lanes.push(Lane::new(cfg.id.get(), cfg.priority, routed, size));
                     }
                 }
-                Err(failure) => failures.push(failure),
+                Err(failure) => failures.push((cfg.id.get(), failure)),
             }
         }
         (lanes, failures)

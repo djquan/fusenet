@@ -210,6 +210,9 @@ struct Actor {
     power_loss_owed: bool,
     /// When the disk watchdog last read the free space.
     disks_looked_at: Option<Instant>,
+    /// The queue as `Store::job_changes` counted it when it was read: a pass that finds the count
+    /// unchanged has the rows already, which is every pass but the first after a commit.
+    queue_read: Option<(u64, Arc<Vec<JobRow>>)>,
     /// The `history_retention` history was last pruned to, and when.
     retained: Option<(HistoryRetention, Instant)>,
     stopped: watch::Sender<bool>,
@@ -311,6 +314,24 @@ impl Actor {
         self.slot.get().filter(|_| !self.engine_shut)
     }
 
+    /// The jobs that are not finished. The count is taken before the rows are read, so a commit
+    /// that lands in between is read again by the next pass.
+    async fn queue(&mut self) -> Result<Arc<Vec<JobRow>>, StoreError> {
+        let changes = self.store.job_changes();
+        if let Some((at, rows)) = &self.queue_read
+            && *at == changes
+        {
+            return Ok(Arc::clone(rows));
+        }
+        let rows = Arc::new(
+            self.store
+                .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])
+                .await?,
+        );
+        self.queue_read = Some((changes, Arc::clone(&rows)));
+        Ok(rows)
+    }
+
     /// Reads the queue and does what the rule says, until it says to wait. Returns how long to
     /// wait for the next thing that is due.
     async fn evaluate(&mut self) -> Result<Option<Duration>, StoreError> {
@@ -332,10 +353,7 @@ impl Actor {
                 self.store.resume_user().await?;
                 continue;
             }
-            let rows = self
-                .store
-                .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])
-                .await?;
+            let rows = self.queue().await?;
             self.board.holds(hold::held(&rows));
             let active = rows.iter().find(|row| row.kind() == PhaseKind::Active);
             if let Some(active) = active {

@@ -190,14 +190,20 @@ pub struct Fetch {
     pub dupes: NoDupes,
 }
 
-/// The table's columns, once: the field list of [`JobColumns`] read from a row and bound to a
-/// statement by name, so a column cannot be read in one place and forgotten in another.
+/// The table's columns, once: the field list of [`JobColumns`] read from a row by position, in the
+/// order `SELECT` names them, and bound to a statement by name, so a column cannot be read in one
+/// place and forgotten in another. A row is read by position because a name is a search of the
+/// statement's column names, 47 times a row: it was most of the cost of reading a queue.
 macro_rules! job_columns {
     ($($field:ident),+ $(,)?) => {
         const NAMES: &[&str] = &[$(stringify!($field)),+];
 
         fn read_columns(row: &Row<'_>) -> rusqlite::Result<JobColumns> {
-            Ok(JobColumns { $($field: row.get(stringify!($field))?),+ })
+            let mut at = 0;
+            Ok(JobColumns { $($field: {
+                at += 1;
+                row.get(at - 1)?
+            }),+ })
         }
 
         fn bound(columns: &JobColumns) -> Vec<(&'static str, &dyn ToSql)> {

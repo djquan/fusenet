@@ -30,3 +30,4 @@ mod search;
 mod server_test;
 pub(crate) mod setup;
 mod surface;
+pub mod ui;
