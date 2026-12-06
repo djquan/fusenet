@@ -422,4 +422,94 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// a.bin's part 3 is b.bin's part 3 (same offsets, another name), and the run stops before
+    /// a.bin is finalized, with every segment of a.bin in the journal. The rerun has nothing to
+    /// fetch when it is submitted; finalizing a.bin as it settles what the first run left rejects
+    /// part 3 and asks for it again, so the rerun asks for the slot then and fetches it.
+    #[tokio::test]
+    async fn a_rerun_that_asks_for_an_article_again_as_it_settles_fetches_it() {
+        const PART: u64 = 70_000;
+        let a_bin = noise(11, 3 * PART);
+        let b_bin = noise(12, 3 * PART);
+        let source = ArticleSource::Files {
+            files: vec![
+                ("a.bin".into(), a_bin.clone()),
+                ("b.bin".into(), b_bin.clone()),
+            ],
+            part_size: PART as usize,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-settle-asks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup {
+            faults: Faults {
+                serve_instead: [(source.message_id(0, 3), source.message_id(1, 3))].into(),
+                ..Faults::default()
+            },
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let mut config = Config::new(vec![setup], root.join("work"));
+        config.tuning = crate::tuning::Tuning::quick();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        // a.bin alone: b.bin's articles are only what the server serves in place of a.bin's.
+        let full = source.nzb("news.test");
+        let first = full.find(" <file ").unwrap();
+        let second = full[first + 1..].find(" <file ").unwrap() + first + 1;
+        let end = full.rfind("</nzb>").unwrap();
+        let nzb = format!("{}{}", &full[..second], &full[end..]).into_bytes();
+
+        let part_3 = SegRef {
+            file: FileIndex::new(0),
+            segment: SegmentIndex::new(2),
+        };
+        let (arrived, mut at_disk) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(released);
+        let slow = slow_disk::before_commits(root.join("work"), move |segment| {
+            if segment == part_3 {
+                let _ = arrived.send(());
+                if let Ok(released) = released.lock() {
+                    let _ = released.recv();
+                }
+            }
+        });
+        let engine = Engine::new(config.clone()).unwrap();
+        let handle = engine.submit(nzb.clone(), options.clone()).await.unwrap();
+        patiently(at_disk.recv()).await.unwrap();
+        let shutting = tokio::spawn(engine.clone().shutdown());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        release.send(()).unwrap();
+        assert!(matches!(
+            patiently(handle.wait()).await,
+            Err(JobError::Interrupted { .. })
+        ));
+        patiently(shutting).await.unwrap();
+        drop(slow);
+
+        server.set_faults(Faults::default());
+        let engine = Engine::new(config).unwrap();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        let outcome = patiently(handle.wait()).await;
+        let report = outcome.unwrap_or_else(|error| panic!("the rerun failed: {error:?}"));
+        assert_eq!(
+            report.resumed_segments, 3,
+            "every segment was in the journal"
+        );
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        assert!(
+            std::fs::read(root.join("out/job/a.bin")).unwrap() == a_bin,
+            "a.bin is a.bin"
+        );
+        assert_eq!(server.stats().body_count(&source.message_id(0, 3)), 2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
