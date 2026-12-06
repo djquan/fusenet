@@ -11,6 +11,7 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 | `fusenet config check` | Connects and logs in to each configured server and says what each answered. Exits 0 when every server can be used, 3 when one cannot |
 | `fusenet serve` | Runs the web server of [`fusenet-server`](../fusenet-server/README.md) until SIGTERM or SIGINT stops it. See [`fusenet serve`](#fusenet-serve) |
 | `fusenet auth set-password`, `fusenet auth rotate-key` | Change the web server's UI password or one of its API keys from a shell, and ask a running server to reload. See [`fusenet auth`](#fusenet-auth) |
+| `fusenet import sabnzbd <ini>`, `fusenet import prowlarr <backup>` | Bring the servers, categories, keys, indexers and apps of SABnzbd and Prowlarr into the config file, and ask a running server to reload. See [`fusenet import`](#fusenet-import) |
 | `fusenet health` | Asks the running web server for `/ping` and exits 0 only if it answers 200. A container's health check runs it. See [`fusenet health`](#fusenet-health) |
 
 `-v` logs what the engine does to stderr: once for info, twice for debug, three times for trace. `--help` on any command lists its flags.
@@ -58,6 +59,15 @@ fusenet auth rotate-key [api|nzb|feed] [--config FILE]
 ```
 
 `set-password` reads one line from standard input, or at a terminal asks twice with the echo off (it uses `stty`). The password needs 8 characters. `rotate-key` makes a new random key for the full key (`api`, the default), the NZB key or the feed key, and prints it on stdout. Both write the config file as the server's config writer does (a file that cannot be replaced puts the value in `secrets.toml`), make the file with its keys if it does not exist, and then ask a running server at `[web] listen` to reload with `POST /native/v1/reload` and the full key. With no server running they say so, and the server notices the change when it starts: every session ends. A server that answers and does not reload makes them exit 7 (`reload_refused`, `reload_failed`) after saving the change.
+
+## `fusenet import`
+
+```text
+fusenet import sabnzbd <sabnzbd.ini> [--config FILE] [--dry-run] [--replace]
+fusenet import prowlarr <backup.zip or folder> [--config FILE] [--dry-run] [--replace]
+```
+
+The reading, the comparing and the writing are [`fusenet-import`](../fusenet-import/README.md); this command is the flags, the words, and the reload. It prints what is imported and what is not, each with its reason, and no key or password. `--dry-run` writes nothing and makes no file or folder. A config file that does not exist is made, as a first run makes it, with the keys the import did not bring. What the config already holds with other values is left alone and listed until `--replace` says to use the imported values. When the file changed and the server runs, it is asked to read it again with the key it knew before (`POST /native/v1/reload`), as `fusenet auth` does. An unreadable or hostile source is exit 2 with the reason, and writes nothing. The names of the failures, `import_source` and `config`, are in `tests/messages.txt`.
 
 ## `fusenet health`
 
@@ -127,6 +137,7 @@ The tests in `tests/` run the real `fusenet` binary as a child process against `
 
 - `dod.rs` covers the project's nine definition-of-done items, one test or more each, with the post-processing fixtures in `fixtures/e2e/`.
 - `exit_codes.rs`, `config_check.rs`, `download.rs`, `failover.rs`, `resume.rs`, `direct.rs`, `passthrough.rs` and `inspect.rs` cover one area each.
+- `import.rs` runs `fusenet import` on the real files of `fixtures/import/` (a SABnzbd 4.5.4 `sabnzbd.ini` and a Prowlarr 3.1.0.5799 backup) and compares the config it writes field by field: a dry run writes nothing, a second import changes nothing, what the config holds is left alone until `--replace`, a hostile zip is refused, no secret is printed, and a running server reloads and uses the imported keys, login and categories.
 - `serve.rs`, `serve_auth.rs`, `serve_limits.rs` and `serve_secrets.rs` run `fusenet serve` as a child process (`tests/support/serve.rs` starts it and sends requests from a chosen source address).
 - `serve.rs` is the first run (which also reads the engine and the categories through the SABnzbd API), the lock, the stop and the reload.
 - `serve_auth.rs` is who gets in: key levels, the `Host` list, `local_bypass`, `external` and trusted proxies, the login and its limits, the cross-origin check and `fusenet auth`.

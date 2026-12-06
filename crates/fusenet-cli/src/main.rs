@@ -6,6 +6,7 @@ mod config;
 mod download;
 mod exit;
 mod health;
+mod import;
 mod inspect;
 mod json;
 #[cfg(test)]
@@ -62,6 +63,11 @@ enum Command {
         #[command(subcommand)]
         command: auth::AuthCommand,
     },
+    /// Bring the settings of SABnzbd or Prowlarr into the config file.
+    Import {
+        #[command(subcommand)]
+        command: import::ImportCommand,
+    },
     /// Ask the running web server for /ping.
     ///
     /// Exits 0 only if it answers 200, which is what a container's health check needs.
@@ -86,9 +92,11 @@ fn main() -> ExitCode {
         Command::Config {
             command: ConfigCommand::Check(args),
         } => args.json,
-        Command::Inspect { .. } | Command::Serve(_) | Command::Auth { .. } | Command::Health(_) => {
-            false
-        }
+        Command::Inspect { .. }
+        | Command::Serve(_)
+        | Command::Auth { .. }
+        | Command::Import { .. }
+        | Command::Health(_) => false,
     };
     let verbosity = cli.verbose;
     std::panic::catch_unwind(AssertUnwindSafe(|| run(cli.command, verbosity))).unwrap_or_else(
@@ -108,6 +116,7 @@ fn run(command: Command, verbosity: u8) -> ExitCode {
     match command {
         Command::Serve(args) => serve::run(args, verbosity),
         Command::Auth { command } => auth::run(command),
+        Command::Import { command } => import::run(command),
         Command::Health(args) => health::run(&args),
         Command::Download(args) => download::run(args),
         Command::Config {

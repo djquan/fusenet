@@ -10,6 +10,7 @@ cargo-fuzz = true
 [dependencies]
 crc32fast = "1.5.6"
 fusenet = { path = "../crates/fusenet", features = ["fuzzing"] }
+fusenet-import = { path = "../crates/fusenet-import" }
 fusenet-newznab = { path = "../crates/fusenet-newznab" }
 fusenet-nntp = { path = "../crates/fusenet-nntp" }
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
@@ -96,6 +97,20 @@ bench = false
 [[bin]]
 name = "newznab_caps"
 path = "fuzz_targets/newznab_caps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sabnzbd_ini"
+path = "fuzz_targets/sabnzbd_ini.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prowlarr_backup"
+path = "fuzz_targets/prowlarr_backup.rs"
 test = false
 doc = false
 bench = false

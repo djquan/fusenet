@@ -1,0 +1,44 @@
+{
+ "comment": "value",
+ "double": "say \\\"hi\\\"",
+ "empty": "",
+ "empty_bare": "",
+ "equals": "a=b=c",
+ "hash_bare": "a",
+ "hash_in_quotes": "a#b",
+ "key with spaces": "z",
+ "list": [
+  "a",
+  "b",
+  "c"
+ ],
+ "list_empty": [],
+ "list_one": [
+  "x"
+ ],
+ "list_quoted": [
+  "a, b",
+  "c, d",
+  "e"
+ ],
+ "list_trailing": [
+  "a"
+ ],
+ "list_with_comment": [
+  "a",
+  "b"
+ ],
+ "mixed": "it's",
+ "plain": "hello world",
+ "quoted key": "v",
+ "section with spaces": {
+  "k": "1",
+  "quoted sub": {
+   "k": "2"
+  }
+ },
+ "single": "it''s",
+ "single key": "w",
+ "spaced": "padded",
+ "url": "https://indexer.example.com/rss?t=5030&r=KEY"
+}

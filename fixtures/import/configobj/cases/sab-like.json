@@ -1,0 +1,47 @@
+{
+ "__encoding__": "utf-8",
+ "__version__": "19",
+ "categories": {
+  "*": {
+   "name": "*"
+  },
+  "anime hd": {
+   "name": "anime hd",
+   "newzbin": "5030, 5040"
+  }
+ },
+ "misc": {
+  "api_key": "0123456789abcdef0123456789abcdef",
+  "cleanup_list": [],
+  "password": "!!!encoded!!!756920706173732331",
+  "schedlines": [
+   "1 30 6 1234567 resume ",
+   "1 0 1 1234567 speedlimit 5m"
+  ]
+ },
+ "rss": {
+  "feed": {
+   "filter0": [
+    "",
+    "",
+    "",
+    "A",
+    "*",
+    "-100",
+    "1"
+   ],
+   "uri": [
+    "https://x.example/rss?r=K"
+   ]
+  }
+ },
+ "servers": {
+  "news.example.com": {
+   "name": "news.example.com",
+   "password": "p@ss\"w;ord,#x\\!'q"
+  },
+  "other.example.com": {
+   "password": ""
+  }
+ }
+}
