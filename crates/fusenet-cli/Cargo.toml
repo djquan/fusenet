@@ -15,6 +15,9 @@ name = "fusenet"
 path = "src/main.rs"
 # The engine crate is also called fusenet, and cargo doc would write both to target/doc/fusenet.
 doc = false
+# It has no benchmarks. With the default, `cargo bench` builds the binary's unit tests and sees
+# dev-dependencies that only the integration tests use (fusenet-testserver) as unused.
+bench = false
 
 [dependencies]
 anyhow.workspace = true
@@ -32,7 +35,6 @@ flate2.workspace = true
 fs4.workspace = true
 fusenet-newznab.workspace = true
 fusenet-testserver.workspace = true
-quick-xml.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
