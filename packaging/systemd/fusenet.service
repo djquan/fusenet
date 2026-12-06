@@ -30,7 +30,7 @@ StateDirectoryMode=0700
 LimitNOFILE=65536
 # glibc's malloc: one arena, and a fixed trim threshold, which also keeps blocks of
 # 128 KiB and more in their own mappings, so memory a burst of adds or searches used goes back to
-# the system (packaging/README.md, "Memory"). The Dockerfile and the Unraid template say the same.
+# the system (packaging/README.md, "Memory"). The Dockerfile says the same.
 Environment=MALLOC_ARENA_MAX=1
 Environment=MALLOC_TRIM_THRESHOLD_=131072
 

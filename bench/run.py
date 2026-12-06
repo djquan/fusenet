@@ -1194,16 +1194,14 @@ SERVE_KEY = "be4c4be4c4be4c4be4c4be4c4be4c4be"
 
 def package_env():
     """The glibc malloc settings the packages give `fusenet serve`, which every server the bench
-    starts runs with: the `MALLOC_*` variables of the systemd unit, the Dockerfile and the Unraid
-    template, which must agree, or the bench would measure a server that no package runs."""
+    starts runs with: the `MALLOC_*` variables of the systemd unit and the Dockerfile, which
+    must agree, or the bench would measure a server that no package runs."""
     def found(name, pattern):
         return dict(re.findall(pattern, (REPO / name).read_text(), re.M))
     sources = {
         "packaging/systemd/fusenet.service": found("packaging/systemd/fusenet.service",
                                                    r"^Environment=(MALLOC_\w+)=(\S+)$"),
         "Dockerfile": found("Dockerfile", r"^ENV (MALLOC_\w+)=(\S+)$"),
-        "packaging/unraid/fusenet.xml": found("packaging/unraid/fusenet.xml",
-                                              r'<Config [^>]*Target="(MALLOC_\w+)"[^>]*>([^<]*)<'),
     }
     first = next(iter(sources.values()))
     if not first or any(env != first for env in sources.values()):

@@ -167,22 +167,7 @@ docker run -d --name fusenet --restart on-failure --stop-timeout 30 \
 docker logs fusenet        # the setup token, once
 ```
 
-Or with Compose:
-
-```yaml
-services:
-  fusenet:
-    image: fusenet
-    restart: on-failure
-    stop_grace_period: 30s
-    ports: ["7272:7272"]
-    ulimits: { nofile: { soft: 65536, hard: 65536 } }
-    volumes:
-      - fusenet-config:/config
-      - /srv/downloads:/downloads
-volumes:
-  fusenet-config:
-```
+Or with Compose, from a clone: `docker compose -f packaging/compose.yaml up -d --build`. [`packaging/compose.yaml`](packaging/compose.yaml) builds the same image and sets the restart policy, the stop timeout, the open-file limit, a `/config` volume and a bind mount for `/downloads` (`FUSENET_DOWNLOADS`, default `/srv/downloads`).
 
 - The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`. It sets `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072`, which keep the server's memory near its idle size after a burst of adds or searches ([packaging](packaging/README.md#memory)).
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
@@ -190,10 +175,6 @@ volumes:
 - `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
 - `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 16 s in the worst case, under a second when idle), leaves a job that was running to resume at the next start, and exits 0. `--stop-timeout 30` (`stop_grace_period: 30s`) keeps Docker's default 10 s from killing a slow stop.
 - `--restart on-failure` is what lets the SABnzbd API's `restart` work: it exits with code 75, and Docker starts the container again. `shutdown` exits 0 and stays down. With `unless-stopped` or `always`, every exit restarts, so `shutdown` does too.
-
-### Unraid
-
-[`packaging/unraid/fusenet.xml`](packaging/unraid/fusenet.xml) is a template for the Docker tab: copy it to `/boot/config/plugins/dockerMan/templates-user/` and use **Add Container**. It maps `/mnt/user/appdata/fusenet` to `/config` and `/mnt/user/downloads` to `/downloads`, and runs the container as `nobody:users` (`--user 99:100`) so the folders it makes belong to the user your other containers use, with the open-file limit raised. The template's image is `ghcr.io/djquan/fusenet:latest`, which nothing pushes yet: until it exists, `docker build -t fusenet .` on the server and set the **Repository** field to `fusenet`.
 
 ### systemd
 
@@ -289,7 +270,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 - [`AGENTS.md`](AGENTS.md): how to work in this repository (layout, rules, tests, commits).
 - [`docs/benchmarks.md`](docs/benchmarks.md): benchmark method and results.
 - [`docs/web-server/plan.md`](docs/web-server/plan.md): the plan for `fusenet serve`.
-- [`packaging/README.md`](packaging/README.md): the Docker image, the Unraid template, the systemd unit, and the test that runs the image.
+- [`packaging/README.md`](packaging/README.md): the Docker image, the Compose file, the systemd unit, and the test that runs the image.
 - [`fixtures/README.md`](fixtures/README.md): where every test fixture comes from.
 - [`fuzz/README.md`](fuzz/README.md): the fuzz targets.
 
