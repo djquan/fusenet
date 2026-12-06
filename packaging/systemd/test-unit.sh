@@ -98,6 +98,11 @@ expect "the first run made config.toml in the StateDirectory, mode 0600" \
 expect "the state directory is mode 0700" test "$(stat -c %a "$state")" = 700
 expect "it warns of no low open-file limit (LimitNOFILE=65536 applies)" \
   test -z "$(journal | grep 'limit on open files is low')"
+malloc_env() {
+  tr '\0' '\n' < "/proc/$(systemctl show -p MainPID --value "$name")/environ" | grep '^MALLOC_' | sort
+}
+expect "the process has the unit's malloc variables" \
+  test "$(malloc_env)" = "$(sed -n 's/^Environment=\(MALLOC_.*\)/\1/p' "$unit" | sort)"
 systemctl stop "$name"
 expect "SIGTERM stops it gracefully: it logs 'stopped'" sh -c "journalctl -u '$name' --no-pager -o cat | grep -q 'fusenet_server::serve: stopped'"
 
