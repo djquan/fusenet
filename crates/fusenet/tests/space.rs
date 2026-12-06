@@ -145,7 +145,10 @@ async fn without_hard_links_a_job_needs_room_for_its_download_and_a_copy_of_it()
 
 /// Two jobs that each fit the disk but not together: the second is refused for the room the first
 /// was promised, and taken once the first has ended. With post-processing beside the next
-/// download, two jobs write at once, and each must find the room it was measured against.
+/// download, two jobs write at once, and each must find the room it was measured against. The
+/// refusal names what the job itself needs, which the server's disk hold waits for beside what
+/// the running jobs are promised then: a need that counted the first job's promise would never be
+/// met once that job had ended.
 #[tokio::test]
 async fn a_job_is_refused_the_room_promised_to_a_job_that_has_not_ended() {
     let held = "1@promised-first";
@@ -194,11 +197,21 @@ async fn a_job_is_refused_the_room_promised_to_a_job_that_has_not_ended() {
         panic!("{refused:?}");
     };
     assert_eq!(path, &rig.scratch.work());
+    let own = free * 3 / 5;
     assert!(
-        *needed >= free * 6 / 5 - free / 100,
-        "it needs its own room and the first's: {needed} of {free}"
+        needed.abs_diff(own) <= free / 100,
+        "it names its own need, not the first's on top: {needed} of {free}"
     );
-    assert!(*available < *needed);
+    assert!(
+        *available >= *needed,
+        "it fits the disk alone: {needed} of {available}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("promised to the jobs already running"),
+        "{refused}"
+    );
 
     first.cancel().await;
     let _ = patiently(first.wait()).await;

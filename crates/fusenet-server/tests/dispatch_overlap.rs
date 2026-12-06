@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use dispatch_kit::*;
 use fusenet::Tuning;
-use fusenet_server::domain::{JobRow, LiveStage, Phase, PostStep, QueueState, ScriptName};
+use fusenet_server::domain::{Hold, JobRow, LiveStage, Phase, PostStep, QueueState, ScriptName};
 use fusenet_testserver::{ArticleSource, Faults};
 
 const FIXTURE: &str = "dod2-repair";
@@ -275,4 +275,94 @@ async fn a_restart_with_two_active_rows_gives_the_slot_to_the_one_with_least_lef
     rig.completed(&second).await;
     assert_repaired(&rig, 1);
     big_delivered(&rig, 2);
+}
+
+/// `nzb` with every article of the file `name` claiming `each` bytes, so the job is promised far
+/// more room than it writes.
+fn claiming(nzb: &[u8], name: &str, each: u64) -> Vec<u8> {
+    let text = String::from_utf8(nzb.to_vec()).unwrap();
+    text.split_inclusive(" </file>\n")
+        .map(|file| {
+            if !file.contains(&format!("&quot;{name}&quot;")) {
+                return file.to_owned();
+            }
+            let mut out = String::new();
+            let mut rest = file;
+            while let Some(at) = rest.find("bytes=\"") {
+                out.push_str(&rest[..at + 7]);
+                rest = &rest[at + 7..];
+                out.push_str(&each.to_string());
+                rest = &rest[rest.find('"').unwrap()..];
+            }
+            out.push_str(rest);
+            out
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// The first job's NZB claims a quarter of the disk, which it is promised while it post-processes
+/// and fetches its recovery volumes. The second fits the disk alone, by an eighth of it, but not
+/// beside that promise: the engine refuses it, and the dispatcher holds it for the disk. The hold
+/// names what the second job itself needs, and is released once the first has ended and its
+/// promise with it, whatever the first wrote.
+#[tokio::test]
+async fn a_job_held_for_the_room_another_job_is_promised_goes_on_when_that_job_ends() {
+    let source = repair_and_big();
+    let rig = Rig::with(Setup {
+        source: Some(source.clone()),
+        faults: faults(&source, true, None),
+        tuning: patient(),
+        ..Setup::new(&[])
+    })
+    .await;
+    let _steady = rig.steady_disk().await;
+    let free = rig.free_bytes();
+    let articles = source.part_count(source.file_count() - 1).unwrap() as u64;
+    let each = (free / 4 / articles).min(fusenet::nzb::MAX_SEGMENT_BYTES);
+    let promised = each * articles;
+    let first = rig
+        .add_nzb(
+            1,
+            claiming(&nzb_where(&source, |_| true), "big.bin", each),
+            |_| {},
+        )
+        .await;
+    let own = free - promised / 2;
+    let second = rig.add_nzb(2, listing(own, "beside.test"), |_| {}).await;
+
+    let held = rig.until(&second, "held for the disk", is_held).await;
+    let Phase::Queued {
+        state: QueueState::Held(Hold::Disk { needed, .. }),
+        ..
+    } = &held.phase
+    else {
+        panic!("{held:?}");
+    };
+    assert!(
+        needed.abs_diff(own) < free / 100,
+        "the hold names the job's own need, not the first job's on top: {needed} of {free}"
+    );
+    assert!(
+        rig.dispatcher.board().view().job(&first).is_some(),
+        "the first job still runs"
+    );
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert!(
+        is_held(&rig.row(&second).await),
+        "it stays held while the first job's promise stands"
+    );
+
+    rig.server.set_faults(faults(&source, false, None));
+    rig.completed(&first).await;
+    assert_repaired(&rig, 1);
+    rig.eventually("the second job is submitted again", async || {
+        rig.server
+            .stats()
+            .bodies
+            .keys()
+            .any(|id| id.ends_with("@beside.test"))
+    })
+    .await;
+    assert!(!is_held(&rig.row(&second).await));
 }
