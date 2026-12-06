@@ -176,7 +176,7 @@ impl Actor {
         if held.is_none() {
             self.probe_now = false;
         }
-        if self.probe.is_none()
+        if self.questions.idle()
             && let Some(engine) = engine
             && let Some((row, hold)) = held
             && (self.probe_now || due(hold, now))
@@ -186,7 +186,7 @@ impl Actor {
                 engine.clone(),
                 self.store.nzb_path(&nzb.content),
             ));
-            self.probe = Some(Probe {
+            self.questions.asking = Some(Probe {
                 why: Why::Held(row.nzo_id.clone()),
                 task,
             });
@@ -308,7 +308,7 @@ impl Actor {
                 Hold::Busy { next_try, .. } => soon(seconds(*next_try, now)),
                 Hold::Disk { .. } => {}
                 Hold::Servers { next_probe, .. } => {
-                    if !std::mem::replace(&mut servers_seen, true) && self.probe.is_none() {
+                    if !std::mem::replace(&mut servers_seen, true) && self.questions.idle() {
                         soon(seconds(*next_probe, now));
                     }
                 }

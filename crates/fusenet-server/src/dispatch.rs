@@ -43,6 +43,7 @@ mod surface;
 mod tests;
 mod timing;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -173,11 +174,77 @@ enum Why {
     /// The queue is held for the servers: this job's article is asked for.
     Held(NzoId),
     /// A job ended `ServersFailed`: ask before deciding between a hold and another try.
-    Judge {
-        nzo: NzoId,
-        stopped: Stopped,
-        bytes_now: u64,
-    },
+    Judge(Judging),
+}
+
+/// A job whose `ServersFailed` end waits for the servers' answer.
+struct Judging {
+    nzo: NzoId,
+    /// The job's NZB, whose first article of its largest file is asked for.
+    content: JobId,
+    stopped: Stopped,
+    bytes_now: u64,
+}
+
+/// The questions to the servers: one in flight at a time, and the jobs whose `ServersFailed` ends
+/// wait for it, in the order they ended. A judgement never replaces the question in flight, whose
+/// answer would be lost, and with it, for a judgement, the only thing deciding about its job.
+#[derive(Default)]
+struct Questions {
+    asking: Option<Probe>,
+    waiting: VecDeque<Judging>,
+}
+
+impl Questions {
+    /// Whether no question is in flight.
+    fn idle(&self) -> bool {
+        self.asking.is_none()
+    }
+
+    /// Takes a job to judge: returned when it can be asked now, kept to wait its turn otherwise.
+    fn judge(&mut self, judging: Judging) -> Option<Judging> {
+        if self.idle() && self.waiting.is_empty() {
+            return Some(judging);
+        }
+        self.waiting.push_back(judging);
+        None
+    }
+
+    /// The next job to judge, once no question is in flight.
+    fn next(&mut self) -> Option<Judging> {
+        if self.idle() {
+            self.waiting.pop_front()
+        } else {
+            None
+        }
+    }
+
+    /// Whether `nzo`'s end is being judged, or waits to be.
+    fn judging(&self, nzo: &NzoId) -> bool {
+        matches!(&self.asking, Some(Probe { why: Why::Judge(judging), .. }) if &judging.nzo == nzo)
+            || self.waiting.iter().any(|judging| &judging.nzo == nzo)
+    }
+
+    /// Drops `nzo`'s judgement, in flight or waiting. Says whether there was one.
+    fn forget(&mut self, nzo: &NzoId) -> bool {
+        let waited = self.waiting.len();
+        self.waiting.retain(|judging| &judging.nzo != nzo);
+        let asked = self
+            .asking
+            .take_if(|probe| matches!(&probe.why, Why::Judge(judging) if &judging.nzo == nzo));
+        if let Some(probe) = &asked {
+            probe.task.abort();
+        }
+        asked.is_some() || self.waiting.len() < waited
+    }
+
+    /// Drops every question.
+    fn clear(&mut self) {
+        if let Some(probe) = self.asking.take() {
+            probe.task.abort();
+        }
+        self.waiting.clear();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,7 +288,7 @@ struct Actor {
     commands: mpsc::Receiver<Command>,
     /// What runs each active row in this process.
     runs: Vec<Run>,
-    probe: Option<Probe>,
+    questions: Questions,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
     /// The engine has other servers since the held ones were last asked, so they are asked at
@@ -255,7 +322,7 @@ impl Actor {
                     command.map_or(Event::Closed, Event::Command)
                 }
                 (at, done) = run_done(&mut self.runs) => Event::Ran(at, done),
-                answer = probed(&mut self.probe) => Event::Probed(answer),
+                answer = probed(&mut self.questions.asking) => Event::Probed(answer),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
                 _ = self.servers_changes.changed() => Event::Servers,
@@ -294,9 +361,7 @@ impl Actor {
             }
             self.tick().await;
         }
-        if let Some(probe) = self.probe.take() {
-            probe.task.abort();
-        }
+        self.questions.clear();
         self.broadcaster.abort();
         let _ = self.stopped.send(true);
     }
@@ -305,13 +370,15 @@ impl Actor {
     /// the held queue is probed again at once.
     fn servers_replaced(&mut self) {
         if let Some(probe) = self
-            .probe
+            .questions
+            .asking
             .take_if(|probe| matches!(probe.why, Why::Held(_)))
         {
             probe.task.abort();
         }
         self.probe_now = true;
         self.failed_probes = 0;
+        self.ask_next();
     }
 
     fn store_failed(&mut self, error: &StoreError) {
@@ -578,11 +645,7 @@ impl Actor {
 
     /// Whether something in this process runs, or is deciding about, the active row `nzo`.
     fn owns(&self, nzo: &NzoId) -> bool {
-        self.runs.iter().any(|run| run.nzo() == nzo)
-            || matches!(
-                &self.probe,
-                Some(Probe { why: Why::Judge { nzo: judged, .. }, .. }) if judged == nzo
-            )
+        self.runs.iter().any(|run| run.nzo() == nzo) || self.questions.judging(nzo)
     }
 
     /// Waiting to active, then the engine's job.
@@ -1000,27 +1063,55 @@ impl Actor {
     }
 
     /// Asks a server for one of the job's own articles before deciding what its `ServersFailed`
-    /// end means. The row stays active meanwhile and nothing else runs.
+    /// end means, once no other question is in flight. The row stays active meanwhile and is not
+    /// run again.
     fn judge(&mut self, row: &JobRow, stopped: Stopped, bytes_now: u64) {
-        let (Some(engine), Some(nzb)) = (self.slot.get(), row.nzb()) else {
+        let Some(nzb) = row.nzb() else {
             return;
         };
-        let task = tokio::spawn(hold::ask_servers(engine, self.store.nzb_path(&nzb.content)));
-        self.probe = Some(Probe {
-            why: Why::Judge {
-                nzo: row.nzo_id.clone(),
-                stopped,
-                bytes_now,
-            },
-            task,
-        });
+        let judging = Judging {
+            nzo: row.nzo_id.clone(),
+            content: nzb.content,
+            stopped,
+            bytes_now,
+        };
+        if let Some(judging) = self.questions.judge(judging) {
+            self.ask(judging);
+        }
     }
 
-    /// What a question to the servers came back with.
+    /// Asks the servers about the job `judging`. With no engine there is nothing to ask with,
+    /// and the row is run again when there is one.
+    fn ask(&mut self, judging: Judging) -> bool {
+        let Some(engine) = self.slot.get() else {
+            return false;
+        };
+        let task = tokio::spawn(hold::ask_servers(
+            engine,
+            self.store.nzb_path(&judging.content),
+        ));
+        self.questions.asking = Some(Probe {
+            why: Why::Judge(judging),
+            task,
+        });
+        true
+    }
+
+    /// Asks about the next job that waits to be judged, when no question is in flight.
+    fn ask_next(&mut self) {
+        while let Some(judging) = self.questions.next() {
+            if self.ask(judging) {
+                return;
+            }
+        }
+    }
+
+    /// What a question to the servers came back with. The next judgement is asked at once.
     async fn probed(&mut self, joined: Result<Probed, JoinError>) -> Result<(), StoreError> {
-        let Some(probe) = self.probe.take() else {
+        let Some(probe) = self.questions.asking.take() else {
             return Ok(());
         };
+        self.ask_next();
         let answer = joined.unwrap_or(Probed::Unknown);
         match probe.why {
             Why::Held(nzo) => match answer {
@@ -1038,11 +1129,12 @@ impl Actor {
                     Ok(())
                 }
             },
-            Why::Judge {
+            Why::Judge(Judging {
                 nzo,
                 stopped,
                 bytes_now,
-            } => {
+                ..
+            }) => {
                 let Some(row) = self.store.job(&nzo).await? else {
                     return Ok(());
                 };
@@ -1130,9 +1222,7 @@ impl Actor {
             Command::Surface(command) => self.surface(command).await,
             Command::Stop { reply } => {
                 self.stopping = true;
-                if let Some(probe) = self.probe.take() {
-                    probe.task.abort();
-                }
+                self.questions.clear();
                 let _ = reply.send(());
             }
         }

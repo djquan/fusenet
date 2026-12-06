@@ -180,7 +180,7 @@ impl Dispatcher {
             wake: Arc::clone(&wake),
             commands: inbox,
             runs: Vec::new(),
-            probe: None,
+            questions: super::Questions::default(),
             failed_probes: 0,
             probe_now: false,
             deadline: None,

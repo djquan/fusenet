@@ -190,10 +190,8 @@ impl Actor {
 
     /// Stops whatever runs the active row in this process and waits for it to end.
     async fn take_down(&mut self, nzo: &NzoId) -> Result<Down, StoreError> {
-        if let Some(probe) = self.probe.take_if(
-            |probe| matches!(&probe.why, super::Why::Judge { nzo: judged, .. } if judged == nzo),
-        ) {
-            probe.task.abort();
+        if self.questions.forget(nzo) {
+            self.ask_next();
             return Ok(Down::Idle);
         }
         let Some(run) = self.take_run(nzo, false) else {
