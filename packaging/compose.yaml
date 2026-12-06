@@ -1,0 +1,28 @@
+# fusenet serve with Docker Compose. From a clone of the repository:
+#
+#   docker compose -f packaging/compose.yaml up -d --build
+#   docker compose -f packaging/compose.yaml logs      # the setup token, once
+#
+# No image is published yet, so `build: ..` builds one from the Dockerfile in the repository root.
+# FUSENET_IMAGE names the image and FUSENET_DOWNLOADS the downloads folder on the host. A folder
+# from the host belongs to its owner, not to the image's user 65532: `chown -R 65532:65532` it, or
+# add `user: "1000:1000"` (the folder's owner) to the service. The image already sets the glibc
+# malloc variables (packaging/README.md, "Memory").
+services:
+  fusenet:
+    build: ..
+    image: ${FUSENET_IMAGE:-fusenet}
+    restart: on-failure
+    stop_grace_period: 30s
+    ports:
+      - "7272:7272"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - fusenet-config:/config
+      - ${FUSENET_DOWNLOADS:-/srv/downloads}:/downloads
+
+volumes:
+  fusenet-config:

@@ -262,7 +262,7 @@ flowchart TB
 | --- | --- | --- |
 | Shell | The XDG default, or `--config` | The config file's directory |
 | Docker | The image sets `FUSENET_CONFIG=/config/config.toml` and declares the volume `/config` | `/config` |
-| Unraid | The template maps `/mnt/user/appdata/fusenet` to `/config` and uses the Docker image unchanged | `/config` |
+| Compose | `packaging/compose.yaml` mounts a volume at `/config` and uses the Docker image unchanged (the operator dropped the Unraid template for a sample Compose file on 2026-12-06) | `/config` |
 | systemd | The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` with `StateDirectory=fusenet`, so the config writer can replace the file under `ProtectSystem=strict` | `/var/lib/fusenet` |
 
 What happens at start:
@@ -275,7 +275,7 @@ What happens at start:
 | The first enabled server is saved (setup page, Settings, or an outside edit and a reload) | `settings.rs` builds the `Engine` into the slot, and the dispatcher starts submitting. No restart. |
 | An engine exists, and a server edit arrives | Before M4: the edit is saved and the UI says it applies after a restart. From M4: `Engine::set_servers`. An edit that leaves no enabled server stops dispatch with the `HELD: no news server configured` label. A running job finishes with the servers it was submitted with. |
 
-The setup page asks for the token, a password, one news server and the two download folders. The folder fields are filled with `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists (the Docker and Unraid layout), and otherwise with `incomplete` and `complete` under `data_dir`. The page writes them as `work_dir` and `[downloads] complete_dir`, so `fusenet download` reads the same folders.
+The setup page asks for the token, a password, one news server and the two download folders. The folder fields are filled with `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists (the Docker layout), and otherwise with `incomplete` and `complete` under `data_dir`. The page writes them as `work_dir` and `[downloads] complete_dir`, so `fusenet download` reads the same folders.
 
 ### Crates and modules
 
@@ -1187,7 +1187,7 @@ Failure answers, per surface:
 
 **First run ([S-B1](reviews/build-security.md), [S-B2](reviews/build-security.md), [S-B10](reviews/build-security.md)).** While no password is set, no request is trusted for its address, and the setup token is what protects the first run. Every UI route redirects to `/setup`, and `/setup` sets nothing without the token from the log. The APIs need keys, which only the log reader and the config file know.
 
-1. At start, fusenet generates a setup token (128 bits) and stores its hash in `meta`. It writes the token and the setup URL straight to stdout and to the log file, outside the tracing layer, so the redaction of [HP21](#hp21-secrets-at-rest-and-in-logs) cannot hide it. `docker logs` and Unraid's log view show it ([V2](reviews/v2-verify.md)).
+1. At start, fusenet generates a setup token (128 bits) and stores its hash in `meta`. It writes the token and the setup URL straight to stdout and to the log file, outside the tracing layer, so the redaction of [HP21](#hp21-secrets-at-rest-and-in-logs) cannot hide it. `docker logs` shows it ([V2](reviews/v2-verify.md)).
 2. Every UI route redirects to `/setup`. `/setup` asks for the token, then a password. A wrong token counts as a failed login ([Login throttling](#hp8-auth-first-run-and-exposure)).
 3. When the password is set, the token hash is deleted. The UI then works as normal.
 4. `fusenet auth set-password` sets the password from a shell instead, and the running server picks it up through a reload ([HP22](#hp22-the-config-writer)).
@@ -1202,12 +1202,12 @@ The keys work from the first start, because generating them needs no password. T
 | Authenticated by a key or a token | Never. A DNS-rebinding page cannot know the key, and the arrs reach fusenet by container names (`http://fusenet:7272`) that no list would hold. That skip is why SABnzbd's whitelist is its top Docker support issue and ours is not ([sabnzbd-api open question 4](research/sabnzbd-api.md)). |
 | Let in by its address under `auth = local_bypass` | Always. Here the address is the only credential, which is exactly what rebinding abuses. |
 | UI routes, `/setup` and `/login` while no password is set | Yes. The setup token already protects this state; the check is a second layer, as in SABnzbd. |
-| UI routes and `/login` once a password is set (`auth = required`) | No. A rebinding page has no session cookie (`SameSite=Strict` binds it to the real host) and cannot pass the login. Checking here would lock out a user who browses `http://tower:7272` on Unraid, because inside a container the hostname is the container's. |
+| UI routes and `/login` once a password is set (`auth = required`) | No. A rebinding page has no session cookie (`SameSite=Strict` binds it to the real host) and cannot pass the login. Checking here would lock out a user who browses `http://tower:7272` on a NAS, because inside a container the hostname is the container's. |
 
 | Accepted `Host` (port ignored) | Why |
 | --- | --- |
 | An IP literal | No DNS, so no rebinding |
-| A name with no dot, such as `tower`, `nas` or `fusenet` | A rebinding attack needs a public domain under the attacker's control, and public domains have a dot. This covers Unraid's default server name and container names. SABnzbd does not accept these; fusenet does, so the passwordless first run works on Unraid. |
+| A name with no dot, such as `tower`, `nas` or `fusenet` | A rebinding attack needs a public domain under the attacker's control, and public domains have a dot. This covers a NAS's default server name and container names. SABnzbd does not accept these; fusenet does, so the passwordless first run works on a NAS. |
 | `localhost` and names ending in `.localhost`, `.local`, `.internal` or `.home.arpa` | Reserved for local use, never delegated in public DNS |
 | The machine's hostname and its fully qualified name | What a LAN user types |
 | The host of `public_url`, and of each `[[app]] fusenet_url` | Configured by the operator |
@@ -1982,7 +1982,7 @@ Entry: the gate. Each spike is throwaway code on its own branch; only its number
 | --- | --- | --- | --- |
 | S2 shape comparator | The comparator over all 150 fixtures: each fixture against itself, and against a mutated copy (one type flipped per run) | Self-compare passes 150 of 150; every mutation is caught; a response with an empty list where the fixture's list is non-empty fails | Fix the comparator before any API work |
 | S3 dispatch table | An axum router with the 15 rows, the body rule and `url_base` handling, routing every fixture request and every entry of the client request corpus | Every request reaches the expected handler family, with and without a base. Prowlarr's empty POST and Mylar's form body reach SABnzbd. A 50 MiB unauthenticated multipart body is refused after 64 KiB | Change the table, then the plan |
-| S4 store | The writer thread, WAL, `synchronous=FULL`, group commit. On this machine's NVMe, and on a spinning disk or an Unraid user share where one is reachable (else `spikes.md` says it was not run). Load: 1,000 adds with random SIGKILLs, mixed with three pollers at 1 Hz and RSS upsert bursts of 100 rows. Includes the `strace` sync-order check | No acknowledged row lost; `integrity_check` ok; add-ack p99 under 10 ms on NVMe and under 100 ms on a spinning disk | Keep `FULL`, record the number, and keep G8 ([S-A10](reviews/build-security.md)). S4 passed on NVMe; bulk writes at `NORMAL` bought nothing there, so the store runs `FULL` everywhere. The spinning-disk run is repeated at M3 on the real target |
+| S4 store | The writer thread, WAL, `synchronous=FULL`, group commit. On this machine's NVMe, and on a spinning disk or a NAS share where one is reachable (else `spikes.md` says it was not run). Load: 1,000 adds with random SIGKILLs, mixed with three pollers at 1 Hz and RSS upsert bursts of 100 rows. Includes the `strace` sync-order check | No acknowledged row lost; `integrity_check` ok; add-ack p99 under 10 ms on NVMe and under 100 ms on a spinning disk | Keep `FULL`, record the number, and keep G8 ([S-A10](reviews/build-security.md)). S4 passed on NVMe; bulk writes at `NORMAL` bought nothing there, so the store runs `FULL` everywhere. The spinning-disk run is repeated at M3 on the real target |
 | S5 footprint | `fusenet serve` with the stack linked and `/ping`, `mode=version`, one SSE client, no UI assets and empty caches | Idle RSS under 16 MB, which leaves 4 MB of the 20 MB budget for assets and caches; stripped binary growth under 6 MB over today's `fusenet` | Find the heavy crate before M2, cut features |
 
 S6, the UI bake-off, moved to the entry of [M8](#m8-ui), where its result is used.
@@ -2116,7 +2116,7 @@ Deferred: `pause_pp` and `resume_pp` answer `not implemented` until [M13](#m13-e
 
 Entry: M9.
 
-Deliverables: the bench extensions in [Performance and footprint budgets](#performance-and-footprint-budgets); Docker image on a distroless base with CA certificates; Unraid template; systemd unit with `LimitNOFILE`; built-in HTTPS.
+Deliverables: the bench extensions in [Performance and footprint budgets](#performance-and-footprint-budgets); Docker image on a distroless base with CA certificates; a sample Compose file, `packaging/compose.yaml` (the operator dropped the Unraid template for it on 2026-12-06); systemd unit with `LimitNOFILE`; built-in HTTPS.
 
 Acceptance: every budget met in one `suite` run; the container makes a TLS NNTP connection and an HTTPS indexer call.
 
@@ -2239,7 +2239,7 @@ The union of the four research reports' questions, the reviews' and this plan's 
 | Q3 | From M4, does pausing the active job release the engine for the next job (suspend)? Until M4 it keeps the slot. | Yes, as SABnzbd, where a paused job never blocks the queue. Spike S1 measured it: the slot is free in under 2 ms and the resume refetches only the 4 to 8 articles in flight. A job past its first download pass is never suspended, because that would throw away its verify, repair and extraction work | Pause keeps the slot for good; the queue waits behind a paused job; no `suspend` | Q1 |
 | Q4 | Download links carry `apikey=<feed key>&link=<token>`, where the feed key grants feeds and downloads only? | Yes. v1's reason against a key in links was wrong: Connect stores fusenet's keys in every app anyway, and Sonarr's log cleanser hides `apikey` but not `link` | Token-only links: a pasted Sonarr log lets anyone replay grabs for 30 days | Q31 |
 | Q5 | First run: listen on `0.0.0.0` and require the setup token printed at start to set the password? | Yes | `127.0.0.1` by default breaks Docker's first run | Q38 |
-| Q6 | A Host allow-list against DNS rebinding, applied as SABnzbd does only while no password is set, plus on every request `local_bypass` lets in by address? Key-authenticated requests, `mode=version`, `mode=auth` and `/ping` are exempt, and names with no dot (`tower`, `fusenet`) are accepted. | Yes | Checking after login would lock out `http://tower:7272` on Unraid; checking key-authenticated API requests would bring back SABnzbd's top Docker support issue; no check at all leaves `local_bypass` open to rebinding | Q17 |
+| Q6 | A Host allow-list against DNS rebinding, applied as SABnzbd does only while no password is set, plus on every request `local_bypass` lets in by address? Key-authenticated requests, `mode=version`, `mode=auth` and `/ping` are exempt, and names with no dot (`tower`, `fusenet`) are accepted. | Yes | Checking after login would lock out `http://tower:7272` on a NAS; checking key-authenticated API requests would bring back SABnzbd's top Docker support issue; no check at all leaves `local_bypass` open to rebinding | Q17 |
 | Q7 | Indexers on private addresses (LAN, tailnet, NZBHydra2) need **Allow private address** ticked per indexer? | Yes; off by default | Allowing private addresses by default lets a hostile public indexer make fusenet send requests into the LAN | new |
 | Q8 | What does `mode=version` report? | `"4.5.0"`, plus `fusenet_version` | fusenet's own version breaks Mylar's PEP 440 gate and CouchPotato's `split('.')` | Q4 |
 | Q9 | Run real Sonarr and Radarr containers in CI? | Yes, nightly, pinned. Answered 2026-12-04: approved, and Docker is installed on the development machine | Conformance rests on fixtures, the corpus and contract tests only | Q19 |

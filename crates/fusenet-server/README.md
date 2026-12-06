@@ -942,7 +942,7 @@ Run them with `cargo test -p fusenet-server`.
 
 - SABnzbd's Tier 3 (M11): `pause_pp` and `resume_pp`. `output=xml` is built ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#output-as-xml)), and so are the keys, `test_server`, `create_backup` and the modes that answer empty ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty)), the stop, the log and the folders of the machine ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#the-stop-the-log-and-the-folders-of-the-machine)). Nothing sends a notification, runs an RSS feed or applies a sorter, and a `test_*` mode says so in 4.5.4's words.
 - The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
-- S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
+- S4 ran on NVMe only. Run it again on a spinning disk or a NAS share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
 
 ## The dispatcher
 
