@@ -37,10 +37,22 @@ impl Scheduler {
         }
     }
 
-    /// Waits for the post gate: one job post-processes at a time. A cancel, a suspend or a
-    /// shutdown meanwhile stops the job.
+    /// Says the download is over, then waits for the post gate: one job post-processes at a
+    /// time. A cancel, a suspend or a shutdown meanwhile stops the job.
     pub(super) async fn take_post_gate(&mut self) -> Result<(), Stop> {
         let waiting = Instant::now();
+        self.waiting_to_post = self.resources.post.available_permits() == 0;
+        self.publish();
+        let taken = self.wait_for_post_gate().await;
+        self.waited += waiting.elapsed();
+        if std::mem::take(&mut self.waiting_to_post) {
+            self.publish();
+        }
+        self.post = Some(taken?);
+        Ok(())
+    }
+
+    async fn wait_for_post_gate(&mut self) -> Result<OwnedSemaphorePermit, Stop> {
         let permit = Arc::clone(&self.resources.post).acquire_owned();
         tokio::pin!(permit);
         loop {
@@ -55,9 +67,7 @@ impl Scheduler {
             }
             tokio::select! {
                 permit = &mut permit => {
-                    self.post = Some(permit.map_err(|_| internal("the engine's post gate closed"))?);
-                    self.waited += waiting.elapsed();
-                    return Ok(());
+                    return permit.map_err(|_| internal("the engine's post gate closed"));
                 }
                 message = self.inbox.recv() => self.note_while_closing(message),
                 _ = self.resources.shutdown.changed() => {}

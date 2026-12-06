@@ -7,10 +7,10 @@ impl Scheduler {
     /// repair and unpack what it brought once the post gate lets the job in, then publish the
     /// results.
     pub(super) async fn complete(mut self) -> Result<JobReport, JobError> {
-        self.first_pass = false;
         // The next job downloads while this one post-processes.
         self.close_connections(true).await;
         self.seat = None;
+        self.first_pass = false;
         if let Err(stop) = self.take_post_gate().await {
             return self.stop(stop).await;
         }
@@ -257,6 +257,7 @@ impl Scheduler {
         }
         self.tasks.abort_all();
         while self.tasks.join_next().await.is_some() {}
+        self.counters.open_connections = 0;
     }
 
     /// Lets the writers finish what is queued, then waits for them. What they report meanwhile

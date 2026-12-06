@@ -228,6 +228,14 @@ impl RateMeter {
         }
     }
 
+    /// Starts again from `bytes`, at no speed: the job has no connection to measure.
+    fn restart(&mut self, bytes: u64) {
+        *self = Self {
+            bytes,
+            ..Self::new()
+        };
+    }
+
     fn update(&mut self, bytes: u64) -> u64 {
         let now = Instant::now();
         let seconds = now.duration_since(self.at).as_secs_f64();
@@ -309,6 +317,8 @@ pub(crate) struct Scheduler {
     /// The job has not finished its first download yet: what it fetches is what it was given,
     /// not recovery volumes post-processing asked for.
     first_pass: bool,
+    /// The download is over and the job waits for the post gate.
+    waiting_to_post: bool,
     journal: Journal,
     /// Files whose records from an earlier run are void.
     journal_lost: Vec<FileIndex>,
@@ -437,6 +447,7 @@ impl Scheduler {
             cancel_requested: false,
             suspend_requested: false,
             first_pass: true,
+            waiting_to_post: false,
             journal,
             journal_lost: Vec::new(),
             resumed: 0,
@@ -694,6 +705,7 @@ impl Scheduler {
         self.slots.clear();
         self.delayed.clear();
         self.counters.open_connections = 0;
+        self.meter.restart(self.counters.bytes_done);
         for server in &mut self.servers {
             server.reset_connections();
         }
@@ -761,12 +773,14 @@ impl Scheduler {
                 if let Some(server) = self.server_of(conn) {
                     self.state_mut(server).note_connected();
                 }
+                self.publish();
             }
             Inbound::Disconnected { conn } => {
                 self.set_open(conn, false);
                 if let Some(server) = self.server_of(conn) {
                     self.state_mut(server).note_hung_up(conn);
                 }
+                self.publish();
             }
             Inbound::Ready { conn, finished } => {
                 self.came_back(conn);
@@ -1123,8 +1137,14 @@ impl Scheduler {
         self.event(JobEvent::Warning(warning));
     }
 
+    /// Sends the job's progress. Its speed is measured only while its connections run.
     fn publish(&mut self) {
-        let rate = self.meter.update(self.counters.bytes_done);
+        let rate = if self.tasks.is_empty() {
+            self.meter.restart(self.counters.bytes_done);
+            0
+        } else {
+            self.meter.update(self.counters.bytes_done)
+        };
         self.job
             .reservation
             .wrote(self.counters.bytes_done.saturating_sub(self.bytes_at_start));
@@ -1141,6 +1161,7 @@ impl Scheduler {
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
             stage_fraction: self.stage_fraction,
             first_pass: self.first_pass,
+            waiting_to_post: self.waiting_to_post,
             server_bytes: self
                 .servers
                 .iter()

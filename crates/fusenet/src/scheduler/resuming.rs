@@ -40,7 +40,6 @@ impl Scheduler {
             }
         }
         self.journal_lost = resume.lost;
-        self.meter.bytes = self.counters.bytes_done;
     }
 
     /// Tells the journal and the caller what the earlier run left, and settles the files that
