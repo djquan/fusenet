@@ -1862,7 +1862,7 @@ def api_polls(args, kit, results, section, scratch):
     round, the first target rotating."""
     names = []
     for name in args.api_targets:
-        reason = (DOWNLOADERS[name].missing(kit))
+        reason = DOWNLOADERS[name].missing(kit)
         if reason:
             section.setdefault("skipped", {})[name] = reason
             log(f"skipping {name}: {reason}")
@@ -1967,7 +1967,7 @@ def api_search(args, kit, results, section, scratch, queries):
                        "failed": None if status == direct_status == 200 else
                        f"status {status}, direct {direct_status}"}
                 section["runs"].append(row)
-            log(json.dumps({k: v for k, v in row.items()}))
+            log(json.dumps(row))
             results.save()
     finally:
         serve.stop()
@@ -2336,10 +2336,6 @@ def cache_mib(row, cache):
     return None if value is None else value / 2**20
 
 
-# name, limit, what it is judged on
-BUDGETS_MB = 1e6
-
-
 def budgets(doc):
     """The plan's performance and footprint budgets, judged from a results file: every row
     names its number, its spread and pass or fail."""
@@ -2416,7 +2412,7 @@ def budgets(doc):
                        f"{spread(cache, 2)} MiB | {verdict(max(cache) <= 8)} |")
     binary = sections.get("binary", {})
     if "growth_bytes" in binary:
-        growth = binary["growth_bytes"] / BUDGETS_MB
+        growth = binary["growth_bytes"] / 1e6
         out.append(f"| Binary: stripped growth | at most 6 MB | {growth:.2f} MB (one build) | "
                    f"{verdict(growth <= 6)} |")
     return out if len(out) > 2 else []
