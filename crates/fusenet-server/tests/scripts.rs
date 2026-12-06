@@ -216,14 +216,21 @@ async fn run_for(
         report: &report,
     };
     let program = script::judge(dir, &script)?;
-    script::run(
-        &program,
-        &script::arguments(&job),
-        &script::environment(&job, inherit),
-        dir,
-        limits(timeout),
-    )
-    .await
+    let arguments = script::arguments(&job);
+    let environment = script::environment(&job, inherit);
+    // A file this process just wrote cannot be executed while a process another test forked in the
+    // meantime still holds its write end (`ETXTBSY`), which ends when that child execs.
+    let mut busy = 0;
+    loop {
+        let outcome = script::run(&program, &arguments, &environment, dir, limits(timeout)).await;
+        match outcome {
+            Err(NotRunnable::Spawn(why)) if why.contains("Text file busy") && busy < 40 => {
+                busy += 1;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            other => return other,
+        }
+    }
 }
 
 fn exit_code(ran: &Ran) -> Option<i32> {

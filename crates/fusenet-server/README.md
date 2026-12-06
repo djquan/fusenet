@@ -937,14 +937,14 @@ Decisions the plan left open:
 
 - **A restart fails a job in `Running`** with "The script <name> was stopped by a restart; it is not run again". A script acts outside what the server can redo, so it never runs twice; `Running` is committed before it starts.
 - **A script that does not start completes the job**, with `Cannot run script <name>: <reason>` as its line and a `script` warning: the files are whole, and a Failed row would make an app fetch the release again.
-- **`script_timeout`** is 1 h unless the file says (1 s to 24 h). At the timeout the script is killed; a process it left behind is not, because killing a process group needs a libc binding the plan avoids, and the output is read for 2 s more at most.
+- **`script_timeout`** is 1 h unless the file says (1 s to 24 h). At the timeout the script's whole process group gets SIGTERM, and 2 s later SIGKILL, so a process it forked ends with it. The signal is sent by running `/bin/kill -TERM -- -<pgid>` (no libc binding, no new crate); where that program is missing, as in the distroless image, the script alone is killed at once, and what it forked runs on. A script that ended by itself is not followed by a signal, and a process that left the group (`setsid`) is out of reach. The output is read for 2 s more at most.
 - **`script_log` is stored and never in the API,** as 4.5.4 strips it from history. The UI is to show it (M8).
 
 ### Tests
 
 | File | What it proves |
 | --- | --- |
-| `tests/scripts.rs` | Real files and processes: the listing and every refusal, the eight arguments, the working directory, the exact environment and nothing of the test process's own, exit codes, a signal, the timeout with a leftover child, 4 MiB of output kept as its last 64 KiB, stderr merged in order, a bad `#!` line |
+| `tests/scripts.rs` | Real files and processes: the listing and every refusal, the eight arguments, the working directory, the exact environment and nothing of the test process's own, exit codes, a signal, the timeout with leftover children (which die of SIGTERM, and which ignore it and die of SIGKILL after the grace), a script that ended in time left alone, 4 MiB of output kept as its last 64 KiB, stderr merged in order, a bad `#!` line |
 | `tests/dispatch_script.rs` | A real engine and server: `Running` stored and shown while the script runs, exit 0 and exit 3, the timeout, a script gone, no `scripts_dir`, and a script replaced by a link out of the folder after it was listed, which never runs |
 | `tests/dispatch_crash.rs` (feature `crash-points`) | `mid_script`: the restart fails the job and the script ran once; `before_outcome_commit` with a script: `Moving` redone, the script run once |
 | `src/post/script.rs`, `src/domain/script.rs`, `domain/row/shapes.rs`, `domain/lifecycle/tests.rs` | The line rules, the name rule, the stored shapes and the moves |

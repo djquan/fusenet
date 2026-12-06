@@ -12,7 +12,8 @@
 //!                           │
 //!   read the pipe, keeping its last KEEP bytes ─┬─ exit 0          ─▶ Completed
 //!                                               ├─ exit n, a signal ─▶ Failed, the last line
-//!                                               └─ the timeout      ─▶ killed, Failed
+//!                                               └─ the timeout      ─▶ SIGTERM to the group,
+//!                                                    SIGKILL to it GRACE later, Failed
 //! ```
 
 use std::collections::VecDeque;
@@ -34,8 +35,13 @@ use crate::domain::{JobRow, Report, ScriptName, ScriptOutput, Source, series_key
 pub const KEEP: usize = 64 * 1024;
 
 /// How long the output is still read after the script ended, for what a process it left behind
-/// holds the pipe open with.
+/// holds the pipe open with. It is also how long a script that ran past the timeout has to end
+/// after SIGTERM, before SIGKILL goes to its whole group.
 pub const GRACE: Duration = Duration::from_secs(2);
+
+/// The program that signals a process group. The server has no libc binding to do it with, and
+/// takes none for it: `kill -TERM -- -<pgid>` is the same call.
+const KILL: &str = "/bin/kill";
 
 /// The longest `script_line`, as SABnzbd cuts it: 147 characters and `...`.
 const LINE_CHARS: usize = 150;
@@ -254,7 +260,8 @@ pub async fn run_named(
 }
 
 /// Runs the script at `program`, the real path [`judge`] gave, with exactly `args` and `env`, in
-/// `cwd`, and waits for it, killing it at the timeout. A script that cannot be started is
+/// `cwd`, and waits for it. At the timeout its whole process group gets SIGTERM, and [`GRACE`]
+/// later SIGKILL, so what it forked ends with it. A script that cannot be started is
 /// [`NotRunnable::Spawn`].
 pub async fn run(
     program: &Path,
@@ -277,6 +284,10 @@ pub async fn run(
         .process_group(0)
         .kill_on_drop(true);
     let mut child = command.spawn().map_err(spawn)?;
+    // `process_group(0)` made the script the leader of a group named by its own pid.
+    let pgid = child
+        .id()
+        .ok_or_else(|| NotRunnable::Spawn("it has no process id".into()))?;
     // The command holds the pipe's write end; the script's end of the pipe must be the last.
     drop(command);
     crash_point!("mid_script");
@@ -289,8 +300,10 @@ pub async fn run(
     tokio::pin!(deadline);
     let grace = tokio::time::sleep(Duration::MAX);
     tokio::pin!(grace);
-    let (mut status, mut timed_out, mut open) = (None, None, true);
-    while open || status.is_none() {
+    let sigkill = tokio::time::sleep(Duration::MAX);
+    tokio::pin!(sigkill);
+    let (mut status, mut timed_out, mut open, mut kill_due) = (None, None, true, false);
+    while open || status.is_none() || kill_due {
         tokio::select! {
             read = pipe.read(&mut chunk), if open => match read {
                 Ok(0) | Err(_) => open = false,
@@ -302,8 +315,21 @@ pub async fn run(
             }
             () = &mut deadline, if timed_out.is_none() && status.is_none() => {
                 timed_out = Some(started.elapsed());
-                // An error here is a child that already ended, which `wait` answers next.
-                let _ = child.start_kill();
+                if signal_group(pgid, "TERM").await {
+                    sigkill.as_mut().reset(tokio::time::Instant::now() + GRACE);
+                    kill_due = true;
+                } else {
+                    // No way to signal a group here: end the script, as the timeout always did.
+                    // An error is a child that already ended, which `wait` answers next.
+                    let _ = child.start_kill();
+                }
+            }
+            () = &mut sigkill, if kill_due => {
+                // What the script left may outlive it, which holds the group's number: no other
+                // process can have it while a member runs. With no member left this is an error
+                // the kill program reports and nothing else.
+                signal_group(pgid, "KILL").await;
+                kill_due = false;
             }
             () = &mut grace, if status.is_some() => open = false,
         }
@@ -318,6 +344,21 @@ pub async fn run(
         tail: tail.bytes.into(),
         dropped: tail.dropped,
     })
+}
+
+/// Sends `signal` (`TERM` or `KILL`) to every process of the group `pgid`. Whether the kill
+/// program sent it: it did not run, or no process of the group was left.
+async fn signal_group(pgid: u32, signal: &str) -> bool {
+    tokio::process::Command::new(KILL)
+        .arg(format!("-{signal}"))
+        .arg("--")
+        .arg(format!("-{pgid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .is_ok_and(|status| status.success())
 }
 
 /// The last `keep` bytes of a stream.
