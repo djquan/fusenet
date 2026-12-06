@@ -2144,6 +2144,8 @@ Deliverables: `DownloadGate` with `Yielded`, `PostGate`, `SpaceReservations`, th
 
 Acceptance: two queued posts finish faster than serially, by the bench; no deadlock under the fake recovery-fetch case; a user resume during a yield does not reopen the yielded job's connections; all earlier suites still pass.
 
+Delivered on `web-m13` (2026-12-06): the model and TLC's results in [models/gate](models/gate/README.md); the engine's gates in `crates/fusenet/src/gate.rs`; the dispatcher's overlap and restart order. Two queued posts finish in 110.6 s (108.8 to 111.9) against 129.8 s (127.9 to 130.0) serially, ranges apart ([benchmarks](../benchmarks.md#two-queued-posts-post-processing-overlaps-the-next-download-m13-2026-12-06)). The fake recovery-fetch case and the resume during a yield are `crates/fusenet/tests/overlap.rs` and `crates/fusenet-server/tests/dispatch_overlap.rs`.
+
 ### M14. Imports
 
 Entry: M10.
