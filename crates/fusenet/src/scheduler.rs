@@ -477,7 +477,8 @@ impl Scheduler {
     }
 
     /// A job with nothing left to fetch, which an earlier run downloaded, does not ask for the
-    /// slot and opens no connection.
+    /// slot and opens no connection, unless settling what that run left asks for an article
+    /// again: it asks for the slot then.
     async fn begin(&mut self) -> Result<(), Stop> {
         let fetching = self.seat.is_some();
         if fetching {
@@ -491,6 +492,13 @@ impl Scheduler {
             self.start_connections();
         }
         self.resume_from_earlier_run()?;
+        if !fetching && self.counters.unresolved > 0 {
+            self.seat = Some(self.resources.gate.request(Class::Fresh));
+            self.enter(JobState::Queued)?;
+            self.await_turn().await?;
+            self.enter(JobState::Downloading)?;
+            self.start_connections();
+        }
         if std::mem::take(&mut self.start_paused) {
             self.enter(JobState::Paused)?;
         }
