@@ -81,6 +81,15 @@ runs, not long ones:
 | `newznab_rss` | 1,351,239 | 3349 | 15811 | 2770 | 0 |
 | `newznab_caps` | 4,035,235 | 2738 | 11840 | 2647 | 0 |
 
+Short runs of the import targets, 2026-12-06, on the same machine, one worker, 300 seconds each with
+`ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`, from the corpora seeded as below. These too are smoke runs, not long
+ones:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `sabnzbd_ini` (`-max_len=65536`) | 307,865 | 2550 | 10103 | 1584 | 0 |
+| `prowlarr_backup` (`-max_len=300000`) | 717,426 | 3632 | 12872 | 1489 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -343,4 +352,49 @@ mkdir -p fuzz/corpus/newznab_caps
 for f in fixtures/newznab/*/caps.xml fixtures/newznab/html-block-page/page.html; do
   cp "$f" "fuzz/corpus/newznab_caps/$(basename "$(dirname "$f")").xml"
 done
+```
+
+## sabnzbd_ini
+
+Reads arbitrary bytes as a `sabnzbd.ini` with the reader of `configobj`'s dialect (`fusenet_import::configobj::parse`), and
+when that works asserts that no section holds a name twice, as `configobj` itself refuses a file that does. It then maps
+the bytes as a whole (`read_sabnzbd_bytes`): every item must be taken or have a reason. Text that is valid UTF-8 also goes
+to `decode_password`. The reader matches each line the way `configobj`'s regular expressions do, by backtracking, so this
+target is the one that finds a line that makes it slow: the matching has a step budget and a limit on a list's members,
+and a line over them is an error, not a hang.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run sabnzbd_ini -- -max_total_time=300 -rss_limit_mb=512 -max_len=65536
+```
+
+Seed the corpus from the fixtures (the hand-written cases and the real file):
+
+```sh
+mkdir -p fuzz/corpus/sabnzbd_ini
+for f in fixtures/import/configobj/cases/*.ini fixtures/import/sabnzbd/sabnzbd.ini; do
+  cp "$f" "fuzz/corpus/sabnzbd_ini/$(basename "$(dirname "$f")")--$(basename "$f")"
+done
+```
+
+## prowlarr_backup
+
+Reads arbitrary bytes as a Prowlarr backup with `read_prowlarr`. The first byte says how: even, the rest is a zip file; odd,
+the rest is the `prowlarr.db` of a folder, with the bytes before the first NUL as its `config.xml`. Nothing may panic. The
+zip path meets the zip reader and the limits of `backup.rs` (names, entry count, claimed and real sizes), and the folder path
+meets SQLite, opened on the importer's private copy in its defensive mode, with only the importer's own five queries.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run prowlarr_backup -- -max_total_time=300 -rss_limit_mb=1024 -max_len=300000
+```
+
+Seed the corpus with the real backup, once as a zip and once as a folder:
+
+```sh
+mkdir -p fuzz/corpus/prowlarr_backup
+zip=$(ls fixtures/import/prowlarr/*.zip); tmp=$(mktemp -d); unzip -q "$zip" -d "$tmp"
+(printf '\0'; cat "$zip") > fuzz/corpus/prowlarr_backup/zip-whole
+(printf '\1'; cat "$tmp/config.xml"; printf '\0'; cat "$tmp/prowlarr.db") > fuzz/corpus/prowlarr_backup/folder-whole
+rm -rf "$tmp"
 ```

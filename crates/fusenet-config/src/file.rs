@@ -140,6 +140,11 @@ impl ConfigFile {
         &self.path
     }
 
+    /// The text of the file as last read or written, comments and secrets in it.
+    pub fn text(&self) -> &str {
+        &self.config.text
+    }
+
     /// The settings as last read or written. They are a snapshot: clone them to hand them on.
     pub fn settings(&self) -> &Settings {
         &self.settings

@@ -867,6 +867,8 @@ fn serve_cases(list: &mut List) {
         list.failure(case, &crate::serve::failure(error));
     }
 
+    import_cases(list);
+
     list.section("fusenet auth");
     let (reload_refused, reload_failed) = (
         fusenet_server::reload::Reloaded::Refused(401, "{\"error\":\"unauthorized\"}".into()),
@@ -907,6 +909,76 @@ fn serve_cases(list: &mut List) {
         ),
     ] {
         list.failure(case, &crate::auth::admin_failure(&error));
+    }
+}
+
+#[path = "../tests/support/stored_zip.rs"]
+mod stored_zip;
+
+fn import_cases(list: &mut List) {
+    use fusenet_import::{ImportError, read_prowlarr, read_sabnzbd};
+
+    list.section("fusenet import");
+    let dir = list.scratch.clone();
+    let write = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let hostile = stored_zip::stored_zip(&[
+        stored_zip::Entry::new("prowlarr.db", b"x"),
+        stored_zip::Entry::new("../../outside.txt", b"x"),
+    ]);
+    let huge = stored_zip::stored_zip(&[
+        stored_zip::Entry::new("prowlarr.db", b"x").claiming(3_000_000_000)
+    ]);
+    let no_database = stored_zip::stored_zip(&[stored_zip::Entry::new("config.xml", b"<Config/>")]);
+    let errors: Vec<(&str, ImportError)> = vec![
+        (
+            "the ini cannot be read",
+            read_sabnzbd(&dir.join("missing.ini")).unwrap_err(),
+        ),
+        (
+            "the ini is not a SABnzbd config file",
+            read_sabnzbd(&write("garbage.ini", b"[misc]\nthis is no setting\n")).unwrap_err(),
+        ),
+        (
+            "the ini is not text",
+            read_sabnzbd(&write("binary.ini", b"[misc]\nk = \xff\n")).unwrap_err(),
+        ),
+        (
+            "the backup cannot be read",
+            read_prowlarr(&dir.join("missing.zip")).unwrap_err(),
+        ),
+        (
+            "the backup has a name that could be written outside a folder",
+            read_prowlarr(&write("hostile.zip", &hostile)).unwrap_err(),
+        ),
+        (
+            "the backup has a member that claims to be gigabytes",
+            read_prowlarr(&write("huge.zip", &huge)).unwrap_err(),
+        ),
+        (
+            "the backup has no database",
+            read_prowlarr(&write("nodb.zip", &no_database)).unwrap_err(),
+        ),
+        (
+            "the config file is invalid",
+            Settings::parse("[web]\nlisten = \"everywhere\"\n")
+                .err()
+                .unwrap()
+                .into(),
+        ),
+        (
+            "the config file cannot be replaced",
+            fusenet_config::WriteError::MountPoint {
+                path: "/config/config.toml".into(),
+            }
+            .into(),
+        ),
+    ];
+    for (case, error) in &errors {
+        list.failure(case, &crate::import::failure(error));
     }
 }
 

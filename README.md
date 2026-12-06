@@ -154,6 +154,21 @@ The file lands in `/tmp/fusenet-try/out/demo/demo.bin`. `cargo run -p fusenet-te
 
 `fusenet serve` is one process with nothing else to run beside it. However you start it, the first start makes `config.toml` (mode 0600, in a directory of mode 0700) with its API keys, and prints a setup token on its output: in `docker logs`, in `journalctl -u fusenet`, or on the terminal. Open the address it prints, enter the token, set a password and add your news server. The engine starts when the server is saved, with no restart. [`packaging/README.md`](packaging/README.md) has the details of each way, and says what is tested.
 
+### Moving from SABnzbd and Prowlarr
+
+`fusenet import` brings what you set up in SABnzbd and Prowlarr into the config file, so Sonarr and Radarr go on working without being touched. Each command takes `--dry-run` (say what would be imported and what would not, and write nothing), `--replace` (use the imported value where the config has another) and `--config`:
+
+```sh
+fusenet import sabnzbd /path/to/sabnzbd.ini --dry-run
+fusenet import sabnzbd /path/to/sabnzbd.ini
+fusenet import prowlarr /path/to/prowlarr_backup_*.zip
+```
+
+- **SABnzbd** gives both its keys (`api_key` and `nzb_key`), the web password (hashed), the news servers (a password SABnzbd stored as `!!!encoded!!!` is decoded), the categories, the folders and the limits.
+- **Prowlarr** (the zip that System, Backup makes, or the folder it was unzipped into) gives the Newznab indexers with the numbers Prowlarr gave them, so the addresses your apps hold for them keep their meaning, its API key as a second full key, and the apps it syncs to, with the address they use for Prowlarr as the address they use for fusenet. Make `[web] listen` that address if you want fusenet to answer there.
+- What fusenet has no place for (RSS feeds, sorting, schedules, notifications, torrent indexers) is listed with the reason. A key or password is never printed.
+- A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
+
 ### Docker
 
 No image is published yet. Build it from a clone (the build takes a few minutes and needs no Rust on the host), then run it:
@@ -255,6 +270,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 | [`fusenet-cli`](crates/fusenet-cli/README.md) | The `fusenet` command |
 | [`fusenet-server`](crates/fusenet-server/README.md) | `fusenet serve`: the SABnzbd and Prowlarr APIs, the queue, the indexer client. Not published |
 | [`fusenet-config`](crates/fusenet-config/README.md) | The settings file that `download` and `serve` share |
+| [`fusenet-import`](crates/fusenet-import/README.md) | `fusenet import`: a SABnzbd `sabnzbd.ini` or a Prowlarr backup into the settings file. Not published |
 | [`fusenet-newznab`](crates/fusenet-newznab/README.md) | Newznab requests, capabilities and feeds as values, with no IO |
 | [`fusenet-nzb`](crates/fusenet-nzb/README.md) | NZB parser |
 | [`fusenet-nntp`](crates/fusenet-nntp/README.md) | Async NNTP client |

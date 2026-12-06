@@ -1,0 +1,435 @@
+//! Reads a Prowlarr backup into what fusenet can hold: the Newznab indexers with their numbers,
+//! the apps Prowlarr syncs to, and Prowlarr's own API key. Torrent indexers and the rest are listed
+//! with the reason they are left behind.
+
+use std::net::IpAddr;
+use std::path::Path;
+
+use fusenet_config::{AppKind, LimitsUnit, Secret, WebSecret};
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use rusqlite::config::DbConfig;
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value as Json;
+
+use crate::backup::{self, Backup};
+use crate::error::ImportError;
+use crate::model::{AppIntent, Found, IndexerIntent, Intent, Kind, UNUSABLE_KEY, is_usable_key};
+
+/// The most indexers that are read: fusenet numbers them 1 to 999.
+const MAX_INDEXERS: usize = 1000;
+/// The most applications that are read.
+const MAX_APPS: usize = 200;
+/// The longest `Settings` text of one row that is read.
+const MAX_SETTINGS: usize = 1024 * 1024;
+
+/// Reads the backup at `path`, a zip or a folder.
+pub fn read(path: &Path) -> Result<Vec<Found>, ImportError> {
+    let backup = backup::open(path)?;
+    read_backup(&backup)
+}
+
+fn read_backup(backup: &Backup) -> Result<Vec<Found>, ImportError> {
+    let mut found = Vec::new();
+    match &backup.config_xml {
+        Some(xml) => config_xml(xml, &mut found),
+        None => found.push(Found::skip(
+            Kind::Key,
+            "prowlarr_api_key",
+            "the backup has no config.xml, where Prowlarr's API key is",
+        )),
+    }
+    let connection = open_database(&backup.db)?;
+    let not_prowlarr =
+        |error: rusqlite::Error| ImportError::Source(format!("not a Prowlarr database: {error}"));
+    indexers(&connection, &mut found).map_err(not_prowlarr)?;
+    applications(&connection, &mut found).map_err(not_prowlarr)?;
+    left_behind(&connection, &mut found);
+    Ok(found)
+}
+
+fn open_database(path: &Path) -> Result<Connection, ImportError> {
+    let wrong = |error: rusqlite::Error| {
+        ImportError::Source(format!(
+            "the backup's prowlarr.db cannot be opened: {error}"
+        ))
+    };
+    // The copy is this program's own, so it may be opened for writing: a database that was copied
+    // while Prowlarr ran has a log beside it that SQLite folds in on the first read.
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(wrong)?;
+    // The file is hostile: no function or trigger that its schema names runs, and a page that
+    // lies about its cells is an error.
+    connection
+        .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+        .and_then(|_| connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false))
+        .and_then(|_| {
+            connection.execute_batch("PRAGMA cell_size_check = ON; PRAGMA query_only = ON;")
+        })
+        .map_err(wrong)?;
+    Ok(connection)
+}
+
+/// Prowlarr's `ApiKey`, and the address it listened on, from `config.xml`.
+fn config_xml(xml: &str, found: &mut Vec<Found>) {
+    let mut reader = Reader::from_str(xml);
+    let mut current = String::new();
+    let mut api_key = None;
+    let mut port = None;
+    let mut url_base = None;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(tag)) => {
+                current = tag.name().as_ref().to_owned();
+            }
+            Ok(Event::Text(text)) => {
+                let text = text.trim().to_owned();
+                match current.as_str() {
+                    "ApiKey" if !text.is_empty() => api_key = Some(text),
+                    "Port" if !text.is_empty() => port = Some(text),
+                    "UrlBase" if !text.is_empty() => url_base = Some(text),
+                    _ => {}
+                }
+            }
+            Ok(Event::End(_)) => current.clear(),
+            Ok(Event::Eof) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    match api_key {
+        Some(key) if !is_usable_key(&key) => {
+            found.push(Found::skip(Kind::Key, "prowlarr_api_key", UNUSABLE_KEY));
+        }
+        Some(key) => found.push(
+            Found::take(
+                Kind::Key,
+                "prowlarr_api_key",
+                Intent::Key(WebSecret::ProwlarrApiKey, Secret::new(key)),
+            )
+            .note("a second full key, so what uses Prowlarr's key keeps working"),
+        ),
+        None => found.push(Found::skip(
+            Kind::Key,
+            "prowlarr_api_key",
+            "config.xml has no ApiKey",
+        )),
+    }
+    if let Some(port) = port {
+        let base = url_base.map_or(String::new(), |base| format!(" under {base}"));
+        found.push(Found::skip(
+            Kind::Other,
+            format!("Prowlarr's port {port}{base}"),
+            "fusenet keeps the address in [web] listen and url_base; to keep the addresses the apps hold, make them the same",
+        ));
+    }
+}
+
+/// What the part of a Prowlarr row's `Settings` JSON that this import reads says.
+fn settings(text: &str) -> Option<Json> {
+    if text.len() > MAX_SETTINGS {
+        return None;
+    }
+    serde_json::from_str(text).ok()
+}
+
+fn string<'a>(json: &'a Json, key: &str) -> &'a str {
+    json.get(key).and_then(Json::as_str).unwrap_or("").trim()
+}
+
+fn count(json: &Json, path: &[&str]) -> Option<i64> {
+    let mut at = json;
+    for key in path {
+        at = at.get(*key)?;
+    }
+    at.as_i64()
+}
+
+fn indexers(connection: &Connection, found: &mut Vec<Found>) -> rusqlite::Result<()> {
+    let mut statement = connection.prepare(
+        "SELECT Id, substr(Name, 1, 256), substr(Implementation, 1, 64), \
+         CASE WHEN length(Settings) > 1048576 THEN NULL ELSE Settings END, Enable, Priority \
+         FROM Indexers ORDER BY Id LIMIT ?1",
+    )?;
+    let rows = statement.query_map([MAX_INDEXERS as i64 + 1], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+            row.get::<_, i64>(5)?,
+        ))
+    })?;
+    for (read, row) in rows.enumerate() {
+        let (id, name, implementation, settings_text, enable, priority) = row?;
+        if read == MAX_INDEXERS {
+            found.push(Found::skip(
+                Kind::Indexer,
+                format!("the indexers after the first {MAX_INDEXERS}"),
+                "not read; fusenet numbers its indexers 1 to 999",
+            ));
+            break;
+        }
+        found.push(indexer(
+            id,
+            name,
+            &implementation,
+            settings_text.as_deref().unwrap_or(""),
+            enable.unwrap_or(1) != 0,
+            priority,
+        ));
+    }
+    Ok(())
+}
+
+fn indexer(
+    id: i64,
+    name: String,
+    implementation: &str,
+    settings_text: &str,
+    enabled: bool,
+    priority: i64,
+) -> Found {
+    match implementation {
+        "Newznab" => {}
+        "Torznab" | "Cardigann" | "TorrentRssIndexer" | "TorrentPotato" => {
+            return Found::skip(
+                Kind::Indexer,
+                name,
+                format!("a torrent indexer ({implementation}); fusenet downloads from Usenet"),
+            );
+        }
+        other => {
+            return Found::skip(
+                Kind::Indexer,
+                name,
+                format!("a {other} indexer, which is not Newznab; fusenet reads Newznab indexers"),
+            );
+        }
+    }
+    let Some(json) = settings(settings_text) else {
+        return Found::skip(Kind::Indexer, name, "its settings cannot be read");
+    };
+    let url = string(&json, "baseUrl").to_owned();
+    if url.is_empty() {
+        return Found::skip(Kind::Indexer, name, "it has no address");
+    }
+    let api_path = match string(&json, "apiPath") {
+        "" => "/api".to_owned(),
+        path => path.to_owned(),
+    };
+    let mut notes = Vec::new();
+    let priority = if (1..=50).contains(&priority) {
+        priority as u8
+    } else {
+        notes.push(format!(
+            "priority {priority} is outside fusenet's 1 to 50; it is 25"
+        ));
+        25
+    };
+    let limit = |key: &str| {
+        count(&json, &["baseSettings", key])
+            .filter(|n| (1..=i64::from(u32::MAX)).contains(n))
+            .map(|n| n as u32)
+    };
+    let limits_unit = match count(&json, &["baseSettings", "limitsUnit"]) {
+        Some(1) => LimitsUnit::Hour,
+        _ => LimitsUnit::Day,
+    };
+    let timeout_secs = count(&json, &["baseSettings", "queryTimeout"])
+        .filter(|n| (1..=600).contains(n))
+        .map(|n| n as u32);
+    let key = string(&json, "apiKey");
+    let allow_private = is_private_host(&url);
+    if allow_private {
+        notes.push("allow_private is on, as its address is private".to_owned());
+    }
+    let wanted_id = u16::try_from(id).ok().filter(|id| (1..=999).contains(id));
+    let mut item = Found::take(
+        Kind::Indexer,
+        name.clone(),
+        Intent::Indexer(IndexerIntent {
+            wanted_id,
+            name,
+            url,
+            api_path,
+            api_key: (!key.is_empty()).then(|| Secret::new(key)),
+            enabled,
+            allow_private,
+            priority,
+            query_limit: limit("queryLimit"),
+            grab_limit: limit("grabLimit"),
+            limits_unit,
+            timeout_secs,
+            additional_parameters: string(&json, "additionalParameters").to_owned(),
+        }),
+    );
+    if wanted_id.is_none() {
+        notes.push(format!(
+            "Prowlarr's id {id} is not one of fusenet's 1 to 999"
+        ));
+    }
+    item.notes = notes;
+    item
+}
+
+/// Whether an address names a machine that is not on the internet: a private or loopback address,
+/// `localhost`, or a name with no dot, like a container's. fusenet refuses to reach such an
+/// indexer unless it is told it may.
+fn is_private_host(url: &str) -> bool {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(inner) = authority.strip_prefix('[') {
+        inner.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if let Ok(address) = host.parse::<IpAddr>() {
+        return match address {
+            IpAddr::V4(v4) => {
+                v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
+            }
+            IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    let lower = host.to_ascii_lowercase();
+    lower == "localhost"
+        || !lower.contains('.')
+        || lower.ends_with(".local")
+        || lower.ends_with(".lan")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+}
+
+fn applications(connection: &Connection, found: &mut Vec<Found>) -> rusqlite::Result<()> {
+    let mut statement = connection.prepare(
+        "SELECT substr(Name, 1, 256), substr(Implementation, 1, 64), \
+         CASE WHEN length(Settings) > 1048576 THEN NULL ELSE Settings END, SyncLevel \
+         FROM Applications ORDER BY Id LIMIT ?1",
+    )?;
+    let rows = statement.query_map([MAX_APPS as i64 + 1], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    for (read, row) in rows.enumerate() {
+        let (name, implementation, settings_text, level) = row?;
+        if read == MAX_APPS {
+            found.push(Found::skip(
+                Kind::App,
+                format!("the applications after the first {MAX_APPS}"),
+                "not read",
+            ));
+            break;
+        }
+        found.push(application(
+            name,
+            &implementation,
+            settings_text.as_deref().unwrap_or(""),
+            level,
+        ));
+    }
+    Ok(())
+}
+
+fn application(name: String, implementation: &str, settings_text: &str, level: i64) -> Found {
+    let (kind, category) = match implementation {
+        "Sonarr" => (AppKind::Sonarr, "tv"),
+        "Radarr" => (AppKind::Radarr, "movies"),
+        "Lidarr" => (AppKind::Lidarr, "music"),
+        other => {
+            return Found::skip(
+                Kind::App,
+                name,
+                format!("fusenet connects to Sonarr, Radarr and Lidarr, not to {other}"),
+            );
+        }
+    };
+    let Some(json) = settings(settings_text) else {
+        return Found::skip(Kind::App, name, "its settings cannot be read");
+    };
+    let url = string(&json, "baseUrl").to_owned();
+    let fusenet_url = string(&json, "prowlarrUrl")
+        .trim_end_matches('/')
+        .to_owned();
+    if url.is_empty() || fusenet_url.is_empty() {
+        return Found::skip(
+            Kind::App,
+            name,
+            "it has no address, or no address for Prowlarr that the app uses",
+        );
+    }
+    let key = string(&json, "apiKey");
+    let sync_full = level == 2;
+    let mut notes = vec![format!(
+        "the app reaches fusenet at {fusenet_url}, Prowlarr's address"
+    )];
+    match level {
+        2 => {}
+        1 => notes.push("sync is off, as fusenet has no add-only level".to_owned()),
+        _ => notes.push("sync is off, as Prowlarr's was".to_owned()),
+    }
+    Found::take(
+        Kind::App,
+        name.clone(),
+        Intent::App(AppIntent {
+            name,
+            kind,
+            url,
+            api_key: (!key.is_empty()).then(|| Secret::new(key)),
+            fusenet_url,
+            category: category.to_owned(),
+            sync_full,
+        }),
+    )
+    .notes(notes)
+}
+
+/// What else Prowlarr holds that fusenet has no place for, for the tables that are not empty.
+fn left_behind(connection: &Connection, found: &mut Vec<Found>) {
+    for (table, what, why) in [
+        (
+            "DownloadClients",
+            "download clients",
+            "fusenet's apps use fusenet's own SABnzbd API, and grabs from its search go to its own queue",
+        ),
+        (
+            "IndexerProxies",
+            "indexer proxies",
+            "fusenet reaches indexers directly",
+        ),
+        (
+            "Notifications",
+            "notifications",
+            "fusenet has no notifications",
+        ),
+        (
+            "Users",
+            "logins",
+            "fusenet has one login; set it with `fusenet auth set-password`",
+        ),
+    ] {
+        let rows: rusqlite::Result<i64> =
+            connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            });
+        if let Ok(rows @ 1..) = rows {
+            found.push(Found::skip(Kind::Other, format!("{rows} {what}"), why));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

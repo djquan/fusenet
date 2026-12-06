@@ -115,6 +115,7 @@ run serve-tier3-process.sh PAYLOAD="big.bin:3000000" -- --serve --serve-news --s
 run serve-scripts.sh -- --serve --serve-news
 run serve-prowlarr-reads.sh -- --serve --serve-news --serve-indexer
 run serve-connect-app.sh FIXTURE=sonarr-import-video -- --serve --serve-news --serve-indexer
+run serve-import.sh -- --serve
 
 echo
 echo "journey|result|assertions passed|assertions failed"
