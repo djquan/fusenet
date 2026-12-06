@@ -530,6 +530,11 @@ impl Actor {
         let left = progress.bytes_total.saturating_sub(progress.bytes_done);
         Some(Running {
             first_pass: progress.first_pass,
+            holds_slot: matches!(
+                progress.state,
+                fusenet::JobState::Downloading | fusenet::JobState::Paused
+            ),
+            waiting_to_post: progress.waiting_to_post,
             age: run.started.elapsed(),
             time_left: (progress.bytes_per_sec > 0)
                 .then(|| Duration::from_secs(left / progress.bytes_per_sec)),
