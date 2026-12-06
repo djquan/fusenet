@@ -58,6 +58,7 @@ toml = { version = "1.1.8", default-features = false, features = ["std", "parse"
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "ansi"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
