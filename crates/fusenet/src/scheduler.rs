@@ -452,6 +452,11 @@ impl Scheduler {
         scheduler.refresh(Instant::now());
         scheduler.restore();
         scheduler.bytes_at_start = scheduler.counters.bytes_done;
+        // Asked for here, as the job is submitted, so jobs get the slot in the order they were
+        // submitted, whenever their tasks first run.
+        if scheduler.counters.unresolved > 0 {
+            scheduler.seat = Some(scheduler.resources.gate.request(Class::Fresh));
+        }
         scheduler.publish();
         scheduler
     }
@@ -474,9 +479,8 @@ impl Scheduler {
     /// A job with nothing left to fetch, which an earlier run downloaded, does not ask for the
     /// slot and opens no connection.
     async fn begin(&mut self) -> Result<(), Stop> {
-        let fetching = self.counters.unresolved > 0;
+        let fetching = self.seat.is_some();
         if fetching {
-            self.seat = Some(self.resources.gate.request(Class::Fresh));
             self.await_turn().await?;
         }
         self.started = Instant::now();

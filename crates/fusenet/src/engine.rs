@@ -158,9 +158,9 @@ impl Engine {
     /// still have to write is: each job that has not ended keeps the room it was measured
     /// against, less what it has written.
     ///
-    /// A job with nothing left to fetch, such as one an earlier run downloaded and did not
-    /// finish, does not wait for the job that downloads: it post-processes at once, or as soon as
-    /// the job that post-processes is done.
+    /// Jobs download in the order they were submitted. A job with nothing left to fetch, such as
+    /// one an earlier run downloaded and did not finish, does not wait for the job that
+    /// downloads: it post-processes at once, or as soon as the job that post-processes is done.
     ///
     /// A work directory that an earlier run of the same NZB left behind is continued: the
     /// segments its journal records, and whose bytes are still in its files, are not fetched

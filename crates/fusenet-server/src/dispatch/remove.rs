@@ -125,7 +125,10 @@ impl Actor {
             && self.board.view().job(&row.nzo_id).is_some_and(|job| {
                 matches!(
                     job.stage,
-                    LiveStage::Verifying | LiveStage::Repairing | LiveStage::Extracting
+                    LiveStage::Waiting
+                        | LiveStage::Verifying
+                        | LiveStage::Repairing
+                        | LiveStage::Extracting
                 )
             })
     }
@@ -193,10 +196,7 @@ impl Actor {
             probe.task.abort();
             return Ok(Down::Idle);
         }
-        if self.run.as_ref().is_none_or(|run| run.nzo() != nzo) {
-            return Ok(Down::Idle);
-        }
-        let Some(run) = self.run.take() else {
+        let Some(run) = self.take_run(nzo, false) else {
             return Ok(Down::Idle);
         };
         self.board.end(nzo);

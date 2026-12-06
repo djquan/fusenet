@@ -262,10 +262,7 @@ impl Actor {
         if !self.after_download(&row) {
             return Ok(PostCancel::NotPostProcessing);
         }
-        let Some(Run::Following(mut run)) = self
-            .run
-            .take_if(|run| matches!(run, Run::Following(following) if following.nzo == *nzo))
-        else {
+        let Some(Run::Following(mut run)) = self.take_run(nzo, true) else {
             return Ok(PostCancel::NotPostProcessing);
         };
         run.control.suspend().await;

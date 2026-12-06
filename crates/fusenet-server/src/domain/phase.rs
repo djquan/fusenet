@@ -363,6 +363,8 @@ pub enum LiveStage {
     Fetching,
     /// Paused in place, keeping the engine's slot.
     PausedInPlace,
+    /// Downloaded, and waiting for the job the engine post-processes before its own turn.
+    Waiting,
     /// Verifying.
     Verifying,
     /// Repairing.

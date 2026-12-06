@@ -83,7 +83,11 @@ impl Stage {
 /// The stage of `row`, or none for a job that is finished. It is the status the queue shows the
 /// job with, which the engine's side of the job decides, and a hold told apart from a wait.
 pub fn stage_of(row: &JobRow, live: &LiveProgress, paused_all: bool) -> Option<Stage> {
-    let (Listed::Queue(status) | Listed::History(status)) = classify(row, live, paused_all);
+    let status = match classify(row, live, paused_all) {
+        Listed::History(Status::Completed | Status::Failed) => return None,
+        Listed::History(_) => return Some(Stage::PostProcessing),
+        Listed::Queue(status) => status,
+    };
     Some(match status {
         Status::Grabbing => Stage::Grabbing,
         Status::Queued if is_held(row) => Stage::Held,

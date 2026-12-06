@@ -179,7 +179,7 @@ impl Dispatcher {
             board: board.clone(),
             wake: Arc::clone(&wake),
             commands: inbox,
-            run: None,
+            runs: Vec::new(),
             probe: None,
             failed_probes: 0,
             probe_now: false,

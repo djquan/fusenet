@@ -79,7 +79,7 @@ Decisions the plan left open:
 | `data_dir`, `config_file` | `Startup` |
 | `status` | `http::measure::status`: the process's uptime from `Startup::started`, its pid, `paused` (the user's pause, from `Store::pause_state`) and `pause_left` (a timed pause's time left), `statvfs` of both folders on a blocking thread (the nearest folder above one that does not exist yet), and the newest 20 `warning` rows of the store (`Store::recent_warnings`), oldest first, each as `WARNING` with its `kind` as the origin |
 
-`queue` and `history` read the speed, the stage and the bytes of the running job from the dispatcher's `Board` (`LiveProgress`). Only `fullstatus` and `queue` measure `status`, from a caller the key check lets in, so a poll of `version`, a `history` read and a flood of refused keys cost no disk read. A timed pause that has run out is not reported as a pause, whether or not the dispatcher has taken it off yet. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`).
+`queue` and `history` read the speed, the stage and the bytes of each job the engine runs from the dispatcher's `Board` (`LiveProgress`). Only `fullstatus` and `queue` measure `status`, from a caller the key check lets in, so a poll of `version`, a `history` read and a flood of refused keys cost no disk read. A timed pause that has run out is not reported as a pause, whether or not the dispatcher has taken it off yet. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`).
 
 Row 4, an `/api` request with parameters and no `mode` and no `t`, is `Route::SabNoMode`, so the key check applies to it: SABnzbd 4.5.4 gives a missing mode the level of a mode it does not know, the full key. A caller with no key gets `403 API Key Required`, a wrong key or the NZB or feed key `403 API Key Incorrect`, and the full key `{"status":false,"error":"not implemented"}`. The router answers only `GET /ping` itself.
 
@@ -964,14 +964,16 @@ flowchart TB
 
 Every pass reads the rows and the pause from the store and decides again, so a pass is safe to run as often as an event asks, and a restart is the same pass: an active row that nothing in this process runs is submitted again (the engine resumes from its journal), or finished from its stored input when it is in its server step. A pass that gives a row an engine job reads the world again, so a user's pause that was committed and not yet honoured (a crash between) suspends the job the start gave back.
 
+Since M13 the engine downloads the next job while it post-processes the last ([the gate](../fusenet/README.md#how-it-works)), so several rows can be active: at most one downloads, and the others are past their download (waiting for the engine's post gate, verifying, repairing, extracting, fetching recovery volumes, or in their server step). The dispatcher follows each, and submits the head as soon as no row downloads. A restart that finds several active rows gives them engine jobs in the order of the least left to fetch, and the engine hands out its download slot in the order jobs are submitted, so a job that only needs its recovery volumes is not queued behind another job's whole download. The live board then holds a download stage and a post stage at once, its speed is the sum of the jobs', and `ppslots` counts the jobs in post-processing whatever downloads beside them.
+
 What the rule reads of the engine's job is its own `Progress` (`first_pass`, the bytes and the speed) and how long ago this process submitted it. HP1's table, from M4:
 
 | Event | The dispatcher |
 | --- | --- |
-| No active job, an engine, no row held for `servers` | Submits the head. Under the global pause only a `Force` job is a head |
-| The user pauses the active job | In its first pass: commits waiting and paused with the bytes, suspends, submits the next head. Past it: commits the flag, and the job runs on to history |
-| A strictly higher priority waits | Suspends the active job once it has run 30 s and has more than 60 s left, in its first pass; until then the pass says when to look again (at the 30 s mark, then every 5 s) |
-| A `Force` job waits under the global pause | Suspends the active job in its first pass at once, with no timing rule |
+| No job downloads (none is active, or each active job is past its download), an engine, no row held for `servers` | Submits the head. Under the global pause only a `Force` job is a head |
+| The user pauses an active job | In its first pass: commits waiting and paused with the bytes, suspends, submits the next head. Past it: commits the flag, and the job runs on to history |
+| A strictly higher priority waits | Suspends the job that downloads once it has run 30 s and has more than 60 s left, in its first pass; until then the pass says when to look again (at the 30 s mark, then every 5 s) |
+| A `Force` job waits under the global pause | Suspends the job that downloads, in its first pass, at once, with no timing rule |
 | The active job is verifying, repairing, extracting, fetching recovery volumes or publishing | Never suspends it |
 | `wait()` ends `Suspended` | Writes nothing: the row was committed first |
 

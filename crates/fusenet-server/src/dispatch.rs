@@ -6,7 +6,7 @@
 //!   handlers ──Command──▶ ┌──────────────────────────────────────────────┐
 //!   wake() ─────────────▶ │ Dispatcher task (one, owns what the engine runs) │──▶ Store
 //!   engine slot ────────▶ │  evaluate: pure rule over the rows (domain)      │──▶ Engine
-//!   timers ─────────────▶ │  Run: one follower, or a server step to finish   │──▶ Board
+//!   timers ─────────────▶ │  Runs: followers, server steps to finish         │──▶ Board
 //!                         │  Probe: one question to the servers at a time    │
 //!                         └──────────────▲───────────────────────┬───────┘
 //!                                        │ Followed              │ spawn
@@ -16,10 +16,17 @@
 //! Every pass reads the rows and the pause from the store, so it is safe to run as often as an
 //! event asks, and a restart is the same pass: an active row that nothing in this process runs is
 //! submitted again (the engine resumes from its journal) or, when it is in its server step,
-//! finished from the input it stored. The same pass suspends the active job when the rule says so
-//! (its user paused it, a higher priority or a `Force` job under the pause waits): the row is
-//! committed as waiting first, then the engine's job is stopped and the slot is free for the
-//! next head.
+//! finished from the input it stored. The same pass suspends the job that downloads when the rule
+//! says so (its user paused it, a higher priority or a `Force` job under the pause waits): the
+//! row is committed as waiting first, then the engine's job is stopped and the slot is free for
+//! the next head.
+//!
+//! Several rows can be active at once (M13): one downloads, and the others are past their
+//! download, post-processing in the engine or in their server step. The dispatcher follows each
+//! and submits the next head as soon as no row downloads. A restart that finds several active
+//! rows gives each an engine job, the one with the least left to fetch first: the engine hands
+//! out its download slot in the order jobs are submitted, so a job with only its recovery volumes
+//! left does not wait for another job's whole download.
 //!
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
@@ -59,8 +66,8 @@ pub use surface::{Discarded, PostCancel};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{
-    Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World, next,
-    on_ended, on_refused, pause_over, paused_in_place, settle,
+    Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World,
+    downloading, next, on_ended, on_refused, pause_over, paused_in_place, settle,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -87,7 +94,7 @@ const MAX_REPICKS: u32 = 100;
 /// a pass at once.
 const LOOKS_APART: Duration = Duration::from_millis(250);
 
-/// A follower, or a server step that a restart finishes, for the active row.
+/// A follower, or a server step that a restart finishes, for an active row.
 enum Run {
     Following(Following),
     Finishing(Finishing),
@@ -135,12 +142,25 @@ enum Done {
     Finished(Result<Result<(), PostError>, JoinError>),
 }
 
-async fn run_done(run: &mut Option<Run>) -> Done {
-    match run {
-        Some(Run::Following(run)) => Done::Followed((&mut run.task).await),
-        Some(Run::Finishing(run)) => Done::Finished((&mut run.task).await),
-        None => std::future::pending().await,
-    }
+/// The first of `runs` to end, with its place in the list. Never, when there are none.
+async fn run_done(runs: &mut [Run]) -> (usize, Done) {
+    std::future::poll_fn(|cx| {
+        for (at, run) in runs.iter_mut().enumerate() {
+            let done = match run {
+                Run::Following(run) => std::pin::Pin::new(&mut run.task)
+                    .poll(cx)
+                    .map(Done::Followed),
+                Run::Finishing(run) => std::pin::Pin::new(&mut run.task)
+                    .poll(cx)
+                    .map(Done::Finished),
+            };
+            if let std::task::Poll::Ready(done) = done {
+                return std::task::Poll::Ready((at, done));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 /// One question to the servers, in flight.
@@ -180,7 +200,7 @@ async fn probed(probe: &mut Option<Probe>) -> Result<Probed, JoinError> {
 enum Event {
     Command(Command),
     Closed,
-    Ran(Done),
+    Ran(usize, Done),
     Probed(Result<Probed, JoinError>),
     Wake,
     Engine,
@@ -199,7 +219,8 @@ struct Actor {
     board: Board,
     wake: Arc<Notify>,
     commands: mpsc::Receiver<Command>,
-    run: Option<Run>,
+    /// What runs each active row in this process.
+    runs: Vec<Run>,
     probe: Option<Probe>,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
@@ -233,7 +254,7 @@ impl Actor {
                 command = self.commands.recv(), if self.commands_open => {
                     command.map_or(Event::Closed, Event::Command)
                 }
-                done = run_done(&mut self.run) => Event::Ran(done),
+                (at, done) = run_done(&mut self.runs) => Event::Ran(at, done),
                 answer = probed(&mut self.probe) => Event::Probed(answer),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
@@ -257,7 +278,7 @@ impl Actor {
                     self.stopping = true;
                     Ok(())
                 }
-                Event::Ran(done) => self.ran(done).await,
+                Event::Ran(at, done) => self.ran(at, done).await,
                 Event::Probed(answer) => self.probed(answer).await,
                 Event::Servers => {
                     self.servers_replaced();
@@ -268,7 +289,7 @@ impl Actor {
             if let Err(error) = handled {
                 self.store_failed(&error);
             }
-            if self.stopping && self.run.is_none() {
+            if self.stopping && self.runs.is_empty() {
                 break;
             }
             self.tick().await;
@@ -372,23 +393,26 @@ impl Actor {
             }
             let rows = self.queue().await?;
             self.board.holds(hold::held(&rows));
-            let active = rows.iter().find(|row| row.kind() == PhaseKind::Active);
-            if let Some(active) = active {
-                if self.keep(active, &pause, engine.as_ref()).await? {
-                    continue;
-                }
-            } else if self.release_due(&rows, now, engine.as_ref()).await? {
+            if self.keep_all(&rows, &pause, engine.as_ref()).await? {
                 continue;
             }
-            let owned: Vec<JobId> = self.run.iter().map(Run::content).collect();
+            let owned: Vec<JobId> = self.runs.iter().map(Run::content).collect();
+            let running: Vec<(NzoId, Running)> = rows
+                .iter()
+                .filter_map(|row| Some((row.nzo_id.clone(), self.running(row)?)))
+                .collect();
             let world = World {
                 rows: &rows,
                 pause: &pause,
                 engine: engine.is_some(),
                 owned: &owned,
-                running: active.and_then(|row| self.running(row)),
+                running: &running,
                 preemption: self.timing.preemption,
             };
+            let downloads = downloading(&world).map(|(row, _)| row.nzo_id.clone());
+            if downloads.is_none() && self.release_due(&rows, now, engine.as_ref()).await? {
+                continue;
+            }
             match next(world) {
                 Next::Submit(id) => {
                     let (Some(row), Some(engine)) =
@@ -399,7 +423,10 @@ impl Actor {
                     self.submit(row, engine).await?;
                 }
                 Next::Suspend(why) => {
-                    if !self.suspend(why).await? {
+                    let Some(nzo) = downloads else {
+                        return Ok(None);
+                    };
+                    if !self.suspend(&nzo, why).await? {
                         return Ok(self.nap_for(&rows, &pause, now, None));
                     }
                 }
@@ -415,7 +442,28 @@ impl Actor {
         }
     }
 
-    /// The active row: keep its engine job paused as the queue's pause says, or give it a job if
+    /// Every active row, the one with the least left to fetch first. Says whether it started a
+    /// run, which the rule must read again with.
+    async fn keep_all(
+        &mut self,
+        rows: &[JobRow],
+        pause: &PauseState,
+        engine: Option<&Engine>,
+    ) -> Result<bool, StoreError> {
+        let mut active: Vec<&JobRow> = rows
+            .iter()
+            .filter(|row| row.kind() == PhaseKind::Active)
+            .collect();
+        active.sort_by_key(|row| row.bytes_total.saturating_sub(row.bytes_done));
+        for row in active {
+            if self.keep(row, pause, engine).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// An active row: keep its engine job paused as the queue's pause says, or give it a job if
     /// none runs it in this process. Says whether it started a run, which the rule must read
     /// again with.
     async fn keep(
@@ -425,8 +473,8 @@ impl Actor {
         engine: Option<&Engine>,
     ) -> Result<bool, StoreError> {
         if self.owns(&row.nzo_id) {
-            if let Some(Run::Following(run)) = &mut self.run
-                && run.nzo == row.nzo_id
+            if let Some(Run::Following(run)) =
+                self.runs.iter_mut().find(|run| run.nzo() == &row.nzo_id)
             {
                 let want = paused_in_place(row, pause);
                 if want != run.paused {
@@ -467,19 +515,17 @@ impl Actor {
             }
             _ => {
                 self.launch(row.clone(), engine).await?;
-                Ok(self.run.is_some())
+                Ok(self.owns(&row.nzo_id))
             }
         }
     }
 
     /// What the engine's job for the active row `row` is doing, when this process follows it.
     fn running(&self, row: &JobRow) -> Option<Running> {
-        let Some(Run::Following(run)) = &self.run else {
+        let Some(Run::Following(run)) = self.runs.iter().find(|run| run.nzo() == &row.nzo_id)
+        else {
             return None;
         };
-        if run.nzo != row.nzo_id {
-            return None;
-        }
         let progress = run.progress.borrow();
         let left = progress.bytes_total.saturating_sub(progress.bytes_done);
         Some(Running {
@@ -490,19 +536,18 @@ impl Actor {
         })
     }
 
-    /// Stops the engine's job for the active row, as the rule says, and frees the slot. The row is
-    /// committed first (waiting, with the bytes the job fetched), so a crash after the commit
-    /// leaves a queued job with its work kept, and the end of the job writes nothing. Says whether
-    /// it stopped one: a job that had moved on meanwhile (its server step, a hold) is not stopped.
-    async fn suspend(&mut self, why: Suspend) -> Result<bool, StoreError> {
-        let Some(Run::Following(mut run)) =
-            self.run.take_if(|run| matches!(run, Run::Following(_)))
-        else {
+    /// Stops the engine's job for the active row `nzo`, the one that downloads, as the rule says,
+    /// and frees the slot. The row is committed first (waiting, with the bytes the job fetched),
+    /// so a crash after the commit leaves a queued job with its work kept, and the end of the job
+    /// writes nothing. Says whether it stopped one: a job that had moved on meanwhile (its server
+    /// step, a hold) is not stopped.
+    async fn suspend(&mut self, nzo: &NzoId, why: Suspend) -> Result<bool, StoreError> {
+        let Some(Run::Following(mut run)) = self.take_run(nzo, true) else {
             return Ok(false);
         };
         let bytes_done = run.progress.borrow().bytes_done;
         if let Err(error) = self.store.suspend(&run.nzo, bytes_done).await {
-            self.run = Some(Run::Following(run));
+            self.runs.push(Run::Following(run));
             return match error {
                 StoreError::JobMoved { .. } | StoreError::NoSuchJob(_) => Ok(false),
                 other => Err(other),
@@ -517,9 +562,18 @@ impl Actor {
         Ok(true)
     }
 
+    /// Takes what runs the active row `nzo` out of the runs; with `following`, only a follower.
+    fn take_run(&mut self, nzo: &NzoId, following: bool) -> Option<Run> {
+        let at = self
+            .runs
+            .iter()
+            .position(|run| run.nzo() == nzo && (!following || matches!(run, Run::Following(_))))?;
+        Some(self.runs.swap_remove(at))
+    }
+
     /// Whether something in this process runs, or is deciding about, the active row `nzo`.
     fn owns(&self, nzo: &NzoId) -> bool {
-        self.run.as_ref().is_some_and(|run| run.nzo() == nzo)
+        self.runs.iter().any(|run| run.nzo() == nzo)
             || matches!(
                 &self.probe,
                 Some(Probe { why: Why::Judge { nzo: judged, .. }, .. }) if judged == nzo
@@ -644,7 +698,7 @@ impl Actor {
             rules: Arc::clone(&self.rules),
             stats_flush: self.timing.stats_flush,
         }));
-        self.run = Some(Run::Following(Following {
+        self.runs.push(Run::Following(Following {
             nzo,
             content,
             control,
@@ -689,7 +743,7 @@ impl Actor {
                 .await
             })
         };
-        self.run = Some(Run::Finishing(Finishing {
+        self.runs.push(Run::Finishing(Finishing {
             nzo,
             content: nzb.content,
             task,
@@ -698,10 +752,11 @@ impl Actor {
 
     /// What a follower or a server step came to. The board keeps the job's last stage until the
     /// store has what came of it, so the job stays in the list that stage put it in.
-    async fn ran(&mut self, done: Done) -> Result<(), StoreError> {
-        let Some(run) = self.run.take() else {
+    async fn ran(&mut self, at: usize, done: Done) -> Result<(), StoreError> {
+        if at >= self.runs.len() {
             return Ok(());
-        };
+        }
+        let run = self.runs.swap_remove(at);
         let nzo = run.nzo().clone();
         let result = match (run, done) {
             (Run::Following(run), Done::Followed(joined)) => self.followed(run.nzo, joined).await,
