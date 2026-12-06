@@ -1413,6 +1413,9 @@ def section_compare(args, kit, results, section):
 
 def compare_run(args, kit, server, expected, scenario_name, name, round_number):
     run_dir = fresh(Path(args.scratch) / "run")
+    # The run before left gigabytes of its output in the page cache; written back during this
+    # run, they would be charged to it, most of all to fusenet serve, which syncs its own.
+    os.sync()
     load = load_average()[0]
     before = server.counters()
     log(scenario_name, name, "round", round_number, "load", f"{load:.1f}")
