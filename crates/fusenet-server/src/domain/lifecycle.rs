@@ -232,7 +232,7 @@ impl JobRow {
         Ok(())
     }
 
-    /// Moving to Running: the folder is in place and synced, and the job's script is about to
+    /// Moving to Running: the folder is in place, and the job's script is about to
     /// start. Stored before it starts, so no restart runs it a second time.
     pub fn begin_running(&mut self, started: Timestamp) -> Move {
         let Some(QueueState::Active {

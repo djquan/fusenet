@@ -1,6 +1,6 @@
 # Serve: post-processing scripts
 
-A user who ran a script after each job under SABnzbd (nzbToMedia, Mylar's ComicRN, a notification) points `[downloads] scripts_dir` at the folder and gives a category its `script`. Each job in that category runs it once its folder is complete and synced, with SABnzbd 4.5.4's eight arguments and `SAB_*` variables, and history shows what it said. Plan M11, the [Security model](../../../../docs/web-server/plan.md#security-model) and [Q10](../../../../docs/web-server/plan.md#open-questions-for-the-operator) set the rules; [`docs/web-server/research/scripts.md`](../../../../docs/web-server/research/scripts.md) is the contract and what SABnzbd does differently.
+A user who ran a script after each job under SABnzbd (nzbToMedia, Mylar's ComicRN, a notification) points `[downloads] scripts_dir` at the folder and gives a category its `script`. Each job in that category runs it once its folder is complete, with SABnzbd 4.5.4's eight arguments and `SAB_*` variables, and history shows what it said. Plan M11, the [Security model](../../../../docs/web-server/plan.md#security-model) and [Q10](../../../../docs/web-server/plan.md#open-questions-for-the-operator) set the rules; [`docs/web-server/research/scripts.md`](../../../../docs/web-server/research/scripts.md) is the contract and what SABnzbd does differently.
 
 ## Sub-features
 
