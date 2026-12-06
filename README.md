@@ -160,7 +160,7 @@ No image is published yet. Build it from a clone (the build takes a few minutes 
 
 ```sh
 docker build -t fusenet .
-docker run -d --name fusenet --restart unless-stopped \
+docker run -d --name fusenet --restart on-failure --stop-timeout 30 \
   -p 7272:7272 --ulimit nofile=65536:65536 \
   -v fusenet-config:/config -v /srv/downloads:/downloads \
   fusenet
@@ -173,7 +173,8 @@ Or with Compose:
 services:
   fusenet:
     image: fusenet
-    restart: unless-stopped
+    restart: on-failure
+    stop_grace_period: 30s
     ports: ["7272:7272"]
     ulimits: { nofile: { soft: 65536, hard: 65536 } }
     volumes:
@@ -187,7 +188,8 @@ volumes:
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
 - A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
 - `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
-- `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 8 s), leaves a job that was running to resume at the next start, and exits 0. Docker's default 10 s wait is enough.
+- `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 16 s in the worst case, under a second when idle), leaves a job that was running to resume at the next start, and exits 0. `--stop-timeout 30` (`stop_grace_period: 30s`) keeps Docker's default 10 s from killing a slow stop.
+- `--restart on-failure` is what lets the SABnzbd API's `restart` work: it exits with code 75, and Docker starts the container again. `shutdown` exits 0 and stays down. With `unless-stopped` or `always`, every exit restarts, so `shutdown` does too.
 
 ### Unraid
 
@@ -206,7 +208,7 @@ sudo systemctl enable --now fusenet
 journalctl -u fusenet | grep -A1 'first run'      # the address and the setup token
 ```
 
-The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536` and `ProtectSystem=strict`. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again.
+The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536` and `ProtectSystem=strict`. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
 
 ### Behind a reverse proxy
 

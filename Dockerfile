@@ -7,7 +7,8 @@
 # differ. `docker build --build-arg CARGO_BUILD_JOBS=4 .` limits the compile. Nothing here needs
 # BuildKit.
 #
-#   docker run -d --name fusenet -p 7272:7272 --ulimit nofile=65536:65536 \
+#   docker run -d --name fusenet --restart on-failure --stop-timeout 30 \
+#     -p 7272:7272 --ulimit nofile=65536:65536 \
 #     -v fusenet-config:/config -v /srv/downloads:/downloads ghcr.io/djquan/fusenet
 #
 # The first run makes /config/config.toml and prints a setup token: `docker logs fusenet`.
