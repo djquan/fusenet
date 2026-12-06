@@ -170,6 +170,7 @@ pub(super) struct Rig {
     pub(super) passwords: Vec<String>,
     pub(super) keep_intermediates: bool,
     pub(super) dictionary_cap: u64,
+    pub(super) write_back: bool,
     next: u32,
     /// The byte ranges [`Self::drop_bytes`] zeroed, by file: what the download never wrote.
     dropped: BTreeMap<PathBuf, Vec<Range<usize>>>,
@@ -195,6 +196,7 @@ impl Rig {
             passwords: Vec::new(),
             keep_intermediates: false,
             dictionary_cap: fusenet_rar::DEFAULT_DICTIONARY_CAP,
+            write_back: false,
             next: 0,
         }
     }
@@ -493,6 +495,7 @@ impl Rig {
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
             direct: Vec::new(),
+            write_back: self.write_back,
         }
     }
 
@@ -543,6 +546,7 @@ impl Rig {
             password: self.passwords.first().cloned(),
             dictionary_cap: self.dictionary_cap,
             remaining: 0,
+            write_back: self.write_back,
         };
         let (events, _) = tokio::sync::broadcast::channel(16);
         let name = names

@@ -640,6 +640,17 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_is_asked_to_write_what_it_unpacks_to_the_disk_as_it_goes() {
+        let target = Target {
+            output_dir: "/c/tv".into(),
+            folder: "F".into(),
+        };
+        let options = engine_options(&crate::domain::shapes::waiting(1), &target);
+        assert!(options.write_back);
+        assert!(!JobOptions::new("/c/tv").write_back, "the CLI's default");
+    }
+
+    #[test]
     fn each_pp_asks_the_engine_for_how_far_it_goes_and_whether_the_archives_stay() {
         assert_eq!(
             engine_post_process(Pp::Download),
