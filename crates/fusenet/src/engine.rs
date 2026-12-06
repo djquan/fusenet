@@ -248,7 +248,6 @@ impl Engine {
                 passwords,
                 keep_intermediates: options.keep_intermediates,
                 direct_unpack: options.direct_unpack,
-                write_back: options.write_back,
                 plan,
                 work,
                 resume,

@@ -46,7 +46,6 @@ mod extract;
 mod meter;
 mod par2;
 mod volumes;
-mod write_back;
 
 use std::collections::HashSet;
 use std::fs;
@@ -152,8 +151,6 @@ pub(crate) struct PostInput {
     pub(crate) total_segments: u32,
     /// The sets that are being unpacked while the download runs, or have been.
     pub(crate) direct: Vec<DirectUnpack>,
-    /// Put what is unpacked on the disk as it is written.
-    pub(crate) write_back: bool,
 }
 
 /// Where unpacked files are made before they are published.
@@ -289,7 +286,6 @@ pub(crate) struct PostProcessor {
     keep_intermediates: bool,
     dictionary_cap: u64,
     total_segments: u32,
-    write_back: bool,
     held: Vec<Held>,
     pending: Vec<DownloadedFile>,
     absent: Vec<AbsentFile>,
@@ -316,7 +312,6 @@ impl PostProcessor {
             keep_intermediates: input.keep_intermediates,
             dictionary_cap: input.dictionary_cap,
             total_segments: input.total_segments,
-            write_back: input.write_back,
             held: Vec::new(),
             pending: input.files,
             absent: input.absent,
@@ -746,7 +741,6 @@ impl PostProcessor {
                 staging: &staging,
                 claims,
                 observe,
-                write_back: self.write_back,
             }
             .run();
             match outcome {

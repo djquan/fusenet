@@ -45,13 +45,6 @@ pub struct JobOptions {
     /// that set is unpacked after the download as usual, so this changes how long the job takes
     /// and never what it makes. Only [`PostProcess::Unpack`] unpacks. Default `true`.
     pub direct_unpack: bool,
-    /// Start writing each unpacked file to the disk while it is being unpacked, on a thread of
-    /// its own, and end the job only once those writes are done. A caller that syncs the results
-    /// when the job ends, to know they are on the disk, then finds them there already, instead
-    /// of waiting for the disk to write everything at once. The unpacking never waits for the
-    /// disk. Without it the kernel writes the files when it chooses, and the job ends sooner.
-    /// Default `false`.
-    pub write_back: bool,
 }
 
 impl JobOptions {
@@ -65,7 +58,6 @@ impl JobOptions {
             post_process: PostProcess::default(),
             keep_intermediates: false,
             direct_unpack: true,
-            write_back: false,
         }
     }
 }

@@ -146,7 +146,6 @@ impl Scheduler {
             dictionary_cap: self.resources.dictionary_cap,
             total_segments: plan.segments_total,
             direct,
-            write_back: self.job.write_back,
         }
     }
 

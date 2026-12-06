@@ -12,7 +12,6 @@ use fusenet_rar::{
 
 use super::classify::Signature;
 use super::meter::Meter;
-use super::write_back::{Paced, WriteBack};
 use super::{Held, Observe, ResultFile};
 use crate::error::{ExtractFailure, JobError};
 use crate::fsutil::move_file;
@@ -351,36 +350,19 @@ pub(super) struct Extraction<'a> {
     counter: u32,
     unpacked: Unpacked,
     written: &'a Written<'a>,
-    write_back: Option<WriteBack>,
 }
 
 impl<'a> Extraction<'a> {
-    /// `claims` are the paths that other files of the result already have. With `write_back`,
-    /// what is unpacked is put on the disk as it is written, and [`finish`](Self::finish) waits
-    /// until it is.
-    ///
-    /// # Errors
-    ///
-    /// [`JobError::Io`] if the write-back thread cannot be started.
-    pub(super) fn new(
-        staging: &'a Path,
-        claims: Claims,
-        written: &'a Written<'a>,
-        write_back: bool,
-    ) -> Result<Self, JobError> {
-        let write_back = write_back
-            .then(WriteBack::start)
-            .transpose()
-            .map_err(|source| JobError::from_io(staging, source))?;
-        Ok(Self {
+    /// `claims` are the paths that other files of the result already have.
+    pub(super) fn new(staging: &'a Path, claims: Claims, written: &'a Written<'a>) -> Self {
+        Self {
             staging,
             scratch: staging.join(SCRATCH),
             claims,
             counter: 0,
             unpacked: Unpacked::default(),
             written,
-            write_back,
-        })
+        }
     }
 
     /// Unpacks entry `index` of `archive`, which must be listed and be a file, under a temporary
@@ -400,25 +382,19 @@ impl<'a> Extraction<'a> {
             .map_err(|path| failed(set, ExtractFailure::PathConflict { path }))?;
         let temporary = self.scratch.join(self.counter.to_string());
         self.counter += 1;
-        let path = self.staging.join(&relative);
         let file =
             File::create_new(&temporary).map_err(|source| JobError::from_io(&temporary, source))?;
         let mut out = Budget {
-            inner: BufWriter::with_capacity(
-                256 * 1024,
-                Paced::new(file, &path, self.write_back.as_ref()),
-            ),
+            inner: BufWriter::with_capacity(256 * 1024, file),
             remaining: entry.unpacked_size,
             written: self.written,
         };
         let extracted = archive
             .extract(index, &mut out)
             .and_then(|()| out.flush().map_err(RarError::Io));
-        if extracted.is_ok() {
-            out.inner.get_mut().end();
-        }
         drop(out);
         extracted.map_err(|error| rar_error(error, set, &temporary, archive.entries()))?;
+        let path = self.staging.join(&relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|source| JobError::from_io(parent, source))?;
         }
@@ -433,16 +409,8 @@ impl<'a> Extraction<'a> {
         Ok(())
     }
 
-    /// What the run made, once the write-back, if there is one, has put it on the disk.
-    ///
-    /// # Errors
-    ///
-    /// [`WriteBack::finish`]'s.
-    pub(super) fn finish(self) -> Result<Unpacked, JobError> {
-        if let Some(write_back) = self.write_back {
-            write_back.finish()?;
-        }
-        Ok(self.unpacked)
+    pub(super) fn finish(self) -> Unpacked {
+        self.unpacked
     }
 }
 
@@ -456,8 +424,6 @@ pub(super) struct Unpack<'a> {
     /// The paths that other files of the result have, which unpacked files must not take.
     pub(super) claims: &'a Claims,
     pub(super) observe: &'a Observe<'a>,
-    /// Put what is unpacked on the disk as it is written.
-    pub(super) write_back: bool,
 }
 
 impl Unpack<'_> {
@@ -548,8 +514,7 @@ impl Unpack<'_> {
 
         let meter = Meter::new(self.observe, total);
         let written = |bytes| meter.add(bytes);
-        let mut extraction =
-            Extraction::new(self.staging, self.claims.clone(), &written, self.write_back)?;
+        let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);
         for (set, (paths, labels)) in self.sets.iter().zip(ordered) {
             let mut archive = self.open(set, paths, &labels)?;
             for index in 0..archive.entries().len() {
@@ -559,7 +524,7 @@ impl Unpack<'_> {
             }
         }
         meter.finish();
-        extraction.finish()
+        Ok(extraction.finish())
     }
 }
 

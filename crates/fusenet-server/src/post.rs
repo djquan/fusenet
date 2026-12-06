@@ -102,8 +102,7 @@ pub fn engine_post_process(pp: Pp) -> (PostProcess, bool) {
 }
 
 /// What the engine is asked to do for `row`: put the job in the folder the row names, under
-/// exactly that name, so the folder the *arr apps import from is the history `name` (HP4), and
-/// write what it unpacks to the disk as it goes, so that `Moving`'s sync finds it written.
+/// exactly that name, so the folder the *arr apps import from is the history `name` (HP4).
 pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
     let (post_process, keep_intermediates) = engine_post_process(row.pp);
     JobOptions {
@@ -115,7 +114,6 @@ pub fn engine_options(row: &JobRow, target: &Target) -> JobOptions {
         passwords: row.passwords.clone(),
         post_process,
         keep_intermediates,
-        write_back: true,
         ..JobOptions::new(&target.output_dir)
     }
 }
@@ -536,17 +534,6 @@ mod tests {
             rename_step(&one, false, false),
             Err(PostError::Missing { path }) if path == Path::new("/a/x")
         ));
-    }
-
-    #[test]
-    fn the_engine_is_asked_to_write_what_it_unpacks_to_the_disk_as_it_goes() {
-        let target = Target {
-            output_dir: "/c/tv".into(),
-            folder: "F".into(),
-        };
-        let options = engine_options(&crate::domain::shapes::waiting(1), &target);
-        assert!(options.write_back);
-        assert!(!JobOptions::new("/c/tv").write_back, "the CLI's default");
     }
 
     #[test]

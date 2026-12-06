@@ -1,6 +1,5 @@
 //! RAR sets: unpacking, passwords, and everything that must fail without losing a file.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -10,7 +9,6 @@ use super::support::{Rig, expected, failure, finished, fixture_dir, hashes, name
 use crate::error::{ExtractFailure, JobError};
 use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
-use crate::postprocess::write_back::EVERY;
 use crate::postprocess::{Stage, Update};
 use crate::report::{ArchiveFormat, PackedArchive};
 
@@ -1128,50 +1126,4 @@ fn a_set_unpacked_early_with_the_first_password_is_unpacked_again_when_another_n
     let mut want = expected(STORED);
     want.extend(expected("rar/rar5-encrypted-data"));
     assert_eq!(hashes(&done.results), want);
-}
-
-/// `len` bytes that differ from one 4 KiB block to the next, so that a block written twice, out
-/// of place or not at all changes them.
-fn counted(len: usize) -> Vec<u8> {
-    let mut data = vec![0; len];
-    for (number, block) in data.chunks_mut(4096).enumerate() {
-        block.fill(number as u8);
-        let label = (number as u64).to_le_bytes();
-        let end = label.len().min(block.len());
-        block[..end].copy_from_slice(&label[..end]);
-    }
-    data
-}
-
-#[test]
-fn with_write_back_a_file_handed_to_the_disk_several_times_on_the_way_unpacks_whole() {
-    let big = counted(2 * EVERY as usize + 12_345);
-    let small = b"smaller than one write-back".to_vec();
-    let mut rig = Rig::new("write-back");
-    rig.write_back = true;
-    rig.add_bytes(
-        "big.rar",
-        &stored_rar5(&[("big.bin", &big), ("small.txt", &small)]),
-    );
-    let done = finished(rig.run(PostProcess::Unpack).0);
-    assert_eq!(
-        hashes(&done.results),
-        BTreeMap::from([
-            ("big.bin".to_owned(), sha256_hex(&big)),
-            ("small.txt".to_owned(), sha256_hex(&small)),
-        ])
-    );
-}
-
-#[test]
-fn with_write_back_an_unpack_that_ended_before_verification_is_used() {
-    let mut rig = Rig::new("write-back-early");
-    rig.write_back = true;
-    rig.add_case(STORED);
-    let direct = vec![rig.unpack_early(0, &STORED_VOLUMES)];
-    let (outcome, recorder) = rig.run_after(PostProcess::Unpack, direct);
-    let done = finished(outcome);
-    assert!(done.report.direct_unpack);
-    assert!(discards(&recorder).is_empty());
-    assert_eq!(hashes(&done.results), expected(STORED));
 }
