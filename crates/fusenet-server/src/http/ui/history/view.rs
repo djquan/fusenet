@@ -73,7 +73,7 @@ pub fn category_options(configured: &[Category], chosen: &str) -> Vec<CategoryOp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{FailKind, shapes};
+    use crate::domain::{FailKind, ScriptOutput, shapes};
     use crate::http::ui::history::model::Entry;
 
     const HOSTILE: &str = "<img src=x onerror=alert(1)>\"'&";
@@ -175,6 +175,90 @@ mod tests {
             "{:.400}",
             rows[0]
         );
+    }
+
+    fn with_script(n: u32, script: Option<ScriptOutput>) -> crate::domain::JobRow {
+        let mut row = shapes::completed(n);
+        if let crate::domain::Phase::Finished(crate::domain::Outcome::Completed {
+            report, ..
+        }) = &mut row.phase
+        {
+            report.script = script;
+        }
+        row
+    }
+
+    fn rows_of(rows: &[crate::domain::JobRow]) -> Vec<String> {
+        let chrome = chrome("");
+        let listing = Listing::new(rows, rows.len() as u64, 1);
+        let filter = Filter::default();
+        let page = Page {
+            chrome: &chrome,
+            refresh: filter.href("", 1),
+            previous: None,
+            next: None,
+            filter: &filter,
+            listing: &listing,
+            counter: 1,
+            categories: Vec::new(),
+        };
+        let html = crate::http::pages::render(&page);
+        html.split("<li class=\"entry")
+            .skip(1)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn a_scripts_line_and_output_are_text_in_a_details_element_and_a_job_with_no_script_has_none() {
+        let output = ScriptOutput {
+            line: HOSTILE.to_owned(),
+            log: format!("first\n{HOSTILE}\n</pre><script>alert(1)</script>\nlast"),
+        };
+        let rows = rows_of(&[
+            with_script(1, Some(output)),
+            with_script(2, None),
+            with_script(
+                3,
+                Some(ScriptOutput {
+                    line: "stopped by a restart".to_owned(),
+                    log: String::new(),
+                }),
+            ),
+        ]);
+        assert_eq!(rows.len(), 3);
+
+        let shown = rows[0].split("<details").nth(1).expect("details");
+        assert!(shown.contains("data-f=\"script\""), "{shown:.200}");
+        assert!(
+            shown.contains(&format!("<summary>Script: {HOSTILE_ESCAPED}</summary>")),
+            "{shown:.300}"
+        );
+        let log = shown
+            .split("data-f=\"script-log\">")
+            .nth(1)
+            .expect("the output");
+        let log = log.split("</pre>").next().unwrap();
+        assert_eq!(
+            log,
+            format!(
+                "first\n{HOSTILE_ESCAPED}\n&#60;/pre&#62;&#60;script&#62;alert(1)&#60;/script&#62;\nlast"
+            )
+        );
+        assert!(!rows[0].contains("<script>") && !rows[0].contains("<img"));
+        assert!(
+            !shown.contains(" open"),
+            "closed until its summary is clicked"
+        );
+
+        assert!(!rows[1].contains("<details") && !rows[1].contains("data-f=\"script"));
+
+        assert!(
+            !rows[2].contains("<details") && !rows[2].contains("<pre"),
+            "a script that wrote nothing has nothing to open: {:.300}",
+            rows[2]
+        );
+        assert!(rows[2].contains("data-f=\"script\">Script: stopped by a restart</span>"));
     }
 
     #[test]

@@ -14,16 +14,21 @@
 #     server was started with;
 #   - a job added with script=fail.sh fails, and history's fail_message is the script's
 #     Exit(2): <last line>, with the folder kept whole;
-#   - a job whose script hangs is killed at script_timeout and fails with Timed out after 2 s.
+#   - a job whose script hangs is killed at script_timeout and fails with Timed out after 2 s;
+#   - the History page, in headless Chrome, has a row of each finished script job with the script's
+#     output as text behind a "Script: <line>" summary, in the order the script wrote it, closed
+#     until the summary is clicked (a machine with no Chrome or Node 22 says SKIP for this step).
 # Needs:
 #   scripts/launch.sh --serve --serve-news
 # (the default post: a.bin, b.bin and c.bin). Writes evidence/serve-scripts/ in the run directory:
-# each answer, the config file after the edit, the probe's arguments and environment.
+# each answer, the config file after the edit, the probe's arguments and environment, and the
+# History page's rows of the script jobs.
 #
 # usage: scripts/serve-scripts.sh [run-dir]
 set -uo pipefail
 here=$(dirname "$0")
 . "$here/common.sh"
+. "$here/browser.sh"
 use_run "${1:-}"
 begin serve-scripts
 
@@ -162,5 +167,42 @@ slot_of "$id" > "$d/hang-slot.json"
 expect "scripts-timeout: history says Failed, \"Timed out after 2 s: waiting on the app\"" \
   test "$(jq -r '[.status, .fail_message] | join("|")' "$d/hang-slot.json")" = "Failed|Timed out after 2 s: waiting on the app"
 expect "the link out of the folder never ran" test ! -e "$RUN/elsewhere/evil-ran"
+
+# --- scripts-ui: the History page shows what the scripts wrote
+ran=$(jq -r .nzo_id "$d/run-slot.json")
+failed=$(jq -r .nzo_id "$d/fail-slot.json")
+if ! browser_start 1280 800 light 2> "$d/browser-start.txt"; then
+  echo "SKIP  scripts-ui: there is no browser to drive: $(cat "$d/browser-start.txt")" | tee -a "$RESULT"
+  finish
+fi
+trap browser_stop EXIT
+printf '%s\n' journey-password-1 | "$FUSENET" auth set-password --config "$config" > "$d/set-password.txt" 2>&1
+expect "auth set-password sets the password of the running server" grep -q 'running server reloaded' "$d/set-password.txt"
+b_goto "$WEB_URL/login" > /dev/null
+b_eval "document.querySelector('#password').value = 'journey-password-1'; document.querySelector('form').requestSubmit(); true" > /dev/null
+expect "the right password lands on the Queue page" b_wait "location.pathname === '/'" 15
+expect "the History page loads" b_goto "$WEB_URL/history"
+hrow() { echo "document.querySelector('#job-$1')"; }
+expect "the rows of the two script jobs are on the page" \
+  b_wait "$(hrow "$ran") !== null && $(hrow "$failed") !== null" 15
+log_of() { b_eval "$(hrow "$1").querySelector('details [data-f=script-log]').textContent"; }
+summary_of() { b_eval "$(hrow "$1").querySelector('details summary').textContent"; }
+expect "scripts-ui: the run's summary says Script and the line history shows" \
+  test "$(summary_of "$ran")" = "Script: imported $name"
+expect "scripts-ui: its output is what the script wrote, in order" \
+  test "$(log_of "$ran")" = "$(printf 'looking at the folder\nimported %s\n' "$name")"
+expect "scripts-ui: the failed script's summary is the Exit(2) line" \
+  test "$(summary_of "$failed")" = 'Script: Exit(2): the app said no'
+expect "scripts-ui: its output has standard output and then standard error, as written" \
+  test "$(log_of "$failed")" = "$(printf 'calling the app\nthe app said no\n')"
+expect "scripts-ui: the output is closed until the summary is clicked" \
+  test "$(b_eval "$(hrow "$ran").querySelector('details').open || $(hrow "$ran").querySelector('pre').checkVisibility()")" = false
+b_click "#job-$ran details summary" > /dev/null
+expect "scripts-ui: the click opens it, and the text shows" \
+  b_wait "$(hrow "$ran").querySelector('details').open && $(hrow "$ran").querySelector('pre').checkVisibility()" 5
+b_eval "document.querySelector('#history').outerHTML" > "$d/history-rows.html"
+b_problems > "$d/problems.json"
+expect "no CSP violation and no script error on the page" \
+  test "$(jq -c '[.csp, .errors]' "$d/problems.json")" = '[[],[]]'
 
 finish

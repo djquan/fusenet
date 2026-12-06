@@ -9,6 +9,7 @@ A user who ran a script after each job under SABnzbd (nzbToMedia, Mylar's ComicR
 - `scripts-run` a job added to `tv` says `probe.sh` in the queue, runs it once, and ends `Completed` with `script` `probe.sh`, `script_line` `imported <name>` (the script's last line), a last stage `{"name":"Script","actions":["imported <name>"]}`, no `script_log` key, and the folder byte for byte. The script saw the folder with `a.bin`, `b.bin` and `c.bin` in it, got `argv[0]` in `scripts_dir` and the arguments `<folder>`, `<name>.nzb`, `<name>`, `""`, `tv`, `""`, `0`, `""`, and an environment of `SAB_*` and only `PATH`, `HOME`, `LANG`, `LC_ALL` and `TZ` besides, with `SAB_NZO_ID`, `SAB_CAT`, `SAB_COMPLETE_DIR` and `SAB_SCRIPT` saying the job, and none of the full, NZB and feed keys or the news server's password in it or in the arguments. The server's log has `a script ended` and no environment.
 - `scripts-fail` a job added with `script=fail.sh` (it exits 2 after writing `the app said no` to stderr) ends `Failed`, `fail_message` and `script_line` `Exit(2): the app said no`, `storage` its folder in `movies`, whole.
 - `scripts-timeout` a job added with `script=hang.sh` (`exec sleep 300`) ends `Failed`, `Timed out after 2 s: waiting on the app`. The link out of the folder never ran.
+- `scripts-ui` the History page (`/history`, after `fusenet auth set-password`), in headless Chrome, has a row for the `scripts-run` and the `scripts-fail` job, each with a `Script: <line>` summary (`Script: imported <name>`, `Script: Exit(2): the app said no`) over the script's output as text in the order it wrote it (`looking at the folder`, `imported <name>`; `calling the app`, `the app said no`), closed until the summary is clicked and shown after it, with no CSP violation or script error. A machine with no Chrome or Node 22 says `SKIP` for this step.
 
 ## How to get to it (user POV)
 
@@ -19,7 +20,7 @@ A user who ran a script after each job under SABnzbd (nzbToMedia, Mylar's ComicR
 
 Preconditions: `.claude/skills/verify/scripts/launch.sh --serve --serve-news` (the default post), then `scripts/doctor.sh` is all `ok`.
 
-- **`serve-scripts.sh`.** Writes the scripts into `$RUN/scripts` and a link to `$RUN/elsewhere/evil.sh`, edits `[downloads]` and category `tv` in the server's file, reloads, and runs the sub-features in the order above in about 10 s. Every wait polls (`wait_until`) and none sleeps. Evidence: `$RUN/evidence/serve-scripts/` has the config file after the edit, each answer, the history slot of each job, and `probe/` with the arguments, the environment and the folder listing the probe wrote.
+- **`serve-scripts.sh`.** Writes the scripts into `$RUN/scripts` and a link to `$RUN/elsewhere/evil.sh`, edits `[downloads]` and category `tv` in the server's file, reloads, and runs the sub-features in the order above in about 10 s (`scripts-ui` last, in a headless Chrome driven by `browser.sh`). Every wait polls (`wait_until`) and none sleeps. Evidence: `$RUN/evidence/serve-scripts/` has the config file after the edit, each answer, the history slot of each job, and `probe/` with the arguments, the environment and the folder listing the probe wrote.
 
 ## Not driven yet
 

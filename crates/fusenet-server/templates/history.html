@@ -20,7 +20,7 @@
 </div>
 <div class="entry-num"><span data-f="size">{{ entry.size_text() }}</span><span class="of" data-f="took">{{ entry.took_text() }}</span></div>
 <div class="entry-when"><time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></div>
-<div class="entry-where">{% if !entry.message.is_empty() %}<span class="entry-message" data-f="message">{{ entry.message }}</span>{% endif %}{% if let Some(storage) = entry.storage_line() %}<code class="entry-storage" data-f="storage">{{ storage }}</code>{% endif %}</div>
+<div class="entry-where">{% if !entry.message.is_empty() %}<span class="entry-message" data-f="message">{{ entry.message }}</span>{% endif %}{% if let Some(storage) = entry.storage_line() %}<code class="entry-storage" data-f="storage">{{ storage }}</code>{% endif %}{% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<span class="entry-script" data-f="script">Script: {{ script.line }}</span>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}</div>
 <div class="entry-actions">{% if entry.can_retry() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry">Retry</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu aria-haspopup="menu" aria-expanded="false">More</button></div>
 </li>{% endfor %}</ol>
 {% endif %}

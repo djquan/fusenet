@@ -605,7 +605,7 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
             "JSON.stringify((() => {{ const d = document.querySelector('#job-{id} details'); \
              return d && {{ open: d.open, summary: d.querySelector('summary').textContent, \
              log: d.querySelector('pre[data-f=script-log]').textContent, \
-             shown: d.querySelector('pre').offsetHeight > 0 }}; }})())"
+             shown: d.querySelector('pre').checkVisibility() }}; }})())"
         )
     };
     let read = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };

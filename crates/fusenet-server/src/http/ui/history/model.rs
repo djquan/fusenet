@@ -7,7 +7,7 @@
 //!   the rows of the page, how many match in all ───────────────► Listing { entries, page, pages }
 //! ```
 
-use crate::domain::{CategoryName, JobRow, NzoId, Outcome, Phase};
+use crate::domain::{CategoryName, JobRow, NzoId, Outcome, Phase, ScriptOutput};
 use crate::http::body::Params;
 use crate::http::date::iso8601;
 use crate::http::ui::fmt;
@@ -138,6 +138,9 @@ pub struct Entry {
     pub source: String,
     /// Seconds from the first submit to the end of its last step.
     pub took: Option<u64>,
+    /// What the job's post-processing script left: the line history shows and the end of its
+    /// output. Text from a script, which the page prints escaped.
+    pub script: Option<ScriptOutput>,
 }
 
 impl Entry {
@@ -190,6 +193,7 @@ impl Entry {
             took: report
                 .map(|report| report.download_secs.saturating_add(report.postproc_secs))
                 .filter(|secs| *secs > 0),
+            script: report.and_then(|report| report.script.clone()),
         })
     }
 
