@@ -39,6 +39,10 @@ b_wait() { b "$(jq -nc --arg expr "$1" --argjson seconds "${2:-10}" '{cmd: "wait
 b_shot() { b "$(jq -nc --arg path "$1" '{cmd: "screenshot", path: $path}')"; }
 b_scheme() { b "$(jq -nc --arg value "$1" '{cmd: "scheme", value: $value}')"; }
 b_viewport() { b "$(jq -nc --argjson w "$1" --argjson h "$2" --argjson mobile "${3:-false}" '{cmd: "viewport", width: $w, height: $h, mobile: $mobile}')"; }
+# b_files SELECTOR PATHS_JSON: chooses files in the first file input that matches, as the picker does.
+b_files() { b "$(jq -nc --arg selector "$1" --argjson paths "$2" '{cmd: "files", selector: $selector, paths: $paths}')"; }
+# b_drag PHASE PATHS_JSON: a drag of files over the page (dragEnter, dragOver or drop).
+b_drag() { b "$(jq -nc --arg phase "$1" --argjson paths "$2" '{cmd: "drag", phase: $phase, paths: $paths, x: 700, y: 500}')"; }
 b_problems() { b '{"cmd": "problems"}'; }
 
 # browser_stop: tells the driver to quit, which closes Chrome.
