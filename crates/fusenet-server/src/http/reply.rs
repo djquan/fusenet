@@ -4,8 +4,10 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
 /// The content security policy of every page (plan.md, "Security model"): scripts and everything
-/// else only from this origin, no framing by other sites.
-const CSP: &str = "default-src 'self'; script-src 'self'; frame-ancestors 'self'";
+/// else, styles included, only from this origin, so no inline script or style runs; no framing by
+/// other sites; no `<base>`, no plug-ins, and forms that post only to this site.
+const CSP: &str = "default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; \
+                   form-action 'self'; object-src 'none'";
 
 fn build(status: StatusCode, content_type: &'static str, body: impl Into<Body>) -> Response<Body> {
     let mut response = Response::new(body.into());
@@ -33,6 +35,10 @@ pub fn html(status: StatusCode, page: String) -> Response<Body> {
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     response
 }
 

@@ -1,0 +1,14 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Categories - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2>Categories</h2>
+<p class="lede">A category says where a job's files go, how far to process them and how urgent they are. An app asks for one by name. A job that asks for none gets the default category, <code>*</code>. A change applies to the next job added and to jobs that have not started; a job already running keeps what it began with.</p>
+<div id="categories">
+{% for card in cards %}{% call m::category_card(card, chrome.csrf, frame.reload) %}{% endcall %}
+{% endfor %}</div>
+{% call m::category_card(new, chrome.csrf, frame.reload) %}{% endcall %}
+{% endblock %}

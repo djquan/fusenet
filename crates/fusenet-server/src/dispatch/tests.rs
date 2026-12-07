@@ -7,10 +7,10 @@ use std::time::Duration;
 use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
-use super::{Dispatcher, DownloadRules, Inputs, Rules, Timing, begin_run};
+use super::{Dispatcher, DownloadRules, Inputs, PostCancel, Rules, ScriptRules, Timing, begin_run};
 use crate::domain::{
-    CategoryName, FailKind, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source, Target,
-    Timestamp,
+    CategoryName, FailKind, LiveStage, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source,
+    Target, Timestamp,
 };
 use crate::http::read::tests::history_of;
 use crate::http::sab::{JobProgress, LiveProgress};
@@ -91,6 +91,10 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             download_free: None,
             servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: std::time::Duration::from_secs(60),
+            },
         })
     };
     let dispatcher = Dispatcher::start(Inputs {
@@ -119,6 +123,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             category: CategoryName::new("tv").unwrap(),
             priority: Priority::Normal,
             pp: Pp::UnpackDelete,
+            script: None,
             paused: false,
             passwords: Vec::new(),
             source: Source::Upload {
@@ -187,4 +192,412 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
     dispatcher.stopped().await;
     store.shutdown().await.unwrap();
     server.shutdown().await;
+}
+
+/// `cancel_pp` stops a job the engine verifies, repairs or unpacks, and ends it as failed, with
+/// its work directory kept so that a retry resumes it. No stage of a job in these rigs lasts long
+/// enough to be caught (a fixture's PAR2 verify and RAR unpack take milliseconds), so the job is a
+/// real one that downloads slowly and the board is told, a moment before the engine would say
+/// it, that the job is verifying. What follows is the engine's: the suspend of a job at whatever
+/// stage it is in, the row the dispatcher writes, the directory the engine keeps, and the retry
+/// that resumes what the directory holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retry_resumes_it() {
+    const PART: usize = 20_000;
+    const ARTICLES: u64 = 30;
+    let data = TempDir::new("dispatch-cancel-pp");
+    let places = TempDir::new("dispatch-cancel-pp-places");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    begin_run(&store, Some("boot-1")).await.unwrap();
+    let source = ArticleSource::Files {
+        files: vec![("a.bin".into(), vec![0x5a; PART * ARTICLES as usize])],
+        part_size: PART,
+    };
+    let text = source.nzb("news.test");
+    let server = TestServer::start(NewsConfig {
+        faults: Faults {
+            slow_bytes_per_sec: Some(40_000),
+            ..Faults::default()
+        },
+        ..NewsConfig::new(source.clone())
+    })
+    .await
+    .unwrap();
+    let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
+    news.tls = TlsMode::None;
+    news.max_connections = 4;
+    let mut config = Config::new(vec![news], places.path().join("work"));
+    config.tuning = Tuning::quick();
+    let engine = Engine::new(config).unwrap();
+    let slot = EngineSlot::default();
+    assert!(slot.fill(engine.clone()));
+    let complete = places.path().join("complete");
+    let rules: Rules = {
+        let complete = complete.clone();
+        Arc::new(move || DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: None,
+            download_free: None,
+            servers: Vec::new(),
+            history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: std::time::Duration::from_secs(60),
+            },
+        })
+    };
+    let dispatcher = Dispatcher::start(Inputs {
+        store: store.clone(),
+        engine: slot,
+        rules,
+        timing: Timing::quick(),
+    })
+    .await
+    .unwrap();
+    let id = NzoId::parse("SABnzbd_nzo_cancelp1").unwrap();
+    let nzb = store.stage(text.into_bytes()).await.unwrap();
+    store
+        .add_job(NewJob {
+            nzo_id: id.clone(),
+            name: "Some.Show.S01E01".into(),
+            category: CategoryName::new("tv").unwrap(),
+            priority: Priority::Normal,
+            pp: Pp::UnpackDelete,
+            script: None,
+            paused: false,
+            passwords: Vec::new(),
+            source: Source::Upload {
+                file_name: "Some.Show.S01E01.nzb".into(),
+            },
+            target: Target {
+                output_dir: complete.join("tv"),
+                folder: "Some.Show.S01E01".into(),
+            },
+            bytes_total: (PART as u64) * ARTICLES,
+            files_total: 1,
+            added: Timestamp::now(),
+            nzb,
+            dupes: fusenet_config::NoDupes::Off,
+        })
+        .await
+        .unwrap();
+    dispatcher.wake();
+    let content = store
+        .job(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .nzb()
+        .unwrap()
+        .content;
+
+    // Some articles are fetched, so there is something for a retry to keep.
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while dispatcher
+            .board()
+            .view()
+            .job(&id)
+            .is_none_or(|job| job.bytes_done < 6 * PART as u64)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the job fetches");
+
+    // The engine's own word for the stage is a moment away, and the follower overwrites the
+    // board's each time the engine says anything, so the board is told again until the cancel
+    // finds it told.
+    let mut said = PostCancel::NotPostProcessing;
+    for _ in 0..400 {
+        dispatcher.board().stage(&id, LiveStage::Verifying);
+        said = dispatcher.cancel_post(vec![id.clone()]).await.unwrap()[0].1;
+        if said != PostCancel::NotPostProcessing {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(said, PostCancel::Cancelled);
+
+    let row = store.job(&id).await.unwrap().unwrap();
+    let work = places.path().join("work").join(content.to_string());
+    let Phase::Finished(Outcome::Failed {
+        kind,
+        message,
+        storage,
+        journal_untrusted,
+        ..
+    }) = &row.phase
+    else {
+        panic!("{row:?}");
+    };
+    assert_eq!(*kind, FailKind::Cancelled);
+    assert_eq!(message, "post-processing was cancelled");
+    assert!(
+        !journal_untrusted,
+        "what the directory holds is to be trusted"
+    );
+    assert_eq!(
+        storage.as_deref(),
+        Some(work.as_path()),
+        "history says where the files are"
+    );
+    assert!(work.is_dir(), "the work directory is kept for a retry");
+    assert!(
+        dispatcher.board().view().job(&id).is_none(),
+        "the board lets the job go"
+    );
+    assert!(
+        dispatcher.orphans().await.unwrap().is_empty(),
+        "a failed job's directory is its row's"
+    );
+    let fetched = server.stats().bodies.values().sum::<u64>();
+    assert!(
+        fetched < ARTICLES,
+        "{fetched} articles of {ARTICLES} when it was cancelled"
+    );
+
+    // The slot is free, and a retry resumes the directory.
+    let again = NzoId::parse("SABnzbd_nzo_cancelp2").unwrap();
+    store
+        .retry(&id, again.clone(), Timestamp::now(), None)
+        .await
+        .unwrap();
+    dispatcher.wake();
+    let done = tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            let row = store.job(&again).await.unwrap().unwrap();
+            if row.kind() == PhaseKind::Finished {
+                break row;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the retried job ends");
+    assert!(
+        matches!(&done.phase, Phase::Finished(Outcome::Completed { .. })),
+        "{done:?}"
+    );
+    let delivered = std::fs::read(complete.join("tv/Some.Show.S01E01/a.bin")).unwrap();
+    assert_eq!(delivered, vec![0x5a; PART * ARTICLES as usize]);
+    let total = server.stats().bodies.values().sum::<u64>();
+    assert!(
+        total <= ARTICLES + 4,
+        "{total} articles for a post of {ARTICLES}, {fetched} of them fetched before the cancel: \
+         the retry did not resume the directory"
+    );
+
+    dispatcher.stop().await;
+    engine.shutdown().await;
+    dispatcher.stopped().await;
+    store.shutdown().await.unwrap();
+    server.shutdown().await;
+}
+
+/// A job for the queue, with no engine to run it.
+fn waiting_job(n: usize, nzb: crate::store::StagedNzb, complete: &std::path::Path) -> NewJob {
+    let name = format!("Some.Show.S01E{n:03}");
+    NewJob {
+        nzo_id: NzoId::parse(&format!("SABnzbd_nzo_b{n:07}")).unwrap(),
+        name: name.clone(),
+        category: CategoryName::new("tv").unwrap(),
+        priority: Priority::Normal,
+        pp: Pp::UnpackDelete,
+        script: None,
+        paused: false,
+        passwords: Vec::new(),
+        source: Source::Upload {
+            file_name: format!("{name}.nzb"),
+        },
+        target: Target {
+            output_dir: complete.join("tv"),
+            folder: name,
+        },
+        bytes_total: 1000,
+        files_total: 1,
+        added: Timestamp::now(),
+        nzb,
+        dupes: fusenet_config::NoDupes::Off,
+    }
+}
+
+/// Each pass reads the whole queue, so a pass for every add of a burst reads it once per add:
+/// 1,000 adds read 500,000 rows, and what the readers allocate for them stays in the process
+/// (HP16: nothing grows with the queue). Woken by a burst, the dispatcher looks at once and then
+/// at most every `LOOKS_APART`, and the look after the burst reads what it left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
+    const LOOKS_APART: Duration = Duration::from_millis(250);
+    const JOBS: usize = 60;
+    let data = TempDir::new("dispatch-burst");
+    let places = TempDir::new("dispatch-burst-places");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    begin_run(&store, Some("boot-1")).await.unwrap();
+    let complete = places.path().join("complete");
+    let rules: Rules = {
+        let complete = complete.clone();
+        Arc::new(move || DownloadRules {
+            complete_dir: complete.clone(),
+            permissions: None,
+            download_free: None,
+            servers: Vec::new(),
+            history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: Duration::from_secs(60),
+            },
+        })
+    };
+    let hour = Duration::from_secs(3600);
+    let dispatcher = Dispatcher::start(Inputs {
+        store: store.clone(),
+        engine: EngineSlot::default(),
+        rules,
+        timing: Timing {
+            disk_recheck: hour,
+            retention_every: hour,
+            stats_flush: hour,
+            broadcast: hour,
+            ..Timing::quick()
+        },
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(LOOKS_APART * 2).await;
+
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    store.after_each_read(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let read = || reads.load(std::sync::atomic::Ordering::SeqCst);
+
+    // What the adds read without the dispatcher.
+    for n in 0..JOBS {
+        let nzb = store
+            .stage(format!("<nzb>{n}</nzb>").into_bytes())
+            .await
+            .unwrap();
+        store.add_job(waiting_job(n, nzb, &complete)).await.unwrap();
+    }
+    let by_adds = read();
+
+    // The same adds, each followed by a wake.
+    let before = read();
+    let started = std::time::Instant::now();
+    for n in JOBS..2 * JOBS {
+        let nzb = store
+            .stage(format!("<nzb>{n}</nzb>").into_bytes())
+            .await
+            .unwrap();
+        store.add_job(waiting_job(n, nzb, &complete)).await.unwrap();
+        dispatcher.wake();
+    }
+    let elapsed = started.elapsed();
+    let by_dispatcher = (read() - before).saturating_sub(by_adds);
+    // A look reads the pause and the queue.
+    let looks = usize::try_from(elapsed.as_millis() / LOOKS_APART.as_millis()).unwrap() + 2;
+    assert!(
+        by_dispatcher <= 2 * looks,
+        "{by_dispatcher} reads by the dispatcher for {JOBS} adds in {elapsed:?}"
+    );
+
+    let settled = read();
+    tokio::time::sleep(LOOKS_APART * 3).await;
+    assert!(
+        read() > settled,
+        "a look after the burst reads the queue it left"
+    );
+
+    dispatcher.stop().await;
+    dispatcher.stopped().await;
+    store.shutdown().await.unwrap();
+}
+
+fn judged(n: u32) -> super::Judging {
+    super::Judging {
+        nzo: NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap(),
+        content: fusenet::JobId::from_nzb_bytes(format!("nzb {n}").as_bytes()),
+        stopped: crate::domain::dispatch::Stopped {
+            cause: crate::domain::dispatch::Cause::Servers,
+            strike: true,
+            warn: true,
+            failing: crate::domain::dispatch::Failing {
+                kind: FailKind::Incomplete,
+                message: "lost to the servers".into(),
+            },
+        },
+        bytes_now: 0,
+    }
+}
+
+fn in_flight(why: super::Why) -> super::Probe {
+    super::Probe {
+        why,
+        task: tokio::spawn(std::future::pending()),
+    }
+}
+
+/// Two jobs end `ServersFailed` while the held queue's probe is in flight, which M13 makes
+/// possible: one post-processes while the next downloads. Neither judgement replaces the probe,
+/// whose answer releases or holds the queue, and each is asked in turn: none is lost, and its job
+/// is owned meanwhile, so it is not run again with nothing deciding about it.
+#[tokio::test]
+async fn a_judgement_waits_for_the_question_in_flight_and_none_is_lost() {
+    let nzo = |n: u32| NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap();
+    let mut questions = super::Questions {
+        asking: Some(in_flight(super::Why::Held(nzo(1)))),
+        ..super::Questions::default()
+    };
+    assert!(
+        questions.judge(judged(2)).is_none(),
+        "the probe is in flight"
+    );
+    assert!(questions.judge(judged(3)).is_none());
+    assert!(matches!(
+        &questions.asking,
+        Some(super::Probe {
+            why: super::Why::Held(held),
+            ..
+        }) if *held == nzo(1)
+    ));
+    assert!(questions.judging(&nzo(2)) && questions.judging(&nzo(3)));
+    assert!(questions.next().is_none(), "one question at a time");
+
+    questions.asking = None;
+    let second = questions.next().unwrap();
+    assert_eq!(second.nzo, nzo(2), "in the order they ended");
+    questions.asking = Some(in_flight(super::Why::Judge(second)));
+    assert!(questions.judging(&nzo(2)), "in flight");
+    assert!(questions.judge(judged(4)).is_none());
+    questions.asking = None;
+    assert_eq!(questions.next().map(|judging| judging.nzo), Some(nzo(3)));
+    assert_eq!(questions.next().map(|judging| judging.nzo), Some(nzo(4)));
+    assert!(questions.next().is_none());
+    assert!(
+        questions.judge(judged(5)).is_some(),
+        "with nothing in flight or waiting, a judgement is asked at once"
+    );
+}
+
+#[tokio::test]
+async fn a_removed_job_is_no_longer_judged_wherever_its_judgement_was() {
+    let nzo = |n: u32| NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap();
+    let mut questions = super::Questions {
+        asking: Some(in_flight(super::Why::Judge(judged(1)))),
+        ..super::Questions::default()
+    };
+    assert!(questions.judge(judged(2)).is_none());
+    assert!(questions.forget(&nzo(2)), "a waiting one");
+    assert!(!questions.judging(&nzo(2)));
+    assert!(questions.forget(&nzo(1)), "the one in flight");
+    assert!(questions.idle());
+    assert!(!questions.forget(&nzo(3)), "one that is not judged");
+    questions.asking = Some(in_flight(super::Why::Held(nzo(4))));
+    assert!(
+        !questions.forget(&nzo(4)),
+        "the held queue's probe is not a judgement"
+    );
+    assert!(!questions.idle());
 }

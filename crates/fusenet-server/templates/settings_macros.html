@@ -1,0 +1,142 @@
+{#- The pieces the Settings pages share. A field is printed from a `Field` (settings/form.rs): its
+    label, its value and its message all go through askama's escaping. A password field holds the
+    mask or nothing. Every form carries the visitor's token in `csrf`, so it posts without a
+    script; htmx only takes the answer of a few buttons in place. -#}
+{%- macro tabs(tabs, name) -%}
+<nav class="tabs" aria-label="{{ name }} pages">{% for tab in tabs %}<a href="{{ tab.href }}"{% if tab.current %} aria-current="page"{% endif %}>{{ tab.label }}</a>{% endfor %}</nav>
+{%- endmacro -%}
+
+{%- macro reload(action, csrf) -%}
+<form class="inline" method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Reload config</button></form>
+{%- endmacro -%}
+
+{%- macro notices(n, reload_action, csrf) -%}
+<div id="notices">
+{%- if n.saved %}
+<p class="alert alert--ok" role="status">Saved. fusenet is using it now.</p>
+{%- endif %}
+{%- if n.file_changed %}
+<div class="alert" role="alert"><p>config.toml was changed outside fusenet, so a change made here is refused until fusenet reads it again.</p>{% call reload(reload_action, csrf) %}{% endcall %}</div>
+{%- endif %}
+{%- if n.restart_pending %}
+<p class="alert alert--info" role="status">The settings file says something fusenet can take up only after a restart: the folder for downloads in progress, or servers the downloader refused. Restart fusenet to use it.</p>
+{%- endif %}
+{%- if !n.engine_error.is_empty() %}
+<p class="alert" role="alert">The downloader cannot use these settings, so it keeps its earlier ones: {{ n.engine_error }}</p>
+{%- endif %}
+</div>
+{%- endmacro -%}
+
+{%- macro field(f) -%}
+<div class="field{% if f.is_check() %} field--check{% endif %}{% if !f.error.is_empty() %} field--bad{% endif %}">
+{%- if f.is_check() -%}
+<label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" aria-describedby="{{ f.id }}-note"{% endif %}> {{ f.label }}</label>
+{%- else -%}
+<label for="{{ f.id }}">{{ f.label }}</label>
+{%- if f.is_select() -%}
+<select id="{{ f.id }}" name="{{ f.name }}"{% if !f.error.is_empty() %} aria-invalid="true"{% endif %} aria-describedby="{{ f.id }}-note">{% for choice in f.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
+{%- else if f.is_lines() -%}
+<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false" placeholder="{{ f.placeholder }}"{% if !f.error.is_empty() %} aria-invalid="true"{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
+{%- else -%}
+<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true"{% endif %} aria-describedby="{{ f.id }}-note">
+{%- endif -%}
+{%- endif -%}
+{%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>
+{%- else if !f.hint.is_empty() %}<span class="hint" id="{{ f.id }}-note">{{ f.hint }}</span>
+{%- endif %}
+</div>
+{%- endmacro -%}
+
+{#- A server's form, and the form that adds one. -#}
+{%- macro server_card(card, csrf, reload_action) -%}
+<section class="panel" id="{{ card.anchor }}">
+<header class="panel-head">
+<h3>{{ card.title }}</h3>
+{%- if !card.is_new %}
+<span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}In use{% else %}Turned off{% endif %}</span>
+<form class="inline" method="post" action="{{ card.toggle }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}</button></form>
+{%- endif %}
+</header>
+{%- for message in card.errors %}
+<p class="alert" role="alert">{{ message }}</p>
+{%- endfor %}
+{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+{%- if !card.tested.is_empty() %}
+<p class="alert alert--info" role="status">{{ card.tested }}</p>
+{%- endif %}
+<form method="post" action="{{ card.save }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
+<div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
+<p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Add server{% else %}Save{% endif %}</button>
+<button class="btn" type="submit" formaction="{{ card.test }}" hx-post="{{ card.test }}" hx-target="#{{ card.result }}" hx-swap="innerHTML">Test server</button>
+{%- if !card.is_new %}
+<button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the news server {{ card.title }}? Jobs already in the queue keep waiting for another server.">Delete</button>
+{%- endif %}</p>
+<div id="{{ card.result }}" class="test-result" role="status" aria-live="polite"></div>
+</form>
+</section>
+{%- endmacro -%}
+
+{%- macro category_card(card, csrf, reload_action) -%}
+<section class="panel" id="{{ card.anchor }}">
+<header class="panel-head"><h3>{{ card.title }}</h3></header>
+{%- for message in card.errors %}
+<p class="alert" role="alert">{{ message }}</p>
+{%- endfor %}
+{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+<form method="post" action="{{ card.save }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
+{%- if !card.fixed_name.is_empty() %}<input type="hidden" name="name" value="{{ card.fixed_name }}">{% endif %}
+<div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
+<p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Add category{% else %}Save{% endif %}</button>
+{%- if card.can_delete %}
+<button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the category {{ card.title }}? Jobs already in the queue keep its name.">Delete</button>
+{%- endif %}</p>
+</form>
+</section>
+{%- endmacro -%}
+
+{#- An app's card: what the last run did, the form that edits it, and its buttons. The form that
+    connects a new one is the same macro with no standing. -#}
+{%- macro app_card(card, csrf, reload_action) -%}
+<section class="panel" id="{{ card.anchor }}">
+<header class="panel-head">
+<h3>{{ card.title }}</h3>
+{%- if !card.is_new %}
+<span class="chip">{{ card.kind }}</span>
+<span class="chip chip--{{ card.standing.chip }}" data-f="status">{{ card.standing.label }}</span>
+{%- endif %}
+</header>
+{%- for message in card.errors %}
+<p class="alert" role="alert">{{ message }}</p>
+{%- endfor %}
+{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+{%- if !card.is_new %}
+{%- if !card.standing.when.is_empty() %}
+<p class="standing"><span data-f="when">{{ card.standing.when }}</span> <time datetime="{{ card.standing.iso }}" data-ts="{{ card.standing.secs }}">{{ card.standing.iso }}</time>{% if !card.standing.text.is_empty() %}. <span data-f="why">{{ card.standing.text }}</span>{% endif %}</p>
+{%- else if !card.standing.text.is_empty() %}
+<p class="standing" data-f="why">{{ card.standing.text }}</p>
+{%- endif %}
+{%- if !card.standing.steps.is_empty() %}
+<ul class="steps">{% for step in card.standing.steps %}
+<li class="step{% if step.bad %} step--bad{% endif %}" data-f="step"><span class="step-subject">{{ step.subject }}</span> <span class="step-text">{{ step.text }}</span></li>{% endfor %}
+</ul>
+{%- endif %}
+{%- endif %}
+<form method="post" action="{{ card.save }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
+<div class="fields fields--wide">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
+<p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Connect{% else %}Save{% endif %}</button></p>
+</form>
+{%- if !card.is_new %}
+<div class="actions app-actions">
+<form class="inline" method="post" action="{{ card.sync }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="sync">Sync now</button></form>
+<form class="inline" method="post" action="{{ card.test }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="test">Test</button></form>
+<form class="inline" method="post" action="{{ card.disconnect }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="disconnect" hx-post="{{ card.disconnect }}" hx-confirm="Disconnect {{ card.title }}? fusenet removes its indexers and its download client from the app, and takes the app out of this list. What you added to the app yourself stays.">Disconnect</button></form>
+{%- if card.can_forget %}
+<form class="inline" method="post" action="{{ card.forget }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="forget" hx-post="{{ card.forget }}" hx-confirm="Take {{ card.title }} out of fusenet without asking the app? What fusenet made in it stays there.">Remove from fusenet only</button></form>
+{%- endif %}
+</div>
+{%- endif %}
+</section>
+{%- endmacro -%}

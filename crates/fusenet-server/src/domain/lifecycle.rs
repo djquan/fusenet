@@ -12,7 +12,12 @@
 //!                │                    │
 //!                │             begin_moving
 //!                │                    ▼
-//!                │              Active (post) ──complete──▶ Completed
+//!                │              Active (Moving) ──complete──▶ Completed
+//!                │                    │   │ begin_running (the job has a script)
+//!                │                    │   ▼
+//!                │                    │ Active (Running) ──complete (exit 0)──▶ Completed
+//!                │                    │   │
+//!                │                    │   └── fail (exit not 0, a timeout, a restart)
 //!                │                    │
 //!                └─────── fail ───────┴── fail (any queued stage) ──▶ Failed ──retried──▶ Waiting
 //!                                                                              or Grabbing
@@ -22,7 +27,7 @@ use std::path::PathBuf;
 
 use super::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput,
-    PostStep, Pp, Priority, QueueState, Report, Target, Timestamp,
+    PostStep, Pp, Priority, QueueState, Report, ScriptName, Target, Timestamp,
 };
 
 /// A move the job's stage does not allow. The job is as it was.
@@ -227,6 +232,25 @@ impl JobRow {
         Ok(())
     }
 
+    /// Moving to Running: the folder is in place, and the job's script is about to
+    /// start. Stored before it starts, so no restart runs it a second time.
+    pub fn begin_running(&mut self, started: Timestamp) -> Move {
+        let Some(QueueState::Active {
+            post: Some(PostStep::Moving(input)),
+        }) = self.state()
+        else {
+            return Err(self.wrong("an active job in its Moving step"));
+        };
+        if self.script.is_none() {
+            return Err(self.wrong("a job with a script"));
+        }
+        let input = input.clone();
+        self.set_state(QueueState::Active {
+            post: Some(PostStep::Running { input, started }),
+        });
+        Ok(())
+    }
+
     /// Active, in a server step, to completed.
     pub fn complete(&mut self, done: Completion) -> Move {
         let (Some(QueueState::Active { post: Some(_) }), Phase::Queued { nzb, .. }) =
@@ -318,11 +342,26 @@ impl JobRow {
         Ok(())
     }
 
-    /// Puts the job in `category`, and gives it the post-processing level the category says.
-    pub fn set_category(&mut self, category: CategoryName, pp: Pp) -> Move {
+    /// Puts the job in `category`, and gives it the post-processing level and the script the
+    /// category says.
+    pub fn set_category(
+        &mut self,
+        category: CategoryName,
+        pp: Pp,
+        script: Option<ScriptName>,
+    ) -> Move {
         self.in_queue()?;
         self.category = category;
         self.pp = pp;
+        self.script = script;
+        Ok(())
+    }
+
+    /// Changes the script the job runs. Only for a job the queue lists, so never once its server
+    /// step has begun.
+    pub fn set_script(&mut self, script: Option<ScriptName>) -> Move {
+        self.in_queue()?;
+        self.script = script;
         Ok(())
     }
 

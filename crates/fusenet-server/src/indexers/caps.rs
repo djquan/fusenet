@@ -3,6 +3,7 @@
 //! name on them. An app caches them for 7 days and builds its requests from them, so they must
 //! be the indexer's truth.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fusenet_newznab::read_caps;
@@ -114,6 +115,31 @@ impl Indexers {
             tracing::warn!(%error, "could not keep the lifting of an indexer's hold");
         }
         self.fetch_caps(&view, who).await.map(drop)
+    }
+
+    /// Every category the caps of indexer `id` list, a sub-category's too: what an app that
+    /// connects to fusenet may be given of it. The caps held are used while they are under a day
+    /// old, else fresh ones are fetched, which costs no query. The error is the reason, in words.
+    pub async fn category_ids(&self, snap: &Snapshot, id: u16) -> Result<BTreeSet<u32>, String> {
+        let Some((cfg, key)) = snap.indexer(id) else {
+            return Err("it is not in the settings".to_owned());
+        };
+        let view = View { cfg, key };
+        self.ready(&view).await;
+        let entry = self.caps(&view, &Who::default()).await.map_err(|failure| {
+            format!(
+                "its caps could not be fetched: {}",
+                failure.error.description
+            )
+        })?;
+        Ok(entry
+            .caps
+            .categories
+            .iter()
+            .flat_map(|category| {
+                std::iter::once(category.id).chain(category.subcategories.iter().map(|sub| sub.id))
+            })
+            .collect())
     }
 
     /// Fetches the caps of every enabled indexer that has none or has caps a day old. The

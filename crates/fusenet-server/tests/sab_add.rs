@@ -102,20 +102,19 @@ mod who_may_add {
     }
 
     #[test]
-    fn xml_is_refused_after_the_key() {
-        let xml = answered("mode=addfile&output=xml", Presented::Key(KeyLevel::Nzb));
-        assert_eq!(
-            json_of(&xml),
-            json!({"status": false, "error": "Format not supported"})
-        );
-        let local = answered(
-            "mode=addlocalfile&name=/x.nzb&output=xml",
-            Presented::Key(KeyLevel::Full),
-        );
-        assert_eq!(
-            json_of(&local),
-            json!({"status": false, "error": "Format not supported"})
-        );
+    fn output_xml_changes_what_an_add_answers_in_and_not_what_it_needs() {
+        assert!(matches!(
+            needs("mode=addfile&output=xml", KeyLevel::Nzb),
+            Need::AddFile(_)
+        ));
+        assert!(matches!(
+            needs("mode=addurl&name=http://h/x.nzb&output=xml", KeyLevel::Nzb),
+            Need::AddUrl { .. }
+        ));
+        assert!(matches!(
+            needs("mode=addlocalfile&name=/x.nzb&output=xml", KeyLevel::Full),
+            Need::AddLocal { .. }
+        ));
     }
 
     #[test]
@@ -139,6 +138,7 @@ mod what_is_asked {
         assert_eq!(
             wanted_of("mode=addfile&cat=tv&priority=-100&nzbname=Given&pp=2&password=hunter2"),
             Wanted {
+                script: None,
                 nzbname: Some("Given".into()),
                 cat: Some("tv".into()),
                 priority: Some(-100),

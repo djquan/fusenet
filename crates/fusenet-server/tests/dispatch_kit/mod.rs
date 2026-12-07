@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::{
-    Dispatcher, DownloadRules, Inputs, Rules, ServerLabel, Timing, begin_run,
+    Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, ServerLabel, Timing, begin_run,
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
@@ -71,6 +71,27 @@ pub fn all_ids(source: &ArticleSource) -> Vec<String> {
         .flat_map(|file| (1..=source.part_count(file).unwrap()).map(move |part| (file, part)))
         .map(|(file, part)| source.message_id(file, part))
         .collect()
+}
+
+/// An NZB that lists `bytes` in articles no larger than an NZB may list, which no server has.
+pub fn listing(bytes: u64, domain: &str) -> Vec<u8> {
+    let largest = fusenet::nzb::MAX_SEGMENT_BYTES;
+    let mut nzb = String::from(
+        "<?xml version=\"1.0\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n\
+         <file poster=\"p\" date=\"1\" subject=\"&quot;big.bin&quot; yEnc (1/1)\">\n\
+         <groups><group>alt.binaries.test</group></groups>\n<segments>\n",
+    );
+    let (mut left, mut number) = (bytes, 1);
+    while left > 0 {
+        let size = left.min(largest);
+        nzb.push_str(&format!(
+            "<segment bytes=\"{size}\" number=\"{number}\">{number}@{domain}</segment>\n"
+        ));
+        left -= size;
+        number += 1;
+    }
+    nzb.push_str("</segments>\n</file>\n</nzb>\n");
+    nzb.into_bytes()
 }
 
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -232,6 +253,10 @@ impl Rig {
                 port: server.addr().port(),
                 name: SERVER.into(),
             }],
+            scripts: ScriptRules {
+                dir: None,
+                timeout: std::time::Duration::from_secs(60),
+            },
         }));
         let dispatcher = Self::dispatcher(&store, &slot, &rules, &setup).await;
         Self {
@@ -326,6 +351,19 @@ impl Rig {
     /// Edits `download_free` as a user edits the settings file: the next look at the disks reads it.
     pub fn set_download_free(&self, bytes: Option<u64>) {
         self.rules.lock().unwrap().download_free = bytes;
+    }
+
+    /// Edits `scripts_dir` and `script_timeout` as a user edits the settings file: the next job's
+    /// step reads them.
+    pub fn set_scripts(&self, dir: Option<PathBuf>, timeout: Duration) {
+        self.rules.lock().unwrap().scripts = ScriptRules { dir, timeout };
+    }
+
+    /// The rig's folder for scripts, beside its work and complete folders, made if it is not there.
+    pub fn scripts_dir(&self) -> PathBuf {
+        let dir = self.places.path().join("scripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     /// Bytes free on the disk the rig's folders are on, as the watchdog reads them.

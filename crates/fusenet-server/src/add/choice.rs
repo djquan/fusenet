@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use fusenet_config::{Category, Settings};
 
-use crate::domain::{CategoryName, Pp, Priority};
+use crate::domain::{CategoryName, Pp, Priority, ScriptName, is_no_script};
 
 /// What a client's `addfile`, `addurl` or `addlocalfile` said, as far as the job is concerned.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -20,6 +20,8 @@ pub struct Wanted {
     pub pp: Option<i64>,
     /// `password`.
     pub password: Option<String>,
+    /// `script`: a script's name, `None`, or `Default` for whatever the category says.
+    pub script: Option<String>,
 }
 
 /// The category, folder, priority and post-processing level an add ends with.
@@ -35,6 +37,8 @@ pub struct Chosen {
     pub paused: bool,
     /// How far post-processing goes.
     pub pp: Pp,
+    /// The script the job runs once its files are in place.
+    pub script: Option<ScriptName>,
 }
 
 /// SABnzbd's number for "paused", which is a flag on the job.
@@ -157,11 +161,34 @@ pub fn choose(
         })
         .or_else(|| Pp::from_number(i64::from(settings.downloads.default_pp.number())))
         .unwrap_or(Pp::UnpackDelete);
+    let script = match wanted.script.as_deref().map(str::trim) {
+        Some(asked) if !asked.is_empty() && !asked.eq_ignore_ascii_case("default") => {
+            ScriptName::new(asked)
+        }
+        _ => category_script(entry, star),
+    };
     Chosen {
         category,
         output_dir: output_dir(complete_dir, entry),
         priority,
         paused,
         pp,
+        script,
+    }
+}
+
+/// The script a category gives, as SABnzbd's `cat_to_opts` reads it: the category's own, or `*`'s
+/// when the category says none or `Default`. `None` is no script.
+pub fn category_script(entry: Option<&Category>, star: Option<&Category>) -> Option<ScriptName> {
+    fn said(entry: Option<&Category>) -> Option<&str> {
+        entry
+            .and_then(|entry| entry.script.as_deref())
+            .filter(|name| !name.eq_ignore_ascii_case("default"))
+    }
+    let name = said(entry).or_else(|| said(star))?;
+    if is_no_script(name) {
+        None
+    } else {
+        ScriptName::new(name)
     }
 }

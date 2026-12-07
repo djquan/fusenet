@@ -1,6 +1,7 @@
 //! The ways a job is added: from an upload or a local file, which waits in the queue at once, and
 //! from a link, which waits as grabbing until a task has fetched its NZB.
 
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -157,6 +158,39 @@ impl Adder {
             .await?)
     }
 
+    /// Adds the NZB in `path`, a `job.nzb` of the engine's work directory named `content`, as a
+    /// waiting job: named by the NZB's title, else `job-` and the start of its id, in the category
+    /// and the folder the add path gives, and its source is the path. The engine resumes a work
+    /// directory only for the NZB it was made for, so bytes that are not the ones `content` is the
+    /// digest of are refused, and nothing is added.
+    pub async fn stored(
+        &self,
+        snap: &Snapshot,
+        path: &Path,
+        content: JobId,
+    ) -> Result<NzoId, AddError> {
+        let from = path.to_owned();
+        let intake = self
+            .parses
+            .run(move || Intake::from_file(&from))
+            .await
+            .ok_or(StoreError::Closed)??;
+        if JobId::from_nzb_bytes(&intake.bytes) != content {
+            let mismatch = io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the NZB is not the one the work directory is named for",
+            );
+            return Err(IntakeError::Read(mismatch).into());
+        }
+        let source = Source::Local {
+            path: path.to_owned(),
+        };
+        let (id, _) = self
+            .add_intake(snap, intake, None, &Wanted::default(), source)
+            .await?;
+        Ok(id)
+    }
+
     async fn add_file(
         &self,
         snap: &Snapshot,
@@ -250,6 +284,7 @@ impl Adder {
             category: chosen.category,
             priority: chosen.priority,
             pp: chosen.pp,
+            script: chosen.script,
             paused: chosen.paused,
             passwords,
             source,
@@ -323,6 +358,7 @@ impl Adder {
                 category: chosen.category,
                 priority: chosen.priority,
                 pp: chosen.pp,
+                script: chosen.script,
                 paused: chosen.paused,
                 passwords: password_list(wanted.password.as_deref(), named.password),
                 shown_url: shown,

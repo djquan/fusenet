@@ -1,10 +1,13 @@
 //! The SABnzbd fixture replay of the plan, shared by the two ways of asking: the mapping in
 //! process (`sab_conformance.rs` and `sab_conformance_m3.rs` of this crate) and the running
-//! binary over HTTP (`fusenet-cli/tests/sab_conformance.rs`). This file picks the recorded
+//! binary over HTTP (`fusenet-cli/tests/sab_conformance*.rs`). This file picks the recorded
 //! requests that each milestone builds (M2's 28, M3's add, queue and history, M3's Tier 1
-//! actions, and M5's speed limit, timed pause and `server_stats`), reads
-//! `sab-deviations.toml`, and judges a set of answers: each fixture must match its recording by
-//! status, content type and JSON type tree, or be listed there with its reason.
+//! actions, M5's speed limit, timed pause and `server_stats`, M9's Tier 2 modes and M11's Tier 3
+//! ones), reads `sab-deviations.toml`, and judges a set of answers: each fixture must match its
+//! recording by status, content type and JSON type tree, or be listed there with its reason.
+//!
+//! Every recording is in exactly one of the `REPLAYED*` lists, or, while its mode is not built, in
+//! [`NOT_YET`]; `sab_conformance.rs` fails when one is in none or in two.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -158,10 +161,8 @@ pub const REPLAYED_M5: &[&str] = &[
 /// The recorded requests that M9 builds, the Tier 2 modes of the plan's table: the edits of the
 /// queue and of a job (`rename`, `sort`, `purge`, `switch`, `change_cat`, `change_opts`,
 /// `change_script`, `change_complete_action`), `retry` and `mark_as_completed`, `get_files`,
-/// `get_scripts`, `translate`, `warnings`, `addlocalfile`, and `set_config` and `del_config`. The
-/// recordings of Tier 3 (`browse`, `config&name=set_apikey`, `eval_sort`, `gc_stats`,
-/// `qstatus`, `rss_now`, `set_config_default`, `showlog`, `shutdown`, `watched_now`, and
-/// `old_key_after_rotation`, which follows the rotation) are M11's. Only the running binary
+/// `get_scripts`, `translate`, `warnings`, `addlocalfile`, and `set_config` and `del_config`.
+/// The recordings of Tier 3 are [`REPLAYED_M11`]'s and [`NOT_YET`]'s. Only the running binary
 /// replays these, because they need a dispatcher and a settings file.
 pub const REPLAYED_M9: &[&str] = &[
     "addlocalfile",
@@ -191,6 +192,44 @@ pub const REPLAYED_M9: &[&str] = &[
     "switch_to_index",
     "translate_ping",
     "warnings",
+];
+
+/// The recorded requests that M11 builds, the Tier 3 modes of the plan's table, which no surveyed
+/// client uses: `browse`, `set_config_default`, the refusal and the rotation of
+/// `config&name=set_apikey` and the old key after it, `eval_sort`, `gc_stats`, `qstatus`,
+/// `rss_now`, `showlog_head`, `shutdown` and `watched_now`. They need a dispatcher, a settings
+/// file and a folder, so only the running binary replays them
+/// (`fusenet-cli/tests/sab_conformance_m11.rs`). A lane that builds the answer of a recording in
+/// [`NOT_YET`] moves its name here, in the same commit as its scenario in that file.
+pub const REPLAYED_M11: &[&str] = &[
+    "browse",
+    "config_set_apikey_refused",
+    "config_set_apikey_rotates",
+    "eval_sort",
+    "gc_stats",
+    "old_key_after_rotation",
+    "qstatus",
+    "rss_now",
+    "set_config_default",
+    "showlog_head",
+    "shutdown",
+    "watched_now",
+];
+
+/// The recordings that M11 owns and no lane has built. It is empty: the twelve are in
+/// [`REPLAYED_M11`]. A recording that a later change to the plan adds to M11 waits here until its
+/// mode is built, and a name is in this list or in a `REPLAYED*` one, never in both.
+pub const NOT_YET: &[&str] = &[];
+
+/// Every list of recordings: each fixture is in exactly one, with the name of the list.
+pub const LISTS: [(&str, &[&str]); 7] = [
+    ("REPLAYED", REPLAYED),
+    ("REPLAYED_M3", REPLAYED_M3),
+    ("REPLAYED_ACTIONS", REPLAYED_ACTIONS),
+    ("REPLAYED_M5", REPLAYED_M5),
+    ("REPLAYED_M9", REPLAYED_M9),
+    ("REPLAYED_M11", REPLAYED_M11),
+    ("NOT_YET", NOT_YET),
 ];
 
 /// The day the `server_stats` recording was made, and the one server it had. A replay makes its
@@ -233,7 +272,7 @@ fn is_replayed(fixture: &Fixture, request: &CurlRequest) -> bool {
 
 /// The mode and the name of a request wherever it put them: the query, a urlencoded body (Mylar
 /// puts everything there) or a field of a multipart body.
-fn mode_and_name(request: &CurlRequest) -> (String, String) {
+pub fn mode_and_name(request: &CurlRequest) -> (String, String) {
     let mut pairs: Vec<(String, String)> = Vec::new();
     pairs.extend(request.urlencoded.iter().cloned());
     for part in &request.form {
@@ -316,6 +355,20 @@ pub fn selected_m9() -> Vec<(Fixture, CurlRequest)> {
         .filter_map(|fixture| {
             let request = curl::parse(&fixture.request).unwrap();
             REPLAYED_M9
+                .contains(&fixture.name.as_str())
+                .then_some((fixture, request))
+        })
+        .collect()
+}
+
+/// The recorded Tier 3 requests that are built, each with its recording.
+pub fn selected_m11() -> Vec<(Fixture, CurlRequest)> {
+    fixtures::load_all()
+        .unwrap()
+        .into_iter()
+        .filter_map(|fixture| {
+            let request = curl::parse(&fixture.request).unwrap();
+            REPLAYED_M11
                 .contains(&fixture.name.as_str())
                 .then_some((fixture, request))
         })
@@ -479,11 +532,9 @@ impl Report {
         assert_eq!(self.replayed, expected);
         for name in deviations().keys() {
             let replayed_here = self.replayed.contains(name);
-            let replayed_elsewhere = REPLAYED.contains(&name.as_str())
-                || REPLAYED_M3.contains(&name.as_str())
-                || REPLAYED_ACTIONS.contains(&name.as_str())
-                || REPLAYED_M5.contains(&name.as_str())
-                || REPLAYED_M9.contains(&name.as_str());
+            let replayed_elsewhere = LISTS
+                .iter()
+                .any(|(list, names)| *list != "NOT_YET" && names.contains(&name.as_str()));
             assert!(
                 replayed_here || replayed_elsewhere,
                 "{name} is not a replayed fixture"
@@ -510,6 +561,11 @@ pub fn judge_actions(answers: &BTreeMap<String, Response>) -> Report {
 /// As [`judge`], for the Tier 2 fixtures M9 builds.
 pub fn judge_m9(answers: &BTreeMap<String, Response>) -> Report {
     judge_set(answers, selected_m9(), REPLAYED_M9)
+}
+
+/// As [`judge`], for the Tier 3 fixtures M11 builds.
+pub fn judge_m11(answers: &BTreeMap<String, Response>) -> Report {
+    judge_set(answers, selected_m11(), REPLAYED_M11)
 }
 
 /// As [`judge`], for the fixtures M5 builds. `today` is the UTC day the run's answers are of: the

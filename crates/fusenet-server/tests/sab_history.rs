@@ -369,6 +369,32 @@ mod jobs_in_post_processing {
         assert_eq!(first["storage"], "/data/complete/tv/Show.10");
     }
 
+    /// Phase 2 (M13): the engine downloads the next job while one post-processes, so history can
+    /// count a job in post-processing while the queue says a job downloads.
+    #[test]
+    fn a_job_waiting_for_its_post_is_queued_in_history_and_counted_while_the_next_downloads() {
+        let active = [active(20), active(21)];
+        let mut case = Case::of(&[]);
+        case.active = &active;
+        case.live = live(
+            true,
+            5_000_000,
+            &[(20, LiveStage::Waiting, 0), (21, LiveStage::Downloading, 0)],
+        );
+        let history = case.ask()["history"].clone();
+        let listed: Vec<(&str, &str)> = slots(&history)
+            .iter()
+            .map(|slot| {
+                (
+                    slot["nzo_id"].as_str().unwrap(),
+                    slot["status"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(listed, [(id(20).as_str(), "Queued")]);
+        assert_eq!(history["ppslots"], 1);
+    }
+
     #[test]
     fn a_job_still_downloading_or_waiting_is_not_in_history() {
         let active = actives();

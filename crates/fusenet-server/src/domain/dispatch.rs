@@ -1,5 +1,5 @@
-//! What the dispatcher decides, as pure functions: which job runs next, or whether the active one
-//! is suspended ([`next`]), whether the engine's job is paused in place ([`paused_in_place`]),
+//! What the dispatcher decides, as pure functions: which job runs next, or whether the job that
+//! downloads is suspended ([`next`]), whether the engine's job is paused in place ([`paused_in_place`]),
 //! what a refusal at submit ([`on_refused`]) or the end of a job ([`on_ended`]) does to its row,
 //! and what a strike costs ([`settle`]). `dispatch.rs` reads the world, asks these, and does what
 //! they say.
@@ -30,6 +30,13 @@ use super::{
 /// How many ends in a row with no new bytes a job gets before it is failed (HP20).
 pub const STRIKES: u8 = 3;
 
+/// How many jobs may wait for the engine's post gate before no more is submitted (M13). The
+/// engine post-processes one job at a time; a job that has downloaded waits for the gate with its
+/// two writer threads, its open partial files and its journal. One waiting keeps the post gate
+/// busy from one post to the next, which is all a second would do too: when posts take longer
+/// than downloads, the post gate sets the pace whatever waits behind it.
+pub const WAITING_TO_POST: usize = 1;
+
 /// The fail message of a disk that is full. Sonarr maps exactly this text to a warning instead of
 /// a failed download, so it does not blocklist a good release for a full disk (HP3).
 pub const DISK_FULL_TEXT: &str = "Unpacking failed, write error or disk is full?";
@@ -41,6 +48,11 @@ pub struct Running {
     /// Whether the job is still in its first download pass: queued, downloading or paused for the
     /// first time. A suspend there loses nothing the job made.
     pub first_pass: bool,
+    /// Whether the job holds the engine's download slot: it downloads, or is paused while it
+    /// holds it. In its first pass a job without it waits for the slot or has yielded it.
+    pub holds_slot: bool,
+    /// Whether the job has downloaded and waits for the engine's post gate.
+    pub waiting_to_post: bool,
     /// How long ago this process submitted the job.
     pub age: Duration,
     /// How long the bytes it has left take at its speed now, or `None` when it has no speed.
@@ -80,9 +92,8 @@ pub struct World<'a> {
     pub engine: bool,
     /// The NZBs the engine runs or is closing, which are not submitted again meanwhile.
     pub owned: &'a [JobId],
-    /// The engine's job for the active row, when this process follows it and the row is not in
-    /// its server step.
-    pub running: Option<Running>,
+    /// The engine's job for each active row this process follows.
+    pub running: &'a [(NzoId, Running)],
     /// When a higher priority takes the slot.
     pub preemption: Preemption,
 }
@@ -112,8 +123,10 @@ pub enum Suspend {
 /// Why nothing is submitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
-    /// A job is with the engine, and nothing asks it to stop.
+    /// A job downloads, and nothing asks it to stop.
     Active,
+    /// [`WAITING_TO_POST`] jobs have downloaded and wait for the engine's post gate.
+    PostGate,
     /// A job of a higher priority waits for the active one, which has not run long enough or has
     /// too little left to stop. Look again in this long.
     Preempting(Duration),
@@ -127,25 +140,23 @@ pub enum Wait {
     NothingToRun,
 }
 
-/// HP1's table, from M4, for the rows that are not an event.
+/// HP1's table, from M4, for the rows that are not an event, with phase 2's overlap (M13).
 ///
-/// With no active job, an engine in the slot and no row held for `servers`, the head is the
+/// With no job downloading, an engine in the slot and no row held for `servers`, the head is the
 /// waiting job of the highest priority and then the lowest position that is not paused and whose
-/// NZB the engine does not own. Under the global pause only a `Force` job is a head.
+/// NZB the engine does not own. Under the global pause only a `Force` job is a head. An active
+/// job past its download (post-processing, waiting to, or in its server step) leaves the engine
+/// to the next job, unless [`WAITING_TO_POST`] jobs already wait for the post gate.
 ///
-/// With an active job the rule says when to suspend it ([`suspending`]), and otherwise that it
-/// keeps the slot: a reorder inside a priority changes nothing until the active job is done.
+/// With a job downloading the rule says when to suspend it ([`suspending`]), and otherwise that
+/// it keeps the slot: a reorder inside a priority changes nothing until its download is done.
 pub fn next(world: World<'_>) -> Next {
-    let mut active: Option<&JobRow> = None;
+    let active = downloading(&world);
     let mut head: Option<&JobRow> = None;
     let mut held_for_servers = false;
     let paused = world.pause.is_paused();
     for row in world.rows {
         match &row.phase {
-            Phase::Queued {
-                state: QueueState::Active { .. },
-                ..
-            } => active = active.or(Some(row)),
             Phase::Queued {
                 state: QueueState::Held(Hold::Servers { .. }),
                 ..
@@ -165,15 +176,24 @@ pub fn next(world: World<'_>) -> Next {
             _ => {}
         }
     }
-    if let Some(active) = active {
-        return suspending(&world, active, head, held_for_servers);
+    if let Some((active, running)) = active {
+        return suspending(&world, active, running, head, held_for_servers);
     }
     if held_for_servers {
         Next::Wait(Wait::ServersHeld)
     } else if !world.engine {
         Next::Wait(Wait::NoEngine)
     } else if let Some(row) = head {
-        Next::Submit(row.nzo_id.clone())
+        let waiting = world
+            .running
+            .iter()
+            .filter(|(_, running)| running.waiting_to_post)
+            .count();
+        if waiting >= WAITING_TO_POST {
+            Next::Wait(Wait::PostGate)
+        } else {
+            Next::Submit(row.nzo_id.clone())
+        }
     } else if paused {
         Next::Wait(Wait::Paused)
     } else {
@@ -181,8 +201,41 @@ pub fn next(world: World<'_>) -> Next {
     }
 }
 
-/// The rows of HP1's table that stop the active job. Only a job in its first download pass is
-/// suspended: past it a suspend throws away the slice hashes and the stage's work.
+/// The active row whose job downloads, with the engine's job when this process follows it. A row
+/// in its server step, or whose job is past its first download, does not download. A row this
+/// process does not follow yet counts as downloading, so nothing is submitted beside it. Of two
+/// rows in their first pass, which a restart leaves, the one whose job holds the engine's slot
+/// downloads; with neither holding it, the first in queue order.
+pub fn downloading<'a>(world: &World<'a>) -> Option<(&'a JobRow, Option<Running>)> {
+    let first_pass: Vec<(&JobRow, Option<Running>)> = world
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let Phase::Queued {
+                state: QueueState::Active { post },
+                ..
+            } = &row.phase
+            else {
+                return None;
+            };
+            let running = world
+                .running
+                .iter()
+                .find(|(id, _)| *id == row.nzo_id)
+                .map(|(_, running)| *running);
+            let past = post.is_some() || running.is_some_and(|run| !run.first_pass);
+            (!past).then_some((row, running))
+        })
+        .collect();
+    first_pass
+        .iter()
+        .find(|(_, running)| running.is_some_and(|run| run.holds_slot))
+        .or(first_pass.first())
+        .copied()
+}
+
+/// The rows of HP1's table that stop the job that downloads. Only a job in its first download
+/// pass is suspended: past it a suspend throws away the slice hashes and the stage's work.
 ///
 /// - Its user paused it: suspended at once, with no timing rule.
 /// - A `Force` job waits under the global pause: suspended at once, because the job is paused in
@@ -196,20 +249,11 @@ pub fn next(world: World<'_>) -> Next {
 fn suspending(
     world: &World<'_>,
     active: &JobRow,
+    running: Option<Running>,
     head: Option<&JobRow>,
     held_for_servers: bool,
 ) -> Next {
-    let in_server_step = matches!(
-        active.phase,
-        Phase::Queued {
-            state: QueueState::Active { post: Some(_) },
-            ..
-        }
-    );
-    let Some(running) = world
-        .running
-        .filter(|run| run.first_pass && !in_server_step)
-    else {
+    let Some(running) = running else {
         return Next::Wait(Wait::Active);
     };
     if active.paused {

@@ -605,6 +605,7 @@ mod prune {
                 category: CategoryName::new("*").unwrap(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 source: Source::Upload {
@@ -638,7 +639,7 @@ mod memory_and_ids {
                 .feed(&[("t", "tvsearch"), ("cat", "5000"), ("year", &year)])
                 .await;
             assert_eq!(answer.status, 200, "{}", answer.text());
-            peak = peak.max(rig.indexers.cached_bytes());
+            peak = peak.max(rig.indexers.cached_bytes().responses);
         }
         assert!(peak > 1 << 20, "the pages were cached at all: {peak}");
         assert!(peak <= 8 << 20, "the cache held {peak} bytes");

@@ -238,6 +238,25 @@ pub fn with_listed_size(nzb: &[u8], bytes: u64) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// The NZB of [`ArticleSource::nzb`] with only the files named in `names`, so one test server
+/// serves several jobs.
+pub fn nzb_of(full: &str, names: &[&str]) -> Vec<u8> {
+    let (head, files) = full.split_once(" <file ").unwrap();
+    let mut nzb = head.to_owned();
+    for file in files.split(" <file ") {
+        let file = file.trim_end_matches("</nzb>\n");
+        if names
+            .iter()
+            .any(|name| file.contains(&format!("&quot;{name}&quot;")))
+        {
+            nzb.push_str(" <file ");
+            nzb.push_str(file);
+        }
+    }
+    nzb.push_str("</nzb>\n");
+    nzb.into_bytes()
+}
+
 /// The NZB without the segment lines that contain `needle`.
 pub fn without_segments_containing(nzb: &[u8], needle: &str) -> Vec<u8> {
     String::from_utf8(nzb.to_vec())

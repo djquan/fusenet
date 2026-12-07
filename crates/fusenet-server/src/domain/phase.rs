@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use fusenet::JobId;
 use serde::{Deserialize, Serialize};
 
-use super::{FailKind, Source, Target, Timestamp};
+use super::{FailKind, ScriptOutput, Source, Target, Timestamp};
 
 /// What a job has once its NZB is stored: the id of the NZB, which names its file in `nzb/` and
 /// its work directory, and where the job's folder goes.
@@ -146,7 +146,8 @@ pub enum Hold {
     },
     /// This job does not fit on the disk of `path`.
     Disk {
-        /// The bytes the job needs free.
+        /// The bytes the job itself needs free, beside what the engine's running jobs are
+        /// promised on that disk when the hold is looked at again.
         needed: u64,
         /// A directory on the short disk.
         path: PathBuf,
@@ -239,17 +240,24 @@ pub struct PostInput {
 /// row is `active` until the step is done and the outcome is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PostStep {
-    /// Renames, permissions, and the syncs that make the folder durable.
+    /// Renames and permissions.
     Moving(PostInput),
-    /// The job's script. Nothing writes it before M11.
-    Running(PostInput),
+    /// The job's script, after the `Moving` step put the folder in place. It is stored before the
+    /// script starts, so a restart that finds it knows the script may have run, and does not run
+    /// it twice.
+    Running {
+        /// What the `Moving` step stored.
+        input: PostInput,
+        /// When the script was started: the `script_started` column.
+        started: Timestamp,
+    },
 }
 
 impl PostStep {
     /// The input the step stored.
     pub const fn input(&self) -> &PostInput {
         match self {
-            Self::Moving(input) | Self::Running(input) => input,
+            Self::Moving(input) | Self::Running { input, .. } => input,
         }
     }
 
@@ -257,7 +265,7 @@ impl PostStep {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Moving(_) => "moving",
-            Self::Running(_) => "running",
+            Self::Running { .. } => "running",
         }
     }
 }
@@ -282,6 +290,8 @@ pub struct Report {
     pub bytes_fetched: u64,
     /// The stages, in order.
     pub stage_log: Vec<StageEntry>,
+    /// What the job's script left, for a job that had one when its server step ran.
+    pub script: Option<ScriptOutput>,
 }
 
 impl Report {
@@ -302,6 +312,7 @@ impl Report {
                     actions: vec![message.to_owned()],
                 },
             ],
+            script: None,
         }
     }
 }
@@ -309,7 +320,7 @@ impl Report {
 /// How a finished job ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// Every file is in `storage`, and the folder and its parent are synced.
+    /// Every file is in `storage`.
     Completed {
         /// The NZB and the target.
         nzb: Fetched,
@@ -353,13 +364,15 @@ pub enum LiveStage {
     Fetching,
     /// Paused in place, keeping the engine's slot.
     PausedInPlace,
+    /// Downloaded, and waiting for the job the engine post-processes before its own turn.
+    Waiting,
     /// Verifying.
     Verifying,
     /// Repairing.
     Repairing,
     /// Extracting, the engine's publish included.
     Extracting,
-    /// The server's step after the engine, renames and syncs.
+    /// The server's step after the engine, renames and permissions.
     Moving,
     /// The job's script.
     Running,

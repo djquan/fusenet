@@ -4,16 +4,24 @@ use serde::Serialize;
 
 use super::reply::SabAnswer;
 use super::status::{Warning, WarningEntry};
+use crate::domain::ScriptName;
 
 #[derive(Serialize)]
-struct Scripts {
-    scripts: [&'static str; 1],
+struct Scripts<'a> {
+    scripts: Vec<&'a str>,
 }
 
-/// `get_scripts`. 4.5.4 lists the script folder with `None` first, so with no scripts it is
-/// `None` alone. Nothing runs a script before M11, and `change_script` takes only `None`.
-pub fn scripts() -> SabAnswer {
-    SabAnswer::json(&Scripts { scripts: ["None"] })
+/// `get_scripts` from the listing of `scripts_dir`, `None` when it is not set or cannot be read.
+/// 4.5.4's `list_scripts` puts `None` first, and only when it could read the folder, so with no
+/// folder the list is empty (fixture `get_scripts`).
+pub fn scripts(listing: Option<&[ScriptName]>) -> SabAnswer {
+    let scripts = match listing {
+        Some(names) => std::iter::once("None")
+            .chain(names.iter().map(ScriptName::as_str))
+            .collect(),
+        None => Vec::new(),
+    };
+    SabAnswer::json(&Scripts { scripts })
 }
 
 #[derive(Serialize)]

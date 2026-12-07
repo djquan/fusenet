@@ -2,10 +2,11 @@
 //! make: the allowlist of the plan's "SABnzbd API tiers" as a type.
 //!
 //! A [`ConfigChange`] can name only a category's `name`, `dir`, `pp`, `priority` and `newznab`,
-//! the deletion of a category other than `*`, and the `[downloads]` keys `no_dupes`,
-//! `history_retention`, `download_free`, `bandwidth_max` and `default_pp`. Nothing else of the
-//! file can be said in it, so a request cannot write a path outside the category rule, a script
-//! name, a key or a server. `sab::set_config` turns a request into one or refuses it, and
+//! the deletion of a category other than `*`, the `[downloads]` keys `no_dupes`,
+//! `history_retention`, `download_free`, `bandwidth_max` and `default_pp`, and the reset of those
+//! five to what a file that does not say has. Nothing else of the file can be said in it, so a
+//! request cannot write a path outside the category rule, a script name, a key or a server, and
+//! cannot take any of them out. `sab::set_config` turns a request into one or refuses it, and
 //! [`apply`] is the only place that edits the document for it. The caller runs [`apply`] on the
 //! config writer, which checks the result with `Settings::parse` before the file is replaced.
 
@@ -132,8 +133,39 @@ impl RetentionChange {
     }
 }
 
-/// A change to the settings file, which `set_config` or `del_config` asked for and the allowlist
-/// lets through.
+/// The settings that `set_config_default` may put back to their default: the five `[downloads]`
+/// keys that `set_config` may write, and no other. Each is a key of the file whose absence is the
+/// default, so a reset takes the key out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resettable {
+    /// `no_dupes`.
+    NoDupes,
+    /// `history_retention`, which 4.5.4 holds as `history_retention`, `history_retention_option` and
+    /// `history_retention_number`.
+    HistoryRetention,
+    /// `download_free`.
+    DownloadFree,
+    /// `bandwidth_max`.
+    BandwidthMax,
+    /// `default_pp`.
+    DefaultPp,
+}
+
+impl Resettable {
+    /// The key of `[downloads]`.
+    fn key(self) -> &'static str {
+        match self {
+            Self::NoDupes => "no_dupes",
+            Self::HistoryRetention => "history_retention",
+            Self::DownloadFree => "download_free",
+            Self::BandwidthMax => "bandwidth_max",
+            Self::DefaultPp => "default_pp",
+        }
+    }
+}
+
+/// A change to the settings file, which `set_config`, `del_config` or `set_config_default` asked
+/// for and the allowlist lets through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigChange {
     /// `set_config` on a category.
@@ -150,6 +182,10 @@ pub enum ConfigChange {
     SetBandwidthMax(Option<ByteRate>),
     /// `[downloads] default_pp`.
     SetDefaultPp(Pp),
+    /// `set_config_default`: each of these keys of `[downloads]` leaves the file, with the comment
+    /// above it and the one after its value, so the setting is what a file that does not say
+    /// has. A key that is not there stays not there, and a file with none of them is not changed.
+    Reset(Vec<Resettable>),
 }
 
 /// Edits `document` as `change` says, keeping its comments and order, and every key it does not
@@ -162,12 +198,12 @@ pub fn apply(
 ) -> Result<(), NoCount> {
     match change {
         ConfigChange::SetCategory(set) => {
-            if let Some(tables) = categories(document, true) {
+            if let Some(tables) = tables(document, "category", true) {
                 set_category(tables, set);
             }
         }
         ConfigChange::DeleteCategory(name) => {
-            if let Some(tables) = categories(document, false) {
+            if let Some(tables) = tables(document, "category", false) {
                 let wanted = name.as_str().to_lowercase();
                 tables.retain(|table| !is_named(table, &wanted));
             }
@@ -193,6 +229,11 @@ pub fn apply(
                 "default_pp",
                 Some(Value::from(i64::from(pp.number()))),
             );
+        }
+        ConfigChange::Reset(keys) => {
+            for key in keys {
+                set_download(document, key.key(), None);
+            }
         }
     }
     Ok(())
@@ -229,15 +270,18 @@ fn set_download(document: &mut DocumentMut, key: &str, new: Option<Value>) {
     }
 }
 
-/// The file's `[[category]]` tables. A list written inline, `category = [{ name = "tv" }]`, is
-/// turned into tables so that it can be edited in place. With `create` false a file with no
-/// category has none.
-fn categories(document: &mut DocumentMut, create: bool) -> Option<&mut ArrayOfTables> {
-    if !create && !document.contains_key("category") {
+/// The file's `[[key]]` tables. A list written inline, `key = [{ name = "tv" }]`, is turned into
+/// tables so that it can be edited in place. With `create` false a file with none has none.
+pub(crate) fn tables<'a>(
+    document: &'a mut DocumentMut,
+    key: &str,
+    create: bool,
+) -> Option<&'a mut ArrayOfTables> {
+    if !create && !document.contains_key(key) {
         return None;
     }
     let item = document
-        .entry("category")
+        .entry(key)
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()));
     if item.is_value() {
         let tables = std::mem::take(item)
@@ -299,7 +343,7 @@ fn set_category(tables: &mut ArrayOfTables, set: &CategorySet) {
 
 /// Gives `key` of `table` the value `new`. A key that is there keeps its place and the comment
 /// after its value; one that is not is added after the others.
-fn put(table: &mut dyn TableLike, key: &str, mut new: Value) {
+pub(crate) fn put(table: &mut dyn TableLike, key: &str, mut new: Value) {
     match table.get_mut(key) {
         Some(Item::Value(old)) => {
             *new.decor_mut() = old.decor().clone();

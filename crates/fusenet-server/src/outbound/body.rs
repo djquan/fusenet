@@ -16,8 +16,11 @@ pub enum BodyCap {
     Nzb,
     /// An RSS or Newznab search answer: 16 MiB.
     Rss,
-    /// A Newznab `t=caps` document, and any other small answer, such as an app's JSON: 1 MiB.
+    /// A Newznab `t=caps` document: 1 MiB.
     Caps,
+    /// What an app lists: its indexers and download clients as JSON, whose entries weigh 8 KB
+    /// each in Sonarr, so a hundred of them pass 1 MiB: 16 MiB.
+    App,
 }
 
 impl BodyCap {
@@ -27,6 +30,7 @@ impl BodyCap {
             Self::Nzb => 100 << 20,
             Self::Rss => 16 << 20,
             Self::Caps => 1 << 20,
+            Self::App => 16 << 20,
         }
     }
 
@@ -35,6 +39,7 @@ impl BodyCap {
             Self::Nzb => "NZB",
             Self::Rss => "RSS",
             Self::Caps => "caps",
+            Self::App => "app",
         }
     }
 }

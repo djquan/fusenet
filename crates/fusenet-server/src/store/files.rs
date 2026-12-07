@@ -9,7 +9,7 @@ use fusenet::JobId;
 
 /// Creates `path` and the missing directories above it, each 0700. A directory that exists is
 /// left as it is.
-pub(super) fn create_dir_private(path: &Path) -> io::Result<()> {
+pub(crate) fn create_dir_private(path: &Path) -> io::Result<()> {
     let mut builder = DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -25,7 +25,7 @@ pub(super) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
 }
 
 /// Sets `path` to `mode`.
-pub(super) fn restrict(path: &Path, mode: u32) -> io::Result<()> {
+pub(crate) fn restrict(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -54,13 +54,13 @@ pub(super) fn touch_private(path: &Path) -> io::Result<()> {
 }
 
 /// A new, empty file at `path`, mode 0600. Fails when the path exists.
-pub(super) fn create_new_private(path: &Path) -> io::Result<File> {
+pub(crate) fn create_new_private(path: &Path) -> io::Result<File> {
     private(OpenOptions::new().write(true).create_new(true)).open(path)
 }
 
 /// Flushes the directory entries of `path` to disk: a file created, renamed into or removed from
 /// it, or its own creation if `path` is a directory just made.
-pub(super) fn sync_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 

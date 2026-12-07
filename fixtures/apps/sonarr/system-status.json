@@ -1,0 +1,8 @@
+{
+  "appName": "Sonarr",
+  "authentication": "none",
+  "branch": "main",
+  "isDocker": true,
+  "urlBase": "",
+  "version": "4.0.20.3014"
+}

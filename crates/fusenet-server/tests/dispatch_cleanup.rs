@@ -34,6 +34,7 @@ fn row(n: u32, state: QueueState) -> JobRow {
         paused: false,
         position: 0,
         pp: Pp::UnpackDelete,
+        script: None,
         passwords: Vec::new(),
         source: Source::Upload {
             file_name: format!("Job.{n}.nzb"),

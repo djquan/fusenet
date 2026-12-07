@@ -11,12 +11,13 @@ use std::convert::Infallible;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fusenet_newznab::ApiLimits;
 use fusenet_testserver::{
     ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed,
-    SeenKind, SeenRequest, Takedown, dated_episodes,
+    Release, SeenKind, SeenRequest, Takedown, dated_episodes,
 };
 
 const USAGE: &str = "\
@@ -31,8 +32,12 @@ usage: serve-indexer [options]
   --show NAME            the show whose episodes are listed (default Show)
   --tvdb ID              its TVDB id (default 81189)
   --releases N           how many episodes (default 25)
+  --movies N             N movies besides, in the categories 2000 and 2040 (default 0)
+  --albums N             N albums besides, in the categories 3000 and 3010 (default 0)
   --newest EPOCH         when the newest was posted (default 1700000000)
   --step-seconds N       how long before the one before each of the others was posted (default 3600)
+  --description-bytes N  give every release a description of N bytes, so that a page weighs what
+                         a real indexer's does (default: no description)
   --requests-file FILE   write one line for each request the server gets, as it gets it:
                          `caps`, `search FUNCTION`, `download GUID` or `other`, then the path and query
   --faults-file FILE     read the faults below from this file, one `flag value` per line, and
@@ -68,8 +73,11 @@ struct Options {
     show: String,
     tvdb: u32,
     releases: usize,
+    movies: usize,
+    albums: usize,
     newest: i64,
     step_seconds: i64,
+    description_bytes: usize,
     faults_file: Option<PathBuf>,
     requests_file: Option<PathBuf>,
     faults: IndexerFaults,
@@ -200,8 +208,11 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
         show: "Show".to_owned(),
         tvdb: 81189,
         releases: 25,
+        movies: 0,
+        albums: 0,
         newest: 1_700_000_000,
         step_seconds: 3600,
+        description_bytes: 0,
         faults_file: None,
         requests_file: None,
         faults: IndexerFaults::default(),
@@ -219,14 +230,23 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
             "--show" => options.show = value()?,
             "--tvdb" => options.tvdb = number(&flag, &value()?)?,
             "--releases" => options.releases = number(&flag, &value()?)?,
+            "--movies" => options.movies = number(&flag, &value()?)?,
+            "--albums" => options.albums = number(&flag, &value()?)?,
             "--newest" => options.newest = number(&flag, &value()?)?,
             "--step-seconds" => options.step_seconds = number(&flag, &value()?)?,
+            "--description-bytes" => options.description_bytes = number(&flag, &value()?)?,
             "--faults-file" => options.faults_file = Some(value()?.into()),
             "--requests-file" => options.requests_file = Some(value()?.into()),
             other => return Err(format!("unknown option {other}")),
         }
     }
     Ok(options)
+}
+
+/// `bytes` bytes of text that read like an indexer's description of the release `title`.
+fn description(title: &str, bytes: usize) -> String {
+    let line = format!("{title}: video 1920x1080 h264, audio English AAC 2.0, subtitles English. ");
+    line.chars().cycle().take(bytes).collect()
 }
 
 /// Appends a line for each request to `path`, and says how many it wrote.
@@ -272,17 +292,41 @@ fn run() -> Result<Infallible, String> {
         .nzb("news.verify")
         .into_bytes(),
     };
-    let mut config = IndexerConfig::new(
-        options.api_key,
-        dated_episodes(
-            &options.show,
-            options.tvdb,
-            options.releases,
-            options.newest,
-            options.step_seconds,
-            &nzb,
-        ),
+    let mut releases = dated_episodes(
+        &options.show,
+        options.tvdb,
+        options.releases,
+        options.newest,
+        options.step_seconds,
+        &nzb,
     );
+    for number in 0..options.movies {
+        releases.push(Release::movie(
+            &format!("{}", number + 1),
+            1_000_000 + u32::try_from(number).unwrap_or(0),
+            options
+                .newest
+                .saturating_sub(i64::try_from(number).unwrap_or(0) * options.step_seconds),
+            Arc::<[u8]>::from(nzb.as_slice()),
+        ));
+    }
+    for number in 0..options.albums {
+        releases.push(Release::album(
+            "Artist",
+            &format!("Album{}", number + 1),
+            options
+                .newest
+                .saturating_sub(i64::try_from(number).unwrap_or(0) * options.step_seconds),
+            Arc::<[u8]>::from(nzb.as_slice()),
+        ));
+    }
+    if options.description_bytes > 0 {
+        for release in &mut releases {
+            release.item.description =
+                Some(description(&release.item.title, options.description_bytes));
+        }
+    }
+    let mut config = IndexerConfig::new(options.api_key, releases);
     config.api_path = options.api_path;
     config.tls = options.tls;
     config.faults = options.faults;
@@ -420,6 +464,8 @@ mod tests {
             "10",
             "--step-seconds",
             "2",
+            "--description-bytes",
+            "3000",
             "--faults-file",
             "f",
         ])
@@ -432,7 +478,15 @@ mod tests {
             ("Other", 5, 3)
         );
         assert_eq!((options.newest, options.step_seconds), (10, 2));
+        assert_eq!(options.description_bytes, 3000);
         assert_eq!(options.faults_file, Some(PathBuf::from("f")));
+    }
+
+    #[test]
+    fn a_description_has_the_bytes_asked_for_and_names_the_release() {
+        let text = description("Show.S01E01.1080p.WEB.h264-FUSE", 3000);
+        assert_eq!(text.len(), 3000);
+        assert!(text.starts_with("Show.S01E01.1080p.WEB.h264-FUSE: video"));
     }
 
     #[test]

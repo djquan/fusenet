@@ -15,6 +15,12 @@ pub const INCOMPLETE: u8 = 4;
 pub const PASSWORD: u8 = 5;
 pub const UNSUPPORTED: u8 = 6;
 pub const IO: u8 = 7;
+/// `fusenet serve` stopped because the SABnzbd API's `restart` or `restart_repair` asked for it,
+/// and expects a supervisor to start it again. `EX_TEMPFAIL` of sysexits.h: a temporary failure,
+/// try again. It is not a failure, but it is not 0, so that `Restart=on-failure` of systemd and
+/// the `on-failure` policy of Docker start the process again, as `unless-stopped` and `always` do
+/// for any code.
+pub const RESTART: u8 = 75;
 pub const INTERRUPTED: u8 = 130;
 
 /// A failure as the user sees it: the exit code, the `error` field of the JSON event, the
@@ -344,6 +350,7 @@ mod tests {
                 SubmitError::DiskFull {
                     path: path(),
                     needed: 2,
+                    promised: 0,
                     available: 1,
                 },
                 IO,

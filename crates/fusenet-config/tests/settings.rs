@@ -631,6 +631,24 @@ fn each_refusal_names_the_table_and_the_key() {
             &["all, days:N or number:N"],
         ),
         (
+            "a script timeout past a day",
+            "[downloads]\nscript_timeout = \"25h\"\n".into(),
+            &[
+                "[downloads]",
+                "`script_timeout` is `25h`; it must be 1s to 24h",
+            ],
+        ),
+        (
+            "a script timeout under a second",
+            "[downloads]\nscript_timeout = \"500ms\"\n".into(),
+            &["`script_timeout` is `500ms`; it must be 1s to 24h"],
+        ),
+        (
+            "a script timeout with no unit",
+            "[downloads]\nscript_timeout = \"60\"\n".into(),
+            &["script_timeout", "not a duration like 15s"],
+        ),
+        (
             "a relative local root",
             "[downloads]\nlocal_roots = [\"media\"]\n".into(),
             &["`local_roots` holds `media`", "not an absolute path"],
@@ -958,4 +976,27 @@ fn a_value_that_is_not_a_string_is_refused_without_being_shown() {
             }
         }
     }
+}
+
+#[test]
+fn a_script_may_run_an_hour_unless_the_file_says_otherwise_from_a_second_to_a_day() {
+    assert_eq!(
+        parse("").downloads.script_timeout,
+        Duration::from_secs(3_600)
+    );
+    for (text, secs) in [("1s", 1), ("90s", 90), ("2h", 7_200), ("24h", 86_400)] {
+        let settings = parse(&format!("[downloads]\nscript_timeout = \"{text}\"\n"));
+        assert_eq!(
+            settings.downloads.script_timeout,
+            Duration::from_secs(secs),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        parse("[downloads]\nscript_timeout = \"\"\n")
+            .downloads
+            .script_timeout,
+        Duration::from_secs(3_600),
+        "an empty value is the default"
+    );
 }

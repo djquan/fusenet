@@ -17,6 +17,7 @@ use fusenet_server::domain::Timestamp;
 use fusenet_server::domain::stats::Calendar;
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use prometheus::Exposition;
+use support::fleet::{Fleet, Spec};
 use support::sab::{added, api, upload, urlencode};
 use support::serve::{Opts, Req, Resp, Serve};
 use support::{PASSWORD, USER, files_source};
@@ -277,6 +278,38 @@ async fn before_any_job_every_series_is_at_zero_and_the_servers_in_the_settings_
         found.value("fusenet_indexer_grabs_total", &[("indexer", "Fake")]),
         Some(0.0)
     );
+    for cache in ["responses", "searches"] {
+        assert_eq!(
+            found.value("fusenet_indexer_cache_bytes", &[("cache", cache)]),
+            Some(0.0),
+            "{cache}"
+        );
+    }
+}
+
+/// A search through two indexers fills both caches of the indexer client, each indexer's
+/// response and the merged search, and /metrics counts what each holds, under its 8 MiB (HP16).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_shows_in_both_indexer_caches_and_neither_passes_8_mib() {
+    let fleet = Fleet::start(
+        "metrics-caches",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+    )
+    .await;
+    let searched = fleet.get("/api?t=tvsearch&cat=5000").await;
+    assert_eq!(searched.status, 200, "{}", searched.text());
+    let request = Req::get("/metrics").header("X-Api-Key", &fleet.full_key());
+    let response = fleet.stack.serve.send(&request).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let text = response.text();
+    let found = Exposition::parse(&text).unwrap_or_else(|why| panic!("{why}\n{text}"));
+    for cache in ["responses", "searches"] {
+        let bytes = found
+            .value("fusenet_indexer_cache_bytes", &[("cache", cache)])
+            .unwrap_or_else(|| panic!("no {cache} series in\n{text}"));
+        assert!(bytes > 1000.0, "{cache}: {bytes}");
+        assert!(bytes <= 8.0 * 1024.0 * 1024.0, "{cache}: {bytes}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -426,7 +459,7 @@ async fn a_server_and_an_indexer_named_with_every_character_that_could_break_the
         !text.lines().any(|line| line.starts_with("fusenet_evil")),
         "the name wrote a line of its own: {text}"
     );
-    assert_eq!(found.names().len(), 11);
+    assert_eq!(found.names().len(), 12);
 }
 
 #[tokio::test(flavor = "multi_thread")]

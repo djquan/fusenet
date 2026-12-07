@@ -2,11 +2,13 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fusenet::JobId;
 use fusenet_config::{FileMode, HistoryRetention};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 
+use super::surface::Surface;
 use super::{Actor, Files, JobChange, Timing, reconcile};
 use crate::domain::{NzoId, PauseState, Timestamp};
 use crate::live::Board;
@@ -29,6 +31,18 @@ pub struct DownloadRules {
     pub servers: Vec<ServerLabel>,
     /// `[downloads] history_retention`: how long finished jobs stay in history.
     pub history_retention: HistoryRetention,
+    /// `[downloads] scripts_dir`, resolved, and `script_timeout`: where a job's script is looked
+    /// for when its step begins, and how long it may run.
+    pub scripts: ScriptRules,
+}
+
+/// Where scripts are and how long one may run, as the settings say when a job's step begins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptRules {
+    /// `[downloads] scripts_dir`: `None` when the file names none, and then no script runs.
+    pub dir: Option<PathBuf>,
+    /// `[downloads] script_timeout`.
+    pub timeout: Duration,
 }
 
 /// An enabled server: where the engine connects, and the name its bytes are counted under.
@@ -108,6 +122,7 @@ pub(super) enum Command {
     Orphans {
         reply: Reply<Vec<JobId>>,
     },
+    Surface(Surface),
     Stop {
         reply: oneshot::Sender<()>,
     },
@@ -164,16 +179,18 @@ impl Dispatcher {
             board: board.clone(),
             wake: Arc::clone(&wake),
             commands: inbox,
-            run: None,
-            probe: None,
+            runs: Vec::new(),
+            questions: super::Questions::default(),
             failed_probes: 0,
             probe_now: false,
             deadline: None,
+            woken: None,
             commands_open: true,
             stopping: false,
             engine_shut: false,
             power_loss_owed,
             disks_looked_at: None,
+            queue_read: None,
             retained: None,
             stopped: stopped_tx,
             broadcaster,
@@ -201,7 +218,10 @@ impl Dispatcher {
         &self.shared.board
     }
 
-    async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, DispatchError> {
+    pub(super) async fn ask<T>(
+        &self,
+        command: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T, DispatchError> {
         let (reply, answer) = oneshot::channel();
         self.shared
             .commands

@@ -1,6 +1,7 @@
 //! The server's domain types. Each one is parsed once at the edge (a client's number, a stored
 //! column, a config name), so nothing past the edge re-checks it.
 
+pub mod appsync;
 mod category;
 pub mod dispatch;
 mod dupes;
@@ -12,6 +13,7 @@ pub mod order;
 mod pause;
 mod phase;
 mod row;
+mod script;
 pub mod stats;
 pub mod watchdog;
 
@@ -29,3 +31,4 @@ pub use phase::{
 #[cfg(test)]
 pub(crate) use row::shapes;
 pub use row::{JobColumns, JobRow, RowError, Unrepresentable};
+pub use script::{ScriptName, ScriptOutput, is_no_script};

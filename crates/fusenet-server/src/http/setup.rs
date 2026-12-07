@@ -19,6 +19,7 @@ use super::auth::{ct_eq, password, session};
 use super::ctx::{Ctx, field};
 use super::pages::{self, SetupForm};
 use super::reply;
+use super::ui::Chrome;
 use crate::app::AppState;
 use crate::domain::Timestamp;
 use crate::settings::default_folders;
@@ -74,7 +75,10 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
             complete_dir: complete.display().to_string(),
             ..SetupForm::default()
         };
-        return reply::html(StatusCode::OK, pages::setup(&action, &[], None, &form));
+        return reply::html(
+            StatusCode::OK,
+            pages::setup(&Chrome::bare(&ctx), &action, &[], None, &form),
+        );
     }
     if !ctx.same_origin() {
         return Ctx::refuse_origin();
@@ -99,7 +103,7 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         ];
         return reply::html(
             StatusCode::FORBIDDEN,
-            pages::setup(&action, &errors, None, &form),
+            pages::setup(&Chrome::bare(&ctx), &action, &errors, None, &form),
         );
     }
     attempt.succeeded();
@@ -107,14 +111,26 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     if !submitted.errors.is_empty() {
         return reply::html(
             StatusCode::BAD_REQUEST,
-            pages::setup(&action, &submitted.errors, None, &submitted.form),
+            pages::setup(
+                &Chrome::bare(&ctx),
+                &action,
+                &submitted.errors,
+                None,
+                &submitted.form,
+            ),
         );
     }
     if field(&fields, "action") == "test" {
         let found = test_server(submitted.server.as_ref()).await;
         return reply::html(
             StatusCode::OK,
-            pages::setup(&action, &[], Some(&found), &submitted.form),
+            pages::setup(
+                &Chrome::bare(&ctx),
+                &action,
+                &[],
+                Some(&found),
+                &submitted.form,
+            ),
         );
     }
     save(ctx, submitted, &action).await
@@ -269,8 +285,9 @@ async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {
         work_dir,
         complete_dir,
     } = submitted;
+    let chrome = Chrome::bare(&ctx);
     let problem = |errors: Vec<String>, status| {
-        reply::html(status, pages::setup(action, &errors, None, &form))
+        reply::html(status, pages::setup(&chrome, action, &errors, None, &form))
     };
     let (work, complete) = (work_dir.clone(), complete_dir.clone());
     let made = tokio::task::spawn_blocking(move || {

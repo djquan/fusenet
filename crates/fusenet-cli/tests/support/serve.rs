@@ -138,7 +138,7 @@ impl Req {
             .body(body.into_bytes())
     }
 
-    fn head(&self, default_host: &str) -> Vec<u8> {
+    pub fn head(&self, default_host: &str) -> Vec<u8> {
         let mut head = format!("{} {} HTTP/1.1\r\n", self.method, self.path);
         if !self
             .headers

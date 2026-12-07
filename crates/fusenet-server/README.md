@@ -9,8 +9,11 @@
 - M5, the run side: [what a finished job leaves](#the-server-step-and-the-numbers-m5).
 - M6: [the indexer client](#the-indexer-client), the per-indexer Newznab feeds and the download proxy.
 - M7: [the aggregate feed and the search](#the-aggregate-feed-and-the-search): one Newznab feed over every indexer, `/api/v1/search`, and the grab of a release as a job.
+- M8, the foundation of [the UI](#the-ui): the shell, the assets, sessions and CSRF, the live stream and the Queue page. [Settings and System](#settings-and-system) are built on it.
 - M9, the SABnzbd half of Tier 2, which [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md) describes: [`set_config` and `del_config`](docs/sabnzbd-tier2.md#set_config-and-del_config), [the queue and job edits](docs/sabnzbd-tier2.md#the-queue-and-job-edits) (`rename`, `sort`, `purge`, `switch`, `change_cat` and the rest), [the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side) (`get_files`, `get_scripts`, `translate`, `warnings`, `retry`, `retry_all`, `mark_as_completed`), [`addlocalfile`](docs/sabnzbd-tier2.md#addlocalfile) and [`/metrics`](docs/sabnzbd-tier2.md#metrics). A [summary](#sabnzbd-tier-2-m9) is below.
 - M9, Prowlarr's side: [Tier 2 of Prowlarr's API](#prowlarrs-tier-2): the reads that dashboards make of `/api/v1`.
+- M10, [connecting an app in one step](docs/connect-apps.md): Settings, Apps adds fusenet to Sonarr, Radarr or Lidarr as its Newznab indexers and its SABnzbd download client, and keeps them right. A [summary](#connecting-apps-m10) is below.
+- M11, the SABnzbd full surface, which [`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md) describes, part by part: [`output=xml`](docs/sabnzbd-tier3.md#output-as-xml) for every mode, [`get_config` in full](docs/sabnzbd-tier3.md#get_config-in-full-and-set_config_default), [the keys, `test_server` and the backups](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty), and [the bulk deletes, the orphans and the modes that act on the engine's work](docs/sabnzbd-tier3.md#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress).
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 (the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise) and of the dashboards and apps of Tier 2 ([`set_config`, the edits of a job, `retry`, `addlocalfile`, `/metrics`](#sabnzbd-tier-2-m9)). [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -32,21 +35,24 @@ flowchart TB
   seed --> d["dispatcher: power-loss rule, NZBs lost, then the queue"]
   d --> t["setup token while no password is set"]
   t --> serve["accept loop, router, handlers"]
-  serve -->|"SIGTERM, SIGINT"| stop["stop listening, stop dispatching, engine.shutdown 8 s, followers finish 5 s, clean_exit 1, store"]
+  serve -->|"SIGTERM, SIGINT, shutdown, restart"| stop["stop listening, requests in flight finish 3 s, stop dispatching, engine.shutdown 8 s, followers finish 5 s, clean_exit 1, store"]
   serve -->|"SIGHUP, POST /native/v1/reload"| reload["reread the config"]
 ```
 
 | Module | Owns |
 | --- | --- |
-| `serve.rs` | `run`, `ServeOptions`, `ServeError`, the signals, the stop |
+| `serve.rs`, `stop.rs` | `run`, `ServeOptions`, `ServeError`, the signals, the stop. `stop.rs` is how a request asks for the stop: `StopRequest` (the first ask decides) and `Stopped`, which `run` returns and the CLI turns into the exit code (0, or 75 for a restart) |
+| `apps/`, `domain/appsync.rs`, `store/apps.rs` | [Connecting apps](#connecting-apps-m10): `AppSync` (the probe, the sweeps, one run against one app, the reports), `arr.rs` (the client of an app's API), `wire.rs` (an app's JSON as the diff reads it and as it is written), the pure diff of what fusenet wants against what the app holds, and `app_remote` |
 | `settings.rs` | `Live`: the snapshot every request reads (keys, password hash, `Host` list), the engine slot (`EngineSlot`, a `watch` that holds the one `Engine` once an enabled server exists, and tells the dispatcher when its servers change), live apply of a changed file (the servers and `rate_limit` reach the engine), the default categories |
 | `config_writer.rs` | `ConfigWriter`: one thread that owns the `ConfigFile`. Every edit, reload and secret store runs on it, one at a time, and is applied to `Live` before the caller hears of it. A key or password change ends every session |
 | `app.rs` | `AppState`: what a handler reaches (settings, store, writer, the dispatcher, the add path, hasher, the login limits). It makes the add path's `Wake` from the dispatcher, so an add or a fetched NZB wakes the queue |
 | `dispatch.rs`, `follow.rs`, `post.rs`, `live.rs` | The dispatcher, the follower of each job the engine runs, the server step after the engine, and the live snapshot. [The dispatcher](#the-dispatcher) below |
-| `watch.rs` | The watched folder: `Watcher`, the task that polls `[downloads] watch_dir`, and the `Tracker` that says which files have been quiet for two polls. [The add path](#the-add-path) below |
-| `redact.rs`, `logging.rs` | The secret-value set and the name rules (`apikey=`, `password=`, ...) that every log line passes through; the log on stderr and in `logs/fusenet.log`; `Logs::announce`, the one way to print a line unredacted (the setup token) |
+| `watch.rs` | The watched folder: `Watcher`, the task that polls `[downloads] watch_dir`, and the `Tracker` that says which files have been unchanged for a whole window, and `ScanNow`, which `watched_now` asks the watcher to look with. [The add path](#the-add-path) below |
+| `redact.rs`, `logging.rs` | The secret-value set and the name rules (`apikey=`, `password=`, ...) that every log line passes through; the log on stderr and in `logs/fusenet.log`; `Logs::announce`, the one way to print a line unredacted (the setup token, whose line starts with `SETUP_TOKEN_LINE`); `Logs::tail`, the end of the file for `showlog`, and `Logs::purge` for `purge_log_files` |
+| `browse.rs` | The folder lister of `browse`: names and kinds, the sort, the junk list, the cut at 5,000 in a heap of that size, and the walk up from a path that is no folder |
 | `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
-| `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check), the answer of each route of the table, the pages (askama templates in `templates/`), the request log |
+| `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check and the CSRF gate), the answer of each route of the table, the pages with no visitor (askama templates in `templates/`), the request log |
+| `http/ui/`, `static/`, `templates/` | [The UI](#the-ui): the assets (row 12), the shell, the pages, the Queue page and its buttons, the live hub and the stream (`/native/v1/events`) |
 | `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, `fusenet health`, and the blocking requests they make of a running server: `ask_to_reload` and `ping`. They go to the address the server recorded in `fusenet.lock` while its pid is alive, else to the file's `listen`, over TLS to a server that has its own certificate |
 | `tls.rs` | The server's own HTTPS: `acceptor` reads `tls_cert_file` and `tls_key_file`, and `TlsListener` gives the accept loop connections whose handshake runs in their own tasks ([HTTPS](#https)) |
 | `crash.rs` | `crash_point!`, from the `crash-points` feature |
@@ -57,7 +63,7 @@ Decisions the plan left open:
 - **No password, `auth = external`.** A request through a trusted proxy that names a user in `auth_header` reaches the UI with no password set. Every other request goes to `/setup`.
 - **Setup.** The news server is optional on the page (an empty host saves none). A config file that cannot be replaced still takes the password, in `secrets.toml`; the server and folders are then not saved, and a log line and a `warning` row say so.
 - **A Host with a dot.** The machine's name is the kernel's hostname (`/proc/sys/kernel/hostname`) and `$HOSTNAME`. A fully qualified name the kernel does not know goes in `allowed_hosts`.
-- **Cross-site posts.** `/login`, `/logout`, `/setup` and a session's `POST /native/v1/*` need an `Origin` (or `Referer`) that names the host. A request with neither passes: it is not a browser's cross-site post. A call by key is exempt.
+- **Cross-site posts.** `/login` and `/setup` need an `Origin` (or `Referer`) that names the host. A request with neither passes: it is not a browser's cross-site post. Everything else a visitor changes (`/logout`, `/logout/everywhere`, a session's `POST /native/v1/*`, every button of the UI) needs that and the visitor's CSRF token. A call by key is exempt. [The UI](#sessions-csrf-and-the-headers) has the token.
 - **Passwords** need 8 characters, here and in `fusenet auth set-password`.
 - **`--listen`** overrides `[web] listen` for one run, and a first run writes it into the file it makes. It is held to the file's rule (`fusenet_config::parse_listen`): an address with a port, and a port that is not 0, since the system would give another at every start and nothing could say where the server is. The server writes the address it bound on the second line of `<data_dir>/fusenet.lock`, after its pid, so `fusenet auth` finds a server that was started with the flag.
 
@@ -73,7 +79,7 @@ Decisions the plan left open:
 | `data_dir`, `config_file` | `Startup` |
 | `status` | `http::measure::status`: the process's uptime from `Startup::started`, its pid, `paused` (the user's pause, from `Store::pause_state`) and `pause_left` (a timed pause's time left), `statvfs` of both folders on a blocking thread (the nearest folder above one that does not exist yet), and the newest 20 `warning` rows of the store (`Store::recent_warnings`), oldest first, each as `WARNING` with its `kind` as the origin |
 
-`queue` and `history` read the speed, the stage and the bytes of the running job from the dispatcher's `Board` (`LiveProgress`). Only `fullstatus` and `queue` measure `status`, from a caller the key check lets in, so a poll of `version`, a `history` read and a flood of refused keys cost no disk read. A timed pause that has run out is not reported as a pause, whether or not the dispatcher has taken it off yet. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`).
+`queue` and `history` read the speed, the stage and the bytes of each job the engine runs from the dispatcher's `Board` (`LiveProgress`). Only `fullstatus` and `queue` measure `status`, from a caller the key check lets in, so a poll of `version`, a `history` read and a flood of refused keys cost no disk read. A timed pause that has run out is not reported as a pause, whether or not the dispatcher has taken it off yet. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`).
 
 Row 4, an `/api` request with parameters and no `mode` and no `t`, is `Route::SabNoMode`, so the key check applies to it: SABnzbd 4.5.4 gives a missing mode the level of a mode it does not know, the full key. A caller with no key gets `403 API Key Required`, a wrong key or the NZB or feed key `403 API Key Incorrect`, and the full key `{"status":false,"error":"not implemented"}`. The router answers only `GET /ping` itself.
 
@@ -81,10 +87,9 @@ Row 4, an `/api` request with parameters and no `mode` and no `t`, is `Route::Sa
 
 | Item | Role |
 | --- | --- |
-| `http::accept::serve(acceptor, service, limits, exempt, shutdown)` | The accept loop of HP8. Closes a connection that idles 60 s, takes 10 s over a request head, or is the 33rd from its address; at 256 connections it closes the idlest one with no request in flight from the busiest address. Stops listening when `shutdown` resolves, and lets requests in flight finish |
+| `http::accept::serve(acceptor, service, limits, exempt, shutdown)` | The accept loop of HP8. Closes a connection that idles 60 s, takes 10 s over a request head, or is the 33rd from its address; at 256 connections it closes the idlest one with no request in flight from the busiest address. Stops listening when `shutdown` resolves, tells each connection to finish what it is answering and close, and returns when none is left or after `Limits::drain` (3 s), so that the answer of `shutdown` is on the wire before the process can go |
 | `tls::TlsListener`, `tls::acceptor(cert_file, key_file)` | The server's own HTTPS. `TlsListener` wraps an `Acceptor` and gives the loop a connection whose handshake has not run: it runs inside the connection's task, on its first read or write, under a 10 s clock, so a client that says nothing holds a slot of its address's cap but never the accept loop. `acceptor` reads the PEM files and refuses with a `TlsError` that names the setting and the path (no file, no certificate, no key, a key of another certificate). It offers `http/1.1` only, so a browser that offers `h2` first is answered in HTTP/1.1 |
-  c --> t["read the certificate and key, if the config names them"]
-  t --> s["open the store, sweep nzb/tmp"] `Serve::serve` gets the peer's address, which no header can carry |
+| `Acceptor`, `Serve` | The loop is generic over where connections come from (a `TcpListener`, or a test's wrapper) and over what answers them. `Serve::serve` gets the peer's address, which no header can carry |
 | `http::router::Router::new(config, credentials, handlers)` | The dispatch table over `Serve`. `RouterConfig` holds the `fusenet_config::UrlBase`, the directory file parts stream to, and `BodyLimits` |
 | `Handlers::handle(route, routed)` | The one entry point behind the router. A `Route` is a row of the table (`Sab`, `Aggregate`, `Download(IndexerId)`, `ProwlarrV1`, `Ui`, ...); a `Routed` holds the peer, the request head, the merged `Params`, what the caller `Presented`, the staged `files` and the unread `body`. `Unimplemented` answers every route with a 404, until the real handlers replace it |
 | `Credentials::level(key, source)` | The router's only question to auth: is this key valid where it was shown, and at what `KeyLevel` (`Full`, `Nzb`, `Feed`) |
@@ -122,25 +127,29 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 - `tests/routes.rs` pins every row of the table and the order they match in, with no base, with a base, and with a base a proxy strips. It routes the 150 recorded SABnzbd requests and the 19 entries of the client request corpus (`tests/client-requests/`, each with a citation from the client's source).
 - `tests/body.rs` pushes 50 MiB bodies of every shape through the rule and checks the answer, the bytes the server read from the socket (under 128 KiB when it refuses), and that no staged file is left. It also covers where a key has to be, the four slots, and the stall clock.
 - `tests/memory.rs` reads the peak resident set: a 50 MiB file part streams in a few MiB, an endless part header is not held, and with the pre-key cap off it is.
-- `tests/sab_conformance.rs` replays the 28 recorded requests whose mode is built (`version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status`, and every `err_*`) through `sab::answer`: 16 match their recording, and 12 deviate, each listed with its reason in `tests/sab-deviations.toml`. A deviation with no reason, or one that no longer deviates, fails the suite. `tests/support/replay.rs` holds the picking and the judging, and `fusenet-cli/tests/sab_conformance.rs` runs the same 28 against a real `fusenet serve` over HTTP, with the same file: the same 16 match and the same 12 deviate. That includes `version_sabnzbd_prefix` (the router answers `/sabnzbd/api` where 4.5.4 404s) and `err_hostname_check` (a request with a key is not checked for its `Host`), which are deliberate differences of the router and the auth layer, so they stay.
-- `tests/sab_conformance_m3.rs` replays the recorded requests that add a job or list the queue or the history (`addfile_*`, `addurl_*`, `queue*`, `history*`, but not their actions) through `sab::plan` and what the handler runs for it: the real adder over a real store, filled with a scenario of every kind of slot, and the same store reads. 50 match and 5 deviate, each with its reason in `tests/sab-deviations.toml`: four XML answers (M11) and the int `priority` of a Grabbing slot. The comparator reads types, so a second test, `the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_through_the_mapping`, replays the nine recordings of HP14 (`addfile_dup_*`, `queue_dups`, `history_dups`, `history_dups_after`, `DUPLICATE_FIXTURES` in `tests/support/replay.rs`) in the order SABnzbd made them, with the policy set in the settings where the recording used `set_config` (M11), and holds each answer to the recorded shape exactly and to the values that are the recording's point (`replay::pinned`): whether the add was taken, each slot's status and labels, the message of the failed duplicate. `fusenet-cli/tests/sab_conformance.rs` does the same against the binary. The Tier 1 actions need a dispatcher, so `fusenet-cli/tests/sab_conformance.rs` replays them (23 requests, `REPLAYED_ACTIONS` in `tests/support/replay.rs`): 20 match, and the three that delete with `all`, `failed` or `completed` deviate because they answer not implemented.
+- `tests/sab_conformance.rs` replays the 28 recorded requests whose mode is built (`version`, `auth`, `get_config`, `get_cats`, `fullstatus`, `status`, and every `err_*`) through `sab::answer`: 19 match their recording, and 9 deviate, each listed with its reason in `tests/sab-deviations.toml`. A deviation with no reason, or one that no longer deviates, fails the suite. `tests/support/replay.rs` holds the picking and the judging, and `fusenet-cli/tests/sab_conformance.rs` runs the same 28 against a real `fusenet serve` over HTTP, with the same file: the same 19 match and the same 9 deviate. That includes `version_sabnzbd_prefix` (the router answers `/sabnzbd/api` where 4.5.4 404s) and `err_hostname_check` (a request with a key is not checked for its `Host`), which are deliberate differences of the router and the auth layer, so they stay.
+- `tests/sab_conformance_m3.rs` replays the recorded requests that add a job or list the queue or the history (`addfile_*`, `addurl_*`, `queue*`, `history*`, but not their actions) through `sab::plan` and what the handler runs for it: the real adder over a real store, filled with a scenario of every kind of slot, and the same store reads. 54 match and 1 deviates, with its reason in `tests/sab-deviations.toml`: the int `priority` of a Grabbing slot. The four XML recordings of these (`addfile_xml`, `queue_empty_xml`, `queue_xml_withjobs`, `history_xml`) match, since the helper that answers for the handler writes the XML as the handler does. The comparator reads types, so a second test, `the_duplicate_fixtures_get_their_recorded_answers_under_each_policy_through_the_mapping`, replays the nine recordings of HP14 (`addfile_dup_*`, `queue_dups`, `history_dups`, `history_dups_after`, `DUPLICATE_FIXTURES` in `tests/support/replay.rs`) in the order SABnzbd made them, with the policy set in the settings where the recording used `set_config` (M11), and holds each answer to the recorded shape exactly and to the values that are the recording's point (`replay::pinned`): whether the add was taken, each slot's status and labels, the message of the failed duplicate. `fusenet-cli/tests/sab_conformance.rs` does the same against the binary. The Tier 1 actions need a dispatcher, so `fusenet-cli/tests/sab_conformance.rs` replays them (23 requests, `REPLAYED_ACTIONS` in `tests/support/replay.rs`): 20 match, and the three that delete with `all`, `failed` or `completed` deviate because they answer not implemented.
+- The recorded requests of M11 that a lane has built (`REPLAYED_M11`: all twelve Tier 3 recordings, `browse`, `set_config_default`, the refusal and the rotation of `config&name=set_apikey` and the old key after it, `eval_sort`, `gc_stats`, `qstatus`, `rss_now`, `showlog_head`, `shutdown` and `watched_now`) replay only through the binary, in `fusenet-cli/tests/sab_conformance_m11.rs`, and match with no row in the deviations file. `NOT_YET` is empty, and `tests/sab_conformance.rs` fails when a recording is in no list or in two or when anything waits ([Tier 3](docs/sabnzbd-tier3.md#replaying-the-recordings)).
+- `tests/sab_inert.rs`, `tests/sab_keys.rs` and `tests/sab_test_server.rs` hold the mapping of the modes of [the Tier 3 section on keys, server tests, backups and the inert modes](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty); `tests/key_rotation.rs` runs the config writer's `rotate_key` against real files and a store, and `tests/backup.rs` runs `backup::create` on a real store.
 - The 27 recorded requests of M9 (`REPLAYED_M9`) replay only through the binary, in `fusenet-cli/tests/sab_conformance.rs`: 26 match and 1 deviates, `set_config_server`, because a news server is not on the `set_config` allowlist. The tests of the modes themselves, `addlocalfile` and `/metrics` among them, are in [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md), a table at the end of each section.
 - `tests/add_names.rs`, `tests/add_intake.rs` and `tests/add_choice.rs` hold the rules of `src/add/` as functions: `scan_password` against every notation and name, the folder name (a 300-byte name, `___`, a password that must not reach it), the blanking of a link's keys (also when a name is percent-encoded, and the password of a user name), gzip under the cap (a bomb, several members, a cut file, a file at the cap and one byte over), and the category, priority and `pp` of every value a client can send. `tests/adder.rs` runs the adder and the grabber on a real store, real settings and real listeners: a row's every field, numbering and a race of 16 adds, the retries, `Retry-After`, a refused address with the listener never connected to, `resume_grabs`, and a job deleted while its link is fetched.
 - `tests/dupes.rs` holds `no_dupes` in the writer's add transaction against a real store: every policy against a duplicate of a completed job and of a job in each stage of the queue (a grabbing one, a held one, one in its server step), a Force job, the name in ASCII case and the content by its hash, a failed or deleted job that is no duplicate and an archived one that is, an alternative that is not compared with, the label that survives the moves of a job and not a retry, a fetched NZB judged as an add is, and 200 identical adds in one batch that leave one plain job.
-- `tests/watch.rs` runs the watcher against a real store, adder and files with a poll every 60 ms: a file named by its name and moved to `added/`, a copy that goes on, gzip and odd names (not UTF-8 included) taken and the rest left (`.txt`, `.nzb.part`, a hidden file, a directory, a link), a file that is no NZB left with one warning and read again when it changes, a hostile name escaped in the warning, a missing folder said once, a changed and an unset `watch_dir` applied with no restart, a duplicate that `no_dupes` discards moved with no job, a file that cannot be moved added once, at most `n` files looked at in a poll, and a task that ends when the store closes. The rule of the two quiet polls is unit tested in `src/watch.rs`.
+- `tests/watch.rs` runs the watcher against a real store, adder and files with a poll every 60 ms: a file named by its name and moved to `added/`, a copy that goes on, gzip and odd names (not UTF-8 included) taken and the rest left (`.txt`, `.nzb.part`, a hidden file, a directory, a link), a file that is no NZB left with one warning and read again when it changes, a hostile name escaped in the warning, a missing folder said once, a changed and an unset `watch_dir` applied with no restart, a duplicate that `no_dupes` discards moved with no job, a file that cannot be moved added once, at most `n` files looked at in a poll, and a task that ends when the store closes. The rule of the window is held by the tracker's tests there and in `src/watch.rs`, and the looks that `watched_now` asks for (a settled file taken without waiting for the poll, a file that is being written never taken through thirty asks, no watched folder) are there too.
 - `tests/sab_queue.rs` and `tests/sab_history.rs` hold the mapping of the two lists: the status of every combination of stage, pause, priority and live stage is one of Sonarr's 16 names, the JSON type of every field, each filter and the count it leaves alone, the header's sums, the time left and its day form, and the jobs in post-processing at the top of history. `tests/sab_add.rs` holds who may add, what a request asks for and the two answers.
 - `tests/folders.rs` holds [the folder of a job](#the-folder-of-a-job): numbering by every stage, archived history, case, the disk, a 300-byte name, a race of 48 adds, `fetched` and the re-pick after `OutputExists`.
 - `tests/sab_act.rs` holds what a pause, a resume, a delete and a priority read of a request (a comma list with its blanks dropped, `del_files`, `archive` defaulting to archiving, the words that mean many jobs) and the answers.
 - `tests/sab_access.rs`, `tests/sab_answers.rs` and `tests/sab_format.rs` hold the level of every mode of 4.5.4's `_api_table`, the `(access, credential)` grid with the feed key, each refusal and error body, the values of every M2 answer, that a secret is absent for every credential but the full key, and the formatters against numbers 4.5.4's own functions printed.
 - `tests/shape.rs` and `tests/harness.rs` test the harness itself. The shape comparator (`tests/support/shape.rs`) is what the SABnzbd conformance tests will use: 150 of 150 recorded answers match themselves, and no single mutation that changes a type tree gets by.
+- `tests/app_remote.rs` runs the store's `app_remote` commands against a real database file: the rows of an app read back with their key digests across a restart, a row replaced and not doubled, one app never seeing another's, and the rows of an app that left the settings dropped. The diff of [connecting apps](docs/connect-apps.md#the-diff) and the JSON of each app, from the schemas of the real ones, are unit tests in `src/domain/appsync.rs` and `src/apps/wire.rs`.
 - `tests/config_writer.rs` runs the config writer against real files, a store and the live settings: 32 concurrent edits all land with the comments kept, an invalid edit changes nothing, a file changed behind its back is refused until reloaded, a key or password change ends the sessions, the first enabled server builds the engine, and then a server edit (a new port, another server, a disabled one, a changed password) shows in what the engine logs in to with no restart, a server edit the engine cannot take is saved with its reason, `rate_limit` reaches the engine and lifting it does too, and `work_dir` waits for a restart.
 - `tests/sessions.rs` covers the store's session, meta-delete and warning commands. `tests/crash_points.rs` (feature `crash-points`) aborts a child at each of the store's three crash points and reads the end state.
+- `fusenet-cli`'s `tests/serve_ui_apps.rs` drives the Apps page through the binary against listeners that answer as a real Sonarr and a real Radarr did, with a 401, a redirect and a login page: [what each wrong value and each wrong app is told](docs/connect-apps.md#tests). The journey `serve-connect-app` runs the rest against real containers.
 - `fusenet-cli`'s `tests/serve*.rs`, `sonarr_slice.rs` and `sab_conformance.rs` run the whole server as a process, with a news server behind it where a job downloads: Sonarr, Radarr and Lidarr add, poll, import and remove a job; the corpus requests of Prowlarr and NZBHydra2 add and download; the three outages, the disk hold and the power loss hold and release the queue (with `--features crash-points`); the recorded requests replay. The README of `fusenet-cli` lists them.
 - Unit tests in `src/http/` cover the credential grid, the table's matching and `UrlBase`, and, on a body that arrives chunk by chunk, that the rule pulls at most 64 KiB and one chunk before a key.
 
 ## SABnzbd mapping
 
-`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats`, `translate` and `get_scripts` from the settings alone, and for every other mode it names what the caller has to read or do, a `Need`, which `http/api.rs` carries out:
+`src/http/sab/` is the SABnzbd API as pure mapping: parameters in, the answer 4.5.4 would give out, from the settings, the job rows and a few numbers the caller measured. It reads no file, no clock and no socket. It answers `version`, `auth`, `get_config`, `get_cats` and `translate` from the settings alone, and for every other mode it names what the caller has to read or do, a `Need`, which `http/api.rs` carries out:
 
 | `Need` | Modes | Carried out by |
 | --- | --- | --- |
@@ -148,20 +157,28 @@ Every refusal is a status, never a silent close: 403 for a file part with no val
 | `Queue`, `History` | `queue` and `history` with no action | `http/read.rs`, the rows of one answer in one read transaction |
 | `AddFile`, `AddUrl` | `addfile`, `addurl` | `Adder` and `Grabber` ([the add path](#the-add-path)) |
 | `AddLocal` | `addlocalfile` | `Adder::local` ([`addlocalfile`](docs/sabnzbd-tier2.md#addlocalfile)) |
-| `Act(Action)` | `mode=pause` and `resume`; `config` `speedlimit` and `set_pause`; `queue` `delete`, `pause`, `resume` and `priority`; `history` `delete` and `mark_as_completed`; `retry`; `retry_all` | The dispatcher; `retry` and `retry_all` through `retry.rs`, the retrier ([the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side)) |
-| `Edit(JobEdit)` | `queue` `rename`, `sort`, `purge`, `change_complete_action`; `switch`, `change_cat`, `change_opts`, `change_script` | `http/edit.rs`: the dispatcher and the store ([the queue and job edits](docs/sabnzbd-tier2.md#the-queue-and-job-edits)) |
+| `Act(Action)` | `mode=pause` and `resume`; `config` `speedlimit` and `set_pause`; `queue` `delete`, `pause`, `resume` and `priority`; `history` `delete` and `mark_as_completed` (of ids); `retry`; `retry_all` | The dispatcher; `retry` and `retry_all` through `retry.rs`, the retrier ([the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side)) |
+| `Edit(JobEdit)` | `queue` `rename`, `sort`, `purge` and `delete` with `all` (the same), `change_complete_action`; `switch`, `change_cat`, `change_opts`, `change_script` | `http/edit.rs`: the dispatcher and the store ([the queue and job edits](docs/sabnzbd-tier2.md#the-queue-and-job-edits)) |
 | `EditConfig(ConfigChange)` | `set_config`, `del_config` | The config writer ([`set_config` and `del_config`](docs/sabnzbd-tier2.md#set_config-and-del_config)) |
 | `ServerStats` | `server_stats` | `http/api.rs` over the `server_day` rows, with [the numbers](#the-server-step-and-the-numbers-m5) |
 | `Files`, `Warnings` | `get_files`, `warnings` (and `warnings&name=clear`) | The store ([the reads and the history side](docs/sabnzbd-tier2.md#the-reads-and-the-history-side)) |
+| `RotateKey` | `config` `set_apikey` and `set_nzbkey` | `http/rotate.rs` and the config writer ([rotating a key](docs/sabnzbd-tier3.md#rotating-a-key)) |
+| `TestServer` | `config` `test_server` | `http/server_test.rs` and `fusenet::check_server`, after the address check ([testing a server](docs/sabnzbd-tier3.md#testing-a-server)) |
+| `CreateBackup` | `config` `create_backup` | `http/backup.rs` and `crate::backup` ([a backup](docs/sabnzbd-tier3.md#a-backup)) |
+| `Stop(Stop)` | `shutdown`, `restart`, `restart_repair` | `http/process.rs`: the stop of `StopRequest`, which `run` waits on beside the signals ([the stop](docs/sabnzbd-tier3.md#the-stop)) |
+| `ShowLog`, `PurgeLogs` | `showlog`, `config` `purge_log_files` | `http/process.rs`, `Logs::tail` and `Logs::purge`; the text is `sab/showlog.rs` ([`showlog`](docs/sabnzbd-tier3.md#showlog), [`purge_log_files`](docs/sabnzbd-tier3.md#purge_log_files)) |
+| `Browse(Browse)` | `browse` | `http/process.rs` and `crate::browse` on a blocking thread ([`browse`](docs/sabnzbd-tier3.md#browse)) |
+| `Surface(Surface)` | `history` `delete` with `all`, `failed` or `completed`; the five actions of `status` that are not `fullstatus` (`unblock_server` and the four orphan ones); `disconnect`; `watched_now`; `cancel_pp`; `queue` `delete_nzf`; `move_nzf_bulk` | `http/surface.rs`, the dispatcher and the watcher ([the bulk deletes, the orphans and the modes that act on work in progress](docs/sabnzbd-tier3.md#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress)) |
+| `Scripts` | `get_scripts` | `post::script::list` of `scripts_dir` ([scripts](#scripts-m11)) |
 
-Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}` until its milestone: the Tier 3 modes of M11, `delete_nzf` of `queue`, `set_config_default`, and a `value` of `all`, `failed` or `completed` in a delete, which 4.5.4 reads as many jobs and this build does not delete yet. `GET /metrics` is not a mode: it is row 10 of the router and [its own section](docs/sabnzbd-tier2.md#metrics).
+Every other mode, and every other `name` of `config`, is `{"status":false,"error":"not implemented"}`: so are `pause_pp` and `resume_pp`, which cannot be built until post-processing overlaps the next download ([why](docs/sabnzbd-tier3.md#pause_pp-and-resume_pp)). `GET /metrics` is not a mode: it is row 10 of the router and [its own section](docs/sabnzbd-tier2.md#metrics).
 
 | Item | Role |
 | --- | --- |
-| `sab::plan(params, presented, credentials, facts) -> Plan` | The whole of it for the handler behind rows 1 and 4: key check, then `output=xml` (refused until M11), then the mode. `Plan::Answer(SabAnswer)` or `Plan::Needs { need, level }`. `SabAnswer::into_response()` adds the headers SABnzbd sends |
-| `SabParams`, `Output` | Mode, name, output and flags as `api.py` reads them (`integer` is Python's `int()`, `list` splits a comma list). Only `output=xml` is XML; `text` is JSON |
+| `sab::plan(params, presented, credentials, facts) -> Plan` | The whole of it for the handler behind rows 1 and 4: key check, then the mode. `Plan::Answer(SabAnswer)` or `Plan::Needs { need, level }`. The answers are JSON. `SabAnswer::formatted(&SabParams)` writes one in the output the request asked for, which for `output=xml` is the XML of the JSON ([`xml::from_json`](docs/sabnzbd-tier3.md#output-as-xml)), and `SabAnswer::into_response()` adds the headers SABnzbd sends |
+| `SabParams`, `Output` | Mode, name, output and flags as `api.py` reads them (`integer` is Python's `int()`, `list` splits a comma list). Only `output=xml` is XML; `text` is JSON, and `XML` is too |
 | `required_access(mode)`, `authorize(access, presented)` | The level table as data: `version` and `auth` need no key, `addfile` and `addurl` take the NZB key, and every other mode, a mode 4.5.4 lacks included, needs the full key. `addlocalfile` is level 1 in 4.5.4 and the full key's here, on purpose: it reads a path the caller chose (S-B15). A missing key is `Denial::Required`, anything else that does not open the mode (the NZB key on a full mode, the feed key) is `Incorrect`. Both are 403, `text/html`, a plain body |
-| `SabRequest::parse` | The typed request. `status` with any action but the five orphan and server ones is `fullstatus`. A `queue` `name` that is none of the nine actions, and a `history` `name` that is not `delete` or `mark_as_completed`, is the list view, as in SABnzbd. A queue priority that is not an integer is `expects integer value` before any job is read. `addurl` with no `name` is `expects one parameter` |
+| `SabRequest::parse` | The typed request. `status` with any action but `unblock_server` and the four orphan ones is `fullstatus`. A `queue` `name` that is none of the nine actions, and a `history` `name` that is not `delete` or `mark_as_completed`, is the list view, as in SABnzbd. A queue priority that is not an integer is `expects integer value` before any job is read. `addurl` with no `name` is `expects one parameter` |
 | `Facts` | The settings, the two keys resolved (the settings hold where a secret comes from, not its value), the absolute work and complete directories, and a `StatusInput` of uptime, pid, pause, the two disks and the warnings |
 | `config::get_config`, `config::get_cats`, `status::full_status` | One answer each, with the credential's `KeyLevel`: `api_key`, `nzb_key`, `fullstatus.apikey` and a server's password are in an answer only for the full key, and a password is `**********`, or empty when there is none |
 | `queue::answer(facts, &QueueQuery, &QueueView)`, `history::answer(facts, &HistoryRequest, &HistoryView)` | [The queue and the history](#the-queue-and-the-history) |
@@ -170,9 +187,10 @@ Every other mode, and every other `name` of `config`, is `{"status":false,"error
 | `LiveProgress`, `JobProgress` | What the engine says right now: whether there is an engine, the speed, and for each job it has its `LiveStage` and bytes done. The dispatcher builds one per request; the handler passes one with no jobs until it exists |
 | `edit::JobEdit`, `set_config` with `config_edit::ConfigChange`, `info`, `files`, `retry` | The M9 modes as pure functions: what each reads of a request and the answer it writes. [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md) |
 | `add::{added, not_added, answer, answer_local}`, `Wanted::from_params` | The two add answers, `{"status":true,"nzo_ids":[id]}` and `{"status":false,"nzo_ids":[]}` (a file that is no NZB, and one `no_dupes` discarded), what a request asks for, and `answer_local`, which adds `{"status":false,"error":"file does not exist"}` for every path that may not be read |
+| `xml::from_json(json, status_is_element)` | `output=xml`: the JSON of an answer as the XML of `api.py`'s `report` and `XmlOutputFactory`, in one pass that knows no mode. [`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#output-as-xml) has the root, the item names, and what it does to a key or a character that is not XML |
 | `format::{units, units_b, gib2, age, mb2, time_left, percent, kb_per_sec}` | `to_units`, `"%.2f"` of GiB and of MiB, `calc_age`, `format_time_left`, the integer percent, as `sabnzbd.misc` writes them |
 
-`get_config` answers the fifteen pinned `misc` keys (the twelve of the fixture with its types, and `download_free`, `bandwidth_max` and `default_pp` of [`set_config`](docs/sabnzbd-tier2.md#set_config-and-del_config)), `categories` with `*` first (from the file when it has one), and `servers`, which is left out when there is none, as SABnzbd leaves it out. A keyword is matched exactly. A section it lacks is `{"config":{}}`.
+`get_config` answers the 305 keys of `misc`, `logging` and the eight notification sections of SABnzbd 4.5.4 with the types of its recording, from a generated table and the settings (and `default_pp` of [`set_config`](docs/sabnzbd-tier2.md#set_config-and-del_config) at the end of `misc`), `categories` with `*` first (from the file when it has one), and `servers`, which is left out when there is none, as SABnzbd leaves it out. A key with no setting behind it is the recorded value; which keys follow the settings is in [the table of Tier 3](docs/sabnzbd-tier3.md#where-each-key-comes-from). A keyword is matched exactly. A section it lacks is `{"config":{}}`. `set_config_default` resets what `set_config` may write ([Tier 3](docs/sabnzbd-tier3.md#set_config_default)).
 
 ## The add path
 
@@ -243,8 +261,8 @@ Decisions the plan left open:
 
 ```mermaid
 flowchart TB
-  poll["every 5 s: read watch_dir from the live settings"] --> list["list: .nzb and .nzb.gz files, not hidden, not links, at most 4,096"]
-  list --> tracker{"Tracker: the same size and mtime as the poll before?"}
+  poll["every 5 s, or when watched_now asks: read watch_dir from the live settings"] --> list["list: .nzb and .nzb.gz files, not hidden, not links, at most 4,096"]
+  list --> tracker{"Tracker: the same size and mtime since a look a whole window ago?"}
   tracker -->|"no, or the first time"| wait["wait for the next poll"]
   tracker -->|"yes"| add["Adder::watched: a job named by the file, source watched"]
   add -->|"a job, or a duplicate that no_dupes discards"| move["move to added/, numbered if the name is taken"]
@@ -252,13 +270,13 @@ flowchart TB
   add -->|"the store could not take it"| again["left, tried again at the next poll"]
 ```
 
-- **When a file is taken.** When two polls in a row, 5 s apart, find its size and its last-write time the same, so a copy that goes on is never taken while it goes on. It is taken 5 to 10 s after it was complete. A file's own mtime is not trusted to be old, because a copy keeps the source's.
+- **When a file is taken.** When it has been at the same size and last-write time since a look at least a window ago, which is the poll's interval, 5 s, for a poll, so a copy that goes on is never taken while it goes on. It is taken 5 to 10 s after it was complete. A file's own mtime is not trusted to be old, because a copy keeps the source's. `watched_now` asks for a look now and another a second later, and takes a file that has been quiet for one second, as 4.5.4 does; a look made soon after a poll takes only what has been quiet for the second, and not what the poll saw a moment ago, because the window is counted from when the file was first seen at its size and time ([the section of M11](docs/sabnzbd-tier3.md#watched_now)).
 - **What is a candidate.** A name that ends in `.nzb` or `.nzb.gz` in any case, with something before it and no leading dot (what a copy tool writes under a temporary name), that is a plain file: not a link, a directory or a device, which `lstat` says without following. The first 4,096 in the folder's order are looked at, and what is left is looked at once those have gone.
 - **The job.** Named by the file as an upload is (`.nzb` and `.nzb.gz` off, a password in the name taken out, control characters made spaces), in the category the NZB names, else `*`, with `[downloads] default_pp` and Normal, and its `source` is `watched` with the file's name. Whatever the add path does with a hostile name it does here, because it is the same code.
 - **A file that is no NZB** is left where it is, with one `warning` row of kind `watch` that names it (escaped and cut), and is read again only when its size or time changes. Moving it aside would hide it from the person who dropped it, and a stalled copy would be lost.
 - **A file whose move fails** is not added again: the job exists, the file is marked handled until it changes, and a warning says the move failed.
 - **A missing folder** is one warning, written when it first cannot be read and not again until it can be and cannot again. The folder is not made.
-- **Settings.** `watch_dir` is read at every poll, so a reload that changes or unsets it applies at once. A relative path is relative to the config file and `~` is the home directory, as `complete_dir`.
+- **Settings.** `watch_dir` is read at every look, so a reload that changes or unsets it applies at once. A relative path is relative to the config file and `~` is the home directory, as `complete_dir`.
 - **A crash between the add and the move** adds the file again at the next start, as `no_dupes` is for.
 - **A file swapped for a link** between the listing and the read is read as the link says. The read is capped, as every NZB is, and only an NZB becomes a job.
 
@@ -324,7 +342,7 @@ Decisions the plan left open:
 - **A disabled indexer.** Its feed is 503 with error 910; its downloads are 410.
 - **Which job names a release.** `Adder::file` asks `release_for_content` for the newest successful grab of the bytes' SHA-256 and writes the release into the job's `release_*` columns (`Store::link_release`), so a job that nobody grabbed has none.
 - **The prune.** `Store::prune` runs on the writer after every other command of its batch, so a file an add published a moment ago has its row. It deletes `nzb/<content>.nzb` when no job that is not completed has the content and no grab of it is under a day old, releases older than 30 days that no job points at, events older than 90 days and warnings past 1,000. `Indexers::spawn_upkeep` runs it a minute after start and every hour, and refreshes the caps that are a day old.
-- **Not built yet.** The indexer forms and the search page (M8). The `[[indexer]]` table is read from the file only; Prowlarr's `/api/v1/indexer` is a read of it ([Tier 2](#prowlarrs-tier-2)).
+- **Where the table is written.** The `[[indexer]]` table is written by the Indexers page ([the Search and Indexers pages](#the-search-and-indexers-pages)) through the config writer, and by hand; Prowlarr's `/api/v1/indexer` is a read of it ([Tier 2](#prowlarrs-tier-2)).
 
 ### Tests
 
@@ -447,7 +465,206 @@ Decisions the plan left open:
 | History `name` | The folder, so the arrs' ancestor match finds it even when the folder is `name.1`. `storage` is the final folder for a completed job, the engine's work directory for a failed one and null for a failed fetch |
 | A grabbing slot | `filename` is `Trying to fetch NZB from <link with its key values blanked>`, `labels` has `WAIT <n> sec` between tries, and `priority` is a string like every other (SABnzbd sends an int there, which Notifiarr cannot read) |
 
-Decisions the plan left open: a slot's `script` is `None`, because there is no script before M11; `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
+Decisions the plan left open: a slot's `script` is the job's script, or `None` ([scripts](#scripts-m11)); `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
+
+## The UI
+
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 200 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system); the other pages (Settings' Import and Advanced, System's Log and Orphans) are stubs that say so, for the page lanes.
+
+```mermaid
+flowchart LR
+  r["row 15: GET and POST under /queue, /history, ..."] --> h["ui::handle"]
+  h --> host["Host check"] --> who["who? (session, bypass, proxy user)"]
+  who -->|nobody| login["303 /login, or /setup; 401 + HX-Redirect for htmx"]
+  who -->|GET| pages["pages::of(path) -> a template extending app.html"]
+  who -->|POST| gate["guarded_post: same origin, then the visitor's token"] --> act["queue::run"]
+  act --> disp["dispatcher / store"] --> hub
+  pages --> hub["Hub::refresh -> QueueState"]
+  hub -->|frames, once a second| sse["GET /native/v1/events"]
+  s12["row 12: GET /static/{hashed name}"] --> assets["assets.rs"]
+```
+
+| Where | Owns |
+| --- | --- |
+| `static/` | `app.css`, `app.js`, `icon.svg`, and the two vendored files with their `VENDOR.md` (version, source URL, checksum, licence). All are built into the binary |
+| `templates/` | `layout.html` (the document: `htmx-config` meta, icon, stylesheet), `app.html` (extends it: navigation, account menu, scripts, the token), one template for each page, and `queue_macros.html` for the pieces more than one template prints |
+| `http/ui/assets.rs` | Row 12. Each file is served as `{stem}.{16 hex digits of its SHA-256}.{ext}` with `Cache-Control: public, max-age=31536000, immutable`, an `ETag` and a 304 for a matching `If-None-Match`. No session, no `Host` check. `Assets::all().name(File::Css)` is how a template learns a name |
+| `http/ui/chrome.rs` | `Chrome`: what every template reads of the site around its page (links' prefix, the file names, the navigation with the current entry marked, the token) |
+| `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
+| `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs |
+| `http/ui/search/`, `http/ui/indexers/` | The Search and Indexers pages: [below](#the-search-and-indexers-pages) |
+| `http/ui/settings/`, `http/ui/system.rs` | [Settings and System](#settings-and-system): the forms of News servers, Categories, Downloads and Security, and the System page |
+| `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
+| `http/ui/history/` | The History page: `model.rs` (`Filter`, `Entry`, `Listing`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
+| `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
+| `http/pages.rs` | The pages with no visitor: login, first run, a refused `Host`. They extend `layout.html` too |
+
+### Sessions, CSRF and the headers
+
+- A session is the cookie `fusenet_session` (`HttpOnly; SameSite=Strict; Path=<base>`, `Secure` when `public_url` is https or a trusted proxy says so), 30 days idle or 90 days old at most. The database keeps its SHA-256. **Log out everywhere** (`POST /logout/everywhere`) deletes every session, this one too; a password or key change does the same.
+- Every state change a visitor makes through the UI needs two things: an `Origin` or `Referer` that names this host (a request with neither passes, since it is no browser's cross-site post), and the visitor's token. The token is `HMAC-SHA256(api_key, "fusenet-csrf-1" | identity)`: nothing is stored, a page that stays open across a restart still posts, and a key rotation ends every token. It goes in the `X-CSRF-Token` header (the `<body>` has it in `hx-headers`, so htmx adds it to every request, and the script's `htmx.ajax` too) or in a form's `csrf` field (the logout forms). Calls by key carry no cookie and are exempt.
+- A post by htmx with no session gets 401 and `HX-Redirect` to the login, because a redirect would be followed and the login page swapped into the page. A form gets the 303.
+- Every page has the CSP above, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `Cache-Control: no-store`. `<meta name="htmx-config">` sets `allowEval` and `includeIndicatorStyles` to false: htmx would otherwise inject an inline `<style>`, which the CSP blocks.
+
+### The live queue
+
+```text
+  store rows (when the writer has committed) ┐
+  dispatcher's Board ────────────────────────┼─► model::build ─► QueueState ─► diff ─► Frame
+  free space, speed limit ───────────────────┘     once a second while a stream is open, or on a page view
+```
+
+A row has a **fixed** part (name, category, priority, status, notes, size) and a **live** part (bytes done, speed). `diff` against the frame before says what changed:
+
+| Change | Sent as |
+| --- | --- |
+| A fixed part changed | That row, as markup with `hx-swap-oob="true"` |
+| A job left | A `gone` message, JSON `["id", ...]`, which `app.js` acts on by removing each row that is still there (an htmx delete of a row that is already gone is an error in the console, and the page's own Delete has taken it away) |
+| A job joined | A `beforeend:#queue` block of rows, with `hx-swap-oob`, wherever the job is in the order |
+| A row changed place (a priority change, a move, a job that joined anywhere but the end) | A `place` message, JSON `[["id", "after-id" or null], ...]`: no markup. `app.js` moves each row it has, in order, after the row named (first for `null`). The rows that keep their order are a longest run that is in the same order before and after (`model::placements`), so a move of one row is one step, in a queue of 3 or of 3,000 |
+| The pause or the notices changed | `#queue-controls`, with `hx-swap-oob="true"` |
+| A live part or the header changed | One JSON message, `{speed, left, size_left, free, rows: [[id, permille, percent, done, speed, eta]]}` |
+
+One frame is built for all streams, and the numbers are encoded once. A stream gets the frame's delta only when it has the frame before; otherwise (it just connected, or lagged: a `watch` keeps the newest only) it gets the whole state. A page carries `rev`, a digest of the markup it was rendered from, in the stream's URL; when it is still current the stream starts with the numbers alone, so the list the user is clicking in is not replaced. A stream checks every 5 s that the keys and the password are as they were, and reads its session when one was deleted (`Store::session_ends`, kept like `job_changes`) and every 5 minutes, which also keeps the session of a page that stays open fresh; it ends when they are not good. Nothing runs with no stream open, and the rows are read again only when `Store::job_changes` moved: a counter of the commits that changed a row of `job`, which temporary triggers of the writer's connection keep (what the servers sent, a warning or a session do not move it). Rows carry no htmx attribute (their Pause and Resume are `data-post`, posted by one listener, and their More button opens the page's one menu, `#row-menu`), because htmx sets up every attribute again each time a list is swapped in, and the menu of a row was a dozen elements.
+
+`app.js` writes numbers with `textContent` and `<progress>.value`. It builds no markup. A status text, a colour or a width never comes from a number: the fixed part changes and the row is sent again.
+
+### The History page
+
+`GET /history` reads one page of `store.history` through the filters of the address (`search`, `category`, `failed=1`, `archived=1`, `page`), 50 rows at a time, newest first: the order of `mode=history`, and the same query. The rows are finished jobs only. A job in its server step (verifying, repairing, extracting, moving) is on the Queue page, as it is there while the engine downloads it, and comes here when it ends. A page past the last is the last, a category that is no name matches nothing, and anything else that makes no sense reads as the default. The form is a plain `GET` that htmx upgrades: on submit or change it fetches the address, swaps `#history-results` (`hx-select` of the full page, so the answer to a history-restore request is a page too) and pushes the address.
+
+| Button | Posts | Does |
+| --- | --- | --- |
+| Retry (a failed row) | `/history/{id}/retry` | `Retrier::retry`, as `mode=retry`: a new job under a new id, which the Queue page shows. A job that is not a failure, or whose NZB is gone, is a 404 with the reason; a work folder that cannot be discarded is a 409. There is no retry with a password |
+| Archive | `/history/{id}/archive` | `delete_history(Removal::Archive)`: the row is in `archived=1`. Not offered in the archive |
+| Delete | `/history/{id}/delete` | `delete_history(Removal::Delete, Files::Keep)` |
+| Delete and its files | `/history/{id}/delete/files` | `delete_history(Removal::Delete, Files::Delete)`, after the page's confirmation |
+
+A row of a job that ran a script also holds the script's output, closed behind a `<details>` summary that says `Script: ` and the line history shows, and open as a `<pre>` of the log (the end of what the script wrote, 64 KiB at most; the Scripts (M11) section says where it is kept). A swap of the list by a `history` event closes it again. A button answers with nothing, which takes its row away, and a form that posts without htmx goes back to `/history`. The buttons are `data-post` and the page's one `#row-menu` (`data-area="history"` is the path they post under), as the Queue's are.
+
+**Live.** The stream of this page is `/native/v1/events?page=history&seen=N`, where `N` is the history counter (`last_history_update`) the list was read at, read before the list. The hub reads the counter whenever it reads the job rows again (every move that changes history changes a `job` row in the same commit), and a change of it is a frame. A History stream is sent one event, `history` with the counter as its data, when `N` is not the counter now (at once, so a job that finished between the page and the stream is not lost) and each time it moves, and no markup of the queue. The page's hidden `<i hx-trigger="sse:history">` then fetches its own address, the one its filters and page make, and swaps the list, so what a visitor sees is what a reload would show, and the same list code makes both. Nothing is rendered for a stream, and a Queue stream is sent no `history` event.
+
+Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` writes in the visitor's own time (`textContent`, also for each row htmx swaps in).
+
+### Settings and System
+
+Settings has five built pages (`/settings/servers`, `categories`, `downloads`, `apps`, `security`); Import and Advanced are still stubs, and the Indexers page owns `[[indexer]]` (Settings only links to it). The Apps page is [its own section](#connecting-apps-m10). System is one page, `/system/status`, with Log and Orphans still stubs: health, warnings and about are sections of it, not pages.
+
+```mermaid
+flowchart LR
+  get["GET /settings/…"] --> frame["Frame: tabs, notices (saved, restart pending, engine error, file changed)"] --> page["the page, from Settings and the Snapshot"]
+  post["POST /settings/…"] --> gate["guarded_post"] --> values["Values (the form as text)"] --> check["check: what the form can know"] --> writer["ConfigWriter::run: stale? source? file.edit(apply)"]
+  writer -->|"Settings::parse refuses"| field["the page again, 422, each message on its field"]
+  writer -->|written, applied live| saved["303 to the page with ?saved=1, or HX-Redirect"]
+```
+
+- **A form is plain.** Every form posts with the token in its `csrf` field and works with no script; htmx only takes the answer of **Test server** in place, and sends **Delete** and **Make a new key** after their `hx-confirm`. An htmx answer that goes on is `200` with `HX-Redirect` and no `#part`: a page already at the same address with another part would only scroll.
+- **Each edit is made on the config writer's thread** against the file as it is then, by `toml_edit`, so comments and order stay and a key the form does not know (`ca_file`, `pipeline_depth`, a category's `script`) is left alone. `Settings::parse` checks the result before it is written, and its message is shown on the field it is about: the key in the message (or after the comma of `[web], local_networks`) names the field, a message about another `[[server]]` is a general error. A default is written only where the file has the key already, so saving a form does not fill the file with defaults.
+- **A server and a category are told apart by their place in the file and the name they had when the page was made** (`was`). A page that is out of date gets `409` and nothing is applied to another table. A category's name is not edited, because a job keeps the name it was added under.
+- **Secrets.** A password field holds the mask or nothing, and a password that was sent is never sent back. A server password that comes from an environment variable or a file is not the form's: its field is disabled with where it lives, and a request that tries to set or clear it is refused with `fusenet_config`'s words (`` `password` comes from the environment variable X; change it there``). The same for the keys and the password hash, which `store_secrets` routes. A UI session sees `api_key`, `nzb_key` and `feed_key` on Security only; `prowlarr_api_key` is not printed.
+- **A new password or key ends every session, and the visitor who made it gets a new one** in the same answer, so changing the password does not send you to the login: every other browser has to log in again. A wrong current password counts against the same limit as a wrong login.
+- **An outside edit.** `ConfigWriter::changed_on_disk` (`ConfigFile::check_unchanged`) is asked on every Settings and System page; a changed file shows **Reload config**, which posts `/settings/reload/<page>` or `/system/reload`. An edit that finds the file changed is refused with the same button.
+- **`work_dir`** is saved and waits for a restart (`Live::restart_pending`, shown on every Settings page and on System), and is refused while a waiting, held or running job has its files in the folder the engine works in. A failed job awaiting a retry is not counted (HP15 says "retryable"; counting it would read all of history).
+- **Test server** (`fusenet::check_server`) uses what the form holds; a password left as the mask is the stored one (`Snapshot::server_passwords`). It uses the platform's roots, not a `ca_file`.
+- **System** reads one `Snapshot`, the store and the disks the way `fullstatus` does (`http::measure::status`). Its per-server table is `stats::server_stats` over `server_day`, in UTC days. The proxy warning is `AppState::note_forwarded`, set by a UI request that carries `X-Forwarded-*` from a peer that is not a trusted proxy, and shown for an hour. **Clear warnings** is `Store::clear_warnings`.
+
+The Settings and System pages print every value through askama; no `|safe`.
+
+### Adding a page
+
+1. A template that `{% extends "app.html" %}` with a `chrome: &Chrome` field on its struct. Put it in `templates/`, and its struct beside the page's module in `http/ui/<page>/`.
+2. In `ui/pages.rs`: a `Page` variant and the arm of `of` that sends the path to it (replacing its `Stub`). In `ui/mod.rs::page`: the arm that renders it. The page takes `&Visit` and a `Chrome`, not the `Ctx`: a page that waits cannot hold the request.
+3. Buttons: each posts under the page's path (the router already sends every `POST` under `/history/*`, `/search/*`, `/indexers/*`, `/settings/*` and `/system/*` to `ui::handle`). Add a variant to `ui::Button`, the arm of `ui::button` that parses your paths into it, and the arm of `ui::post` that runs it, as `queue::Action` and `queue::run` are. `guarded_post` has done the origin and token checks by then, and gives you the form's fields.
+4. A button that should change one part of the page answers with that part (`hx-target`, `hx-swap="outerHTML"`), and a part a stream replaces carries an `id` and `hx-swap-oob="true"` when sent that way. A list of more than a few dozen rows uses `data-post` and one shared menu, as the Queue does.
+5. The tests: the pages' headers and navigation are in `tests/serve_ui.rs` (add the page to `PAGES`), and what a real browser makes of it goes in `tests/serve_ui_browser.rs` (a page that loads with a CSP violation or a script error fails there).
+
+### What a page must not do
+
+- **Escape everything.** Every value in a template is printed by askama and so escaped. Never `|safe` a value from outside (a release title, a job or file name, a log line, an indexer's error, an `addurl` link). A new fragment that is assembled by hand, as markup in a `format!`, takes only numbers and askama output.
+- **Links** to an address from outside are rendered only when it starts with `http://` or `https://`, never `javascript:`.
+- **No inline anything.** No `<script>` with a body, no `<style>`, no `style="..."`, no `onclick=`: the CSP blocks them, and `tests/serve_ui.rs` fails a page that has one. A bar is a `<progress>`, a colour is a class in `app.css`.
+- **No `hx-on`, no `js:` expression**, which need `eval`. `hx-confirm` is fine.
+- **A link or an action URL** is `{{ chrome.base }}/...` (or `base` in a fragment), so that it works under `url_base` and behind a proxy that strips it.
+- **A fragment the stream sends** is rendered per client (its base), from the shared state; do not cache markup with a base in it.
+
+### Tests of the UI
+
+| File | What it proves |
+| --- | --- |
+| `tests/serve_ui.rs` | The assets (hashed names, immutable, ETag, 304, 404 for any other name, no session or `Host` needed), the same headers and no inline script or style on every page, the navigation and its current entry, `htmx-config`, `url_base` |
+| `tests/serve_ui_session.rs` | The token (field and header, another visitor's, a stale one, across a restart), the same origin, **Log out everywhere**, the expiry at 30 days idle and 90 days old and the row's removal, the cookie's `Secure`, and all of it under a foreign `Host`, `local_bypass` and a trusted proxy |
+| `tests/serve_ui_history.rs` | The page against `mode=history` for the same jobs and filters (order, status, category, storage, failure message), paging and clamping, hostile names and filters as text, each button against the same change through the API (archive, delete with and without files, retry, a 404 for a path that is no action), the CSRF, origin and session checks of the four buttons, and the `history` event: the counter in the page's stream address, at once for a stale page, on a finish and on an archive, none for a Queue stream |
+| `tests/serve_ui_queue.rs` | The page against the SABnzbd API for the same jobs, each button, what the stream sends and when (the snapshot, a replaced row, an appended row, a deleted row, a placement, nothing when nothing changed, at most one frame a second, the numbers of a running job), hostile names in every fragment, and the end of a stream with its session |
+| `tests/serve_ui_settings.rs` | Each Settings form through the binary: every form of every page has the visitor's token and every post is refused without it, from another site and signed out; a server added, edited, turned off, tested (with the stored password for the mask) and deleted with the file's comments kept and the engine started with no restart; the file's refusals on their fields with nothing written; a password never printed and one from the environment refused; a category and the default; the Downloads form round-tripped and each empty field taking its key out; `work_dir` refused while a job waits and waiting for a restart; the keys and the password changed while this browser stays in and the others end; Who can get in; hostile names; a file changed outside, found, refused and reloaded |
+| `tests/serve_ui_system.rs` | The System page: its facts and disks, what each server sent against the news server's own count, a server turned off, what needs attention (no server, restart pending, the proxy warning and a trusted proxy that raises none, a file changed outside), the warnings newest first and cleared, a warning with a hostile file name |
+| `tests/serve_ui_settings_browser.rs` | Headless Chrome on the Settings and System pages: no CSP violation or script error in light and dark, nothing wider than a phone, hostile server and category names as text in headings, fields, confirmations and the answer of a refused form, and the buttons: Test server in place, Save, Turn off, Delete and a new key after their confirmation with htmx's redirect, a new password, Log out everywhere |
+| `tests/serve_ui_browser.rs` | Headless Chrome, driven by `tests/browser/drive.mjs` over the DevTools protocol (Node 22, no packages): no CSP violation or script error on any page in light and dark, the login form and Log out everywhere, hostile names from an NZB and an indexer as text in the DOM after every kind of update, the buttons with htmx's token, live progress, the History page (hostile names and upload file names as text, a job that finishes arrives with no reload, a filter changes the list and the address in place, the buttons, and a script's output as text behind its summary), the page after a server restart and after its session ended, the page on a phone |
+| `tests/serve_ui_load.rs` (`--ignored`) | HP18 on 300 rows with a real engine downloading one job: the frame test at 4x CPU throttle, and the CPU of an idle server with one stream, of 50 streams on an idle queue of 300 jobs (the server's whole CPU asserted against the 0.2 % budget in a release build) and of 50 streams while a job downloads (reported). [The numbers](#the-numbers-of-the-ui) |
+| unit tests in `src/http/ui/` | `build` and `diff` over any state, every piece of markup (hostile text, no whitespace between rows, no inline style), the button paths, the token, the formatting, the asset names and the vendored checksums |
+
+The browser tests skip, with a message, on a machine with no Chrome and no Node 22. `FUSENET_REQUIRE_BROWSER=1` turns that into a failure: CI sets it, and so does `scripts/ci-local/run.sh`. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
+
+### The Search and Indexers pages
+
+```mermaid
+flowchart LR
+  q["GET /search?q=&type=&cat="] --> form["form::read: checked, or a sentence"]
+  form --> find["Indexers::search: the aggregate's rules, each failure by indexer"]
+  find --> rows["rows: size, age, category, lands in"]
+  marks["Store::release_marks: a job has it?"] --> rows
+  hub["Hub: that job's state"] --> rows
+  rows -->|"Grab: POST /search/grab/N"| grab["release::grab, origin ui"]
+  grab --> cell["state cell: asks again every 2 s until the job is done"]
+  ix["POST /indexers/..."] --> change["indexer_edit::Change"] --> writer["ConfigWriter: file replaced, settings live"]
+```
+
+| Where | Owns |
+| --- | --- |
+| `http/ui/search/form.rs` | The query string of the page as a checked `Asked` or a sentence (type, text, season and episode of a TV search, category, indexer, offset); the `Request` every indexer is sent a form of; the link to another page |
+| `http/ui/search/mod.rs`, `view.rs` | The page, `POST /search/grab/N` and `GET /search/state/N`, and the rows' markup |
+| `Indexers::search` (`indexers/aggregate/find.rs`) | `find`, and which indexer failed with what, for the notes |
+| `store/marks.rs` | `Store::release_marks`: for each release of a page, the job that has it |
+| `indexer_edit.rs` | `Change` (add, update, switch, delete an `[[indexer]]`) and `apply` to the document; `Fields::from_form`, the one place a form's text becomes a value |
+| `http/ui/indexers/` | The page, its row and its list, and the buttons |
+
+Decisions the plan left open:
+
+- **A search is a GET.** The address holds the query, so it can be bookmarked and the back button works; there is no stream per indexer: the page is answered when every indexer has (the aggregate's bounds, each indexer's timeout). A page is 50 releases, with Newer and Older links.
+- **The type is also a filter.** An id-less movie search and a music search with no artist go to an indexer as a plain `t=search` (the indexer client's rule), so with no category picked a TV, movie or music search carries the standard 5000, 2000 or 3000. A category picked sends its `newznab` list instead (HP13).
+- **A release is marked** when a job has it by its `release_id`, by the NZB served for it (`release.content`), or by its name in any case, as an app that fetched the NZB through a link and uploaded it names its job. The job that stands for a release is the one not finished, else the one that completed, else the newest that failed.
+- **The state cell follows the job by polling**, every 2 s, until the job is done: Queued, Downloading with a percent and the server's own steps come from the live queue, Completed and Failed from the row. A failed job's row offers Grab again.
+- **A grab's category** is the one the release's number picks, or the name the picker beside the results holds (`*` is Default); a name the settings do not have is 400 and no job. A release that was pruned, or never listed, is 404 "search again"; one that cannot be had is 409 with the indexer's own words.
+- **The comments link** is shown as Page only when it is an http or https address with no key in it (`scrub::prepare` has already dropped one that had); an item's NZB link is never on the page.
+- **An indexer's row is its own piece.** Test, Turn on and off and Save answer with the row; Add answers with the list; Delete answers with nothing, and the row goes. A refusal is a sentence the script shows in its notice, and the form keeps what was typed.
+- **An indexer nobody has asked tests itself** when the page loads it (`hx-trigger="load"`), which fetches its caps. One that was never asked, is on and has no error or hold is the only kind; a failed test holds it, so it does not test itself again. Test lifts a hold first, as Prowlarr's `testall` does.
+- **Keys.** A key is typed only for a new indexer or to replace one. The field of an existing one holds `**********`, and that or an empty field keeps the stored key. A key that comes from `api_key_env` or `api_key_file` is not edited here: its field is disabled and says where it is, and a typed one is 422.
+- **What the form can change** is the name, the address, the API path, the key, the priority, the search and grab limits with their unit, and `allow_private`. `timeout`, `additional_parameters` and `download` stay as the file has them. A new indexer's table has only what is not the default.
+- **An id is never given twice**: the page makes the client record the ids in the settings before it picks the next free one and before every write, so a delete followed at once by an add gets a new number.
+
+### Tests of the Search and Indexers pages
+
+| File | What it proves |
+| --- | --- |
+| `fusenet-cli`'s `tests/serve_ui_search.rs` | Three fake indexers behind the real server: the form, no indexer asked before a search, the rows against `GET /api/v1/search`, each row's size, age, category and landing category, the type, season and category as the request each indexer gets, paging, a grab and the state that follows it to Completed, a category picked, marks by release, NZB and name, a release that cannot be had, an indexer that fails and all of them, hostile titles and errors and no key on the page, the token, the same site and a signed-out visitor |
+| `fusenet-cli`'s `tests/serve_ui_indexers.rs` | The list and its health, a hold and Test, a refused key, adding by address and from a preset (the file differs by one table, live at once), ids never reused, an edit that keeps the key and applies at once, a private address and its warning, a key from the environment, off and on, every sentence of what is wrong and that nothing was written, an indexer that is not there, the token on every button, hostile names and a valid file, no key in any answer |
+| `fusenet-cli`'s `tests/serve_ui_browser.rs` | Hostile titles from an indexer as text in the DOM, and a grab from the browser to Completed; the Indexers page testing itself, adding, editing (a refusal in the notice), switching and deleting |
+| unit tests | `form.rs` (every way a query is wrong), the markup of both pages and their escaping, `indexer_edit.rs` (every change, on a file with comments and an inline list), `store/marks.rs` (which job stands for a release) |
+
+### The numbers of the UI
+
+**Measured** on the development machine (a Framework 13 on a 27 W charger, `powersave`, core clocks 605 to 2,767 MHz, load average 0.5 to 9 from other builds), headless Chrome 158 at 4x CPU throttle, the debug and the release server. Each row is a run of `serve_ui_load.rs` and not a median of seven: the machine was not quiet enough to say more than this. The limits are named in each row.
+
+| What | Result | What limits it |
+| --- | --- | --- |
+| The Queue page, 300 rows, a real engine downloading one job, 30 s trace: the longest main-thread task | 11.3 to 13.1 ms in the four runs with no garbage collection in the window (0 tasks over 16.7 ms); one run had a V8 mark-compact of 17.0 ms and one of 25.0 ms (counted apart); one run, at load 7, had four rendering tasks (`BeginMainFrame`, layout and commit) of 16.7 to 24.7 ms | V8's collection of a page of about 7,000 elements, and style and layout of a changed row at 4x |
+| One update a second: the main-thread time of a message (tasks within 250 ms, summed) | 7.9 to 10.4 ms at the median, 17 to 70 ms at the worst | The same |
+| A job deleted and one appended (an edit of the list) | The longest task is 9 to 13 ms; 23 ms in the run at load 7 | `ParseHTML` of one row, and an htmx swap |
+| A reorder (one row moved in a queue of 300, sent as the row and a `place` message) | Longest task 7.8 ms at load 1.4 and 10.6 ms at load 40, none over 16.7 ms, in a 3 s window at 4x. Before, with the whole `<ol>` sent again: one task of 288 ms, then 36 ms and 70 ms, in a run at load 11.9; the five earlier runs had a first task of 203 to 346 ms | The move is a DOM `insertBefore` of a node the page has; the cost that was is htmx's swap of 300 children (parsing 41 ms at 4x, `htmx.process` 37 ms, `htmx.swap` as a whole 319 ms, measured by hand on the same page). The row that changed priority is still markup, one row of it. One run at each load; the whole frame test passed at load 1.4 |
+| Server CPU (release), idle, one stream open, 60 s | 0.083 to 0.117 % of one core, against 0.050 % with nobody watching | The hub's tick: `statvfs`, the pause, a comparison of the queue |
+| Server CPU (release), 300 jobs waiting and nothing moving, 50 streams open, 60 s | 0.117 to 0.150 % of one core in four runs at load 0.6 to 2, against 0 to 0.10 % with nobody watching over 30 s (the budget is 0.2 %, asserted on the whole, as the plan words it; before the dispatcher kept the rows it read and the streams' timers shared a beat, 0.267 % and a failure) | The hub's tick each second (the pause, `statvfs`, 300 rows built and compared), and the wake of the runtime for each timer. The tick is the same for 1 stream or 50; a reading is 10 ms of CPU a tick, 0.017 % of a core over 60 s |
+| Server CPU (release), one job downloading and 299 waiting, 50 streams, three rounds of 15 s with and without | 0.133 % at the median in one run (the third round was lost to the job finishing) and 0.333 % in another at load 7, with rounds from 0 to 0.87 %, and 0.267 % (rounds of 0.200 to 0.267 %) at load 0.4 after the changes above; the server alone used 0.6 to 1.5 % of a core | The streams: a write each second. **The 0.6 to 1.5 % with nobody watching is the dispatcher and the engine with 300 jobs queued, not the UI, and is worth a look when `serve-idle` is built** |
+
+The 50-stream and the idle assertions are made only in a release build, where the plan's 0.2 % budget is meant (a debug server costs three to ten times as much and the tests say so). The frame test asserts no main-thread task of the page's own over 16.7 ms, and prints the garbage collections it sets aside. What the CPU test did not run: a client on a phone, a GPU, the 1x control, and seven interleaved runs.
 
 ## SABnzbd Tier 2 (M9)
 
@@ -463,7 +680,7 @@ The SABnzbd half of M9 is in [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md), o
 
 ## The outbound client
 
-`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and the indexer client and the calls to apps will. Nothing else in the crate builds a `reqwest::Client`.
+`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and so do the indexer client and the calls to apps. Nothing else in the crate builds a `reqwest::Client`.
 
 ```mermaid
 flowchart TB
@@ -487,7 +704,7 @@ flowchart TB
 | `Outbound::get(url, cap)`, `Outbound::send(method, url, payload, cap)` | A call. `url` is text, parsed here, so `addurl`'s untrusted URL needs no parsing first. Any status is a `Reply`: a 429 and its `Retry-After` are the caller's to read |
 | `Purpose` | `Indexer { allow_private }`, `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
 | `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
-| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `Caps` 1 MiB, all counted after decompression |
+| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Caps` 1 MiB, all counted after decompression |
 | `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut`, `Failed`. No variant holds a URL and every message has been through the redactor |
 | `classify(IpAddr) -> Class`, `host_address(&Url)` | The classifier: `Never`, `Private` or `Public`, after unwrapping an IPv4 address embedded in an IPv6 one, and the address a URL's host is (the URL parser has already read `2130706433`, `0x7f.1` and `0177.0.0.1` as `127.0.0.1`) |
 
@@ -502,7 +719,7 @@ Decisions the plan left open:
 - **`addurl_allowed_hosts` matches the host as the URL parser writes it**, in any case and without a final dot. `http://2130706433/` is `127.0.0.1`, so the list must hold `127.0.0.1`. Listing a name does not list the address it resolves to, and nothing in the list opens a `Never` address.
 - **A gzip NZB is told by its first two bytes**, not by a name or a header, and only for `BodyCap::Nzb`. Members are read one after another, as `gzip -d` does. `Content-Encoding: gzip` is undone for every cap, and both can apply (a `.nzb.gz` sent encoded), each held to the cap. A gzip file is held compressed (at most the cap) and then unzipped (at most the cap).
 - **Timeouts** are the plan's silence filled: 10 s to connect, 30 s with nothing read (also to the first byte), 10 minutes in all. `Timeouts` is public so a test can shorten them.
-- **An app's reply** is read under `BodyCap::Caps`, 1 MiB: the plan names no cap for it.
+- **An app's reply** is read under `BodyCap::App`, 16 MiB: the plan names no cap for it, and an indexer weighs 8 KB in Sonarr's list, so a hundred of them pass 1 MiB.
 - **A `Location` the HTTP layer cannot turn into a URL with a host** (`file:///x`, `data:...`) is never offered to the redirect policy, and the 3xx comes back as the `Reply`. Nothing was fetched from it.
 - **HTTP/1.1 only**, because the workspace's reqwest has no `http2`. The user agent is `fusenet/<version>`. The user name and password of a URL are not logged.
 - **One log line per call**: `debug` with the status and size, `warn` with the error. The URL in it is redacted by value and by name, with its user name, password and fragment dropped.
@@ -530,10 +747,25 @@ Where the add path meets the rest, and how `serve::run` wires it:
 | `Wake` | `app.rs`, made in `AppState::new` from the dispatcher | `Adder` calls it after every upload that was added, and `Grabber` after every link that was fetched; it wakes the dispatcher |
 | `Grabber::resume_grabs()` | `add/grab.rs` | Called by `run` once the dispatcher exists. It reads the grabbing rows and starts a task for each with the key the row has, and says how many |
 | `http::sab::LiveProgress` | `http/sab/live.rs`, built by `http/api.rs::live` | What `queue` and `history` read of the engine: `engine`, `speed`, and a `JobProgress { stage, bytes_done }` for each job, from the dispatcher's `Board` |
-| `Watcher::new(live, adder, store).spawn()` | `serve.rs`, once the listener is up | The task of [the watched folder](#the-watched-folder): it reads `Snapshot::dirs.watch` at every poll, adds through `Adder::watched`, and ends when the store closes |
+| `Watcher::new(live, adder, store).asked_by(app.scan_now()).spawn()` | `serve.rs`, once the listener is up | The task of [the watched folder](#the-watched-folder): it reads `Snapshot::dirs.watch` at every poll, adds through `Adder::watched`, and ends when the store closes |
 | `Store::retarget(&id, wanted)` | `store/commands.rs` | Numbers a folder against every row and the disk. The dispatcher's `OutputExists` re-pick is one call with the target that was refused |
 | `StatusInput::paused`, `pause_left` | `http/measure.rs` | Read from `Store::pause_state()`, so `queue` shows the pause that `mode=pause` wrote, and not one that has run out |
 | `sab::Need::Act` | `http/sab/mod.rs`, `http/api.rs::act` | The actions of `queue` and `history` that M3 builds. Pause, resume and delete go through the dispatcher; a priority is `Store::set_priority` and a wake |
+
+## Connecting apps (M10)
+
+Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes the app's Newznab indexers (one for each of its own, with the feed key) and its SABnzbd download client (the full key), makes the category if it is missing, and keeps them in step. [`docs/connect-apps.md`](docs/connect-apps.md) has the flow, what is written in the app, the diff, every decision the plan left open, and the tests.
+
+| Module | Owns |
+| --- | --- |
+| `domain/appsync.rs` | Pure. `Wanted`, `Owned`, `RemoteClient` and `RemoteIndexer`, and `plan_client` and `plan_indexers`, which say one `Change` for each entry: create, update (with the fields that differ), keep, delete, forget, wait. Whose entry it is: the row of `app_remote`, else an address that is unmistakably fusenet's (adopted), else the user's, which is never touched |
+| `apps/arr.rs` | The calls a sync makes of an app, through `Outbound` of `Purpose::App` (no redirect, private addresses allowed, the key in the query), with the app's own words when it refuses |
+| `apps/wire.rs` | An app's JSON as the diff reads it, and a new or changed entry as the app's own schema writes it, filling only the fields fusenet sets |
+| `apps/mod.rs` | `AppSync`: the probe, `run(app, Sync \| Test \| Disconnect)` under one lock, the sweep every 6 hours and 20 seconds after start and when the settings signal a change, and the report of each app's last run |
+| `store/apps.rs` | `app_remote` and its key digests |
+| `http/ui/settings/apps.rs` | The page and its six buttons |
+
+`ConfigWriter::follow_up` signals the syncer through `Applied::apps`: an `[[app]]`, an app's key, the full key, the feed key, or an indexer's number, name, state or priority changed, by the UI, the config API's `set_apikey`, `fusenet auth rotate-key` and a reload, or an edit by hand and a reload. The NZB key is no reason, since no app holds it.
 
 ## The job model
 
@@ -553,6 +785,9 @@ stateDiagram-v2
   Held --> Waiting: release, release_holds
   Active --> Moving: begin_moving
   Moving --> Completed: complete
+  Moving --> Running: begin_running (the job has a script)
+  Running --> Completed: complete (exit 0, or the script did not start)
+  Running --> Failed: fail (another end, or a restart found it)
   Grabbing --> Failed: fail
   Waiting --> Failed: fail
   Held --> Failed: fail
@@ -564,7 +799,7 @@ stateDiagram-v2
   Failed --> Archived: delete_history
 ```
 
-`Moving` is `Active` with a server step. `Failed`, `Completed` and `Archived` are `Finished` with an outcome, and `Archived` is a flag.
+`Moving` and `Running` are `Active` with a server step. `Failed`, `Completed` and `Archived` are `Finished` with an outcome, and `Archived` is a flag.
 
 | Item | Role |
 | --- | --- |
@@ -578,13 +813,14 @@ stateDiagram-v2
 Decisions the plan left open:
 
 - **The fetch URL.** The plan's `Grabbing` has no URL, and a retry of a failed fetch needs one. `Phase::Grabbing` holds it, and so does a failed job that has no NZB (`Outcome::Failed::fetch_url`), exactly when it has no NZB. `FetchUrl` holds the key it was added with (`Credential`, `full` or `nzb`) beside the link, prints nothing of the link, and both columns are cleared when the NZB is stored. `Source::Url` keeps the copy with the key blanked.
-- **The server step has its input.** `PostStep::Moving(PostInput)` and `PostStep::Running(PostInput)`: the column pair `post_step` and `post_input` is one value, so a step with no input cannot be written.
+- **The server step has its input.** `PostStep::Moving(PostInput)` and `PostStep::Running { input, started }`: the column pair `post_step` and `post_input` is one value, so a step with no input cannot be written, and `script_started` is set exactly when the step is `Running`, which needs the job to have a script.
+- **A job's script** is `JobRow::script`, a `ScriptName` or none, and what its run left is `Report::script` (`script_line` and `script_log`, both or neither, and only with a report). Migration 3 adds `script_log`.
 - **A finished job has a report.** `Outcome::Completed` holds a `Report` of times, bytes fetched and the stage log, and `Outcome::Failed` an `Option<Report>`, because history shows them. All four columns are there or none are. The server writes one for every failure it ends (`Report::failed`: the source and the reason), and the parser still takes a failed row with none.
 - **A label** is `JobRow::label`, `ALTERNATIVE` or `DUPLICATE`, set once when `no_dupes` finds a duplicate and kept through every move. The queue shows it first among a slot's `labels`; a retry has none. The `label` column was in the first migration.
 - **Archive** is `JobRow::archived`, set only on a finished job. The default history view hides archived rows, and `archive=1` shows only them.
 - **A grabbing job pauses, prioritises and fails** like any other, and keeps its place in the queue.
 - **The release link** is read (`JobRow::release`) and kept by a retry. It is written by `Adder::file` when the bytes of an upload are those of a release an app downloaded through a link of ours, and by `Adder::grabbed` for a release grabbed at `/api/v1/search`.
-- **What the table does not enforce.** The parser refuses 17 shapes the table's `CHECK`s refuse and 53 they accept, among them a target on a grabbing job, a hold with the wrong facts, a server step with no input, and a link with no key it was added with (`ALTER TABLE` cannot add a `CHECK` that reads another column). `shapes.rs` lists all 70 and the tests of the domain and the store hold both to them. One `CHECK` is weaker than the plan: `journal_untrusted = 0 OR outcome = 'failed'` is unknown, so true, for a job with no outcome. The parser refuses that job.
+- **What the table does not enforce.** The parser refuses 17 shapes the table's `CHECK`s refuse and 61 they accept, among them a target on a grabbing job, a hold with the wrong facts, a server step with no input, a running script with no script or no start, and a link with no key it was added with (`ALTER TABLE` cannot add a `CHECK` that reads another column). `shapes.rs` lists all 78 and the tests of the domain and the store hold both to them. One `CHECK` is weaker than the plan: `journal_untrusted = 0 OR outcome = 'failed'` is unknown, so true, for a job with no outcome. The parser refuses that job.
 - **One migration after the first.** `002_fetch_credential.sql` adds `fetch_credential`, and gives a link that a version without it was fetching the `nzb` key, which is how it was fetched.
 
 ## Store
@@ -654,7 +890,7 @@ What each step of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-cr
 | Step | Calls |
 | --- | --- |
 | Submit | `submit`, and only after it returns, `Engine::submit`. The commit comes first, so a crash leaves an active row and nothing submitted |
-| Engine finishes | `begin_moving` with the input, then `Engine::acknowledge`, the renames and the syncs, then `complete` |
+| Engine finishes | `begin_moving` with the input, then `Engine::acknowledge`, the renames and the permissions, then `complete` |
 | A stop with a cause | `hold` with the bytes fetched and the strikes, or `record_progress` for a resubmit with a strike |
 | Suspend | `suspend` with the bytes fetched, and only after it returns, `JobControl::suspend` (the crash point `after_suspend_commit` is between them). The end of the job as `Suspended` writes nothing |
 | Retry | `Engine::discard` first if the old row's `journal_untrusted` is set, then `retry` |
@@ -704,12 +940,9 @@ Run them with `cargo test -p fusenet-server`.
 
 ### Not built yet
 
-- The bulk deletes (`all`, `failed`, `completed`).
-- SABnzbd's Tier 3 (M11): every mode the build lacks (`browse`, `config&name=set_apikey`, `eval_sort`, `gc_stats`, `qstatus`, `rss_now`, `set_config_default`, `showlog`, `shutdown`, `watched_now`, `delete_nzf` and the rest), `output=xml`, and scripts: `get_scripts` lists `None` and a job's script is `None`.
+- SABnzbd's Tier 3 (M11): `pause_pp` and `resume_pp`. `output=xml` is built ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#output-as-xml)), and so are the keys, `test_server`, `create_backup` and the modes that answer empty ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty)), the stop, the log and the folders of the machine ([`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md#the-stop-the-log-and-the-folders-of-the-machine)). Nothing sends a notification, runs an RSS feed or applies a sorter, and a `test_*` mode says so in 4.5.4's words.
 - The deletion of an NZB file the moment its job is gone: the hourly prune of [the indexer client](#the-indexer-client) removes it within a day, and the file of a link whose job was deleted in the meantime goes the same way.
-- The `Moving` to `Running` step with a script (M11).
-- Commands for `app_remote`. The schema has the table.
-- S4 ran on NVMe only. Run it again on the spinning disk or the Unraid share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
+- S4 ran on NVMe only. Run it again on a spinning disk or a NAS share before the add path is called done ([S4](../../docs/web-server/spikes.md#s4-store)).
 
 ## The dispatcher
 
@@ -720,7 +953,7 @@ flowchart TB
   h["handlers: wake(), pause_job, pause_all, delete_queued, delete_history"] --> d
   slot["engine slot"] --> d
   d["Dispatcher task: read rows and pause, ask the rule, act"] -->|"store.submit, then Engine::submit"| f["follower task per job: wait(), events(), progress()"]
-  f -->|"Ok: sync, begin_moving, acknowledge, renames, sync, complete"| st[("store")]
+  f -->|"Ok: begin_moving, acknowledge, renames, complete"| st[("store")]
   f -->|"Err: Followed::Ended"| d
   d -->|"suspend: commit waiting, then JobControl::suspend"| f
   d -->|"hold, record_progress, fail"| st
@@ -731,14 +964,16 @@ flowchart TB
 
 Every pass reads the rows and the pause from the store and decides again, so a pass is safe to run as often as an event asks, and a restart is the same pass: an active row that nothing in this process runs is submitted again (the engine resumes from its journal), or finished from its stored input when it is in its server step. A pass that gives a row an engine job reads the world again, so a user's pause that was committed and not yet honoured (a crash between) suspends the job the start gave back.
 
+Since M13 the engine downloads the next job while it post-processes the last ([the gate](../fusenet/README.md#how-it-works)), so several rows can be active: at most one downloads, and the others are past their download (waiting for the engine's post gate, verifying, repairing, extracting, fetching recovery volumes, or in their server step). The dispatcher follows each, and submits the head as soon as no row downloads. A restart that finds several active rows gives them engine jobs in the order of the least left to fetch, and the engine hands out its download slot in the order jobs are submitted, so a job that only needs its recovery volumes is not queued behind another job's whole download. The live board then holds a download stage and a post stage at once, its speed is the sum of the jobs', and `ppslots` counts the jobs in post-processing whatever downloads beside them.
+
 What the rule reads of the engine's job is its own `Progress` (`first_pass`, the bytes and the speed) and how long ago this process submitted it. HP1's table, from M4:
 
 | Event | The dispatcher |
 | --- | --- |
-| No active job, an engine, no row held for `servers` | Submits the head. Under the global pause only a `Force` job is a head |
-| The user pauses the active job | In its first pass: commits waiting and paused with the bytes, suspends, submits the next head. Past it: commits the flag, and the job runs on to history |
-| A strictly higher priority waits | Suspends the active job once it has run 30 s and has more than 60 s left, in its first pass; until then the pass says when to look again (at the 30 s mark, then every 5 s) |
-| A `Force` job waits under the global pause | Suspends the active job in its first pass at once, with no timing rule |
+| No job downloads (none is active, or each active job is past its download), an engine, no row held for `servers` | Submits the head. Under the global pause only a `Force` job is a head |
+| The user pauses an active job | In its first pass: commits waiting and paused with the bytes, suspends, submits the next head. Past it: commits the flag, and the job runs on to history |
+| A strictly higher priority waits | Suspends the job that downloads once it has run 30 s and has more than 60 s left, in its first pass; until then the pass says when to look again (at the 30 s mark, then every 5 s) |
+| A `Force` job waits under the global pause | Suspends the job that downloads, in its first pass, at once, with no timing rule |
 | The active job is verifying, repairing, extracting, fetching recovery volumes or publishing | Never suspends it |
 | `wait()` ends `Suspended` | Writes nothing: the row was committed first |
 
@@ -750,12 +985,17 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `pause_all(until)`, `resume_all()` | The store's global pause (`until` is `pause_int`), and the engine's job paused in place with it, unless it is `Force`. A timed pause ends by itself. Under the pause only a `Force` job is submitted, and one that waits suspends a job that is in its first pass |
 | `delete_queued(ids, Files)` | A job that is not finished: waiting and held rows (a suspended job is one) go with their work directory (`Files::Delete`) or leave it as an orphan; the active one is cancelled, its follower awaited, and then its row goes, and its folder if it finished anyway. A row in its server step is left to `delete_history` |
 | `delete_history(ids, Removal, Files)` | A finished row is deleted or archived, with the folder of a completed job (only from inside `complete_dir`, and not when another row names it) or the work directory of a failed one (not when another job has its NZB) with `Files::Delete`. A row in its server step is waited for; one the engine is verifying, repairing or unpacking is cancelled |
-| `orphans()` | The engine's work directories that no job has, for `/native/v1/orphans`. They are logged at start and never deleted |
+| `orphans()` | The engine's work directories that no job has, for `/native/v1/orphans` and `fullstatus`. They are logged at start and never deleted by the server of its own accord |
+| `discard_orphans(ids)`, `orphan_nzb(id)` | `status` `delete_orphan` and `delete_all_orphan` discard the ids that are orphans, in the one task that submits jobs, and say which went, which were no orphan and which the engine refused. `add_orphan` asks for the path of the NZB of an orphan, and `Adder::stored` makes a job of it ([the orphans](docs/sabnzbd-tier3.md#the-orphans)) |
+| `unblock_servers()` | `unblock_server`: a queue held for the servers is probed at the next pass and the delays start again. Says whether one was held |
+| `cancel_post(ids)` | `cancel_pp`: the engine's job in verify, repair or unpack is suspended and ends as failed `cancelled` with its work directory kept; a job in the server step is said so; any other is no job in post-processing |
+| `clean_failed(ids)` | The work directories of failed rows that stay in the archive, for a bulk delete with `del_files` |
+| `delete_history_bulk(store, dispatcher, bulk)` | The bulk words of a history delete, a page of 500 rows at a command ([the bulk deletes](docs/sabnzbd-tier3.md#the-bulk-deletes)) |
 | `board()` | The live snapshot: `view()` is the speed, the engine's job with its stage and bytes, and the holds; `subscribe()` gets a new view at most every second and only after a change |
 | `stop()`, `stopped()` | `stop` before `Engine::shutdown`: nothing more is submitted or held. `stopped` after: the followers have committed what finished. A job that ends `Interrupted` stays `active` |
 | `begin_run(&store, boot_id)` | The start of a run, which `serve::run` calls first: stores `clean_exit = 0` and the boot id, and the power-loss marker when the machine rebooted after an unclean stop |
 
-`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it syncs the files the engine published, commits `post_step` and `post_input`, acknowledges the engine, makes the renames, syncs every file, directory, the job folder, `output_dir` and its parent, and only then commits `Completed`. [Deobfuscation and permissions](#the-server-step-and-the-numbers-m5) are in `post.rs`.
+`follow.rs` owns each job's `wait()`, reads its events (a server in trouble becomes one `warning` row for each server and kind in a run) and samples its progress into the `Board`. The dispatcher takes a job off the board only after the store has what came of its run, so a job the engine fails while it verifies stays in history from that stage to `Failed`. `post.rs` is the server step: it commits `post_step` and `post_input`, acknowledges the engine, makes the renames, and only then commits `Completed`. [Deobfuscation and permissions](#the-server-step-and-the-numbers-m5) are in `post.rs`.
 
 ### What an end or a refusal does
 
@@ -765,10 +1005,10 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `Suspended` | Nothing. The dispatcher committed the row as waiting before it asked the engine to suspend, and the next pass submits the head |
 | `AllServersFailed` | Held for `servers`. Probed after 30 s, 1, 2, 5 and 10 minutes, then every 10, by `check_article` on the first segment of the largest file of the first held job. A server that answers, with a body or a `430`, releases every `servers` hold |
 | `ServersFailed` | Probe at once, with the job still `active`. No answer: held for `servers`. An answer: submit again with a strike |
-| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room and `download_free` on top, looked at on every pass and every 5 s |
+| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room beside what the engine's running jobs are promised there (`Engine::promised_at`), and `download_free` on top, looked at on every pass and every 5 s |
 | `Io` with `EIO`, `SubmitError::Io` | Held as `busy` with a strike and a warning, tried again after 30 s |
 | `SubmitError::AlreadyRunning`, `WorkDirInUse` | Held as `busy`, no strike, tried again after 30 s |
-| `SubmitError::DiskFull` | Held for `disk`, and the next head that fits is dispatched |
+| `SubmitError::DiskFull` | Held for `disk` with the job's own need (the refusal names the running jobs' promises apart, because they change as those jobs write and end), and the next head that fits is dispatched |
 | `SubmitError::OutputExists` | With no work directory for the NZB: the next free folder number is committed and the job submitted again. With one: failed, "output folder occupied" |
 | `Interrupted`, `SubmitError::EngineShutDown` | Nothing. The row stays `active` for the next start |
 | anything else | Failed with the error's kind and text |
@@ -778,20 +1018,19 @@ A strike is an end with no new bytes since the last: one, two, and the third fai
 ### The start of a run
 
 1. `begin_run` runs before the settings build the engine. A reboot after an unclean stop writes the `power_loss` marker in `meta` first, then `clean_exit = 0` and the new boot id, so no crash leaves the new boot id without the marker.
-2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, because its files were synced before the step was stored.
+2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, as a completed one is: the engine finished it.
 3. Queued jobs whose NZB file is gone are failed `nzb_lost`. Work directories that no row has are logged and listed by `orphans()`.
-4. The first pass: the active row is submitted again, or, when it is in its server step, `post::Step::resume` runs from its stored input. Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
+4. The first pass: the active row is submitted again, or, when it is in its `Moving` step, `post::Step::resume` runs from its stored input, or, when it is in its `Running` step, the job is failed and its script is not run again ([scripts](#scripts-m11)). Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
 
-The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_step_commit`, `after_acknowledge`, `mid_rename`, `before_outcome_commit`, `after_complete_commit`, `after_suspend_commit`, `mid_delete` and `mid_power_loss`; the engine's `mid_post` and `mid_publish` are reached in the same process.
+The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_step_commit`, `after_acknowledge`, `mid_rename`, `before_outcome_commit`, `mid_script`, `after_complete_commit`, `after_suspend_commit`, `mid_delete` and `mid_power_loss`; the engine's `mid_post` and `mid_publish` are reached in the same process.
 
 ### Decisions the plan left open
 
 - **A stop with no new bytes counts from the first end.** The plan's e2e says two resubmits and then Failed, so the third end fails the job, whether or not the first one fetched something. New bytes start the count at 1.
 - **A servers hold costs a strike**, as any other end does. A night of failing probes costs nothing, because no job ends meanwhile.
-- **Orphans are listed and kept**, as the plan's restart sequence says, not discarded.
+- **Orphans are listed and kept**, as the plan's restart sequence says, not discarded by the server of its own accord. They are discarded or made jobs again only when the full key's `status` actions name them ([the orphans](docs/sabnzbd-tier3.md#the-orphans)).
 - **The power-loss marker** (`MetaKey::PowerLoss`) lets the rule wait for an engine that does not exist yet and survive a crash in the middle. A job in its server step is left out of it.
-- **Files are synced before `post_input` is committed**, so a row in its server step after a power loss has data that reached the disk, and only directory entries can be missing, which the redo makes. The plan syncs after the commit.
-- **`output_dir`'s parent is synced as well**, in case a category's folder was made for the job.
+- **No final sync.** The `Moving` step does not sync the published files or their folders before `Completed`, as `fusenet download` does not; the operator chose speed over a final sync on 2026-12-06. A power loss can take files that history already says are Completed, as it can for the CLI's output.
 - **A queue delete of the active job removes its work directory** with or without `del_files`, because the engine's `cancel()` does. A job that was suspended is waiting, so `del_files` decides, as for any queued job.
 - **`OutputExists` re-pick** is one call, `Store::retarget` with the target that was refused. The store numbers it past the disk and every other row (`folder.1`, `folder.2`, ...), and only when the engine has no work directory for the content, because a job with one is continuing its own publish into its own folder.
 - **A server step that fails** (a file lost, a rename that would replace one, an I/O error) fails the job `io`, with its folder as `storage`.
@@ -810,13 +1049,14 @@ The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_s
 | File | What it proves |
 | --- | --- |
 | `tests/dispatch_rule.rs` | One case for every row of HP1's "From M4" column, HP1's `SubmitError` table and HP20's outcome table, the strike count, the numbered folder, and the probe's article. The preemption rule is held at its boundaries (30 s, 60 s, no speed, the timing the world names, a job past its first pass, a row held for the servers, a paused or owned or equal candidate) |
-| `tests/dispatch_suspend.rs` | The rows of M4 against a real engine and server: a pause suspends the job and frees the slot (the row waiting and paused with its bytes, the next job running, nothing fetched meanwhile, no failure and no warning, at most the articles in flight fetched again, a restart, a delete with and without `del_files`); a higher priority takes the slot after the timing rule, by the rule's own timer; a job with little left keeps it; a `Force` job takes the slot under the pause and the pause then holds the rest; a `Force` job that has the slot is not paused in place; and, in a repair's recovery fetch (the `dod2-repair` fixture, six articles missing, a server that answers after 600 ms), a pause, a higher priority and a `Force` job do not stop the job |
+| `tests/dispatch_suspend.rs` | The rows of M4 against a real engine and server: a pause suspends the job and frees the slot (the row waiting and paused with its bytes, the next job running, nothing fetched meanwhile, no failure and no warning, at most the articles in flight fetched again, a restart, a delete with and without `del_files`); a higher priority takes the slot after the timing rule, by the rule's own timer; a job with little left keeps it; a `Force` job takes the slot under the pause and the pause then holds the rest; a `Force` job that has the slot is not paused in place; and, in a repair's recovery fetch (the `dod2-repair` fixture, six articles missing, a server that answers after 600 ms), a pause, a higher priority and a `Force` job do not stop the job, and the global pause does not hold the fetch |
 | `tests/dispatch_cleanup.rs` | What a delete leaves to remove from the disk: for a queued, a cancelled, a finished-anyway, a completed and a failed job, with and without `del_files`, with a folder or an NZB another row shares, and the folders a delete may never touch |
-| `src/live.rs`, `src/post.rs`, `src/dispatch/timing.rs` unit tests | Stage mapping and the one message for a burst of changes; the rename rule, the directories to sync, the `pp` mapping; the plan's probe schedule |
+| `src/live.rs`, `src/post.rs`, `src/dispatch/timing.rs` unit tests | Stage mapping and the one message for a burst of changes; the rename rule, the `pp` mapping; the plan's probe schedule |
 | `tests/dispatch.rs` | A job runs to `Completed` with files that match the post and nothing left in the work directory; history never shows `Completed` before the folder is whole; priority and position order with two jobs never at once; the queue's pause keeps the slot with the job paused in place, and resuming it runs it on; a user's pause survives a pause and a resume of the queue; a timed pause; no engine, then an engine with no restart; queue delete of the active job; history deletes with and without `del_files`; the live view |
 | `tests/dispatch_holds.rs` | A queue held for the servers with its next probe an hour away is probed at once with the new list when the servers change. Three queued jobs under a refused login, under a server that drops every body and under one that closes every session: all held under their ids, history empty, all complete when the fault clears. A job whose own articles fail while the servers answer: two resubmits, then Failed `incomplete`, never held. A disk hold released when the room returns while a job that fits runs. A busy hold with no strike. A held job deleted with its work directory |
 | `tests/dispatch_restart.rs` | A graceful stop and a start resume the active job under its id. A job in its server step finishes from its stored input, with each rename made once, and fails rather than replace or lose a file. A lost NZB file. Orphans are kept. `begin_run` for each combination of clean exit and boot id. The power-loss rule: every article fetched again, strikes and progress gone, a failed job's files kept and its journal marked; a job a user pause suspended loses its files and its progress and keeps its pause (V8); not applied after a clean stop; waiting for an engine |
 | `tests/dispatch_crash.rs` (feature `crash-points`) | A child process aborts at each point above, the parent reads the state the plan's table gives, a second child ends the job `Completed` under the same id with files that match, one history row and no work directory. `after_suspend_commit` leaves a waiting, paused row and its work, and the resume completes it. `mid_delete` leaves a folder and no row. `mid_power_loss` leaves the marker, and the third run downloads from nothing |
+| `tests/dispatch_bulk.rs`, `dispatch_orphans.rs`, `dispatch_probe.rs`, `dispatch_cancel_pp.rs`, `add_stored.rs` | The M11 modes that act on the dispatcher's work, each against a real engine, store and server: the [bulk deletes](docs/sabnzbd-tier3.md#the-bulk-deletes), [the orphans](docs/sabnzbd-tier3.md#the-orphans), [`unblock_server`](docs/sabnzbd-tier3.md#unblock_server-and-disconnect), [`cancel_pp`](docs/sabnzbd-tier3.md#cancel_pp) (with the unit test in `src/dispatch/tests.rs`) and the add of the NZB of an orphan |
 
 Run the crash suite with `cargo test -p fusenet-server --features crash-points --test server dispatch_crash::`, and the holds and the power loss through the binary with `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::`. The same rows of M4 through the binary and the SABnzbd API are `fusenet-cli/tests/serve_suspend.rs` (its preemption test needs `--features crash-points` too, for the quick clock), and a server edit that releases a held queue with no restart is `serve_servers.rs`. The tests in `dispatch_holds.rs` and `dispatch.rs` use `/dev/shm` for the work and complete folders when it exists, because the disk-hold test fills the disk and needs one that few write. It takes a `fusenet_testserver::DiskFiller`: a lock on `/dev/shm` that no other filler of the machine holds meanwhile, a filler of at most a quarter of the free space, and a job size read after the filling (the free space with the filler plus half of it), so a test that uses or frees less than half of the filler at the same time changes no verdict.
 
@@ -828,7 +1068,7 @@ What the run side of the downloader does to a finished job, and what it keeps co
 | --- | --- |
 | `post/deobfuscate.rs` | `renames(files, folder)`, a pure planner over the published files and their sizes. The largest file's stem (its name before the last dot) must be 16 or more hex digits, or 24 or more base32 characters, with at least one letter and one digit. That file and every file in its directory that has the stem (`<stem>.mkv`, `<stem>.en.srt`, a bare `<stem>`) become the folder's name followed by what came after the stem. Nothing is planned when a new name is taken by a file of the post (in any case) or would pass 255 bytes |
 | `post.rs` | `plan` puts the renames in the step's input, which `begin_moving` commits with `post_step` before the first rename, so a restart makes what is left of the same plan (the crash point `mid_rename` is in the loop). History's `Moving` stage says each rename |
-| `post/permissions.rs` | `apply(folder, mode)` after the renames, before the syncs: the folder and every folder under it get `mode`, every file `mode` without its execute bits. A folder is changed before it is read, a link is never followed, and the walk keeps its own list of folders. A path it cannot change is a `warning` row, not a failed job |
+| `post/permissions.rs` | `apply(folder, mode)` after the renames: the folder and every folder under it get `mode`, every file `mode` without its execute bits. A folder is changed before it is read, a link is never followed, and the walk keeps its own list of folders. A path it cannot change is a `warning` row, not a failed job |
 | `dispatch/hold.rs`, `domain/watchdog.rs` | The disk watchdog: every `Timing::disk_recheck` (5 s) `judge` reads the free space of the work and complete disks against `download_free` |
 | `http/sab/speed.rs`, `http/api.rs` | `config&name=speedlimit` and `set_pause` |
 | `follow.rs`, `store/stats.rs`, `domain/stats.rs`, `http/sab/stats.rs` | `server_day`, `server_stats` and the sizes of the history header |
@@ -848,7 +1088,7 @@ flowchart LR
   pause --> rule["the rule: a Force job runs, the active job is paused in place, nothing is submitted"]
 ```
 
-A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs and `download_free` on top, so a job is not released into the pause its own files would cause. The pause is stored, so a restart keeps it and judges it by the same rule.
+A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs beside what the engine's running jobs are promised there, and `download_free` on top, so a job is not released into the pause its own files would cause, nor refused again by the engine. The pause is stored, so a restart keeps it and judges it by the same rule.
 
 ### The speed limit and `pause_int`
 
@@ -886,3 +1126,46 @@ Decisions the plan left open:
 | `tests/server_day.rs`, `tests/dispatch_stats.rs`, `src/domain/stats.rs`, `src/follow.rs` | Adding to a row never replaces it (64 tasks at once), the sums of the database are the sums of the rows at every boundary, the calendar at midnight, across a year and on a leap day; a completed, a failed and a suspended and resumed job are counted, and the sums are the test server's own byte count and BODY requests; bytes are in the store while a job downloads |
 | `tests/history_retention.rs`, `tests/dispatch_retention.rs` | `days` to the second, `number` with ties, archived rows, nothing unfinished touched, the counter; as a job ends, as the clock passes and as the setting is edited, with a completed job's folder kept and a failed job's work directory gone |
 | `fusenet-cli`: `serve_speedlimit.rs`, `serve_post.rs`, `serve_watchdog.rs`, `serve_stats.rs`, `serve_retention.rs`, `sab_conformance.rs` | The binary: the news server's byte count follows a limit within two seconds of each change; deobfuscation and permissions in history and on the disk, a reload changing the mode of the next job; the 9 PB setting pausing the queue and lowering it going on; the sums across a suspended and resumed job, two servers and a restart; `number:2` and an edit to `number:1`; and the recordings of `config_speedlimit_*`, `config_set_pause` and `server_stats` replayed |
+
+## Scripts (M11)
+
+A job's post-processing script, with SABnzbd 4.5.4's arguments inside the plan's rules. [`docs/web-server/research/scripts.md`](../../docs/web-server/research/scripts.md) is the contract: what 4.5.4 does, file and line, what fusenet does, and what it does not keep.
+
+```mermaid
+flowchart LR
+  m["Moving: renames, permissions"] --> r{"the job has a script?"}
+  r -->|"no"| c["Completed"]
+  r -->|"yes"| s["commit Running, script_started"]
+  s --> j{"judge: in a fresh look at scripts_dir?"}
+  j -->|"no"| w["Completed, Cannot run script, a warning"]
+  j -->|"yes"| x["execve, no shell, cleared environment, timeout"]
+  x -->|"exit 0"| c
+  x -->|"another code, a signal, the timeout"| f["Failed, kind script, the last line"]
+```
+
+| Where | What |
+| --- | --- |
+| `domain::ScriptName` | One plain file name: no `/`, no control character, no leading dot, not `None` |
+| `post/script.rs` | `judge` (a regular file with an execute bit whose real path is inside `scripts_dir`), `list` and `listed` (fresh each time), `arguments` and `environment` (the contract, pure), `run` (the process, the merged pipe, the last 64 KiB, the timeout), `verdict` (`script_line` as SABnzbd writes it, and whether the job passes) |
+| `post.rs` | `Step::script` after `Moving`: `begin_running`, the run, then `complete` or `fail` with the `Script` stage and `Report::script` |
+| `dispatch.rs` | `script_cut_short`: a row a start finds in `Running` is failed, not run again |
+| `add/choice.rs` | `choose` and `category_script`: an add's `script`, else its category's, else `*`'s |
+| `http/edit.rs`, `http/api.rs`, `http/sab/info.rs` | `change_script` against the listing; `get_scripts` |
+| `[downloads] scripts_dir`, `script_timeout` | `fusenet-config`. The file sets them, never the API; the dispatcher reads them through `DownloadRules::scripts` when a job's step begins |
+
+Decisions the plan left open:
+
+- **A restart fails a job in `Running`** with "The script <name> was stopped by a restart; it is not run again". A script acts outside what the server can redo, so it never runs twice; `Running` is committed before it starts.
+- **A script that does not start completes the job**, with `Cannot run script <name>: <reason>` as its line and a `script` warning: the files are whole, and a Failed row would make an app fetch the release again.
+- **`script_timeout`** is 1 h unless the file says (1 s to 24 h). At the timeout the script's whole process group gets SIGTERM, and 2 s later SIGKILL, so a process it forked ends with it. The signal is sent by running `/bin/kill -TERM -- -<pgid>` (no libc binding, no new crate); where that program is missing, as in the distroless image, the script alone is killed at once, and what it forked runs on. A script that ended by itself is not followed by a signal, and a process that left the group (`setsid`) is out of reach. The output is read for 2 s more at most.
+- **`script_log` is stored and never in the API,** as 4.5.4 strips it from history. The text is in the `job.script_log` column (migration 003), set when the script ends, and is `Report::script`'s `log` beside its `line` (`domain::ScriptOutput`), so a job that ran a script has both and any other has neither. It is the last 64 KiB of the script's standard output and error in the order written, as one text, with `[the first N bytes of output were not kept]` on a line ahead of it when more was written. It is plain text from a script. The History page shows it (`Entry::script`): a row's `<details>` holds `Script: <line>` as its summary and the log in a `<pre>`, printed by askama and so escaped, and a script that wrote nothing is the line alone. No native-API route reads it and the SABnzbd history slot omits it on purpose. 4.5.4's `/scriptlog?name=<nzo_id>` page is what the row replaces.
+
+### Tests
+
+| File | What it proves |
+| --- | --- |
+| `tests/scripts.rs` | Real files and processes: the listing and every refusal, the eight arguments, the working directory, the exact environment and nothing of the test process's own, exit codes, a signal, the timeout with leftover children (which die of SIGTERM, and which ignore it and die of SIGKILL after the grace), a script that ended in time left alone, 4 MiB of output kept as its last 64 KiB, stderr merged in order, a bad `#!` line |
+| `tests/dispatch_script.rs` | A real engine and server: `Running` stored and shown while the script runs, exit 0 and exit 3, the timeout, a script gone, no `scripts_dir`, and a script replaced by a link out of the folder after it was listed, which never runs |
+| `tests/dispatch_crash.rs` (feature `crash-points`) | `mid_script`: the restart fails the job and the script ran once; `before_outcome_commit` with a script: `Moving` redone, the script run once |
+| `src/post/script.rs`, `src/domain/script.rs`, `domain/row/shapes.rs`, `domain/lifecycle/tests.rs` | The line rules, the name rule, the stored shapes and the moves |
+| `fusenet-cli/tests/serve_scripts.rs` | The binary: `get_scripts`, `change_script` and its refusals, an add's and a category's script, a run that sees no secret, a failing and a hanging script |

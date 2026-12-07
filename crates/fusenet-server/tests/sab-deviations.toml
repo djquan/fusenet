@@ -5,8 +5,10 @@
 #
 # fixture    the recording's name
 # reason     why the difference is wanted (required)
-# compare    "subset" when the answer holds fewer keys than SABnzbd's whole configuration
-#            (every key of ours is in the recording, with its type); the default is "exact"
+# compare    "subset" when the answer holds fewer keys than the recording (every key of ours is in
+#            the recording, with its type); the default is "exact". Only `get_config*` have it, for
+#            the fields of a news server, and `sab_config_full.rs` holds every other key of them
+#            to the recording, int and float told apart, which a type tree cannot do
 # mismatches what the comparator reports beyond that, as "<path>: <problem>"
 #
 # The M3 fixtures (`addfile_*`, `addurl_*`, the list views of `queue` and `history`) are replayed
@@ -19,6 +21,33 @@
 # they were recorded, with the values that matter pinned in `replay::pinned`, and match with no
 # deviation.
 #
+# The XML recordings (`version_xml`, `get_cats_xml`, `error_xml`, `addfile_xml`, `queue_empty_xml`,
+# `queue_xml_withjobs`, `history_xml`, and the refusal `err_wrong_key_xml`) match with no entry: one
+# writer makes the XML of every answer from its JSON (M11). `version_xml` has no `fusenet_version`
+# beside the version, so its root is `<version>` as 4.5.4's is, where `version_json` has the key
+# (Q8). `fullstatus_xml` lists the folders of the recording's session that no job owned, and the
+# replays leave work directories that no job has for it to list.
+#
+# M11's Tier 3 fixtures (`REPLAYED_M11`) need a dispatcher and a settings file too, so the running
+# binary alone replays them, in `sab_conformance_m11.rs`, and none has an entry. `set_config_default`
+# asks for a keyword that 4.5.4 does not have, and the answer is the same. The rotation of the key
+# (`config_set_apikey_rotates`) and the refusals around it (`config_set_apikey_refused` and
+# `old_key_after_rotation`) are asked last and in order, and the answer is a key of 32 characters
+# under `apikey`. `eval_sort` has no job name in the recording, so 4.5.4's `not implemented` is the
+# answer here too, though a request that has one differs from 4.5.4 on purpose. `gc_stats`,
+# `qstatus` and `rss_now` are the answers 4.5.4 gives with the feature empty, and `watched_now` is
+# `{"status":true}` as 4.5.4's is. `queue_delete_all` replays with a job in the queue to take,
+# `history_delete_all` and `history_delete_failed` with what a bulk word answers, and
+# `fullstatus_xml` with work directories that no job has to list.
+#
+# The last three of the twelve are `browse`, `showlog_head` and `shutdown`, and none has an entry.
+# `browse` is asked of a folder the replay makes with the two folders the recording lists, since the
+# recording's `/tmp/sabrun/dl` is not on every machine. `showlog_head` is an attachment, so its status
+# and its content type are compared and its body, which is a log, is not. `shutdown` ends the
+# process, so the replay asks a server of its own, last, and compares the status and the content
+# type: the recording's body is a note, since 4.5.4 exited before it sent the body, and
+# `serve_process.rs` holds that this one is sent whole.
+#
 # M9's Tier 2 fixtures (`REPLAYED_M9`: the edits of the queue and of a job, `retry`,
 # `mark_as_completed`, `get_files`, `get_scripts`, `translate`, `warnings`, `addlocalfile`,
 # `set_config` and `del_config`) need a dispatcher and a settings file, so the running binary alone
@@ -26,8 +55,6 @@
 # `set_config_bad` has no entry: 4.5.4's `Config item does not exist` and fusenet's `not allowed`
 # have the same type tree. `addlocalfile` is the full key's here and level 1 in 4.5.4, which the
 # replay cannot show, since it sends the full key.
-#
-# At M11 the XML rows leave this file.
 
 [[deviation]]
 fixture = "version_json"
@@ -55,28 +82,8 @@ reason = "4.5.4 refuses an unknown Host with 403 even when the request carries t
 mismatches = ["status: Status", "content-type: ContentType"]
 
 [[deviation]]
-fixture = "version_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "get_cats_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "fullstatus_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "error_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
 fixture = "get_config"
-reason = "The pinned misc keys, the categories and the servers, not SABnzbd's 158 misc keys and its other sections (plan HP3, C-m1). M11 adds the rest. One key is fusenet's own: default_pp, the level a job gets when its category says none (4.5.4 keeps that in the pp of the category *), which set_config may write."
+reason = "A news server lists the fields fusenet has (name, host, port, login, connections, TLS, priority), not SABnzbd's timeout, retention, quota and certificate fields. Every key of misc, logging and the notification sections is there with its recorded type (M11). One key is fusenet's own: default_pp, the level a job gets when its category says none (4.5.4 keeps that in the pp of the category *), which set_config may write."
 compare = "subset"
 mismatches = ["$.config.misc.default_pp: ExtraKey"]
 
@@ -88,48 +95,13 @@ mismatches = ["$.config.misc.default_pp: ExtraKey"]
 
 [[deviation]]
 fixture = "get_config_servers"
-reason = "A server lists the fields fusenet has (name, host, port, login, connections, TLS, priority), not SABnzbd's retention, quota and certificate fields."
+reason = "A server lists the fields fusenet has (name, host, port, login, connections, TLS, priority), not SABnzbd's timeout, retention, quota and certificate fields."
 compare = "subset"
-
-[[deviation]]
-fixture = "addfile_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "queue_empty_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "queue_xml_withjobs"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
-
-[[deviation]]
-fixture = "history_xml"
-reason = "XML output is M11. Until then output=xml answers {status:false, error:Format not supported} as JSON."
-mismatches = ["content-type: ContentType"]
 
 [[deviation]]
 fixture = "queue_with_jobs"
 reason = "The priority of a Grabbing slot is a string here, as it is in every other slot. 4.5.4 sends the int 0 for it, which Notifiarr's decoder cannot read (plan HP3, T3)."
 mismatches = ["$.queue.slots[].priority: Type"]
-
-[[deviation]]
-fixture = "queue_delete_all"
-reason = "value=all deletes every job in 4.5.4. This build answers not implemented for it, and for failed and completed in the history, rather than read the word as an id that names nothing and say it deleted nothing. A value of all, failed or completed is M11's in every delete. queue purge, which also takes every job of the queue, is built (M9) and matches its recording."
-mismatches = ["$.error: ExtraKey", "$.nzo_ids: MissingKey"]
-
-[[deviation]]
-fixture = "history_delete_all"
-reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
-mismatches = ["$.error: ExtraKey"]
-
-[[deviation]]
-fixture = "history_delete_failed"
-reason = "Same as queue_delete_all: all, failed and completed in a history delete are M11's."
-mismatches = ["$.error: ExtraKey"]
 
 # M9
 

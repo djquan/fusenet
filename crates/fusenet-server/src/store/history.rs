@@ -27,6 +27,8 @@ pub struct HistoryQuery {
     pub nzo_ids: Vec<NzoId>,
     /// Keeps the failed jobs only.
     pub failed_only: bool,
+    /// Keeps the completed jobs only.
+    pub completed_only: bool,
     /// Reads the archive instead of the jobs that are not archived.
     pub archived: bool,
 }
@@ -50,6 +52,9 @@ fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
     let mut args = vec![Value::from(i64::from(query.archived))];
     if query.failed_only {
         sql.push_str(" AND outcome = 'failed'");
+    }
+    if query.completed_only {
+        sql.push_str(" AND outcome = 'completed'");
     }
     if let Some(search) = &query.search {
         sql.push_str(" AND instr(lower(name), lower(?)) > 0");

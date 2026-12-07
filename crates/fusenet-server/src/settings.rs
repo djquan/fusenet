@@ -16,7 +16,7 @@
 //! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
 //! [`Live::restart_pending`] says the process has not caught up.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,7 @@ use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
+use crate::domain::appsync;
 use crate::http::auth::Keys;
 use crate::http::auth::host::HostPolicy;
 use crate::redact::Redactor;
@@ -37,7 +38,7 @@ pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSP
 
 /// The categories a data directory is seeded with once: name, and the Newznab category each
 /// covers.
-const SEEDED_CATEGORIES: [(&str, i64); 3] = [("tv", 5000), ("movies", 2000), ("music", 3000)];
+const SEEDED_CATEGORIES: [(&str, u32); 3] = [("tv", 5000), ("movies", 2000), ("music", 3000)];
 
 /// What a first run writes to a config file that is missing. `fusenet-config` adds the keys.
 pub fn first_run_text(listen: SocketAddr) -> String {
@@ -50,6 +51,14 @@ pub fn first_run_text(listen: SocketAddr) -> String {
 /// its folder named like it. Run once per data directory (`meta.categories_seeded`): a user who
 /// deletes them does not get them back.
 pub fn seed_categories(document: &mut DocumentMut) {
+    for (name, newznab) in SEEDED_CATEGORIES {
+        ensure_category(document, name, newznab);
+    }
+}
+
+/// Adds the category `name`, with its folder named like it and covering the Newznab category
+/// `newznab`, unless the file has one of that name in any case already.
+pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
     let Some(categories) = document
         .entry("category")
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
@@ -57,22 +66,22 @@ pub fn seed_categories(document: &mut DocumentMut) {
     else {
         return;
     };
-    let present: BTreeSet<String> = categories
-        .iter()
-        .filter_map(|table| table.get("name")?.as_str().map(str::to_ascii_lowercase))
-        .collect();
-    for (name, newznab) in SEEDED_CATEGORIES {
-        if present.contains(name) {
-            continue;
-        }
-        let mut table = Table::new();
-        table["name"] = value(name);
-        table["dir"] = value(name);
-        let mut numbers = Array::new();
-        numbers.push(newznab);
-        table["newznab"] = value(numbers);
-        categories.push(table);
+    let present = categories.iter().any(|table| {
+        table
+            .get("name")
+            .and_then(|value| value.as_str())
+            .is_some_and(|have| have.eq_ignore_ascii_case(name))
+    });
+    if present {
+        return;
     }
+    let mut table = Table::new();
+    table["name"] = value(name);
+    table["dir"] = value(name);
+    let mut numbers = Array::new();
+    numbers.push(i64::from(newznab));
+    table["newznab"] = value(numbers);
+    categories.push(table);
 }
 
 /// Sets the file's `rate_limit` to `rate`, or takes it out for no limit, which is what the speed
@@ -86,7 +95,7 @@ pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
     }
 }
 
-/// The folders the setup page starts with: the Docker and Unraid layout when `/downloads`
+/// The folders the setup page starts with: the Docker layout when `/downloads`
 /// exists, else folders under the data directory.
 pub fn default_folders(data_dir: &Path) -> (PathBuf, PathBuf) {
     default_folders_under(Path::new("/downloads"), data_dir)
@@ -109,6 +118,9 @@ pub struct Dirs {
     pub complete: PathBuf,
     /// `[downloads] watch_dir`, where NZBs are dropped to be added: `None` when the file names none.
     pub watch: Option<PathBuf>,
+    /// `[downloads] scripts_dir`, the only place a job's script is looked for: `None` when the
+    /// file names none.
+    pub scripts: Option<PathBuf>,
 }
 
 impl Dirs {
@@ -131,10 +143,18 @@ impl Dirs {
             .as_deref()
             .and_then(|dir| file.path_in_file(dir).ok())
             .map(absolute);
+        let scripts = file
+            .settings()
+            .downloads
+            .scripts_dir
+            .as_deref()
+            .and_then(|dir| file.path_in_file(dir).ok())
+            .map(absolute);
         Self {
             work: absolute(work),
             complete: absolute(complete),
             watch,
+            scripts,
         }
     }
 }
@@ -161,6 +181,16 @@ pub struct Snapshot {
     /// Each indexer's key by its id, wherever its source puts it. An indexer whose key cannot
     /// be read has none here, and is asked without one.
     pub indexer_keys: BTreeMap<u16, Secret>,
+    /// Each `[[app]]`'s key by the app's name, wherever its source puts it. An app whose key
+    /// cannot be read has none here, and a sync of it says so.
+    pub app_keys: BTreeMap<String, Secret>,
+    /// What the sync of each `[[app]]` is made from, by the app's name, as a digest. It differs
+    /// between two snapshots exactly when the apps need looking at again.
+    pub app_inputs: BTreeMap<String, [u8; 32]>,
+    /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
+    /// server with no password, or one whose source gives nothing, has none. A test of a server
+    /// with a masked password reads it.
+    pub server_passwords: Vec<Option<Secret>>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
 }
@@ -196,6 +226,37 @@ impl Snapshot {
                 Some((indexer.id.get(), key))
             })
             .collect();
+        let app_keys: BTreeMap<String, Secret> = settings
+            .apps
+            .iter()
+            .filter_map(|app| {
+                let source = app.api_key.as_ref()?;
+                let key = file.secret("[[app]]", "api_key", source).ok()?;
+                Some((app.name.clone(), key))
+            })
+            .collect();
+        let app_inputs = settings
+            .apps
+            .iter()
+            .map(|app| {
+                let inputs = appsync::inputs(
+                    app,
+                    app_keys.get(&app.name).map(Secret::expose),
+                    &settings.indexers,
+                    keys.api_key(),
+                    keys.feed_key(),
+                );
+                (app.name.clone(), inputs)
+            })
+            .collect();
+        let server_passwords = settings
+            .servers
+            .iter()
+            .map(|server| {
+                let source = server.password.as_ref()?;
+                file.secret("[[server]]", "password", source).ok()
+            })
+            .collect();
         let mut digest = Sha256::new();
         for secret in keys.secrets().chain(password_hash.as_ref()) {
             digest.update(secret.expose().len().to_le_bytes());
@@ -208,6 +269,9 @@ impl Snapshot {
             hosts,
             dirs,
             indexer_keys,
+            app_keys,
+            app_inputs,
+            server_passwords,
             credentials: digest.finalize().into(),
         })
     }
@@ -216,6 +280,15 @@ impl Snapshot {
     pub fn indexer(&self, id: u16) -> Option<(&fusenet_config::Indexer, Option<&str>)> {
         let indexer = self.settings.indexers.iter().find(|i| i.id.get() == id)?;
         Some((indexer, self.indexer_keys.get(&id).map(Secret::expose)))
+    }
+
+    /// The password stored for the news server named `name`, if it has one.
+    pub fn server_password(&self, name: &str) -> Option<&str> {
+        let index = self.settings.servers.iter().position(|s| s.name == name)?;
+        self.server_passwords
+            .get(index)?
+            .as_ref()
+            .map(Secret::expose)
     }
 
     /// Whether the first password has been set. Until then the setup token is the only way in
@@ -299,6 +372,37 @@ impl EngineSlot {
     }
 }
 
+/// Which of the keys that apps and clients hold changed between two settings.
+///
+/// The full key and the feed key are what the apps of `[[app]]` hold (HP15: a change of either
+/// re-syncs every app), and the NZB key is what a SABnzbd client may hold. `prowlarr_api_key` is
+/// not here: fusenet gives it to nobody, so a change of it ends sessions and nothing else.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeysChanged {
+    /// `api_key`.
+    pub full: bool,
+    /// `nzb_key`.
+    pub nzb: bool,
+    /// `feed_key`.
+    pub feed: bool,
+}
+
+impl KeysChanged {
+    /// What `next` has that `previous` did not.
+    pub fn between(previous: &Keys, next: &Keys) -> Self {
+        Self {
+            full: previous.api_key() != next.api_key(),
+            nzb: previous.nzb_key() != next.nzb_key(),
+            feed: previous.feed_key() != next.feed_key(),
+        }
+    }
+
+    /// Whether any of the three changed.
+    pub fn any(self) -> bool {
+        self.full || self.nzb || self.feed
+    }
+}
+
 /// What applying a file changed that the caller must follow up on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -306,6 +410,12 @@ pub struct Applied {
     pub credentials_changed: bool,
     /// This apply built the engine.
     pub engine_started: bool,
+    /// Which of the keys that apps and clients hold changed with this apply, and no other apply
+    /// says so again.
+    pub keys: KeysChanged,
+    /// Something an `[[app]]` is synced from changed: an app, its key, the full or feed key, or
+    /// an indexer's number, name, state or priority.
+    pub apps: bool,
 }
 
 /// The live settings: the snapshot, the redactor it feeds, and the engine slot.
@@ -386,6 +496,8 @@ impl Live {
         Ok(Applied {
             credentials_changed: previous.credentials != next.credentials,
             engine_started,
+            keys: KeysChanged::between(&previous.keys, &next.keys),
+            apps: previous.app_inputs != next.app_inputs,
         })
     }
 
@@ -579,6 +691,25 @@ mod tests {
                 ("TV".into(), "shows".into(), vec![]),
                 ("movies".into(), "movies".into(), vec![2000]),
                 ("music".into(), "music".into(), vec![3000]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_category_is_made_with_its_folder_and_newznab_number_unless_the_file_has_it_in_any_case() {
+        let mut document: DocumentMut = "# mine\n[web]\nlisten = \"0.0.0.0:7272\"\n"
+            .parse()
+            .unwrap();
+        ensure_category(&mut document, "Shows", 5000);
+        ensure_category(&mut document, "shows", 2000);
+        ensure_category(&mut document, "movies", 2000);
+        let text = document.to_string();
+        assert!(text.starts_with("# mine\n[web]\n"), "{text}");
+        assert_eq!(
+            categories(&text),
+            [
+                ("Shows".into(), "Shows".into(), vec![5000]),
+                ("movies".into(), "movies".into(), vec![2000]),
             ]
         );
     }

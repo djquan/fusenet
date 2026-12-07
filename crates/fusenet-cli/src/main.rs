@@ -6,6 +6,7 @@ mod config;
 mod download;
 mod exit;
 mod health;
+mod import;
 mod inspect;
 mod json;
 #[cfg(test)]
@@ -54,12 +55,18 @@ enum Command {
     ///
     /// It logs to stderr and to `logs/fusenet.log` in the data directory: info by default, debug
     /// with -v, trace with -vv. SIGTERM or SIGINT stops it gracefully, and SIGHUP reads the config
-    /// file again.
+    /// file again. The SABnzbd API's `shutdown` stops it the same way and exits 0; `restart` and
+    /// `restart_repair` stop it and exit 75, for a supervisor to start it again.
     Serve(serve::ServeArgs),
     /// Change a credential of the web server from a shell.
     Auth {
         #[command(subcommand)]
         command: auth::AuthCommand,
+    },
+    /// Bring the settings of SABnzbd or Prowlarr into the config file.
+    Import {
+        #[command(subcommand)]
+        command: import::ImportCommand,
     },
     /// Ask the running web server for /ping.
     ///
@@ -85,9 +92,11 @@ fn main() -> ExitCode {
         Command::Config {
             command: ConfigCommand::Check(args),
         } => args.json,
-        Command::Inspect { .. } | Command::Serve(_) | Command::Auth { .. } | Command::Health(_) => {
-            false
-        }
+        Command::Inspect { .. }
+        | Command::Serve(_)
+        | Command::Auth { .. }
+        | Command::Import { .. }
+        | Command::Health(_) => false,
     };
     let verbosity = cli.verbose;
     std::panic::catch_unwind(AssertUnwindSafe(|| run(cli.command, verbosity))).unwrap_or_else(
@@ -107,6 +116,7 @@ fn run(command: Command, verbosity: u8) -> ExitCode {
     match command {
         Command::Serve(args) => serve::run(args, verbosity),
         Command::Auth { command } => auth::run(command),
+        Command::Import { command } => import::run(command),
         Command::Health(args) => health::run(&args),
         Command::Download(args) => download::run(args),
         Command::Config {

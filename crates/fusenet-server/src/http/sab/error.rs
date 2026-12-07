@@ -16,8 +16,6 @@ pub enum SabError {
     /// The item a mode names is not one it can act on: a job to retry that is not there or is not a
     /// failure that can be retried.
     NoItem,
-    /// `output=xml`, until M11.
-    FormatNotSupported,
     /// A section or a keyword that `set_config` and `del_config` may not write, or one that does
     /// not exist: the allowlist is the only thing they can say (plan S-B12). Not a text of
     /// SABnzbd's, which says the item does not exist.
@@ -30,6 +28,9 @@ pub enum SabError {
     /// A change that lives in the settings file, which could not be written: a read-only mount, a
     /// file that changed behind the server's back. Not a text of SABnzbd's.
     NotSaved,
+    /// A key that an environment variable or a file holds, which is where it has to be changed.
+    /// Not a text of SABnzbd's, whose keys live in its own file.
+    KeyPinned,
 }
 
 impl SabError {
@@ -41,13 +42,15 @@ impl SabError {
             Self::ExpectsInteger => "expects integer value",
             Self::ExpectsTwoParameters => "expects two parameters",
             Self::NoItem => "item does not exist",
-            Self::FormatNotSupported => "Format not supported",
             Self::NotAllowed => "not allowed",
             Self::InvalidValue => "invalid value",
             Self::NotRetried => {
                 "the work folder of the job could not be discarded, so it was not retried"
             }
             Self::NotSaved => "the settings file could not be written",
+            Self::KeyPinned => {
+                "the key is set by an environment variable or a file, so it was not changed"
+            }
         }
     }
 }

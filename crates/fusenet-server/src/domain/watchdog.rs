@@ -34,9 +34,13 @@ pub fn judge(free: &[u64], download_free: Option<u64>, paused: bool) -> Move {
 }
 
 /// Whether a disk with `free` bytes has the room for a disk-held job that needs `needed`: the
-/// job's need and `download_free` on top, so that the job is not released into a pause.
-pub fn room(free: u64, needed: u64, download_free: Option<u64>) -> bool {
-    free >= needed.saturating_add(download_free.unwrap_or(0))
+/// job's own need beside what the engine's running jobs are `promised` on that disk, which is
+/// the engine's own rule at submit, and `download_free` on top, so that the job is not released
+/// into a pause.
+pub fn room(free: u64, needed: u64, promised: u64, download_free: Option<u64>) -> bool {
+    free >= needed
+        .saturating_add(promised)
+        .saturating_add(download_free.unwrap_or(0))
 }
 
 #[cfg(test)]
@@ -98,13 +102,28 @@ mod tests {
 
     #[test]
     fn a_held_job_is_released_when_the_disk_has_what_it_needs_and_the_setting_on_top() {
-        assert!(room(30 * GB, 10 * GB, None));
-        assert!(room(10 * GB, 10 * GB, None));
-        assert!(!room(10 * GB - 1, 10 * GB, None));
-        assert!(room(30 * GB, 10 * GB, Some(20 * GB)));
-        assert!(!room(30 * GB - 1, 10 * GB, Some(20 * GB)));
-        assert!(room(30 * GB, 10 * GB, Some(0)));
-        assert!(!room(u64::MAX - 1, u64::MAX, Some(u64::MAX)), "no overflow");
-        assert!(room(u64::MAX, u64::MAX, Some(u64::MAX)));
+        assert!(room(30 * GB, 10 * GB, 0, None));
+        assert!(room(10 * GB, 10 * GB, 0, None));
+        assert!(!room(10 * GB - 1, 10 * GB, 0, None));
+        assert!(room(30 * GB, 10 * GB, 0, Some(20 * GB)));
+        assert!(!room(30 * GB - 1, 10 * GB, 0, Some(20 * GB)));
+        assert!(room(30 * GB, 10 * GB, 0, Some(0)));
+        assert!(
+            !room(u64::MAX - 1, u64::MAX, 0, Some(u64::MAX)),
+            "no overflow"
+        );
+        assert!(room(u64::MAX, u64::MAX, 0, Some(u64::MAX)));
+    }
+
+    #[test]
+    fn a_held_job_waits_for_what_the_running_jobs_are_promised_beside_its_own_need() {
+        assert!(!room(30 * GB, 10 * GB, 25 * GB, None));
+        assert!(room(35 * GB, 10 * GB, 25 * GB, None));
+        assert!(!room(35 * GB, 10 * GB, 25 * GB, Some(1)));
+        assert!(
+            room(10 * GB, 10 * GB, 0, None),
+            "once the promise is gone the job's own need is all it waits for"
+        );
+        assert!(!room(u64::MAX - 1, 1, u64::MAX, None), "no overflow");
     }
 }

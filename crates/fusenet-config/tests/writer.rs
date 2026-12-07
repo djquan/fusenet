@@ -647,6 +647,77 @@ fn a_secret_from_the_environment_or_a_file_is_not_replaced_and_the_message_says_
 }
 
 #[test]
+fn a_key_that_secrets_toml_holds_for_a_source_that_gives_nothing_is_replaced_there() {
+    // `api_key_env` names a variable that is not set, and `nzb_key_file` a file that is not there,
+    // so `ensure_keys` put both keys in secrets.toml. Neither source gives a value, so neither
+    // says "change it there": the keys are the ones in secrets.toml, and a new one goes there.
+    let scratch = Scratch::new("secrets-replace-unset-source");
+    let mut file = open(
+        &scratch,
+        "[web]\napi_key_env = \"KEY\"\nnzb_key_file = \"key.txt\"\nfeed_key_env = \"FEED\"\n",
+    );
+    file.ensure_keys().unwrap();
+    let config = scratch.read("config.toml");
+    let before = scratch.read("secrets.toml");
+    assert!(
+        before.contains("api_key") && before.contains("nzb_key") && before.contains("feed_key")
+    );
+    for which in [WebSecret::ApiKey, WebSecret::NzbKey, WebSecret::FeedKey] {
+        let homes = file
+            .store_secrets(vec![(which, Secret::new("rotated"))])
+            .unwrap();
+        assert_eq!(homes, [(which, SecretHome::SecretsFile)], "{which:?}");
+        assert_eq!(
+            file.web_secret(which).unwrap().unwrap().expose(),
+            "rotated",
+            "{which:?}"
+        );
+    }
+    assert_eq!(
+        scratch.read("config.toml"),
+        config,
+        "config.toml is not written"
+    );
+    assert_eq!(mode(&scratch.path("secrets.toml")), 0o600);
+}
+
+#[test]
+fn a_source_that_gives_a_value_is_asked_and_secrets_toml_is_not_what_decides() {
+    let scratch = Scratch::new("secrets-replace-set-source");
+    scratch.write(
+        "secrets.toml",
+        "[web]\napi_key = \"old\"\nnzb_key = \"old\"\n",
+    );
+    scratch.write("key.txt", "from-file\n");
+    let text = "[web]\napi_key_env = \"KEY\"\nnzb_key_file = \"key.txt\"\n";
+    let mut file = ConfigFile::open(
+        scratch.write("config.toml", text),
+        env().with_var("KEY", "from-env"),
+    )
+    .unwrap();
+    for (which, source) in [
+        (WebSecret::ApiKey, "the environment variable KEY"),
+        (WebSecret::NzbKey, "the file "),
+    ] {
+        let error = file
+            .store_secrets(vec![(which, Secret::new("x"))])
+            .unwrap_err();
+        assert!(error.to_string().contains(source), "{which:?}: {error}");
+    }
+    // A variable that is set and empty, and a file that is empty, give nothing.
+    scratch.write("key.txt", "\n");
+    let mut file =
+        ConfigFile::open(scratch.path("config.toml"), env().with_var("KEY", "")).unwrap();
+    for which in [WebSecret::ApiKey, WebSecret::NzbKey] {
+        let homes = file
+            .store_secrets(vec![(which, Secret::new("new"))])
+            .unwrap();
+        assert_eq!(homes, [(which, SecretHome::SecretsFile)], "{which:?}");
+    }
+    assert_eq!(scratch.read("config.toml"), text);
+}
+
+#[test]
 fn a_password_hash_that_is_not_a_hash_is_refused_before_anything_is_written() {
     let scratch = Scratch::new("hash-shape");
     let mut file = open(&scratch, "");
@@ -840,4 +911,21 @@ fn an_edit_that_changes_nothing_still_refuses_when_the_file_is_not_the_one_read(
     std::fs::write(scratch.path("config.toml"), "# someone else\n").unwrap();
     let error = set(&mut file, "web", "auth", "required").unwrap_err();
     assert!(matches!(error, WriteError::Changed { .. }), "{error}");
+}
+
+#[test]
+fn a_file_changed_behind_the_writers_back_is_found_without_trying_to_write_it() {
+    let scratch = Scratch::new("check-unchanged");
+    let mut file = open(&scratch, COMMENTED);
+    file.check_unchanged().unwrap();
+    let path = scratch.path("config.toml");
+    std::fs::write(&path, COMMENTED.replace("sixteen", "seventeen")).unwrap();
+    let error = file.check_unchanged().unwrap_err();
+    assert!(matches!(error, WriteError::Changed { .. }), "{error}");
+    assert!(
+        scratch.read("config.toml").contains("seventeen"),
+        "the check writes nothing"
+    );
+    file.reload().unwrap();
+    file.check_unchanged().unwrap();
 }

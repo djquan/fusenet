@@ -13,8 +13,8 @@ use fusenet::JobId;
 
 use super::{
     CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, HoldKind, Label, NzoId, Outcome,
-    Phase, PhaseKind, PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report, Source,
-    Target, Timestamp,
+    Phase, PhaseKind, PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report,
+    ScriptName, ScriptOutput, Source, Target, Timestamp,
 };
 
 /// Why the columns of a stored job are not a job.
@@ -44,6 +44,8 @@ pub struct JobRow {
     pub position: i64,
     /// How far post-processing goes.
     pub pp: Pp,
+    /// The script the job runs after its `Moving` step, if any.
+    pub script: Option<ScriptName>,
     /// The passwords to try on an encrypted archive, in order.
     pub passwords: Vec<String>,
     /// How the job came to be.
@@ -99,6 +101,14 @@ impl JobRow {
         matches!(self.phase, Phase::Finished(_))
     }
 
+    /// The name SABnzbd gives the job's NZB: the uploaded file's, or the job's name with `.nzb`.
+    pub fn nzb_name(&self) -> String {
+        match &self.source {
+            Source::Upload { file_name } | Source::Watched { file_name } => file_name.clone(),
+            _ => format!("{}.nzb", self.name),
+        }
+    }
+
     /// Whether the history list shows the job: a finished one, or one the engine finished and
     /// the server is still moving.
     pub fn in_history(&self) -> bool {
@@ -148,6 +158,7 @@ impl JobRow {
             paused: self.paused,
             position: self.position,
             pp: self.pp.number(),
+            script: self.script.as_ref().map(|name| name.as_str().to_owned()),
             passwords: json(&self.passwords, "the passwords")?,
             source: source.kind.to_owned(),
             source_name: source.name.map(Cow::into_owned),
@@ -187,6 +198,9 @@ impl JobRow {
                         if let Some(post) = post {
                             columns.post_step = Some(post.as_str().to_owned());
                             columns.post_input = Some(json(post.input(), "the step's input")?);
+                            if let PostStep::Running { started, .. } = post {
+                                columns.script_started = Some(started.secs());
+                            }
                         }
                     }
                 }
@@ -202,9 +216,8 @@ impl JobRow {
 /// [`JobRow::from_columns`] says which.
 ///
 /// Each field is the column of the same name. `content` is the 32 bytes of a `JobId`;
-/// `passwords`, `post_input` and `stage_log` hold JSON. The columns the server does not use yet
-/// (`script`, `started`, `script_started`, `script_line`, `label`) are not here, and the store
-/// leaves them as they are.
+/// `passwords`, `post_input` and `stage_log` hold JSON. The one column the server does not use,
+/// `started`, is not here, and the store leaves it as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct JobColumns {
     pub nzo_id: String,
@@ -217,6 +230,7 @@ pub struct JobColumns {
     pub paused: bool,
     pub position: i64,
     pub pp: i64,
+    pub script: Option<String>,
     pub passwords: String,
     pub source: String,
     pub source_name: Option<String>,
@@ -241,6 +255,7 @@ pub struct JobColumns {
     pub first_submit: Option<i64>,
     pub post_step: Option<String>,
     pub post_input: Option<String>,
+    pub script_started: Option<i64>,
     pub outcome: Option<String>,
     pub fail_kind: Option<String>,
     pub fail_message: Option<String>,
@@ -250,6 +265,8 @@ pub struct JobColumns {
     pub postproc_secs: Option<i64>,
     pub bytes_fetched: Option<i64>,
     pub stage_log: Option<String>,
+    pub script_line: Option<String>,
+    pub script_log: Option<String>,
     pub archived: bool,
     pub journal_untrusted: bool,
     pub label: Option<String>,
@@ -319,6 +336,11 @@ fn decode(c: &JobColumns) -> Result<JobRow, RowError> {
         paused: c.paused,
         position: c.position,
         pp: Pp::from_number(c.pp).ok_or(RowError("pp is not 0 to 3"))?,
+        script: c
+            .script
+            .as_deref()
+            .map(|name| ScriptName::new(name).ok_or(RowError("the script is not a file name")))
+            .transpose()?,
         passwords: serde_json::from_str(&c.passwords)
             .map_err(|_| RowError("the passwords are not a list of text"))?,
         source: Source::from_columns(
@@ -423,7 +445,11 @@ fn post(c: &JobColumns) -> Result<Option<PostStep>, RowError> {
     .map_err(|_| RowError("the step's input is not valid"))?;
     match step {
         "moving" => Ok(Some(PostStep::Moving(input))),
-        "running" => Ok(Some(PostStep::Running(input))),
+        "running" if c.script.is_some() => Ok(Some(PostStep::Running {
+            input,
+            started: time(c.script_started, "a running script has no start")?,
+        })),
+        "running" => Err(RowError("a job runs a script and has none")),
         _ => Err(RowError("the server step is not one we write")),
     }
 }
@@ -439,6 +465,14 @@ fn report(c: &JobColumns) -> Result<Option<Report>, RowError> {
                 Some(text) => serde_json::from_str(text)
                     .map_err(|_| RowError("the stage log is not a list of stages"))?,
                 None => Vec::new(),
+            },
+            script: match (&c.script_line, &c.script_log) {
+                (None, None) => None,
+                (Some(line), Some(log)) => Some(ScriptOutput {
+                    line: line.clone(),
+                    log: log.clone(),
+                }),
+                _ => return Err(RowError("a script's line and log are not both there")),
             },
         })),
         _ => Err(RowError("a report is only partly there")),
@@ -534,6 +568,10 @@ fn write_report(columns: &mut JobColumns, report: &Report) -> Result<(), Unrepre
     columns.postproc_secs = Some(signed(report.postproc_secs, "postproc_secs")?);
     columns.bytes_fetched = Some(signed(report.bytes_fetched, "bytes_fetched")?);
     columns.stage_log = Some(json(&report.stage_log, "the stage log")?);
+    if let Some(script) = &report.script {
+        columns.script_line = Some(script.line.clone());
+        columns.script_log = Some(script.log.clone());
+    }
     Ok(())
 }
 

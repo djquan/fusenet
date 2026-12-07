@@ -72,6 +72,9 @@ job_test() (
         echo "ci-local: no CPUID faulting here; tests see every SIMD tier this CPU has" >&2
     fi
     export CARGO_TARGET_DIR="$dir/target" TMPDIR="$dir/tmp"
+    # The UI's browser tests need Chrome and Node 22, as the runner has; here they are required
+    # too, so a machine without them says so and does not pass without having looked at a page.
+    export FUSENET_REQUIRE_BROWSER=1
     build_tests
     if [ "$(target_gib)" -gt "$TEST_BUILD_BUDGET_GIB" ]; then
         # The directory outlives a run, and holds what older builds left. A runner starts empty.

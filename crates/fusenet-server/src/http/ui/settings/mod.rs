@@ -1,0 +1,322 @@
+//! The Settings pages: News servers, Categories, Downloads, Apps and Security.
+//!
+//! ```text
+//!   GET  /settings/{servers,categories,downloads,apps,security} ──► Frame (tabs, notices) + the page
+//!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
+//!                                                       │                      │
+//!                                  the page again, 422, with each message ◄────┘ refused
+//!                                  303 to the page, `?saved=1#anchor`           written, live
+//! ```
+//!
+//! Every form posts as a plain form (with htmx, a few buttons take the answer in place), so the
+//! pages work without a script. Each edit is made on the config writer's thread against the file
+//! as it is then, keeping comments, and validated by `Settings::parse` before it is written; what
+//! the file refuses is shown on the field it is about. A secret is never printed: a password is
+//! the mask, and a secret that lives in the environment or a file is not the form's to change.
+
+mod apps;
+mod categories;
+mod downloads;
+mod form;
+mod security;
+mod servers;
+
+use axum::body::Body;
+use axum::http::{HeaderValue, Response, StatusCode, header};
+
+use super::pages::SETTINGS;
+use super::{Chrome, Visit};
+use crate::http::ctx::{Ctx, Entry};
+use crate::http::reply;
+
+/// Which page of Settings a path is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    Servers,
+    Categories,
+    Downloads,
+    Apps,
+    Security,
+}
+
+impl Which {
+    pub const ALL: [Self; 5] = [
+        Self::Servers,
+        Self::Categories,
+        Self::Downloads,
+        Self::Apps,
+        Self::Security,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Servers => "servers",
+            Self::Categories => "categories",
+            Self::Downloads => "downloads",
+            Self::Apps => "apps",
+            Self::Security => "security",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|which| which.name() == name)
+    }
+}
+
+/// What a button of a Settings page asks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Servers(servers::Action),
+    Categories(categories::Action),
+    Downloads,
+    Apps(apps::Action),
+    Security(security::Action),
+    /// Read the settings file again, and go back to the page named.
+    Reload(&'static str),
+}
+
+/// The action a path under `/settings/` names, if it names one.
+pub fn parse(path: &str) -> Option<Action> {
+    let rest = path.strip_prefix("/settings/")?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
+        ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
+        ["downloads", "save"] => Some(Action::Downloads),
+        ["apps", rest @ ..] => apps::parse(rest).map(Action::Apps),
+        ["security", rest @ ..] => security::parse(rest).map(Action::Security),
+        ["reload"] => Some(Action::Reload("servers")),
+        ["reload", name] => Which::named(name).map(|which| Action::Reload(which.name())),
+        _ => None,
+    }
+}
+
+/// Who is posting, for the one thing a Settings page does to a visitor: after the password or a
+/// key changes, every session has ended, and the visitor who changed it is given a new one.
+#[derive(Debug, Clone)]
+pub struct Who {
+    entry: Entry,
+    cookie_path: String,
+    secure: bool,
+    /// The client's address, which the limit on wrong passwords counts.
+    ip: std::net::IpAddr,
+}
+
+impl Who {
+    pub fn of(ctx: &Ctx, entry: &Entry) -> Self {
+        Self {
+            entry: entry.clone(),
+            cookie_path: ctx.cookie_path().to_owned(),
+            secure: ctx.secure(),
+            ip: ctx.client.ip,
+        }
+    }
+}
+
+/// One link of the row of sub-pages under a section's title.
+#[derive(Debug, Clone)]
+pub struct Tab {
+    pub label: String,
+    pub href: String,
+    pub current: bool,
+}
+
+/// The links of a section's sub-pages, `current` marked.
+pub fn tabs(base: &str, section: &str, table: &[(&str, &str)], current: &str) -> Vec<Tab> {
+    table
+        .iter()
+        .map(|(name, _)| {
+            let mut label = (*name).to_owned();
+            if let Some(first) = label.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            Tab {
+                label,
+                href: format!("{base}/{section}/{name}"),
+                current: *name == current,
+            }
+        })
+        .collect()
+}
+
+/// What every Settings page shows above its own part: the sub-pages, and what the server has to
+/// say about its settings.
+#[derive(Debug, Clone)]
+pub struct Frame {
+    pub tabs: Vec<Tab>,
+    pub notices: Notices,
+    /// Where **Reload config** goes back to.
+    pub reload: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Notices {
+    /// A save just went through.
+    pub saved: bool,
+    /// The file says something the running process has not taken up.
+    pub restart_pending: bool,
+    /// Why the engine cannot use what the file says, if that is why.
+    pub engine_error: String,
+    /// `config.toml` was changed by someone else since fusenet read it.
+    pub file_changed: bool,
+}
+
+impl Notices {
+    pub async fn of(visit: &Visit) -> Self {
+        let live = visit.app.live();
+        Self {
+            saved: visit.params.has("saved"),
+            restart_pending: live.restart_pending(),
+            engine_error: live.engine_error().unwrap_or_default(),
+            file_changed: visit.app.writer().changed_on_disk().await,
+        }
+    }
+}
+
+impl Frame {
+    pub async fn of(visit: &Visit, page: &str) -> Self {
+        Self {
+            tabs: tabs(&visit.base, "settings", &SETTINGS, page),
+            notices: Notices::of(visit).await,
+            reload: format!("{}/settings/reload/{page}", visit.base),
+        }
+    }
+}
+
+pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    match which {
+        Which::Servers => servers::page(visit, chrome).await,
+        Which::Categories => categories::page(visit, chrome).await,
+        Which::Downloads => downloads::page(visit, chrome).await,
+        Which::Apps => apps::page(visit, chrome).await,
+        Which::Security => security::page(visit, chrome).await,
+    }
+}
+
+pub async fn run(
+    visit: &Visit,
+    chrome: &Chrome,
+    who: &Who,
+    action: Action,
+    fields: &[(String, String)],
+) -> Response<Body> {
+    match action {
+        Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
+        Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
+        Action::Downloads => downloads::run(visit, chrome, fields).await,
+        Action::Apps(action) => apps::run(visit, chrome, who, action, fields).await,
+        Action::Security(action) => security::run(visit, chrome, who, action, fields).await,
+        Action::Reload(back) => reload(visit, back).await,
+    }
+}
+
+/// **Reload config**: both files are read again, and the page goes on from what they say now.
+async fn reload(visit: &Visit, back: &str) -> Response<Body> {
+    match visit.app.writer().reload().await {
+        Ok(()) => {
+            tracing::info!("the settings were reloaded from the settings page");
+            go(visit, &format!("/settings/{back}"))
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
+            plain(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("The settings file could not be read, so the old settings stay: {error}"),
+            )
+        }
+    }
+}
+
+/// Where a button goes on after it worked. A request htmx sent is told to go there, because a
+/// redirect would be followed and the page swapped into the one that asked.
+///
+/// The address htmx is sent to has no `#part`: a page that is already at the same address with
+/// another part would only scroll, and not show what changed.
+pub(super) fn go(visit: &Visit, to: &str) -> Response<Body> {
+    let to = visit.at(to);
+    if visit.htmx {
+        let to = to.split('#').next().unwrap_or(&to);
+        let mut response = reply::empty(StatusCode::OK);
+        if let Ok(location) = HeaderValue::from_str(to) {
+            response.headers_mut().insert("hx-redirect", location);
+        }
+        return response;
+    }
+    reply::redirect(&to)
+}
+
+/// [`go`] to a page of Settings with the note that a save went through, at the part that changed.
+pub(super) fn saved_at(visit: &Visit, page: &str, anchor: &str) -> Response<Body> {
+    go(visit, &format!("{page}?saved=1#{anchor}"))
+}
+
+/// Text for the page's script to show, which prints it with `textContent`.
+pub(super) fn plain(status: StatusCode, text: String) -> Response<Body> {
+    let mut response = Response::new(Body::from(text));
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_path_of_a_settings_button_names_its_action_and_the_rest_name_none() {
+        assert_eq!(
+            parse("/settings/servers/new/save"),
+            Some(Action::Servers(servers::Action::Save(servers::Target::New)))
+        );
+        assert_eq!(parse("/settings/downloads/save"), Some(Action::Downloads));
+        assert_eq!(
+            parse("/settings/apps/new/connect"),
+            Some(Action::Apps(apps::Action::Connect))
+        );
+        assert_eq!(parse("/settings/reload/apps"), Some(Action::Reload("apps")));
+        assert_eq!(parse("/settings/reload"), Some(Action::Reload("servers")));
+        assert_eq!(
+            parse("/settings/reload/security"),
+            Some(Action::Reload("security"))
+        );
+        for path in [
+            "/settings",
+            "/settings/",
+            "/settings/servers",
+            "/settings/servers/",
+            "/settings/downloads",
+            "/settings/downloads/save/x",
+            "/settings/reload/nothing",
+            "/settings/reload/import",
+            "/settings/nothing/save",
+            "/queue/pause",
+        ] {
+            assert_eq!(parse(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_found_by_the_name_the_tab_row_gives() {
+        for which in Which::ALL {
+            assert_eq!(Which::named(which.name()), Some(which));
+        }
+        assert_eq!(Which::named("import"), None);
+    }
+
+    #[test]
+    fn the_tabs_name_every_sub_page_and_mark_the_current_one() {
+        let row = tabs("/base", "settings", &SETTINGS, "security");
+        assert_eq!(row.len(), SETTINGS.len());
+        assert_eq!(row[0].label, "Servers");
+        assert_eq!(row[0].href, "/base/settings/servers");
+        let current: Vec<&str> = row
+            .iter()
+            .filter(|tab| tab.current)
+            .map(|tab| tab.label.as_str())
+            .collect();
+        assert_eq!(current, ["Security"]);
+    }
+}

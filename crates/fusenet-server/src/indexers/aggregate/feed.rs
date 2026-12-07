@@ -79,7 +79,7 @@ impl Indexers {
             .iter()
             .map(|entry| Item {
                 download_url: self.link(links, entry.indexer, entry.release, &entry.item.title),
-                ..entry.item.clone()
+                ..Item::clone(&entry.item)
             })
             .collect();
         write_feed(&Feed {

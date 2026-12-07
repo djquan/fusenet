@@ -75,16 +75,13 @@ fn change(
 ) -> Result<Changed, AdminError> {
     let path = env.config_path(flag)?;
     let (mut file, created) = open_or_create(env, &path, None)?;
-    let listen = recorded_listen(file.data_dir())
-        .or(file.settings().web.listen)
-        .unwrap_or(DEFAULT_LISTEN);
     // The key the running server knows now: the one that opens the reload, even when the change
     // is to that very key.
     let current = file.web_secret(WebSecret::ApiKey)?;
     let homes = file.store_secrets(vec![(which, value()?)])?;
     let home = homes.first().map_or(SecretHome::Config, |(_, home)| *home);
     let reloaded = match current {
-        Some(key) => reload(&file, listen, key.expose()),
+        Some(key) => reload_running(&file, key.expose()),
         None => Ok(Reloaded::NotRunning),
     };
     Ok(Changed {
@@ -107,9 +104,13 @@ fn pinned_certificate(file: &ConfigFile) -> Result<Option<CertificateDer<'static
     })
 }
 
-/// Asks the server that runs on `file`'s settings to read them again. One that speaks HTTPS is
-/// trusted if it presents the certificate the file names.
-fn reload(file: &ConfigFile, listen: SocketAddr, key: &str) -> Result<Reloaded, String> {
+/// Asks the server that runs on `file`'s settings, if there is one, to read them again. `key` is
+/// the full key that server knows now, which may not be the one `file` holds. One that speaks
+/// HTTPS is trusted if it presents the certificate the file names.
+pub fn reload_running(file: &ConfigFile, key: &str) -> Result<Reloaded, String> {
+    let listen = recorded_listen(file.data_dir())
+        .or(file.settings().web.listen)
+        .unwrap_or(DEFAULT_LISTEN);
     let pin = pinned_certificate(file)?;
     let url_base = file.settings().web.url_base.as_str();
     ask_to_reload(listen, url_base, key, pin.as_ref()).map_err(|error| error.to_string())
@@ -140,13 +141,28 @@ pub fn health(env: &Env, flag: Option<&Path>) -> Result<Health, AdminError> {
     Ok(Health { listen, status })
 }
 
+/// Why `new` cannot be the UI password, if it cannot.
+pub fn check_password(new: &str) -> Result<(), String> {
+    password::check_new(new)
+}
+
+/// The hash to store for the UI password `new`, which is slow to make.
+pub fn hash_password(new: &str) -> Result<String, String> {
+    password::hash(new).map_err(|error| format!("cannot hash the password: {error}"))
+}
+
+/// Whether `stored` is the hash of `plain`, which is slow to find out.
+pub fn password_matches(plain: &str, stored: &str) -> bool {
+    password::verify(plain, stored)
+}
+
 /// Sets the UI password to `new`.
 pub fn set_password(env: &Env, flag: Option<&Path>, new: &str) -> Result<Changed, AdminError> {
-    password::check_new(new).map_err(AdminError::Password)?;
+    check_password(new).map_err(AdminError::Password)?;
     change(env, flag, WebSecret::PasswordHash, || {
-        password::hash(new)
+        hash_password(new)
             .map(Secret::new)
-            .map_err(|error| AdminError::Other(format!("cannot hash the password: {error}")))
+            .map_err(AdminError::Other)
     })
 }
 
@@ -162,7 +178,8 @@ pub enum Key {
 }
 
 impl Key {
-    fn secret(self) -> WebSecret {
+    /// The `[web]` secret this key is.
+    pub fn secret(self) -> WebSecret {
         match self {
             Self::Api => WebSecret::ApiKey,
             Self::Nzb => WebSecret::NzbKey,

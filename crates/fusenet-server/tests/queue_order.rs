@@ -26,6 +26,7 @@ fn job(n: u32, name: &str, priority: Priority, bytes_total: u64, bytes_done: u64
         paused: false,
         position: i64::from(n),
         pp: Pp::UnpackDelete,
+        script: None,
         passwords: Vec::new(),
         source: Source::Upload {
             file_name: format!("{name}.nzb"),

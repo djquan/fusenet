@@ -354,6 +354,34 @@ mod comparator {
     }
 
     #[test]
+    fn an_element_that_is_empty_in_the_recording_says_nothing_of_its_children() {
+        let e = xml("<r><slots></slots><ids><item>a</item></ids></r>");
+        assert!(
+            compare(
+                &e,
+                &xml("<r><slots><slot><n>1</n></slot></slots><ids><item/></ids></r>"),
+                Mode::Exact
+            )
+            .is_empty(),
+            "a queue that was empty when it was recorded may have jobs"
+        );
+        assert_eq!(
+            differs(
+                &e,
+                &xml("<r><slots></slots><ids><item/><other/></ids></r>"),
+                Mode::Exact
+            ),
+            vec![Problem::XmlName],
+            "what the recording has in it is held to it"
+        );
+        assert_eq!(
+            differs(&e, &xml("<r><slots/><ids/></r>"), Mode::Exact),
+            vec![Problem::MissingKey],
+            "and an element that has children in the recording has them"
+        );
+    }
+
+    #[test]
     fn text_bodies_compare_exactly_but_not_their_edges() {
         let t = |b: &str| Response {
             status: 403,

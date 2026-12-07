@@ -8,7 +8,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 
 | Item | Role |
 | --- | --- |
-| `Engine::new(Config)` | Checks the config and starts the engine. It runs one job at a time and queues the rest, so it never opens more connections than a server allows. Clones share one engine |
+| `Engine::new(Config)` | Checks the config and starts the engine. It downloads one job at a time and post-processes one at a time, so the next job downloads while the last is verified, repaired and unpacked, and it never opens more connections than a server allows. Clones share one engine |
 | `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
 | `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, `suspend()`, `files()`, and `wait()` for the `JobReport` or a `JobError` |
 | `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()`, `cancel()`, `suspend()` and `files()`, so one task can `wait()` while another controls the job |
@@ -24,7 +24,7 @@ It does not read config files, print anything, or decide exit codes. Those belon
 | `Engine::check_article(message_id)` | Logs in to each server and fetches one body, which it discards, so it also sees a server that lets a client in and then cannot deliver. It opens connections of its own and leaves running jobs alone |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
 | `JobOptions`, `PostProcess` | Output directory, the passwords to try in order, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |
-| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends. `Progress` also says whether the job is in its first download (`first_pass`) and how many bytes each server sent in this run and how many articles it answered, intact or missing (`server_bytes`, `server_articles`) |
+| `JobEvent`, `Progress`, `JobReport`, `JobError` | What a job says while it runs and when it ends. `Progress` also says whether the job is in its first download (`first_pass`), whether its download is over and it waits for the post gate (`waiting_to_post`), and how many bytes each server sent in this run and how many articles it answered, intact or missing (`server_bytes`, `server_articles`) |
 
 `fusenet::nzb` re-exports [`fusenet-nzb`](../fusenet-nzb/README.md). Run `cargo doc -p fusenet --open` for the full API.
 
@@ -56,9 +56,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 A job's files live in `<work_dir>/<job id>/` until they are finished, and only then move to `<output_dir>/<job name>/`. Connections decode each article straight off the socket into one 256 KiB chunk per connection, and writer threads write the chunks to their files (`src/buffers.rs`, `src/writer.rs`). Each PAR2 slice is hashed as soon as the download has written all of it (`src/hashing.rs`), so verification does not read the files again. An append-only journal records each segment after its bytes are written (`src/journal.rs`), and a rerun replays it to resume. PAR2 repair and RAR extraction run on a thread pool with one thread per physical core (`src/engine.rs`).
 
+Jobs pass two gates. The download gate (`src/gate.rs`) lets one job download at a time; a job closes its connections and leaves it when its download is done, and then waits for the post gate, which lets one job verify, repair, unpack and publish at a time. A job whose post-processing needs PAR2 recovery volumes asks the download gate for a recovery turn: the job that downloads yields (it hands out no more articles, lets the ones in flight finish, closes its connections and shows `Queued`), the recovery fetch borrows the slot, and the slot goes back when the volumes are in. A user's resume never reopens a yielded job's connections; only the gate does. A job with nothing left to fetch, which an earlier run downloaded, skips the download gate. Each job keeps the disk room it was measured against at submit, on the filesystems that room is on, less what it has downloaded and unpacked, until it ends, and the next job is measured against the free space less those promises (`src/space.rs`). A refusal (`SubmitError::DiskFull`) names the job's own need and the promises apart, and `Engine::promised_at` reads the promises again, so a caller that holds the job back knows when it would fit. The TLA+ model of the gates, checked with TLC, is in [`docs/web-server/models/gate/`](../../docs/web-server/models/gate/README.md).
+
 ## Tests
 
-- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause, cancel and suspend (`control.rs`, `hardening.rs`, and `suspend_leak.rs`, which counts descriptors, threads and tasks in a process of its own), what a job leaves in the work directory and discarding it (`leftovers.rs`), whether a server delivers an article (`article_check.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
+- `tests/` runs the engine against `fusenet-testserver` over real TCP and TLS: downloads, failover, resume, rate limits, pipelining, direct unpack, post-processing, pause, cancel and suspend (`control.rs`, `hardening.rs`, and `suspend_leak.rs`, which counts descriptors, threads and tasks in a process of its own), the next job downloading while the last post-processes and yielding to its recovery fetch (`overlap.rs`), what a job leaves in the work directory and discarding it (`leftovers.rs`), whether a server delivers an article (`article_check.rs`), failing servers (`resilience.rs`) and full disks (`space.rs`). `tests/matrix.rs` runs every fault the test server has against one server, against a primary with a clean backup, and with pipelining.
 - `tests/crash.rs` runs a job in a child process that dies at a named point: the `crash-points` feature aborts the process where `FUSENET_CRASH_AT` says (`mid_post`, `mid_publish`), and `FUSENET_TEST_TUNING=quick` gives the engine `Tuning::quick()`. It runs with `cargo test -p fusenet --features crash-points --test crash`.
 - Unit tests sit beside the code, `src/postprocess/tests/` among them.
 - `benches/download.rs` times whole downloads from an in-process test server.
@@ -68,6 +70,6 @@ A job's files live in `<work_dir>/<job id>/` until they are finished, and only t
 
 - A file name from an article header can be `../../.ssh/keys`. Outside names become path components only in `src/names.rs`: a name from an article that is not exactly one safe path component is refused and replaced by a generated name, and a job name has its separators replaced.
 - A decoded article larger than 16 MiB is refused (`MAX_ARTICLE` in `src/buffers.rs`), and its memory does not grow with its size: it passes through the connection's one chunk.
-- A job is refused before it starts when the disk that holds the work directory lacks the room it needs.
+- A job is refused before it starts when the disk that holds the work directory lacks the room it needs beside what the engine's other jobs still have to write.
 - RAR dictionaries are capped (`Config::dictionary_cap`), so an archive cannot make the engine allocate what it likes.
 - The journal is written but not synced to the disk. A power loss can lose more of it than a `kill -9`, and the rerun then fetches what it cannot find.

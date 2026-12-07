@@ -524,12 +524,18 @@ async fn the_login_sets_a_strict_cookie_and_logout_ends_the_session() {
         &serve.send(&Req::get("/").cookie("junk")).await,
         "/login"
     ));
-    // Logout ends it and takes the cookie away.
+    // Logout needs the page's own token, and then ends the session and takes the cookie away.
+    let token = {
+        let page = home.text();
+        let at = page.find("name=\"csrf\" value=\"").unwrap() + "name=\"csrf\" value=\"".len();
+        page[at..at + 64].to_owned()
+    };
     let out = serve
         .send(
             &Req::post("/logout")
                 .cookie(&session)
-                .header("Origin", &format!("http://{}", serve.addr)),
+                .header("Origin", &format!("http://{}", serve.addr))
+                .form(&[("csrf", &token)]),
         )
         .await;
     assert!(is_redirect_to(&out, "/login"));

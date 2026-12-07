@@ -21,6 +21,7 @@ fusenet-rar = { path = "crates/fusenet-rar", version = "0.1.0" }
 fusenet-testserver = { path = "crates/fusenet-testserver" }
 fusenet-config = { path = "crates/fusenet-config", version = "0.1.0" }
 fusenet-server = { path = "crates/fusenet-server", version = "0.1.0" }
+fusenet-import = { path = "crates/fusenet-import", version = "0.1.0" }
 aes = { version = "0.9.4", default-features = false }
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 askama = { version = "0.16.1", default-features = false, features = ["derive", "std"] }
@@ -58,6 +59,7 @@ toml = { version = "1.1.8", default-features = false, features = ["std", "parse"
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse", "display"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "fmt", "ansi"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
@@ -82,3 +84,10 @@ debug = false
 
 [profile.dev.package.fusenet-rar]
 opt-level = 2
+
+# One codegen unit and whole-program LTO: the stripped binary is 17.0 MB, not 21.6 MB, and the
+# server's resident code pages shrink with it (idle `fusenet serve` 14.3 MB, not 16.8 MB). The
+# release build takes about a minute longer. docs/benchmarks.md has the measurements.
+[profile.release]
+lto = "fat"
+codegen-units = 1

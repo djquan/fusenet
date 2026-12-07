@@ -11,9 +11,14 @@ Group=fusenet
 ExecStart=/usr/local/bin/fusenet serve --config /var/lib/fusenet/config.toml
 # SIGHUP reads the config file again, as `fusenet auth` asks a running server to.
 ExecReload=/bin/kill -HUP $MAINPID
+# The SABnzbd API's `restart` exits 75 and `shutdown` exits 0, and the server never starts itself:
+# on-failure starts it again after the first and leaves it down after the second. Do not add 75 to
+# SuccessExitStatus or RestartPreventExitStatus, which would make `restart` a shutdown. A stop that
+# systemd asks for (systemctl stop) is not restarted.
 Restart=on-failure
 RestartSec=5
-# A stop is graceful (the engine gets 8 s, the followers 5 s more), so 30 s is more than it needs.
+# A stop is graceful (requests in flight 3 s, the engine 8 s, the followers 5 s more), so 30 s is
+# more than it needs. A kill after TimeoutStopSec is a crash, which the next start recovers from.
 TimeoutStopSec=30
 
 # /var/lib/fusenet, made on first start, owned by the user above and mode 0700. It holds the
@@ -23,6 +28,11 @@ StateDirectory=fusenet
 StateDirectoryMode=0700
 # fusenet serve keeps up to 256 connections and a job's articles open, and warns below 4096.
 LimitNOFILE=65536
+# glibc's malloc: one arena, and a fixed trim threshold, which also keeps blocks of
+# 128 KiB and more in their own mappings, so memory a burst of adds or searches used goes back to
+# the system (packaging/README.md, "Memory"). The Dockerfile says the same.
+Environment=MALLOC_ARENA_MAX=1
+Environment=MALLOC_TRIM_THRESHOLD_=131072
 
 # Hardening that leaves the server whole. MemoryDenyWriteExecute and a narrower SystemCallFilter
 # are left off because post-processing scripts (M11) run as children of the server and inherit them.

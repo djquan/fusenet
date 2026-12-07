@@ -43,12 +43,12 @@ fn is_active(row: &JobRow) -> bool {
     )
 }
 
-fn in_server_step(row: &JobRow) -> bool {
+pub(super) fn in_server_step(row: &JobRow) -> bool {
     matches!(
         row.phase,
         Phase::Queued {
             state: QueueState::Active {
-                post: Some(PostStep::Moving(_) | PostStep::Running(_))
+                post: Some(PostStep::Moving(_) | PostStep::Running { .. })
             },
             ..
         }
@@ -120,12 +120,15 @@ impl Actor {
     }
 
     /// Whether the engine is verifying, repairing or unpacking the row, which history lists.
-    fn after_download(&self, row: &JobRow) -> bool {
+    pub(super) fn after_download(&self, row: &JobRow) -> bool {
         is_active(row)
             && self.board.view().job(&row.nzo_id).is_some_and(|job| {
                 matches!(
                     job.stage,
-                    LiveStage::Verifying | LiveStage::Repairing | LiveStage::Extracting
+                    LiveStage::Waiting
+                        | LiveStage::Verifying
+                        | LiveStage::Repairing
+                        | LiveStage::Extracting
                 )
             })
     }
@@ -187,16 +190,11 @@ impl Actor {
 
     /// Stops whatever runs the active row in this process and waits for it to end.
     async fn take_down(&mut self, nzo: &NzoId) -> Result<Down, StoreError> {
-        if let Some(probe) = self.probe.take_if(
-            |probe| matches!(&probe.why, super::Why::Judge { nzo: judged, .. } if judged == nzo),
-        ) {
-            probe.task.abort();
+        if self.questions.forget(nzo) {
+            self.ask_next();
             return Ok(Down::Idle);
         }
-        if self.run.as_ref().is_none_or(|run| run.nzo() != nzo) {
-            return Ok(Down::Idle);
-        }
-        let Some(run) = self.run.take() else {
+        let Some(run) = self.take_run(nzo, false) else {
             return Ok(Down::Idle);
         };
         self.board.end(nzo);
@@ -259,7 +257,7 @@ impl Actor {
 
     /// Does what removing the job leaves to do on the disk. A failure is logged and goes no
     /// further: the row is gone, and a folder nothing points at is the safe way to be wrong.
-    async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
+    pub(super) async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
         let complete_dir = (self.rules)().complete_dir;
         let shared = Shared {
             target: removed.target_shared,

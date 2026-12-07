@@ -72,7 +72,7 @@ fn in_server_step(row: &JobRow) -> bool {
         row.phase,
         Phase::Queued {
             state: QueueState::Active {
-                post: Some(PostStep::Moving(_) | PostStep::Running(_))
+                post: Some(PostStep::Moving(_) | PostStep::Running { .. })
             },
             ..
         }
@@ -82,8 +82,7 @@ fn in_server_step(row: &JobRow) -> bool {
 /// HP2's power-loss rule. The engine's journal may vouch for segments whose bytes never reached the
 /// disk, so a resumed job could trust zeros: every unfinished job loses its work directory and its
 /// progress, and a failed job that a retry could resume is marked so its retry discards first. A
-/// job in its server step is left alone: the engine finished it and its files were synced before
-/// the step was stored.
+/// job in its server step is left alone, as a completed one is: the engine finished it.
 pub(super) async fn power_loss(store: &Store, engine: &Engine) -> Result<(), StoreError> {
     let rows = store
         .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])

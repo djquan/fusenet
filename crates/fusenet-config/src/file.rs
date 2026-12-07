@@ -129,9 +129,20 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Whether `config.toml` is still what was read. It refuses with [`WriteError::Changed`] when
+    /// someone changed the file since, the refusal every edit would give, and writes nothing.
+    pub fn check_unchanged(&self) -> Result<(), WriteError> {
+        write::check_unchanged(&self.path, Some(&self.config.stamp))
+    }
+
     /// The path the file was opened by.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The text of the file as last read or written, comments and secrets in it.
+    pub fn text(&self) -> &str {
+        &self.config.text
     }
 
     /// The settings as last read or written. They are a snapshot: clone them to hand them on.
@@ -231,24 +242,30 @@ impl ConfigFile {
     /// then `<data_dir>/secrets.toml`. `None` if none of them has it, which for the three keys
     /// fusenet generates means it is time to generate one.
     pub fn web_secret(&self, which: WebSecret) -> Result<Option<Secret>, ConfigError> {
-        match self.settings.web.secret(which) {
-            Some(SecretSource::Inline(secret)) => return Ok(Some(secret.clone())),
-            Some(SecretSource::Env(name)) => {
-                if let Some(found) = self.env.var(name).filter(|found| !found.is_empty()) {
-                    return Ok(Some(Secret::new(found)));
-                }
-            }
-            Some(SecretSource::File(file)) => {
-                if let Some(found) = self
-                    .read_secret_file(which.key(), file)
-                    .map_err(|reason| self.invalid("[web]", reason))?
-                {
-                    return Ok(Some(found));
-                }
-            }
-            None => {}
+        if let Some(SecretSource::Inline(secret)) = self.settings.web.secret(which) {
+            return Ok(Some(secret.clone()));
+        }
+        if let Some(found) = self.given_by_source(which)? {
+            return Ok(Some(found));
         }
         Ok(self.secrets.get(&which).cloned())
+    }
+
+    /// What the environment variable or the file that a `[web]` secret names holds now, or `None`
+    /// when it names none, the variable is not set or is empty, or the file is missing or empty.
+    /// Neither `config.toml` nor `secrets.toml` is asked.
+    fn given_by_source(&self, which: WebSecret) -> Result<Option<Secret>, ConfigError> {
+        match self.settings.web.secret(which) {
+            Some(SecretSource::Env(name)) => Ok(self
+                .env
+                .var(name)
+                .filter(|found| !found.is_empty())
+                .map(Secret::new)),
+            Some(SecretSource::File(file)) => self
+                .read_secret_file(which.key(), file)
+                .map_err(|reason| self.invalid("[web]", reason)),
+            Some(SecretSource::Inline(_)) | None => Ok(None),
+        }
     }
 
     /// What the engine needs, from the enabled servers, `work_dir` and `rate_limit`. This reads
@@ -411,18 +428,16 @@ impl ConfigFile {
         Ok(homes)
     }
 
-    /// Where a new value for `which` goes, or why it cannot be changed.
+    /// Where a new value for `which` goes, or why it cannot be changed. A source is a reason to
+    /// refuse only when it gives a value: one that gives nothing leaves the key to `secrets.toml`,
+    /// whether it holds one already or not.
     fn route(&self, which: WebSecret) -> Result<Route, WriteError> {
         let key = which.key();
-        let given = || {
-            self.web_secret(which)
-                .map(|found| found.is_some())
-                .map_err(WriteError::Read)
-        };
+        let given = || self.given_by_source(which).map_err(WriteError::Read);
         Ok(match self.settings.web.secret(which) {
             Some(SecretSource::Inline(_)) => Route::Config,
             Some(SecretSource::Env(variable)) => {
-                if given()? {
+                if given()?.is_some() {
                     return Err(WriteError::FromEnv {
                         key,
                         variable: variable.clone(),
@@ -431,7 +446,7 @@ impl ConfigFile {
                 Route::SecretsFile
             }
             Some(SecretSource::File(file)) => {
-                if given()? {
+                if given()?.is_some() {
                     return Err(WriteError::FromFile {
                         key,
                         path: self.path_in_file(file).unwrap_or_else(|_| file.clone()),

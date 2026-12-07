@@ -134,8 +134,15 @@ impl Store {
             .await
     }
 
-    /// Active, in a server step, to completed. The caller synced the files, the folder and its
-    /// parent before it asked.
+    /// The `Moving` step to the job's script: committed before the script starts, so a restart
+    /// that finds it knows the script may have run.
+    pub async fn begin_running(&self, id: &NzoId, started: Timestamp) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, |row| row.begin_running(started)))
+            .await
+    }
+
+    /// Active, in a server step, to completed, once the caller has put the files in place.
     pub async fn complete(&self, id: &NzoId, done: Completion) -> Result<(), StoreError> {
         let id = id.clone();
         self.sql(move |conn| job::apply(conn, &id, |row| row.complete(done)))
@@ -228,6 +235,17 @@ impl Store {
     ) -> Result<Vec<Removed>, StoreError> {
         let ids = ids.to_vec();
         self.sql(move |conn| moves::delete_history(conn, &ids, how))
+            .await
+    }
+
+    /// The finished jobs among `ids`, archived or not, each as [`delete_history`](Self::delete_history)
+    /// would give it back, with every row left as it is. What a caller that only removes files
+    /// asks for.
+    pub async fn finished(&self, ids: &[NzoId]) -> Result<Vec<Removed>, StoreError> {
+        let ids = ids.to_vec();
+        self.inner
+            .readers
+            .read(move |conn| moves::finished(conn, &ids))
             .await
     }
 

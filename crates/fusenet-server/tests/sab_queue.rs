@@ -106,6 +106,7 @@ mod statuses {
             LiveStage::Downloading,
             LiveStage::Fetching,
             LiveStage::PausedInPlace,
+            LiveStage::Waiting,
             LiveStage::Verifying,
             LiveStage::Repairing,
             LiveStage::Extracting,
@@ -158,7 +159,7 @@ mod statuses {
                 }
             }
         }
-        assert_eq!(combinations, 1760);
+        assert_eq!(combinations, 1920);
     }
 
     fn base_n(row: &JobRow) -> u32 {
@@ -197,6 +198,7 @@ mod statuses {
             (LiveStage::Downloading, q(Status::Downloading)),
             (LiveStage::Fetching, q(Status::Fetching)),
             (LiveStage::PausedInPlace, q(Status::Paused)),
+            (LiveStage::Waiting, h(Status::Queued)),
             (LiveStage::Verifying, h(Status::Verifying)),
             (LiveStage::Repairing, h(Status::Repairing)),
             (LiveStage::Extracting, h(Status::Extracting)),

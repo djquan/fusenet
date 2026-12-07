@@ -154,44 +154,42 @@ The file lands in `/tmp/fusenet-try/out/demo/demo.bin`. `cargo run -p fusenet-te
 
 `fusenet serve` is one process with nothing else to run beside it. However you start it, the first start makes `config.toml` (mode 0600, in a directory of mode 0700) with its API keys, and prints a setup token on its output: in `docker logs`, in `journalctl -u fusenet`, or on the terminal. Open the address it prints, enter the token, set a password and add your news server. The engine starts when the server is saved, with no restart. [`packaging/README.md`](packaging/README.md) has the details of each way, and says what is tested.
 
+### Moving from SABnzbd and Prowlarr
+
+`fusenet import` brings what you set up in SABnzbd and Prowlarr into the config file, so Sonarr and Radarr go on working without being touched. Each command takes `--dry-run` (say what would be imported and what would not, and write nothing), `--replace` (use the imported value where the config has another) and `--config`:
+
+```sh
+fusenet import sabnzbd /path/to/sabnzbd.ini --dry-run
+fusenet import sabnzbd /path/to/sabnzbd.ini
+fusenet import prowlarr /path/to/prowlarr_backup_*.zip
+```
+
+- **SABnzbd** gives both its keys (`api_key` and `nzb_key`), the web password (hashed), the news servers (a password SABnzbd stored as `!!!encoded!!!` is decoded), the categories, the folders and the limits.
+- **Prowlarr** (the zip that System, Backup makes, or the folder it was unzipped into) gives the Newznab indexers with the numbers Prowlarr gave them, so the addresses your apps hold for them keep their meaning, its API key as a second full key, and the apps it syncs to, with the address they use for Prowlarr as the address they use for fusenet. Make `[web] listen` that address if you want fusenet to answer there.
+- What fusenet has no place for (RSS feeds, sorting, schedules, notifications, torrent indexers) is listed with the reason. A key or password is never printed.
+- A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
+
 ### Docker
 
 No image is published yet. Build it from a clone (the build takes a few minutes and needs no Rust on the host), then run it:
 
 ```sh
 docker build -t fusenet .
-docker run -d --name fusenet --restart unless-stopped \
+docker run -d --name fusenet --restart on-failure --stop-timeout 30 \
   -p 7272:7272 --ulimit nofile=65536:65536 \
   -v fusenet-config:/config -v /srv/downloads:/downloads \
   fusenet
 docker logs fusenet        # the setup token, once
 ```
 
-Or with Compose:
+Or with Compose, from a clone: `docker compose -f packaging/compose.yaml up -d --build`. [`packaging/compose.yaml`](packaging/compose.yaml) builds the same image and sets the restart policy, the stop timeout, the open-file limit, a `/config` volume and a bind mount for `/downloads` (`FUSENET_DOWNLOADS`, default `/srv/downloads`).
 
-```yaml
-services:
-  fusenet:
-    image: fusenet
-    restart: unless-stopped
-    ports: ["7272:7272"]
-    ulimits: { nofile: { soft: 65536, hard: 65536 } }
-    volumes:
-      - fusenet-config:/config
-      - /srv/downloads:/downloads
-volumes:
-  fusenet-config:
-```
-
-- The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`.
+- The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`. It sets `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072`, which keep the server's memory near its idle size after a burst of adds or searches ([packaging](packaging/README.md#memory)).
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
 - A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
 - `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
-- `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 8 s), leaves a job that was running to resume at the next start, and exits 0. Docker's default 10 s wait is enough.
-
-### Unraid
-
-[`packaging/unraid/fusenet.xml`](packaging/unraid/fusenet.xml) is a template for the Docker tab: copy it to `/boot/config/plugins/dockerMan/templates-user/` and use **Add Container**. It maps `/mnt/user/appdata/fusenet` to `/config` and `/mnt/user/downloads` to `/downloads`, and runs the container as `nobody:users` (`--user 99:100`) so the folders it makes belong to the user your other containers use, with the open-file limit raised. The template's image is `ghcr.io/djquan/fusenet:latest`, which nothing pushes yet: until it exists, `docker build -t fusenet .` on the server and set the **Repository** field to `fusenet`.
+- `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 16 s in the worst case, under a second when idle), leaves a job that was running to resume at the next start, and exits 0. `--stop-timeout 30` (`stop_grace_period: 30s`) keeps Docker's default 10 s from killing a slow stop.
+- `--restart on-failure` is what lets the SABnzbd API's `restart` work: it exits with code 75, and Docker starts the container again. `shutdown` exits 0 and stays down. With `unless-stopped` or `always`, every exit restarts, so `shutdown` does too.
 
 ### systemd
 
@@ -206,7 +204,7 @@ sudo systemctl enable --now fusenet
 journalctl -u fusenet | grep -A1 'first run'      # the address and the setup token
 ```
 
-The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536` and `ProtectSystem=strict`. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again.
+The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536`, `ProtectSystem=strict` and the image's two malloc variables. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
 
 ### Behind a reverse proxy
 
@@ -272,6 +270,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 | [`fusenet-cli`](crates/fusenet-cli/README.md) | The `fusenet` command |
 | [`fusenet-server`](crates/fusenet-server/README.md) | `fusenet serve`: the SABnzbd and Prowlarr APIs, the queue, the indexer client. Not published |
 | [`fusenet-config`](crates/fusenet-config/README.md) | The settings file that `download` and `serve` share |
+| [`fusenet-import`](crates/fusenet-import/README.md) | `fusenet import`: a SABnzbd `sabnzbd.ini` or a Prowlarr backup into the settings file. Not published |
 | [`fusenet-newznab`](crates/fusenet-newznab/README.md) | Newznab requests, capabilities and feeds as values, with no IO |
 | [`fusenet-nzb`](crates/fusenet-nzb/README.md) | NZB parser |
 | [`fusenet-nntp`](crates/fusenet-nntp/README.md) | Async NNTP client |
@@ -287,7 +286,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 - [`AGENTS.md`](AGENTS.md): how to work in this repository (layout, rules, tests, commits).
 - [`docs/benchmarks.md`](docs/benchmarks.md): benchmark method and results.
 - [`docs/web-server/plan.md`](docs/web-server/plan.md): the plan for `fusenet serve`.
-- [`packaging/README.md`](packaging/README.md): the Docker image, the Unraid template, the systemd unit, and the test that runs the image.
+- [`packaging/README.md`](packaging/README.md): the Docker image, the Compose file, the systemd unit, and the test that runs the image.
 - [`fixtures/README.md`](fixtures/README.md): where every test fixture comes from.
 - [`fuzz/README.md`](fuzz/README.md): the fuzz targets.
 

@@ -42,13 +42,20 @@ Each tool is found in one place (`tool()` in `bench/run.py`): the environment va
 
 The sections run in this order. Before each one the suite waits until the one-minute load average is under 1.0 (`--max-load`), for at most 15 minutes (`--settle-timeout`), and records the load, the CPU governor, EPP, boost, power profile, platform profile, highest frequency, AC, charger watts and battery state it started with. Every measured run checks that boost, platform profile and highest frequency are still what the section started with, and the section stops if not.
 
-1. **Preflight.** Builds the release `fusenet` and the test server, compiles the criterion benches, and records the machine (CPU, cores, memory, disk, kernel), the commit and whether the tree is dirty, rustc, and every tool's path and version.
-2. **criterion.** `cargo bench` of the workspace's `[[bench]]` targets (yEnc decode, NNTP body, PAR2 GF, verify and repair, RAR 5.0 unpack, the engine's download). Each benchmark's median and 95% confidence interval come from criterion's own `estimates.json`.
-3. **pipeline.** One connection, 150 articles, round trips of 0, 20 and 100 ms, `pipeline_depth` 1 to 16, 5 rounds.
-4. **cpu.** A 6 GB synthetic post at `--rate 115MB/s`, 1, 20 and 50 connections, 5 rounds interleaved: CPU seconds per GB at about 1 Gbps.
-5. **memory.** 5 GB and 50 GB synthetic posts at 50 connections, unthrottled, 5 rounds: peak RSS, and the level over the second half of the run.
-6. **posts.** Builds the RAR and PAR2 posts of the comparison into `--data`, only when they are absent or their recipe or the rar and par2 versions changed (`data/manifest.json` records what each was built from).
-7. **compare.** Every scenario against every installed downloader, 20 connections, one discarded warmup round in which each downloader runs once (the first also fills the server's cache), then 5 rounds that rotate which downloader goes first. Every output file is checked by SHA-256, and the articles the server was asked for are counted. A downloader whose warmup run fails is left out of that scenario, with the reason in the results.
+1. **Preflight.** Builds the release `fusenet`, the test server and the fake indexer (`serve-indexer`), compiles the criterion benches, and records the machine (CPU, cores, memory, disk, kernel), the commit and whether the tree is dirty, rustc, and every tool's path and version.
+2. **binary.** The stripped size of the `fusenet` built here and of `--binary-base` (default `ef15455`, main when the web server plan landed), built in a temporary worktree as `--base-rev` is.
+3. **criterion.** `cargo bench` of the workspace's `[[bench]]` targets (yEnc decode, NNTP body, PAR2 GF, verify and repair, RAR 5.0 unpack, the engine's download). Each benchmark's median and 95% confidence interval come from criterion's own `estimates.json`.
+4. **pipeline.** One connection, 150 articles, round trips of 0, 20 and 100 ms, `pipeline_depth` 1 to 16, 5 rounds.
+5. **cpu.** A 6 GB synthetic post at `--rate 115MB/s`, 1, 20 and 50 connections, 5 rounds interleaved: CPU seconds per GB at about 1 Gbps.
+6. **memory.** 5 GB and 50 GB synthetic posts at 50 connections, unthrottled, 5 rounds: peak RSS, and the level over the second half of the run.
+7. **posts.** Builds the RAR and PAR2 posts of the comparison into `--data`, only when they are absent or their recipe or the rar and par2 versions changed (`data/manifest.json` records what each was built from).
+8. **compare.** Every scenario against every installed downloader, 20 connections, one discarded warmup round in which each downloader runs once (the first also fills the server's cache), then 5 rounds that rotate which downloader goes first. Each run starts after an untimed `sync`, so the output the run before left in the page cache is not written back on this run's time. Every output file is checked by SHA-256, and the articles the server was asked for are counted. A downloader whose warmup run fails is left out of that scenario, with the reason in the results.
+9. **overlap.** The missing post queued twice at once (`--overlap-jobs`, default 2) through `fusenet serve`'s SABnzbd API: `addlocalfile` of NZBs that differ only in a comment, so each job downloads the whole post, then repairs and unpacks it. The server paces each session to `--overlap-slow` bytes a second (default 25 MB/s, so 20 sessions carry 500 MB/s and a download takes about as long as a repair). `fusenet-serve` and, with `--base-rev`, `fusenet-serve-base`, one discarded warmup round each, then 5 rounds that rotate which goes first. The wall time runs from the first add to the last job Completed, and every job's end is kept too; every job's output is checked by SHA-256. Since M13 the second job downloads while the first repairs; before, it waited for the first to end.
+10. **api.** `fusenet serve`'s SABnzbd and Newznab APIs under an app's load, in three parts:
+   - **poll**: fusenet serve, SABnzbd and NZBGet each hold 1,000 jobs waiting in a paused queue and 10,000 history rows, then take Sonarr's poll (`mode=queue&start=0&limit=0` and `mode=history&start=0&limit=60&cat=tv`; NZBGet's `listgroups` and `history`) every 50 ms, 1,000 polls or 120 s a round, on one kept-alive connection, 5 rounds rotating which goes first. The history is one real job of a 2 MB post copied in each program's own store while it is stopped (fusenet's `job` table, SABnzbd's `history1.db`); NZBGet has no store the harness can copy into, so its 9,999 are NZBs of one article added paused and deleted through its API, with `FlushQueue=no` and `DupeCheck=no` while it loads. Latency runs from sending a request to having read its whole answer; CPU is the program's process tree's over the polls less its idle rate over the 10 s before.
+   - **search**: one aggregate search at a time (`/api?t=tvsearch&cat=5000&q=...`) over five fake indexers of 100 releases each that answer 20, 40, 60, 80 and 100 ms late, 20 searches a round, each with a text no search before used (so neither cache answers it), timed beside the same search sent straight to the slowest indexer just before. Transient RSS is VmHWM after the search less VmRSS before it, with the peak reset (`clear_refs` 5) in between.
+   - **burst**: a season search: 20 searches at once over eight fake indexers whose pages are 316 KB (100 releases with 2 KB descriptions), answering 50 ms late, on a fresh server each round that has read the indexers' caps and nothing else. RSS is the peak during the burst less the RSS before it; the caches are read from `fusenet_indexer_cache_bytes` in `/metrics` after it.
+11. **serve-idle.** A fresh `fusenet serve` each round with five fake indexers, a news server and one client on the Queue page's live stream (`/native/v1/events`, by key): its CPU and RSS over 60 s alone, then over 60 s more with 1,000 jobs added (`addlocalfile`, 100 articles each) to a paused queue. 5 rounds.
 
 The scenarios, built with the resolved rar and par2:
 
@@ -60,6 +67,7 @@ The scenarios, built with the resolved rar and par2:
 How each downloader is set up, so each runs the way its users run it:
 
 - **fusenet**: `fusenet download --json`, a config with the one server and `connections = 20`; everything else default (pipelining off, verify, repair, unpack while downloading, the archives removed).
+- **fusenet-serve**: `fusenet serve` with a fresh config per run (the same server, `connections = 20`, the full key, `local_roots` holding the post's folder), driven exactly as SABnzbd is: `mode=addlocalfile`, then `mode=history&nzo_ids=` every 0.25 s until the job is Completed or Failed, then SIGTERM. Its wall time therefore holds the `Moving` step (the renames; since 2026-12-06 no sync, as the CLI does none) and up to 0.25 s of polling, as SABnzbd's and NZBGet's do. Every `fusenet serve` the bench starts, here and in api and serve-idle, runs with the glibc malloc variables the packages set (`MALLOC_ARENA_MAX` and `MALLOC_TRIM_THRESHOLD_`), read from the systemd unit, the Dockerfile, which must agree or the bench stops ([packaging](../packaging/README.md#memory)). CPU is the server's, less what it used before the add; peak RSS is GNU time's, as for the CLI. `fusenet-serve-base` is the same with the `--base-rev` build.
 - **SABnzbd**: a fresh `sabnzbd.ini` per run, server and folders set through its API, everything else its defaults except Direct Unpack. SABnzbd 4.5 ships with `direct_unpack = 0` and turns it on itself during its first job once a disk speed test passes 100 MB/s, so a user on an SSD runs with it on. A fresh ini per run would pay that disk test inside every timed job, so the harness sets `direct_unpack = 1` and `direct_unpack_tested = 1`. The results record `cache_limit`, `receive_threads` and the rest.
 - **NZBGet**: its shipped `nzbget.conf` template with the server, folders, control port and `UnrarCmd` changed. The results record `ArticleCache`, `DirectWrite`, `DirectUnpack` and the par settings.
 
@@ -81,6 +89,248 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - `--slow N` paces each server session to `N` bytes per second, so 20 connections carry 20 times that: the way the unpacking-while-downloading numbers in the history were taken.
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
+
+## Two and three queued posts after the M13 review's fixes (2026-12-06)
+
+`suite --only overlap --base-rev 8c7781a`, then `suite --only overlap --overlap-jobs 3 --base-rev 49cae86`, on `web-m13` at `57c28dc` (the harness's `--overlap-jobs` uncommitted then, which is in no binary). `8c7781a` is main before M13, which runs the jobs one after another; `49cae86` is `web-m13` before the review's fixes. Full results: `~/fusenet-bench/results/m13-review-overlap2.json` and `m13-review-overlap3.json` on fw13, with their `.log` files and `m13-review-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
+
+The scenario is the one below: the missing post queued two or three times at once through `addlocalfile`, each of 20 sessions paced to 25 MB/s, one warmup round a side, then 5 interleaved rounds that rotate which build goes first. Every job's output checked by SHA-256 in all 24 runs.
+
+**Conditions.** `powerprofilesctl launch -p performance` (governor and EPP performance); on AC, the battery at 55 to 56 %. The load was 2.2 to 6.3 before the measured runs, from other sessions' work on the machine; the builds were interleaved, so both met the same load.
+
+| | jobs | all done s | first done s | CPU s | peak RSS MB | runs | output |
+|---|---|---|---|---|---|---|---|
+| fusenet-serve (`57c28dc`) | 2 | **110.3** (109.1 to 112.1) | 66.7 (65.1 to 67.6) | 312 (308 to 318) | 37 (37 to 39) | 5 | ok |
+| fusenet-serve-base (main, `8c7781a`) | 2 | 130.0 (128.8 to 130.7) | 64.7 (64.4 to 65.6) | 317 (317 to 319) | 35 (35 to 36) | 5 | ok |
+| fusenet-serve (`57c28dc`) | 3 | **156.3** (156.0 to 156.8) | 67.2 (66.2 to 68.4) | 483 (481 to 490) | 39 (38 to 39) | 5 | ok |
+| fusenet-serve-base (before the fixes, `49cae86`) | 3 | 156.8 (156.8 to 156.9) | 66.9 (66.1 to 67.9) | 478 (462 to 484) | 38 (38 to 39) | 5 | ok |
+
+**Verdict: two queued posts still finish 19.7 s (15 %) sooner than serially, ranges apart, as before the fixes (110.6 s). With three, the third job downloads while the second post-processes: all three are done in 156.3 s, the same as before the fixes (0.5 s apart, ranges touching: no measurable difference).** Each job downloads for 45 s and post-processes for 16 to 21 s, so the overlapped schedule is 3 x 45 + 18 s and the steps between, 156 s; one after another it would be 3 x 65 s, about 195 s (inferred from the two-post serial run).
+
+- **What limits it:** the paced downloads, back to back. A post (16 to 21 s) is shorter than a download, so no job ever waits for the post gate here, and the bound of one waiting job never binds; the fixes are not meant to change this schedule, and they do not.
+- The same 29,406 (two posts) and 44,109 (three posts) articles were asked for in every run of both builds: nothing is fetched twice.
+
+## Two queued posts: post-processing overlaps the next download (M13, 2026-12-06)
+
+`suite --only posts overlap --base-rev 8c7781a` on `web-m13` at `330fae6` (the bench harness's overlap section uncommitted then, which is in no binary), against `fusenet-serve-base` built from main at `8c7781a`. Full results: `~/fusenet-bench/results/m13-overlap.json` on fw13, with `m13-overlap.log` and `m13-overlap-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
+
+The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone) queued twice at once through `addlocalfile`, each of 20 sessions paced to 25 MB/s, one warmup round a side, then 5 interleaved rounds that rotate which build goes first. Both jobs' output checked by SHA-256 in all 12 runs.
+
+**Conditions.** `powerprofilesctl launch -p performance` (governor and EPP performance, boost on, 5.16 GHz highest); the clocks held. On AC through the 60 W port, the battery between 55 and 60 %. The load did not settle under 1.0 in 900 s, because other sessions' test runs shared the machine: it was 3.3 to 5.8 before the measured runs. The builds were interleaved, so both met the same load.
+
+| | both done s | first done s | CPU s | peak RSS MB | runs | output |
+|---|---|---|---|---|---|---|
+| fusenet-serve (M13) | **110.6** (108.8 to 111.9) | 67.1 (65.3 to 68.4) | 320 (307 to 329) | 37 (37 to 38) | 5 | ok |
+| fusenet-serve-base (main) | 129.8 (127.9 to 130.0) | 64.9 (63.1 to 65.2) | 318 (315 to 327) | 35 (35 to 36) | 5 | ok |
+
+**Verdict: the two posts finish 19.2 s (15 %) sooner, ranges apart.** Each job downloads for 45 s and post-processes for 16 to 21 s (the history's `download_time` and `postproc_time`). Main runs the two one after the other: 2 x (45 + 18) s and the steps between, 130 s. With M13 the second job downloads while the first repairs and unpacks, so the first job's post-processing leaves the critical path: 45 + 45 + 18 s, 111 s. The saving is the first job's post-processing time, the most the overlap can save when a download lasts longer than a post (inferred from the stage times; with a post longer than the download it would be the download instead).
+
+- **What limits it:** the second download, 45 s at the paced rate. Unpaced, the download of this post takes about 3 s and the overlap could save at most that (inferred).
+- **The first job ends 2.2 s later** (ranges apart): its repair and unpack share the CPU and the disk with the second job's download. CPU in all is the same (ranges overlap), and peak RSS is 2 MB higher with two jobs in the engine at once.
+- The same 29,406 articles were asked for in every run of both builds: the overlap fetches nothing twice.
+
+## fusenet serve against the plan's budgets, after the operator's two calls (M12, 2026-12-06)
+
+`suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `aa8ce1d`, with NZBGet 26.3 (`FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` as in [What it needs](#what-it-needs)). Full results: `~/fusenet-bench/results/m12-final3.json` on fw13, with `m12-final3.log`, `m12-final3.report.md` and `m12-final3-conditions.log` (drive temperature, battery and load every 30 s). Every number is measured unless it says inferred.
+
+What changed since the run of 2026-12-05 below, each on this branch:
+
+| Change | Why |
+| --- | --- |
+| The `Moving` step no longer syncs the published files and folders before `Completed` (`48578ae`) | The operator chose speed over a final sync on 2026-12-06. It cost 4.3 to 7.0 s a job on clean and missing in the run below |
+| The engine's write-back thread for fusenet serve is gone (`4722a3f`) | It existed for that sync. Without the sync it made the unpack wait on the disk: missing through the API 23.2 s (21.9 to 24.5) with it, 18.4 s (16.9 to 18.9) without, ranges apart; clean 9.1 against 8.3 s, ranges overlap; compressed no difference (5 interleaved runs a side, `m12b-writeback.json`) |
+| Every package, and every `fusenet serve` the bench starts, runs with `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072` (`aa8ce1d`) | The operator's call for the two memory budgets; [packaging](../packaging/README.md#memory) has the screening of 1, 2 and 4 arenas |
+
+**Conditions.** Every section under `powerprofilesctl launch -p performance` (governor and EPP performance, boost on, 5.16 GHz highest); the clocks held in every section. On AC through the 60 W port; the battery moved between 47 and 60 %, charging, holding and discharging under load. Each section started at a one-minute load under 1.0; within compare the runs themselves raised it (2.8 to 5.7 before each clean run, 6.5 to 10.0 before missing, 1.6 to 5.7 compressed, 5.9 to 10.5 large). The SSD ran at 49 to 90 °C, and every downloader was slower on the disk-bound posts than an hour before: the CLI's clean post took 9.4 s here against 8.5 s in a run of the same build at 05:57 (`m12-final2.json`, with `MALLOC_ARENA_MAX=2`), and its large post 37.2 against 31.0 s. The drive's temperature is the suspect (inferred; not measured against the drive's throttle state).
+
+### The budgets
+
+| Budget | Limit | Measured, median (range) | Verdict |
+|---|---|---|---|
+| Idle: no jobs, 5 indexers, 1 live-stream client | RSS at most 20 MB | 15.2 (15.0 to 15.4) MB | pass |
+| | CPU at most 0.2 % of one core over 60 s | 0.117 (0.117 to 0.117) % | pass |
+| 1,000 waiting jobs | RSS at most idle + 5 MB | +4.11 (3.88 to 4.22) MB | pass (was +8.3) |
+| A comparison post through the SABnzbd API | wall within 3 % of `fusenet download` | clean +17 %, missing +6.1 %, compressed +4.0 %, large +3.5 % | **fail** on all four |
+| | CPU within 3 % | clean +1.6 %, missing +8.1 % (ranges overlap the CLI's), compressed +0.8 %, large +1.2 % | **fail** on missing |
+| | peak RSS at most the CLI's + 10 MB | clean +5.2, missing +4.6, compressed +5.8, large +6.7 MB | pass |
+| | better than SABnzbd and NZBGet on wall, CPU and peak memory, every run | 7 of 12 cells met | **fail**: wall on clean and large, memory on clean, compressed and large |
+| Sonarr poll, 1,000 waiting jobs, 10,000 history rows | p99 under 25 ms | queue 12.5 (12.1 to 13.1) ms, history 7.1 (6.6 to 7.4) ms | pass |
+| | CPU per 1,000 polls, beside SABnzbd's and NZBGet's | fusenet 14.1 (13.0 to 15.3) s, SABnzbd 12.7 (12.5 to 12.8) s, NZBGet 140 (139 to 140) s | reported |
+| Aggregate search, 5 indexers, 100 results each | server time beyond the slowest indexer under 10 ms | 4.7 (1.9 to 10.7) ms | pass (median; the slowest of 100 at 10.7) |
+| | transient RSS under 5 MB | 0.12 (-0.21 to 0.87) MB | pass |
+| Season-search burst, 20 searches, 8 indexers, 316 KB pages | RSS at most idle + 20 MB | +15.0 (14.5 to 15.6) MB | pass (was +27.4) |
+| | shared cache at or under 8 MiB | 7.84 (7.84 to 7.84) MiB | pass |
+| Binary | stripped growth at most 6 MB over `ef15455` | 8.18 MB (16.97 against 8.79 MB stripped) | **fail** |
+
+9 of the 13 judged rows pass, against 6 the day before. `report` prints this table row by row from the results file (`budgets()` in `bench/run.py`); the memory rows take the worst of the 5 runs, the API rows the medians.
+
+### End-to-end comparison through the API
+
+Times are seconds, median and range of 5 runs; all 120 measured runs and 24 warmups right by SHA-256.
+
+| clean | total s | CPU s | peak RSS MB |
+|---|---|---|---|
+| fusenet | 9.4 (9.0 to 10.6) | 12 (12 to 12) | 20 (20 to 21) |
+| fusenet-base | 10.0 (9.6 to 10.4) | 12 (12 to 12) | 22 (21 to 22) |
+| fusenet-serve | **11.1** (8.8 to 12.6) | 12 (12 to 12) | 25 (25 to 26) |
+| fusenet-serve-base | 16.7 (15.7 to 16.9) | 12 (12 to 12) | 29 (28 to 29) |
+| SABnzbd | 12.5 (10.8 to 12.6) | 18 (17 to 18) | 597 (489 to 631) |
+| NZBGet | 17.0 (15.9 to 17.6) | 111 (110 to 111) | 20 (20 to 20) |
+
+| missing | total s | CPU s | peak RSS MB |
+|---|---|---|---|
+| fusenet | 19.3 (17.7 to 21.0) | 157 (156 to 173) | 30 (30 to 30) |
+| fusenet-base | 19.9 (17.2 to 20.3) | 160 (145 to 176) | 31 (30 to 32) |
+| fusenet-serve | **20.4** (19.7 to 22.2) | 170 (157 to 171) | 35 (34 to 35) |
+| fusenet-serve-base | 26.5 (25.5 to 27.3) | 172 (159 to 172) | 37 (37 to 38) |
+| SABnzbd | 44.1 (41.4 to 44.6) | 475 (442 to 484) | 892 (831 to 1026) |
+| NZBGet | 44.0 (42.5 to 45.0) | 386 (381 to 388) | 47 (46 to 48) |
+
+| compressed | total s | CPU s | peak RSS MB |
+|---|---|---|---|
+| fusenet | 7.0 (7.0 to 7.1) | 14 (14 to 14) | 50 (50 to 50) |
+| fusenet-base | 6.6 (6.6 to 12.9) | 14 (14 to 20) | 52 (51 to 52) |
+| fusenet-serve | **7.3** (7.1 to 7.3) | 14 (14 to 14) | 56 (55 to 56) |
+| fusenet-serve-base | 9.6 (9.3 to 9.8) | 14 (14 to 14) | 59 (58 to 59) |
+| SABnzbd | 11.9 (11.9 to 12.7) | 25 (25 to 26) | 651 (646 to 654) |
+| NZBGet | 13.2 (13.2 to 13.2) | 36 (35 to 36) | 53 (52 to 54) |
+
+| large | total s | CPU s | peak RSS MB |
+|---|---|---|---|
+| fusenet | 37.2 (34.9 to 37.7) | 28 (28 to 28) | 23 (22 to 23) |
+| fusenet-base | 35.9 (33.1 to 37.5) | 28 (28 to 28) | 24 (24 to 24) |
+| fusenet-serve | **38.5** (33.6 to 43.3) | 28 (28 to 28) | 29 (29 to 29) |
+| fusenet-serve-base | 49.4 (48.6 to 53.9) | 29 (29 to 33) | 32 (32 to 33) |
+| SABnzbd | 38.2 (34.3 to 41.9) | 35 (35 to 36) | 440 (369 to 443) |
+| NZBGet | 48.5 (48.1 to 50.1) | 142 (140 to 146) | 26 (26 to 26) |
+
+`fusenet-serve-base` is main at `49421bb`, with the final sync and without write-back, run with the same malloc variables: fusenet serve is now 2.3 to 10.9 s faster a job on every post, ranges apart on all four.
+
+### What limits each miss
+
+- **Wall time: the disk, which was slower and noisier in this run than in any before it.** Without the final sync, fusenet serve writes what the CLI writes, and its jobs take what the CLI's do plus the server's own steps (the `Moving` step's renames, under 0.3 s, and up to 0.25 s of the history poll, as for SABnzbd and NZBGet). Its spread is the disk's: clean 8.8 to 12.6 s, large 33.6 to 43.3 s, with the SSD at up to 90 °C. The run of the same build an hour earlier, on a cooler drive and with `MALLOC_ARENA_MAX=2`, measured wall +3.6 % on clean, +2.9 % missing, +2.6 % compressed and +4.6 % large (`m12-final2.json`), and an A/B of one arena against two on the same build, A B A B with 3 runs each, found no difference in wall or CPU on clean or missing (`m12b-ab-*.json`). So the misses in this table are mostly the drive (inferred from those two runs; the drive's throttle state was not read).
+- **CPU on missing, +8.1 %.** The CLI's median fell to 157 s while its range reached 173 s; fusenet serve's 157 to 171 s sits inside it. In the earlier run it was +1.6 %, and in the A/B fusenet serve used 154 to 158 s against the CLI's 144 to 166 s. The server's own work during a job (progress commits, four history polls a second) is about 1 % (inferred; not profiled).
+- **G7, wall on clean and large.** SABnzbd's best clean run (10.8 s) and best large run (34.3 s) beat fusenet serve's worst (12.6 and 43.3 s); on the medians fusenet serve wins clean (11.1 against 12.5 s) and is level on large (38.5 against 38.2 s). Same limiter as above.
+- **G7, peak memory on clean, compressed and large.** Unchanged: NZBGet's whole process is 20 to 53 MB on these posts, and fusenet serve carries a web server, a store and an indexer client on top of the CLI's engine.
+- **Binary, 8.18 MB.** Unchanged: the server's own code, SQLite and the HTTP and TLS stack, as below.
+
+## fusenet serve against the plan's budgets (M12, 2026-12-05)
+
+The run before the operator's two calls, kept for its history; the one above replaces its numbers.
+
+
+`suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `2e4f3b7`, the budgets of [the web server plan](web-server/plan.md#performance-and-footprint-budgets). `fusenet-base` and `fusenet-serve-base` are `49421bb`, main before this work, interleaved with the current build. Full results: `~/fusenet-bench/results/m12-final.json` on fw13, with `m12-final.log`, `m12-final.report.md` (what `report` prints) and `m12-final-conditions.log` (drive temperature, battery and load every 30 s) beside it. Every number below is measured unless it says inferred.
+
+**Conditions.** Every section under `powerprofilesctl launch -p performance` (governor performance, EPP performance, platform profile performance, boost on, 5.16 GHz highest); the clocks held in every section. On AC: the USB-C port reports 20 V at 3 A, but the battery moved between 49 and 60 % while discharging, charging and holding, so under load the charger did not cover the draw. Each section started at a one-minute load under 1.0. Rust 1.100.1, SABnzbd 4.5.4, NZBGet 26.3, rar and unrar 7.20, par2cmdline-turbo 1.5.0, as in the baseline. Two things differ from the baseline run and show in every downloader's numbers: the SSD ran at 52 to 88 °C (88 during the 50 GB post), and the CLI's clean post took 7.8 s, not 3.0 s, most of it unpacking after the download (3.4 s, against 0.5 s). The cause of the slower disk is not measured; the drive's temperature is the suspect (inferred). Every comparison below is between runs interleaved in this session, so all sides saw the same disk.
+
+### The budgets
+
+| Budget | Limit | Measured, median (range) | Verdict |
+|---|---|---|---|
+| Idle: no jobs, 5 indexers, 1 live-stream client | RSS at most 20 MB | 15.7 (15.4 to 15.8) MB | pass |
+| | CPU at most 0.2 % of one core over 60 s | 0.117 (0.100 to 0.117) % | pass |
+| 1,000 waiting jobs | RSS at most idle + 5 MB | +8.3 (7.8 to 10.0) MB | **fail** |
+| A comparison post through the SABnzbd API | wall within 3 % of `fusenet download` | clean +23 %, missing +35 %, compressed +3.2 %, large +15 % | **fail** on all four |
+| | CPU within 3 % | clean +4.2 %, missing -3.0 %, compressed +3.7 %, large +3.7 % (ranges overlap the CLI's on clean and large) | **fail** on three of four |
+| | peak RSS at most the CLI's + 10 MB | clean +7.5, missing +7.2, compressed +6.1, large +14.2 MB | **fail** on large |
+| | better than SABnzbd and NZBGet on wall, CPU and peak memory, every run | 6 of 12 cells met | **fail**: 6 of 12 cells, see [against G7](#against-g7) |
+| Sonarr poll, 1,000 waiting jobs, 10,000 history rows | p99 under 25 ms | queue 11.6 (11.3 to 11.8) ms, history 8.0 (7.5 to 8.2) ms | pass |
+| | CPU per 1,000 polls, beside SABnzbd's and NZBGet's | fusenet 13.2 (13.0 to 14.3) s, SABnzbd 12.6 (12.5 to 12.8) s, NZBGet 139 (138 to 139) s | reported |
+| Aggregate search, 5 indexers, 100 results each | server time beyond the slowest indexer under 10 ms | 4.9 (1.1 to 7.5) ms | pass |
+| | transient RSS under 5 MB | 0.16 (-0.30 to 1.23) MB | pass |
+| Season-search burst, 20 searches, 8 indexers, 316 KB pages | RSS at most idle + 20 MB | +27.4 (25.2 to 29.4) MB | **fail** |
+| | shared cache at or under 8 MiB | 7.84 (7.84 to 7.84) MiB | pass |
+| Binary | stripped growth at most 6 MB over `ef15455` | 8.24 MB (17.03 against 8.79 MB stripped; one build, sizes are deterministic) | **fail** |
+
+`report` prints this table from the results file, row by row (`budgets()` in `bench/run.py`). Spreads are over 5 runs, 5 rounds of 1,000 polls, 100 searches and 5 bursts.
+
+### End-to-end comparison through the API
+
+Recipe as in [What it runs](#what-it-runs); each run now starts after an untimed `sync`, so no run pays for the write-back of the one before. All 120 measured runs and 24 warmups right by SHA-256. Times are seconds, median and range of 5 runs.
+
+| clean | total s | CPU s | peak RSS MB | stages |
+|---|---|---|---|---|
+| fusenet | 7.8 (7.3 to 8.1) | 12 (11 to 12) | 20 (20 to 21) | download 4.05, extract 3.07, unpacked while downloading |
+| fusenet-base | 7.4 (6.6 to 7.8) | 11 (11 to 12) | 20 (20 to 21) | download 4.38, extract 2.56 |
+| fusenet-serve | **9.6** (9.3 to 10.6) | 12 (12 to 12) | 28 (27 to 28) | Unpack 4.9 to 6.3, Moving 0.0 |
+| fusenet-serve-base | 11.9 (11.4 to 14.4) | 12 (12 to 12) | 29 (29 to 31) | Unpack 2.4 to 3.0, Moving 4.3 to 6.1 |
+| SABnzbd | 10.4 (7.9 to 10.6) | 17 (16 to 18) | 505 (471 to 524) | download 4, post-processing 2 |
+| NZBGet | 15.4 (14.2 to 15.7) | 115 (114 to 117) | 20 (19 to 21) | download 7, unpack 5 |
+
+| missing | total s | CPU s | peak RSS MB | stages |
+|---|---|---|---|---|
+| fusenet | 18.9 (18.4 to 19.7) | 167 (158 to 169) | 30 (30 to 31) | repair 13.87, extract 2.34 |
+| fusenet-base | 19.7 (18.5 to 20.9) | 167 (162 to 170) | 30 (30 to 31) | repair 14.07, extract 3.02 |
+| fusenet-serve | **25.5** (24.7 to 26.0) | 162 (160 to 172) | 38 (37 to 38) | Unpack 8.4 to 9.1, Moving 0.0 |
+| fusenet-serve-base | 25.0 (24.2 to 26.0) | 166 (162 to 167) | 39 (39 to 40) | Unpack 2.0 to 2.8, Moving 5.5 to 7.0 |
+| SABnzbd | 42.9 (42.6 to 43.8) | 474 (471 to 475) | 904 (889 to 1045) | post-processing 38 |
+| NZBGet | 43.0 (41.2 to 44.4) | 390 (387 to 391) | 47 (47 to 47) | par 28, repair 26, unpack 4 |
+
+| compressed | total s | CPU s | peak RSS MB | stages |
+|---|---|---|---|---|
+| fusenet | 6.8 (6.7 to 7.1) | 13 (13 to 14) | 51 (50 to 51) | extract 6.53, unpacked while downloading |
+| fusenet-base | 6.6 (6.5 to 6.8) | 13 (13 to 14) | 51 (50 to 51) | extract 6.26 |
+| fusenet-serve | **7.1** (7.1 to 7.6) | 14 (14 to 14) | 57 (56 to 57) | post-processing 6 |
+| fusenet-serve-base | 8.6 (8.3 to 9.1) | 14 (14 to 14) | 59 (59 to 60) | post-processing 8 |
+| SABnzbd | 11.9 (11.9 to 11.9) | 25 (25 to 26) | 650 (645 to 656) | Direct Unpack |
+| NZBGet | 13.4 (13.4 to 13.4) | 36 (35 to 37) | 53 (52 to 54) | unpack 11 |
+
+| large | total s | CPU s | peak RSS MB | stages |
+|---|---|---|---|---|
+| fusenet | 28.7 (28.6 to 28.8) | 28 (28 to 28) | 23 (22 to 23) | download 28.66 |
+| fusenet-base | 28.8 (28.7 to 29.3) | 28 (28 to 29) | 23 (22 to 23) | download 28.71 |
+| fusenet-serve | **33.0** (32.2 to 35.8) | 29 (28 to 34) | 37 (36 to 37) | download 28, post-processing 3 |
+| fusenet-serve-base | 33.5 (32.8 to 35.5) | 29 (29 to 29) | 40 (38 to 44) | download 28, post-processing 4 |
+| SABnzbd | 30.1 (30.0 to 30.3) | 38 (33 to 38) | 251 (241 to 262) | download 28 |
+| NZBGet | 41.4 (40.4 to 42.8) | 159 (150 to 162) | 26 (26 to 26) | download 40 |
+
+The CLI against its base (`49421bb`, before whole-program LTO): no measurable difference in time, CPU or memory on any post; every pair of ranges overlaps.
+
+#### Against G7
+
+G7: `fusenet serve` driven through its SABnzbd API beats SABnzbd and NZBGet on wall time, CPU and peak memory on every post. Each cell is fusenet serve's worst run against the better rival's best.
+
+| Post | Wall time | CPU | Peak memory |
+|---|---|---|---|
+| clean | **not met**: 10.6 s against SABnzbd's 7.9 s (medians 9.6 against 10.4) | met: 12.2 s against 16.2 s | **not met**: 28.1 MB against NZBGet's 19.2 MB |
+| missing | met: 26.0 s against 41.2 s | met: 172 s against 387 s | met: 38.0 MB against 46.7 MB |
+| compressed | met: 7.6 s against 11.9 s | met: 14.1 s against 25.2 s | **not met**: 56.9 MB against NZBGet's 52.4 MB |
+| large | **not met**: 35.8 s against SABnzbd's 30.0 s | **not met**: 34.1 s against SABnzbd's 32.7 s (medians 28.8 against 38) | **not met**: 37.0 MB against NZBGet's 25.6 MB |
+
+### What limits each miss
+
+- **Wall time: the disk, through the `Moving` fsync.** fusenet serve says Completed only once every published file is on the disk (HP2); the CLI, SABnzbd and NZBGet return with the output still in the page cache. The plan assumed that fsync finds "pages that are mostly written back already". On fw13 (91 GiB of RAM, so the kernel starts writing back only at 9 GiB dirty) it found nearly all of 9.3 GiB dirty: Moving took 4.3 to 6.1 s on the clean post before this work. Engine write-back (below) moved that work under the unpack, and the clean post's job dropped from 11.9 to 9.6 s (ranges apart), but the disk still has to write the 9.3 GiB: the unpack now takes 4.9 to 6.3 s where the CLI's takes 2.6 to 3.1 s. On the missing post the repair rewrites the volumes first, and the unpack writes the output at about 1.1 GB/s (9.3 GiB in 8.4 to 9.1 s), so the job is no faster: write-back moved the time from Moving into Unpack. A diagnostic serve run wrote 15.5 GB to the disk for the clean post (`/proc/diskstats`): the output plus RAR volumes the kernel wrote back because they passed its threshold, although they are deleted after the unpack. The large post (no archive) gets no write-back, since the writer cannot tell final files from volumes when names are obfuscated; Moving takes about 3 s there. Up to 0.25 s of each serve run is the history poll, as for SABnzbd and NZBGet.
+- **CPU, 3 to 4 % on three posts.** The server's own work during a job: the follower's progress commits, the store's fsyncs and four history polls a second. Not profiled (inferred); on clean and large the ranges overlap the CLI's.
+- **Peak RSS: the server's fixed cost.** An idle server holds 15.7 MB, most of it the binary's code pages, file-backed (`smaps` before LTO: 10.4 MB of 15.4 MB of `.text` resident at 16.8 MB in all; LTO took 2.5 MB of that off), and the rest SQLite, the HTTP stack and the runtime; heaptrack on a 10 GB download put the server's peak heap only 1.1 MB above the CLI's. NZBGet's whole process is 19 to 26 MB on these posts, so the server cannot beat it on clean, compressed or large while it carries a web server, a store and an indexer client. On large, +14.2 MB over the CLI misses the +10 MB budget; it is not attributed further.
+- **1,000 waiting jobs, +8.3 MB.** All anonymous memory; heaptrack puts the live heap at about 4 MB at that point, and the rest is glibc keeping freed memory resident across its arenas. Two copies of the 1,000 rows are live (the dispatcher's and the live-stream hub's). With `arena_max=1` the same build measured +4.3 MB (pass), and with fixed `mmap_threshold` and `trim_threshold` +6.2 MB. Neither can be set from the program without `unsafe` (`mallopt`), and a packaging environment variable or another allocator is the operator's call.
+- **Season-search burst, +27.4 MB.** The plan's own bounds leave 4 MB: the response cache and the merged-search cache may each hold 8 MiB (here 7.84 and 5.82 MiB after a burst). The rest is pages in flight (one per indexer at a time now, 316 KB each) and glibc's retention as above; with fixed `mmap_threshold` and `trim_threshold` it measured +19.9 MB (pass).
+- **Binary, 8.24 MB.** At equal profile (fat LTO on both), the growth is 7.5 MB of code: fusenet-server's own 2.6 MB, SQLite 1.7 MB (C), generic instantiations and tokio's multi-thread and network features about 1.4 MB, and the HTTP, TLS-server and config-editing stack about 1.0 MB. The plan's spike measured the stack alone at +3.59 MB; the server written on it is the rest. `opt-level = "s"` for the server crate would save 0.4 MB more; `panic = "abort"` would save more but turns a panic in one request into the end of the server, which the dispatcher is built to survive.
+
+### What changed to meet them
+
+Each change is on `web-m12-bench`; the numbers in each row are the change's own interleaved before and after.
+
+| Change | Before | After |
+|---|---|---|
+| Release builds use fat LTO and one codegen unit (`cce576c`) | stripped 21.58 MB; idle server RSS 16.8 MB (2 runs) | 17.01 MB; 14.3 MB. The CLI shows no difference on any post (table above) |
+| The engine writes unpacked files back while it unpacks them, for fusenet serve only (`JobOptions::write_back`, `8aab524`) | clean post through the API 11.9 s (11.4 to 14.4), Moving 4.3 to 6.1 s | 9.6 s (9.3 to 10.6), Moving 0.0 s; compressed 8.6 to 7.1 s; missing and large no difference |
+| A search fan-out asks each indexer for one page at a time (HP16), merged searches share releases with the response cache, and a cached release counts what it holds | burst +115 MB (112 to 120), 3 runs | +25.0 MB (24.6 to 25.9), 3 runs; the burst takes 1.16 s instead of 0.38 s, since each indexer's 20 pages are served in turn |
+| Adds wake the dispatcher at most every 250 ms, not once each; a live-stream event is sized once | 1,000 waiting jobs +14.1 MB (11.7 to 14.9), adding them 18.0 s | +7.6 MB (7.6 to 10.3), 1.95 s |
+| `/metrics` gains `fusenet_indexer_cache_bytes` (`70818ce`), which the burst reads | | |
+
+The memory rows were measured on that work's branch on the LTO profile, 3 runs a side, at a load of up to 5 from other builds (memory does not depend on it). The suite run above confirms them: +8.3 and +27.4 MB.
+
+### The API beside SABnzbd and NZBGet
+
+Sonarr's poll with the same 1,000 waiting jobs and 10,000 history rows in each, 1,000 polls a round (NZBGet 860 to 868, cut at 120 s), 5 rounds, no errors:
+
+| | queue p50 ms | queue p99 ms | history p50 ms | history p99 ms | CPU s per 1,000 polls | peak RSS MB | answer KB (queue, history) |
+|---|---|---|---|---|---|---|---|
+| fusenet serve | 8.79 (8.50 to 9.53) | 11.57 (11.28 to 11.82) | 4.98 (4.80 to 5.83) | 8.00 (7.49 to 8.17) | 13.2 (13.0 to 14.3) | 30.6 (27.5 to 31.1) | 384, 63 |
+| SABnzbd | 8.44 (8.39 to 8.47) | 17.05 (16.77 to 17.15) | 4.71 (4.60 to 4.79) | 6.90 (6.69 to 7.55) | 12.6 (12.5 to 12.8) | 150.9 (137.6 to 150.9) | 388, 59 |
+| NZBGet | 20.36 (18.75 to 20.62) | 21.89 (21.85 to 21.93) | 119.66 (119.04 to 120.45) | 137.92 (137.52 to 140.62) | 139 (138 to 139) | 88.3 (88.1 to 88.5) | 1,612, 12,731 |
+
+fusenet serve meets its p99 budget, but at the median it is no faster than SABnzbd on either request and its CPU per poll is a little higher (ranges apart): about 13 ms of CPU a poll, most of it the 384 KB queue answer (inferred; not profiled). NZBGet's `history` returns all 10,000 rows, 12.7 MB, on every poll.
 
 ## Baseline: fw13, after the performance pass (a8c3214, 2026-12-04)
 

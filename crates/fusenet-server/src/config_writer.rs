@@ -18,9 +18,12 @@ use std::io;
 use std::sync::Arc;
 
 use fusenet_config::toml_edit::DocumentMut;
-use fusenet_config::{ConfigError, ConfigFile, Secret, SecretHome, WebSecret, WriteError};
-use tokio::sync::{mpsc, oneshot};
+use fusenet_config::{
+    ConfigError, ConfigFile, Secret, SecretHome, WebSecret, WriteError, generate_key,
+};
+use tokio::sync::{Notify, mpsc, oneshot};
 
+use crate::admin::Key;
 use crate::settings::{Applied, Live};
 use crate::store::{MetaKey, Store, StoreError};
 
@@ -37,6 +40,15 @@ pub enum ConfigWriterError {
     /// Ending the sessions after a key or the password changed failed.
     #[error("the settings were saved, but the sessions could not be ended: {0}")]
     Sessions(#[source] StoreError),
+    /// A new key was stored, and another source of that key takes precedence over where it went,
+    /// so the key stored is not the key in use.
+    #[error(
+        "`{key}` was saved, but another source of it takes precedence, so it is not the key in use"
+    )]
+    Shadowed {
+        /// The key.
+        key: &'static str,
+    },
     /// The writer thread is gone.
     #[error("the config writer has stopped")]
     Stopped,
@@ -50,6 +62,8 @@ pub struct ConfigWriter {
     jobs: mpsc::Sender<Job>,
     live: Arc<Live>,
     store: Store,
+    /// Notified when something an `[[app]]` is synced from changed.
+    apps: Arc<Notify>,
 }
 
 impl std::fmt::Debug for ConfigWriter {
@@ -71,7 +85,12 @@ impl ConfigWriter {
                     job(&mut file, &thread_live);
                 }
             })?;
-        Ok(Self { jobs, live, store })
+        Ok(Self {
+            jobs,
+            live,
+            store,
+            apps: Arc::new(Notify::new()),
+        })
     }
 
     /// Runs `change` on the file, alone, then applies the file to the live settings. `change`
@@ -101,6 +120,31 @@ impl ConfigWriter {
         Ok(value)
     }
 
+    /// Reads the file on the writer's thread, between edits, and applies nothing. What a page
+    /// shows of the file as the writer has it, such as whether it changed on disk, comes from here.
+    pub async fn inspect<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&ConfigFile) -> T + Send + 'static,
+    ) -> Result<T, ConfigWriterError> {
+        let (reply, answer) = oneshot::channel();
+        let job: Job = Box::new(move |file, _| {
+            let _ = reply.send(read(file));
+        });
+        self.jobs
+            .send(job)
+            .await
+            .map_err(|_| ConfigWriterError::Stopped)?;
+        answer.await.map_err(|_| ConfigWriterError::Stopped)
+    }
+
+    /// Whether `config.toml` was changed by someone else since the writer read it, so that every
+    /// edit is refused until a reload. A file that cannot be looked at is not called changed.
+    pub async fn changed_on_disk(&self) -> bool {
+        self.inspect(|file| matches!(file.check_unchanged(), Err(WriteError::Changed { .. })))
+            .await
+            .unwrap_or(false)
+    }
+
     /// Edits the settings document, keeping its comments and order. The result is checked by
     /// `Settings::parse` before it is written.
     pub async fn edit(
@@ -118,6 +162,32 @@ impl ConfigWriter {
         self.run(move |file| file.store_secrets(items)).await
     }
 
+    /// Replaces `which` with a new random key, and returns it. The key goes where the old one was
+    /// written (`ConfigFile::store_secrets` says where), is the live one when this returns, and ends
+    /// every session. A key whose source is an environment variable or a file that holds it is
+    /// refused with the source named, and nothing changes.
+    ///
+    /// The key is read back from the file the writer applied, on the writer's thread, so that what
+    /// this returns is a key that opens the API: if some other source of it takes precedence, the
+    /// answer is [`ConfigWriterError::Shadowed`] and not a key that opens nothing. Rotations that
+    /// run at once run one after the other, and each returns the key it made, which was the live one
+    /// from its apply until the next rotation's.
+    pub async fn rotate_key(&self, which: Key) -> Result<Secret, ConfigWriterError> {
+        let secret = which.secret();
+        let key = generate_key()?;
+        let shown = key.clone();
+        let stored = self
+            .run(move |file| {
+                file.store_secrets(vec![(secret, key)])?;
+                file.web_secret(secret).map_err(WriteError::Read)
+            })
+            .await?;
+        match stored {
+            Some(found) if found.expose() == shown.expose() => Ok(shown),
+            _ => Err(ConfigWriterError::Shadowed { key: secret.key() }),
+        }
+    }
+
     /// Reads both files again. The way to take up a change someone made by hand, and to write
     /// again after one.
     pub async fn reload(&self) -> Result<(), ConfigWriterError> {
@@ -133,7 +203,26 @@ impl ConfigWriter {
         if applied.credentials_changed {
             self.end_sessions().await?;
         }
+        if applied.apps {
+            self.resync_apps();
+        }
         Ok(())
+    }
+
+    /// The signal the app syncer waits on: notified each time what an `[[app]]` is synced from
+    /// changed, whichever way it changed (the config API's `set_apikey`, `fusenet auth rotate-key`
+    /// through a reload, the UI, an edit by hand and a reload, an indexer added or turned off).
+    /// [`Applied`] says it once, after the settings are live and the sessions are ended.
+    pub fn apps_signal(&self) -> Arc<Notify> {
+        Arc::clone(&self.apps)
+    }
+
+    /// Asks the syncer to look at the apps (HP15 and S-A12: a change of the full or the feed key,
+    /// or of an app or an indexer, re-syncs every app). It decides from what the app was last
+    /// synced with which apps need it, and does a sweep once the settings are quiet. The NZB key
+    /// is the key of a SABnzbd client such as nzb360, which no app holds, so it is not a reason.
+    fn resync_apps(&self) {
+        self.apps.notify_one();
     }
 
     /// Ends every session and remembers the digest of the credentials that ended them. Called

@@ -15,6 +15,9 @@
 //! is 0 to 4, a size is a number with one of K, M and G that counts in 1024s, a retention is an
 //! option and a number (or the one text `30d` or `500` of before 4.5).
 //!
+//! `set_config_default` is held to the same list. It puts a keyword back to its default, which is a
+//! write, so it may reset only what `set_config` may write (see [`of_default`]).
+//!
 //! An answer never holds what the request gave, so a refusal says nothing of the value.
 //! The answers of a change that was made are `get_config`'s own, read from the settings the config
 //! writer applied, so the two modes cannot disagree.
@@ -22,12 +25,14 @@
 use fusenet_config::{HistoryRetention, NoDupes, Pp, Priority, parse_rate, parse_size};
 
 use super::config::get_config;
+use super::config_table::Setting;
 use super::error::SabError;
 use super::params::SabParams;
 use super::reply::SabAnswer;
 use super::{Facts, act};
 use crate::config_edit::{
-    CategorySet, ConfigChange, Deletable, Field, RelativeDir, RetentionChange, RetentionKind,
+    CategorySet, ConfigChange, Deletable, Field, RelativeDir, Resettable, RetentionChange,
+    RetentionKind,
 };
 use crate::http::key::KeyLevel;
 
@@ -54,6 +59,48 @@ pub(super) fn of_del(params: &SabParams<'_>) -> Result<ConfigChange, SabError> {
                 .ok_or(SabError::NotAllowed)
         }
         _ => Err(SabError::NotAllowed),
+    }
+}
+
+/// `mode=set_config_default`: every `keyword` of the request, as it was sent, put back to its
+/// default, as `_api_set_config_default` of 4.5.4 does for each of the `misc` keys it has, and
+/// skips silently for one it has not, so a repeated `keyword` is a list and a comma is part of a
+/// name. Each keyword is one of three kinds:
+///
+/// 1. One that `set_config` may write: it is reset, by taking its key out of the file.
+/// 2. A key of `misc` that is a setting of this server and that `set_config` may not write
+///    (paths, keys, the password, the address, `url_base`, `permissions`, the speed share): the
+///    request is [`SabError::NotAllowed`], since a reset is a write.
+/// 3. Any other, whether 4.5.4 has it (a notification, an e-mail or a schedule key, which this
+///    server has no setting for and so cannot differ from its default) or not (`enable_tv_sorting`,
+///    which the recording asks for): nothing to do.
+///
+/// Every keyword is read before anything is reset, so one of the second kind refuses the whole
+/// request and nothing is written. The `section`, the `value` and the `name` mean nothing to it.
+pub(super) fn of_default(params: &SabParams<'_>) -> Result<ConfigChange, SabError> {
+    let mut resets = Vec::new();
+    for keyword in params.all("keyword") {
+        match resettable(keyword) {
+            Some(reset) if !resets.contains(&reset) => resets.push(reset),
+            Some(_) => {}
+            None if Setting::of(keyword).is_some() => return Err(SabError::NotAllowed),
+            None => {}
+        }
+    }
+    Ok(ConfigChange::Reset(resets))
+}
+
+/// The keywords `set_config` may write on `misc`, as the settings they reset.
+fn resettable(keyword: &str) -> Option<Resettable> {
+    match keyword {
+        "no_dupes" => Some(Resettable::NoDupes),
+        "history_retention" | "history_retention_option" | "history_retention_number" => {
+            Some(Resettable::HistoryRetention)
+        }
+        "download_free" => Some(Resettable::DownloadFree),
+        "bandwidth_max" => Some(Resettable::BandwidthMax),
+        "default_pp" => Some(Resettable::DefaultPp),
+        _ => None,
     }
 }
 
@@ -210,7 +257,7 @@ fn numbers(text: &str) -> Result<Vec<i64>, SabError> {
 
 /// The answer to a change that was made, from the `facts` of the settings after it. A category
 /// or a `misc` keyword is what `get_config` shows of it, with the keyword the request named, and
-/// a deletion is `{"status":true}`.
+/// a deletion or a reset is `{"status":true}`.
 pub fn answer(facts: &Facts<'_>, level: Option<KeyLevel>, change: &ConfigChange) -> SabAnswer {
     match change {
         ConfigChange::SetCategory(set) => {
@@ -223,7 +270,7 @@ pub fn answer(facts: &Facts<'_>, level: Option<KeyLevel>, change: &ConfigChange)
                 .map_or(lower.as_str(), |category| category.name.as_str());
             get_config(facts, level, Some("categories"), Some(stored))
         }
-        ConfigChange::DeleteCategory(_) => act::done(),
+        ConfigChange::DeleteCategory(_) | ConfigChange::Reset(_) => act::done(),
         ConfigChange::SetNoDupes(_) => get_config(facts, level, Some("misc"), Some("no_dupes")),
         ConfigChange::SetRetention(change) => {
             let keyword = match change {

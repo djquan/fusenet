@@ -28,7 +28,7 @@ use fusenet_server::domain::{
 use fusenet_server::http::body::Params;
 use fusenet_server::http::key::Presented;
 use fusenet_server::http::read;
-use fusenet_server::http::sab::{self, Need, Plan, SabAnswer, SabError};
+use fusenet_server::http::sab::{self, Need, Plan, SabAnswer, SabError, SabParams};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
 use fusenet_server::store::{DataDirLock, NewGrab, NewJob, Store};
@@ -163,6 +163,7 @@ impl Rig {
                 category: CategoryName::new(category).unwrap(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 source,
@@ -198,6 +199,7 @@ impl Rig {
                     actions: vec![String::new()],
                 },
             ],
+            script: None,
         };
         match failed {
             None => {
@@ -283,6 +285,7 @@ impl Rig {
                 category: CategoryName::none(),
                 priority: Priority::Normal,
                 pp: Pp::UnpackDelete,
+                script: None,
                 paused: false,
                 passwords: Vec::new(),
                 shown_url: "http://127.0.0.1:9/nope.nzb".into(),
@@ -404,13 +407,23 @@ impl Rig {
                 Need::FullStatus { .. }
                 | Need::AddLocal { .. }
                 | Need::Act(_)
+                | Need::Surface(_)
                 | Need::Edit(_)
                 | Need::ServerStats
                 | Need::EditConfig(_)
                 | Need::Warnings { .. }
-                | Need::Files { .. } => panic!("not an M3 fixture"),
+                | Need::Files { .. }
+                | Need::RotateKey(_)
+                | Need::TestServer(_)
+                | Need::CreateBackup
+                | Need::Stop(_)
+                | Need::ShowLog
+                | Need::PurgeLogs
+                | Need::Browse(_)
+                | Need::Scripts => panic!("not an M3 fixture"),
             },
         };
+        let answer = answer.formatted(&SabParams::new(&params));
         Response {
             status: answer.status().as_u16(),
             content_type: Some(answer.content_type().to_owned()),

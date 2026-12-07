@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::Args;
 use fusenet_config::parse_listen;
-use fusenet_server::{Kind, ServeError, ServeOptions};
+use fusenet_server::{Kind, ServeError, ServeOptions, Stopped};
 
 use crate::exit::{self, Failure};
 
@@ -41,7 +41,8 @@ pub fn failure(error: &ServeError) -> Failure {
     Failure::new(code, kind, error.to_string())
 }
 
-/// Runs the server until it is told to stop. The log is the server's own: it starts its
+/// Runs the server until it is told to stop, which a signal does and so do the API's `shutdown`
+/// (exit 0) and `restart` (exit 75, for a supervisor). The log is the server's own: it starts its
 /// subscriber, which redacts secrets, so this command does not start the CLI's.
 pub fn run(args: ServeArgs, verbosity: u8) -> ExitCode {
     let runtime = match crate::runtime() {
@@ -54,7 +55,8 @@ pub fn run(args: ServeArgs, verbosity: u8) -> ExitCode {
         verbosity,
     };
     match runtime.block_on(fusenet_server::run(options)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Stopped::Shutdown) => ExitCode::SUCCESS,
+        Ok(Stopped::Restart) => ExitCode::from(exit::RESTART),
         Err(error) => {
             let failure = failure(&error);
             eprintln!("{}", failure.text());

@@ -3,7 +3,8 @@
 //! The processor runs on a thread of its own, inside the engine's rayon pool. What it reports
 //! becomes the job's state, its progress fraction and its events. When it asks for PAR2
 //! recovery volumes, they are fetched by the machinery that fetched everything else, and it
-//! runs again.
+//! runs again. Those volumes are fetched with the download slot borrowed from the job that holds
+//! it.
 
 use std::num::NonZeroU64;
 
@@ -32,6 +33,44 @@ impl Scheduler {
                     let arrived = self.fetch_volumes(&volumes).await?;
                     processor.volumes_arrived(arrived, self.job.plan.segments_total);
                 }
+            }
+        }
+    }
+
+    /// Says the download is over, then waits for the post gate: one job post-processes at a
+    /// time. A cancel, a suspend or a shutdown meanwhile stops the job.
+    pub(super) async fn take_post_gate(&mut self) -> Result<(), Stop> {
+        let waiting = Instant::now();
+        self.waiting_to_post = self.resources.post.available_permits() == 0;
+        self.publish();
+        let taken = self.wait_for_post_gate().await;
+        self.waited += waiting.elapsed();
+        if std::mem::take(&mut self.waiting_to_post) {
+            self.publish();
+        }
+        self.post = Some(taken?);
+        Ok(())
+    }
+
+    async fn wait_for_post_gate(&mut self) -> Result<OwnedSemaphorePermit, Stop> {
+        let permit = Arc::clone(&self.resources.post).acquire_owned();
+        tokio::pin!(permit);
+        loop {
+            if self.cancel_requested {
+                return Err(Stop::Cancelled);
+            }
+            if self.suspend_requested {
+                return Err(Stop::Suspended);
+            }
+            if *self.resources.shutdown.borrow() {
+                return Err(Stop::Interrupted);
+            }
+            tokio::select! {
+                permit = &mut permit => {
+                    return permit.map_err(|_| internal("the engine's post gate closed"));
+                }
+                message = self.inbox.recv() => self.note_while_closing(message),
+                _ = self.resources.shutdown.changed() => {}
             }
         }
     }
@@ -146,6 +185,7 @@ impl Scheduler {
             dictionary_cap: self.resources.dictionary_cap,
             total_segments: plan.segments_total,
             direct,
+            written: self.job.reservation.written(),
         }
     }
 
@@ -164,15 +204,25 @@ impl Scheduler {
             .saturating_add(u32::from(self.files[file.index()].inconsistent))
     }
 
-    /// Fetches skipped recovery volumes and returns the ones that arrived.
+    /// Fetches skipped recovery volumes and returns the ones that arrived. The fetch asks the
+    /// download gate for a recovery turn, which the job that downloads yields to it, and gives the
+    /// slot back when the volumes are in.
     async fn fetch_volumes(&mut self, volumes: &[FileIndex]) -> Result<Vec<DownloadedFile>, Stop> {
         for &volume in volumes {
             self.activate(volume)?;
         }
-        self.enter(JobState::Downloading)?;
-        self.last_progress = Instant::now();
-        self.assign()?;
+        self.seat = Some(self.resources.gate.request(Class::Recovery));
+        self.await_turn().await?;
+        self.reconnect()?;
         self.pump().await?;
+        self.close_connections(true).await;
+        self.seat = None;
+        if self.cancel_requested {
+            return Err(Stop::Cancelled);
+        }
+        if self.suspend_requested {
+            return Err(Stop::Suspended);
+        }
         Ok(volumes
             .iter()
             .filter_map(|&file| {

@@ -41,10 +41,10 @@ pub struct JobLive {
 /// Everything the live snapshot says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
-    /// The speed of the job the engine runs, in bytes per second. 0 when none runs or it is
-    /// paused.
+    /// The speed of the jobs the engine runs, in bytes per second. 0 when none downloads.
     pub speed: u64,
-    /// The jobs the engine runs. At most one until the engine overlaps post-processing (M13).
+    /// The jobs the engine runs: at most one downloads, and others may post-process or wait to
+    /// (M13).
     pub jobs: Vec<JobLive>,
     /// The jobs the queue holds back and why, from the same read of the store that the
     /// dispatcher decided on.
@@ -52,19 +52,25 @@ pub struct View {
 }
 
 impl View {
+    fn add_up_speed(&mut self) {
+        self.speed = self.jobs.iter().map(|job| job.bytes_per_sec).sum();
+    }
+
     /// What the snapshot says about `id`, if the engine runs it.
     pub fn job(&self, id: &NzoId) -> Option<&JobLive> {
         self.jobs.iter().find(|job| &job.nzo_id == id)
     }
 }
 
-/// The stage the engine's state is, given whether the job has been through verification: a
-/// download after a verify fetches recovery volumes. A job that has ended has no stage of its own,
-/// and keeps the last.
-pub fn stage_of(state: JobState, verified: bool) -> Option<LiveStage> {
+/// The stage the engine's state is, given whether the job is in its first download and whether it
+/// has been through verification: a download after a verify fetches recovery volumes, and one
+/// past the first download with no verify yet has every byte and waits to post-process. A job
+/// that has ended has no stage of its own, and keeps the last.
+pub fn stage_of(state: JobState, first_pass: bool, verified: bool) -> Option<LiveStage> {
     Some(match state {
         JobState::Queued => LiveStage::Submitted,
         JobState::Downloading if verified => LiveStage::Fetching,
+        JobState::Downloading if !first_pass => LiveStage::Waiting,
         JobState::Downloading => LiveStage::Downloading,
         JobState::Paused => LiveStage::PausedInPlace,
         JobState::Verifying => LiveStage::Verifying,
@@ -187,7 +193,7 @@ impl Board {
         self.change(|view| {
             view.jobs.retain(|other| &other.nzo_id != id);
             view.jobs.push(job);
-            view.speed = 0;
+            view.add_up_speed();
         });
     }
 
@@ -197,14 +203,15 @@ impl Board {
                 return;
             };
             if job.stage != LiveStage::Moving && job.stage != LiveStage::Running {
-                job.stage = stage_of(progress.state, verified).unwrap_or(job.stage);
+                job.stage =
+                    stage_of(progress.state, progress.first_pass, verified).unwrap_or(job.stage);
             }
             job.bytes_done = progress.bytes_done;
             job.bytes_total = progress.bytes_total;
             job.bytes_per_sec = progress.bytes_per_sec;
             job.stage_fraction = progress.stage_fraction;
             job.segments_missing = progress.segments_missing;
-            view.speed = progress.bytes_per_sec;
+            view.add_up_speed();
         });
     }
 
@@ -215,14 +222,14 @@ impl Board {
                 job.bytes_per_sec = 0;
                 job.stage_fraction = None;
             }
-            view.speed = 0;
+            view.add_up_speed();
         });
     }
 
     pub(crate) fn end(&self, id: &NzoId) {
         self.change(|view| {
             view.jobs.retain(|job| &job.nzo_id != id);
-            view.speed = 0;
+            view.add_up_speed();
         });
         #[cfg(test)]
         if let Some(hook) = self
@@ -262,7 +269,7 @@ mod tests {
     #[test]
     fn every_running_engine_state_has_a_stage_and_a_download_after_a_verify_fetches_recovery_volumes()
      {
-        let stage = |state, verified| stage_of(state, verified);
+        let stage = |state, verified| stage_of(state, true, verified);
         assert_eq!(stage(JobState::Queued, false), Some(LiveStage::Submitted));
         assert_eq!(
             stage(JobState::Downloading, false),
@@ -288,6 +295,41 @@ mod tests {
         for ended in [JobState::Completed, JobState::Failed, JobState::Cancelled] {
             assert_eq!(stage(ended, true), None, "{ended}");
         }
+    }
+
+    #[test]
+    fn a_job_past_its_first_download_with_no_verify_yet_waits_for_its_post() {
+        assert_eq!(
+            stage_of(JobState::Downloading, false, false),
+            Some(LiveStage::Waiting)
+        );
+        assert_eq!(
+            stage_of(JobState::Downloading, false, true),
+            Some(LiveStage::Fetching),
+            "a recovery fetch"
+        );
+        assert_eq!(
+            stage_of(JobState::Queued, true, false),
+            Some(LiveStage::Submitted),
+            "a job that yielded its slot to a recovery fetch waits in the queue"
+        );
+    }
+
+    #[test]
+    fn the_speed_is_what_every_job_fetches() {
+        let board = Board::new();
+        board.begin(&id(1), 100);
+        board.begin(&id(2), 100);
+        board.change(|view| {
+            view.jobs[0].bytes_per_sec = 300;
+            view.jobs[1].bytes_per_sec = 700;
+            view.add_up_speed();
+        });
+        assert_eq!(board.view().speed, 1000);
+        board.stage(&id(1), LiveStage::Moving);
+        assert_eq!(board.view().speed, 700);
+        board.end(&id(2));
+        assert_eq!(board.view().speed, 0);
     }
 
     #[test]

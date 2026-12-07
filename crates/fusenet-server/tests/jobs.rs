@@ -85,6 +85,7 @@ async fn an_added_job_reads_back_with_everything_it_was_given_and_its_file_is_pu
             paused: true,
             position: 1,
             pp: Pp::Repair,
+            script: None,
             passwords: vec!["hunter2".into(), "päss \"quoted\"".into()],
             source: Source::Grab {
                 origin: GrabOrigin::NewznabLink
@@ -468,4 +469,68 @@ async fn generated_ids_make_jobs_that_can_be_found_again() {
         assert_eq!(NzoId::parse(id.as_str()).as_ref(), Some(id));
     }
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_store_counts_the_commits_that_change_a_job_and_the_sessions_that_end() {
+    let dir = TempDir::new("jobs-changes");
+    let store = open(&dir);
+    assert_eq!(store.job_changes(), 0);
+
+    // Writes that touch no job do not move it: the queue page does not read 300 rows for them.
+    store.set_meta(MetaKey::BootId, "boot-1").await.unwrap();
+    store
+        .add_warning(Timestamp::from_secs(1), "test", "a warning")
+        .await
+        .unwrap();
+    store
+        .create_session([1; 32], Timestamp::now())
+        .await
+        .unwrap();
+    assert_eq!(store.job_changes(), 0, "meta, a warning and a session");
+
+    add(&store, 1, |_| {}).await;
+    let added = store.job_changes();
+    assert!(added >= 1, "an add inserts a row");
+    add(&store, 2, |_| {}).await;
+    assert!(store.job_changes() > added);
+
+    let before = store.job_changes();
+    store.set_priority(&nzo(2), Priority::High).await.unwrap();
+    assert!(store.job_changes() > before, "a priority updates a row");
+    let before = store.job_changes();
+    store.set_paused(&nzo(1), true).await.unwrap();
+    assert!(store.job_changes() > before, "a pause updates a row");
+    let before = store.job_changes();
+    store.delete_queued(&[nzo(1)]).await.unwrap();
+    assert!(store.job_changes() > before, "a delete removes a row");
+
+    // Sessions: only a delete counts, and it counts for a stream's check, not for the queue's.
+    assert_eq!(store.session_ends(), 0, "a session was created, not ended");
+    let jobs = store.job_changes();
+    store.delete_session([1; 32]).await.unwrap();
+    assert_eq!(store.session_ends(), 1);
+    store
+        .create_session([2; 32], Timestamp::now())
+        .await
+        .unwrap();
+    store
+        .create_session([3; 32], Timestamp::now())
+        .await
+        .unwrap();
+    store.delete_sessions().await.unwrap();
+    assert_eq!(store.session_ends(), 3, "one row for each session deleted");
+    assert_eq!(store.job_changes(), jobs, "and no job changed");
+
+    // A read, and a write that changes nothing, leave it alone.
+    let before = store.job_changes();
+    store.queue(0, 10).await.unwrap();
+    store.set_meta(MetaKey::BootId, "boot-2").await.unwrap();
+    assert_eq!(store.job_changes(), before);
+    store.shutdown().await.unwrap();
+
+    // It counts from zero in each run: nothing of it is in the database file.
+    let again = open(&dir);
+    assert_eq!((again.job_changes(), again.session_ends()), (0, 0));
+    again.shutdown().await.unwrap();
 }

@@ -7,8 +7,8 @@ use axum::http::{HeaderValue, Response, StatusCode, header};
 use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
-use super::sab::{self, Plan, StatusInput};
-use super::{api, login, metrics, native, newznab, prowlarr, reply, search, setup};
+use super::sab::{self, Plan, SabParams, StatusInput};
+use super::{api, login, metrics, native, newznab, prowlarr, reply, search, setup, ui};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -23,7 +23,7 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Setup => setup::handle(ctx).await,
         Route::Login => login::login(ctx).await,
         Route::Logout => login::logout(ctx).await,
-        Route::Ui => login::ui(ctx).await,
+        Route::Ui => ui::handle(ctx).await,
         Route::Native => native::handle(ctx).await,
         Route::ProwlarrMeta => meta(&ctx),
         Route::Metrics => metrics(ctx).await,
@@ -31,12 +31,13 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
         Route::AggregateViaApi | Route::Aggregate => newznab::aggregate(ctx).await,
-        Route::Static => reply::text(StatusCode::NOT_FOUND, "not found"),
+        Route::Static => ui::assets::serve(&ctx),
     }
 }
 
 /// Rows 1 and 4: the SABnzbd API. The mapping decides the key level, the refusal and the answer,
-/// or what it needs; this runs that, and writes a refused key down.
+/// or what it needs; this runs that, writes a refused key down, and writes the answer in the
+/// output the request asked for.
 async fn sab(ctx: Ctx) -> Response<Body> {
     let params = &ctx.request.params;
     let presented = ctx.request.presented;
@@ -56,7 +57,7 @@ async fn sab(ctx: Ctx) -> Response<Body> {
             },
         );
     }
-    answer.into_response()
+    answer.formatted(&SabParams::new(params)).into_response()
 }
 
 /// `/metrics`: the full key, with 401 and no body for anyone else.

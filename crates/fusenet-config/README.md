@@ -10,6 +10,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | `Settings` | `work_dir`, `rate_limit`, `servers`, `web`, `downloads`, `categories`, `indexers`, `apps`. Every table but `[[server]]` is optional |
 | `Env` | Where the file is and what `~` means: `Env::from_process()`, or `Env::fixed(..)` for a test. `Env::config_path(flag)` is the path rule: `--config`, then `FUSENET_CONFIG`, then `$XDG_CONFIG_HOME/fusenet/config.toml`, then `~/.config/fusenet/config.toml` |
 | `ConfigFile::open(path, env)` | Reads the file and `<data_dir>/secrets.toml`, checks them, and remembers what it read |
+| `ConfigFile::text()` | The text of the file as last read or written, which the importer plans its edits on |
 | `ConfigFile::engine_config()` | The engine's `Config` from the enabled servers, with passwords read and CA files loaded, and which `[[server]]` each engine server is |
 | `ConfigFile::work_dir()` | Where jobs in progress live, as the engine would use it: `work_dir` with `~` expanded, else the default under the state directory. Works before any server exists |
 | `ConfigFile::web_secret(WebSecret)` | A `[web]` key: `config.toml` first, then its `_env` or `_file` source, then `secrets.toml` |
@@ -17,6 +18,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | `ConfigFile::edit(\|doc\| ..)` | Changes the file through a `toml_edit` document. The result goes through `Settings::parse` before anything is written |
 | `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the three keys fusenet generates |
 | `ConfigFile::create(path, env, text)` | Makes a missing file for a first run, with mode 0600 in a 0700 directory |
+| `ConfigFile::check_unchanged()` | Whether the file is still what was read: `WriteError::Changed` if someone changed it since, the refusal every edit would give, and nothing written |
 | `ConfigFile::reload()` | Reads both files again. Until then a file that changed on disk refuses every write |
 | `generate_key()` | 32 hexadecimal characters from the system's random source |
 | `parse_rate`, `parse_size`, `parse_duration` | `50MB/s`, `10GB`, `15s` |
@@ -61,12 +63,13 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
 | `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
 | `history_retention` | `all` | `all`, `days:N` or `number:N` |
+| `script_timeout` | `1h` | A duration from `1s` to `24h`: how long a job's script may run before it is killed |
 | `local_roots` | empty | Absolute paths |
 | `addurl_allowed_hosts` | empty | Names, as `allowed_hosts` |
 | `[[category]]` | none | |
 | `name` | required | 1 to 64 characters, no `/`, `\`, control character or space at either end. Unique, ignoring case. `*` is the default category |
 | `dir` | the name, or empty for `*` | Relative folder names with no `.` or `..`, or an absolute path |
-| `pp`, `priority`, `script`, `newznab` | inherit, `default`, none, empty | `pp` 0 to 3. `script` is a file name. `newznab` numbers are 1000 to 999999 |
+| `pp`, `priority`, `script`, `newznab` | inherit, `default`, inherit, empty | `pp` 0 to 3. `script` is a file name in `scripts_dir`, `None` for no script, or `Default` (or no key) for `*`'s. `newznab` numbers are 1000 to 999999 |
 | `[[indexer]]` | none | |
 | `id` | required | 1 to 999, unique |
 | `name`, `url` | required | `url` is `http` or `https` with no query |
@@ -155,7 +158,7 @@ Both examples run as doctests (`cargo test -p fusenet-config --doc`).
 3. Writes, fsyncs, and checks the real file is still what was read: `(inode, size, mtime_ns, SHA-256)`. A file that changed is refused until `reload`.
 4. Renames over the file and fsyncs the directory.
 
-A directory this process cannot write in, or a file that is a mount point (a single-file bind mount answers `EBUSY` to a rename), is refused with a message. There is no in-place fallback. A generated key or a password hash for such a file goes to `<data_dir>/secrets.toml` instead, written by the same steps, unless `config.toml` itself holds the value: a value kept anywhere else would be hidden by it, so that change is refused.
+A directory this process cannot write in, or a file that is a mount point (a single-file bind mount answers `EBUSY` to a rename), is refused with a message. There is no in-place fallback. A generated key or a password hash for such a file goes to `<data_dir>/secrets.toml` instead, written by the same steps, unless `config.toml` itself holds the value: a value kept anywhere else would be hidden by it, so that change is refused. A `[web]` key whose `_env` variable or `_file` holds a value is refused too ("change it there"). One whose source gives nothing, a variable that is not set or is empty or a file that is missing or empty, goes to `secrets.toml`, whether that file holds a key already or not.
 
 ## Tests
 

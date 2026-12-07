@@ -18,15 +18,16 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet-nntp` | The async NNTP client: connect, TLS, login, `BODY` streamed into a sink, pipelining | Retries, failover, server choice. The engine does those |
 | `fusenet-par2` | PAR2 scan, verify, rename by hash, repair. Sync and CPU-bound | Fetching recovery volumes |
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
+| `fusenet-import` | What `fusenet import` does: reading a SABnzbd `sabnzbd.ini` and a Prowlarr backup (zip and SQLite), comparing with the config file, writing through `fusenet-config` | Terminal output and exit codes (`fusenet-cli`), the config file's format (`fusenet-config`) |
 | `fusenet-testserver` | A real NNTP server and a fake Newznab indexer (a real HTTP server), both with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
 
-`fusenet-cli` depends on `fusenet`, `fusenet-config` and `fusenet-server`. `fusenet-server` depends on `fusenet`, `fusenet-config` and `fusenet-newznab`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` depends on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
+`fusenet-cli` depends on `fusenet`, `fusenet-config`, `fusenet-import` and `fusenet-server`. `fusenet-import` depends on `fusenet-config` (and on `fusenet-server` in its tests, for the web UI's real password rules). `fusenet-server` depends on `fusenet`, `fusenet-config` and `fusenet-newznab`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` depends on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
 Other top-level directories:
 
 | Path | What it holds |
 | --- | --- |
-| `fixtures/` | Checked-in test inputs, one directory per case, with provenance in `fixtures/README.md` |
+| `fixtures/` | Checked-in test inputs, one directory per case, with provenance in `fixtures/README.md`. `fixtures/import/` holds real files of SABnzbd and Prowlarr, made by `scripts/import-fixtures/` |
 | `fuzz/` | cargo-fuzz targets. `fuzz/README.md` has each target's command, seeds and last long run |
 | `bench/run.py` | The benchmark suite against SABnzbd and NZBGet. `docs/benchmarks.md` has its results |
 | `scripts/ci-local/run.sh` | Runs the CI jobs the way the GitHub runner does |
@@ -77,21 +78,25 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | To run | Command |
 | --- | --- |
 | Everything CI runs | `cargo test --workspace` |
+| The UI in headless Chrome | `cargo test -p fusenet-cli --test cli serve_ui_browser::` |
+| HP18's frame test and CPU tests (a release build's budgets, one at a time) | `cargo test --release -p fusenet-cli --test cli -- --ignored --nocapture --test-threads=1 serve_ui_load::` |
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
 | One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |
 | The crash points | `cargo test -p fusenet --features crash-points --test crash` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 
+The browser tests of the UI drive Chrome from Node 22 (`crates/fusenet-cli/tests/browser/drive.mjs`, no npm packages). On a machine with neither they say SKIP and pass; `FUSENET_REQUIRE_BROWSER=1` makes that a failure, and CI and `scripts/ci-local/run.sh` set it. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
+
 `scripts/ci-local/run.sh test` runs the tests on 4 CPUs (`taskset -c 0-3`), with a target directory and `TMPDIR` of its own on disk, under `~/fusenet-ci-local/<hash of the checkout path>`, so two worktrees never share a build. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests. It builds every test first and fails when the build is over 10 GiB (`TEST_BUILD_BUDGET_GIB`), a size a runner's free disk holds with room to spare; a target directory over it from older builds is emptied and built again once before the verdict. Each CI job prints its free disk as its first step.
 
-Five tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`. The two `child_` tests of `crates/fusenet/tests/crash.rs` are `#[ignore]`d too: they are the processes the other tests of that file start, and a plain run leaves them alone.
+Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`, and the four of `crates/fusenet-cli/tests/serve_ui_load.rs`. The two `child_` tests of `crates/fusenet/tests/crash.rs` are `#[ignore]`d too: they are the processes the other tests of that file start, and a plain run leaves them alone.
 
 ## Project skills
 
 | Skill | Use it when |
 | --- | --- |
-| `.claude/skills/verify` | A change touches `fusenet-cli`, `fusenet-server`, the engine's download or post-processing path, config, exit codes, `--json` events, TLS or interrupts, or you claim something about what `fusenet` or `fusenet serve` does. It drives the real binary against a standalone test server and records proof under `target/verify-evidence/`. `features/README.md` lists what it covers and what it does not. |
+| `.claude/skills/verify` | A change touches `fusenet-cli`, `fusenet-server`, `fusenet-import`, the engine's download or post-processing path, config, exit codes, `--json` events, TLS or interrupts, or you claim something about what `fusenet` or `fusenet serve` does. It drives the real binary against a standalone test server and records proof under `target/verify-evidence/`. `features/README.md` lists what it covers and what it does not. |
 | `.claude/skills/par2-gf` | A change touches `crates/fusenet-par2/src/gf.rs`, `gf/kernel.rs` or the Kani harnesses in `gf/proofs.rs` |
 | `.claude/skills/yenc-roundtrip` | A change touches `crates/fusenet-yenc/src/encode.rs`, `decode.rs`, `header.rs`, `crc.rs` or the Kani harnesses in `decode/proofs.rs` |
 
