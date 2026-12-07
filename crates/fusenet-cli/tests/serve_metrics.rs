@@ -368,7 +368,18 @@ async fn the_bytes_and_articles_of_a_server_are_the_news_servers_own_count_after
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_on_its_way_is_downloading_with_a_speed_and_bytes_left_and_a_pause_shows() {
-    let world = start("metrics-live", "news", "Fake", "", slow()).await;
+    // Both jobs are the same post. The server holds its last article, so the first job downloads
+    // and the second waits its turn until the test lets the article go. The speed is the engine's
+    // average of the articles that came, which decays over about ten seconds once they stop.
+    let last = support::last_article(&files_source(&[("a.bin", 300_000)], 50_000), 0);
+    let world = start(
+        "metrics-live",
+        "news",
+        "Fake",
+        "",
+        support::holding(&slow(), [last]),
+    )
+    .await;
     let first = world.add("Slow.One").await;
     let second = world.add("Slow.Two").await;
     let found = world
@@ -415,6 +426,7 @@ async fn a_job_on_its_way_is_downloading_with_a_speed_and_bytes_left_and_a_pause
     world
         .call(&format!("mode=queue&name=resume&value={second}"))
         .await;
+    world.news.set_faults(slow());
     world.completed(&first).await;
     world.completed(&second).await;
     let found = world.read().await;

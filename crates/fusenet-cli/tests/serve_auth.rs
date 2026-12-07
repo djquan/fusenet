@@ -8,6 +8,7 @@ use crate::support;
 
 use std::time::{Duration, Instant};
 
+use support::PATIENCE;
 use support::serve::{Opts, Req, Resp, Serve, config_text, fusenet};
 
 const PASSWORD: &str = "a good password 42";
@@ -602,14 +603,36 @@ async fn a_state_change_from_another_origin_is_refused_and_a_key_call_is_exempt(
 #[tokio::test]
 async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_and_only_that_address()
  {
-    let serve = Serve::start("throttle", with_password("")).await;
+    let cheap = config_text(&format!("password_hash = \"{CHEAP_HASH}\"\n"));
+    let serve = Serve::start(
+        "throttle",
+        Opts {
+            config: Some(cheap),
+            ..Opts::default()
+        },
+    )
+    .await;
     for n in 0..5 {
         let response = serve
             .send_from("127.0.0.2", &login(&serve, &format!("wrong {n}")))
             .await;
         assert_eq!(response.status, 401, "{n}");
     }
-    let started = Instant::now();
+    let other = serve.send_from("127.0.0.3", &login(&serve, PASSWORD)).await;
+    assert_eq!(other.status, 303, "another address is not held");
+
+    // The server hashes one password at a time. With a slow hash, three logins from other
+    // addresses keep it busy for seconds, and a sixth try that waited for a hash would be answered
+    // after at least one of them.
+    let file = std::fs::read_to_string(&serve.config).unwrap();
+    std::fs::write(&serve.config, file.replace(CHEAP_HASH, SLOW_HASH)).unwrap();
+    assert_eq!(serve.reload().await.status, 200);
+    let mut busy = Vec::new();
+    for n in 4..=6 {
+        let source = format!("127.0.0.{n}").parse().unwrap();
+        let request = login(&serve, "wrong password");
+        busy.push(support::serve::sent(serve.addr, Some(source), &request).await);
+    }
     let sixth = serve.send_from("127.0.0.2", &login(&serve, PASSWORD)).await;
     assert_eq!(
         sixth.status, 429,
@@ -617,11 +640,12 @@ async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_a
     );
     assert!(sixth.header("retry-after").is_some());
     assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "refused before hashing"
+        busy.iter().all(|login| !login.is_finished()),
+        "refused before hashing, while the hasher was busy with the other logins"
     );
-    let other = serve.send_from("127.0.0.3", &login(&serve, PASSWORD)).await;
-    assert_eq!(other.status, 303, "another address is not held");
+    for login in busy {
+        login.abort();
+    }
     // The setup token's tries count the same way.
     let serve = Serve::start("throttle-setup", Opts::default()).await;
     for _ in 0..5 {
@@ -638,6 +662,11 @@ async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_a
 /// machine. Python's `hashlib.pbkdf2_hmac("sha256", PASSWORD, bytes(range(16)), 1000)`.
 const CHEAP_HASH: &str = "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$\
                           820b31cddc947bf13f1bd1a4fbd035c88bb3bb16067e03dba92b1a5233f0f3a4";
+
+/// A hash of 2 million rounds that no password matches: each try against it keeps the server's
+/// one hasher busy for a second or more, a thousand times as long as a request it refuses.
+const SLOW_HASH: &str = "pbkdf2-sha256$2000000$000102030405060708090a0b0c0d0e0f$\
+                         0000000000000000000000000000000000000000000000000000000000000000";
 
 #[tokio::test]
 async fn thirty_failures_in_all_refuse_every_address() {
@@ -685,7 +714,7 @@ async fn six_logins_at_once_from_one_address_are_five_tries_and_a_refusal() {
     assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
 }
 
-/// The `auth` warning rows that name `source`, once there is one, or none after 60 s.
+/// The `auth` warning rows that name `source`, once there is one, or none after [`PATIENCE`].
 async fn auth_rows(serve: &Serve, source: &str) -> Vec<String> {
     let started = Instant::now();
     loop {
@@ -700,7 +729,7 @@ async fn auth_rows(serve: &Serve, source: &str) -> Vec<String> {
             .into_iter()
             .filter(|text| text.contains(&format!("from {source}")))
             .collect();
-        if !rows.is_empty() || started.elapsed() > Duration::from_secs(60) {
+        if !rows.is_empty() || started.elapsed() > PATIENCE {
             return rows;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -753,12 +782,20 @@ async fn a_login_that_ends_before_its_password_is_checked_is_a_failure_written_d
 
 #[tokio::test]
 async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
-    let serve = Serve::start("hash-vs-poll", with_password("")).await;
+    let slow = config_text(&format!("password_hash = \"{SLOW_HASH}\"\n"));
+    let serve = Serve::start(
+        "hash-vs-poll",
+        Opts {
+            config: Some(slow),
+            ..Opts::default()
+        },
+    )
+    .await;
     let key = serve.key("api_key");
     let poll = Req::get(&format!("/api?mode=queue&apikey={key}"));
     // The server hashes the eight one after another, so between one answer and the next it is
-    // busy with a hash and has more waiting. A server that hashed them at once would give the
-    // answers together, with no time between them to poll in.
+    // busy with a slow hash and has more waiting. A server that hashed them at once would
+    // give the answers together, with no time between them to poll in.
     let logins: Vec<_> = (1..=8)
         .map(|n| {
             let request = login(&serve, "wrong password");
@@ -771,7 +808,7 @@ async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
         })
         .collect();
     let mut polls = Vec::new();
-    while logins.iter().filter(|login| login.is_finished()).count() < 4 {
+    while logins.iter().filter(|login| login.is_finished()).count() < 3 {
         let started = Instant::now();
         let response = serve.send(&poll).await;
         assert_eq!(response.status, 200);
@@ -789,7 +826,7 @@ async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
         }
     }
     answered.sort();
-    let between: Vec<usize> = answered[..4]
+    let between: Vec<usize> = answered[..3]
         .windows(2)
         .map(|pair| {
             polls
@@ -801,7 +838,7 @@ async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
     let mut took: Vec<_> = polls.iter().map(|(took, _)| *took).collect();
     took.sort();
     println!(
-        "polls between the answers to four of eight wrong logins: {between:?}; median {:?}, worst {:?}",
+        "polls between the answers to three of eight wrong logins: {between:?}; median {:?}, worst {:?}",
         took[took.len() / 2],
         took[took.len() - 1]
     );

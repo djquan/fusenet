@@ -223,15 +223,7 @@ async fn switch_puts_a_job_in_the_place_of_another_and_says_where_and_with_what_
 async fn a_switch_in_front_of_the_job_the_engine_downloads_does_not_stop_it() {
     let stack = Stack::start(
         "edit-switch-running",
-        Make {
-            files: vec![("a.bin", 300_000), ("b.bin", 40_000)],
-            part_size: 20_000,
-            faults: Faults {
-                slow_bytes_per_sec: Some(40_000),
-                ..Faults::default()
-            },
-            ..Make::default()
-        },
+        held_last(&[("a.bin", 300_000), ("b.bin", 40_000)], &[0]),
     )
     .await;
     let running = stack.add_nzb("Running.Job", &stack.nzb_of(0), "").await;
@@ -248,6 +240,7 @@ async fn a_switch_in_front_of_the_job_the_engine_downloads_does_not_stop_it() {
     );
     let (list, slot) = stack.find(&running).await.unwrap();
     assert_eq!((list, slot.get("status").str()), ("queue", "Downloading"));
+    stack.news.set_faults(Faults::default());
     stack.completed(&running).await;
     stack.completed(&waiting).await;
 }
@@ -363,8 +356,9 @@ async fn purge_takes_a_job_the_engine_downloads_and_leaves_what_is_in_history() 
     .await;
     let done = stack.add_nzb("Done.Job", &stack.nzb_of(0), "").await;
     stack.completed(&done).await;
+    // The server holds the last article of big.bin, so the job is still downloading at the purge.
     stack.news.set_faults(Faults {
-        slow_bytes_per_sec: Some(30_000),
+        hold: [support::last_article(&stack.source, 1)].into(),
         ..Faults::default()
     });
     let running = stack.add_nzb("Running.Job", &stack.nzb_of(1), "").await;
@@ -382,6 +376,24 @@ async fn purge_takes_a_job_the_engine_downloads_and_leaves_what_is_in_history() 
     let (list, kept) = stack.find(&done).await.unwrap();
     assert_eq!((list, kept.get("status").str()), ("history", "Completed"));
     assert!(stack.folder("Done.Job").join("small.bin").exists());
+}
+
+/// A news server with `files` that holds the last article of each of `files[held]`, so a job of
+/// one of them is still downloading when the test acts on it.
+fn held_last(files: &[(&'static str, usize)], held: &[usize]) -> Make {
+    let source = support::files_source(files, 20_000);
+    Make {
+        files: files.to_vec(),
+        part_size: 20_000,
+        faults: Faults {
+            hold: held
+                .iter()
+                .map(|&file| support::last_article(&source, file))
+                .collect(),
+            ..Faults::default()
+        },
+        ..Make::default()
+    }
 }
 
 /// Waits until the job has fetched part of its download, which is when the engine has a work
@@ -409,15 +421,7 @@ async fn begun_and_paused(stack: &Stack, id: &str) {
 async fn purge_keeps_the_work_directory_of_a_job_unless_it_is_told_to_take_the_files() {
     let stack = Stack::start(
         "edit-purge-files",
-        Make {
-            files: vec![("a.bin", 300_000), ("b.bin", 300_000)],
-            part_size: 20_000,
-            faults: Faults {
-                slow_bytes_per_sec: Some(40_000),
-                ..Faults::default()
-            },
-            ..Make::default()
-        },
+        held_last(&[("a.bin", 300_000), ("b.bin", 300_000)], &[0, 1]),
     )
     .await;
     let work_dirs = || std::fs::read_dir(&stack.work).map_or(0, Iterator::count);

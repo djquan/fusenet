@@ -21,6 +21,7 @@ use crate::support;
 
 use std::time::{Duration, Instant};
 
+use support::PATIENCE;
 use support::clients::{
     World, decimal, expect_kinds, ids, is_json, kind, letter_size, raw, slot_in, time_left, whole,
 };
@@ -171,10 +172,7 @@ async fn home_assistant_reads_a_json_queue_and_history_and_none_of_its_calls_ans
         if listed > 0 {
             break listed;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "no warning was written"
-        );
+        assert!(started.elapsed() < PATIENCE, "no warning was written");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     let queue = world.call("mode=queue").await;

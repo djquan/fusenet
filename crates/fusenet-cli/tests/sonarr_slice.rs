@@ -41,16 +41,22 @@ fn config(news_port: u16) -> String {
     )
 }
 
-/// A news server that serves the fixture slowly enough for a poll to see it half done.
+fn slow() -> Faults {
+    Faults {
+        slow_bytes_per_sec: Some(40_000),
+        ..Faults::default()
+    }
+}
+
+/// A news server that serves the fixture slowly and holds the last article of every file, so a
+/// poll sees the job half done; [`until_completed`] lets the articles go once one has.
 async fn news() -> (TestServer, String) {
     let source = fixture_source(CASE, PART);
     let nzb = source.nzb("news.test");
+    let last = (0..source.file_count()).map(|file| support::last_article(&source, file));
     let server = TestServer::start(ServerConfig {
         credentials: Some((USER.into(), PASSWORD.into())),
-        faults: Faults {
-            slow_bytes_per_sec: Some(40_000),
-            ..Faults::default()
-        },
+        faults: support::holding(&slow(), last),
         ..ServerConfig::new(source)
     })
     .await
@@ -89,8 +95,9 @@ struct Watched {
 
 /// Polls as the app does, until the job is `Completed` in the history, and checks along the way
 /// that no poll throws, that the job is never in neither list once it was seen, and that
-/// `Completed` is never said before the folder is whole. Gives the completed item.
-async fn until_completed(client: &Client<'_>, id: &str) -> (Item, Watched) {
+/// `Completed` is never said before the folder is whole. Lets the articles `news` holds go once a
+/// poll has seen the job part way. Gives the completed item.
+async fn until_completed(client: &Client<'_>, news: &TestServer, id: &str) -> (Item, Watched) {
     let started = Instant::now();
     let mut watched = Watched::default();
     let mut seen = false;
@@ -121,8 +128,15 @@ async fn until_completed(client: &Client<'_>, id: &str) -> (Item, Watched) {
             if watched.statuses.last() != Some(&item.sab_status) {
                 watched.statuses.push(item.sab_status.clone());
             }
-            if !item.from_history && item.sab_status == "Downloading" {
-                watched.midway |= item.mbleft > 0.0 && item.mbleft < item.mb && item.percentage > 0;
+            if !item.from_history
+                && item.sab_status == "Downloading"
+                && item.mbleft > 0.0
+                && item.mbleft < item.mb
+                && item.percentage > 0
+                && !watched.midway
+            {
+                watched.midway = true;
+                news.set_faults(slow());
             }
             match item.status {
                 ItemStatus::Failed | ItemStatus::Warning => {
@@ -187,7 +201,7 @@ async fn the_slice(arr: Arr, title: &str) {
     let id = client.add(title, nzb.as_bytes()).await.unwrap();
     assert!(id.starts_with("SABnzbd_nzo_"), "{id}");
 
-    let (done, watched) = until_completed(&client, &id).await;
+    let (done, watched) = until_completed(&client, &news, &id).await;
     println!(
         "{arr:?}: {} polls saw {:?}",
         watched.polls, watched.statuses

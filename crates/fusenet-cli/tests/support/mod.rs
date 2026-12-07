@@ -397,6 +397,49 @@ pub async fn another_server(source: &ArticleSource, faults: Faults) -> TestServe
     .unwrap()
 }
 
+/// How many segments the journal in `work` has recorded: what a run killed now would keep.
+pub fn recorded_segments(work: &std::path::Path) -> usize {
+    let Ok(journal) = std::fs::read(work.join("journal")) else {
+        return 0;
+    };
+    let mut at = 0;
+    let mut done = 0;
+    while at + 9 <= journal.len() {
+        let length = u32::from_le_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
+        if journal[at + 8] == 2 {
+            done += 1;
+        }
+        at += 8 + length;
+    }
+    done
+}
+
+/// How long a test waits for something that must happen. Only a hang reaches it.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Polls `check` until it holds, and fails once [`PATIENCE`] is up.
+pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !check() {
+        assert!(started.elapsed() < PATIENCE, "{what} never happened");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The message-id of the last article of `file`. A server that holds it keeps the job
+/// downloading for as long as the hold lasts, which must be shorter than the engine's 30 s read
+/// timeout; under `FUSENET_TEST_TUNING=quick` that timeout is 400 ms, too short for a hold.
+pub fn last_article(source: &ArticleSource, file: usize) -> String {
+    source.message_id(file, source.part_count(file).unwrap())
+}
+
+/// `faults` with `ids` held as well.
+pub fn holding(faults: &Faults, ids: impl IntoIterator<Item = String>) -> Faults {
+    let mut faults = faults.clone();
+    faults.hold.extend(ids);
+    faults
+}
+
 /// splitmix64, so a failing run can be repeated from the seed it printed.
 pub struct Seeded(pub u64);
 

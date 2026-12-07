@@ -19,17 +19,24 @@ use support::json::Json;
 use support::sab::slot;
 use support::stack::{Make, Stack};
 
-/// A news server that is slow enough to act on a job in the middle of its download.
-fn slow() -> Make {
+/// A news server that holds the last article of `big.bin`, so that a job is still downloading
+/// when the test edits it, until [`release`].
+fn held() -> Make {
+    let files = vec![("big.bin", 300_000)];
+    let last = support::last_article(&support::files_source(&files, 20_000), 0);
     Make {
-        files: vec![("big.bin", 300_000)],
+        files,
         part_size: 20_000,
         faults: Faults {
-            slow_bytes_per_sec: Some(40_000),
+            hold: [last].into(),
             ..Faults::default()
         },
         ..Make::default()
     }
+}
+
+fn release(stack: &Stack) {
+    stack.news.set_faults(Faults::default());
 }
 
 #[tokio::test]
@@ -99,7 +106,7 @@ async fn change_opts_for_no_job_is_false_and_for_no_pp_is_item_does_not_exist() 
 
 #[tokio::test]
 async fn change_opts_on_a_job_the_engine_is_downloading_answers_true_and_the_job_finishes() {
-    let stack = Stack::start("edit-opts-running", slow()).await;
+    let stack = Stack::start("edit-opts-running", held()).await;
     let id = stack.add("Running.Job").await;
     downloading(&stack, &id).await;
     let answer = stack
@@ -107,9 +114,9 @@ async fn change_opts_on_a_job_the_engine_is_downloading_answers_true_and_the_job
         .await;
     assert_status(&answer, true);
     let (list, found) = stack.find(&id).await.unwrap();
-    if list == "queue" {
-        assert_eq!(found.get("unpackopts").str(), "0");
-    }
+    assert_eq!(list, "queue");
+    assert_eq!(found.get("unpackopts").str(), "0");
+    release(&stack);
     stack.completed(&id).await;
 }
 
@@ -281,7 +288,7 @@ async fn a_rename_before_the_engine_begins_moves_the_folder_with_the_name() {
 
 #[tokio::test]
 async fn a_rename_after_the_engine_begins_changes_the_name_shown_and_not_the_folder() {
-    let stack = Stack::start("edit-rename-begun", slow()).await;
+    let stack = Stack::start("edit-rename-begun", held()).await;
     let id = stack.add("Before.Name").await;
     downloading(&stack, &id).await;
 
@@ -292,9 +299,9 @@ async fn a_rename_after_the_engine_begins_changes_the_name_shown_and_not_the_fol
         .await;
     assert_status(&answer, true);
     let (list, slot) = stack.find(&id).await.unwrap();
-    if list == "queue" {
-        assert_eq!(slot.get("filename").str(), "After.Name");
-    }
+    assert_eq!(list, "queue");
+    assert_eq!(slot.get("filename").str(), "After.Name");
+    release(&stack);
     let done = stack.completed(&id).await;
     assert_eq!(
         done.get("name").str(),
@@ -459,13 +466,14 @@ async fn an_arr_finds_a_job_in_the_category_it_was_moved_to_and_no_longer_in_the
 
 #[tokio::test]
 async fn a_category_change_after_the_engine_begins_changes_the_category_and_not_the_folder() {
-    let stack = Stack::start("edit-cat-begun", slow()).await;
+    let stack = Stack::start("edit-cat-begun", held()).await;
     let id = stack.add("Begun.Job").await;
     downloading(&stack, &id).await;
     let answer = stack
         .call(&format!("mode=change_cat&value={id}&value2=music"))
         .await;
     assert_status(&answer, true);
+    release(&stack);
     let done = stack.completed(&id).await;
     assert_eq!(done.get("category").str(), "music");
     assert!(

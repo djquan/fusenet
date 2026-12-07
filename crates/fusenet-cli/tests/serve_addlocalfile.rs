@@ -20,7 +20,7 @@ use support::json::Json;
 use support::sab::{added, api, nzb, slot, urlencode};
 use support::serve::{Opts, Req, Resp, Serve};
 use support::stack::{Make, Stack};
-use support::{Scratch, tree_hashes};
+use support::{PATIENCE, Scratch, tree_hashes};
 
 /// The one answer to every path that may not be read: SABnzbd's own words for a path that is not
 /// there.
@@ -381,10 +381,7 @@ async fn every_refusal_is_the_same_answer_and_neither_the_answer_nor_the_log_nam
         if !rows.is_empty() {
             break rows;
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "no warning row of a refusal"
-        );
+        assert!(started.elapsed() < PATIENCE, "no warning row of a refusal");
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert_eq!(rows.len(), 1, "one row a minute for one address: {rows:?}");

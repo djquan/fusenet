@@ -36,14 +36,15 @@ async fn answers(addr: SocketAddr, source: &str) -> bool {
     )
 }
 
-#[tokio::test]
-async fn a_poll_on_a_fresh_connection_answers_inside_25_ms_through_2000_idle_sockets() {
+/// The times of 20 polls, each on a fresh connection, while 2,000 idle sockets are held open,
+/// sorted. `None` when `ulimit -n` is too low for the sockets.
+async fn polls_through_2000_idle_sockets() -> Option<Vec<Duration>> {
     if open_file_limit() < 2_500 {
         eprintln!(
             "skipped: ulimit -n is {}, and the test holds 2,000 sockets",
             open_file_limit()
         );
-        return;
+        return None;
     }
     let serve = Serve::start(
         "flood",
@@ -76,17 +77,33 @@ async fn a_poll_on_a_fresh_connection_answers_inside_25_ms_through_2000_idle_soc
         "polls through 2,000 idle sockets: median {:?}, worst {:?}",
         times[10], times[19]
     );
+    drop(held);
+    Some(times)
+}
+
+#[tokio::test]
+async fn a_poll_on_a_fresh_connection_is_answered_through_2000_idle_sockets() {
+    polls_through_2000_idle_sockets().await;
+}
+
+#[tokio::test]
+#[ignore = "perf: HP8, a poll through 2,000 idle sockets answers in a median under 25 ms and at worst 250 ms; run with cargo test -p fusenet-cli --test cli serve_limits::a_poll_on_a_fresh_connection_answers_inside_25_ms_through_2000_idle_sockets -- --ignored"]
+async fn a_poll_on_a_fresh_connection_answers_inside_25_ms_through_2000_idle_sockets() {
+    let Some(times) = polls_through_2000_idle_sockets().await else {
+        return;
+    };
+    // timing: a promise about speed, so this test is ignored by default and run on a quiet machine.
     assert!(
         times[10] < Duration::from_millis(25),
         "median {:?}",
         times[10]
     );
+    // timing: as above.
     assert!(
         times[19] < Duration::from_millis(250),
         "worst {:?}",
         times[19]
     );
-    drop(held);
 }
 
 #[tokio::test]

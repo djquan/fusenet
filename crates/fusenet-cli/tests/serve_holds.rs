@@ -96,11 +96,10 @@ async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
         "a held queue is not the user's pause, so no app marks its jobs paused"
     );
     let attempts = stack.news.stats().connections_opened;
-    tokio::time::sleep(Duration::from_millis(3_500)).await;
-    assert!(
-        stack.news.stats().connections_opened > attempts,
-        "the held queue probes the servers again"
-    );
+    support::eventually("a probe of the held servers", || {
+        stack.news.stats().connections_opened > attempts
+    })
+    .await;
     let history = stack.call("mode=history&limit=0").await;
     assert!(
         history.get("history").get("slots").arr().is_empty(),

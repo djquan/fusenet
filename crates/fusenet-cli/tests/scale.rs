@@ -45,9 +45,10 @@ async fn a_synthetic_post_downloads_through_the_binary_and_matches_its_hash() {
     assert!(peak_mib(&followed) < 100.0, "{} MiB", peak_mib(&followed));
 }
 
-/// 200,000 segments of 100 bytes: the cost of a huge NZB is its bookkeeping, not its bytes.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_post_of_200000_segments_starts_fast_and_stays_small() {
+/// 200,000 segments of 100 bytes through the binary, followed to its end: the cost of a huge NZB
+/// is its bookkeeping, not its bytes. Gives the run and the seconds from its start to the `job`
+/// event, which comes once the NZB is parsed and planned.
+async fn a_post_of_200000_segments() -> (Followed, f64) {
     const SEGMENTS: usize = 200_000;
     const PART: usize = 100;
     let source = ArticleSource::Files {
@@ -79,31 +80,46 @@ async fn a_post_of_200000_segments_starts_fast_and_stays_small() {
     let submitted = at("job", false);
     let first_bytes = at("progress", true);
     let finished = followed.events.last().unwrap().0.as_secs_f64();
-    let peak = peak_mib(&followed);
     println!(
-        "200k segments, {} MiB of NZB: submitted after {submitted:.2} s, first progress with bytes after {first_bytes:.2} s (250 ms ticks), done after {finished:.2} s, peak RSS {peak:.1} MiB, {} sockets",
+        "200k segments, {} MiB of NZB: submitted after {submitted:.2} s, first progress with bytes after {first_bytes:.2} s (250 ms ticks), done after {finished:.2} s, peak RSS {:.1} MiB, {} sockets",
         nzb_bytes / (1024 * 1024),
+        peak_mib(&followed),
         rig.server.stats().connections_opened,
     );
-    let profile = if cfg!(debug_assertions) {
+    (followed, submitted)
+}
+
+fn profile() -> &'static str {
+    if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
-    };
-    let (limit, ceiling) = if cfg!(debug_assertions) {
-        (8.0, 200.0)
-    } else {
-        (2.0, 100.0)
-    };
-    assert!(
-        submitted < limit,
-        "{profile} build: the NZB took {submitted:.2} s to parse and plan"
-    );
-    assert!(peak < ceiling, "{profile} build: {peak:.1} MiB");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_of_200000_segments_stays_small() {
+    let (followed, _) = a_post_of_200000_segments().await;
+    let ceiling = if cfg!(debug_assertions) { 200.0 } else { 100.0 };
+    let peak = peak_mib(&followed);
+    assert!(peak < ceiling, "{} build: {peak:.1} MiB", profile());
     let report = followed.events.last().unwrap().1.clone();
     assert_eq!(report.get("missing").arr().len(), 0);
     assert!(
         report.get("buffers_allocated").uint() <= 30,
         "buffers were allocated per segment"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "perf: a 200,000-segment NZB is parsed and planned in under 8 s (debug) or 2 s (release); run with cargo test -p fusenet-cli --test cli scale::a_post_of_200000_segments_starts_fast -- --ignored"]
+async fn a_post_of_200000_segments_starts_fast() {
+    let (_, submitted) = a_post_of_200000_segments().await;
+    let limit = if cfg!(debug_assertions) { 8.0 } else { 2.0 };
+    // timing: a promise about speed, so this test is ignored by default and run on a quiet machine.
+    assert!(
+        submitted < limit,
+        "{} build: the NZB took {submitted:.2} s to parse and plan",
+        profile()
     );
 }

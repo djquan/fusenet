@@ -568,10 +568,7 @@ mod add_by_link {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_link_that_is_slow_shows_a_grabbing_slot_with_no_key_in_it_and_then_a_queued_one() {
         let origin = Origin::start().await;
-        origin.set(
-            "/slow.nzb",
-            Page::ok(nzb("slow", None)).delayed(Duration::from_millis(1500)),
-        );
+        origin.set("/slow.nzb", Page::ok(nzb("slow", None)).held());
         let serve = start("link-slow", ALLOW_LOCAL).await;
         let key = serve.key("api_key");
         let link = origin.url("/slow.nzb?apikey=SECRETKEY123&id=7");
@@ -599,6 +596,7 @@ mod add_by_link {
         assert_eq!(row(&serve, &id).0, "grabbing");
         assert_eq!(queue.get("queue").get("noofslots").uint(), 1);
 
+        origin.set("/slow.nzb", Page::ok(nzb("slow", None)));
         until_queue(&serve, "the NZB arrives", |queue| {
             slot_status(queue, &id) == Some("Queued")
         })

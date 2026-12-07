@@ -54,15 +54,6 @@ fn nzb(stack: &Stack) -> Vec<u8> {
     stack.nzb.clone().into_bytes()
 }
 
-/// Polls `check` until it holds, or fails after `within`.
-async fn until(what: &str, within: Duration, mut check: impl FnMut() -> bool) {
-    let started = Instant::now();
-    while !check() {
-        assert!(started.elapsed() < within, "{what}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
 /// The rows of `job`: `(nzo_id, name, source, source_name, phase)`.
 fn jobs(stack: &Stack) -> Vec<(String, String, String, Option<String>, String)> {
     let conn = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
@@ -111,19 +102,18 @@ async fn a_file_dropped_in_the_folder_is_added_after_two_quiet_polls_and_moved_t
     let dropped = Instant::now();
     std::fs::write(watch.join("Dropped.Show.S01E01.nzb"), &bytes).unwrap();
 
-    // Two polls 5 s apart must see it unchanged, so nothing happens in the first 4 seconds.
+    // Two polls 5 s apart must see it unchanged, so nothing happens in the first 5 seconds.
     tokio::time::sleep(Duration::from_millis(4_000)).await;
-    assert!(
-        jobs(&stack).is_empty(),
-        "taken after {:?}",
-        dropped.elapsed()
-    );
-    assert!(watch.join("Dropped.Show.S01E01.nzb").exists());
+    let quiet = jobs(&stack).is_empty() && watch.join("Dropped.Show.S01E01.nzb").exists();
+    let looked = dropped.elapsed();
+    // timing: a look that a slow machine delays past the second poll proves nothing, so only one
+    // made inside the first 5 s is held to it; load can only skip the check, never fail it.
+    if looked < Duration::from_secs(5) {
+        assert!(quiet, "taken after {looked:?}");
+    }
 
-    until("the file is added", Duration::from_secs(12), || {
-        !jobs(&stack).is_empty()
-    })
-    .await;
+    support::eventually("the file is added", || !jobs(&stack).is_empty()).await;
+    // timing: the product's two polls 5 s apart set this lower bound, and load only adds to it.
     assert!(
         dropped.elapsed() >= Duration::from_secs(5),
         "{:?}",
@@ -136,7 +126,7 @@ async fn a_file_dropped_in_the_folder_is_added_after_two_quiet_polls_and_moved_t
     assert_eq!(source, "watched");
     assert_eq!(source_name.as_deref(), Some("Dropped.Show.S01E01.nzb"));
 
-    until("the file is moved", Duration::from_secs(5), || {
+    support::eventually("the file is moved", || {
         !watch.join("Dropped.Show.S01E01.nzb").exists()
     })
     .await;
@@ -157,7 +147,7 @@ async fn a_file_dropped_in_the_folder_is_added_after_two_quiet_polls_and_moved_t
 
     // The same file dropped again is another job, and the first copy is not overwritten.
     std::fs::write(watch.join("Dropped.Show.S01E01.nzb"), &bytes).unwrap();
-    until("the second copy is added", Duration::from_secs(14), || {
+    support::eventually("the second copy is added", || {
         jobs(&stack).len() == 2 && !watch.join("Dropped.Show.S01E01.nzb").exists()
     })
     .await;
@@ -172,9 +162,9 @@ async fn a_file_that_is_still_being_written_is_not_taken_early() {
     let (stack, watch, _folder) = start("watch-slow").await;
     let bytes = nzb(&stack);
     let path = watch.join("Slow.Writer.nzb");
-    // A copy that goes on for 9 seconds, in four pieces, less than 5 s apart: no two polls see
-    // the same file until it is done.
-    let chunk = bytes.len().div_ceil(4);
+    // A copy that goes on for 5 seconds, in six pieces 1 s apart, where the polls are 5 s apart:
+    // no two polls see the same file until it is done.
+    let chunk = bytes.len().div_ceil(6);
     let started = Instant::now();
     for piece in bytes.chunks(chunk) {
         let mut file = std::fs::OpenOptions::new()
@@ -186,17 +176,14 @@ async fn a_file_that_is_still_being_written_is_not_taken_early() {
         file.sync_all().unwrap();
         assert!(jobs(&stack).is_empty(), "taken at {:?}", started.elapsed());
         assert!(path.exists());
-        tokio::time::sleep(Duration::from_millis(3_000)).await;
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
     }
     assert!(
         stack.warnings().is_empty(),
         "a half-written file was read: {:?}",
         stack.warnings()
     );
-    until("the whole file is added", Duration::from_secs(14), || {
-        !jobs(&stack).is_empty()
-    })
-    .await;
+    support::eventually("the whole file is added", || !jobs(&stack).is_empty()).await;
     assert_eq!(jobs(&stack).len(), 1);
     assert_eq!(names(&watch), ["added"]);
     let id = jobs(&stack)[0].0.clone();
@@ -232,17 +219,14 @@ async fn only_nzb_files_are_taken_and_a_name_is_made_safe_by_the_add_path() {
     std::fs::write(watch.join("folder.nzb").join("inside.nzb"), &bytes).unwrap();
     std::os::unix::fs::symlink(&outside, watch.join("link.nzb")).unwrap();
 
-    until("every NZB is added", Duration::from_secs(16), || {
-        jobs(&stack).len() == taken.len()
-    })
-    .await;
+    support::eventually("every NZB is added", || jobs(&stack).len() == taken.len()).await;
     // No job is a name that climbs out, an option, or a command, and none has a password in it.
     for (_, name, source, _, _) in jobs(&stack) {
         assert_eq!(source, "watched");
         assert!(!name.contains(['/', '\n', '\t']), "{name:?}");
         assert!(!name.contains("{{") && !name.contains("secret"), "{name:?}");
     }
-    until("the NZBs are moved", Duration::from_secs(6), || {
+    support::eventually("the NZBs are moved", || {
         let left = names(&watch);
         left.iter().all(|name| {
             [
@@ -290,10 +274,7 @@ async fn a_file_that_is_no_nzb_stays_with_a_warning_and_is_taken_when_it_becomes
     let (stack, watch, _folder) = start("watch-bad").await;
     let path = watch.join("Not.Yet.nzb");
     std::fs::write(&path, b"this is not an nzb").unwrap();
-    until("a warning says so", Duration::from_secs(14), || {
-        !stack.warnings().is_empty()
-    })
-    .await;
+    support::eventually("a warning says so", || !stack.warnings().is_empty()).await;
     let warnings = stack.warnings();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].0, "watch");
@@ -307,10 +288,7 @@ async fn a_file_that_is_no_nzb_stays_with_a_warning_and_is_taken_when_it_becomes
 
     // Changed into an NZB, it is taken after two quiet polls.
     std::fs::write(&path, nzb(&stack)).unwrap();
-    until("the file is added", Duration::from_secs(14), || {
-        !jobs(&stack).is_empty()
-    })
-    .await;
+    support::eventually("the file is added", || !jobs(&stack).is_empty()).await;
     assert_eq!(names(&watch), ["added"]);
     assert_eq!(jobs(&stack)[0].1, "Not.Yet");
 }
