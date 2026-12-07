@@ -48,8 +48,8 @@ async fn a_server_that_accepts_the_login_is_ok_and_the_command_exits_0() {
     let stats = rig.server.stats();
     assert_eq!(stats.auth_successes, 1);
     assert_eq!(stats.bodies.len(), 0, "nothing was downloaded");
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(rig.server.stats().quits, 1, "the check says goodbye");
+    support::eventually("the check's QUIT", || rig.server.stats().quits >= 1).await;
+    assert_eq!(rig.server.stats().quits, 1, "the check says goodbye once");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -273,14 +273,17 @@ async fn a_closed_stdout_is_an_io_failure_not_a_panic() {
             args.push("--json".to_owned());
         }
         let (code, stderr) = tokio::task::spawn_blocking(move || {
-            let mut child = std::process::Command::new(fusenet_binary())
+            // The pipe's reading end is closed before the child starts, so its first write to
+            // stdout fails however soon it comes.
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let child = std::process::Command::new(fusenet_binary())
                 .args(&args)
                 .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::piped())
+                .stdout(writer)
                 .stderr(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
-            drop(child.stdout.take());
             let output = child.wait_with_output().unwrap();
             (
                 output.status.code(),
