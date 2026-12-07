@@ -1469,12 +1469,12 @@ OVERLAP_SCENARIO = "missing"
 
 
 def section_overlap(args, kit, results, section):
-    """The missing post queued twice at once through fusenet serve's SABnzbd API, as two NZBs that
-    differ only in a comment: each job downloads, then repairs and unpacks. The wall time runs
-    from the first `addlocalfile` to the second job Completed. fusenet-serve-base (with
-    `--base-rev`) runs the same, interleaved; before M13 it downloads the second job only once
-    the first has ended. The server paces each session to `--overlap-slow` bytes a second, so
-    the download takes about as long as the repair, as on a fast line."""
+    """The missing post queued `--overlap-jobs` times at once through fusenet serve's SABnzbd API,
+    as NZBs that differ only in a comment: each job downloads, then repairs and unpacks. The wall
+    time runs from the first `addlocalfile` to the last job Completed. fusenet-serve-base (with
+    `--base-rev`) runs the same, interleaved; before M13 it downloads each job only once the one
+    before has ended. The server paces each session to `--overlap-slow` bytes a second, so the
+    download takes about as long as the repair, as on a fast line."""
     data, scratch = Path(args.data), Path(args.scratch)
     scenario = SCENARIOS[OVERLAP_SCENARIO]
     post = data / f"post-{scenario['post']}"
@@ -1492,7 +1492,8 @@ def section_overlap(args, kit, results, section):
     folder = fresh(scratch / "overlap-nzbs")
     text = server.nzb.read_text()
     nzbs = []
-    for tag in ("first", "second"):
+    for number in range(1, args.overlap_jobs + 1):
+        tag = f"job-{number}"
         nzb = folder / f"queued-{tag}.nzb"
         nzb.write_text(f"{text}\n<!-- {tag} -->\n")
         nzbs.append(nzb)
@@ -1517,7 +1518,7 @@ def overlap_run(args, kit, server, expected, nzbs, name, round_number):
     before = server.counters()
     log("overlap", name, "round", round_number, "load", f"{load:.1f}")
     row = {"downloader": name, "round": round_number, "warmup": round_number < 0,
-           "slow_bytes_per_s_per_connection": args.overlap_slow,
+           "jobs": len(nzbs), "slow_bytes_per_s_per_connection": args.overlap_slow,
            "connections": args.connections, "started": now(), "load_before": load,
            "power": power()}
     serve = Serve(DOWNLOADERS[name].pick(kit), run_dir / "serve", FusenetServe.http_port,
@@ -1538,7 +1539,7 @@ def overlap_run(args, kit, server, expected, nzbs, name, round_number):
                         ended[slot["nzo_id"]] = (time.monotonic() - started, slot)
                 return len(ended) == len(ids) or None
 
-            wait_until("both jobs to finish", finished, 7200, serve.process, serve.stderr,
+            wait_until("every job to finish", finished, 7200, serve.process, serve.stderr,
                        every=HISTORY_POLL_EVERY)
             wall = time.monotonic() - started
         finally:
@@ -1553,7 +1554,7 @@ def overlap_run(args, kit, server, expected, nzbs, name, round_number):
                 continue
             errors, _ = check_output(slot["storage"], expected)
             wrong += [f"job {number}: {error}" for error in errors]
-        row.update(wall=wall, first_end=ends[0], second_end=ends[1], cpu=total_cpu - idle_cpu,
+        row.update(wall=wall, first_end=ends[0], ends=ends, cpu=total_cpu - idle_cpu,
                    peak_rss_mb=peak_mb, output_errors=wrong,
                    failed="; ".join(wrong) if wrong else None,
                    articles_asked=after["bodies"] - before.get("bodies", 0),
@@ -1573,11 +1574,13 @@ def markdown_overlap(runs):
         return ""
     loads = [r["load_before"] for r in runs]
     paced = runs[0]["slow_bytes_per_s_per_connection"]
-    out = [f"Load before each run {min(loads):.1f} to {max(loads):.1f}; each of "
+    jobs = runs[0].get("jobs", 2)
+    out = [f"{jobs} jobs. Load before each run {min(loads):.1f} to {max(loads):.1f}; each of "
            f"{runs[0]['connections']} sessions paced to "
            f"{paced / 1e6:g} MB/s." if paced else
-           f"Load before each run {min(loads):.1f} to {max(loads):.1f}; sessions not paced.", "",
-           "| | both done s | first done s | CPU s | peak RSS MB | runs | output |",
+           f"{jobs} jobs. Load before each run {min(loads):.1f} to {max(loads):.1f}; sessions not "
+           "paced.", "",
+           "| | all done s | first done s | CPU s | peak RSS MB | runs | output |",
            "|---|---|---|---|---|---|---|"]
     for name in [n for n in DOWNLOADERS if any(r["downloader"] == n for r in runs)]:
         mine = [r for r in runs if r["downloader"] == name]
@@ -2767,6 +2770,8 @@ def main():
                        "once per round, and the first also fills the server's cache")
     suite.add_argument("--slow", type=int, help="pace each server session to this many bytes "
                        "per second, so the link carries this times --connections in all")
+    suite.add_argument("--overlap-jobs", type=int, default=2,
+                       help="the overlap section's queued copies of the missing post")
     suite.add_argument("--overlap-slow", type=int, default=25_000_000,
                        help="the overlap section paces each server session to this many bytes "
                             "a second, so a download lasts about as long as a repair")
