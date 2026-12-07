@@ -57,7 +57,9 @@ use sha2::Digest;
 
 /// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids
 /// and say why, nothing reaches history, the servers are probed again, and when the fault clears
-/// all three complete.
+/// all three complete. A first job whose download ends with its articles lost, and whose
+/// post-processing then fails for the servers, has left its download first: the engine may have
+/// the second job by then (M13), which is held in turn. Nothing is submitted behind a held job.
 async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
     let stack = Stack::start(name, make(Faults::default())).await;
     stack.news.set_faults(faults(&stack));
@@ -79,10 +81,15 @@ async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
         "{first:?}"
     );
     for id in &ids[1..] {
-        let (list, slot) = stack.find(id).await.unwrap();
+        let (list, _) = stack.find(id).await.unwrap();
         assert_eq!(list, "queue");
-        assert_eq!(slot.get("status").str(), "Queued");
     }
+    let (_, third) = stack.find(&ids[2]).await.unwrap();
+    assert_eq!(
+        third.get("status").str(),
+        "Queued",
+        "nothing is submitted behind a held job"
+    );
     let queue = stack.call("mode=queue").await;
     assert!(
         !queue.get("queue").get("paused").bool(),
