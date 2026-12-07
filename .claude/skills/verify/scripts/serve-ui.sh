@@ -11,6 +11,10 @@
 #   - the buttons act (pause, resume, move to the bottom, delete with files, pause and resume the
 #     whole queue) and the API agrees;
 #   - the Queue page in desktop and phone width, light and dark, is saved as a PNG;
+#   - Add NZB is the primary control and Add by link is behind a disclosure; two files chosen in
+#     the picker (one gzip) and a non-NZB are answered line by line as text, the jobs arrive with
+#     no reload, a file dropped on the page is added, and the page is saved as a PNG with the
+#     results, with the drop state and with the link open;
 #   - the History page lists the finished jobs as the API does, a failed job with its message, a
 #     hostile name as text, a job that finishes arrives with no reload, the filters change the
 #     list and the address in place, Retry, Archive and Delete and its files act as the API's calls
@@ -20,7 +24,8 @@
 #   PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" scripts/launch.sh --part-size 100000 --serve --serve-news --slow 100000
 # (four connections of 100 kB/s each: the big file is 15 s of downloading, so the page watches it
 # move). Writes evidence/serve-ui/ in the run directory: result.txt, the screenshots
-# queue-<desktop|phone>-<light|dark>.png and history-<desktop|phone>-<light|dark>.png, browser.txt.
+# queue-<desktop|phone>-<light|dark>.png, upload-<desktop|phone>-<light|dark>.png, upload-drop.png,
+# upload-link.png and history-<desktop|phone>-<light|dark>.png, browser.txt.
 #
 # usage: scripts/serve-ui.sh [run-dir]
 set -uo pipefail
@@ -126,6 +131,72 @@ expect "the four screenshots were written" \
 b_click "#job-$c button[data-post\$='/resume']" > /dev/null
 expect "Resume puts it back: Queued" b_wait "$(row "$c").querySelector('[data-f=status]').textContent === 'Queued'" 10
 expect "and the API agrees" test "$(status_of "$c")" = Queued
+
+# --- Add NZB: the file is the first thing to add, and a link is behind a disclosure
+expect "Add NZB is the Queue page's primary button" \
+  test "$(b_eval "document.getElementById('add-pick').textContent + ' ' + document.getElementById('add-pick').className")" = 'Add NZB btn btn--primary'
+expect "the link field is behind Add by link, closed" test "$(b_eval "document.querySelector('.add-link').open")" = false
+up=$RUN/upload
+mkdir -p "$up"
+sed 's#</nzb>#<!-- upload one --></nzb>#' "$RUN/c.nzb" > "$up/Upload.One.nzb"
+sed 's#</nzb>#<!-- upload two --></nzb>#' "$RUN/c.nzb" | gzip -c > "$up/Upload.Two.nzb.gz"
+sed 's#</nzb>#<!-- upload three --></nzb>#' "$RUN/c.nzb" > "$up/Dropped.nzb"
+printf 'not an nzb\n' > "$up/notes.txt"
+results() { b_eval "Array.from(document.querySelectorAll('#upload-results li')).map((e) => e.textContent).join('|')"; }
+b_eval "window.__marker = 'same page'; true" > /dev/null
+b_files '#add-file' "$(jq -nc --arg d "$up" '[$d + "/Upload.One.nzb", $d + "/Upload.Two.nzb.gz", $d + "/notes.txt"]')" > /dev/null
+expect "each of the three files is answered" \
+  b_wait "document.querySelectorAll('#upload-results li').length === 3 && !document.querySelector('#upload-results li[aria-busy]')" 30
+upload_lines_ok() {
+  local got
+  got=$(results)
+  printf '%s\n' "$got" > "$d/upload-results.txt"
+  case $got in
+    'Upload.One.nzb: Added|Upload.Two.nzb.gz: Added|notes.txt: Not an NZB: '?*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+expect "the NZB and the gzip NZB are Added, and the text file is refused with its reason" upload_lines_ok
+upload_ids() { sab mode=queue | jq -r '[.queue.slots[] | select(.filename | startswith("Upload.") or . == "Dropped") | .nzo_id] | join(",")'; }
+expect "the API's queue has the two jobs, named by their files without the extensions" \
+  test "$(sab mode=queue | jq -r '[.queue.slots[].filename | select(startswith("Upload."))] | sort | join(",")')" = 'Upload.One,Upload.Two'
+expect "their rows arrive on the page with no reload" \
+  b_wait "document.querySelectorAll('#queue > li').length === 6 && window.__marker === 'same page'" 20
+expect "the page and the API have the same order" test "$(dom_ids)" = "$(queue_ids)"
+expect "the picker is empty again" test "$(b_eval "document.getElementById('add-file').files.length")" = 0
+settled_shot() { # PATH: a screenshot taken once the colours have stopped changing after a switch of scheme
+  b_wait "document.getAnimations().length === 0" 10 > /dev/null
+  b_shot "$1" > /dev/null
+}
+b_viewport 1280 800 > /dev/null
+b_scheme light > /dev/null
+settled_shot "$shots/upload-desktop-light.png"
+b_scheme dark > /dev/null
+settled_shot "$shots/upload-desktop-dark.png"
+b_viewport 390 844 true > /dev/null
+settled_shot "$shots/upload-phone-dark.png"
+b_scheme light > /dev/null
+settled_shot "$shots/upload-phone-light.png"
+b_viewport 1280 800 > /dev/null
+
+b_drag dragEnter "$(jq -nc --arg d "$up" '[$d + "/Dropped.nzb"]')" > /dev/null
+expect "a file dragged over the page raises the drop state" b_wait "!document.getElementById('drop-hint').hidden" 10
+settled_shot "$shots/upload-drop.png"
+b_drag drop "$(jq -nc --arg d "$up" '[$d + "/Dropped.nzb"]')" > /dev/null
+expect "a file dropped on the page is added, and the drop state ends" \
+  b_wait "document.getElementById('drop-hint').hidden && document.querySelector('#upload-results').textContent === 'Dropped.nzb: Added'" 20
+expect "its row arrives too" b_wait "document.querySelectorAll('#queue > li').length === 7" 20
+
+b_click '.add-link > summary' > /dev/null
+expect "Add by link opens the link field" b_wait "document.getElementById('add-url').checkVisibility()" 10
+settled_shot "$shots/upload-link.png"
+b_click '.add-link > summary' > /dev/null
+expect "and closes it" b_wait "!document.querySelector('.add-link').open" 10
+
+sab "mode=queue&name=delete&value=$(upload_ids)" > /dev/null
+expect "the three uploaded jobs are deleted again" b_wait "document.querySelectorAll('#queue > li').length === 4" 20
+expect "and the API agrees" test -z "$(upload_ids)"
+b_eval "document.getElementById('upload-results').replaceChildren(); true" > /dev/null
 
 b_click "#job-$h button[data-menu]" > /dev/null
 b_click "#row-menu button[data-act='move/last']" > /dev/null
@@ -255,6 +326,6 @@ expect "the session made with curl is dead too" \
 b_problems > "$d/problems.json"
 expect "no CSP violation in any page of the journey" test "$(jq -c .csp "$d/problems.json")" = '[]'
 expect "no script error in any page of the journey" test "$(jq -c .errors "$d/problems.json")" = '[]'
-expect "the only console errors are the stream's 401 once the session ended" \
-  test "$(jq -r '[.console[] | select(contains("status of 401") | not)] | length' "$d/problems.json")" = 0
+expect "the only console errors are the stream's 401 once the session ended, and the 422 of the file that is no NZB" \
+  test "$(jq -r '[.console[] | select(contains("status of 401") or contains("status of 422") | not)] | length' "$d/problems.json")" = 0
 finish

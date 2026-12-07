@@ -56,6 +56,19 @@ pub fn text(status: StatusCode, body: &'static str) -> Response<Body> {
     build(status, "text/plain; charset=utf-8", body)
 }
 
+/// A sentence for the page's script to show, which may hold a value: plain text, never cached and
+/// never taken for markup.
+pub fn message(status: StatusCode, text: impl Into<String>) -> Response<Body> {
+    let mut response = build(status, "text/plain; charset=utf-8", text.into());
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// An answer with no body.
 pub fn empty(status: StatusCode) -> Response<Body> {
     let mut response = Response::new(Body::empty());

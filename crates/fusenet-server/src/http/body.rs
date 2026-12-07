@@ -28,6 +28,10 @@ use super::key::{Credentials, Presented};
 
 const MIB: u64 = 1024 * 1024;
 
+/// The most file bytes one request may hold, for the API's file parts and for a file the UI
+/// uploads: an NZB at the cap, as `Intake` allows it once unzipped.
+pub const UPLOAD_CAP: u64 = 100 * MIB;
+
 /// The caps of the body rule. `Default` is the plan's numbers.
 #[derive(Debug, Clone)]
 pub struct BodyLimits {
@@ -58,7 +62,7 @@ impl Default for BodyLimits {
             fields_total: 1024 * 1024,
             urlencoded: 64 * 1024,
             prekey_total: 64 * 1024,
-            file: 100 * MIB,
+            file: UPLOAD_CAP,
             keyless_slots: 4,
             keyless_wait: Duration::from_secs(2),
             keyless_stall: Duration::from_secs(10),
@@ -517,33 +521,79 @@ impl ApiReader {
         total: &mut u64,
         budget: &Budget,
     ) -> Result<StagedFile, Refusal> {
-        let (file, path) = create_upload(&self.upload_dir).await?;
-        let mut staged = StagedFile {
-            field: name,
+        stage_stream(
+            &self.upload_dir,
+            field,
+            name,
             filename,
-            path,
-            bytes: 0,
-            kept: false,
-        };
-        let mut out = BufWriter::with_capacity(256 * 1024, file);
-        loop {
-            match field.chunk().await {
-                Ok(Some(chunk)) => {
-                    *total += chunk.len() as u64;
-                    if *total > self.limits.file {
-                        return Err(Refusal::TooLarge);
-                    }
-                    out.write_all(&chunk).await.map_err(store)?;
-                    staged.bytes += chunk.len() as u64;
-                }
-                Ok(None) => break,
-                Err(error) => return Err(budget.refusal(error)),
-            }
-        }
-        out.flush().await.map_err(store)?;
-        out.get_ref().sync_all().await.map_err(store)?;
-        Ok(staged)
+            total,
+            self.limits.file,
+            budget,
+        )
+        .await
     }
+}
+
+/// Streams the whole body of a request, which is one file, into a new file of `dir`, as a file part
+/// is. For a caller whose session is already checked: `declared` and the bytes read are held to
+/// `cap`, and a body over it leaves no file behind.
+pub async fn stage_body(
+    dir: &Path,
+    filename: String,
+    headers: &HeaderMap,
+    body: Body,
+    cap: u64,
+) -> Result<StagedFile, Refusal> {
+    if declared_length(headers).is_some_and(|declared| declared > cap) {
+        return Err(Refusal::TooLarge);
+    }
+    let budget = Budget::new(cap, false);
+    let mut stream = Box::pin(metered(body, budget.clone(), Duration::MAX));
+    let mut total = 0;
+    stage_stream(
+        dir,
+        &mut stream,
+        String::new(),
+        filename,
+        &mut total,
+        cap,
+        &budget,
+    )
+    .await
+}
+
+/// Writes `chunks` to a new file of `dir`, flushed and synced. `total` counts file bytes across
+/// the file parts of one request, and is held to `cap`.
+async fn stage_stream<E: Display>(
+    dir: &Path,
+    chunks: &mut (impl Stream<Item = Result<Bytes, E>> + Unpin),
+    name: String,
+    filename: String,
+    total: &mut u64,
+    cap: u64,
+    budget: &Budget,
+) -> Result<StagedFile, Refusal> {
+    let (file, path) = create_upload(dir).await?;
+    let mut staged = StagedFile {
+        field: name,
+        filename,
+        path,
+        bytes: 0,
+        kept: false,
+    };
+    let mut out = BufWriter::with_capacity(256 * 1024, file);
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|error| budget.refusal(error))?;
+        *total += chunk.len() as u64;
+        if *total > cap {
+            return Err(Refusal::TooLarge);
+        }
+        out.write_all(&chunk).await.map_err(store)?;
+        staged.bytes += chunk.len() as u64;
+    }
+    out.flush().await.map_err(store)?;
+    out.get_ref().sync_all().await.map_err(store)?;
+    Ok(staged)
 }
 
 fn store(error: std::io::Error) -> Refusal {
@@ -846,5 +896,65 @@ mod tests {
             ]),
             "none"
         );
+    }
+
+    fn files_in(scratch: &Scratch) -> usize {
+        std::fs::read_dir(&scratch.0).unwrap().count()
+    }
+
+    #[tokio::test]
+    async fn a_whole_body_is_a_staged_file_and_it_goes_when_dropped() {
+        let scratch = Scratch::new();
+        let body = Body::from(vec![7u8; 1000]);
+        let staged = stage_body(&scratch.0, "a.nzb".into(), &HeaderMap::new(), body, 1000)
+            .await
+            .unwrap();
+        assert_eq!((staged.filename(), staged.bytes()), ("a.nzb", 1000));
+        assert_eq!(std::fs::read(staged.path()).unwrap(), vec![7u8; 1000]);
+        assert!(staged.path().starts_with(&scratch.0));
+        drop(staged);
+        assert_eq!(files_in(&scratch), 0);
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_is_refused_whether_it_says_so_or_not_and_leaves_no_file() {
+        let scratch = Scratch::new();
+        let none = HeaderMap::new();
+        let over = Body::from(vec![7u8; 1001]);
+        let refused = stage_body(&scratch.0, "a".into(), &none, over, 1000).await;
+        assert_eq!(refused.unwrap_err(), Refusal::TooLarge);
+
+        let chunks: Vec<Result<Bytes, Infallible>> =
+            (0..10).map(|_| Ok(Bytes::from(vec![7u8; 200]))).collect();
+        let streamed = Body::from_stream(futures_util::stream::iter(chunks));
+        let refused = stage_body(&scratch.0, "a".into(), &none, streamed, 1000).await;
+        assert_eq!(refused.unwrap_err(), Refusal::TooLarge);
+        assert_eq!(
+            files_in(&scratch),
+            0,
+            "what was written before the cap is removed"
+        );
+
+        let declared = head_of("application/octet-stream", Some(5000));
+        let refused = stage_body(&scratch.0, "a".into(), &declared, Body::empty(), 1000).await;
+        assert_eq!(refused.unwrap_err(), Refusal::TooLarge);
+        assert_eq!(
+            files_in(&scratch),
+            0,
+            "a declared length over the cap makes no file"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_ends_early_is_malformed_and_leaves_no_file() {
+        let scratch = Scratch::new();
+        let chunks: Vec<Result<Bytes, std::io::Error>> = vec![
+            Ok(Bytes::from_static(b"some of it")),
+            Err(std::io::Error::other("the connection ended")),
+        ];
+        let body = Body::from_stream(futures_util::stream::iter(chunks));
+        let refused = stage_body(&scratch.0, "a".into(), &HeaderMap::new(), body, 1000).await;
+        assert!(matches!(refused, Err(Refusal::Malformed(_))), "{refused:?}");
+        assert_eq!(files_in(&scratch), 0);
     }
 }

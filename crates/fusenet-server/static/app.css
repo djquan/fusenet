@@ -880,14 +880,41 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
-.add {
-  display: grid;
-  gap: 0.25rem;
-  max-width: 40rem;
-  margin: 0 0 1.25rem;
+.queue-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.25rem;
 }
 
-.add label {
+.queue-head h1 {
+  margin: 0;
+}
+
+.add-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.add-actions select {
+  order: -1;
+  width: auto;
+  padding-block: 0.4rem;
+  font-size: 0.875rem;
+}
+
+.add-link .menu-items {
+  gap: 0.35rem;
+  min-width: min(24rem, calc(100vw - 2rem));
+  padding: 0.65rem;
+}
+
+.add-form label {
   font-size: 0.875rem;
   font-weight: 600;
 }
@@ -895,6 +922,60 @@ textarea:focus-visible {
 .add-row {
   display: flex;
   gap: 0.5rem;
+}
+
+.results {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 44rem;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.results:empty,
+#add-result:empty {
+  display: none;
+}
+
+.result {
+  padding: 0.3rem 0.75rem;
+  border-left: 3px solid var(--signal);
+  background: color-mix(in srgb, var(--signal) 8%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.result--bad {
+  border-left-color: var(--red);
+  background: color-mix(in srgb, var(--red) 8%, transparent);
+}
+
+.result[aria-busy] {
+  border-left-color: var(--rule);
+  background: transparent;
+  color: var(--ink-soft);
+}
+
+.drop-hint {
+  position: fixed;
+  inset: 0.75rem;
+  z-index: 9;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--signal);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--signal) 7%, color-mix(in srgb, var(--bg) 90%, transparent));
+  font-size: 1.25rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.drop-hint[hidden] {
+  display: none;
+}
+
+.drop-hint p {
+  margin: 0;
 }
 
 .jobs {
@@ -1099,6 +1180,24 @@ textarea:focus-visible {
 }
 
 @media (max-width: 47.5rem) {
+  .queue-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .add-actions {
+    justify-content: flex-start;
+  }
+
+  .add-actions > .btn--primary {
+    flex: 1 1 8rem;
+  }
+
+  .add-actions select {
+    order: 1;
+    flex: 1 1 100%;
+  }
+
   .readouts {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
