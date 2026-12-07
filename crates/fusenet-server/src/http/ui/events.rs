@@ -351,13 +351,14 @@ mod tests {
         let mut first = on_the_beat(period);
         tokio::time::sleep(Duration::from_millis(150)).await;
         let mut second = on_the_beat(period);
-        first.tick().await;
-        let apart = Instant::now();
-        second.tick().await;
-        assert!(
-            apart.elapsed() < Duration::from_millis(60),
-            "the second stream's timer ticked {:?} after the first's, which began 150 ms before it",
-            apart.elapsed()
+        // When each tick was due, which a late wake does not move: the same beat, or one a
+        // whole number of periods on when the second began after the first's tick was due.
+        let (one, two) = (first.tick().await, second.tick().await);
+        let apart = two.duration_since(one);
+        assert_eq!(
+            apart.as_nanos() % period.as_nanos(),
+            0,
+            "the second stream's timer is due {apart:?} after the first's, off the beat"
         );
     }
 
