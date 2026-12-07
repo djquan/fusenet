@@ -113,10 +113,14 @@ async fn unblock_server_asks_a_held_queue_of_the_servers_at_once_and_the_jobs_go
 
 #[tokio::test(flavor = "multi_thread")]
 async fn disconnect_answers_true_and_a_download_that_runs_is_not_disturbed() {
+    // The server holds the last article of a.bin, so the job is still downloading through the
+    // disconnects.
+    let last = support::last_article(&support::files_source(&FILES, 20_000), 0);
     let stack = Stack::start(
         "disconnect",
         make(Faults {
             slow_bytes_per_sec: Some(30_000),
+            hold: [last].into(),
             ..Faults::default()
         }),
     )
@@ -138,6 +142,7 @@ async fn disconnect_answers_true_and_a_download_that_runs_is_not_disturbed() {
         quits,
         "no session of the job was ended"
     );
+    stack.news.set_faults(Faults::default());
     stack.completed(&id).await;
 }
 

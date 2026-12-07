@@ -74,10 +74,14 @@ async fn pause_pp_and_resume_pp_are_not_implemented_and_change_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancel_pp_of_a_job_that_is_not_in_post_processing_is_an_item_that_does_not_exist() {
+    // The server holds the last article of a.bin, so the running job is still downloading
+    // through every cancel.
+    let last = support::last_article(&support::files_source(&FILES, 20_000), 0);
     let stack = start(
         "pp-cancel-none",
         Faults {
             slow_bytes_per_sec: Some(30_000),
+            hold: [last].into(),
             ..Faults::default()
         },
     )
@@ -116,6 +120,7 @@ async fn cancel_pp_of_a_job_that_is_not_in_post_processing_is_an_item_that_does_
         ("queue", "Downloading"),
         "a cancel of post-processing does not touch a job that downloads"
     );
+    stack.news.set_faults(Faults::default());
     stack.completed(&running).await;
     let done = stack.find(&running).await.unwrap().1;
     assert_eq!(done.get("status").str(), "Completed");

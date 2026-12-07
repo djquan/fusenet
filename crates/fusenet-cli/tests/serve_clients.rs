@@ -34,18 +34,26 @@ struct World {
     serve: Serve,
     origin: Origin,
     nzb: String,
-    _news: TestServer,
+    news: TestServer,
 }
 
-async fn world(name: &str, slow: Option<u64>) -> World {
+/// With `held`, the news server sends 25 kB/s a connection and holds the last article of the
+/// fixture's first file, so the jobs of it download until [`World::release`].
+async fn world(name: &str, held: bool) -> World {
     let source = fixture_source(CASE, 10_000);
     let nzb = source.nzb("news.test");
+    let faults = if held {
+        Faults {
+            slow_bytes_per_sec: Some(25_000),
+            hold: [support::last_article(&source, 0)].into(),
+            ..Faults::default()
+        }
+    } else {
+        Faults::default()
+    };
     let news = TestServer::start(ServerConfig {
         credentials: Some((USER.into(), PASSWORD.into())),
-        faults: Faults {
-            slow_bytes_per_sec: slow,
-            ..Faults::default()
-        },
+        faults,
         ..ServerConfig::new(source)
     })
     .await
@@ -72,11 +80,16 @@ async fn world(name: &str, slow: Option<u64>) -> World {
         serve,
         origin,
         nzb,
-        _news: news,
+        news,
     }
 }
 
 impl World {
+    /// Lets the held article go, so the jobs can finish.
+    fn release(&self) {
+        self.news.set_faults(Faults::default());
+    }
+
     fn key(&self) -> String {
         self.serve.key("api_key")
     }
@@ -133,7 +146,7 @@ fn first_id(answer: &Json) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn prowlarr_adds_a_link_with_an_empty_post_and_the_job_downloads_into_the_category_folder() {
-    let world = world("prowlarr-addurl", None).await;
+    let world = world("prowlarr-addurl", false).await;
 
     // Prowlarr's test: every category it maps exists, so the three defaults are there.
     let cats = api(&world.serve, "mode=get_cats", &world.key()).await;
@@ -162,7 +175,7 @@ async fn prowlarr_adds_a_link_with_an_empty_post_and_the_job_downloads_into_the_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn nzbhydra2_tests_adds_by_upload_and_by_link_and_reads_the_queue_and_the_history() {
-    let world = world("hydra2", Some(25_000)).await;
+    let world = world("hydra2", true).await;
 
     // Its test: mode=queue with a JSON content type, and a paused that is not null.
     let response = world
@@ -239,10 +252,11 @@ async fn nzbhydra2_tests_adds_by_upload_and_by_link_and_reads_the_queue_and_the_
             );
             saw_downloading |= slot.get("status").str() == "Downloading";
         }
-        assert!(started.elapsed() < Duration::from_secs(30), "{queue:?}");
+        assert!(started.elapsed() < support::PATIENCE, "{queue:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
+    world.release();
     let first = world.completed(&by_upload).await;
     let second = world.completed(&by_link).await;
     // `.nzb` is no part of a job's name: SABnzbd strips it from nzbname and from a file name.
@@ -276,7 +290,7 @@ async fn nzbhydra2_tests_adds_by_upload_and_by_link_and_reads_the_queue_and_the_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_corpus_request_with_the_nzb_key_adds_and_the_full_key_is_not_needed_for_it() {
-    let world = world("corpus-nzb-key", None).await;
+    let world = world("corpus-nzb-key", false).await;
     let request = world
         .corpus("prowlarr-addurl", "/getnzb/abc123.nzb")
         .replace(&world.key(), &world.serve.key("nzb_key"));

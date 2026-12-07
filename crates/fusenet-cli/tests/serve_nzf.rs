@@ -231,10 +231,14 @@ async fn the_answers_in_xml_are_the_result_of_the_json() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_that_downloads_is_not_changed_either_and_delivers_every_file() {
+    // The server holds the last article of c.bin, so the job is still downloading when its
+    // files are asked to change.
+    let last = support::last_article(&support::files_source(&FILES, 20_000), 2);
     let stack = start(
         "nzf-running",
         Faults {
             slow_bytes_per_sec: Some(30_000),
+            hold: [last].into(),
             ..Faults::default()
         },
     )
@@ -263,6 +267,7 @@ async fn a_job_that_downloads_is_not_changed_either_and_delivers_every_file() {
             ))
             .await,
     );
+    stack.news.set_faults(Faults::default());
     stack.completed(&id).await;
     let expected: std::collections::BTreeMap<String, String> = FILES
         .iter()
