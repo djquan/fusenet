@@ -1158,7 +1158,9 @@ async fn dod9_compressed_rar5_and_solid_rar4_sets_are_extracted_without_external
 const SLICE: usize = 8_000;
 
 /// The dod2 post with a long file after the damaged ones, so a job that fails fast has
-/// something it visibly did not fetch.
+/// something it visibly did not fetch. The fail-fast tests have the server hold every article of
+/// that file, so a job that waited for them would never end: only one that fails without them
+/// does, with no more of them asked for than it has connections.
 fn post_with_a_long_tail() -> fusenet_testserver::ArticleSource {
     let mut files = fixture_files("dod2-repair");
     files.push(("tail.bin".to_owned(), noise(99, 800_000)));
@@ -1187,7 +1189,7 @@ async fn dod6_an_unrepairable_post_fails_fast_and_says_how_many_blocks_it_needed
         source.clone(),
         Faults {
             missing: alpha.iter().cloned().collect(),
-            slow_bytes_per_sec: Some(2_000_000),
+            hold: ids_of_named(&source, "tail.bin").into_iter().collect(),
             ..Faults::default()
         },
         false,
@@ -1248,7 +1250,7 @@ async fn dod6_holes_that_outnumber_the_blocks_fail_fast_too() {
                 .iter()
                 .map(|&part| id_of(&source, "alpha.bin", part))
                 .collect(),
-            slow_bytes_per_sec: Some(2_000_000),
+            hold: ids_of_named(&source, "tail.bin").into_iter().collect(),
             ..Faults::default()
         },
         false,
@@ -1373,7 +1375,9 @@ fn enters(state: &'static str) -> impl Fn(&Json) -> bool {
 /// Kills the binary at the start of a post-processing stage, a few milliseconds one way or the
 /// other, many times over fresh posts, and runs the same command again each time. However far
 /// the job got, the rerun must finish with the right bytes, and no article of the post may be
-/// fetched twice: the work directory a dead run leaves is the download as it was.
+/// fetched twice: the work directory a dead run leaves is the download as it was. How many kills
+/// land inside the stage depends on the machine; the crash-points build lands one at the start
+/// of each stage every time (`dod7_a_crash_as_each_stage_begins_*`).
 async fn kill_after_the_download(case: &str, stage: &'static str, flags: &[&str]) -> usize {
     let mut random = Seeded(20_261_202);
     let mut landed = 0;
@@ -1439,15 +1443,15 @@ async fn dod7_a_kill_in_the_middle_of_the_download_of_a_post_that_unpacks_resume
     .iter()
     .map(|name| ids_of_named(&source, name).len() as u64)
     .sum();
-    let rig = Rig::start(
-        source.clone(),
-        Faults {
-            slow_bytes_per_sec: Some(150_000),
-            ..Faults::default()
-        },
-        false,
-    )
-    .await;
+    let pace = Faults {
+        slow_bytes_per_sec: Some(150_000),
+        ..Faults::default()
+    };
+    // The server holds the last article of the last volume, so the run cannot finish before the
+    // kill, which waits for 22 requests and for the journal to have written 8 of them.
+    let last = ids_of_named(&source, "archive.part4.rar").pop().unwrap();
+    let held = holding(&pace, [last]);
+    let rig = Rig::start(source.clone(), held, false).await;
     let config = rig.config(&rig.setup());
     let args = rig.download_args(&config, &[]);
     let mut child = Command::new(fusenet_binary())
@@ -1457,17 +1461,20 @@ async fn dod7_a_kill_in_the_middle_of_the_download_of_a_post_that_unpacks_resume
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let target = 22;
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while rig.server.stats().total_bodies() < target {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while rig.server.stats().total_bodies() < 22
+        || the_work_dir(&rig.scratch).is_none_or(|work| recorded_segments(&work) < 8)
+    {
         assert!(child.try_wait().unwrap().is_none(), "it ended on its own");
         assert!(std::time::Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     child.kill().unwrap();
     child.wait().unwrap();
+    let target = rig.server.stats().total_bodies();
     assert!(!rig.out_dir().exists());
 
+    rig.server.set_faults(pace);
     let rerun = run_binary(args, Vec::new()).await;
     assert_eq!(rerun.code(), 0, "{}", rerun.stderr());
     assert_eq!(tree_hashes(&rig.out_dir()), expected_outputs(case));
@@ -1482,7 +1489,7 @@ async fn dod7_a_kill_in_the_middle_of_the_download_of_a_post_that_unpacks_resume
     assert!(kept >= 8, "only {kept} segments were resumed");
     assert!(
         fetched - articles <= target - kept + 4,
-        "{} articles were fetched again; the dead run's journal held {kept} of its {target}",
+        "{} articles were fetched again; the dead run's journal held {kept} of its {target} requests",
         fetched - articles
     );
 }
@@ -1507,10 +1514,7 @@ async fn dod7_a_kill_while_verifying_or_unpacking_loses_nothing_and_the_rerun_fe
         }
         landed += kill_after_the_download(case, stage, &flags).await;
     }
-    assert!(
-        landed >= 8,
-        "only {landed} of 64 kills landed inside post-processing; the stages are too short to hit"
-    );
+    println!("{landed} of 64 kills landed inside post-processing");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1578,9 +1582,94 @@ async fn dod7_a_kill_while_repairing_leaves_a_download_the_rerun_repairs_without
         }
     }
     println!("repair: {landed} of 16 kills landed before the job finished");
-    assert!(
-        landed >= 2,
-        "only {landed} of 16 kills landed inside repair"
+}
+
+/// The binary built with crash points aborts as `point` is reached, and the same command again
+/// must finish with the right bytes and fetch no article twice, other than the `missing` ones,
+/// which every run asks for once more.
+#[cfg(feature = "crash-points")]
+async fn crash_then_rerun(case: &str, point: &str, missing: &[(&str, u32)], flags: &[&str]) -> Run {
+    use std::os::unix::process::ExitStatusExt;
+    let source = fixture_source(case, PART);
+    let missing: HashSet<String> = missing
+        .iter()
+        .map(|&(name, part)| id_of(&source, name, part))
+        .collect();
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            missing: missing.clone(),
+            ..Faults::default()
+        },
+        false,
+    )
+    .await;
+    let config = rig.config(&rig.setup());
+    let args = rig.download_args(&config, flags);
+    let crashed = run_binary(
+        args.clone(),
+        vec![("FUSENET_CRASH_AT".into(), point.into())],
+    )
+    .await;
+    let when = format!("{case}, crashed at {point}");
+    assert_eq!(
+        crashed.output.status.signal(),
+        Some(6),
+        "{when}: the run did not abort there: {}",
+        crashed.stderr()
+    );
+    let left = what_the_dead_run_left(&rig);
+    let rerun = run_binary(args, Vec::new()).await;
+    check_rerun(&left, &rerun, &expected_outputs(case), &when);
+    assert_eq!(
+        tree_hashes(&rig.out_dir()),
+        expected_outputs(case),
+        "{when}"
+    );
+    let stats = rig.server.stats();
+    for (id, count) in &stats.bodies {
+        let allowed = if missing.contains(id) { 2 } else { 1 };
+        assert!(*count <= allowed, "{when}: {id} fetched {count} times");
+    }
+    rerun
+}
+
+#[cfg(feature = "crash-points")]
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_crash_as_each_stage_begins_leaves_a_download_the_rerun_finishes_without_fetching() {
+    for (case, point) in [
+        ("dod3-obfuscated-rar", "verifying"),
+        ("dod3-obfuscated-rar", "extracting"),
+        ("dod4-stored-multivolume", "extracting"),
+        ("dod5-password-headers", "extracting"),
+    ] {
+        let password = if case.starts_with("dod5") {
+            fixture_password(case)
+        } else {
+            String::new()
+        };
+        let mut flags: Vec<&str> = Vec::new();
+        if !password.is_empty() {
+            flags.extend(["--password", &password]);
+        }
+        crash_then_rerun(case, point, &[], &flags).await;
+    }
+    let repaired = crash_then_rerun(
+        "dod2-repair",
+        "repairing",
+        &[("alpha.bin", 3), ("beta.bin", 2)],
+        &[],
+    )
+    .await;
+    let done = repaired
+        .events()
+        .into_iter()
+        .find(|event| event.event() == "completed")
+        .unwrap();
+    assert_eq!(
+        done.get("repair").get("slices_rebuilt").uint(),
+        4,
+        "the rerun repairs the two slices each lost article touches"
     );
 }
 
@@ -1687,35 +1776,70 @@ fn kill_when_the_output_holds(
     child.wait().unwrap().code()
 }
 
-/// Kills the binary after a random number of a post's 200 results are in the output, until 20
-/// kills have fallen while the results move. However many were placed, the rerun finishes with
-/// the right bytes and fetches no article twice.
+/// A post of 200 small results, the rig that serves it, and the hashes the output must have.
+async fn two_hundred_results() -> (Rig, BTreeMap<String, String>) {
+    let names: Vec<String> = (0..200).map(|n| format!("photo{n:03}.jpg")).collect();
+    let files: Vec<(&str, usize)> = names.iter().map(|name| (name.as_str(), 3_000)).collect();
+    let rig = Rig::plain(files_source(&files, 100_000)).await;
+    let expected = names
+        .iter()
+        .enumerate()
+        .map(|(file, name)| (name.clone(), hex(&rig.expected(file))))
+        .collect();
+    (rig, expected)
+}
+
+/// What a run that died while it moved the results left, checked through the same command
+/// again: it finishes with the right bytes, leaves no temporary file in the output and fetches
+/// no article twice. Gives what was left, and whether the rerun found the job finished.
+async fn rerun_after_a_dead_publish(
+    rig: &Rig,
+    args: Vec<String>,
+    expected: &BTreeMap<String, String>,
+    when: &str,
+) -> (Left, bool) {
+    let left = what_the_dead_run_left(rig);
+    let rerun = run_binary(args, Vec::new()).await;
+    let earlier = check_rerun(&left, &rerun, expected, when);
+    assert_eq!(&tree_hashes(&rig.out_dir()), expected, "{when}");
+    assert_eq!(
+        std::fs::read_dir(rig.out_dir())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .contains("fusenet-partial"))
+            .count(),
+        0,
+        "{when}: no temporary file is left in the output"
+    );
+    let twice: Vec<_> = rig
+        .server
+        .stats()
+        .bodies
+        .into_iter()
+        .filter(|(_, count)| *count > 1)
+        .collect();
+    assert!(twice.is_empty(), "{when}: fetched twice: {twice:?}");
+    (left, earlier)
+}
+
+/// Kills the binary after a random number of a post's 200 results are in the output. However
+/// many were placed, the rerun finishes with the right bytes and fetches no article twice.
 ///
-/// Publishing 200 files takes a few milliseconds. With cores to spare the kill lands inside
-/// them nearly every time; on a 4-CPU runner the watching thread is sometimes not scheduled
-/// until the last file is placed, so attempts are counted until enough land, not fixed.
+/// Publishing 200 files takes a few milliseconds, so how many kills fall while the results move,
+/// and not after, depends on the machine. The crash-points build lands every one
+/// (`dod7_a_crash_after_any_number_of_results_moved_*`).
 #[tokio::test(flavor = "multi_thread")]
 async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cannot_finish() {
-    const RESULTS: usize = 200;
-    const WANTED: usize = 20;
-    const ATTEMPTS: usize = 100;
-    let names: Vec<String> = (0..RESULTS).map(|n| format!("photo{n:03}.jpg")).collect();
-    let files: Vec<(&str, usize)> = names.iter().map(|name| (name.as_str(), 3_000)).collect();
     let mut random = Seeded(20_261_204);
-    let (mut attempts, mut landed, mut partial, mut complete_already, mut finished_earlier) =
-        (0, 0, 0, 0, 0);
-    while partial < WANTED && attempts < ATTEMPTS {
-        let attempt = attempts;
-        attempts += 1;
-        let rig = Rig::plain(files_source(&files, 100_000)).await;
-        let expected: BTreeMap<String, String> = names
-            .iter()
-            .enumerate()
-            .map(|(file, name)| (name.clone(), hex(&rig.expected(file))))
-            .collect();
+    let (mut landed, mut partial, mut finished_earlier) = (0, 0, 0);
+    for attempt in 0..20 {
+        let (rig, expected) = two_hundred_results().await;
         let config = rig.config(&rig.setup());
         let args = rig.download_args(&config, &[]);
-        let placed = random.between(1, RESULTS as u64 / 2) as usize;
+        let placed = random.between(1, 100) as usize;
         let first = {
             let args = args.clone();
             let output = rig.out_dir();
@@ -1729,49 +1853,39 @@ async fn dod7_a_kill_while_the_results_move_leaves_nothing_the_same_command_cann
             continue;
         }
         landed += 1;
-        let left = what_the_dead_run_left(&rig);
-        if left.output.as_ref() == Some(&expected) {
-            complete_already += 1;
-        } else {
-            partial += 1;
-        }
-        let rerun = run_binary(args, Vec::new()).await;
         let when = format!("attempt {attempt}, killed once {placed} results were in the output");
-        if check_rerun(&left, &rerun, &expected, &when) {
-            finished_earlier += 1;
-        }
-        assert_eq!(tree_hashes(&rig.out_dir()), expected, "attempt {attempt}");
-        assert_eq!(
-            std::fs::read_dir(rig.out_dir())
-                .unwrap()
-                .filter_map(Result::ok)
-                .filter(|entry| entry
-                    .file_name()
-                    .to_string_lossy()
-                    .contains("fusenet-partial"))
-                .count(),
-            0,
-            "attempt {attempt}: no temporary file is left in the output"
-        );
-        let twice: Vec<_> = rig
-            .server
-            .stats()
-            .bodies
-            .into_iter()
-            .filter(|(_, count)| *count > 1)
-            .collect();
-        assert!(
-            twice.is_empty(),
-            "attempt {attempt}: fetched twice: {twice:?}"
-        );
+        let (left, earlier) = rerun_after_a_dead_publish(&rig, args, &expected, &when).await;
+        partial += usize::from(left.output.as_ref() != Some(&expected));
+        finished_earlier += usize::from(earlier);
     }
     println!(
-        "publish: {landed} of {attempts} kills landed; {partial} left a target that was not whole, {complete_already} a whole one, {finished_earlier} reruns found the job finished"
+        "publish: {landed} of 20 kills landed; {partial} left a target that was not whole, {finished_earlier} reruns found the job finished"
     );
-    assert!(
-        partial >= WANTED,
-        "only {partial} of {landed} kills in {attempts} attempts fell while the results were moving"
-    );
+}
+
+#[cfg(feature = "crash-points")]
+#[tokio::test(flavor = "multi_thread")]
+async fn dod7_a_crash_after_any_number_of_results_moved_leaves_nothing_the_same_command_cannot_finish()
+ {
+    use std::os::unix::process::ExitStatusExt;
+    let mut random = Seeded(20_261_205);
+    for attempt in 0..20 {
+        let (rig, expected) = two_hundred_results().await;
+        let config = rig.config(&rig.setup());
+        let args = rig.download_args(&config, &[]);
+        let placed = random.between(1, 200);
+        let point = format!("mid_publish#{placed}");
+        let crashed = run_binary(args.clone(), vec![("FUSENET_CRASH_AT".into(), point)]).await;
+        let when = format!("attempt {attempt}, crashed after {placed} results were placed");
+        assert_eq!(crashed.output.status.signal(), Some(6), "{when}");
+        let (left, earlier) = rerun_after_a_dead_publish(&rig, args, &expected, &when).await;
+        let output = left.output.unwrap_or_default();
+        assert_eq!(output.len() as u64, placed, "{when}: {output:?}");
+        assert!(
+            !earlier,
+            "{when}: a job with results still to move was taken for finished"
+        );
+    }
 }
 
 /// A run that put every result in place and died while it deleted its work directory, which

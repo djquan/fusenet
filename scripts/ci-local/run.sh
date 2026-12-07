@@ -44,7 +44,7 @@ test_runs=(
     "--workspace --no-fail-fast"
     "-p fusenet --features crash-points --test crash"
     "-p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::"
-    "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::"
+    "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::"
 )
 TEST_BUILD_BUDGET_GIB=10
 
