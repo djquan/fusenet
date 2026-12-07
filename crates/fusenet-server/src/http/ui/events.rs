@@ -59,9 +59,11 @@ const READ_SESSION: Duration = Duration::from_secs(300);
 /// that is most of what 50 idle streams cost.
 fn on_the_beat(period: Duration) -> Interval {
     static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
-    let into = ORIGIN.elapsed().as_nanos() % period.as_nanos();
+    let origin = *ORIGIN;
+    let now = Instant::now();
+    let into = now.duration_since(origin).as_nanos() % period.as_nanos();
     let until = period - Duration::from_nanos(u64::try_from(into).unwrap_or(0));
-    interval_at(Instant::now() + until, period)
+    interval_at(now + until, period)
 }
 
 /// One event, as the bytes to send.
