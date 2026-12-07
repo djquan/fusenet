@@ -158,7 +158,7 @@ pub(crate) fn shortfall(demand: Demand, room: Room, promised: Promised) -> Optio
 
 /// The filesystems a job's demand lands on: the work directory's, and the one its results are
 /// copied to, which is none when they reach the output directory as hard links.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Disks {
     work: Option<Device>,
     copy: Option<Device>,
@@ -246,7 +246,7 @@ impl Device {
     }
 }
 
-/// The refusal of a job short of room on `place`.
+/// The refusal of a job that `short` says lacks room.
 fn refusal(short: Shortfall, work_dir: &Path, output_dir: &Path) -> SubmitError {
     SubmitError::DiskFull {
         path: match short.place {
