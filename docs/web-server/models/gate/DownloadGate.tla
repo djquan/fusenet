@@ -13,11 +13,15 @@
 (* recovery job, and gives it back to the holder when that job leaves.     *)
 (*                                                                         *)
 (* Every job also lives through the caller's pause and resume, suspend,    *)
-(* cancel, a failure, and the engine's shutdown, in any state. The         *)
-(* dispatcher's submit is free: any job may be submitted at any time,      *)
-(* with or without anything left to fetch, which covers the dispatcher's   *)
-(* rule (submit the next job once the last one has left its download) and  *)
-(* the restart path (resubmit both active rows).                           *)
+(* cancel, a failure, and the engine's shutdown, in any state. A pause     *)
+(* reaches a job only in its first download: a recovery fetch is part of   *)
+(* post-processing, which no pause holds. The dispatcher's submit is free: *)
+(* any job may be submitted at any time, with or without anything left to  *)
+(* fetch, which covers the dispatcher's rule (submit the next job once the *)
+(* last one has left its download and fewer than MaxPostWait wait for the *)
+(* post gate), the restart path (resubmit every active row), and a job     *)
+(* that asks for a turn only once settling what an earlier run left asks   *)
+(* for an article again.                                                   *)
 (*                                                                         *)
 (* `gate` is what the engine's `DownloadGate` holds under its mutex, and    *)
 (* each operator on it is one locked method. Everything a job does is one  *)
@@ -28,7 +32,8 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS
     Jobs,           \* the jobs the engine is given
     MaxRecovery,    \* recovery rounds a job's post-processing may ask for
-    MaxPauses       \* user pauses per job, so the state space is finite
+    MaxPauses,      \* user pauses per job, so the state space is finite
+    MaxPostWait     \* jobs the dispatcher lets wait for the post gate
 
 None == "none"
 
@@ -241,7 +246,7 @@ Lent(j) ==
     /\ UNCHANGED <<paused, pauses, rounds, gate, post, down>>
 
 VolumesIn(j) ==
-    /\ pc[j] = "fetching" /\ ~paused[j]
+    /\ pc[j] = "fetching"
     /\ conns' = [conns EXCEPT ![j] = FALSE]
     /\ gate' = Leave(gate, j)
     /\ pc' = [pc EXCEPT ![j] = "posting"]
@@ -249,9 +254,11 @@ VolumesIn(j) ==
 
 (* The caller, and the ends that come from outside *)
 
-\* Pause reaches a job that waits for or holds a download turn. In
-\* post-processing it is a no-op, as today.
-Pausable(j) == pc[j] \in {"waiting", "holding", "yielding", "yielded", "recwait", "fetching"}
+\* Pause reaches a job in its first download, waiting for or holding a fresh
+\* turn. Past it, waiting for the post gate, post-processing and fetching
+\* recovery volumes, it is a no-op: a paused borrower would keep the slot
+\* from the holder it borrowed it from.
+Pausable(j) == pc[j] \in {"waiting", "holding", "yielding", "yielded"}
 
 Pause(j) ==
     /\ Pausable(j) /\ ~paused[j] /\ pauses[j] < MaxPauses
@@ -328,12 +335,21 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 \* The same, and a paused job is resumed sooner or later.
 FairSpec == Spec /\ \A j \in Jobs : WF_vars(Resume(j))
 
-\* The dispatcher's own rule, as an action constraint for the chart: it
-\* submits a job only when no other job waits for or holds a fresh turn.
+PostWaiters == {k \in Jobs : pc[k] = "postwait"}
+
+\* The dispatcher's own rule, as an action constraint: it submits a job only
+\* when no other job waits for or holds a fresh turn, and fewer than
+\* MaxPostWait jobs wait for the post gate.
 DispatcherOrder ==
     \A j \in Jobs :
         (pc[j] = "idle" /\ pc'[j] # "idle") =>
-            \A k \in Jobs \ {j} : pc[k] \notin {"waiting", "holding", "yielding", "yielded"}
+            /\ \A k \in Jobs \ {j} : pc[k] \notin {"waiting", "holding", "yielding", "yielded"}
+            /\ Cardinality(PostWaiters) < MaxPostWait
+
+\* The engine under the dispatcher's own rule. A successor that an action
+\* constraint would drop is still checked against the invariants, so the
+\* rule is part of the next-state relation here.
+DispatchSpec == Init /\ [][Next /\ DispatcherOrder]_vars /\ Fairness
 
 \* The chart leaves the shutdown out; the checks keep it.
 ChartSteps == DispatcherOrder /\ ~down'
@@ -370,6 +386,14 @@ LentOnlyWhenYielded ==
 \* One job post-processes at a time.
 OnePost ==
     \A j \in Jobs : pc[j] \in {"posting", "recwait", "fetching"} => post = j
+
+\* Under the dispatcher's order, at most MaxPostWait jobs wait for the post
+\* gate, each with its writers, its open files and its journal.
+PostWaitBounded == Cardinality(PostWaiters) <= MaxPostWait
+
+\* Paused is a flag of the first download only.
+PausedOnlyInTheDownload ==
+    \A j \in Jobs : paused[j] => pc[j] \in {"waiting", "holding", "yielding", "yielded", "stopping", "ended"}
 
 \* A job waits for a turn only once.
 WaitsOnce ==

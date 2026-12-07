@@ -25,9 +25,9 @@ stateDiagram-v2
       s9: Yielded, connections closed
       s10: Yielding: articles in flight finish
       [*] --> s0
-      s0 --> s1: submitted with nothing left to fetch [unless Downloading or Waiting for a turn]
-      s0 --> s2: the dispatcher submits it [unless Downloading or Waiting for a turn]
-      s1 --> s3: it takes the post gate [unless Fetching recovery volumes or Post-processing or Waiting for a recovery turn]
+      s0 --> s1: submitted with nothing left to fetch [unless Downloading or Waiting for a turn or Waiting to post-process]
+      s0 --> s2: the dispatcher submits it [unless Downloading or Waiting for a turn or Waiting to post-process]
+      s1 --> s3: it takes the post gate [when Ended or Not submitted or Stopping]
       s1 --> s4: cancelled, suspended or failed
       s2 --> s4: cancelled, suspended or failed
       s2 --> s5: the gate grants it [unless Fetching recovery volumes or Waiting for a recovery turn]
@@ -43,7 +43,7 @@ stateDiagram-v2
       s8 --> s4: cancelled, suspended or failed
       s8 --> s3: the volumes are in
       s9 --> s4: cancelled, suspended or failed
-      s5 --> s10: a recovery request makes it yield [when Ended or Stopping or Waiting for a recovery turn]
+      s5 --> s10: a recovery request makes it yield [unless Not submitted or Post-processing]
       s10 --> s4: cancelled, suspended or failed
       s10 --> s9: its connections are closed and the slot is lent [unless Ended]
       s9 --> s5: the slot comes back [unless Fetching recovery volumes or Waiting for a recovery turn]
@@ -63,9 +63,9 @@ stateDiagram-v2
       s20: Yielded, connections closed
       s21: Yielding: articles in flight finish
       [*] --> s11
-      s11 --> s12: submitted with nothing left to fetch [unless Downloading or Waiting for a turn]
-      s11 --> s13: the dispatcher submits it [unless Downloading or Waiting for a turn]
-      s12 --> s14: it takes the post gate [unless Fetching recovery volumes or Post-processing or Waiting for a recovery turn]
+      s11 --> s12: submitted with nothing left to fetch [unless Downloading or Waiting for a turn or Waiting to post-process]
+      s11 --> s13: the dispatcher submits it [unless Downloading or Waiting for a turn or Waiting to post-process]
+      s12 --> s14: it takes the post gate [when Ended or Not submitted or Stopping]
       s12 --> s15: cancelled, suspended or failed
       s13 --> s15: cancelled, suspended or failed
       s13 --> s16: the gate grants it [unless Fetching recovery volumes or Waiting for a recovery turn]
@@ -81,7 +81,7 @@ stateDiagram-v2
       s19 --> s15: cancelled, suspended or failed
       s19 --> s14: the volumes are in
       s20 --> s15: cancelled, suspended or failed
-      s16 --> s21: a recovery request makes it yield [when Ended or Stopping or Waiting for a recovery turn]
+      s16 --> s21: a recovery request makes it yield [unless Not submitted or Post-processing]
       s21 --> s15: cancelled, suspended or failed
       s21 --> s20: its connections are closed and the slot is lent [unless Ended]
       s20 --> s16: the slot comes back [unless Fetching recovery volumes or Waiting for a recovery turn]
