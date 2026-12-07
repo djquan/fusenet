@@ -12,6 +12,10 @@
 //   click selector                clicks the first element that matches, once it is there (3 s at most)
 //                                 and htmx has settled what it swapped in (a swapped-in button has no
 //                                 handler for 20 ms, and a person cannot click that fast)
+//   files selector paths          chooses these files (absolute paths) in the first <input type=file>
+//                                 that matches, as a person does in the picker: change fires
+//   drag phase paths [x y]        a real drag of these files over the page: phase is dragEnter,
+//                                 dragOver or drop (Chrome sends no dragleave for dragCancel)
 //   cookie name value url         sets a cookie
 //   viewport width height [mobile]
 //   scheme light|dark             prefers-color-scheme
@@ -97,6 +101,17 @@ const commands = {
   eval: ({ expr }) => evaluate(expr),
   waitFor: ({ expr, timeoutMs }) => waitFor(expr, timeoutMs),
   click: ({ selector }) => evaluate(`(async () => { for (let i = 0; i < 300 && (!document.querySelector(${JSON.stringify(selector)}) || document.querySelector('.htmx-added, .htmx-settling')); i++) await new Promise((r) => setTimeout(r, 10)); const e = document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error('no element ' + ${JSON.stringify(selector)}); e.click(); return true; })()`),
+  async files({ selector, paths }) {
+    const { root } = await send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector });
+    if (!nodeId) throw new Error(`no element ${selector}`);
+    await send('DOM.setFileInputFiles', { files: paths, nodeId });
+    return true;
+  },
+  async drag({ phase, paths, x = 400, y = 300 }) {
+    await send('Input.dispatchDragEvent', { type: phase, x, y, data: { items: [], files: paths, dragOperationsMask: 1 } });
+    return true;
+  },
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
   viewport: ({ width, height, mobile }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) }).then(() => true),
   scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),

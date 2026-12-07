@@ -98,6 +98,7 @@ mod serve_ui_session;
 mod serve_ui_settings;
 mod serve_ui_settings_browser;
 mod serve_ui_system;
+mod serve_ui_upload;
 mod serve_unblock;
 mod serve_watch;
 mod serve_watchdog;
