@@ -626,16 +626,11 @@ pub fn inside(root: &Path, path: &Path) -> bool {
 
 /// What to remove from the disk for a job that was removed from its list (HP4's `del_files` row
 /// and HP1's rows for deleting a live job). A finished job's folder goes only when it is inside
-/// `complete_dir` and no other row names it; a failed job's work directory goes unless another job
+/// one of `roots` (`complete_dir` and the full path of each category) and no other row names it;
+/// a failed job's work directory goes unless another job
 /// that is not finished has its NZB. A job the engine finished while it was removed is
 /// acknowledged whatever `files` says, so the engine's record does not outlive the row.
-pub fn cleanup(
-    row: &JobRow,
-    gone: Gone,
-    shared: Shared,
-    files: Files,
-    complete_dir: &Path,
-) -> Cleanup {
+pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[&Path]) -> Cleanup {
     let Some(nzb) = row.nzb() else {
         return Cleanup::default();
     };
@@ -662,6 +657,7 @@ pub fn cleanup(
         }
         (Gone::History, _) => None,
     };
-    out.folder = folder.filter(|folder| inside(complete_dir, folder) && !shared.target);
+    out.folder =
+        folder.filter(|folder| roots.iter().any(|root| inside(root, folder)) && !shared.target);
     out
 }

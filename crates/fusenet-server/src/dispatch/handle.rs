@@ -19,8 +19,13 @@ use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
 /// the server runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadRules {
-    /// `[downloads] complete_dir`: a folder is deleted only from inside it.
+    /// `[downloads] complete_dir`: a folder is deleted only from inside it or from inside one of
+    /// `category_dirs`.
     pub complete_dir: PathBuf,
+    /// The `dir` of each `[[category]]` that is a full path, which only a session or the file
+    /// can say. A job added to such a category is published there, so its folder is the
+    /// server's to delete as one in `complete_dir` is.
+    pub category_dirs: Vec<PathBuf>,
     /// `[downloads] permissions`, for the folder of a finished job and everything in it.
     pub permissions: Option<FileMode>,
     /// `[downloads] download_free` in bytes: the disk watchdog pauses downloading below it, and

@@ -8,6 +8,12 @@
 # from the host belongs to its owner, not to the image's user 65532: `chown -R 65532:65532` it, or
 # add `user: "1000:1000"` (the folder's owner) to the service. The image already sets the glibc
 # malloc variables (packaging/README.md, "Memory").
+#
+# A category whose folder is outside /downloads (Settings, Categories: a full path such as
+# /media/books) has to be mounted into the container too, at the path the category names, and be
+# writable by the container's user. Add a line under `volumes:` for each, for example
+#   - /srv/media/books:/media/books
+# fusenet refuses a full path that is not there or that it cannot write to.
 services:
   fusenet:
     build: ..

@@ -2,9 +2,9 @@
 //! categories it covers. `*`, the category a job gets when none is asked for, is always the first
 //! and cannot be deleted. A name is not edited: a job keeps the name it was added under.
 //!
-//! The folder is held to the rule of the SABnzbd API (`config_edit::RelativeDir`): relative, one
-//! or more plain names. A folder the file holds that is not (an absolute one) is kept as it is
-//! while the form does not touch it.
+//! The folder is a path below the finished folder, as the SABnzbd API may set it, or a full path,
+//! which only a session may set (`category_dir`). A full path is looked at on the disk before it
+//! is written, and a folder the form does not touch is kept as the file has it.
 
 use askama::Template;
 use axum::body::Body;
@@ -14,7 +14,9 @@ use fusenet_config::{Category, Pp, Priority};
 
 use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, entries, settle};
 use super::{Frame, Who, plain, saved_at};
-use crate::config_edit::{RelativeDir, put, tables};
+use crate::add::choice::output_dir;
+use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
+use crate::config_edit::{put, tables};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
@@ -111,7 +113,7 @@ enum Dir {
     Keep,
     /// The folder is the default, the category's name.
     Clear,
-    Set(String),
+    Set(CategoryDir),
 }
 
 #[derive(Debug, Clone)]
@@ -134,13 +136,10 @@ fn check(values: &Values, now: Option<&Category>) -> Result<Change, Errors> {
     let dir = match now {
         Some(category) if category.dir.display().to_string() == values.dir => Dir::Keep,
         _ if values.dir.is_empty() => Dir::Clear,
-        _ => match RelativeDir::new(&values.dir) {
-            Some(dir) => Dir::Set(dir.as_str().to_owned()),
-            None => {
-                errors.field(
-                    "dir",
-                    "The folder is a path like tv or shows/tv, below the finished folder: no .., no empty part and no / at the start.",
-                );
+        _ => match CategoryDir::parse(&values.dir) {
+            Ok(dir) => Dir::Set(dir),
+            Err(refusal) => {
+                errors.field("dir", refusal.to_string());
                 Dir::Clear
             }
         },
@@ -191,13 +190,42 @@ fn check(values: &Values, now: Option<&Category>) -> Result<Change, Errors> {
     }
 }
 
+/// Looks at the disk for a full path, away from the thread that serves the page. A relative
+/// folder, and one the form leaves as it is, have nothing to look at.
+async fn probe(visit: &Visit, dir: &Dir) -> Result<(), Errors> {
+    let Dir::Set(CategoryDir::Absolute(dir)) = dir else {
+        return Ok(());
+    };
+    let dirs = &visit.snap.dirs;
+    let own = OwnFolders {
+        work: dirs.work.clone(),
+        data: visit.app.startup().data_dir.clone(),
+        complete: dirs.complete.clone(),
+    };
+    let path = dir.as_str().to_owned();
+    let dir = dir.clone();
+    let looked = tokio::task::spawn_blocking(move || dir.probe(&own))
+        .await
+        .unwrap_or_else(|_| {
+            Err(Refusal::Unreadable {
+                path,
+                error: "the check did not finish".to_owned(),
+            })
+        });
+    looked.map_err(|refusal| {
+        let mut errors = Errors::default();
+        errors.field("dir", refusal.to_string());
+        errors
+    })
+}
+
 fn write(table: &mut Table, change: &Change) {
     match &change.dir {
         Dir::Keep => {}
         Dir::Clear => {
             table.remove("dir");
         }
-        Dir::Set(dir) => put(table, "dir", Value::from(dir.clone())),
+        Dir::Set(dir) => put(table, "dir", Value::from(dir.as_str())),
     }
     match change.pp {
         Some(pp) => put(table, "pp", Value::from(i64::from(pp.number()))),
@@ -272,6 +300,8 @@ pub struct Card {
     pub can_delete: bool,
     pub fields: Vec<Field>,
     pub errors: Vec<String>,
+    /// Where this category's finished jobs go, as a full path. Empty for a category not made yet.
+    pub lands_in: String,
     pub was: String,
     pub save: String,
     pub delete: String,
@@ -303,6 +333,7 @@ fn card(
     values: &Values,
     errors: &Errors,
     fixed: bool,
+    lands_in: String,
 ) -> Card {
     let (prefix, anchor, path) = match target {
         Target::Index(i) => (format!("c{i}"), format!("category-{i}"), i.to_string()),
@@ -324,7 +355,7 @@ fn card(
             } else {
                 "the name"
             })
-            .hint("Below the finished folder. Empty is the category's name."),
+            .hint("Below the finished folder, or a full path like /media/books that fusenet can write to. Empty is the category's name."),
     );
     fields.push(Field::select(
         &prefix,
@@ -361,6 +392,7 @@ fn card(
         can_delete: matches!(target, Target::Index(_)) && was != DEFAULT,
         fields,
         errors: errors.general.clone(),
+        lands_in,
         was: was.to_owned(),
         save: at("save"),
         delete: at("delete"),
@@ -403,7 +435,16 @@ async fn view(
             .as_ref()
             .filter(|e| e.target == Target::New && e.values.name == DEFAULT);
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
-        cards.push(card(base, Target::New, DEFAULT, values, errors, true));
+        let lands_in = output_dir(&visit.snap.dirs.complete, None);
+        cards.push(card(
+            base,
+            Target::New,
+            DEFAULT,
+            values,
+            errors,
+            true,
+            lands_in.display().to_string(),
+        ));
     }
     for (index, category) in categories.iter().enumerate() {
         let own = Values::of(category);
@@ -416,6 +457,9 @@ async fn view(
             values,
             errors,
             false,
+            output_dir(&visit.snap.dirs.complete, Some(category))
+                .display()
+                .to_string(),
         ));
     }
     // The default category goes first, whether the file has it or not.
@@ -428,7 +472,7 @@ async fn view(
         .as_ref()
         .filter(|e| e.target == Target::New && e.values.name != DEFAULT);
     let (values, errors) = new_edit.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let new = card(base, Target::New, "", values, errors, false);
+    let new = card(base, Target::New, "", values, errors, false, String::new());
     reply::html(
         status,
         render(&Page {
@@ -504,6 +548,9 @@ async fn save(
         Ok(change) => change,
         Err(errors) => return failed(errors).await,
     };
+    if let Err(errors) = probe(visit, &change.dir).await {
+        return failed(errors).await;
+    }
     let index = match target {
         Target::Index(i) => Some(i),
         Target::New => None,
@@ -641,7 +688,8 @@ mod tests {
     #[test]
     fn a_form_is_checked_for_its_folder_level_priority_and_numbers() {
         assert!(check(&values("shows/tv", "2", "high", "5000, 5040"), None).is_ok());
-        for dir in ["../x", "/abs", "a//b", "a/./b", "a\\b"] {
+        assert!(check(&values("/media/books", "", "default", ""), None).is_ok());
+        for dir in ["../x", "/", "/a/../b", "a//b", "a/./b", "a\\b"] {
             let errors = check(&values(dir, "", "default", ""), None).unwrap_err();
             assert!(errors.of("dir").is_some(), "{dir}");
         }
@@ -671,10 +719,11 @@ mod tests {
         let now = category("[[category]]\nname = \"tv\"\ndir = \"/mnt/tv\"\n");
         let change = check(&values("/mnt/tv", "", "default", ""), Some(&now)).unwrap();
         assert_eq!(change.dir, Dir::Keep);
-        let errors = check(&values("/mnt/other", "", "default", ""), Some(&now)).unwrap_err();
-        assert!(
-            errors.of("dir").is_some(),
-            "a new absolute folder is not the form's to set"
+        let other = check(&values("/mnt/other", "", "default", ""), Some(&now)).unwrap();
+        assert_eq!(
+            other.dir,
+            Dir::Set(CategoryDir::parse("/mnt/other").unwrap()),
+            "a changed folder is set, after the disk has been looked at"
         );
     }
 

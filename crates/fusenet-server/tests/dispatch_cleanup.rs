@@ -103,7 +103,7 @@ fn failed(n: u32, storage: &str) -> JobRow {
 }
 
 fn clean(row: &JobRow, gone: Gone, shared: Shared, files: Files) -> Cleanup {
-    cleanup(row, gone, shared, files, std::path::Path::new(COMPLETE))
+    cleanup(row, gone, shared, files, &[std::path::Path::new(COMPLETE)])
 }
 
 const ALONE: Shared = Shared {
@@ -225,6 +225,55 @@ fn deleting_a_completed_job_with_files_removes_its_folder_when_it_is_inside_comp
         clean(&outside, Gone::History, ALONE, Files::Delete),
         Cleanup::default(),
         "a folder outside complete_dir is never removed"
+    );
+}
+
+#[test]
+fn a_folder_in_a_categorys_full_path_goes_as_one_in_complete_dir_does_and_only_while_a_category_has_that_path()
+ {
+    let books = std::path::Path::new("/media/books");
+    let roots = [std::path::Path::new(COMPLETE), books];
+    let landed = |storage: &str| {
+        let mut row = completed(1);
+        if let Phase::Finished(Outcome::Completed { storage: at, .. }) = &mut row.phase {
+            *at = storage.into();
+        }
+        row
+    };
+    let gone = |row: &JobRow, roots: &[&std::path::Path], shared: Shared| {
+        cleanup(row, Gone::History, shared, Files::Delete, roots).folder
+    };
+    let row = landed("/media/books/Job.1");
+    assert_eq!(
+        gone(&row, &roots, ALONE),
+        Some(PathBuf::from("/media/books/Job.1"))
+    );
+    assert_eq!(
+        gone(&row, &[std::path::Path::new(COMPLETE)], ALONE),
+        None,
+        "a category that no longer has the path does not make the folder the server's to delete"
+    );
+    let shared = Shared {
+        target: true,
+        ..ALONE
+    };
+    assert_eq!(
+        gone(&row, &roots, shared),
+        None,
+        "a folder another row names stays"
+    );
+    for outside in [
+        "/media/books",
+        "/media/books2/Job.1",
+        "/media/other/Job.1",
+        "/media/books/../x",
+    ] {
+        assert_eq!(gone(&landed(outside), &roots, ALONE), None, "{outside}");
+    }
+    assert_eq!(
+        gone(&landed("/data/complete/tv/Job.1"), &roots, ALONE),
+        Some(PathBuf::from("/data/complete/tv/Job.1")),
+        "complete_dir still holds"
     );
 }
 

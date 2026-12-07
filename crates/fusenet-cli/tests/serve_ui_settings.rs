@@ -756,10 +756,10 @@ async fn a_category_the_form_or_the_file_refuses_is_shown_on_its_field_and_nothi
             "no ..",
         ),
         (
-            "an absolute folder",
-            vec![("name", "x"), ("dir", "/etc")],
+            "an absolute folder that is not there",
+            vec![("name", "x"), ("dir", "/no-such-fusenet-folder")],
             "cnew-dir",
-            "no / at the start",
+            "no folder",
         ),
         (
             "a Newznab category that is no number",
@@ -1539,4 +1539,521 @@ async fn under_a_url_base_every_link_form_and_redirect_of_the_pages_carries_it()
             .text()
             .contains("action=\"/fusenet/settings/servers/new/save\"")
     );
+}
+
+/// A category's folder that is a full path: what a session may set and the API may not, and where
+/// a job in such a category lands.
+mod category_folders {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+    use support::Scratch;
+    use support::arr::import_path;
+    use support::config_edit::call;
+    use support::sab::{added, upload, urlencode};
+
+    /// The seeded categories are tv, movies and music, so movies is the second.
+    const MOVIES: usize = 1;
+
+    /// A folder made under `scratch`, which is outside the data directory of the stack.
+    fn made(scratch: &Scratch, name: &str) -> PathBuf {
+        let path = scratch.root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn text(path: &Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    /// The form of the movies card with `dir`, as a browser posts it.
+    async fn set_movies(stack: &Stack, visit: &Visit, dir: &str) -> Resp {
+        post(
+            stack,
+            visit,
+            &format!("/settings/categories/{MOVIES}/save"),
+            &[
+                ("was", "movies"),
+                ("dir", dir),
+                ("pp", "2"),
+                ("priority", "default"),
+                ("newznab", ""),
+            ],
+        )
+        .await
+    }
+
+    fn movies_dir(stack: &Stack) -> Option<String> {
+        table(stack)["category"][MOVIES]["dir"]
+            .as_str()
+            .map(str::to_owned)
+    }
+
+    async fn add_in(stack: &Stack, cat: &str, name: &str, extra: &str) -> String {
+        let query = format!("mode=addfile&cat={cat}&nzbname={}{extra}", urlencode(name));
+        added(
+            &upload(
+                &stack.serve,
+                &query,
+                &stack.key(),
+                &[("name", &format!("{name}.nzb"), stack.nzb.as_bytes())],
+            )
+            .await,
+        )
+    }
+
+    async fn storage_of(stack: &Stack, id: &str) -> String {
+        stack
+            .call("mode=history&limit=0")
+            .await
+            .get("history")
+            .get("slots")
+            .arr()
+            .iter()
+            .find(|slot| slot.get("nzo_id").str() == id)
+            .map(|slot| slot.get("storage").str().to_owned())
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_session_sets_a_category_folder_outside_the_finished_folder_and_the_page_says_where_files_land()
+     {
+        let (stack, visit) = signed_in("catdir-set", true, "").await;
+        let outside = Scratch::new("catdir-set-outside");
+        let books = made(&outside, "media/books");
+
+        let saved = set_movies(&stack, &visit, text(&books)).await;
+        assert_eq!(saved.status, 303, "{}", saved.text());
+        assert_eq!(movies_dir(&stack).as_deref(), Some(text(&books)));
+        assert_eq!(
+            std::fs::read_dir(&books).unwrap().count(),
+            0,
+            "the write probe is removed"
+        );
+
+        let html = page(&stack, &visit, "/settings/categories").await;
+        assert_eq!(input_value(&html, "c1-dir"), text(&books));
+        assert!(
+            section(&html, "category-1").contains(&format!("<code>{}</code>", books.display())),
+            "an absolute folder is where the files land"
+        );
+        assert!(
+            section(&html, "category-0")
+                .contains(&format!("<code>{}/tv</code>", stack.complete.display())),
+            "a relative folder is below the finished folder"
+        );
+        assert!(
+            section(&html, "category-default")
+                .contains(&format!("<code>{}</code>", stack.complete.display())),
+            "the default category has no subfolder"
+        );
+
+        let other = made(&outside, "media/other");
+        let slash = format!("{}/", other.display());
+        let saved = set_movies(&stack, &visit, &slash).await;
+        assert_eq!(saved.status, 303, "{}", saved.text());
+        assert_eq!(
+            movies_dir(&stack).as_deref(),
+            Some(text(&other)),
+            "a slash at the end is not part of the folder"
+        );
+
+        let below = made(&outside, "media/other/deeper");
+        let saved = set_movies(&stack, &visit, text(&below)).await;
+        assert_eq!(saved.status, 303, "{}", saved.text());
+
+        let relative = set_movies(&stack, &visit, "films").await;
+        assert_eq!(relative.status, 303);
+        assert_eq!(
+            movies_dir(&stack).as_deref(),
+            Some("films"),
+            "a relative folder still works"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_below_the_finished_folder_is_taken_even_when_the_finished_folder_is_in_the_data_directory()
+     {
+        let (stack, visit) = signed_in("catdir-below", true, "").await;
+        let data = stack.serve.data_dir();
+        let complete = data.join("complete");
+        let moved = config(&stack).replace("~/dl/complete", text(&complete));
+        std::fs::write(&stack.serve.config, moved).unwrap();
+        stack.serve.reload().await;
+
+        let below = complete.join("books");
+        std::fs::create_dir_all(&below).unwrap();
+        let saved = set_movies(&stack, &visit, text(&below)).await;
+        assert_eq!(saved.status, 303, "{}", saved.text());
+        assert_eq!(movies_dir(&stack).as_deref(), Some(text(&below)));
+        let beside = data.join("elsewhere");
+        std::fs::create_dir_all(&beside).unwrap();
+        let refused = set_movies(&stack, &visit, text(&beside)).await;
+        assert_eq!(
+            refused.status, 422,
+            "the rest of the data directory stays out"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_that_is_unsafe_missing_not_a_folder_not_writable_or_fusenets_own_is_refused_on_its_field()
+     {
+        let (stack, visit) = signed_in("catdir-refused", true, "").await;
+        let outside = Scratch::new("catdir-refused-outside");
+        let before = config(&stack);
+        std::fs::create_dir_all(&stack.work).unwrap();
+        let data = stack.serve.data_dir();
+        let a_file = outside.root.join("a-file");
+        std::fs::write(&a_file, b"x").unwrap();
+        let link = outside.root.join("link-to-data");
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        let missing = outside.root.join("not-there");
+
+        let mut cases: Vec<(&str, String, &str)> = vec![
+            ("the root", "/".into(), "No ., no .. and no empty part"),
+            (
+                "a dot dot",
+                "/media/../etc".into(),
+                "No ., no .. and no empty part",
+            ),
+            (
+                "a dot",
+                "/media/./books".into(),
+                "No ., no .. and no empty part",
+            ),
+            (
+                "an empty part",
+                "/media//books".into(),
+                "No ., no .. and no empty part",
+            ),
+            (
+                "a relative dot dot",
+                "../x".into(),
+                "No ., no .. and no empty part",
+            ),
+            (
+                "a backslash",
+                "a\\b".into(),
+                "No ., no .. and no empty part",
+            ),
+            (
+                "a control character",
+                "/media/a\u{1}b".into(),
+                "No ., no .. and no empty part",
+            ),
+            (
+                "a folder that is not there",
+                text(&missing).into(),
+                "no folder",
+            ),
+            ("a file", text(&a_file).into(), "is not a folder"),
+            ("the work folder", text(&stack.work).into(), "work folder"),
+            ("the data folder", text(&data).into(), "data folder"),
+            (
+                "the stored NZBs",
+                text(&data.join("nzb")).into(),
+                "data folder",
+            ),
+            (
+                "a link to the data folder",
+                text(&link).into(),
+                "data folder",
+            ),
+        ];
+        let read_only = made(&outside, "read-only");
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::File::create(read_only.join("probe")).is_ok() {
+            eprintln!("the test runs as a user who can write anywhere: no read-only case");
+        } else {
+            cases.push((
+                "a folder it cannot write",
+                text(&read_only).into(),
+                "cannot write",
+            ));
+        }
+        for (what, dir, wanted) in cases {
+            let response = set_movies(&stack, &visit, &dir).await;
+            assert_eq!(response.status, 422, "{what}");
+            let html = response.text();
+            let message = error_of(&html, "c1-dir").unwrap_or_else(|| panic!("{what}: no message"));
+            assert!(message.contains(wanted), "{what}: {message}");
+            assert_eq!(config(&stack), before, "{what}: nothing is written");
+            assert_eq!(
+                input_value(&html, "c1-dir"),
+                dir,
+                "{what}: the field keeps what was typed"
+            );
+        }
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for entry in [&read_only, &outside.root, &data.join("nzb")] {
+            assert!(
+                std::fs::read_dir(entry)
+                    .map(|mut entries| entries.all(|e| !e
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .contains("probe")))
+                    .unwrap_or(true),
+                "{}: no probe file is left",
+                entry.display()
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_folder_the_form_does_not_touch_is_kept_even_when_it_cannot_be_reached_now() {
+        let (stack, visit) = signed_in("catdir-kept", true, "").await;
+        let outside = Scratch::new("catdir-kept-outside");
+        let books = made(&outside, "books");
+        assert_eq!(set_movies(&stack, &visit, text(&books)).await.status, 303);
+        std::fs::remove_dir(&books).unwrap();
+
+        let again = post(
+            &stack,
+            &visit,
+            &format!("/settings/categories/{MOVIES}/save"),
+            &[
+                ("was", "movies"),
+                ("dir", text(&books)),
+                ("pp", "3"),
+                ("priority", "high"),
+                ("newznab", "2000"),
+            ],
+        )
+        .await;
+        assert_eq!(again.status, 303, "{}", again.text());
+        let movies = table(&stack)["category"][MOVIES].clone();
+        assert_eq!(movies["dir"].as_str(), Some(text(&books)));
+        assert_eq!(movies["pp"].as_integer(), Some(3));
+        assert_eq!(movies["priority"].as_str(), Some("high"));
+
+        let elsewhere = outside.root.join("elsewhere");
+        let moved = set_movies(&stack, &visit, text(&elsewhere)).await;
+        assert_eq!(moved.status, 422, "a changed folder is looked at");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_api_and_a_key_cannot_set_an_absolute_folder_and_the_api_leaves_the_one_a_session_set()
+     {
+        let (stack, visit) = signed_in("catdir-api", true, "").await;
+        let outside = Scratch::new("catdir-api-outside");
+        let books = made(&outside, "books");
+        assert_eq!(set_movies(&stack, &visit, text(&books)).await.status, 303);
+        let before = config(&stack);
+
+        for dir in ["/media/other", text(&made(&outside, "other"))] {
+            let response = call(
+                &stack.serve,
+                &format!(
+                    "mode=set_config&section=categories&name=movies&dir={}",
+                    urlencode(dir)
+                ),
+            )
+            .await;
+            assert_eq!(response.status, 200);
+            assert_eq!(
+                response.text(),
+                r#"{"status":false,"error":"invalid value"}"#,
+                "{dir}"
+            );
+            assert_eq!(config(&stack), before, "{dir}");
+        }
+
+        let response = call(
+            &stack.serve,
+            "mode=set_config&section=categories&name=movies&priority=2",
+        )
+        .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(
+            movies_dir(&stack).as_deref(),
+            Some(text(&books)),
+            "a change of another field keeps the folder"
+        );
+
+        let key = stack.key();
+        let other = made(&outside, "key-other");
+        let fields = [
+            ("csrf", visit.token.as_str()),
+            ("was", "movies"),
+            ("dir", text(&other)),
+            ("priority", "default"),
+        ];
+        let origin = format!("http://{}", stack.serve.addr);
+        let after = config(&stack);
+        for path in [
+            format!("/settings/categories/{MOVIES}/save?apikey={key}"),
+            format!("/settings/categories/{MOVIES}/save"),
+        ] {
+            let by_key = Req::post(&path)
+                .header("X-Api-Key", &key)
+                .header("Origin", &origin)
+                .form(&fields);
+            let response = stack.serve.send(&by_key).await;
+            assert_eq!(response.status, 303, "{path}");
+            assert!(
+                location(&response).ends_with("/login"),
+                "{path}: {}",
+                location(&response)
+            );
+            assert_eq!(config(&stack), after, "{path}: a key is not a session");
+        }
+    }
+
+    /// Adds `name` in `cat` and gives its history slot once it is completed.
+    async fn completed_in(stack: &Stack, cat: &str, name: &str) -> (String, String) {
+        let id = add_in(stack, cat, name, "").await;
+        stack.completed(&id).await;
+        let storage = storage_of(stack, &id).await;
+        (id, storage)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_in_a_category_with_a_full_path_publishes_there_and_history_and_the_import_rule_find_it()
+     {
+        let stack = stack("catdir-job", false, "").await;
+        let visit = Visit::another(&stack, "/settings/servers").await;
+        let outside = Scratch::new("catdir-job-outside");
+        let books = made(&outside, "media/books");
+        assert_eq!(set_movies(&stack, &visit, text(&books)).await.status, 303);
+
+        let (_, in_tv) = completed_in(&stack, "tv", "Plain.Show").await;
+        let (_, storage) = completed_in(&stack, "movies", "Some.Movie").await;
+        let folder = books.join("Some.Movie");
+        assert_eq!(storage, text(&folder), "storage is the absolute folder");
+        assert_eq!(import_path(&storage, "Some.Movie"), folder);
+        assert_eq!(
+            support::sha256_file(&folder.join("a.bin")),
+            support::sha256_file(&Path::new(&in_tv).join("a.bin")),
+            "the same bytes as in a category below the finished folder"
+        );
+        assert!(
+            !stack.complete.join("movies").join("Some.Movie").exists(),
+            "and not below the finished folder"
+        );
+        assert!(
+            std::fs::read_dir(&stack.work).map_or(0, Iterator::count) == 0,
+            "the work folder is empty again"
+        );
+
+        let (_, again) = completed_in(&stack, "movies", "Some.Movie").await;
+        assert_eq!(
+            again,
+            text(&books.join("Some.Movie.1")),
+            "a taken name is numbered"
+        );
+        std::fs::create_dir(books.join("Taken")).unwrap();
+        let (_, numbered) = completed_in(&stack, "movies", "Taken").await;
+        assert_eq!(
+            numbered,
+            text(&books.join("Taken.1")),
+            "a folder on the disk is taken too"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_keeps_the_folder_it_was_added_with_when_its_category_changes_after() {
+        let stack = stack("catdir-later", false, "").await;
+        let visit = Visit::another(&stack, "/settings/servers").await;
+        let outside = Scratch::new("catdir-later-outside");
+        let first = made(&outside, "first");
+        let second = made(&outside, "second");
+        assert_eq!(set_movies(&stack, &visit, text(&first)).await.status, 303);
+
+        let id = add_in(&stack, "movies", "Waits", "&priority=-2").await;
+        assert_eq!(set_movies(&stack, &visit, text(&second)).await.status, 303);
+        stack
+            .call(&format!("mode=queue&name=resume&value={id}"))
+            .await;
+        stack.completed(&id).await;
+        assert_eq!(storage_of(&stack, &id).await, text(&first.join("Waits")));
+
+        let (_, next) = completed_in(&stack, "movies", "Added.After").await;
+        assert_eq!(
+            next,
+            text(&second.join("Added.After")),
+            "the next job takes the new folder"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_publishes_to_a_folder_on_another_filesystem() {
+        let shm = Path::new("/dev/shm");
+        let stack = stack("catdir-other-fs", false, "").await;
+        std::fs::create_dir_all(&stack.complete).unwrap();
+        if !shm.is_dir()
+            || std::fs::metadata(shm).unwrap().dev()
+                == std::fs::metadata(&stack.complete).unwrap().dev()
+        {
+            eprintln!("no second filesystem: /dev/shm is not a separate mount here");
+            return;
+        }
+        let visit = Visit::another(&stack, "/settings/servers").await;
+        let other = Scratch::new("catdir-other-fs-dir");
+        let off_disk = shm.join(format!(
+            "fusenet-catdir-{}",
+            other.root.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::create_dir_all(&off_disk).unwrap();
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _remove = Remove(off_disk.clone());
+        assert_eq!(
+            set_movies(&stack, &visit, text(&off_disk)).await.status,
+            303
+        );
+
+        let (_, in_tv) = completed_in(&stack, "tv", "On.Disk").await;
+        let (_, storage) = completed_in(&stack, "movies", "Off.Disk").await;
+        assert_eq!(storage, text(&off_disk.join("Off.Disk")));
+        assert_ne!(
+            std::fs::metadata(&storage).unwrap().dev(),
+            std::fs::metadata(&in_tv).unwrap().dev()
+        );
+        assert_eq!(
+            support::sha256_file(&Path::new(&storage).join("a.bin")),
+            support::sha256_file(&Path::new(&in_tv).join("a.bin")),
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_a_history_row_with_its_files_removes_a_folder_in_a_category_folder_and_no_other()
+     {
+        let stack = stack("catdir-delete", false, "").await;
+        let visit = Visit::another(&stack, "/settings/servers").await;
+        let outside = Scratch::new("catdir-delete-outside");
+        let books = made(&outside, "books");
+        assert_eq!(set_movies(&stack, &visit, text(&books)).await.status, 303);
+
+        let (id, storage) = completed_in(&stack, "movies", "Goes.Away").await;
+        let answer = stack
+            .call(&format!("mode=history&name=delete&value={id}&del_files=1"))
+            .await;
+        assert!(answer.get("status").bool(), "{answer:?}");
+        assert!(!Path::new(&storage).exists(), "the folder is deleted");
+        assert!(books.is_dir(), "the category's folder stays");
+
+        let (id, storage) = completed_in(&stack, "movies", "Stays").await;
+        let gone = press(
+            &stack,
+            &visit,
+            &format!("/settings/categories/{MOVIES}/delete"),
+            &[("was", "movies")],
+        )
+        .await;
+        assert_eq!(gone.status, 200);
+        let answer = stack
+            .call(&format!("mode=history&name=delete&value={id}&del_files=1"))
+            .await;
+        assert!(answer.get("status").bool(), "{answer:?}");
+        assert!(
+            Path::new(&storage).is_dir(),
+            "a folder that no setting names any more is not the server's to delete"
+        );
+    }
 }

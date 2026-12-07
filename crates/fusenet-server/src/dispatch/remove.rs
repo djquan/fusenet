@@ -11,6 +11,8 @@
 //!   history row ─▶ row ─▶ the folder of a completed job, the work dir of a failed one
 //! ```
 
+use std::path::{Path, PathBuf};
+
 use fusenet::JobId;
 use fusenet_config::HistoryRetention;
 
@@ -258,7 +260,10 @@ impl Actor {
     /// Does what removing the job leaves to do on the disk. A failure is logged and goes no
     /// further: the row is gone, and a folder nothing points at is the safe way to be wrong.
     pub(super) async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
-        let complete_dir = (self.rules)().complete_dir;
+        let rules = (self.rules)();
+        let roots: Vec<&Path> = std::iter::once(rules.complete_dir.as_path())
+            .chain(rules.category_dirs.iter().map(PathBuf::as_path))
+            .collect();
         let shared = Shared {
             target: removed.target_shared,
             content: removed.content_shared,
@@ -267,7 +272,7 @@ impl Actor {
             acknowledge,
             discard,
             folder,
-        } = cleanup(&removed.row, gone, shared, files, &complete_dir);
+        } = cleanup(&removed.row, gone, shared, files, &roots);
         let engine = self.slot.get();
         if let (Some(content), Some(engine)) = (acknowledge, &engine)
             && let Err(error) = engine.acknowledge(content).await

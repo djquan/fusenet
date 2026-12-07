@@ -633,7 +633,7 @@ scripts_dir = ""                      # M11; settable in this file only, never t
 
 [[category]]
 name = "tv"
-dir = "tv"                            # relative, one or more normal components; absolute only in this file
+dir = "tv"                            # relative, one or more normal components; a full path only in this file or from a signed-in session (Settings, Categories)
 pp = 3                                # omitted: inherit from "*"
 priority = "default"
 script = ""                           # M11
@@ -1082,7 +1082,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | `storage` | Absolute path of the folder for `Completed`. For `Failed`, the engine's work dir `<work_dir>/<content hex>`, where the files are; SABnzbd also reports an incomplete path for failures. `null` for a failed fetch. |
 | Category changed after first submit | The category label changes at once. The folder moves in the `Moving` step: a rename to the new category's `dir` when both are on one filesystem, else it stays and the stage log says so. `storage` follows the final place. |
 | `misc.complete_dir` | Always absolute, so the arrs never need the `fullstatus` fallback. `fullstatus.completedir` exists anyway. |
-| Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. Absolute paths only in `config.toml` ([S-B15](reviews/build-security.md)). |
+| Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. A full path only in `config.toml` or from a signed-in session in Settings, Categories, which checks that it exists, is a folder, is writable and is not the work folder or the data directory ([S-B15](reviews/build-security.md)). |
 | Permissions (M5) | `[downloads] permissions`, when set, is applied to the folder and every file in the `Moving` step. In Docker, Sonarr often runs as another user and cannot import 0600 files ([S-A8](reviews/build-security.md)). |
 | When history says `Completed` | Only after `wait()` returned `Ok` and the server steps finished, with the files in place. They are not synced first: the operator chose speed over a final sync on 2026-12-06. |
 | Deobfuscation (M5) | When the largest file's stem looks random (a long hex or base32 run, no spaces or dots), rename it and same-stem siblings to the folder name. A pure planner over the file list, whose output is stored in `post_input` before the first rename ([E-F6](reviews/engine-state.md)). Skipped when PAR2 already restored names. |
