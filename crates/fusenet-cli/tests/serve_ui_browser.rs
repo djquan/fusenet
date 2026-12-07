@@ -187,6 +187,169 @@ async fn the_first_run_page_loads_with_no_csp_violation_and_no_script_error() {
     assert_eq!(refused.status, 403);
 }
 
+/// Types into the first-run form the way a person does: a value in each field, and the page
+/// marked, so that a page that was replaced (a reload) shows as a page with no mark.
+const TYPE_SETUP: &str = "(SETUP_FIELDS) => {
+  const type = (name, value) => { document.querySelector(`[name=${name}]`).value = value; };
+  for (const [name, value] of Object.entries(SETUP_FIELDS)) type(name, value);
+  document.querySelector('[name=server_tls]').checked = false;
+  window.__typed = 'the page the person typed into';
+  return true;
+}";
+
+/// What the first-run form holds now, and whether it is still the page that was typed into.
+const SETUP_NOW: &str = "JSON.stringify({
+  typed_into: window.__typed ?? null,
+  tls: document.querySelector('[name=server_tls]').checked,
+  ...Object.fromEntries(['setup_token', 'password', 'confirm', 'server_host', 'server_port',
+    'server_username', 'server_password', 'work_dir', 'complete_dir']
+    .map((name) => [name, document.querySelector(`[name=${name}]`).value])),
+})";
+
+const UI_PASSWORD: &str = "the first password 77";
+
+/// A first run: a server that is not started yet, and a news server it can reach.
+struct FirstRun {
+    serve: Serve,
+    _news: fusenet_testserver::TestServer,
+    token: String,
+    typed: Value,
+}
+
+impl FirstRun {
+    async fn start(name: &str) -> Self {
+        let source = support::files_source(&[("a.bin", 1000)], 500);
+        let news = support::another_server(&source, Faults::default()).await;
+        let serve = Serve::start(name, Opts::default()).await;
+        let token = serve.token().await;
+        let root = serve.scratch.root.clone();
+        let typed = json!({
+            "setup_token": token,
+            "password": UI_PASSWORD,
+            "confirm": UI_PASSWORD,
+            "server_host": "127.0.0.1",
+            "server_port": news.addr().port().to_string(),
+            "server_username": support::USER,
+            "server_password": support::PASSWORD,
+            "work_dir": root.join("typed/incomplete").display().to_string(),
+            "complete_dir": root.join("typed/complete").display().to_string(),
+        });
+        Self {
+            serve,
+            _news: news,
+            token,
+            typed,
+        }
+    }
+
+    /// Opens the page and types into every field.
+    async fn type_into(&self, browser: &Browser) {
+        let url = format!("http://{}", self.serve.addr);
+        browser.goto(&format!("{url}/setup")).await;
+        browser
+            .eval(&format!("({TYPE_SETUP})({})", self.typed))
+            .await;
+    }
+
+    /// The form as it stands, which is what was typed when nothing was lost.
+    async fn typed_still(&self, browser: &Browser, what: &str) {
+        let now: Value =
+            serde_json::from_str(browser.eval(SETUP_NOW).await.as_str().unwrap()).unwrap();
+        let mut want = self.typed.clone();
+        want["typed_into"] = json!("the page the person typed into");
+        want["tls"] = json!(false);
+        assert_eq!(now, want, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was_typed() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-keeps").await;
+    first.type_into(&browser).await;
+    browser.click("button[value=test]").await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('accepted the connection and the login')",
+            15,
+        )
+        .await;
+    first
+        .typed_still(
+            &browser,
+            "after Test: the token, both passwords, the server and the folders",
+        )
+        .await;
+    let page = browser.eval("document.documentElement.outerHTML").await;
+    let page = page.as_str().unwrap();
+    for secret in [first.token.as_str(), UI_PASSWORD, support::PASSWORD] {
+        assert!(!page.contains(secret), "the page echoes a secret: {secret}");
+    }
+    browser
+        .assert_clean("after Test on the first-run page")
+        .await;
+
+    browser.click("button[value=save]").await;
+    browser.wait_for("location.pathname === '/'", 30).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('h1').textContent")
+            .await,
+        "Queue"
+    );
+    let engine = first.serve.status().await.get("engine").clone();
+    assert!(engine.get("running").bool(), "{engine:?}");
+    browser.assert_clean("after Save and start").await;
+}
+
+#[tokio::test]
+async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_typed_too() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-fails").await;
+    first.type_into(&browser).await;
+
+    browser
+        .eval("document.querySelector('[name=server_password]').value = 'not the password'; true")
+        .await;
+    browser.click("button[value=test]").await;
+    browser
+        .wait_for("document.body.innerText.includes('did not work')", 15)
+        .await;
+    browser
+        .eval(&format!(
+            "document.querySelector('[name=server_password]').value = {:?}; true",
+            support::PASSWORD
+        ))
+        .await;
+    first
+        .typed_still(&browser, "after a test the news server refused")
+        .await;
+
+    browser
+        .eval("document.querySelector('[name=setup_token]').value = 'a wrong token'; true")
+        .await;
+    browser.click("button[value=test]").await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('That is not the setup token')",
+            15,
+        )
+        .await;
+    browser
+        .eval(&format!(
+            "document.querySelector('[name=setup_token]').value = {:?}; true",
+            first.token
+        ))
+        .await;
+    first
+        .typed_still(&browser, "after a test with a wrong token")
+        .await;
+}
+
 #[tokio::test]
 async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_session() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {

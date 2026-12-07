@@ -277,10 +277,17 @@ impl Ctx {
 
     /// A 429 for a source that has failed too often.
     pub fn too_many(wait: Duration) -> Response<Body> {
-        let mut response = reply::text(
-            StatusCode::TOO_MANY_REQUESTS,
-            "too many failed attempts; wait a minute and try again",
-        );
+        Self::retry_after(
+            reply::text(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many failed attempts; wait a minute and try again",
+            ),
+            wait,
+        )
+    }
+
+    /// `response` with the `Retry-After` of a wait.
+    pub fn retry_after(mut response: Response<Body>, wait: Duration) -> Response<Body> {
         let seconds = wait.as_secs().max(1);
         if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {
             response.headers_mut().insert(header::RETRY_AFTER, value);

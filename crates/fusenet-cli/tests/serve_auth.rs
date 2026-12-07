@@ -657,6 +657,90 @@ async fn five_wrong_passwords_from_one_address_refuse_the_sixth_before_hashing_a
     assert_eq!(serve.send_from("127.0.0.2", &form).await.status, 429);
 }
 
+/// What a browser posts when a person presses Test on the first-run page, with no news server
+/// named, so that the test needs none.
+fn setup_test(token: &str, tried_with_htmx: bool) -> Req {
+    let request = Req::post("/setup").form(&[
+        ("setup_token", token),
+        ("password", "a first password"),
+        ("confirm", "a first password"),
+        ("server_host", ""),
+        ("server_port", "563"),
+        ("server_tls", "on"),
+        ("work_dir", "/tmp/fusenet-setup-test/incomplete"),
+        ("complete_dir", "/tmp/fusenet-setup-test/complete"),
+        ("action", "test"),
+    ]);
+    if tried_with_htmx {
+        request.header("HX-Request", "true")
+    } else {
+        request
+    }
+}
+
+#[tokio::test]
+async fn a_test_on_the_first_run_page_with_no_script_says_which_fields_to_type_again() {
+    let serve = Serve::start("setup-test-no-script", Opts::default()).await;
+    let token = serve.token().await;
+    let response = serve.send(&setup_test(&token, false)).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let page = response.text();
+    assert!(page.contains("No news server to test"), "{page}");
+    assert!(
+        page.contains("Type these again, because fusenet never sends a secret back")
+            && page
+                .contains("the setup token, the password (twice) and the news server's password"),
+        "the page says what was cleared: {page}"
+    );
+    for secret in [token.as_str(), "a first password"] {
+        assert!(!page.contains(secret), "the page echoes a secret: {secret}");
+    }
+    assert!(
+        page.contains("value=\"/tmp/fusenet-setup-test/incomplete\""),
+        "what is not a secret is kept: {page}"
+    );
+    assert!(
+        !serve.status().await.get("auth").get("password_set").bool(),
+        "a test saves nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_test_that_htmx_sends_is_answered_with_the_result_alone_and_a_wrong_token_still_counts() {
+    let serve = Serve::start("setup-test-htmx", Opts::default()).await;
+    let token = serve.token().await;
+    let response = serve.send(&setup_test(&token, true)).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let piece = response.text();
+    assert!(piece.contains("No news server to test"), "{piece}");
+    for page_part in ["<html", "<form", "<input", "Type these again"] {
+        assert!(!piece.contains(page_part), "{page_part}: {piece}");
+    }
+    let mistake = Req::post("/setup")
+        .header("HX-Request", "true")
+        .form(&[("setup_token", "0".repeat(32).as_str()), ("action", "test")]);
+    for _ in 0..5 {
+        let response = serve.send_from("127.0.0.2", &mistake).await;
+        assert_eq!(response.status, 200, "htmx swaps only a 2xx");
+        let piece = response.text();
+        assert!(piece.contains("That is not the setup token"), "{piece}");
+        assert!(!piece.contains("<form"), "{piece}");
+    }
+    let throttled = serve
+        .send_from("127.0.0.2", &setup_test(&token, true))
+        .await;
+    assert_eq!(throttled.status, 200, "htmx swaps only a 2xx");
+    assert!(throttled.header("retry-after").is_some());
+    let piece = throttled.text();
+    assert!(piece.contains("Too many failed attempts"), "{piece}");
+    assert!(!piece.contains("<form"), "{piece}");
+    assert!(!piece.contains(&token));
+    assert!(
+        !serve.status().await.get("auth").get("password_set").bool(),
+        "a test saves nothing"
+    );
+}
+
 /// [`PASSWORD`] hashed with 1,000 rounds where `fusenet auth set-password` uses 600,000, for a
 /// test that makes many failures in one minute: thirty full hashes take that minute on a loaded
 /// machine. Python's `hashlib.pbkdf2_hmac("sha256", PASSWORD, bytes(range(16)), 1000)`.
