@@ -32,4 +32,4 @@ Each of the 150 fixtures is three files:
 
 ## Licence
 
-SABnzbd is GPL-2.0-or-later. These files are recorded program output used as test data: field names, status strings and error strings that clients depend on. A few SABnzbd UI strings appear in them (warning texts, the hostname-check message). Keep this directory out of release artifacts.
+SABnzbd is GPL-2.0-or-later. These files are recorded program output used as test data: field names, status strings and error strings that clients depend on. A few SABnzbd UI strings appear in them (warning texts, the hostname-check message). They are the recorded output of a GPL program and serve as test data only. They sit outside every crate and outside the Docker image, so no binary or image of fusenet contains them.
