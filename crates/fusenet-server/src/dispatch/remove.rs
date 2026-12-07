@@ -125,7 +125,10 @@ impl Actor {
             && self.board.view().job(&row.nzo_id).is_some_and(|job| {
                 matches!(
                     job.stage,
-                    LiveStage::Verifying | LiveStage::Repairing | LiveStage::Extracting
+                    LiveStage::Waiting
+                        | LiveStage::Verifying
+                        | LiveStage::Repairing
+                        | LiveStage::Extracting
                 )
             })
     }
@@ -187,16 +190,11 @@ impl Actor {
 
     /// Stops whatever runs the active row in this process and waits for it to end.
     async fn take_down(&mut self, nzo: &NzoId) -> Result<Down, StoreError> {
-        if let Some(probe) = self.probe.take_if(
-            |probe| matches!(&probe.why, super::Why::Judge { nzo: judged, .. } if judged == nzo),
-        ) {
-            probe.task.abort();
+        if self.questions.forget(nzo) {
+            self.ask_next();
             return Ok(Down::Idle);
         }
-        if self.run.as_ref().is_none_or(|run| run.nzo() != nzo) {
-            return Ok(Down::Idle);
-        }
-        let Some(run) = self.run.take() else {
+        let Some(run) = self.take_run(nzo, false) else {
             return Ok(Down::Idle);
         };
         self.board.end(nzo);

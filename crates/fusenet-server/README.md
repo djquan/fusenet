@@ -79,7 +79,7 @@ Decisions the plan left open:
 | `data_dir`, `config_file` | `Startup` |
 | `status` | `http::measure::status`: the process's uptime from `Startup::started`, its pid, `paused` (the user's pause, from `Store::pause_state`) and `pause_left` (a timed pause's time left), `statvfs` of both folders on a blocking thread (the nearest folder above one that does not exist yet), and the newest 20 `warning` rows of the store (`Store::recent_warnings`), oldest first, each as `WARNING` with its `kind` as the origin |
 
-`queue` and `history` read the speed, the stage and the bytes of the running job from the dispatcher's `Board` (`LiveProgress`). Only `fullstatus` and `queue` measure `status`, from a caller the key check lets in, so a poll of `version`, a `history` read and a flood of refused keys cost no disk read. A timed pause that has run out is not reported as a pause, whether or not the dispatcher has taken it off yet. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`).
+`queue` and `history` read the speed, the stage and the bytes of each job the engine runs from the dispatcher's `Board` (`LiveProgress`). Only `fullstatus` and `queue` measure `status`, from a caller the key check lets in, so a poll of `version`, a `history` read and a flood of refused keys cost no disk read. A timed pause that has run out is not reported as a pause, whether or not the dispatcher has taken it off yet. A 403 is written down as a `warning` row, at most one a minute from an address (`AppState::refused`).
 
 Row 4, an `/api` request with parameters and no `mode` and no `t`, is `Route::SabNoMode`, so the key check applies to it: SABnzbd 4.5.4 gives a missing mode the level of a mode it does not know, the full key. A caller with no key gets `403 API Key Required`, a wrong key or the NZB or feed key `403 API Key Incorrect`, and the full key `{"status":false,"error":"not implemented"}`. The router answers only `GET /ping` itself.
 
@@ -964,14 +964,16 @@ flowchart TB
 
 Every pass reads the rows and the pause from the store and decides again, so a pass is safe to run as often as an event asks, and a restart is the same pass: an active row that nothing in this process runs is submitted again (the engine resumes from its journal), or finished from its stored input when it is in its server step. A pass that gives a row an engine job reads the world again, so a user's pause that was committed and not yet honoured (a crash between) suspends the job the start gave back.
 
+Since M13 the engine downloads the next job while it post-processes the last ([the gate](../fusenet/README.md#how-it-works)), so several rows can be active: at most one downloads, and the others are past their download (waiting for the engine's post gate, verifying, repairing, extracting, fetching recovery volumes, or in their server step). The dispatcher follows each, and submits the head as soon as no row downloads. A restart that finds several active rows gives them engine jobs in the order of the least left to fetch, and the engine hands out its download slot in the order jobs are submitted, so a job that only needs its recovery volumes is not queued behind another job's whole download. The live board then holds a download stage and a post stage at once, its speed is the sum of the jobs', and `ppslots` counts the jobs in post-processing whatever downloads beside them.
+
 What the rule reads of the engine's job is its own `Progress` (`first_pass`, the bytes and the speed) and how long ago this process submitted it. HP1's table, from M4:
 
 | Event | The dispatcher |
 | --- | --- |
-| No active job, an engine, no row held for `servers` | Submits the head. Under the global pause only a `Force` job is a head |
-| The user pauses the active job | In its first pass: commits waiting and paused with the bytes, suspends, submits the next head. Past it: commits the flag, and the job runs on to history |
-| A strictly higher priority waits | Suspends the active job once it has run 30 s and has more than 60 s left, in its first pass; until then the pass says when to look again (at the 30 s mark, then every 5 s) |
-| A `Force` job waits under the global pause | Suspends the active job in its first pass at once, with no timing rule |
+| No job downloads (none is active, or each active job is past its download), an engine, no row held for `servers` | Submits the head. Under the global pause only a `Force` job is a head |
+| The user pauses an active job | In its first pass: commits waiting and paused with the bytes, suspends, submits the next head. Past it: commits the flag, and the job runs on to history |
+| A strictly higher priority waits | Suspends the job that downloads once it has run 30 s and has more than 60 s left, in its first pass; until then the pass says when to look again (at the 30 s mark, then every 5 s) |
+| A `Force` job waits under the global pause | Suspends the job that downloads, in its first pass, at once, with no timing rule |
 | The active job is verifying, repairing, extracting, fetching recovery volumes or publishing | Never suspends it |
 | `wait()` ends `Suspended` | Writes nothing: the row was committed first |
 
@@ -1003,10 +1005,10 @@ What the rule reads of the engine's job is its own `Progress` (`first_pass`, the
 | `Suspended` | Nothing. The dispatcher committed the row as waiting before it asked the engine to suspend, and the next pass submits the head |
 | `AllServersFailed` | Held for `servers`. Probed after 30 s, 1, 2, 5 and 10 minutes, then every 10, by `check_article` on the first segment of the largest file of the first held job. A server that answers, with a body or a `430`, releases every `servers` hold |
 | `ServersFailed` | Probe at once, with the job still `active`. No answer: held for `servers`. An answer: submit again with a strike |
-| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room and `download_free` on top, looked at on every pass and every 5 s |
+| `DiskFull`, or `Io` with `ENOSPC` | Held for `disk` with the bytes left and the file's directory. Released when that disk has the room beside what the engine's running jobs are promised there (`Engine::promised_at`), and `download_free` on top, looked at on every pass and every 5 s |
 | `Io` with `EIO`, `SubmitError::Io` | Held as `busy` with a strike and a warning, tried again after 30 s |
 | `SubmitError::AlreadyRunning`, `WorkDirInUse` | Held as `busy`, no strike, tried again after 30 s |
-| `SubmitError::DiskFull` | Held for `disk`, and the next head that fits is dispatched |
+| `SubmitError::DiskFull` | Held for `disk` with the job's own need (the refusal names the running jobs' promises apart, because they change as those jobs write and end), and the next head that fits is dispatched |
 | `SubmitError::OutputExists` | With no work directory for the NZB: the next free folder number is committed and the job submitted again. With one: failed, "output folder occupied" |
 | `Interrupted`, `SubmitError::EngineShutDown` | Nothing. The row stays `active` for the next start |
 | anything else | Failed with the error's kind and text |
@@ -1047,7 +1049,7 @@ The crash points are `after_first_submit_commit`, `after_wait_ok`, `after_post_s
 | File | What it proves |
 | --- | --- |
 | `tests/dispatch_rule.rs` | One case for every row of HP1's "From M4" column, HP1's `SubmitError` table and HP20's outcome table, the strike count, the numbered folder, and the probe's article. The preemption rule is held at its boundaries (30 s, 60 s, no speed, the timing the world names, a job past its first pass, a row held for the servers, a paused or owned or equal candidate) |
-| `tests/dispatch_suspend.rs` | The rows of M4 against a real engine and server: a pause suspends the job and frees the slot (the row waiting and paused with its bytes, the next job running, nothing fetched meanwhile, no failure and no warning, at most the articles in flight fetched again, a restart, a delete with and without `del_files`); a higher priority takes the slot after the timing rule, by the rule's own timer; a job with little left keeps it; a `Force` job takes the slot under the pause and the pause then holds the rest; a `Force` job that has the slot is not paused in place; and, in a repair's recovery fetch (the `dod2-repair` fixture, six articles missing, a server that answers after 600 ms), a pause, a higher priority and a `Force` job do not stop the job |
+| `tests/dispatch_suspend.rs` | The rows of M4 against a real engine and server: a pause suspends the job and frees the slot (the row waiting and paused with its bytes, the next job running, nothing fetched meanwhile, no failure and no warning, at most the articles in flight fetched again, a restart, a delete with and without `del_files`); a higher priority takes the slot after the timing rule, by the rule's own timer; a job with little left keeps it; a `Force` job takes the slot under the pause and the pause then holds the rest; a `Force` job that has the slot is not paused in place; and, in a repair's recovery fetch (the `dod2-repair` fixture, six articles missing, a server that answers after 600 ms), a pause, a higher priority and a `Force` job do not stop the job, and the global pause does not hold the fetch |
 | `tests/dispatch_cleanup.rs` | What a delete leaves to remove from the disk: for a queued, a cancelled, a finished-anyway, a completed and a failed job, with and without `del_files`, with a folder or an NZB another row shares, and the folders a delete may never touch |
 | `src/live.rs`, `src/post.rs`, `src/dispatch/timing.rs` unit tests | Stage mapping and the one message for a burst of changes; the rename rule, the `pp` mapping; the plan's probe schedule |
 | `tests/dispatch.rs` | A job runs to `Completed` with files that match the post and nothing left in the work directory; history never shows `Completed` before the folder is whole; priority and position order with two jobs never at once; the queue's pause keeps the slot with the job paused in place, and resuming it runs it on; a user's pause survives a pause and a resume of the queue; a timed pause; no engine, then an engine with no restart; queue delete of the active job; history deletes with and without `del_files`; the live view |
@@ -1086,7 +1088,7 @@ flowchart LR
   pause --> rule["the rule: a Force job runs, the active job is paused in place, nothing is submitted"]
 ```
 
-A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs and `download_free` on top, so a job is not released into the pause its own files would cause. The pause is stored, so a restart keeps it and judges it by the same rule.
+A disk pause is the global pause's `disk` reason, so the user's pause and `pause_int` do not undo it and it does not set the `paused` of `queue`. Verify, repair, unpack and publish are not stopped by it, because the engine's pause does nothing in them. A disk hold is released when its disk has what the job needs beside what the engine's running jobs are promised there, and `download_free` on top, so a job is not released into the pause its own files would cause, nor refused again by the engine. The pause is stored, so a restart keeps it and judges it by the same rule.
 
 ### The speed limit and `pause_int`
 

@@ -83,6 +83,7 @@ pub fn classify(row: &JobRow, live: &LiveProgress, paused_all: bool) -> Listed {
                     LiveStage::Downloading => Listed::Queue(Status::Downloading),
                     LiveStage::Fetching => Listed::Queue(Status::Fetching),
                     LiveStage::PausedInPlace => Listed::Queue(Status::Paused),
+                    LiveStage::Waiting => Listed::History(Status::Queued),
                     LiveStage::Verifying => Listed::History(Status::Verifying),
                     LiveStage::Repairing => Listed::History(Status::Repairing),
                     LiveStage::Extracting => Listed::History(Status::Extracting),

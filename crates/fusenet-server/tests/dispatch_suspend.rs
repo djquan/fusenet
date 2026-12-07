@@ -563,23 +563,31 @@ async fn a_higher_priority_does_not_take_the_slot_from_a_job_past_its_first_pass
     );
 }
 
+/// The global pause pauses the active jobs in place, but a recovery fetch is post-processing,
+/// which no pause holds: it goes on, and a `Force` job added under the pause is submitted beside
+/// it and waits for the slot it borrows, without suspending it.
 #[tokio::test]
-async fn a_force_job_under_the_global_pause_does_not_suspend_a_job_past_its_first_pass() {
+async fn under_the_global_pause_a_recovery_fetch_goes_on_and_a_force_job_waits_for_it() {
     let rig = Rig::with(repair_rig_setup(Timing::quick())).await;
     let id = rig.add_nzb(1, post_nzb(&rig.source), |_| {}).await;
     in_recovery_fetch(&rig, &id).await;
     rig.dispatcher.pause_all(None).await.unwrap();
-    rig.eventually("it is paused in place", async || {
-        stage_of(&rig, &id) == Some(LiveStage::PausedInPlace)
-    })
-    .await;
     let extra = rig.source.file_count() - 1;
     let force = rig
         .add_nzb(2, nzb_of(&rig.source, extra), |job| {
             job.priority = Priority::Force;
         })
         .await;
+    rig.eventually("the Force job is with the engine", async || {
+        rig.dispatcher.board().view().job(&force).is_some()
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(
+        stage_of(&rig, &id),
+        Some(LiveStage::Fetching),
+        "the pause does not hold the recovery fetch"
+    );
     assert!(
         is_active(&rig.row(&id).await),
         "it keeps the slot in its recovery fetch"
@@ -594,7 +602,6 @@ async fn a_force_job_under_the_global_pause_does_not_suspend_a_job_past_its_firs
         0,
         "the Force job waits behind it"
     );
-    rig.dispatcher.resume_all().await.unwrap();
     end_recovery_fetch(&rig);
     rig.completed(&id).await;
     rig.completed(&force).await;

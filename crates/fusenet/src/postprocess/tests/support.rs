@@ -25,6 +25,7 @@ use crate::postprocess::{
 };
 use crate::report::SkippedFile;
 use crate::segments::SegRef;
+use crate::space::Writes;
 use crate::workdir::WorkDir;
 use crate::writer;
 
@@ -170,6 +171,8 @@ pub(super) struct Rig {
     pub(super) passwords: Vec<String>,
     pub(super) keep_intermediates: bool,
     pub(super) dictionary_cap: u64,
+    /// What the job's unpacking has on the disk, as its promise of room counts it.
+    pub(super) written: Arc<Writes>,
     next: u32,
     /// The byte ranges [`Self::drop_bytes`] zeroed, by file: what the download never wrote.
     dropped: BTreeMap<PathBuf, Vec<Range<usize>>>,
@@ -195,6 +198,7 @@ impl Rig {
             passwords: Vec::new(),
             keep_intermediates: false,
             dictionary_cap: fusenet_rar::DEFAULT_DICTIONARY_CAP,
+            written: Arc::default(),
             next: 0,
         }
     }
@@ -493,6 +497,7 @@ impl Rig {
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
             direct: Vec::new(),
+            written: self.written.clone(),
         }
     }
 

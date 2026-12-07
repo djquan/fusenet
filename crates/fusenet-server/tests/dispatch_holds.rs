@@ -37,7 +37,10 @@ async fn warned(rig: &Rig, kind: &str) -> bool {
 }
 
 /// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids
-/// and nothing reaches history, and when the fault clears all three complete.
+/// and nothing reaches history, and when the fault clears all three complete. A first job whose
+/// download ends with its articles lost, and whose post-processing then fails for the servers,
+/// has left its download first: the dispatcher may have given the second job to the engine
+/// meanwhile (M13), and that one is held in turn. Nothing is submitted behind a held job.
 async fn the_queue_survives(faults: Faults) {
     let rig = Rig::with(Setup {
         faults,
@@ -56,7 +59,9 @@ async fn the_queue_survives(faults: Faults) {
         "{held:?}"
     );
     assert_eq!(held.strikes, 1);
-    assert!(is_waiting(&rig.row(&ids[1]).await) && is_waiting(&rig.row(&ids[2]).await));
+    let second = rig.row(&ids[1]).await;
+    assert!(!second.is_finished(), "{second:?}");
+    assert!(is_waiting(&rig.row(&ids[2]).await));
     let attempts = rig.server.stats().connections_opened;
     tokio::time::sleep(Duration::from_millis(3_500)).await;
     assert!(
@@ -74,8 +79,14 @@ async fn the_queue_survives(faults: Faults) {
         rig.store.history(Default::default()).await.unwrap().total,
         0
     );
+    let second = rig.row(&ids[1]).await;
     assert!(
-        is_waiting(&rig.row(&ids[1]).await),
+        is_waiting(&second) || is_held(&second),
+        "the second job waits, or the engine had it before the first was held and it is held \
+         too: {second:?}"
+    );
+    assert!(
+        is_waiting(&rig.row(&ids[2]).await),
         "nothing behind a held job is submitted"
     );
     assert!(
@@ -312,27 +323,6 @@ async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_do
     })
     .await;
     assert!(!is_held(&rig.row(&big).await));
-}
-
-/// An NZB that lists `bytes` in articles no larger than an NZB may list, which no server has.
-fn listing(bytes: u64, domain: &str) -> Vec<u8> {
-    let largest = fusenet::nzb::MAX_SEGMENT_BYTES;
-    let mut nzb = String::from(
-        "<?xml version=\"1.0\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n\
-         <file poster=\"p\" date=\"1\" subject=\"&quot;big.bin&quot; yEnc (1/1)\">\n\
-         <groups><group>alt.binaries.test</group></groups>\n<segments>\n",
-    );
-    let (mut left, mut number) = (bytes, 1);
-    while left > 0 {
-        let size = left.min(largest);
-        nzb.push_str(&format!(
-            "<segment bytes=\"{size}\" number=\"{number}\">{number}@{domain}</segment>\n"
-        ));
-        left -= size;
-        number += 1;
-    }
-    nzb.push_str("</segments>\n</file>\n</nzb>\n");
-    nzb.into_bytes()
 }
 
 #[tokio::test]

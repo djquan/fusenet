@@ -6,7 +6,7 @@
 //!   handlers ──Command──▶ ┌──────────────────────────────────────────────┐
 //!   wake() ─────────────▶ │ Dispatcher task (one, owns what the engine runs) │──▶ Store
 //!   engine slot ────────▶ │  evaluate: pure rule over the rows (domain)      │──▶ Engine
-//!   timers ─────────────▶ │  Run: one follower, or a server step to finish   │──▶ Board
+//!   timers ─────────────▶ │  Runs: followers, server steps to finish         │──▶ Board
 //!                         │  Probe: one question to the servers at a time    │
 //!                         └──────────────▲───────────────────────┬───────┘
 //!                                        │ Followed              │ spawn
@@ -16,10 +16,17 @@
 //! Every pass reads the rows and the pause from the store, so it is safe to run as often as an
 //! event asks, and a restart is the same pass: an active row that nothing in this process runs is
 //! submitted again (the engine resumes from its journal) or, when it is in its server step,
-//! finished from the input it stored. The same pass suspends the active job when the rule says so
-//! (its user paused it, a higher priority or a `Force` job under the pause waits): the row is
-//! committed as waiting first, then the engine's job is stopped and the slot is free for the
-//! next head.
+//! finished from the input it stored. The same pass suspends the job that downloads when the rule
+//! says so (its user paused it, a higher priority or a `Force` job under the pause waits): the
+//! row is committed as waiting first, then the engine's job is stopped and the slot is free for
+//! the next head.
+//!
+//! Several rows can be active at once (M13): one downloads, and the others are past their
+//! download, post-processing in the engine or in their server step. The dispatcher follows each
+//! and submits the next head as soon as no row downloads. A restart that finds several active
+//! rows gives each an engine job, the one with the least left to fetch first: the engine hands
+//! out its download slot in the order jobs are submitted, so a job with only its recovery volumes
+//! left does not wait for another job's whole download.
 //!
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
@@ -36,6 +43,7 @@ mod surface;
 mod tests;
 mod timing;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -59,8 +67,8 @@ pub use surface::{Discarded, PostCancel};
 pub use timing::Timing;
 
 use crate::domain::dispatch::{
-    Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World, next,
-    on_ended, on_refused, pause_over, paused_in_place, settle,
+    Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World,
+    downloading, next, on_ended, on_refused, pause_over, paused_in_place, settle,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -87,7 +95,7 @@ const MAX_REPICKS: u32 = 100;
 /// a pass at once.
 const LOOKS_APART: Duration = Duration::from_millis(250);
 
-/// A follower, or a server step that a restart finishes, for the active row.
+/// A follower, or a server step that a restart finishes, for an active row.
 enum Run {
     Following(Following),
     Finishing(Finishing),
@@ -135,12 +143,25 @@ enum Done {
     Finished(Result<Result<(), PostError>, JoinError>),
 }
 
-async fn run_done(run: &mut Option<Run>) -> Done {
-    match run {
-        Some(Run::Following(run)) => Done::Followed((&mut run.task).await),
-        Some(Run::Finishing(run)) => Done::Finished((&mut run.task).await),
-        None => std::future::pending().await,
-    }
+/// The first of `runs` to end, with its place in the list. Never, when there are none.
+async fn run_done(runs: &mut [Run]) -> (usize, Done) {
+    std::future::poll_fn(|cx| {
+        for (at, run) in runs.iter_mut().enumerate() {
+            let done = match run {
+                Run::Following(run) => std::pin::Pin::new(&mut run.task)
+                    .poll(cx)
+                    .map(Done::Followed),
+                Run::Finishing(run) => std::pin::Pin::new(&mut run.task)
+                    .poll(cx)
+                    .map(Done::Finished),
+            };
+            if let std::task::Poll::Ready(done) = done {
+                return std::task::Poll::Ready((at, done));
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
 }
 
 /// One question to the servers, in flight.
@@ -153,11 +174,77 @@ enum Why {
     /// The queue is held for the servers: this job's article is asked for.
     Held(NzoId),
     /// A job ended `ServersFailed`: ask before deciding between a hold and another try.
-    Judge {
-        nzo: NzoId,
-        stopped: Stopped,
-        bytes_now: u64,
-    },
+    Judge(Judging),
+}
+
+/// A job whose `ServersFailed` end waits for the servers' answer.
+struct Judging {
+    nzo: NzoId,
+    /// The job's NZB, whose first article of its largest file is asked for.
+    content: JobId,
+    stopped: Stopped,
+    bytes_now: u64,
+}
+
+/// The questions to the servers: one in flight at a time, and the jobs whose `ServersFailed` ends
+/// wait for it, in the order they ended. A judgement never replaces the question in flight, whose
+/// answer would be lost, and with it, for a judgement, the only thing deciding about its job.
+#[derive(Default)]
+struct Questions {
+    asking: Option<Probe>,
+    waiting: VecDeque<Judging>,
+}
+
+impl Questions {
+    /// Whether no question is in flight.
+    fn idle(&self) -> bool {
+        self.asking.is_none()
+    }
+
+    /// Takes a job to judge: returned when it can be asked now, kept to wait its turn otherwise.
+    fn judge(&mut self, judging: Judging) -> Option<Judging> {
+        if self.idle() && self.waiting.is_empty() {
+            return Some(judging);
+        }
+        self.waiting.push_back(judging);
+        None
+    }
+
+    /// The next job to judge, once no question is in flight.
+    fn next(&mut self) -> Option<Judging> {
+        if self.idle() {
+            self.waiting.pop_front()
+        } else {
+            None
+        }
+    }
+
+    /// Whether `nzo`'s end is being judged, or waits to be.
+    fn judging(&self, nzo: &NzoId) -> bool {
+        matches!(&self.asking, Some(Probe { why: Why::Judge(judging), .. }) if &judging.nzo == nzo)
+            || self.waiting.iter().any(|judging| &judging.nzo == nzo)
+    }
+
+    /// Drops `nzo`'s judgement, in flight or waiting. Says whether there was one.
+    fn forget(&mut self, nzo: &NzoId) -> bool {
+        let waited = self.waiting.len();
+        self.waiting.retain(|judging| &judging.nzo != nzo);
+        let asked = self
+            .asking
+            .take_if(|probe| matches!(&probe.why, Why::Judge(judging) if &judging.nzo == nzo));
+        if let Some(probe) = &asked {
+            probe.task.abort();
+        }
+        asked.is_some() || self.waiting.len() < waited
+    }
+
+    /// Drops every question.
+    fn clear(&mut self) {
+        if let Some(probe) = self.asking.take() {
+            probe.task.abort();
+        }
+        self.waiting.clear();
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +267,7 @@ async fn probed(probe: &mut Option<Probe>) -> Result<Probed, JoinError> {
 enum Event {
     Command(Command),
     Closed,
-    Ran(Done),
+    Ran(usize, Done),
     Probed(Result<Probed, JoinError>),
     Wake,
     Engine,
@@ -199,8 +286,9 @@ struct Actor {
     board: Board,
     wake: Arc<Notify>,
     commands: mpsc::Receiver<Command>,
-    run: Option<Run>,
-    probe: Option<Probe>,
+    /// What runs each active row in this process.
+    runs: Vec<Run>,
+    questions: Questions,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
     /// The engine has other servers since the held ones were last asked, so they are asked at
@@ -233,8 +321,8 @@ impl Actor {
                 command = self.commands.recv(), if self.commands_open => {
                     command.map_or(Event::Closed, Event::Command)
                 }
-                done = run_done(&mut self.run) => Event::Ran(done),
-                answer = probed(&mut self.probe) => Event::Probed(answer),
+                (at, done) = run_done(&mut self.runs) => Event::Ran(at, done),
+                answer = probed(&mut self.questions.asking) => Event::Probed(answer),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
                 _ = self.servers_changes.changed() => Event::Servers,
@@ -257,7 +345,7 @@ impl Actor {
                     self.stopping = true;
                     Ok(())
                 }
-                Event::Ran(done) => self.ran(done).await,
+                Event::Ran(at, done) => self.ran(at, done).await,
                 Event::Probed(answer) => self.probed(answer).await,
                 Event::Servers => {
                     self.servers_replaced();
@@ -268,14 +356,12 @@ impl Actor {
             if let Err(error) = handled {
                 self.store_failed(&error);
             }
-            if self.stopping && self.run.is_none() {
+            if self.stopping && self.runs.is_empty() {
                 break;
             }
             self.tick().await;
         }
-        if let Some(probe) = self.probe.take() {
-            probe.task.abort();
-        }
+        self.questions.clear();
         self.broadcaster.abort();
         let _ = self.stopped.send(true);
     }
@@ -284,13 +370,15 @@ impl Actor {
     /// the held queue is probed again at once.
     fn servers_replaced(&mut self) {
         if let Some(probe) = self
-            .probe
+            .questions
+            .asking
             .take_if(|probe| matches!(probe.why, Why::Held(_)))
         {
             probe.task.abort();
         }
         self.probe_now = true;
         self.failed_probes = 0;
+        self.ask_next();
     }
 
     fn store_failed(&mut self, error: &StoreError) {
@@ -372,23 +460,26 @@ impl Actor {
             }
             let rows = self.queue().await?;
             self.board.holds(hold::held(&rows));
-            let active = rows.iter().find(|row| row.kind() == PhaseKind::Active);
-            if let Some(active) = active {
-                if self.keep(active, &pause, engine.as_ref()).await? {
-                    continue;
-                }
-            } else if self.release_due(&rows, now, engine.as_ref()).await? {
+            if self.keep_all(&rows, &pause, engine.as_ref()).await? {
                 continue;
             }
-            let owned: Vec<JobId> = self.run.iter().map(Run::content).collect();
+            let owned: Vec<JobId> = self.runs.iter().map(Run::content).collect();
+            let running: Vec<(NzoId, Running)> = rows
+                .iter()
+                .filter_map(|row| Some((row.nzo_id.clone(), self.running(row)?)))
+                .collect();
             let world = World {
                 rows: &rows,
                 pause: &pause,
                 engine: engine.is_some(),
                 owned: &owned,
-                running: active.and_then(|row| self.running(row)),
+                running: &running,
                 preemption: self.timing.preemption,
             };
+            let downloads = downloading(&world).map(|(row, _)| row.nzo_id.clone());
+            if downloads.is_none() && self.release_due(&rows, now, engine.as_ref()).await? {
+                continue;
+            }
             match next(world) {
                 Next::Submit(id) => {
                     let (Some(row), Some(engine)) =
@@ -399,7 +490,10 @@ impl Actor {
                     self.submit(row, engine).await?;
                 }
                 Next::Suspend(why) => {
-                    if !self.suspend(why).await? {
+                    let Some(nzo) = downloads else {
+                        return Ok(None);
+                    };
+                    if !self.suspend(&nzo, why).await? {
                         return Ok(self.nap_for(&rows, &pause, now, None));
                     }
                 }
@@ -415,7 +509,28 @@ impl Actor {
         }
     }
 
-    /// The active row: keep its engine job paused as the queue's pause says, or give it a job if
+    /// Every active row, the one with the least left to fetch first. Says whether it started a
+    /// run, which the rule must read again with.
+    async fn keep_all(
+        &mut self,
+        rows: &[JobRow],
+        pause: &PauseState,
+        engine: Option<&Engine>,
+    ) -> Result<bool, StoreError> {
+        let mut active: Vec<&JobRow> = rows
+            .iter()
+            .filter(|row| row.kind() == PhaseKind::Active)
+            .collect();
+        active.sort_by_key(|row| row.bytes_total.saturating_sub(row.bytes_done));
+        for row in active {
+            if self.keep(row, pause, engine).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// An active row: keep its engine job paused as the queue's pause says, or give it a job if
     /// none runs it in this process. Says whether it started a run, which the rule must read
     /// again with.
     async fn keep(
@@ -425,8 +540,8 @@ impl Actor {
         engine: Option<&Engine>,
     ) -> Result<bool, StoreError> {
         if self.owns(&row.nzo_id) {
-            if let Some(Run::Following(run)) = &mut self.run
-                && run.nzo == row.nzo_id
+            if let Some(Run::Following(run)) =
+                self.runs.iter_mut().find(|run| run.nzo() == &row.nzo_id)
             {
                 let want = paused_in_place(row, pause);
                 if want != run.paused {
@@ -467,42 +582,44 @@ impl Actor {
             }
             _ => {
                 self.launch(row.clone(), engine).await?;
-                Ok(self.run.is_some())
+                Ok(self.owns(&row.nzo_id))
             }
         }
     }
 
     /// What the engine's job for the active row `row` is doing, when this process follows it.
     fn running(&self, row: &JobRow) -> Option<Running> {
-        let Some(Run::Following(run)) = &self.run else {
+        let Some(Run::Following(run)) = self.runs.iter().find(|run| run.nzo() == &row.nzo_id)
+        else {
             return None;
         };
-        if run.nzo != row.nzo_id {
-            return None;
-        }
         let progress = run.progress.borrow();
         let left = progress.bytes_total.saturating_sub(progress.bytes_done);
         Some(Running {
             first_pass: progress.first_pass,
+            holds_slot: matches!(
+                progress.state,
+                fusenet::JobState::Downloading | fusenet::JobState::Paused
+            ),
+            waiting_to_post: progress.waiting_to_post,
             age: run.started.elapsed(),
             time_left: (progress.bytes_per_sec > 0)
                 .then(|| Duration::from_secs(left / progress.bytes_per_sec)),
         })
     }
 
-    /// Stops the engine's job for the active row, as the rule says, and frees the slot. The row is
-    /// committed first (waiting, with the bytes the job fetched), so a crash after the commit
-    /// leaves a queued job with its work kept, and the end of the job writes nothing. Says whether
-    /// it stopped one: a job that had moved on meanwhile (its server step, a hold) is not stopped.
-    async fn suspend(&mut self, why: Suspend) -> Result<bool, StoreError> {
-        let Some(Run::Following(mut run)) =
-            self.run.take_if(|run| matches!(run, Run::Following(_)))
-        else {
+    /// Stops the engine's job for the active row `nzo`, the one that downloads, as the rule says,
+    /// and frees the slot. The row is committed first (waiting, with the bytes the job fetched),
+    /// so a crash after the commit leaves a queued job with its work kept, and the end of the job
+    /// writes nothing. Says whether it stopped one: a job that had moved on meanwhile (its server
+    /// step, a hold) is not stopped.
+    async fn suspend(&mut self, nzo: &NzoId, why: Suspend) -> Result<bool, StoreError> {
+        let Some(Run::Following(mut run)) = self.take_run(nzo, true) else {
             return Ok(false);
         };
         let bytes_done = run.progress.borrow().bytes_done;
         if let Err(error) = self.store.suspend(&run.nzo, bytes_done).await {
-            self.run = Some(Run::Following(run));
+            self.runs.push(Run::Following(run));
             return match error {
                 StoreError::JobMoved { .. } | StoreError::NoSuchJob(_) => Ok(false),
                 other => Err(other),
@@ -517,13 +634,18 @@ impl Actor {
         Ok(true)
     }
 
+    /// Takes what runs the active row `nzo` out of the runs; with `following`, only a follower.
+    fn take_run(&mut self, nzo: &NzoId, following: bool) -> Option<Run> {
+        let at = self
+            .runs
+            .iter()
+            .position(|run| run.nzo() == nzo && (!following || matches!(run, Run::Following(_))))?;
+        Some(self.runs.swap_remove(at))
+    }
+
     /// Whether something in this process runs, or is deciding about, the active row `nzo`.
     fn owns(&self, nzo: &NzoId) -> bool {
-        self.run.as_ref().is_some_and(|run| run.nzo() == nzo)
-            || matches!(
-                &self.probe,
-                Some(Probe { why: Why::Judge { nzo: judged, .. }, .. }) if judged == nzo
-            )
+        self.runs.iter().any(|run| run.nzo() == nzo) || self.questions.judging(nzo)
     }
 
     /// Waiting to active, then the engine's job.
@@ -643,8 +765,9 @@ impl Actor {
             removing: Arc::clone(&removing),
             rules: Arc::clone(&self.rules),
             stats_flush: self.timing.stats_flush,
+            wake: Arc::clone(&self.wake),
         }));
-        self.run = Some(Run::Following(Following {
+        self.runs.push(Run::Following(Following {
             nzo,
             content,
             control,
@@ -689,7 +812,7 @@ impl Actor {
                 .await
             })
         };
-        self.run = Some(Run::Finishing(Finishing {
+        self.runs.push(Run::Finishing(Finishing {
             nzo,
             content: nzb.content,
             task,
@@ -698,10 +821,11 @@ impl Actor {
 
     /// What a follower or a server step came to. The board keeps the job's last stage until the
     /// store has what came of it, so the job stays in the list that stage put it in.
-    async fn ran(&mut self, done: Done) -> Result<(), StoreError> {
-        let Some(run) = self.run.take() else {
+    async fn ran(&mut self, at: usize, done: Done) -> Result<(), StoreError> {
+        if at >= self.runs.len() {
             return Ok(());
-        };
+        }
+        let run = self.runs.swap_remove(at);
         let nzo = run.nzo().clone();
         let result = match (run, done) {
             (Run::Following(run), Done::Followed(joined)) => self.followed(run.nzo, joined).await,
@@ -939,27 +1063,55 @@ impl Actor {
     }
 
     /// Asks a server for one of the job's own articles before deciding what its `ServersFailed`
-    /// end means. The row stays active meanwhile and nothing else runs.
+    /// end means, once no other question is in flight. The row stays active meanwhile and is not
+    /// run again.
     fn judge(&mut self, row: &JobRow, stopped: Stopped, bytes_now: u64) {
-        let (Some(engine), Some(nzb)) = (self.slot.get(), row.nzb()) else {
+        let Some(nzb) = row.nzb() else {
             return;
         };
-        let task = tokio::spawn(hold::ask_servers(engine, self.store.nzb_path(&nzb.content)));
-        self.probe = Some(Probe {
-            why: Why::Judge {
-                nzo: row.nzo_id.clone(),
-                stopped,
-                bytes_now,
-            },
-            task,
-        });
+        let judging = Judging {
+            nzo: row.nzo_id.clone(),
+            content: nzb.content,
+            stopped,
+            bytes_now,
+        };
+        if let Some(judging) = self.questions.judge(judging) {
+            self.ask(judging);
+        }
     }
 
-    /// What a question to the servers came back with.
+    /// Asks the servers about the job `judging`. With no engine there is nothing to ask with,
+    /// and the row is run again when there is one.
+    fn ask(&mut self, judging: Judging) -> bool {
+        let Some(engine) = self.slot.get() else {
+            return false;
+        };
+        let task = tokio::spawn(hold::ask_servers(
+            engine,
+            self.store.nzb_path(&judging.content),
+        ));
+        self.questions.asking = Some(Probe {
+            why: Why::Judge(judging),
+            task,
+        });
+        true
+    }
+
+    /// Asks about the next job that waits to be judged, when no question is in flight.
+    fn ask_next(&mut self) {
+        while let Some(judging) = self.questions.next() {
+            if self.ask(judging) {
+                return;
+            }
+        }
+    }
+
+    /// What a question to the servers came back with. The next judgement is asked at once.
     async fn probed(&mut self, joined: Result<Probed, JoinError>) -> Result<(), StoreError> {
-        let Some(probe) = self.probe.take() else {
+        let Some(probe) = self.questions.asking.take() else {
             return Ok(());
         };
+        self.ask_next();
         let answer = joined.unwrap_or(Probed::Unknown);
         match probe.why {
             Why::Held(nzo) => match answer {
@@ -977,11 +1129,12 @@ impl Actor {
                     Ok(())
                 }
             },
-            Why::Judge {
+            Why::Judge(Judging {
                 nzo,
                 stopped,
                 bytes_now,
-            } => {
+                ..
+            }) => {
                 let Some(row) = self.store.job(&nzo).await? else {
                     return Ok(());
                 };
@@ -1069,9 +1222,7 @@ impl Actor {
             Command::Surface(command) => self.surface(command).await,
             Command::Stop { reply } => {
                 self.stopping = true;
-                if let Some(probe) = self.probe.take() {
-                    probe.task.abort();
-                }
+                self.questions.clear();
                 let _ = reply.send(());
             }
         }

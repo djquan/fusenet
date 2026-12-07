@@ -39,6 +39,7 @@ mod dispatch_crash;
 mod dispatch_disk;
 mod dispatch_holds;
 mod dispatch_orphans;
+mod dispatch_overlap;
 mod dispatch_post;
 mod dispatch_probe;
 mod dispatch_restart;

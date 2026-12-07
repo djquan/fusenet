@@ -3,6 +3,13 @@
 //! Connection tasks ask it for work, writer threads report to it, and the caller's pause and
 //! cancel arrive as messages to it. Everything it decides happens in plain synchronous
 //! handlers, one message at a time, so there is no lock to take and no state to race on.
+//!
+//! The engine's gates are what it shares with the other jobs: it downloads while it holds the
+//! download gate's slot ([`crate::gate`]), closes its connections and leaves the gate when the
+//! download is done, and post-processes while it holds the post gate. A recovery fetch borrows
+//! the slot from the job that downloads, which yields it: it hands out no more articles, lets
+//! the ones in flight finish, closes its connections and waits in the queue for the slot to come
+//! back.
 
 use std::cmp::Reverse;
 use std::collections::hash_map::RandomState;
@@ -30,6 +37,7 @@ use crate::events::{
     ServerFailure,
 };
 use crate::finish::{self, PublishError};
+use crate::gate::{Class, DownloadGate, Seat, Turn};
 use crate::hashing::Ranges;
 use crate::ids::{FileIndex, JobId, SegmentIndex, ServerId};
 use crate::journal::Journal;
@@ -51,6 +59,7 @@ use crate::segments::{
     WorkQueue,
 };
 use crate::servers::{ServerRuntime, ServerState, Verdict};
+use crate::space::Reservation;
 use crate::state::JobState;
 use crate::tally::{OVERFLOW, Tally};
 use crate::tuning::{Tuning, jittered, mix};
@@ -80,9 +89,10 @@ const WRITERS: usize = 2;
 pub(crate) struct Resources {
     /// By server id, which is the server's position in the configuration.
     pub(crate) servers: Vec<ServerRuntime>,
-    /// One permit: the engine runs one job at a time, so no server sees more connections than
-    /// its limit.
-    pub(crate) turn: Arc<Semaphore>,
+    /// One job downloads at a time, so no server sees more connections than its limit.
+    pub(crate) gate: Arc<DownloadGate>,
+    /// One permit: one job post-processes at a time.
+    pub(crate) post: Arc<Semaphore>,
     pub(crate) shutdown: watch::Receiver<bool>,
     pub(crate) tuning: Tuning,
     /// The speed limit, which the caller may change while the job runs.
@@ -118,6 +128,8 @@ pub(crate) struct Job {
     pub(crate) work: WorkDir,
     /// What an earlier run left in the work directory.
     pub(crate) resume: Resume,
+    /// The room the job was measured against, which it keeps until it ends.
+    pub(crate) reservation: Reservation,
 }
 
 /// Why the job stopped before it finished.
@@ -216,6 +228,14 @@ impl RateMeter {
         }
     }
 
+    /// Starts again from `bytes`, at no speed: the job has no connection to measure.
+    fn restart(&mut self, bytes: u64) {
+        *self = Self {
+            bytes,
+            ..Self::new()
+        };
+    }
+
     fn update(&mut self, bytes: u64) -> u64 {
         let now = Instant::now();
         let seconds = now.duration_since(self.at).as_secs_f64();
@@ -266,7 +286,18 @@ pub(crate) struct Scheduler {
     tasks: JoinSet<()>,
     writer_senders: Vec<std::sync::mpsc::Sender<WriterCommand>>,
     writer_joins: Vec<JoinHandle<()>>,
-    turn: Option<OwnedSemaphorePermit>,
+    /// The job's place at the download gate, while it asks for or holds the slot.
+    seat: Option<Seat>,
+    /// The post gate's permit, from the end of the download to the end of the job.
+    post: Option<OwnedSemaphorePermit>,
+    /// The caller paused the job while it waited for the slot, so it downloads paused when the
+    /// slot comes.
+    start_paused: bool,
+    /// Time spent waiting at a gate since the job first had the slot, which is not download
+    /// time.
+    waited: Duration,
+    /// `bytes_done` when the run began: what an earlier run left.
+    bytes_at_start: u64,
 
     counters: Counters,
     meter: RateMeter,
@@ -286,6 +317,8 @@ pub(crate) struct Scheduler {
     /// The job has not finished its first download yet: what it fetches is what it was given,
     /// not recovery volumes post-processing asked for.
     first_pass: bool,
+    /// The download is over and the job waits for the post gate.
+    waiting_to_post: bool,
     journal: Journal,
     /// Files whose records from an earlier run are void.
     journal_lost: Vec<FileIndex>,
@@ -400,7 +433,11 @@ impl Scheduler {
             tasks: JoinSet::new(),
             writer_senders: Vec::new(),
             writer_joins: Vec::new(),
-            turn: None,
+            seat: None,
+            post: None,
+            start_paused: false,
+            waited: Duration::ZERO,
+            bytes_at_start: 0,
             counters,
             meter: RateMeter::new(),
             started: Instant::now(),
@@ -410,6 +447,7 @@ impl Scheduler {
             cancel_requested: false,
             suspend_requested: false,
             first_pass: true,
+            waiting_to_post: false,
             journal,
             journal_lost: Vec::new(),
             resumed: 0,
@@ -424,6 +462,12 @@ impl Scheduler {
         };
         scheduler.refresh(Instant::now());
         scheduler.restore();
+        scheduler.bytes_at_start = scheduler.counters.bytes_done;
+        // Asked for here, as the job is submitted, so jobs get the slot in the order they were
+        // submitted, whenever their tasks first run.
+        if scheduler.counters.unresolved > 0 {
+            scheduler.seat = Some(scheduler.resources.gate.request(Class::Fresh));
+        }
         scheduler.publish();
         scheduler
     }
@@ -436,22 +480,37 @@ impl Scheduler {
         }
     }
 
-    /// Waits for the turn, then starts the connections and downloads until every segment is
+    /// Waits for the slot, then starts the connections and downloads until every segment is
     /// settled.
     async fn drive(&mut self) -> Result<(), Stop> {
         self.begin().await?;
         self.pump().await
     }
 
+    /// A job with nothing left to fetch, which an earlier run downloaded, does not ask for the
+    /// slot and opens no connection, unless settling what that run left asks for an article
+    /// again: it asks for the slot then.
     async fn begin(&mut self) -> Result<(), Stop> {
-        let start_paused = self.await_turn().await?;
+        let fetching = self.seat.is_some();
+        if fetching {
+            self.await_turn().await?;
+        }
         self.started = Instant::now();
         self.last_progress = self.started;
         self.enter(JobState::Downloading)?;
         self.start_writers();
-        self.start_connections();
+        if fetching {
+            self.start_connections();
+        }
         self.resume_from_earlier_run()?;
-        if start_paused {
+        if !fetching && self.counters.unresolved > 0 {
+            self.seat = Some(self.resources.gate.request(Class::Fresh));
+            self.enter(JobState::Queued)?;
+            self.await_turn().await?;
+            self.enter(JobState::Downloading)?;
+            self.start_connections();
+        }
+        if std::mem::take(&mut self.start_paused) {
             self.enter(JobState::Paused)?;
         }
         self.direct_follow();
@@ -495,44 +554,95 @@ impl Scheduler {
                     self.retune_limit();
                     self.assign()?;
                 }
+                () = turn_changed(&mut self.seat) => {
+                    if self.seat.as_mut().is_some_and(|seat| seat.turn() == Turn::Yield) {
+                        self.give_way().await?;
+                    }
+                }
                 () = sleep_until(wake) => self.assign()?,
             }
         }
     }
 
-    /// Waits for the engine's turn. A queued job can be cancelled and interrupted, and can be
-    /// asked to pause: the answer says whether it was, so the job starts paused.
-    async fn await_turn(&mut self) -> Result<bool, Stop> {
-        let turn = Arc::clone(&self.resources.turn).acquire_owned();
-        tokio::pin!(turn);
-        let mut paused = false;
+    /// Waits until the job's seat says go. A waiting job can be cancelled, suspended and
+    /// interrupted, and paused: it then downloads paused. Told to yield, it has no connection
+    /// open, so it yields at once and waits on: it was granted while a recovery fetch waited, or
+    /// the slot came back and was asked for again before the job heard.
+    async fn await_turn(&mut self) -> Result<(), Stop> {
+        let waiting = Instant::now();
         loop {
             if *self.resources.shutdown.borrow() {
                 return Err(Stop::Interrupted);
             }
+            let Some(seat) = self.seat.as_mut() else {
+                return Err(internal("a job waits for the slot without a seat"));
+            };
+            match seat.turn() {
+                Turn::Go => break,
+                Turn::Yield => seat.yielded(),
+                Turn::Wait => {}
+            }
             tokio::select! {
-                permit = &mut turn => {
-                    self.turn = Some(permit.map_err(|_| internal("the engine's queue closed"))?);
-                    return Ok(paused);
+                () = turn_changed(&mut self.seat) => {}
+                message = self.inbox.recv() => match message {
+                    Some(message) => self.handle(message)?,
+                    None => return Err(internal("the job's inbox closed")),
+                },
+                _ = self.resources.shutdown.changed() => {}
+            }
+        }
+        // The wait before the download began is not part of it.
+        if !self.writer_senders.is_empty() {
+            self.waited += waiting.elapsed();
+        }
+        Ok(())
+    }
+
+    /// Gives the slot to a recovery fetch: hands out no more articles, lets the ones in flight
+    /// finish, closes the connections and waits in the queue until the slot comes back. A pause
+    /// the job was in, or that comes meanwhile, holds when it does; a resume only lifts it.
+    async fn give_way(&mut self) -> Result<(), Stop> {
+        self.start_paused = self.state == JobState::Paused;
+        self.direct_pause(true);
+        self.enter(JobState::Queued)?;
+        self.journal.flush();
+        self.disconnect().await?;
+        self.publish();
+        self.await_turn().await?;
+        self.reconnect()
+    }
+
+    /// The job has the slot again, or for a recovery fetch: it downloads, paused if the caller
+    /// paused it while it waited.
+    fn reconnect(&mut self) -> Result<(), Stop> {
+        self.enter(JobState::Downloading)?;
+        self.start_connections();
+        if std::mem::take(&mut self.start_paused) {
+            self.enter(JobState::Paused)?;
+        } else {
+            self.direct_pause(false);
+        }
+        self.last_progress = Instant::now();
+        self.assign()
+    }
+
+    /// Closes every connection and keeps the job: each connection answers what it holds first,
+    /// and those answers are taken as while downloading, so nothing in flight is fetched again.
+    async fn disconnect(&mut self) -> Result<(), Stop> {
+        for slot in &mut self.slots {
+            slot.mailbox = None;
+        }
+        while !self.tasks.is_empty() {
+            tokio::select! {
+                Some(ended) = self.tasks.join_next() => {
+                    if let Err(error) = ended
+                        && error.is_panic()
+                    {
+                        return Err(internal("a connection task panicked"));
+                    }
                 }
                 message = self.inbox.recv() => match message {
-                    Some(Inbound::Control(Control::Cancel(ack))) => {
-                        let _ = ack.send(());
-                        return Err(Stop::Cancelled);
-                    }
-                    Some(Inbound::Control(Control::Pause(ack))) => {
-                        paused = true;
-                        let _ = ack.send(());
-                    }
-                    Some(Inbound::Control(Control::Resume(ack))) => {
-                        paused = false;
-                        let _ = ack.send(());
-                    }
-                    Some(Inbound::Control(Control::Suspend)) => return Err(Stop::Suspended),
-                    Some(Inbound::Control(Control::Files(ask))) => {
-                        let _ = ask.send(self.file_statuses());
-                    }
-                    Some(_) => {}
+                    Some(message) => self.handle(message)?,
                     None => return Err(internal("the job's inbox closed")),
                 },
                 _ = self.resources.shutdown.changed() => {
@@ -542,6 +652,11 @@ impl Scheduler {
                 }
             }
         }
+        // What the connections said before they ended is all in the inbox now.
+        while let Ok(message) = self.inbox.try_recv() {
+            self.handle(message)?;
+        }
+        Ok(())
     }
 
     fn is_done(&self) -> bool {
@@ -583,8 +698,17 @@ impl Scheduler {
     }
 
     /// Starts the connection tasks of every server. They hold no socket until they are given
-    /// an article, so a fill server that is never asked never connects.
+    /// an article, so a fill server that is never asked never connects. A job starts them each
+    /// time it has the slot: for its download, again after it yielded, and for a recovery fetch.
     fn start_connections(&mut self) {
+        // The tasks of an earlier start, if any, have ended, and what they said has been read.
+        self.slots.clear();
+        self.delayed.clear();
+        self.counters.open_connections = 0;
+        self.meter.restart(self.counters.bytes_done);
+        for server in &mut self.servers {
+            server.reset_connections();
+        }
         let writers: Arc<[_]> = self.writer_senders.clone().into();
         let first_rank = self
             .servers
@@ -649,12 +773,14 @@ impl Scheduler {
                 if let Some(server) = self.server_of(conn) {
                     self.state_mut(server).note_connected();
                 }
+                self.publish();
             }
             Inbound::Disconnected { conn } => {
                 self.set_open(conn, false);
                 if let Some(server) = self.server_of(conn) {
                     self.state_mut(server).note_hung_up(conn);
                 }
+                self.publish();
             }
             Inbound::Ready { conn, finished } => {
                 self.came_back(conn);
@@ -716,11 +842,19 @@ impl Scheduler {
 
     fn control(&mut self, control: Control) -> Result<(), Stop> {
         match control {
+            // A job that waits for the slot remembers a pause for when the slot comes. A job past
+            // its download takes none: the recovery volumes it fetches are post-processing,
+            // which no pause holds, and a paused borrower would keep the slot from its holder.
             Control::Pause(ack) => {
-                if self.state == JobState::Downloading {
-                    self.enter(JobState::Paused)?;
-                    self.direct_pause(true);
-                    self.journal.flush();
+                match self.state {
+                    _ if !self.first_pass => {}
+                    JobState::Downloading => {
+                        self.enter(JobState::Paused)?;
+                        self.direct_pause(true);
+                        self.journal.flush();
+                    }
+                    JobState::Paused => {}
+                    _ => self.start_paused = true,
                 }
                 let _ = ack.send(());
             }
@@ -730,6 +864,8 @@ impl Scheduler {
                     self.enter(JobState::Downloading)?;
                     self.last_progress = Instant::now();
                     self.assign()?;
+                } else {
+                    self.start_paused = false;
                 }
                 let _ = ack.send(());
             }
@@ -1004,8 +1140,17 @@ impl Scheduler {
         self.event(JobEvent::Warning(warning));
     }
 
+    /// Sends the job's progress. Its speed is measured only while its connections run.
     fn publish(&mut self) {
-        let rate = self.meter.update(self.counters.bytes_done);
+        let rate = if self.tasks.is_empty() {
+            self.meter.restart(self.counters.bytes_done);
+            0
+        } else {
+            self.meter.update(self.counters.bytes_done)
+        };
+        self.job
+            .reservation
+            .wrote(self.counters.bytes_done.saturating_sub(self.bytes_at_start));
         self.direct_remaining();
         let counters = &self.counters;
         let snapshot = Progress {
@@ -1019,6 +1164,7 @@ impl Scheduler {
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
             stage_fraction: self.stage_fraction,
             first_pass: self.first_pass,
+            waiting_to_post: self.waiting_to_post,
             server_bytes: self
                 .servers
                 .iter()
@@ -1034,6 +1180,14 @@ impl Scheduler {
                 .collect(),
         };
         self.progress.send_replace(snapshot);
+    }
+}
+
+/// Completes when the seat's turn changes, or never when there is no seat.
+async fn turn_changed(seat: &mut Option<Seat>) {
+    match seat {
+        Some(seat) => seat.changed().await,
+        None => std::future::pending().await,
     }
 }
 

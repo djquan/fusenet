@@ -17,6 +17,7 @@ use fusenet::{
     ExtractFailure, FailureKind, JobError, JobId, RarUnsupported, RepairFailure, ServerFailure,
     ServerId, SubmitError,
 };
+use fusenet_server::domain::dispatch::downloading as downloading_row;
 use fusenet_server::domain::dispatch::{
     Cause, DISK_FULL_TEXT, Ended, Failing, Next, Preemption, Refused, Running, STRIKES, Settled,
     Stopped, Suspend, Wait, World, due, next, on_ended, on_refused, pause_over, paused_in_place,
@@ -100,7 +101,7 @@ fn pick(rows: &[JobRow], pause: &PauseState, engine: bool, owned: &[JobId]) -> N
         pause,
         engine,
         owned,
-        running: None,
+        running: &[],
         preemption: Preemption::default(),
     })
 }
@@ -109,29 +110,43 @@ fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
 }
 
-/// The engine's job in its first pass, 31 s old, with 120 s to go: one that a higher priority may
-/// stop.
+/// The engine's job in its first pass, holding the download slot, 31 s old, with 120 s to go:
+/// one that a higher priority may stop.
 fn downloading() -> Running {
     Running {
         first_pass: true,
+        holds_slot: true,
+        waiting_to_post: false,
         age: secs(31),
         time_left: Some(secs(120)),
     }
 }
 
-/// What the rule says with the engine's job `running`, which is for the active row of `rows`.
+fn is_active_row(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Active { .. },
+            ..
+        }
+    )
+}
+
+/// What the rule says with the engine's job `running`, which is for the active rows of `rows`.
 fn with_running(rows: &[JobRow], pause: &PauseState, running: Running) -> Next {
+    let jobs: Vec<(NzoId, Running)> = rows
+        .iter()
+        .filter(|row| is_active_row(row))
+        .map(|row| (row.nzo_id.clone(), running))
+        .collect();
+    with_jobs(rows, pause, &jobs)
+}
+
+/// What the rule says with the engine's jobs `running`, by row.
+fn with_jobs(rows: &[JobRow], pause: &PauseState, running: &[(NzoId, Running)]) -> Next {
     let owned: Vec<JobId> = rows
         .iter()
-        .filter(|row| {
-            matches!(
-                row.phase,
-                Phase::Queued {
-                    state: QueueState::Active { .. },
-                    ..
-                }
-            )
-        })
+        .filter(|row| is_active_row(row))
         .filter_map(|row| row.nzb().map(|nzb| nzb.content))
         .collect();
     next(World {
@@ -139,7 +154,7 @@ fn with_running(rows: &[JobRow], pause: &PauseState, running: Running) -> Next {
         pause,
         engine: true,
         owned: &owned,
-        running: Some(running),
+        running,
         preemption: Preemption::default(),
     })
 }
@@ -330,7 +345,7 @@ fn while_any_job_is_held_for_servers_nothing_is_submitted() {
 }
 
 #[test]
-fn a_job_with_the_engine_blocks_every_other_whatever_its_priority_or_position() {
+fn a_job_that_downloads_blocks_every_other_whatever_its_priority_or_position() {
     let rows = [
         waiting(1, Priority::Force, -5),
         active(2),
@@ -353,8 +368,8 @@ fn a_job_with_the_engine_blocks_every_other_whatever_its_priority_or_position() 
     };
     assert_eq!(
         submits(&[waiting(1, Priority::Normal, 0), finishing]),
-        Next::Wait(Wait::Active),
-        "a job in its server step still holds the slot"
+        Next::Submit(nzo(1)),
+        "a job in its server step leaves the engine to the next (M13)"
     );
 }
 
@@ -587,9 +602,9 @@ fn the_timing_is_the_one_the_world_names() {
         waiting(2, Priority::High, 0),
     ];
     let running = Running {
-        first_pass: true,
         age: secs(2),
         time_left: Some(secs(3)),
+        ..downloading()
     };
     let quick = Preemption {
         after: secs(1),
@@ -597,12 +612,13 @@ fn the_timing_is_the_one_the_world_names() {
         recheck: secs(7),
     };
     let (pause, owned) = (PauseState::running(), [content(1)]);
+    let jobs = [(nzo(1), running)];
     let world = |preemption| World {
         rows: &rows,
         pause: &pause,
         engine: true,
         owned: &owned,
-        running: Some(running),
+        running: &jobs,
         preemption,
     };
     assert_eq!(next(world(quick)), Next::Suspend(Suspend::Preempted));
@@ -631,15 +647,16 @@ fn a_job_past_its_first_pass_is_never_suspended_whatever_waits_or_is_paused() {
     for pause in [PauseState::running(), user_pause()] {
         assert_eq!(
             with_running(&rows, &pause, past),
-            Next::Wait(Wait::Active),
-            "verifying, repairing, extracting, a recovery fetch or a publish"
+            Next::Submit(nzo(2)),
+            "verifying, repairing, extracting, a recovery fetch or a publish goes on, and the \
+             next job downloads beside it (M13)"
         );
     }
     let mut paused = prioritised(1, Priority::Normal);
     paused.paused = true;
     assert_eq!(
         with_running(&[paused], &PauseState::running(), past),
-        Next::Wait(Wait::Active),
+        Next::Wait(Wait::NothingToRun),
         "its user's pause is only committed, and the job runs on"
     );
 }
@@ -670,8 +687,8 @@ fn a_job_the_engine_is_not_known_to_run_here_is_not_suspended() {
             &user_pause(),
             downloading()
         ),
-        Next::Wait(Wait::Active),
-        "a job in its server step has no engine job to stop"
+        Next::Submit(nzo(2)),
+        "a job in its server step has no engine job to stop, and leaves the engine to the head"
     );
 }
 
@@ -767,23 +784,201 @@ fn nothing_preempts_while_a_job_is_held_for_the_servers() {
 }
 
 #[test]
-fn a_job_that_has_the_engine_blocks_a_submit_even_when_it_cannot_be_suspended() {
+fn a_job_that_downloads_blocks_a_submit_and_one_past_its_download_does_not() {
     let rows = [
         prioritised(1, Priority::Normal),
         waiting(2, Priority::Normal, 0),
     ];
-    for running in [
-        downloading(),
-        Running {
-            first_pass: false,
-            ..downloading()
-        },
-    ] {
+    assert_eq!(
+        with_running(&rows, &PauseState::running(), downloading()),
+        Next::Wait(Wait::Active)
+    );
+    let past = Running {
+        first_pass: false,
+        ..downloading()
+    };
+    assert_eq!(
+        with_running(&rows, &PauseState::running(), past),
+        Next::Submit(nzo(2)),
+        "the engine downloads the next job while this one post-processes (M13)"
+    );
+}
+
+/// Rows in the order the store gives them: two active, the first past its download.
+fn post_and_download(second_paused: bool) -> [JobRow; 3] {
+    let mut downloading = prioritised(2, Priority::Normal);
+    downloading.paused = second_paused;
+    [
+        prioritised(1, Priority::Normal),
+        downloading,
+        waiting(3, Priority::High, 0),
+    ]
+}
+
+fn past() -> Running {
+    Running {
+        first_pass: false,
+        holds_slot: false,
+        ..downloading()
+    }
+}
+
+/// Downloaded, and waiting for the engine's post gate, which another job holds.
+fn waiting_to_post() -> Running {
+    Running {
+        waiting_to_post: true,
+        ..past()
+    }
+}
+
+#[test]
+fn while_a_job_waits_for_the_post_gate_the_next_is_not_submitted() {
+    let rows = [
+        prioritised(1, Priority::Normal),
+        prioritised(2, Priority::Normal),
+        waiting(3, Priority::High, 0),
+    ];
+    let jobs = [(nzo(1), past()), (nzo(2), waiting_to_post())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Wait(Wait::PostGate),
+        "one job post-processes and one waits to: a third would only wait too"
+    );
+    let jobs = [(nzo(1), past()), (nzo(2), past())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Submit(nzo(3)),
+        "once it takes the post gate the head goes to the engine"
+    );
+    let rows = [
+        prioritised(2, Priority::Normal),
+        waiting(3, Priority::Low, 0),
+    ];
+    let jobs = [(nzo(2), waiting_to_post())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Wait(Wait::PostGate),
+        "the bound counts the jobs that wait, whatever post-processes"
+    );
+}
+
+#[test]
+fn a_job_that_waits_for_the_post_gate_is_past_its_download_and_never_suspended() {
+    let mut rows = [
+        prioritised(1, Priority::Low),
+        waiting(2, Priority::Force, 0),
+    ];
+    rows[0].paused = true;
+    let jobs = [(nzo(1), waiting_to_post())];
+    for pause in [PauseState::running(), user_pause()] {
         assert_eq!(
-            with_running(&rows, &PauseState::running(), running),
-            Next::Wait(Wait::Active)
+            with_jobs(&rows, &pause, &jobs),
+            Next::Wait(Wait::PostGate),
+            "{pause:?}"
         );
     }
+}
+
+/// A restart gives both active rows engine jobs, the one with the least left first, so the second
+/// in queue order holds the slot and the first waits for it. The rule is about the job that
+/// holds it.
+#[test]
+fn of_two_jobs_in_their_first_pass_the_one_with_the_slot_is_the_one_that_downloads() {
+    let rows = post_and_download(true);
+    let waits_for_the_slot = Running {
+        holds_slot: false,
+        ..downloading()
+    };
+    let jobs = [(nzo(1), waits_for_the_slot), (nzo(2), downloading())];
+    let (pause, owned) = (PauseState::running(), [content(1), content(2)]);
+    let world = World {
+        rows: &rows,
+        pause: &pause,
+        engine: true,
+        owned: &owned,
+        running: &jobs,
+        preemption: Preemption::default(),
+    };
+    assert_eq!(
+        downloading_row(&world).map(|(row, _)| row.nzo_id.clone()),
+        Some(nzo(2))
+    );
+    assert_eq!(
+        next(world),
+        Next::Suspend(Suspend::Paused),
+        "the user paused the job with the slot, not the one waiting for it"
+    );
+    let unpaused = post_and_download(false);
+    let jobs = [(nzo(1), waits_for_the_slot), (nzo(2), waits_for_the_slot)];
+    assert_eq!(
+        with_jobs(&unpaused, &PauseState::running(), &jobs),
+        Next::Suspend(Suspend::Preempted),
+        "with neither holding it, the first in queue order counts"
+    );
+}
+
+#[test]
+fn with_one_job_downloading_and_another_post_processing_nothing_more_is_submitted() {
+    let rows = post_and_download(false);
+    let jobs = [
+        (nzo(1), past()),
+        (
+            nzo(2),
+            Running {
+                age: secs(5),
+                ..downloading()
+            },
+        ),
+    ];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Wait(Wait::Preempting(secs(25))),
+        "the higher priority waits for the job that downloads, not the one that post-processes"
+    );
+    let jobs = [(nzo(1), past()), (nzo(2), past())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Submit(nzo(3)),
+        "neither downloads: the head goes to the engine"
+    );
+}
+
+#[test]
+fn of_two_active_jobs_the_one_that_downloads_is_the_one_its_users_pause_suspends() {
+    let rows = post_and_download(true);
+    let jobs = [(nzo(1), past()), (nzo(2), downloading())];
+    let (pause, owned) = (PauseState::running(), [content(1), content(2)]);
+    let world = World {
+        rows: &rows,
+        pause: &pause,
+        engine: true,
+        owned: &owned,
+        running: &jobs,
+        preemption: Preemption::default(),
+    };
+    assert_eq!(
+        downloading_row(&world).map(|(row, _)| row.nzo_id.clone()),
+        Some(nzo(2))
+    );
+    assert_eq!(next(world), Next::Suspend(Suspend::Paused));
+    let mut first_paused = post_and_download(false);
+    first_paused[0].paused = true;
+    assert_eq!(
+        with_jobs(&first_paused, &PauseState::running(), &jobs),
+        Next::Suspend(Suspend::Preempted),
+        "the pause of the job past its download is only committed; the high priority still \
+         preempts the one that downloads"
+    );
+}
+
+#[test]
+fn an_active_row_not_followed_here_counts_as_downloading_so_nothing_is_submitted_beside_it() {
+    let rows = post_and_download(false);
+    let jobs = [(nzo(1), past())];
+    assert_eq!(
+        with_jobs(&rows, &PauseState::running(), &jobs),
+        Next::Wait(Wait::Active)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -801,6 +996,7 @@ fn disk_full_at_submit_holds_the_job_for_the_disk_with_the_bytes_the_engine_name
     let error = SubmitError::DiskFull {
         path: "/work".into(),
         needed: 42,
+        promised: 30,
         available: 7,
     };
     let stopped = stop(on_refused(&error, false));

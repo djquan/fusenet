@@ -21,6 +21,7 @@ use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
     ServerConfig, ServerId,
 };
+use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::dispatch::{Rules, ServerLabel};
@@ -47,6 +48,9 @@ pub(crate) struct Follow {
     pub rules: Rules,
     /// How often what the servers sent is written to `server_day`.
     pub stats_flush: Duration,
+    /// Wakes the dispatcher, whose rule reads whether the job is in its first download and
+    /// whether it waits for the post gate.
+    pub wake: Arc<Notify>,
 }
 
 /// How the job ended, as far as the follower can tell.
@@ -123,6 +127,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         removing,
         rules,
         stats_flush,
+        wake,
     } = job;
     let nzo = row.nzo_id.clone();
     let mut counting = Counting::new(names_of(handle.servers(), &rules().servers));
@@ -131,6 +136,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     let mut events = handle.events();
     let mut progress = handle.progress();
     let (mut listening, mut sampling, mut verified) = (true, true, false);
+    let mut stage = (true, false);
     let mut notes = Notes::default();
     let wait = handle.wait();
     tokio::pin!(wait);
@@ -156,6 +162,10 @@ pub(crate) async fn follow(job: Follow) -> Followed {
                     let latest = progress.borrow_and_update().clone();
                     verified |= latest.state == JobState::Verifying;
                     board.progress(&nzo, &latest, verified);
+                    let now = (latest.first_pass, latest.waiting_to_post);
+                    if std::mem::replace(&mut stage, now) != now {
+                        wake.notify_one();
+                    }
                 }
                 Err(_) => sampling = false,
             },

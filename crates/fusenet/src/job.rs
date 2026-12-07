@@ -155,8 +155,10 @@ impl JobControl {
     }
 
     /// Stops handing out articles. The fetches under way finish, and a connection that is
-    /// waiting out a backoff or a penalty stays unused until [`resume`](Self::resume). Returns
-    /// when the job has paused, or at once if the job is over.
+    /// waiting out a backoff or a penalty stays unused until [`resume`](Self::resume). A job
+    /// that waits for the download slot starts paused when it gets it. A job past its first
+    /// download takes no pause: verifying, repairing, unpacking and the recovery volumes they
+    /// fetch go on. Returns when the job has paused, or at once if the job is over.
     pub async fn pause(&self) {
         self.send(Control::Pause).await;
     }

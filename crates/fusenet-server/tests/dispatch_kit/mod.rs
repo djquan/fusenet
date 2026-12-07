@@ -73,6 +73,27 @@ pub fn all_ids(source: &ArticleSource) -> Vec<String> {
         .collect()
 }
 
+/// An NZB that lists `bytes` in articles no larger than an NZB may list, which no server has.
+pub fn listing(bytes: u64, domain: &str) -> Vec<u8> {
+    let largest = fusenet::nzb::MAX_SEGMENT_BYTES;
+    let mut nzb = String::from(
+        "<?xml version=\"1.0\"?>\n<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n\
+         <file poster=\"p\" date=\"1\" subject=\"&quot;big.bin&quot; yEnc (1/1)\">\n\
+         <groups><group>alt.binaries.test</group></groups>\n<segments>\n",
+    );
+    let (mut left, mut number) = (bytes, 1);
+    while left > 0 {
+        let size = left.min(largest);
+        nzb.push_str(&format!(
+            "<segment bytes=\"{size}\" number=\"{number}\">{number}@{domain}</segment>\n"
+        ));
+        left -= size;
+        number += 1;
+    }
+    nzb.push_str("</segments>\n</file>\n</nzb>\n");
+    nzb.into_bytes()
+}
+
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }

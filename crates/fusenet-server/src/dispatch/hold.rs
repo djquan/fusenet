@@ -71,25 +71,39 @@ pub(super) async fn work_dir_exists(work_dir: &Path, content: JobId) -> bool {
 }
 
 /// The bytes free on the disk `path` is on, or on the nearest folder above it that exists, since
-/// a folder is made when its first job runs. `None` for a disk that cannot be read.
-async fn free_space(path: &Path) -> Option<u64> {
-    let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
-        path.ancestors()
-            .find_map(|dir| fs4::statvfs(dir).ok())
-            .map(|stats| stats.available_space())
-    })
-    .await
-    .ok()
-    .flatten()
+/// a folder is made when its first job runs. `None` for a disk that cannot be read. Blocks.
+fn free_space_now(path: &Path) -> Option<u64> {
+    path.ancestors()
+        .find_map(|dir| fs4::statvfs(dir).ok())
+        .map(|stats| stats.available_space())
 }
 
-/// Whether the disk `path` is on has `needed` bytes free and `download_free` on top. A disk that
-/// cannot be read has room: the engine's own check at submit decides.
-async fn has_room(path: &Path, needed: u64, download_free: Option<u64>) -> bool {
-    free_space(path)
+async fn free_space(path: &Path) -> Option<u64> {
+    let path = path.to_owned();
+    tokio::task::spawn_blocking(move || free_space_now(&path))
         .await
-        .is_none_or(|free| watchdog::room(free, needed, download_free))
+        .ok()
+        .flatten()
+}
+
+/// Whether the disk `path` is on has `needed` bytes free beside what `engine`'s jobs are promised
+/// there, and `download_free` on top: the engine's rule at submit, which the refusal's `needed`
+/// leaves the promises out of because they change as those jobs write and end. A disk that
+/// cannot be read has room: the engine's own check at submit decides.
+async fn has_room(
+    path: &Path,
+    needed: u64,
+    download_free: Option<u64>,
+    engine: Option<&Engine>,
+) -> bool {
+    let (path, engine) = (path.to_owned(), engine.cloned());
+    tokio::task::spawn_blocking(move || {
+        let promised = engine.map_or(0, |engine| engine.promised_at(&path));
+        free_space_now(&path)
+            .is_none_or(|free| watchdog::room(free, needed, promised, download_free))
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// Asks the servers for the first article of the NZB's largest file, which is what `check_article`
@@ -143,7 +157,9 @@ impl Actor {
             };
             let free = match hold {
                 Hold::Busy { .. } => due(hold, now),
-                Hold::Disk { needed, path, .. } => has_room(path, *needed, download_free).await,
+                Hold::Disk { needed, path, .. } => {
+                    has_room(path, *needed, download_free, engine).await
+                }
                 Hold::Servers { .. } => false,
             };
             if free {
@@ -160,7 +176,7 @@ impl Actor {
         if held.is_none() {
             self.probe_now = false;
         }
-        if self.probe.is_none()
+        if self.questions.idle()
             && let Some(engine) = engine
             && let Some((row, hold)) = held
             && (self.probe_now || due(hold, now))
@@ -170,7 +186,7 @@ impl Actor {
                 engine.clone(),
                 self.store.nzb_path(&nzb.content),
             ));
-            self.probe = Some(Probe {
+            self.questions.asking = Some(Probe {
                 why: Why::Held(row.nzo_id.clone()),
                 task,
             });
@@ -292,7 +308,7 @@ impl Actor {
                 Hold::Busy { next_try, .. } => soon(seconds(*next_try, now)),
                 Hold::Disk { .. } => {}
                 Hold::Servers { next_probe, .. } => {
-                    if !std::mem::replace(&mut servers_seen, true) && self.probe.is_none() {
+                    if !std::mem::replace(&mut servers_seen, true) && self.questions.idle() {
                         soon(seconds(*next_probe, now));
                     }
                 }

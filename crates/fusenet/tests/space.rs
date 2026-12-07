@@ -8,7 +8,7 @@
 mod support;
 
 use fusenet::{Engine, JobId, JobOptions, PostProcess, SubmitError};
-use fusenet_testserver::ArticleSource;
+use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
 fn source() -> ArticleSource {
@@ -36,12 +36,14 @@ async fn an_nzb_larger_than_the_disk_is_refused_before_a_connection_and_leaves_n
         let SubmitError::DiskFull {
             path,
             needed,
+            promised,
             available,
         } = &refused
         else {
             panic!("{mode:?}: {refused:?}");
         };
         assert_eq!(path, &rig.scratch.work(), "{mode:?}");
+        assert_eq!(*promised, 0, "{mode:?}: no other job runs");
         assert!(*available < *needed, "{mode:?}");
         assert!(
             refused
@@ -141,4 +143,91 @@ async fn without_hard_links_a_job_needs_room_for_its_download_and_a_copy_of_it()
     handle.cancel().await;
     let _ = patiently(handle.wait()).await;
     std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// Two jobs that each fit the disk but not together: the second is refused for the room the first
+/// was promised, and taken once the first has ended. With post-processing beside the next
+/// download, two jobs write at once, and each must find the room it was measured against. The
+/// refusal names what the job itself needs, which the server's disk hold waits for beside what
+/// the running jobs are promised then: a need that counted the first job's promise would never be
+/// met once that job had ended.
+#[tokio::test]
+async fn a_job_is_refused_the_room_promised_to_a_job_that_has_not_ended() {
+    let held = "1@promised-first";
+    let rig = Rig::start(
+        source(),
+        Faults {
+            hold: [held.to_owned()].into(),
+            ..Faults::default()
+        },
+        false,
+        1,
+    )
+    .await;
+    let free = fs4::available_space(rig.scratch.root.as_path()).unwrap();
+    let options = |name: &str| JobOptions {
+        name: Some(name.into()),
+        ..rig.options(PostProcess::DownloadOnly)
+    };
+    let first = rig
+        .engine
+        .submit(
+            nzb_listing(free * 3 / 5, "promised-first"),
+            options("first"),
+        )
+        .await
+        .expect("the first fits");
+    patiently(async {
+        while rig.server.stats().body_count(held) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+
+    let second = nzb_listing(free * 3 / 5, "promised-second");
+    let refused = rig
+        .engine
+        .submit(second.clone(), options("second"))
+        .await
+        .expect_err("the room is promised to the first");
+    let SubmitError::DiskFull {
+        path,
+        needed,
+        promised,
+        available,
+    } = &refused
+    else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        promised.abs_diff(free * 3 / 5) <= free / 100,
+        "the first job's room is named apart: {promised} of {free}"
+    );
+    assert!(needed + promised > *available);
+    assert_eq!(path, &rig.scratch.work());
+    let own = free * 3 / 5;
+    assert!(
+        needed.abs_diff(own) <= free / 100,
+        "it names its own need, not the first's on top: {needed} of {free}"
+    );
+    assert!(
+        *available >= *needed,
+        "it fits the disk alone: {needed} of {available}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("promised to the jobs already running"),
+        "{refused}"
+    );
+
+    first.cancel().await;
+    let _ = patiently(first.wait()).await;
+    let taken = rig
+        .engine
+        .submit(second, options("second"))
+        .await
+        .expect("the first's room is free again");
+    taken.cancel().await;
+    let _ = patiently(taken.wait()).await;
 }

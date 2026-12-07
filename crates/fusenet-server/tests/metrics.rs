@@ -203,6 +203,7 @@ mod stages {
             (LiveStage::Downloading, Stage::Downloading),
             (LiveStage::Fetching, Stage::Downloading),
             (LiveStage::PausedInPlace, Stage::Paused),
+            (LiveStage::Waiting, Stage::PostProcessing),
             (LiveStage::Verifying, Stage::PostProcessing),
             (LiveStage::Repairing, Stage::PostProcessing),
             (LiveStage::Extracting, Stage::PostProcessing),

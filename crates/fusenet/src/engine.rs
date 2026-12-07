@@ -16,6 +16,7 @@ use crate::config::{ByteRate, Config, ConfigError, ServerConfig, validate_server
 use crate::connection::failure_from;
 use crate::error::{DiscardError, SubmitError};
 use crate::events::{JobEvent, JobWarning, Progress, ServerFailure};
+use crate::gate::DownloadGate;
 use crate::ids::{JobId, ServerId};
 use crate::job::{JobControl, JobHandle, Suspension};
 use crate::journal::{FlushPolicy, Identity, Journal, OpenError};
@@ -27,7 +28,7 @@ use crate::report::{ArticleCheck, JobReport, OutputFile, ServerCheck, StageTimin
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::{ServerList, connector};
-use crate::space::{Demand, ensure_room};
+use crate::space::{Demand, SpaceReservations};
 use crate::state::JobState;
 use crate::tuning::Tuning;
 use crate::workdir::{Published, WorkDir};
@@ -42,8 +43,10 @@ const INBOX_BACKLOG: usize = 4096;
 /// The download engine. It is cheap to clone and every clone is the same engine. Engines share
 /// nothing, so any number can run in one process.
 ///
-/// The engine runs one job at a time and queues the rest, so the connections it opens never
-/// exceed a server's limit.
+/// The engine downloads one job at a time and post-processes one at a time, so it downloads the
+/// next job while it verifies, repairs and unpacks the last, and the connections it opens never
+/// exceed a server's limit. A job whose post-processing needs recovery volumes borrows the
+/// download from the job that holds it.
 ///
 /// Dropping the last clone aborts the jobs that are still running and leaves their work
 /// directories as they are. [`shutdown`](Self::shutdown) stops them in an orderly way.
@@ -62,7 +65,11 @@ struct Inner {
     dictionary_cap: u64,
     /// Verifying, repairing and unpacking run here, so they never take an async worker.
     pool: Arc<rayon::ThreadPool>,
-    turn: Arc<Semaphore>,
+    gate: Arc<DownloadGate>,
+    /// One permit: one job post-processes at a time.
+    post: Arc<Semaphore>,
+    /// The room each job that has not ended was measured against.
+    reservations: Arc<SpaceReservations>,
     shutdown: watch::Sender<bool>,
     tasks: Mutex<JoinSet<()>>,
     /// Shared with each job's guard, which must not keep the whole engine alive.
@@ -115,7 +122,9 @@ impl Engine {
                 rate_limit: watch::Sender::new(config.rate_limit),
                 dictionary_cap: config.dictionary_cap,
                 pool: Arc::new(pool),
-                turn: Arc::new(Semaphore::new(1)),
+                gate: Arc::default(),
+                post: Arc::new(Semaphore::new(1)),
+                reservations: Arc::default(),
                 shutdown,
                 tasks: Mutex::new(JoinSet::new()),
                 running: Arc::new(Mutex::new(HashSet::new())),
@@ -130,8 +139,8 @@ impl Engine {
 
     /// Replaces the servers for every job submitted after the call, checked as
     /// [`Engine::new`] checks them. A job submitted before keeps the list it was submitted with,
-    /// which [`JobHandle::servers`] returns; jobs still run one at a time, so no server ever has
-    /// more connections than its limit. A list that is refused leaves the old one in force.
+    /// which [`JobHandle::servers`] returns; jobs still download one at a time, so no server ever
+    /// has more connections than its limit. A list that is refused leaves the old one in force.
     pub fn set_servers(&self, servers: Vec<ServerConfig>) -> Result<(), ConfigError> {
         let list = ServerList::new(servers, &self.inner.tuning)?;
         *locked(&self.inner.servers) = Arc::new(list);
@@ -145,7 +154,13 @@ impl Engine {
     /// fetched: an invalid NZB, an output directory that already holds something, a work
     /// directory that belongs to another NZB or that another run is using, and a job the free
     /// space of the work and output disks cannot hold ([`SubmitError::DiskFull`]). What a
-    /// resumed job already has on disk is not counted again.
+    /// resumed job already has on disk is not counted again, and what the engine's other jobs
+    /// still have to write is: each job that has not ended keeps the room it was measured
+    /// against, less what it has written.
+    ///
+    /// Jobs download in the order they were submitted. A job with nothing left to fetch, such as
+    /// one an earlier run downloaded and did not finish, does not wait for the job that
+    /// downloads: it post-processes at once, or as soon as the job that post-processes is done.
     ///
     /// A work directory that an earlier run of the same NZB left behind is continued: the
     /// segments its journal records, and whose bytes are still in its files, are not fetched
@@ -223,20 +238,26 @@ impl Engine {
             plan.activate(file);
         }
         let demand = Demand::of(&plan, &resume, post_process);
-        let (work_dir, output_dir, scratch) = (
+        let (reservations, work_dir, output_dir, scratch) = (
+            Arc::clone(&self.inner.reservations),
             self.inner.work_dir.clone(),
             options.output_dir.clone(),
             work.root.clone(),
         );
-        if let Err(refused) =
-            blocking(move || ensure_room(demand, &work_dir, &output_dir, &scratch)).await?
+        let reservation = match blocking(move || {
+            reservations.reserve(id, demand, &work_dir, &output_dir, &scratch)
+        })
+        .await?
         {
-            drop(journal);
-            if work.fresh {
-                let _ = work.remove();
+            Ok(reservation) => reservation,
+            Err(refused) => {
+                drop(journal);
+                if work.fresh {
+                    let _ = work.remove();
+                }
+                return Err(refused);
             }
-            return Err(refused);
-        }
+        };
         self.start(
             guard,
             &servers,
@@ -251,6 +272,7 @@ impl Engine {
                 plan,
                 work,
                 resume,
+                reservation,
             },
             journal,
             &nzb,
@@ -305,7 +327,8 @@ impl Engine {
         };
         let resources = Resources {
             servers: servers.runtimes.clone(),
-            turn: Arc::clone(&self.inner.turn),
+            gate: Arc::clone(&self.inner.gate),
+            post: Arc::clone(&self.inner.post),
             shutdown: self.inner.shutdown.subscribe(),
             tuning: self.inner.tuning.clone(),
             rate_limit: self.inner.rate_limit.subscribe(),
@@ -351,6 +374,16 @@ impl Engine {
     /// The directory the jobs' work directories are in, as the configuration gave it.
     pub fn work_dir(&self) -> &Path {
         &self.inner.work_dir
+    }
+
+    /// The bytes this engine's jobs that have not ended are still promised on the filesystem
+    /// that holds `path` (or the nearest directory above it that exists): the room each was
+    /// measured against at submit, less what it has downloaded and unpacked since. A job is
+    /// refused when its own need and this are more than the filesystem has free
+    /// ([`SubmitError::DiskFull`]), so a caller that holds a refused job back asks this again to
+    /// know when it would fit. Reads the filesystem's id, so it blocks briefly.
+    pub fn promised_at(&self, path: &Path) -> u64 {
+        self.inner.reservations.promised_at(path)
     }
 
     /// Drops the record that a job which completed leaves in the work directory. Until it is
@@ -892,5 +925,70 @@ mod tests {
         }
         #[cfg(target_os = "linux")]
         assert!(physical_cores().is_some_and(|cores| cores >= 1));
+    }
+
+    /// Another job holds the post gate. A job whose download is over waits for it, and its
+    /// progress says so: past its first pass, every byte written, no connection and no speed.
+    /// The dispatcher reads `first_pass` to submit the next job, and the board to show it
+    /// waiting.
+    #[tokio::test]
+    async fn a_job_that_waits_for_the_post_gate_says_its_download_is_over() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), vec![7u8; 600_000])],
+            part_size: 100_000,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-post-wait-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup {
+            faults: Faults {
+                slow_bytes_per_sec: Some(1_000_000),
+                ..Faults::default()
+            },
+            ..ServerSetup::new(source.clone())
+        })
+        .await
+        .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        let engine = Engine::new(Config::new(vec![setup], root.join("work"))).unwrap();
+        let other_post = Arc::clone(&engine.inner.post)
+            .acquire_owned()
+            .await
+            .unwrap();
+        let handle = engine
+            .submit(
+                source.nzb("news.test").into_bytes(),
+                JobOptions {
+                    name: Some("job".into()),
+                    post_process: PostProcess::Verify,
+                    ..JobOptions::new(root.join("out"))
+                },
+            )
+            .await
+            .unwrap();
+        let mut progress = handle.progress();
+        let waiting = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let seen = progress.borrow_and_update().clone();
+                if !seen.first_pass {
+                    return seen;
+                }
+                progress.changed().await.unwrap();
+            }
+        })
+        .await
+        .expect("the job never said its download was over");
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let still = progress.borrow().clone();
+        drop(other_post);
+        handle.wait().await.unwrap();
+        let _ = fs::remove_dir_all(&root);
+        for seen in [&waiting, &still] {
+            assert_eq!(seen.state, JobState::Downloading);
+            assert!(seen.waiting_to_post, "{seen:?}");
+            assert_eq!(seen.bytes_done, seen.bytes_total, "{seen:?}");
+            assert_eq!(seen.connections_active, 0, "{seen:?}");
+            assert_eq!(seen.bytes_per_sec, 0, "{seen:?}");
+        }
     }
 }

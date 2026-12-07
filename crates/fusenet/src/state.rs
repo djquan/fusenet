@@ -34,7 +34,9 @@ use JobState::{
 /// stage, a pause can outlive the failure of a fetch that was still running when it began, a
 /// job that an earlier run finished is complete as soon as it is submitted, and a cancel or a
 /// shutdown can stop a job in any stage of post-processing or while its results move into the
-/// output directory.
+/// output directory. The third block is the yield: a job that downloads, or is paused while it
+/// holds the download slot, gives the slot to another job's recovery fetch and waits in the
+/// queue for it to come back, where what its writers still report can fail it.
 const TRANSITIONS: &[(JobState, JobState)] = &[
     (Queued, Downloading),
     (Downloading, Paused),
@@ -60,6 +62,9 @@ const TRANSITIONS: &[(JobState, JobState)] = &[
     (Verifying, Cancelled),
     (Repairing, Cancelled),
     (Extracting, Cancelled),
+    (Downloading, Queued),
+    (Paused, Queued),
+    (Queued, Failed),
 ];
 
 /// A move the table does not list.
@@ -153,7 +158,7 @@ mod tests {
     ];
 
     /// The edges this crate adds to the diagram, with the reason for each.
-    const ADDED: [(&str, &str); 8] = [
+    const ADDED: [(&str, &str); 11] = [
         // PostProcess::DownloadOnly ends the job after the download.
         ("downloading", "completed"),
         // PostProcess::Verify ends it after verification.
@@ -169,6 +174,11 @@ mod tests {
         ("verifying", "cancelled"),
         ("repairing", "cancelled"),
         ("extracting", "cancelled"),
+        // A job yields the download slot to another job's recovery fetch and waits for it.
+        ("downloading", "queued"),
+        ("paused", "queued"),
+        // What its writers report while it waits can fail it.
+        ("queued", "failed"),
     ];
 
     fn by_name(name: &str) -> JobState {

@@ -146,7 +146,8 @@ pub enum Hold {
     },
     /// This job does not fit on the disk of `path`.
     Disk {
-        /// The bytes the job needs free.
+        /// The bytes the job itself needs free, beside what the engine's running jobs are
+        /// promised on that disk when the hold is looked at again.
         needed: u64,
         /// A directory on the short disk.
         path: PathBuf,
@@ -363,6 +364,8 @@ pub enum LiveStage {
     Fetching,
     /// Paused in place, keeping the engine's slot.
     PausedInPlace,
+    /// Downloaded, and waiting for the job the engine post-processes before its own turn.
+    Waiting,
     /// Verifying.
     Verifying,
     /// Repairing.

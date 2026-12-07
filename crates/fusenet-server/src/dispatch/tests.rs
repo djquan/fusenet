@@ -514,3 +514,90 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
     dispatcher.stopped().await;
     store.shutdown().await.unwrap();
 }
+
+fn judged(n: u32) -> super::Judging {
+    super::Judging {
+        nzo: NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap(),
+        content: fusenet::JobId::from_nzb_bytes(format!("nzb {n}").as_bytes()),
+        stopped: crate::domain::dispatch::Stopped {
+            cause: crate::domain::dispatch::Cause::Servers,
+            strike: true,
+            warn: true,
+            failing: crate::domain::dispatch::Failing {
+                kind: FailKind::Incomplete,
+                message: "lost to the servers".into(),
+            },
+        },
+        bytes_now: 0,
+    }
+}
+
+fn in_flight(why: super::Why) -> super::Probe {
+    super::Probe {
+        why,
+        task: tokio::spawn(std::future::pending()),
+    }
+}
+
+/// Two jobs end `ServersFailed` while the held queue's probe is in flight, which M13 makes
+/// possible: one post-processes while the next downloads. Neither judgement replaces the probe,
+/// whose answer releases or holds the queue, and each is asked in turn: none is lost, and its job
+/// is owned meanwhile, so it is not run again with nothing deciding about it.
+#[tokio::test]
+async fn a_judgement_waits_for_the_question_in_flight_and_none_is_lost() {
+    let nzo = |n: u32| NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap();
+    let mut questions = super::Questions {
+        asking: Some(in_flight(super::Why::Held(nzo(1)))),
+        ..super::Questions::default()
+    };
+    assert!(
+        questions.judge(judged(2)).is_none(),
+        "the probe is in flight"
+    );
+    assert!(questions.judge(judged(3)).is_none());
+    assert!(matches!(
+        &questions.asking,
+        Some(super::Probe {
+            why: super::Why::Held(held),
+            ..
+        }) if *held == nzo(1)
+    ));
+    assert!(questions.judging(&nzo(2)) && questions.judging(&nzo(3)));
+    assert!(questions.next().is_none(), "one question at a time");
+
+    questions.asking = None;
+    let second = questions.next().unwrap();
+    assert_eq!(second.nzo, nzo(2), "in the order they ended");
+    questions.asking = Some(in_flight(super::Why::Judge(second)));
+    assert!(questions.judging(&nzo(2)), "in flight");
+    assert!(questions.judge(judged(4)).is_none());
+    questions.asking = None;
+    assert_eq!(questions.next().map(|judging| judging.nzo), Some(nzo(3)));
+    assert_eq!(questions.next().map(|judging| judging.nzo), Some(nzo(4)));
+    assert!(questions.next().is_none());
+    assert!(
+        questions.judge(judged(5)).is_some(),
+        "with nothing in flight or waiting, a judgement is asked at once"
+    );
+}
+
+#[tokio::test]
+async fn a_removed_job_is_no_longer_judged_wherever_its_judgement_was() {
+    let nzo = |n: u32| NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap();
+    let mut questions = super::Questions {
+        asking: Some(in_flight(super::Why::Judge(judged(1)))),
+        ..super::Questions::default()
+    };
+    assert!(questions.judge(judged(2)).is_none());
+    assert!(questions.forget(&nzo(2)), "a waiting one");
+    assert!(!questions.judging(&nzo(2)));
+    assert!(questions.forget(&nzo(1)), "the one in flight");
+    assert!(questions.idle());
+    assert!(!questions.forget(&nzo(3)), "one that is not judged");
+    questions.asking = Some(in_flight(super::Why::Held(nzo(4))));
+    assert!(
+        !questions.forget(&nzo(4)),
+        "the held queue's probe is not a judgement"
+    );
+    assert!(!questions.idle());
+}

@@ -929,7 +929,7 @@ Ranked by how much else depends on them and how badly a wrong answer breaks clie
 | Head has a strictly higher priority than the active job | Nothing. | `suspend` the active job if it is in its first pass, it started more than 30 s ago, and it has more than 60 s left. When `suspend()` returns, submit the head ([E-F28](reviews/engine-state.md)). |
 | Reorder within the same priority | Nothing. The new order applies at the next dispatch. | Same. |
 | User pauses the active job | `pause()` in place. The slot shows `Paused`, and the queue waits behind it. | First pass: commit `paused = 1` and `phase = waiting`, persist `bytes_done`, await `suspend()`, submit the next head. Otherwise: commit `paused = 1` only and answer `{"status":true}`. The job finishes post-processing and reaches history. |
-| Global pause | `pause()` the active job in place. Resume is instant. | Same. |
+| Global pause | `pause()` the active job in place. Resume is instant. | Same. From M13 the engine takes a pause only in a job's first download: a job waiting for the post gate, post-processing or fetching its recovery volumes runs on, because a paused borrower would keep the download slot from the job it borrowed it from. |
 | `Force` job arrives under global pause | Waits for resume. | `suspend` the active job as above, then submit the `Force` job. |
 | Active job in Verifying, Repairing, Extracting, recovery fetch or publish | Never preempted. | Same. The dispatcher does not call `suspend`, by the first-pass rule. |
 | Queue delete of the active job | `cancel()`, await `wait()`. If the job completed anyway (the cancel came after the last file was placed, `job.rs:75-82`), delete the folder only with `del_files`. Delete the row, then any folder ([E-F22](reviews/engine-state.md)). | Same. |
@@ -1027,9 +1027,10 @@ Power loss adds three cases ([E-F7](reviews/engine-state.md)):
 | Held | | queue | `Queued` | `labels` gets `HELD: <reason>`. A warning says why. `timeleft` is `0:00:00`. ([Q12](#open-questions-for-the-operator)) |
 | Waiting, no engine yet | | queue | `Queued` | `labels` gets `HELD: no news server configured` ([First run](#first-run-and-the-config-file)). |
 | Waiting or Active, under global pause | | queue | `Queued`, or `Paused` if paused itself | `Force` jobs show `Downloading` (T6). |
-| Active | Submitted | queue | `Queued` | |
+| Active | Submitted | queue | `Queued` | Also a job that yielded its download slot to another job's recovery fetch (M13): the engine shows it `Queued`. |
 | Active | PausedInPlace | queue | `Paused` | M3 only, or under global pause. |
 | Active | Downloading, first pass | queue | `Downloading` | |
+| Active | Waiting: downloaded, waiting for the engine's post gate (M13) | history | `Queued` | As SABnzbd lists a job in its post-processing queue; counts in `ppslots`. |
 | Active | Downloading after Verifying (recovery volumes) | queue | `Fetching` | The engine goes `Verifying` to `Downloading` (`scheduler/post.rs:166-186`). |
 | Active | Verifying | history | `Verifying` | Post-processing jobs sit at the top of history and count in `ppslots`, as in SABnzbd. |
 | Active | Repairing | history | `Repairing` | |
@@ -1778,27 +1779,41 @@ Not in phase 1: a server `name` in the engine. The server maps `server_bytes` po
 SABnzbd downloads job N+1 while it repairs and unpacks job N. Freeing the slot when the download ends breaks two invariants: job N's connections stay open until post-processing ends, and post-processing may need recovery volumes, which need connections while job N+1 holds the slot ([engine-survey §3.15](research/engine-survey.md)).
 
 ```rust
+// crates/fusenet/src/gate.rs
 /// Replaces the `turn` semaphore. One holder downloads; waiters are ordered by class, then FIFO.
-pub(crate) struct DownloadGate { state: Mutex<GateState>, changed: Notify }
+pub(crate) struct DownloadGate { state: Mutex<GateState> }
 struct GateState {
-    holder: Option<(JobId, HolderState, mpsc::Sender<Inbound>)>,
-    waiters: VecDeque<(JobId, Class, oneshot::Sender<GatePermit>)>,
+    holder: Option<(Entry, HolderState)>,
+    /// The recovery job the yielded holder lent the slot to.
+    borrower: Option<Entry>,
+    waiters: VecDeque<Entry>,
 }
-enum HolderState { Downloading, Yielded } // a yielded holder cannot be resumed by a user resume
+struct Entry { seat: u64, class: Class, turn: watch::Sender<Turn> }
+/// A yielded holder cannot be resumed by a user resume: only the gate's give-back reopens it.
+enum HolderState { Downloading, Yielding, Yielded }
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Class { Recovery, Fresh } // recovery fetches go first
+/// What the gate tells one job. The job acts on the latest value wherever it waits.
+pub(crate) enum Turn { Wait, Go, Yield }
+/// A job's place at the gate, from its request until it is dropped, which leaves the gate
+/// whatever the job held there or waited for.
+pub(crate) struct Seat { gate: Arc<DownloadGate>, id: u64, turn: watch::Receiver<Turn> }
 
-/// One job post-processes at a time.
-pub(crate) struct PostGate(Semaphore);
-/// Free space promised to every job that has not published yet.
-pub(crate) struct SpaceReservations(Mutex<HashMap<JobId, u64>>);
+/// One job post-processes at a time: a `Semaphore` of one permit, in the engine.
+/// Free space promised to every job that has not ended, on the filesystems its demand lands on:
+/// its demand less what it has downloaded and unpacked.
+pub(crate) struct SpaceReservations(Mutex<HashMap<JobId, Promise>>);
 ```
 
-Flow: download done, close connections, release `DownloadGate`, take `PostGate`, post-process. A job that needs recovery volumes waits as `Class::Recovery`; the gate tells the holder to yield (pause, close connections, keep writers), lends the slot, and gives it back. A job with nothing left to fetch skips the download gate. `ensure_room` checks free space minus every reservation.
+Flow: download done, close connections, release `DownloadGate`, take `PostGate`, post-process. A job that needs recovery volumes waits as `Class::Recovery`; the gate tells the holder to yield (it hands out no article, lets the ones in flight finish, closes its connections, keeps its writers, shows `Queued`, and calls `yielded`), lends the slot, and gives it back when the borrower leaves. A holder told to yield while it has no connection (granted while a recovery request waits, or given the slot back and told to yield again before it reopened) yields at once. A job with nothing left to fetch skips the download gate; if settling what an earlier run left asks for an article again, it asks for a fresh turn then. The room check measures each filesystem the job needs against its free space less what the other jobs are promised there, and the check and the new promise are one step under the reservations' lock. A refusal (`SubmitError::DiskFull`) names the job's own need and those promises apart, because the promises change as the other jobs write and end: the server's disk hold waits until the disk has the job's need beside the promises as they stand (`Engine::promised_at`).
 
 Entry criteria ([E-F15](reviews/engine-state.md)): a TLA+ model of the gate, checked with the **statechart** skill, that includes user pause and resume, suspend, cancel and shutdown of both holder and borrower, and the dispatcher's submit, and shows no deadlock, no starvation of a recovery fetch, and no state where a yielded holder and a borrower both hold connections.
 
+**The model checks** ([models/gate](models/gate/README.md), 2026-12-06, TLC 2.19). `DownloadGate.tla` models three jobs that are submitted in any order, with or without anything to fetch, through the caller's pause and resume, suspend, cancel, a failure and the engine's shutdown in every state; a pause reaches a job only in its first download. With one recovery round and one pause a job, 83,480 distinct states at depth 30; with two of each, 641,016 states at depth 45. Under the dispatcher's own rule (`DispatchSpec`: submit only when no job is in its first download and fewer than one waits for the post gate), 54,868 and 441,744 states, and at most one job waits for the post gate. Every invariant holds (`OneJobConnected`: no two jobs hold connections at once; `ConnectedOnlyWithTheSlot`: a yielded holder holds none, whatever the user resumes; the slot is never left with an ended job; one post at a time), there is no deadlock, a recovery request is never starved even when the user never resumes a paused holder, and, when a pause is lifted sooner or later, a yielded holder gets its slot back and every job ends. TLC's first run found a counterexample of 14 steps: a holder given the slot back and told to yield again before it heard of the give-back waited for ever, because only a downloading job listened for a yield. The fix is the "yields at once" rule above: a job reads the latest `Turn` wherever it waits.
+
 Server invariants that change: the restart path may find two `active` rows and resubmits the one with nothing left to fetch first; `ppslots` can be 1 while a job downloads; the live snapshot has a download stage and a post stage at once; the dispatcher may submit the next job while the previous one post-processes.
+
+As built in M13: the dispatcher follows every active row, and submits the head when no active row downloads (each is past its first pass, or in its server step) and fewer than `WAITING_TO_POST` (1) jobs have downloaded and wait for the post gate; a row this process does not follow yet counts as downloading. One waiting job keeps the post gate busy from one post to the next, which is all a second would do: when posts outlast downloads the post gate sets the pace, and each waiting job holds two writer threads, its open partial files and its journal. A job says when its download is over (`Progress::first_pass` false, and `waiting_to_post` while another job holds the post gate), and its follower wakes the dispatcher when either changes. Of two rows in their first pass, which a restart leaves, the rule acts on the one whose job holds the engine's slot. A restart gives the active rows engine jobs in the order of the least left to fetch, and the engine gives its download slot in submit order (each job asks the gate as it is submitted), so the order holds whenever the jobs' tasks first run; a job with nothing left to fetch skips the gate anyway. The engine takes a pause only in a job's first download, so the global pause never holds a recovery fetch. A job reports a speed only while its connections run, so the board's speed, the sum of its jobs', counts only the job that downloads. A job past its download that has not verified yet is `LiveStage::Waiting`, `Queued` in history. A judgement of a job's `ServersFailed` end waits for the question to the servers in flight instead of replacing it, since two jobs can end that way at once.
 
 ### Engine follow-ups independent of the server
 
@@ -2129,6 +2144,8 @@ Entry: M12 numbers show the serial post-processing cost on a queue; the gate's T
 Deliverables: `DownloadGate` with `Yielded`, `PostGate`, `SpaceReservations`, the dispatcher change, the restart order.
 
 Acceptance: two queued posts finish faster than serially, by the bench; no deadlock under the fake recovery-fetch case; a user resume during a yield does not reopen the yielded job's connections; all earlier suites still pass.
+
+Delivered on `web-m13` (2026-12-06): the model and TLC's results in [models/gate](models/gate/README.md); the engine's gates in `crates/fusenet/src/gate.rs`; the dispatcher's overlap and restart order. Two queued posts finish in 110.6 s (108.8 to 111.9) against 129.8 s (127.9 to 130.0) serially, ranges apart ([benchmarks](../benchmarks.md#two-queued-posts-post-processing-overlaps-the-next-download-m13-2026-12-06)). The fake recovery-fetch case and the resume during a yield are `crates/fusenet/tests/overlap.rs` and `crates/fusenet-server/tests/dispatch_overlap.rs`. An independent review then found seven defects, each fixed with a test that failed first: a job waiting for the post gate kept saying it downloaded (now `waiting_to_post`, with at most one such job before the next submit), a speed reported with no connection, a resumed job that asked for an article again with no seat, a disk hold that counted another job's promise in its own need, a judgement that replaced a question in flight, the rule acting on a job waiting for the slot instead of the holder after a restart, and a pause holding a recovery fetch. After them two queued posts finish in 110.3 s (109.1 to 112.1) against 130.0 s serially, and three in 156.3 s, the third downloading while the second post-processes ([benchmarks](../benchmarks.md#two-and-three-queued-posts-after-the-m13-reviews-fixes-2026-12-06)).
 
 ### M14. Imports
 
