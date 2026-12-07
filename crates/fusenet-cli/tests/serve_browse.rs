@@ -13,7 +13,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use support::Scratch;
 use support::json::Json;
@@ -243,9 +242,10 @@ async fn names_that_are_not_utf_8_a_pipe_and_a_file_nobody_may_read_are_listed_w
     );
     let at = root.to_str().unwrap();
 
-    let started = Instant::now();
-    let list = paths(&serve, at, "&show_files=1").await;
-    assert!(started.elapsed() < Duration::from_secs(5));
+    // A listing that opened the pipe would wait for a writer that never comes.
+    let list = tokio::time::timeout(support::PATIENCE, paths(&serve, at, "&show_files=1"))
+        .await
+        .expect("the listing waited on the pipe");
     assert_eq!(
         names(&list),
         ["..", "shut", "bad\u{fffd}.txt", "pipe", "secret"]

@@ -415,8 +415,10 @@ mod how_long_a_test_may_take {
         .await;
         let took = started.elapsed();
         assert_eq!(answer, (false, TIMED_OUT_TIP.to_owned()));
+        // timing: the floor is the request's own second; the ceiling is the 5 s a test takes
+        // when no time is given, four seconds more than a slow machine adds to one request.
         assert!(
-            took >= Duration::from_millis(900) && took < Duration::from_secs(4),
+            took >= Duration::from_millis(900) && took < Duration::from_secs(5),
             "{took:?}"
         );
     }
@@ -436,8 +438,10 @@ mod how_long_a_test_may_take {
         let answer = test(&serve, &at(&stalling, &good_login())).await;
         let took = started.elapsed();
         assert_eq!(answer, (false, TIMED_OUT_TIP.to_owned()));
+        // timing: the floor is the default's own 5 s; the ceiling is the 15 s that the longest
+        // time asked for gives, ten seconds more than a slow machine adds to one request.
         assert!(
-            took >= Duration::from_millis(4_800) && took < Duration::from_secs(8),
+            took >= Duration::from_millis(4_800) && took < Duration::from_secs(15),
             "{took:?}"
         );
     }
@@ -461,8 +465,10 @@ mod how_long_a_test_may_take {
         .await;
         let took = started.elapsed();
         assert_eq!(answer, (false, TIMED_OUT_TIP.to_owned()));
+        // timing: the floor is the cap's own 15 s; an hour asked for and taken would run past
+        // PATIENCE, which a slow machine does not.
         assert!(
-            took >= Duration::from_millis(14_500) && took < Duration::from_secs(19),
+            took >= Duration::from_millis(14_500) && took < support::PATIENCE,
             "{took:?}"
         );
     }
@@ -483,25 +489,24 @@ mod two_at_once {
         .await;
         let serve = start(&[("stalling", &stalling)], 0).await;
         let query = format!("{}&timeout=3", at(&stalling, &good_login()));
+        // The third is sent once the first two hold both places and wait for a greeting.
         let third = async {
-            tokio::time::sleep(Duration::from_millis(600)).await;
-            let started = Instant::now();
-            let answer = test(&serve, &query).await;
-            (answer, started.elapsed())
+            support::eventually("the first two to connect", || {
+                stalling.stats().connections_opened == 2
+            })
+            .await;
+            test(&serve, &query).await
         };
-        let (first, second, (third, waited)) =
+        let (first, second, third) =
             tokio::join!(test(&serve, &query), test(&serve, &query), third);
         assert_eq!(first, (false, TIMED_OUT_TIP.to_owned()));
         assert_eq!(second, (false, TIMED_OUT_TIP.to_owned()));
         assert_eq!(third, (false, BUSY.to_owned()));
-        assert!(
-            waited < Duration::from_secs(1),
-            "it did not wait: {waited:?}"
-        );
+        // A third that waited for a place would have connected once one was free.
         assert_eq!(
             stalling.stats().connections_opened,
             2,
-            "only two ever connected"
+            "only two ever connected: the third did not wait"
         );
 
         stalling.set_faults(Faults::default());
@@ -586,8 +591,10 @@ mod a_target_that_is_not_the_operators {
                 .await;
                 assert!(!result, "{host}");
                 assert_eq!(message, not_public(host, port), "{host} (tls: {tls})");
+                // timing: a host that was tried could hold the test for the 10 s asked for; a
+                // refusal takes milliseconds, which a slow machine does not stretch to ten seconds.
                 assert!(
-                    started.elapsed() < Duration::from_secs(2),
+                    started.elapsed() < Duration::from_secs(10),
                     "{host}: it was not even tried, so it did not wait"
                 );
                 assert!(

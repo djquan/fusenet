@@ -237,6 +237,8 @@ fn a_line_built_to_make_the_matching_blow_up_ends_quickly() {
     let started = std::time::Instant::now();
     let result = parse(line.as_bytes());
     assert!(result.is_err());
+    // timing: a complexity guard; both lines parse in under a millisecond, and a backtracking
+    // match takes far longer than 20 s, so a slow machine is not what fails it.
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",
@@ -245,6 +247,7 @@ fn a_line_built_to_make_the_matching_blow_up_ends_quickly() {
     let line = format!("k = {}\n", "\"a\",".repeat(3000) + "\"");
     let started = std::time::Instant::now();
     assert!(parse(line.as_bytes()).is_err());
+    // timing: as above.
     assert!(
         started.elapsed() < std::time::Duration::from_secs(20),
         "{:?}",

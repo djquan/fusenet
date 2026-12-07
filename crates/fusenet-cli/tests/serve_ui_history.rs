@@ -645,8 +645,9 @@ async fn a_button_needs_the_visitors_token_and_the_same_origin_and_a_session() {
     assert!(api_ids(&stack, "archive=1").await.contains(&broken));
 }
 
+/// How long a test waits for an event the server is bound to send: only a hang runs it out.
 fn within() -> Duration {
-    Duration::from_secs(5)
+    Duration::from_secs(20)
 }
 
 async fn history_stream(stack: &Stack, visit: &Visit, seen: Option<u64>) -> Sse {

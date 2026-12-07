@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fusenet_server::watch;
 use rusqlite::Connection;
 use support::json::Json;
 use support::stack::{Make, Stack};
@@ -92,14 +93,14 @@ async fn jobs(stack: &Stack) -> Vec<String> {
     names
 }
 
-async fn until(what: &str, within: Duration, stack: &Stack, check: impl Fn(&[String]) -> bool) {
+async fn until(what: &str, stack: &Stack, check: impl Fn(&[String]) -> bool) {
     let started = Instant::now();
     loop {
         if check(&jobs(stack).await) {
             return;
         }
         assert!(
-            started.elapsed() < within,
+            started.elapsed() < support::PATIENCE,
             "{what}: {:?}",
             jobs(stack).await
         );
@@ -122,26 +123,31 @@ fn warnings(stack: &Stack) -> Vec<(String, String)> {
 #[tokio::test(flavor = "multi_thread")]
 async fn watched_now_adds_a_file_that_was_just_dropped_in_a_few_seconds_and_answers_at_once() {
     let (stack, watch, _folder) = start("watched-now-drop", true).await;
-    // The server has made its first look at the empty folder. The file comes after it, so that
-    // only a look asked for finds it in the next few seconds.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    let written = Instant::now();
     std::fs::write(watch.join("Dropped.Now.nzb"), stack.nzb.as_bytes()).unwrap();
 
     let asked = Instant::now();
     status_true(&stack.call("mode=watched_now").await);
+    // timing: an answer that waited for the looks would take their 1 s settle; this one is a
+    // request's milliseconds.
     assert!(
-        asked.elapsed() < Duration::from_millis(900),
+        asked.elapsed() < watch::SETTLE,
         "the answer waited for the look: {:?}",
         asked.elapsed()
     );
-    until(
-        "the file becomes a job",
-        Duration::from_secs(4),
-        &stack,
-        |jobs| jobs.iter().any(|name| name == "Dropped.Now"),
-    )
+    until("the file becomes a job", &stack, |jobs| {
+        jobs.iter().any(|name| name == "Dropped.Now")
+    })
     .await;
-    until("the file is moved", Duration::from_secs(4), &stack, |_| {
+    // timing: the server's own 5 s polls cannot take a file sooner than 5 s after it is written
+    // (one poll sees it, and the next takes it if it is unchanged); the looks asked for take it
+    // a second after the call.
+    assert!(
+        written.elapsed() < watch::POLL,
+        "the file was taken by a poll, not by the look asked for: {:?}",
+        written.elapsed()
+    );
+    until("the file is moved", &stack, |_| {
         !watch.join("Dropped.Now.nzb").exists()
     })
     .await;
@@ -188,12 +194,9 @@ async fn watched_now_does_not_make_a_job_of_a_file_that_is_still_being_written()
     );
 
     status_true(&stack.call("mode=watched_now").await);
-    until(
-        "the whole file becomes a job",
-        Duration::from_secs(5),
-        &stack,
-        |jobs| jobs.iter().any(|name| name == "Growing"),
-    )
+    until("the whole file becomes a job", &stack, |jobs| {
+        jobs.iter().any(|name| name == "Growing")
+    })
     .await;
     assert!(warnings(&stack).is_empty(), "{:?}", warnings(&stack));
 }
