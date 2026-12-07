@@ -19,7 +19,7 @@
 //! The arithmetic runs on the fastest GF(2^16) kernel this machine has (`benches/gf.rs` times
 //! each one alone). Repair runs on a thread of its own pool, as the engine runs it on its
 //! post-processing pool; the pool has a thread per logical CPU, or `RAYON_NUM_THREADS` (the
-//! engine has one per physical core: 12 on fw13). Run it again with `RAYON_NUM_THREADS=1` for the
+//! engine has one per physical core: 12 on the benchmark machine). Run it again with `RAYON_NUM_THREADS=1` for the
 //! single-core figure.
 //! `par2_repair_time.py` times `par2 repair` on the same shape, and `par2_turbo_compare.py`
 //! compares a whole verify and repair with par2cmdline-turbo on a 10 GiB set.
