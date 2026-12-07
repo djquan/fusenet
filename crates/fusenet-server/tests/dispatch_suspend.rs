@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use dispatch_kit::*;
-use fusenet::Tuning;
 use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::dispatch::Preemption;
 use fusenet_server::domain::{LiveStage, NzoId, Outcome, Phase, Priority};
@@ -424,8 +423,9 @@ fn repair_rig_setup(timing: Timing) -> Setup {
         files,
         part_size: 10_000,
     };
-    let mut tuning = Tuning::quick();
-    tuning.read_idle_timeout = Duration::from_secs(30);
+    // The recovery volumes are held for as long as a test needs: with the quick tuning's 4 s stall
+    // limit, a job starved of bytes for that long failed out of its recovery fetch.
+    let tuning = patient();
     Setup {
         faults: Faults {
             hold: recovery_articles(&source),

@@ -8,12 +8,10 @@
 use crate::dispatch_kit;
 
 use std::collections::HashSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
 use dispatch_kit::*;
-use fusenet::Tuning;
 use fusenet_server::dispatch::Timing;
 use fusenet_server::domain::{Hold, JobRow, LiveStage, Phase, PostStep, QueueState, ScriptName};
 use fusenet_testserver::{ArticleSource, Faults};
@@ -99,16 +97,6 @@ fn faults(source: &ArticleSource, hold: bool, pace: Option<u64>) -> Faults {
         slow_bytes_per_sec: pace,
         ..Faults::default()
     }
-}
-
-/// The quick tuning, but patient enough for a held article: its read timeout is what a hold must
-/// stay under.
-fn patient() -> Tuning {
-    let mut tuning = Tuning::quick();
-    tuning.read_idle_timeout = Duration::from_secs(30);
-    tuning.article_deadline_floor = Duration::from_secs(60);
-    tuning.stall_limit = Duration::from_secs(60);
-    tuning
 }
 
 /// The payload of the post is in job `n`'s folder, byte for byte.
@@ -201,15 +189,14 @@ async fn a_job_downloads_while_the_last_runs_its_script() {
     let dir = rig.scripts_dir();
     rig.set_scripts(Some(dir.clone()), Duration::from_secs(60));
     let go = rig.places.path().join("go");
-    std::fs::write(
-        dir.join("post.sh"),
-        format!(
+    crate::common::write_executable(
+        &dir.join("post.sh"),
+        &format!(
             "#!/bin/sh\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
             go.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(dir.join("post.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        0o755,
+    );
     let first = rig
         .add_with(1, 0, |job| job.script = ScriptName::new("post.sh"))
         .await;
