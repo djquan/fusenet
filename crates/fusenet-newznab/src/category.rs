@@ -1,8 +1,8 @@
 //! The standard Newznab category tree.
 //!
-//! These are the numbers every client hardcodes (Prowlarr's `NewznabStandardCategory`). A
-//! sub-category's name carries its parent's, as Prowlarr writes it (`TV/HD`). A site's own
-//! categories are numbered from [`CUSTOM_CATEGORY_START`] and are not in the tree.
+//! These are the numbers of the Newznab specification's category list, which every client
+//! hardcodes. A sub-category's name carries its parent's (`TV/HD`). A site's own categories are
+//! numbered from [`CUSTOM_CATEGORY_START`] and are not in the tree.
 
 /// A top-level category and its sub-categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

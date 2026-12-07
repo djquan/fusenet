@@ -299,7 +299,15 @@ file looks like.
   definitions reach the internet. The tests change a copy of its database where they need one (`UPDATE Indexers SET
   Implementation = 'Cardigann'`), which says so in the test.
 - SABnzbd is GPL-2.0-or-later and Prowlarr is GPL-3.0. The files are recorded program output used as test data, the way
-  `fixtures/sabnzbd-api/` is. Keep this directory out of release artifacts.
+  `fixtures/sabnzbd-api/` is. They are outside every crate and outside the Docker image, so no binary or image of fusenet
+  contains them.
+
+## App fixtures
+
+`fixtures/apps/` holds the `system-status`, `downloadclient-schema` and `indexer-schema` JSON that a real Sonarr, Radarr
+and Lidarr answered (the rows above give the image and the commands). Those programs are GPL-3.0. The files are recorded
+program output used as test data: field names, defaults and status strings that `fusenet serve` must match. They are
+outside every crate and outside the Docker image, so no binary or image of fusenet contains them.
 
 ## RAR fixtures
 

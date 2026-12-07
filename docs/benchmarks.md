@@ -4,7 +4,7 @@ What fusenet costs and how fast it is, measured with one command on one machine.
 
 **Read this first.** Every whole-job number here was taken over loopback against `fusenet-testserver` on the same machine. Loopback has no latency, no loss, no rate limit and no provider quirks, and the server competes with the downloader for the same cores. These numbers rank the downloaders' own costs (decode, verify, repair, unpack, memory). They say nothing about how any of them behaves on a real, lossy, rate-limited link. The pipelining section simulates a round trip but not loss.
 
-The tables in this document are the record. The raw result files and logs it cites under `~/fusenet-bench/`, and the performance pass's `decisions.tsv`, stay on the benchmark machine, fw13. They are not in the repository.
+The tables in this document are the record. The raw result files and logs it cites under `~/fusenet-bench/`, and the performance pass's `decisions.tsv`, stay on the benchmark machine. They are not in the repository.
 
 ## Running the suite
 
@@ -22,7 +22,7 @@ powerprofilesctl launch -p performance -r fusenet-bench -- python3 -I bench/run.
 
 Run it from the repository root on an otherwise idle machine, on a power supply that covers the CPU's sustained draw. On a laptop that means a charger at least as strong as the CPU's sustained package power: the first baseline run here was on a 27 W charger, drained the battery, and lost half its comparison when the desktop switched to power-saver; the comparison was run again on a 60 W charger. The suite records the clock state at every section and stops a section whose boost, platform profile or highest frequency changes, so a run at mixed clock speeds fails instead of being reported.
 
-On fw13 the run after the performance pass, with `--base-rev`, took 104 minutes: criterion 10, pipeline 4, cpu 29, memory 5, posts 4 (they were rebuilt; 3 seconds when they are up to date), and the comparison 45 with fusenet, fusenet-base, SABnzbd and NZBGet 26.3 on all four posts, plus waits of up to three minutes for the load to settle. Without `--base-rev` the cpu section takes about 15 minutes and the comparison 38, about 75 minutes in all.
+On the benchmark machine the run after the performance pass, with `--base-rev`, took 104 minutes: criterion 10, pipeline 4, cpu 29, memory 5, posts 4 (they were rebuilt; 3 seconds when they are up to date), and the comparison 45 with fusenet, fusenet-base, SABnzbd and NZBGet 26.3 on all four posts, plus waits of up to three minutes for the load to settle. Without `--base-rev` the cpu section takes about 15 minutes and the comparison 38, about 75 minutes in all.
 
 Large files go under `~/fusenet-bench/` (`data/` for the posts, `scratch/` for the runs, `results/` for the JSON), never into the repository. Put them on a disk, not on a RAM-backed `/tmp`: the comparison writes 50 GB per run.
 
@@ -92,7 +92,7 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 
 ## Two and three queued posts after the M13 review's fixes (2026-12-06)
 
-`suite --only overlap --base-rev 8c7781a`, then `suite --only overlap --overlap-jobs 3 --base-rev 49cae86`, on `web-m13` at `57c28dc` (the harness's `--overlap-jobs` uncommitted then, which is in no binary). `8c7781a` is main before M13, which runs the jobs one after another; `49cae86` is `web-m13` before the review's fixes. Full results: `~/fusenet-bench/results/m13-review-overlap2.json` and `m13-review-overlap3.json` on fw13, with their `.log` files and `m13-review-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
+`suite --only overlap --base-rev 8c7781a`, then `suite --only overlap --overlap-jobs 3 --base-rev 49cae86`, on `web-m13` at `57c28dc` (the harness's `--overlap-jobs` uncommitted then, which is in no binary). `8c7781a` is main before M13, which runs the jobs one after another; `49cae86` is `web-m13` before the review's fixes. Raw results, kept outside the repository: `m13-review-overlap2.json` and `m13-review-overlap3.json`, with their `.log` files and `m13-review-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
 
 The scenario is the one below: the missing post queued two or three times at once through `addlocalfile`, each of 20 sessions paced to 25 MB/s, one warmup round a side, then 5 interleaved rounds that rotate which build goes first. Every job's output checked by SHA-256 in all 24 runs.
 
@@ -112,7 +112,7 @@ The scenario is the one below: the missing post queued two or three times at onc
 
 ## Two queued posts: post-processing overlaps the next download (M13, 2026-12-06)
 
-`suite --only posts overlap --base-rev 8c7781a` on `web-m13` at `330fae6` (the bench harness's overlap section uncommitted then, which is in no binary), against `fusenet-serve-base` built from main at `8c7781a`. Full results: `~/fusenet-bench/results/m13-overlap.json` on fw13, with `m13-overlap.log` and `m13-overlap-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
+`suite --only posts overlap --base-rev 8c7781a` on `web-m13` at `330fae6` (the bench harness's overlap section uncommitted then, which is in no binary), against `fusenet-serve-base` built from main at `8c7781a`. Raw results, kept outside the repository: `m13-overlap.json`, with `m13-overlap.log` and `m13-overlap-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
 
 The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone) queued twice at once through `addlocalfile`, each of 20 sessions paced to 25 MB/s, one warmup round a side, then 5 interleaved rounds that rotate which build goes first. Both jobs' output checked by SHA-256 in all 12 runs.
 
@@ -131,7 +131,7 @@ The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone)
 
 ## fusenet serve against the plan's budgets, after the operator's two calls (M12, 2026-12-06)
 
-`suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `aa8ce1d`, with NZBGet 26.3 (`FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` as in [What it needs](#what-it-needs)). Full results: `~/fusenet-bench/results/m12-final3.json` on fw13, with `m12-final3.log`, `m12-final3.report.md` and `m12-final3-conditions.log` (drive temperature, battery and load every 30 s). Every number is measured unless it says inferred.
+`suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `aa8ce1d`, with NZBGet 26.3 (`FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` as in [What it needs](#what-it-needs)). Raw results, kept outside the repository: `m12-final3.json`, with `m12-final3.log`, `m12-final3.report.md` and `m12-final3-conditions.log` (drive temperature, battery and load every 30 s). Every number is measured unless it says inferred.
 
 What changed since the run of 2026-12-05 below, each on this branch:
 
@@ -219,7 +219,7 @@ Times are seconds, median and range of 5 runs; all 120 measured runs and 24 warm
 The run before the operator's two calls, kept for its history; the one above replaces its numbers.
 
 
-`suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `2e4f3b7`, the budgets of [the web server plan](web-server/plan.md#performance-and-footprint-budgets). `fusenet-base` and `fusenet-serve-base` are `49421bb`, main before this work, interleaved with the current build. Full results: `~/fusenet-bench/results/m12-final.json` on fw13, with `m12-final.log`, `m12-final.report.md` (what `report` prints) and `m12-final-conditions.log` (drive temperature, battery and load every 30 s) beside it. Every number below is measured unless it says inferred.
+`suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `2e4f3b7`, the budgets of [the web server plan](web-server/plan.md#performance-and-footprint-budgets). `fusenet-base` and `fusenet-serve-base` are `49421bb`, main before this work, interleaved with the current build. Raw results, kept outside the repository: `m12-final.json`, with `m12-final.log`, `m12-final.report.md` (what `report` prints) and `m12-final-conditions.log` (drive temperature, battery and load every 30 s) beside it. Every number below is measured unless it says inferred.
 
 **Conditions.** Every section under `powerprofilesctl launch -p performance` (governor performance, EPP performance, platform profile performance, boost on, 5.16 GHz highest); the clocks held in every section. On AC: the USB-C port reports 20 V at 3 A, but the battery moved between 49 and 60 % while discharging, charging and holding, so under load the charger did not cover the draw. Each section started at a one-minute load under 1.0. Rust 1.100.1, SABnzbd 4.5.4, NZBGet 26.3, rar and unrar 7.20, par2cmdline-turbo 1.5.0, as in the baseline. Two things differ from the baseline run and show in every downloader's numbers: the SSD ran at 52 to 88 °C (88 during the 50 GB post), and the CLI's clean post took 7.8 s, not 3.0 s, most of it unpacking after the download (3.4 s, against 0.5 s). The cause of the slower disk is not measured; the drive's temperature is the suspect (inferred). Every comparison below is between runs interleaved in this session, so all sides saw the same disk.
 
@@ -299,7 +299,7 @@ G7: `fusenet serve` driven through its SABnzbd API beats SABnzbd and NZBGet on w
 
 ### What limits each miss
 
-- **Wall time: the disk, through the `Moving` fsync.** fusenet serve says Completed only once every published file is on the disk (HP2); the CLI, SABnzbd and NZBGet return with the output still in the page cache. The plan assumed that fsync finds "pages that are mostly written back already". On fw13 (91 GiB of RAM, so the kernel starts writing back only at 9 GiB dirty) it found nearly all of 9.3 GiB dirty: Moving took 4.3 to 6.1 s on the clean post before this work. Engine write-back (below) moved that work under the unpack, and the clean post's job dropped from 11.9 to 9.6 s (ranges apart), but the disk still has to write the 9.3 GiB: the unpack now takes 4.9 to 6.3 s where the CLI's takes 2.6 to 3.1 s. On the missing post the repair rewrites the volumes first, and the unpack writes the output at about 1.1 GB/s (9.3 GiB in 8.4 to 9.1 s), so the job is no faster: write-back moved the time from Moving into Unpack. A diagnostic serve run wrote 15.5 GB to the disk for the clean post (`/proc/diskstats`): the output plus RAR volumes the kernel wrote back because they passed its threshold, although they are deleted after the unpack. The large post (no archive) gets no write-back, since the writer cannot tell final files from volumes when names are obfuscated; Moving takes about 3 s there. Up to 0.25 s of each serve run is the history poll, as for SABnzbd and NZBGet.
+- **Wall time: the disk, through the `Moving` fsync.** fusenet serve says Completed only once every published file is on the disk (HP2); the CLI, SABnzbd and NZBGet return with the output still in the page cache. The plan assumed that fsync finds "pages that are mostly written back already". On the benchmark machine (91 GiB of RAM, so the kernel starts writing back only at 9 GiB dirty) it found nearly all of 9.3 GiB dirty: Moving took 4.3 to 6.1 s on the clean post before this work. Engine write-back (below) moved that work under the unpack, and the clean post's job dropped from 11.9 to 9.6 s (ranges apart), but the disk still has to write the 9.3 GiB: the unpack now takes 4.9 to 6.3 s where the CLI's takes 2.6 to 3.1 s. On the missing post the repair rewrites the volumes first, and the unpack writes the output at about 1.1 GB/s (9.3 GiB in 8.4 to 9.1 s), so the job is no faster: write-back moved the time from Moving into Unpack. A diagnostic serve run wrote 15.5 GB to the disk for the clean post (`/proc/diskstats`): the output plus RAR volumes the kernel wrote back because they passed its threshold, although they are deleted after the unpack. The large post (no archive) gets no write-back, since the writer cannot tell final files from volumes when names are obfuscated; Moving takes about 3 s there. Up to 0.25 s of each serve run is the history poll, as for SABnzbd and NZBGet.
 - **CPU, 3 to 4 % on three posts.** The server's own work during a job: the follower's progress commits, the store's fsyncs and four history polls a second. Not profiled (inferred); on clean and large the ranges overlap the CLI's.
 - **Peak RSS: the server's fixed cost.** An idle server holds 15.7 MB, most of it the binary's code pages, file-backed (`smaps` before LTO: 10.4 MB of 15.4 MB of `.text` resident at 16.8 MB in all; LTO took 2.5 MB of that off), and the rest SQLite, the HTTP stack and the runtime; heaptrack on a 10 GB download put the server's peak heap only 1.1 MB above the CLI's. NZBGet's whole process is 19 to 26 MB on these posts, so the server cannot beat it on clean, compressed or large while it carries a web server, a store and an indexer client. On large, +14.2 MB over the CLI misses the +10 MB budget; it is not attributed further.
 - **1,000 waiting jobs, +8.3 MB.** All anonymous memory; heaptrack puts the live heap at about 4 MB at that point, and the rest is glibc keeping freed memory resident across its arenas. Two copies of the 1,000 rows are live (the dispatcher's and the live-stream hub's). With `arena_max=1` the same build measured +4.3 MB (pass), and with fixed `mmap_threshold` and `trim_threshold` +6.2 MB. Neither can be set from the program without `unsafe` (`mallopt`), and a packaging environment variable or another allocator is the operator's call.
@@ -332,9 +332,9 @@ Sonarr's poll with the same 1,000 waiting jobs and 10,000 history rows in each, 
 
 fusenet serve meets its p99 budget, but at the median it is no faster than SABnzbd on either request and its CPU per poll is a little higher (ranges apart): about 13 ms of CPU a poll, most of it the 384 KB queue answer (inferred; not profiled). NZBGet's `history` returns all 10,000 rows, 12.7 MB, on every poll.
 
-## Baseline: fw13, after the performance pass (a8c3214, 2026-12-04)
+## Baseline: after the performance pass (a8c3214, 2026-12-04)
 
-`suite --base-rev 51d36e7` on `perf-pass` at `a8c3214`, the head the [performance pass](#the-performance-pass-2026-12-03-to-12-04) measured. `fusenet-base` is `51d36e7`, main before the pass, whose crates are those of the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03); it runs interleaved with `fusenet` in the cpu and compare sections. Full results: `~/fusenet-bench/results/perf-pass-final.json` on fw13, with `perf-pass-final.log` beside it. They are not in the repository, so the tables below are the record. `python3 -I bench/run.py report` on that file prints every table below.
+`suite --base-rev 51d36e7` on `perf-pass` at `a8c3214`, the head the [performance pass](#the-performance-pass-2026-12-03-to-12-04) measured. `fusenet-base` is `51d36e7`, main before the pass, whose crates are those of the [10c58bd baseline](#history-main-at-10c58bd-2026-12-03); it runs interleaved with `fusenet` in the cpu and compare sections. Raw results, kept outside the repository: `perf-pass-final.json`, with `perf-pass-final.log` beside it. They are not in the repository, so the tables below are the record. `python3 -I bench/run.py report` on that file prints every table below.
 
 One run makes it up, every section on a 60 W charger. The battery fell from 60% before the criterion section to 56% before the comparison, so under load the charger did not quite cover the draw; the recorded clock state held in every section. fusenet's peak RSS is read through GNU time (exact), on both builds.
 
@@ -360,7 +360,7 @@ Every section started at a one-minute load under 1.0, after the suite waited for
 
 Re-judged against this run. Where the suite does not measure a target, the row says so; the M4 Max judgement stays in the history.
 
-| Target | Measured on fw13 | Verdict |
+| Target | Measured here | Verdict |
 |---|---|---|
 | Saturate 1 Gbps (about 115 MB/s) with less than one core for network and decode | 0.078 to 0.081 cores (medians at 1, 20 and 50 connections) at 111.5 MB/s decoded; 0.697 to 0.730 CPU s per GB; 5 runs each, range 0.691 to 0.752. `fusenet-base`, interleaved: 0.109 to 0.116 cores | Met, by a factor of twelve. See [CPU at line rate](#cpu-at-line-rate). |
 | yEnc SIMD decode within 25% of rapidyenc | AVX-512 decode with CRC: 14.8 GB/s on one 700 KB article (criterion), twice the AVX2 kernel's 7.45 GB/s. rapidyenc is not in the suite | Not re-judged. fusenet now decodes with AVX-512 on this CPU, as SABnzbd's SABCTools does. |
@@ -536,9 +536,9 @@ The target holds with room to spare: the level is close to flat from the 5 GB po
 
 ## The performance pass (2026-12-03 to 12-04)
 
-The goal was fusenet better than SABnzbd 4.5.4 and NZBGet 26.3 in every speed and resource metric of the comparison on fw13: wall time, CPU and peak memory on all four posts, with ranges apart. At the [10c58bd baseline](#history-fw13-main-at-10c58bd-2026-12-03) seven of the twelve cells failed: clean CPU and memory; missing wall time, CPU and memory; compressed memory; and large memory. The [final run](#against-the-goal) meets all twelve.
+The goal was fusenet better than SABnzbd 4.5.4 and NZBGet 26.3 in every speed and resource metric of the comparison on the benchmark machine: wall time, CPU and peak memory on all four posts, with ranges apart. At the [10c58bd baseline](#history-main-at-10c58bd-2026-12-03) seven of the twelve cells failed: clean CPU and memory; missing wall time, CPU and memory; compressed memory; and large memory. The [final run](#against-the-goal) meets all twelve.
 
-Workers took one area each (repair, hashing, verify, copies, memory, then margins), each on its own branch, merged into `perf-pass`. `git log --first-parent 51d36e7..a8c3214` lists the merges, and each perf commit's body gives its measurement. Every attempt, kept or reverted, is a row of `~/fusenet-bench/perf-pass/decisions.tsv` on fw13, with the A/B result files beside it. Neither is in the repository. Those A/B runs interleaved the branch with `51d36e7` or with the branch's base, usually 5 rounds, on a machine the workers shared at loads of 2 to 38. CPU and peak memory hold up under that load; wall times spread, so the per-change wall times below are weaker evidence than the final run.
+Workers took one area each (repair, hashing, verify, copies, memory, then margins), each on its own branch, merged into `perf-pass`. `git log --first-parent 51d36e7..a8c3214` lists the merges, and each perf commit's body gives its measurement. Every attempt, kept or reverted, is a row of the pass's `decisions.tsv`, with the A/B result files beside it. Both are kept outside the repository. Those A/B runs interleaved the branch with `51d36e7` or with the branch's base, usually 5 rounds, on a machine the workers shared at loads of 2 to 38. CPU and peak memory hold up under that load; wall times spread, so the per-change wall times below are weaker evidence than the final run.
 
 ### Repair: GFNI, many sources at once, a 6 MiB working set
 
@@ -582,7 +582,7 @@ The final run's verify stage on the missing post is 0.10 s, against 1.74 s for `
 
 ### Threads and RAR5 batches
 
-- `5a0086a` runs the async runtime on at most four threads, not one per hardware thread (24 on fw13). Each idle thread had a stack and, once it allocated, a glibc arena. Clean peak RSS 18.1 MB (17.9 to 18.6) against 18.9 MB (18.0 to 19.1), compressed 49.7 MB against 50.1 MB, CPU and wall within noise; 5 interleaved single runs.
+- `5a0086a` runs the async runtime on at most four threads, not one per hardware thread (24 on the benchmark machine). Each idle thread had a stack and, once it allocated, a glibc arena. Clean peak RSS 18.1 MB (17.9 to 18.6) against 18.9 MB (18.0 to 19.1), compressed 49.7 MB against 50.1 MB, CPU and wall within noise; 5 interleaved single runs.
 - `b3a236a` halves the RAR5 symbol batches. A batch held up to 8,192 commands and 32 KiB of literals, about 226 KiB, and a decoder keeps about seven. Compressed peak RSS 49.3 MB (49.1 to 49.9) against 50.0 MB (49.7 to 50.3).
 
 These two, with the MD5 transpose and the 8 KiB lane reads, made the margins merge. Against `00826b8`, 5 rounds at load about 2: clean CPU 12.95 s (12.77 to 13.24) against 14.41 s (14.03 to 14.53), clean peak RSS 17.9 MB against 18.6 MB, compressed 48.7 MB against 50.1 MB.
@@ -591,7 +591,7 @@ These two, with the MD5 transpose and the 8 KiB lane reads, made the margins mer
 
 Branch `perf-small-repair` on `2db14ef`, after the criterion table above showed a 13-slice repair 47% slower than at 10c58bd. The repair bench now times three shapes on the same 256 MiB, and calls repair on a thread of its own pool, as the engine does (`9197efa`).
 
-**The regression was mostly the bench.** It called repair from the main thread beside the global pool's 24 threads: 25 threads on 24 CPUs, so each serial step of a repair (opening, reading, writing) ran while idle workers spun on its CPU. The pass's repair runs about 1,200 rounds of the pool for this repair (24 passes, 44 solve stripes each), where 10c58bd's ran about 20, so it lost most. 13 of 256 slices, 3 interleaved runs: `2db14ef` 86.2 ms called from outside a pool and 53.0 ms inside a pool of 12 threads (the engine's on fw13); 10c58bd 55.9 ms outside and 58.5 ms inside a pool of 24 (its engine's then).
+**The regression was mostly the bench.** It called repair from the main thread beside the global pool's 24 threads: 25 threads on 24 CPUs, so each serial step of a repair (opening, reading, writing) ran while idle workers spun on its CPU. The pass's repair runs about 1,200 rounds of the pool for this repair (24 passes, 44 solve stripes each), where 10c58bd's ran about 20, so it lost most. 13 of 256 slices, 3 interleaved runs: `2db14ef` 86.2 ms called from outside a pool and 53.0 ms inside a pool of 12 threads (the engine's on the benchmark machine); 10c58bd 55.9 ms outside and 58.5 ms inside a pool of 24 (its engine's then).
 
 Phase timers then found three limits in small repairs, each fixed in its own commit:
 
@@ -633,13 +633,13 @@ Independent reviews of the streaming change, and the kill tests under load, foun
 - **A timer spin during a disk stall** (`dc62b5b`). The fix that stops time spent waiting for the writer from counting against an article's deadline (`17a9c33`) re-armed the deadline timer just ahead of the current time, so it fired over and over until the wait ended: 69 wake-ups for a one-second wait that began 20 ms before the deadline, now 6.
 - Smaller ones: a tiny article whose last read also held the next answer failed as too long (`b805229`), and two test rigs raced the pool's hashing (`222d0d5`, `1c8d067`).
 
-## History: fw13, main at 10c58bd, 2026-12-03
+## History: main at 10c58bd, 2026-12-03
 
-The baseline before the performance pass, kept as its tables. Results: `~/fusenet-bench/results/baseline-10c58bd.json` on fw13, not in the repository. The criterion, pipeline, cpu and memory sections ran on a 27 W charger with the battery discharging (recorded as `760d5c1`); the comparison ran again on a 60 W charger (recorded as `306b5a2`). Both differ from `10c58bd` only in `bench/run.py`. fusenet's peak RSS here was read through the harness's own `wait4`, which reports at least the harness's peak, so it is an upper bound: most runs of the cpu section read 36.5 MB, and the large post's 114 MB was the harness, where fusenet itself peaked at 38 to 58 MB.
+The baseline before the performance pass, kept as its tables. Raw results (`baseline-10c58bd.json`) are kept outside the repository. The criterion, pipeline, cpu and memory sections ran on a 27 W charger with the battery discharging (recorded as `760d5c1`); the comparison ran again on a 60 W charger (recorded as `306b5a2`). Both differ from `10c58bd` only in `bench/run.py`. fusenet's peak RSS here was read through the harness's own `wait4`, which reports at least the harness's peak, so it is an upper bound: most runs of the cpu section read 36.5 MB, and the large post's 114 MB was the harness, where fusenet itself peaked at 38 to 58 MB.
 
 ### 10c58bd: Performance targets
 
-| Target | Measured on fw13 | Verdict |
+| Target | Measured here | Verdict |
 |---|---|---|
 | Saturate 1 Gbps (about 115 MB/s) with less than one core for network and decode | 0.098 to 0.101 cores (medians at 1, 20 and 50 connections) at 111.5 MB/s decoded; 0.878 to 0.910 CPU s per GB; 5 runs each, range 0.871 to 0.931 | Met, by a factor of ten. |
 | yEnc SIMD decode within 25% of rapidyenc | AVX2 decode with CRC: 6.49 GB/s on one 700 KB article (criterion). rapidyenc is not in the suite | Not re-judged. fusenet had no AVX-512 decoder; SABnzbd's SABCTools uses AVX512VL+VBMI2 on this CPU. |
@@ -772,7 +772,7 @@ One criterion run of each; load 0.83 at the start, 2.24 at the end.
 
 ## History: Apple M4 Max, 2026-12-01 to 2026-12-02
 
-The sections below are the measurements this document held before the fw13 baseline, kept as they were measured. They were taken on a shared Apple M4 Max with the harness as it was before `760d5c1`, which had separate `pipeline`, `cpu`, `build` and `compare` commands (the commands quoted below are those; `git show 10c58bd:bench/run.py` has that harness). Their links point within this history. Their numbers do not compare directly with the fw13 runs: different CPU, OS and SABnzbd (5.1.3 there, 4.5.4 on fw13).
+The sections below are the measurements this document held before the 10c58bd baseline, kept as they were measured. They were taken on a shared Apple M4 Max with the harness as it was before `760d5c1`, which had separate `pipeline`, `cpu`, `build` and `compare` commands (the commands quoted below are those; `git show 10c58bd:bench/run.py` has that harness). Their links point within this history. Their numbers do not compare directly with the runs on the benchmark machine: different CPU, OS and SABnzbd (5.1.3 there, 4.5.4 on the benchmark machine).
 
 ### M4 Max: Machine and versions
 

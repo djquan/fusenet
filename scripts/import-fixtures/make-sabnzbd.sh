@@ -5,7 +5,8 @@
 #
 #   scripts/import-fixtures/make-sabnzbd.sh fixtures/import/sabnzbd/sabnzbd.ini
 #
-# One thing is not SABnzbd's own work. SABnzbd 4.5.4 writes every password in the clear, though it
+# Two things are not SABnzbd's own work. SABnzbd writes the machine's host name into `host_whitelist`,
+# so the script rewrites it to `box1`, the name the other SABnzbd fixtures use. SABnzbd 4.5.4 writes every password in the clear, though it
 # still reads the `!!!encoded!!!` form that older versions wrote, so the three passwords below are
 # written the old way with SABnzbd's own `sabnzbd.config.encode_password`, as an older SABnzbd's
 # file would have them. Needs /usr/bin/python3 with SABnzbd's modules (`python3-cherrypy3` and the
@@ -78,6 +79,7 @@ curl -s -m 5 "http://127.0.0.1:$port/api?mode=shutdown&apikey=$key" > /dev/null 
 wait "$sab" 2> /dev/null || true
 
 /usr/bin/python3 - "$work/sabnzbd.ini" << 'PY'
+import re
 import sys
 sys.path.insert(0, "/usr/share/sabnzbdplus")
 from sabnzbd.config import encode_password
@@ -91,6 +93,7 @@ for plain in ["ui pass#1", "p@ss\"w;ord,#x\\!'q", "café pw#1"]:
             break
     else:
         sys.exit("no password line for " + repr(plain))
+text = re.sub(r"^host_whitelist = .*$", "host_whitelist = box1,", text, count=1, flags=re.M)
 open(path, "w", encoding="utf-8").write(text)
 PY
 cp "$work/sabnzbd.ini" "$out"

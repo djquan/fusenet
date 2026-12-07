@@ -44,7 +44,7 @@ Severity counts: 3 BLOCKER, 21 MAJOR, 15 MINOR.
 - **Section.** HP12, lines 927 and 928.
 - **Evidence.** The plan names link-local, multicast, unspecified, loopback, RFC 1918 and ULA. It omits these:
   - `0.0.0.0/8`. On Linux, connecting to `0.0.0.1` or `0.0.0.0` reaches the host itself.
-  - `100.64.0.0/10`, CGNAT. This is Tailscale's tailnet range, and the operator runs Tailscale. With the NZB key, `addurl` could reach every tailnet host.
+  - `100.64.0.0/10`, CGNAT. This is Tailscale's tailnet range, and operators commonly run Tailscale. With the NZB key, `addurl` could reach every tailnet host.
   - `198.18.0.0/15`, `192.0.0.0/24`, `240.0.0.0/4` and `255.255.255.255`.
   - IPv4-mapped (`::ffff:0:0/96`) and IPv4-compatible IPv6, NAT64 `64:ff9b::/96`, 6to4 `2002::/16` (embeds v4), Teredo `2001::/32`, and the deprecated site-local `fec0::/10`.
 

@@ -40,6 +40,8 @@ flowchart LR
 
 `sabnzbd.ini` is read by `configobj`, which matches each line with regular expressions, and what a line means is whatever those expressions do: `a#b` is `a` and a comment, `a,` is a list of one, `[[x]` is an error. `configobj.rs` matches the same expressions by hand, with the same order of preference and backtracking, and a step budget. The tests run it and `configobj` 5.0.9 over the same files and compare: 27 hand-written files and 3,200 made-up ones (`fixtures/import/configobj/`, made by `scripts/import-fixtures/configobj-oracle.py`, which also checks them again).
 
+The grammar is `configobj`'s (BSD-3-Clause, by Michael Foord and Nicola Larosa; its license is `LICENSE-configobj` and is in `THIRD-PARTY-NOTICES`), and the doc comments in `configobj.rs` quote its regular expressions. No `configobj` code was copied: `configobj` is Python, and the reader is Rust that was written to match what `configobj` does, then held to it by the oracle above. It does not use `configobj`'s source at run time either.
+
 ## Tests
 
 - `src/configobj/tests.rs` holds the differential tests above, and the limits: a file over 8 MiB, a line over 16 KiB, sections nested too deep, too many keys, a list over 300 members, and a line built to make the matching exponential.

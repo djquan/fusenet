@@ -88,6 +88,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | The crash points | `cargo test -p fusenet --features crash-points --test crash` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 | The check for timed assertions in tests | `scripts/check-test-timing.sh` |
+| Rewrite `THIRD-PARTY-NOTICES` after `Cargo.lock` changes (the clippy job fails when it is stale) | `python3 -I scripts/third-party-notices.py` |
 
 The browser tests of the UI drive Chrome from Node 22 (`crates/fusenet-cli/tests/browser/drive.mjs`, no npm packages). On a machine with neither they say SKIP and pass; `FUSENET_REQUIRE_BROWSER=1` makes that a failure, and CI and `scripts/ci-local/run.sh` set it. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
 

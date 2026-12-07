@@ -1,3 +1,8 @@
+# Private files stay out of the repository; fixtures below are re-included byte for byte.
+/.audit/
+/secrets.toml
+*.db
+
 # Fixtures are checked in byte for byte, even where a global ignore covers *.rar or *.gz. The
 # patterns below still apply inside fixtures/, because the last matching line wins.
 !/fixtures/**
