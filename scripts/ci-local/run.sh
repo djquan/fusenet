@@ -33,6 +33,7 @@ job_clippy() {
     cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
     cargo clippy -p fusenet-server --features crash-points --all-targets -- -D warnings
     cargo clippy -p fusenet-cli --features crash-points --all-targets -- -D warnings
+    python3 -I scripts/third-party-notices.py --check
 }
 
 job_bench() {

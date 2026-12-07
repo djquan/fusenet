@@ -174,6 +174,9 @@ expect "docker exec runs the health command by hand: exit 0" \
 docker cp "$a:/etc/ssl/certs/ca-certificates.crt" "$work/image-ca.crt" 2> /dev/null
 expect "the image holds a CA bundle of public roots" \
   test "$(grep -c 'BEGIN CERTIFICATE' "$work/image-ca.crt" 2> /dev/null)" -gt 100
+docker cp "$a:/usr/share/doc/fusenet/." "$work/image-doc" 2> /dev/null
+expect "the image holds LICENSE and THIRD-PARTY-NOTICES as the repository has them" \
+  sh -c "cmp '$work/image-doc/LICENSE' '$root/LICENSE' && cmp '$work/image-doc/THIRD-PARTY-NOTICES' '$root/THIRD-PARTY-NOTICES'"
 expect "docker stop (SIGTERM) ends the server with exit 0 and it logs 'stopped'" \
   sh -c "docker stop -t 10 '$a' > /dev/null && [ \"\$(docker inspect --format '{{.State.ExitCode}}' '$a')\" = 0 ] && docker logs '$a' 2>&1 | grep -q 'fusenet_server::serve: stopped'"
 docker start "$a" > /dev/null

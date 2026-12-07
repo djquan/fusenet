@@ -27,6 +27,7 @@ RUN install -D target/release/fusenet /out/usr/local/bin/fusenet \
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /out/usr/local/bin/fusenet /usr/local/bin/fusenet
+COPY LICENSE THIRD-PARTY-NOTICES /usr/share/doc/fusenet/
 COPY --from=build --chown=65532:65532 /out/config /config
 ENV FUSENET_CONFIG=/config/config.toml
 # glibc's malloc, as packaging/README.md ("Memory") says and the systemd unit sets too.
