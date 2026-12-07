@@ -1978,74 +1978,70 @@ async fn files_answers_while_the_job_verifies_and_repairs() {
             .find(|file| file.name == "post.vol00+04.par2")
             .unwrap()
     };
-    let rig = Rig::start(source, Faults::default(), false, 4).await;
-    // Nothing holds the job once the volume is in, so it can end before the question asked when
-    // it starts repairing arrives. Then it runs again.
-    for attempt in 0.. {
-        assert!(
-            attempt < 5,
-            "every run ended before it was asked while repairing"
-        );
-        rig.server.set_faults(Faults {
+    let rig = Rig::start(
+        source,
+        Faults {
             missing: missing.clone(),
             hold: held.clone(),
             ..Faults::default()
-        });
-        let asked_before = held_asks(&rig.server);
-        let output_dir = rig.scratch.root.join(format!("out-{attempt}"));
-        let handle = rig
-            .engine
-            .submit(
-                rig.nzb(),
-                fusenet::JobOptions {
-                    output_dir: output_dir.clone(),
-                    ..rig.options(PostProcess::Unpack)
-                },
-            )
-            .await
-            .unwrap();
-        let control = handle.controller();
-        let progress = handle.progress();
-        let mut events = handle.events();
+        },
+        false,
+        4,
+    )
+    .await;
+    // Once the volume is in, the job is held as it starts to repair, so the question asked then
+    // finds it repairing.
+    let repair = Hold::new(rig.scratch.work(), Point::Repairing);
+    let output_dir = rig.scratch.root.join("out");
+    let handle = rig
+        .engine
+        .submit(
+            rig.nzb(),
+            fusenet::JobOptions {
+                output_dir: output_dir.clone(),
+                ..rig.options(PostProcess::Unpack)
+            },
+        )
+        .await
+        .unwrap();
+    let control = handle.controller();
+    let progress = handle.progress();
+    let mut events = handle.events();
 
-        entered(&mut events, JobState::Verifying).await;
-        // Verifying may have asked for the volume already, but none of it can have come.
-        let fetched = check(control.files().await.expect("the job runs"));
-        assert_eq!(
-            (fetched.segments_done, fetched.bytes_done),
-            (0, 0),
-            "{fetched:?}"
-        );
+    entered(&mut events, JobState::Verifying).await;
+    // Verifying may have asked for the volume already, but none of it can have come.
+    let fetched = check(control.files().await.expect("the job runs"));
+    assert_eq!(
+        (fetched.segments_done, fetched.bytes_done),
+        (0, 0),
+        "{fetched:?}"
+    );
 
-        until("the job to ask for the volume", || {
-            held_asks(&rig.server) > asked_before
-        })
-        .await;
-        assert_eq!(progress.borrow().state, JobState::Downloading);
-        let fetched = check(control.files().await.expect("the job runs"));
-        assert_eq!(fetched.stage, FileStage::Downloading, "{fetched:?}");
-        assert_eq!((fetched.segments_done, fetched.bytes_done), (0, 0));
+    until("the job to ask for the volume", || {
+        held_asks(&rig.server) > 0
+    })
+    .await;
+    assert_eq!(progress.borrow().state, JobState::Downloading);
+    let fetched = check(control.files().await.expect("the job runs"));
+    assert_eq!(fetched.stage, FileStage::Downloading, "{fetched:?}");
+    assert_eq!((fetched.segments_done, fetched.bytes_done), (0, 0));
 
-        rig.server.set_faults(Faults {
-            missing: missing.clone(),
-            ..Faults::default()
-        });
-        entered(&mut events, JobState::Repairing).await;
-        let repairing = control.files().await;
-        let report = patiently(handle.wait()).await.unwrap();
-        assert_eq!(
-            sha256_file(&output_dir.join("job/payload.bin")),
-            sha256(&post.payload)
-        );
-        rig.engine.acknowledge(report.id).await.unwrap();
-        if let Some(files) = repairing {
-            let fetched = check(files);
-            assert_eq!(fetched.stage, FileStage::Done, "{fetched:?}");
-            assert_eq!(fetched.segments_done, fetched.segments);
-            assert_eq!(fetched.bytes_done, fetched.bytes);
-            break;
-        }
-    }
+    rig.server.set_faults(Faults {
+        missing,
+        ..Faults::default()
+    });
+    entered(&mut events, JobState::Repairing).await;
+    until("the job held as it repairs", || repair.reached()).await;
+    let fetched = check(control.files().await.expect("the job runs"));
+    assert_eq!(fetched.stage, FileStage::Done, "{fetched:?}");
+    assert_eq!(fetched.segments_done, fetched.segments);
+    assert_eq!(fetched.bytes_done, fetched.bytes);
+    drop(repair);
+    patiently(handle.wait()).await.unwrap();
+    assert_eq!(
+        sha256_file(&output_dir.join("job/payload.bin")),
+        sha256(&post.payload)
+    );
 }
 
 // The server list: a submitted job keeps the list it was submitted with, the next one takes
