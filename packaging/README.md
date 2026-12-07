@@ -47,6 +47,7 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 
 [`compose.yaml`](compose.yaml) is a sample Compose file for the image, the one ready-made way to run the container. `build: ..` builds the image from the repository's Dockerfile, `image: ${FUSENET_IMAGE:-fusenet}` names it, and `FUSENET_DOWNLOADS` (default `/srv/downloads`) is the host folder bound to `/downloads`. It sets `restart: on-failure`, `stop_grace_period: 30s`, the `nofile` limit of 65,536, port 7272 and a named volume for `/config`. The malloc variables come from the image ([Memory](#memory)).
 
+- **A category folder outside `/downloads`.** A category set to a full path such as `/media/books` is written by the container, so mount that folder at the same path with one more line under `volumes:`, and give it to the container's user as above. fusenet refuses a path that is not in the container or that it cannot write to. The systemd unit needs the same folder in `ReadWritePaths=`.
 - **Users.** The image runs as 65532. A bind-mounted downloads folder needs `chown -R 65532:65532`, or `user: "UID:GID"` on the service with the folder's owner, so that other programs on the host can import what fusenet finishes.
 - **No console.** The image has no shell. `docker compose exec fusenet fusenet auth set-password` runs a command with no shell, with the password on standard input.
 

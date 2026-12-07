@@ -84,6 +84,9 @@
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
 {%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+{%- if !card.lands_in.is_empty() %}
+<p class="standing">Finished jobs land in <code>{{ card.lands_in }}</code></p>
+{%- endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 {%- if !card.fixed_name.is_empty() %}<input type="hidden" name="name" value="{{ card.fixed_name }}">{% endif %}
