@@ -22,6 +22,7 @@ mod add_local;
 mod add_names;
 mod add_stored;
 mod adder;
+mod aggregate_groups;
 mod aggregate_rules;
 mod app_inputs;
 mod app_remote;
