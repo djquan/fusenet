@@ -13,11 +13,11 @@ use fusenet_server::domain::{
     CategoryName, FailKind, Failure, Fetched, GrabOrigin, JobRow, NzoId, Phase, PhaseKind, Pp,
     Priority, QueueState, Source, Target, Timestamp,
 };
-use fusenet_server::store::{DataDirLock, MetaKey, Store, StoreError};
+use fusenet_server::store::{MetaKey, Store, StoreError};
 use rusqlite::Connection;
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn nzb_bytes(n: u32) -> Vec<u8> {

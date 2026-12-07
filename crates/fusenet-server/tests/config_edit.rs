@@ -19,7 +19,7 @@ use fusenet_server::config_edit::{
 use fusenet_server::config_writer::{ConfigWriter, ConfigWriterError};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 
 fn set(name: &str) -> CategorySet {
     CategorySet {
@@ -673,7 +673,7 @@ mod on_a_real_file {
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(&path, env, text).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(dir.path())).unwrap();
         let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
         let writer = ConfigWriter::spawn(file, Arc::clone(&live), store).unwrap();
         Rig { dir, writer, live }

@@ -22,7 +22,7 @@ use fusenet_server::add::{Adder, Wake, Wanted};
 use fusenet_server::domain::{JobRow, PhaseKind, Source};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use fusenet_server::watch::{ScanNow, Stamp, Tracker, Watcher};
 use jobs_kit::{completion, post_input};
 
@@ -62,7 +62,7 @@ impl Rig {
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(dir.path())).unwrap();
         let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
         let adder = Adder::new(store.clone(), Arc::clone(&live), Wake::new());
         Self {

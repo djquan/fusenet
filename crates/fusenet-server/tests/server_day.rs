@@ -9,10 +9,10 @@ use crate::common;
 use common::{Rng, TempDir};
 use fusenet_server::domain::Timestamp;
 use fusenet_server::domain::stats::{Calendar, DayCount, sums};
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn count(server: &str, day: &str, bytes: u64, tried: u64, ok: u64) -> DayCount {

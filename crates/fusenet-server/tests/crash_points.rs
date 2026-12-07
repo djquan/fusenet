@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use common::{TempDir, new_job, nzo, rerun_as_child};
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 
 const ENTRY: &str = "crash_points::crash_child";
 const DIR: &str = "FUSENET_TEST_CHILD_DIR";
@@ -28,7 +28,7 @@ fn crash_child() {
     let Some(dir) = std::env::var_os(DIR) else {
         return;
     };
-    let store = Store::open(DataDirLock::acquire(&PathBuf::from(dir)).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(&PathBuf::from(dir))).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let staged = store.stage(BYTES).await.unwrap();
@@ -80,7 +80,7 @@ fn tmp_files(child: &Child) -> usize {
 }
 
 async fn queue_after_restart(child: &Child) -> usize {
-    let store = Store::open(DataDirLock::acquire(child.dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(child.dir.path())).unwrap();
     let queue = store.queue(0, 10).await.unwrap().len();
     store.shutdown().await.unwrap();
     queue

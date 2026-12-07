@@ -20,11 +20,11 @@ use fusenet_server::domain::{
     Report, Source, Target, Timestamp,
 };
 use fusenet_server::store::{
-    DataDirLock, EventKind, GrabRecord, NewEvent, NewGrab, NewJob, NewRelease, Removal, Store,
+    EventKind, GrabRecord, NewEvent, NewGrab, NewJob, NewRelease, Removal, Store,
 };
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn id(n: u32) -> NzoId {

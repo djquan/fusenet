@@ -30,7 +30,7 @@ use std::time::Duration;
 use common::{READY, Rng, TempDir, child_invocation, new_job, rerun_as_child, spawn_until_ready};
 use fusenet::JobId;
 use fusenet_server::domain::NzoId;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use rusqlite::Connection;
 
 const ENTRY: &str = "store_crash::store_child";
@@ -53,7 +53,7 @@ fn store_child() {
         return;
     };
     let dir = PathBuf::from(dir);
-    let store = Store::open(DataDirLock::acquire(&dir).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(&dir)).unwrap();
     println!("{READY}");
     let generation = env_number(GENERATION);
     let adds = env_number(ADDS);
@@ -300,7 +300,7 @@ fn kill_until_acknowledged(name: &str, run: &Run) -> usize {
         read_acks(dir.path()).len()
     );
 
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     let rows = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

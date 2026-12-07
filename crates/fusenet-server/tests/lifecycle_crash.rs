@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use common::{READY, Rng, TempDir, rerun_as_child, spawn_until_ready};
 use fusenet_server::domain::{FailKind, JobRow, NzoId, Outcome, Phase, PhaseKind, QueueState};
-use fusenet_server::store::{DataDirLock, Removal, Store};
+use fusenet_server::store::{Removal, Store};
 use jobs_kit::{add_waiting, at, busy_hold, completion, failure, post_input, progress};
 use rusqlite::Connection;
 
@@ -94,7 +94,7 @@ fn lifecycle_child() {
         return;
     };
     let dir = PathBuf::from(dir);
-    let store = Store::open(DataDirLock::acquire(&dir).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(&dir)).unwrap();
     println!("{READY}");
     let generation = env_number(GENERATION);
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -259,7 +259,7 @@ fn verify(dir: &Path, scratch: &Path) -> Verdict {
             failures.push(format!("integrity_check said {integrity}"));
         }
     }
-    let store = Store::open(DataDirLock::acquire(scratch).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(scratch)).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

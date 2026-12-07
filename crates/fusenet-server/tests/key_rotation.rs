@@ -20,7 +20,7 @@ use fusenet_server::domain::Timestamp;
 use fusenet_server::http::key::{KeyLevel, KeySource};
 use fusenet_server::redact::{MASK, Redactor};
 use fusenet_server::settings::{KeysChanged, Live};
-use fusenet_server::store::{DataDirLock, MetaKey, Store};
+use fusenet_server::store::{MetaKey, Store};
 
 const ENV_KEY: &str = "0123456789abcdef0123456789abcdef";
 const HEADER: &str = "# my notes, kept\n\n[web]\nlisten = \"127.0.0.1:7272\"\n";
@@ -70,7 +70,7 @@ fn rig_with(text: &str, env: impl FnOnce(Env) -> Env) -> Rig {
     let env = env(Env::fixed(Some(dir.path().to_owned()), None, None));
     let mut file = ConfigFile::create(&path, env.clone(), text).unwrap();
     file.ensure_keys().unwrap();
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     let redactor = Redactor::new();
     let live = Arc::new(Live::start(&file, redactor.clone()).unwrap());
     let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone()).unwrap();

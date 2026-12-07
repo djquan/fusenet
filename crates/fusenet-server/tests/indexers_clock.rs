@@ -20,7 +20,7 @@ use fusenet_server::indexers::token::{LinkSecret, sign};
 use fusenet_server::indexers::{Answer, Clock, DownloadCall, FeedCall, Indexers, Links, Who};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, MetaKey, Store};
+use fusenet_server::store::{MetaKey, Store};
 use fusenet_testserver::{
     ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes,
 };
@@ -65,7 +65,7 @@ async fn rig_of(indexer_config: &str, releases: usize) -> Rig {
     let env = Env::fixed(Some(dir.path().to_owned()), None, None);
     let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
     file.ensure_keys().unwrap();
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
     let clock = Clock::manual();
     let indexers = Indexers::open(store.clone(), Arc::clone(&live), clock.clone())
@@ -664,7 +664,7 @@ mod memory_and_ids {
         let mut file =
             ConfigFile::create(dir.path().join("config.toml"), env.clone(), &both).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(dir.path())).unwrap();
         let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
         let indexers = Indexers::open(store.clone(), Arc::clone(&live), Clock::system())
             .await

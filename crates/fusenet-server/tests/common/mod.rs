@@ -166,3 +166,30 @@ impl Rng {
         }
     }
 }
+
+/// Locks `dir` for a store, waiting while the lock is held, and fails after a minute. A lock that
+/// was just let go can still be held for a moment: a child that another test spawns in that
+/// moment shares the lock's open file until it execs, and a flock belongs to the open file.
+pub fn lock(dir: &Path) -> fusenet_server::store::DataDirLock {
+    use fusenet_server::store::{DataDirLock, LockError};
+    let started = std::time::Instant::now();
+    loop {
+        match DataDirLock::acquire(dir) {
+            Ok(lock) => return lock,
+            Err(LockError::Held { .. }) if started.elapsed() < Duration::from_secs(60) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+/// Whether this process has the lock file of `dir` open: whether a store or a lock in it still
+/// holds the directory, which a child another test forks cannot change.
+pub fn lock_file_open(dir: &Path) -> bool {
+    let file = dir.join(fusenet_server::store::LOCK_FILE);
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == file))
+}

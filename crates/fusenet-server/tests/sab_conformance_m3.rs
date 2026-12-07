@@ -31,7 +31,7 @@ use fusenet_server::http::read;
 use fusenet_server::http::sab::{self, Need, Plan, SabAnswer, SabError, SabParams};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, NewGrab, NewJob, Store};
+use fusenet_server::store::{NewGrab, NewJob, Store};
 use sab_support::{RecordedKeys, World};
 use support::curl::{CurlRequest, FormPart};
 use support::replay;
@@ -86,7 +86,7 @@ impl Rig {
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, CONFIG).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(dir.path())).unwrap();
         let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
         let adder = Adder::with_policy(
             store.clone(),

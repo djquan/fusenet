@@ -17,7 +17,7 @@ use fusenet_server::domain::Timestamp;
 use fusenet_server::http::key::{KeyLevel, KeySource};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig, TestServer};
 
 const USER: &str = "tester";
@@ -91,7 +91,7 @@ fn rig(text: &str) -> Rig {
     let env = Env::fixed(Some(dir.path().to_owned()), None, None);
     let mut file = ConfigFile::create(&path, env, text).unwrap();
     file.ensure_keys().unwrap();
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     let redactor = Redactor::new();
     let live = Arc::new(Live::start(&file, redactor.clone()).unwrap());
     let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone()).unwrap();

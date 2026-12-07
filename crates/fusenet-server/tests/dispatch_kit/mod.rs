@@ -15,7 +15,7 @@ use fusenet_server::dispatch::{
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
-use fusenet_server::store::{DataDirLock, NewJob, Store};
+use fusenet_server::store::{NewJob, Store};
 use fusenet_testserver::{
     ArticleSource, DiskFiller, Faults, ServerConfig as ServerSetup, TestServer,
 };
@@ -217,7 +217,7 @@ impl Rig {
 
     /// Opens the rig on directories that may hold an earlier run.
     pub async fn open(data: TempDir, places: Places, setup: Setup) -> Self {
-        let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(data.path())).unwrap();
         begin_run(&store, Some(setup.boot)).await.unwrap();
         let source = setup
             .source
@@ -514,7 +514,7 @@ pub fn is_waiting(row: &JobRow) -> bool {
 
 /// Opens the store of a stopped rig, for a test to set up what a crash would have left.
 pub fn crafted_store(data: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(data.path())).unwrap()
 }
 
 /// A job in its server step.

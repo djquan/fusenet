@@ -11,7 +11,7 @@ use fusenet_server::store::{DataDirLock, MetaKey, Store, StoreError, WriterStats
 use rusqlite::Connection;
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn db(dir: &TempDir) -> std::path::PathBuf {
@@ -212,7 +212,11 @@ async fn shutdown_releases_the_data_dir_before_it_returns() {
         "the store holds the directory"
     );
     store.shutdown().await.unwrap();
-    DataDirLock::acquire(dir.path()).expect("the lock went with the writer");
+    assert!(
+        !crate::common::lock_file_open(dir.path()),
+        "the lock went with the writer"
+    );
+    crate::common::lock(dir.path());
 }
 
 #[tokio::test]
@@ -224,7 +228,7 @@ async fn a_database_from_a_newer_fusenet_is_not_opened_and_does_not_keep_the_loc
         .pragma_update(None, "user_version", 99)
         .unwrap();
 
-    let error = Store::open(DataDirLock::acquire(dir.path()).unwrap())
+    let error = Store::open(crate::common::lock(dir.path()))
         .err()
         .expect("opening refuses");
     assert!(
@@ -238,7 +242,11 @@ async fn a_database_from_a_newer_fusenet_is_not_opened_and_does_not_keep_the_loc
         "{error:?}"
     );
     assert!(error.to_string().contains("version 99"), "{error}");
-    DataDirLock::acquire(dir.path()).expect("a refused open frees the directory");
+    assert!(
+        !crate::common::lock_file_open(dir.path()),
+        "a refused open frees the directory"
+    );
+    crate::common::lock(dir.path());
 }
 
 #[tokio::test]
@@ -316,18 +324,12 @@ async fn dropping_the_last_handle_stops_the_writer_and_frees_the_data_dir() {
         .unwrap();
     drop(other);
 
-    let mut lock = None;
-    for _ in 0..500 {
-        match DataDirLock::acquire(dir.path()) {
-            Ok(free) => {
-                lock = Some(free);
-                break;
-            }
-            Err(_) => tokio::time::sleep(Duration::from_millis(10)).await,
-        }
-    }
-    let lock = lock.expect("the writer thread stopped and released the directory");
-    let store = Store::open(lock).unwrap();
+    crate::support::net::until(
+        "the writer thread to stop and release the directory",
+        || !crate::common::lock_file_open(dir.path()),
+    )
+    .await;
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     assert_eq!(
         store.meta(MetaKey::BootId).await.unwrap(),
         Some(b"still works".to_vec())
