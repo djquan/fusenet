@@ -4,6 +4,8 @@
 //!   GET /queue, GET /  ──► hub.refresh ──► model::QueueState ──► view::Page
 //!   POST /queue/...    ──► parse ──► Action ──► the dispatcher or the store ──► hub.refresh
 //!                                                  └─► the row or the controls, as markup
+//!   POST /queue/upload ──► the body is one NZB ──► staged ──► Adder::file, as `addfile` does
+//!                                                  └─► one sentence, which the script shows
 //! ```
 //!
 //! A button posts with htmx (`HX-Request`) and gets the piece of the page it changed: the row, or
@@ -15,12 +17,13 @@ pub mod model;
 pub mod view;
 
 use axum::body::Body;
-use axum::http::{Response, StatusCode};
+use axum::http::{HeaderMap, Response, StatusCode};
 
 use super::{Chrome, Visit};
-use crate::add::Wanted;
+use crate::add::{AddError, IntakeError, Wanted};
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::{Credential, NzoId, Priority, Timestamp};
+use crate::http::body::{Refusal, UPLOAD_CAP, stage_body};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
@@ -38,6 +41,8 @@ pub enum Action {
     PauseFor(u64),
     /// Add the link in the form.
     Add,
+    /// Add the file the request's body is.
+    Upload,
     Job(NzoId, JobAction),
 }
 
@@ -66,6 +71,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["pause"] => Some(Action::PauseAll),
         ["resume"] => Some(Action::ResumeAll),
         ["add"] => Some(Action::Add),
+        ["upload"] => Some(Action::Upload),
         ["pause", minutes] => {
             let minutes = u64::try_from(number(minutes)?).ok()?;
             (1..=LONGEST_PAUSE)
@@ -93,12 +99,22 @@ pub fn parse(path: &str) -> Option<Action> {
 /// The Queue page.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let frame = visit.app.hub().refresh().await;
+    let categories = visit
+        .snap
+        .settings
+        .categories
+        .iter()
+        .map(|category| category.name.as_str())
+        .filter(|name| *name != "*")
+        .collect();
     reply::html(
         StatusCode::OK,
         render(&view::Page {
             chrome,
             state: &frame.state,
             rev: format!("{:016x}", frame.state.digest()),
+            categories,
+            upload_cap: UPLOAD_CAP,
         }),
     )
 }
@@ -149,9 +165,22 @@ fn back(visit: &Visit) -> Response<Body> {
     reply::redirect(&visit.at("/queue"))
 }
 
+/// What a request that adds a file brings: its headers, which say how long the file is, and its
+/// body, which is the file. The gate has not read it.
+pub struct Incoming {
+    pub headers: HeaderMap,
+    pub body: Body,
+}
+
 /// Does what a button of the page asks, for a request that has passed the gate. `fields` is the
-/// form it came with.
-pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
+/// form it came with, and `incoming` the request's headers and body, which only a file's
+/// upload reads.
+pub async fn run(
+    visit: &Visit,
+    action: Action,
+    fields: &[(String, String)],
+    incoming: Incoming,
+) -> Response<Body> {
     let dispatcher = visit.app.dispatcher();
     match action {
         Action::PauseAll | Action::ResumeAll | Action::PauseFor(_) => {
@@ -174,6 +203,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             }
         }
         Action::Add => add(visit, field(fields, "url")).await,
+        Action::Upload => upload(visit, incoming).await,
         Action::Job(id, job) => {
             let done = match job {
                 JobAction::Pause => dispatcher.pause_job(&id).await,
@@ -237,6 +267,81 @@ async fn add(visit: &Visit, link: &str) -> Response<Body> {
     }
 }
 
+/// `IntakeError`'s sentence, which starts in lower case, as the first of the line the script
+/// shows.
+fn sentence(error: &IntakeError) -> String {
+    let text = error.to_string();
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or(text)
+}
+
+/// The file the page's script sends, one to a request: its name in `name`, the category it was
+/// asked into in `cat`, and the file itself as the body. It is added as `addfile` adds it, and
+/// the answer is one sentence the script shows beside the name: `Added`, or why not. The row
+/// arrives by the stream.
+async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
+    let name = visit.params.get("name").map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return reply::message(StatusCode::BAD_REQUEST, "The request has no file name.");
+    }
+    let staged = match stage_body(
+        &visit.app.startup().upload_dir(),
+        name.to_owned(),
+        &incoming.headers,
+        incoming.body,
+        UPLOAD_CAP,
+    )
+    .await
+    {
+        Ok(staged) => staged,
+        Err(Refusal::TooLarge) => {
+            return reply::message(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("That file is over {} MiB.", UPLOAD_CAP >> 20),
+            );
+        }
+        Err(Refusal::Store(error)) => return failed(&error),
+        Err(refusal) => {
+            tracing::debug!(%refusal, "an upload did not arrive whole");
+            return reply::message(StatusCode::BAD_REQUEST, "The file did not arrive whole.");
+        }
+    };
+    let wanted = Wanted {
+        cat: visit
+            .params
+            .get("cat")
+            .filter(|cat| !cat.is_empty())
+            .map(str::to_owned),
+        ..Wanted::default()
+    };
+    match visit
+        .app
+        .adder()
+        .file(&visit.snap, staged.path(), staged.filename(), &wanted)
+        .await
+    {
+        Ok(_) => reply::message(StatusCode::OK, "Added"),
+        Err(AddError::Invalid(IntakeError::TooLarge)) => reply::message(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "The NZB is over {} MiB once unzipped.",
+                crate::add::NZB_CAP >> 20
+            ),
+        ),
+        Err(AddError::Invalid(error)) => {
+            reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence(&error))
+        }
+        Err(AddError::Duplicate) => reply::message(
+            StatusCode::CONFLICT,
+            "A duplicate of a job that completed, so it was not added.",
+        ),
+        Err(AddError::Store(error)) => failed(&error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +357,7 @@ mod tests {
         assert_eq!(parse("/queue/pause"), Some(Action::PauseAll));
         assert_eq!(parse("/queue/resume"), Some(Action::ResumeAll));
         assert_eq!(parse("/queue/add"), Some(Action::Add));
+        assert_eq!(parse("/queue/upload"), Some(Action::Upload));
         assert_eq!(parse("/queue/pause/15"), Some(Action::PauseFor(15)));
         let job = |action| Some(Action::Job(id(), action));
         assert_eq!(parse(&format!("/queue/{ID}/pause")), job(JobAction::Pause));
@@ -298,6 +404,8 @@ mod tests {
             "/queue/pause/10081",
             "/queue/pause/99999999999999999999999",
             "/queue/add/x",
+            "/queue/upload/",
+            "/queue/upload/x",
             "/queue/nonsense",
             "/queue/SABnzbd_nzo_short/pause",
             "/queue/SABnzbd_nzo_abcd1234",

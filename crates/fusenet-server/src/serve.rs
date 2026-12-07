@@ -302,7 +302,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     let router = Router::new(
         RouterConfig {
             url_base,
-            upload_dir: app.startup().data_dir.join("nzb").join("tmp"),
+            upload_dir: app.startup().upload_dir(),
             body: BodyLimits::default(),
         },
         Arc::new(app.clone()),

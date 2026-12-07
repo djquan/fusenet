@@ -14,6 +14,11 @@ pub struct Page<'a> {
     pub state: &'a QueueState,
     /// The digest of `state`, which the stream's request carries back.
     pub rev: String,
+    /// The names of the categories a file may be added to, `*` left out: it is the choice that
+    /// asks for none.
+    pub categories: Vec<&'a str>,
+    /// The most a file may be, which the script checks before it sends one.
+    pub upload_cap: u64,
 }
 
 #[derive(Template)]

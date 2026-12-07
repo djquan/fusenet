@@ -979,7 +979,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
 
     // A link: the row arrives by the stream, and the form is empty again.
     browser
-        .eval("document.querySelector('#add-url').value = 'http://127.0.0.1:9/nope.nzb'; document.querySelector('#add-form').requestSubmit(); true")
+        .eval("document.querySelector('.add-link').open = true; document.querySelector('#add-url').value = 'http://127.0.0.1:9/nope.nzb'; document.querySelector('#add-form').requestSubmit(); true")
         .await;
     browser
         .wait_for(
@@ -1000,7 +1000,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         ""
     );
     let refused = browser
-        .eval("document.querySelector('#add-url').value = 'not a link'; document.querySelector('#add-form').requestSubmit(); true")
+        .eval("document.querySelector('.add-link').open = true; document.querySelector('#add-url').value = 'not a link'; document.querySelector('#add-form').requestSubmit(); true")
         .await;
     assert_eq!(refused, true);
 
