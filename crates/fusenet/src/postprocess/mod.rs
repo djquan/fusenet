@@ -366,6 +366,7 @@ impl PostProcessor {
         }
         let started = Instant::now();
         observe(Update::Stage(Stage::Verify));
+        crash_point!("verifying");
         self.absorb(true)?;
         if matches!(self.par2, Par2State::Unloaded) {
             if let Some(outcome) = self.load(observe)? {
@@ -535,6 +536,7 @@ impl PostProcessor {
             Plan::Ready(plan) => plan,
         };
         observe(Update::Stage(Stage::Repair));
+        crash_point!("repairing");
         let stats = par2::repair(
             recovery,
             &self.scans,
@@ -665,6 +667,7 @@ impl PostProcessor {
         }
         let started = Instant::now();
         observe(Update::Stage(Stage::Extract));
+        crash_point!("extracting");
         let volumes: HashSet<usize> = sets.iter().flat_map(|set| set.volumes.clone()).collect();
         let reserved: Vec<String> = self
             .held
