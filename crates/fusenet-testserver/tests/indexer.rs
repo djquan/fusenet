@@ -745,37 +745,38 @@ async fn a_slow_indexer_answers_late_and_a_client_that_gives_up_gets_nothing() {
     server.set_faults(faults(|f| f.api_delay = Some(Duration::from_millis(400))));
     let started = Instant::now();
     assert_eq!(api(&server, "t=caps").await.status, 200);
+    // timing: a floor the server's own delay sets; load only adds.
     assert!(started.elapsed() >= Duration::from_millis(400));
     let started = Instant::now();
     assert_eq!(api(&server, "t=search").await.status, 200);
+    // timing: as above.
     assert!(started.elapsed() >= Duration::from_millis(400));
 
     server.set_faults(faults(|f| f.api_delay = Some(Duration::from_secs(3600))));
     let gave_up = tokio::time::timeout(Duration::from_millis(300), api(&server, "t=search")).await;
     assert!(gave_up.is_err(), "the answer is an hour away");
 
+    // Back to normal: the search is answered within WAIT, which the hour's delay would not be.
     server.set_faults(IndexerFaults::default());
-    let started = Instant::now();
     assert_eq!(api(&server, "t=search").await.status, 200);
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "back to normal at once"
-    );
     server.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_slow_download_is_slow_and_a_search_is_not() {
     let server = start_small().await;
+    // A search under an hour's download delay is answered within WAIT: it is not delayed.
+    server.set_faults(faults(|f| {
+        f.download_delay = Some(Duration::from_secs(3600))
+    }));
+    assert_eq!(api(&server, "t=search").await.status, 200);
     server.set_faults(faults(|f| {
         f.download_delay = Some(Duration::from_millis(400))
     }));
     let started = Instant::now();
-    assert_eq!(api(&server, "t=search").await.status, 200);
-    assert!(started.elapsed() < Duration::from_millis(400));
-    let started = Instant::now();
     let reply = get(&server, &format!("/api?t=get&id=tvdb1001s1e1&apikey={KEY}")).await;
     assert_eq!(reply.status, 200);
+    // timing: a floor the server's own delay sets; load only adds.
     assert!(started.elapsed() >= Duration::from_millis(400));
     server.shutdown().await;
 }

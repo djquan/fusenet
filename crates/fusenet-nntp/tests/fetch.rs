@@ -278,6 +278,7 @@ async fn a_plain_connection_to_a_tls_port_times_out_instead_of_hanging() {
         .err()
         .unwrap();
     assert_eq!(error.kind, ErrorKind::Transient, "{error}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    // timing: a hang guard 50 times the 400 ms timeouts it waits on.
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
     rig.server.shutdown().await;
 }

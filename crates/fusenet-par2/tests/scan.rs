@@ -407,6 +407,8 @@ fn false_packet_headers_cost_time_proportional_to_the_input() {
     let took = started.elapsed();
     assert!(s.corrupt_packets > 0);
     assert!(s.set_ids().is_empty());
+    // timing: a complexity guard; the scan takes under 0.1 s unloaded, so a slow machine would
+    // need to be 400 times slower to fail it.
     assert!(took.as_secs() < 30, "took {took:?}");
 }
 

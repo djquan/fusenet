@@ -852,6 +852,7 @@ async fn chunked_and_slow_output_is_the_same_bytes() {
     let body = client.block().await;
     assert_eq!(body, source.article(1, 1).unwrap());
     let floor = Duration::from_secs_f64(body.len() as f64 / 20_000.0 * 0.5);
+    // timing: a floor the server's own pacing sets; load only adds.
     assert!(
         started.elapsed() >= floor,
         "{:?} < {floor:?}",

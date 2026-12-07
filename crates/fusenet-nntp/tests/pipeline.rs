@@ -28,6 +28,19 @@ fn every_id(source: &ArticleSource) -> Vec<fusenet_nntp::ArticleId> {
         .collect()
 }
 
+/// Waits for the server's counts to satisfy `condition`, and fails the test if they do not within
+/// a minute.
+async fn until(rig: &Rig, what: &str, condition: impl Fn(&fusenet_testserver::Stats) -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while !condition(&rig.server.stats()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 async fn start(transport: Transport, faults: Faults) -> Rig {
     Rig::start(
         transport,
@@ -106,20 +119,33 @@ async fn pipelined_answers_arrive_in_order_and_decode_to_the_source_at_every_dep
     }
 }
 
+/// The server holds the first answer back until it has read every request, so all of them are
+/// out at once however slowly the client sends them.
 #[tokio::test]
-async fn over_a_slow_link_the_server_holds_as_many_requests_as_the_depth() {
+async fn the_server_holds_as_many_requests_as_the_depth_while_the_first_is_unanswered() {
     for depth in DEPTHS {
-        let rig = start(
-            Transport::Tcp,
-            Faults {
-                latency: Some(Duration::from_millis(150)),
-                ..Faults::default()
-            },
+        let source = source();
+        let ids: Vec<_> = every_id(&source).into_iter().take(depth).collect();
+        let held = Faults {
+            hold: [source.message_id(0, 1)].into(),
+            ..Faults::default()
+        };
+        let rig = start(Transport::Tcp, held).await;
+        let mut connection = rig.connect().await.unwrap();
+        for id in &ids {
+            connection.send_body(id).await.unwrap();
+        }
+        until(
+            &rig,
+            &format!("depth {depth}: every request read"),
+            |stats| stats.bodies_read == depth as u64,
         )
         .await;
-        let ids: Vec<_> = every_id(&source()).into_iter().take(depth).collect();
-        let answers = pipelined(&rig, &ids, depth).await;
-        assert!(answers.iter().all(Result::is_ok));
+        rig.server.set_faults(Faults::default());
+        for _ in &ids {
+            connection.wait_for_answer().await.unwrap();
+            read_one(&mut connection).await.unwrap();
+        }
         assert_eq!(
             rig.server.stats().peak_unanswered,
             depth as u64,
@@ -298,10 +324,11 @@ async fn waiting_for_an_answer_can_be_abandoned_and_reads_none_of_it() {
     for transport in BOTH {
         let source = source();
         let ids = every_id(&source);
+        // The first answer is held until the test has abandoned its wait.
         let rig = start(
             transport,
             Faults {
-                latency: Some(Duration::from_millis(150)),
+                hold: [source.message_id(0, 1)].into(),
                 ..Faults::default()
             },
         )
@@ -321,6 +348,7 @@ async fn waiting_for_an_answer_can_be_abandoned_and_reads_none_of_it() {
             "{transport:?}: the answer is not due yet"
         );
         connection.send_body(&ids[1]).await.unwrap();
+        rig.server.set_faults(Faults::default());
         connection.wait_for_answer().await.unwrap();
         connection.wait_for_answer().await.unwrap();
         let first = read_one(&mut connection).await.unwrap();

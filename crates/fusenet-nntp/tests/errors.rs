@@ -159,12 +159,13 @@ async fn a_server_that_goes_silent_mid_body_is_cut_off_by_the_idle_timeout() {
         let error = nntp_error(error);
         assert_eq!(error.kind, ErrorKind::Transient, "{transport:?}: {error}");
         assert!(error.text.contains("timed out"), "{error}");
+        // timing: a floor the client's own idle timer sets; load only adds.
         assert!(
             started.elapsed() >= Duration::from_millis(350),
             "{:?}",
             started.elapsed()
         );
-        assert!(started.elapsed() < Duration::from_secs(15));
+        assert!(started.elapsed() < Duration::from_secs(20));
         assert_unusable(&mut connection).await;
         rig.server.shutdown().await;
     }
@@ -202,7 +203,7 @@ async fn a_tls_server_that_never_answers_the_hello_times_out_the_handshake() {
     let error = rig.connect_with(None, impatient()).await.err().unwrap();
     assert_eq!(error.kind, ErrorKind::Transient, "{error}");
     assert!(error.text.contains("TLS handshake"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(20));
     rig.server.shutdown().await;
 }
 
@@ -291,7 +292,7 @@ async fn connecting_to_an_address_that_never_answers_ends_in_a_transient_error_i
         .err()
         .unwrap();
     assert_eq!(error.kind, ErrorKind::Transient, "{error}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(started.elapsed() < Duration::from_secs(20));
 }
 
 #[tokio::test]
