@@ -8,7 +8,7 @@
 use crate::dispatch_kit;
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,8 +19,7 @@ use fusenet_server::domain::{
 use fusenet_server::post::script;
 
 fn write_script(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::common::write_executable(path, body, 0o755);
 }
 
 /// A rig whose jobs look for scripts in its own folder, and the folder.

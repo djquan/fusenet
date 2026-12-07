@@ -628,3 +628,24 @@ pub fn with_subject_totals_raised(nzb: &str, extra: u32) -> String {
     assert_ne!(raised.join("\n"), nzb.trim_end());
     raised.join("\n")
 }
+
+/// Writes an executable file with `body` through a child process. A file this process wrote
+/// cannot be run while a child that another test forked meanwhile still shares its write end
+/// (`ETXTBSY`), which lasts until that child execs; a file `cat` wrote was never open here.
+pub fn write_executable(path: &Path, body: &str, mode: u32) {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let mut cat = Command::new("sh")
+        .args(["-c", "cat > \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    cat.stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(cat.wait().unwrap().success(), "writing {}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}

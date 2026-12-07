@@ -570,15 +570,14 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
     let scripts = stack.serve.config.parent().unwrap().join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
     let probe = scripts.join("probe.sh");
-    std::fs::write(
+    support::write_executable(
         &probe,
-        format!(
+        &format!(
             "#!/bin/sh\ncat <<'EOF'\n{}\nEOF\ncase \"$3\" in *Broken*) echo 'a line on stderr' >&2; exit 2;; esac\n",
             SCRIPT_OUTPUT.rsplit_once('\n').unwrap().0
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&probe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        0o755,
+    );
 
     let ran = stack.add_nzb("Ran.Fine", stack.nzb.as_bytes(), "").await;
     stack.completed(&ran).await;

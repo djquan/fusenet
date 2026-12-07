@@ -8,7 +8,6 @@
 
 use crate::support;
 
-use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -208,8 +207,11 @@ async fn a_request_that_carries_a_server_a_url_or_a_script_makes_the_server_do_n
     let (port, connections) = watched().await;
     let marker = serve.scratch.root.join("marker");
     let script = serve.scratch.root.join("notify.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_executable(
+        &script,
+        &format!("#!/bin/sh\ntouch {}\n", marker.display()),
+        0o755,
+    );
 
     let email = format!(
         "mode=test_email&email_server=127.0.0.1:{port}&email_to=a%40b.example&email_from=f%40b.example&email_account=me&email_pwd=hunter22"

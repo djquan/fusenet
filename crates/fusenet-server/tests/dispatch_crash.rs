@@ -24,7 +24,7 @@ use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{
     FailKind, JobRow, Outcome, Phase, PostInput, PostStep, QueueState, Rename, ScriptName,
 };
-use fusenet_server::store::{DataDirLock, MetaKey, Removal, Store};
+use fusenet_server::store::{MetaKey, Removal, Store};
 use fusenet_testserver::Faults;
 
 const ENTRY: &str = "dispatch_crash::crash_child";
@@ -159,16 +159,11 @@ async fn crash_child() {
             if first {
                 // The script marks each start, then outlives the crash that orphans it.
                 let marks = rig.places.path().join("starts");
-                std::fs::write(
-                    dir.join("post.sh"),
-                    format!("#!/bin/sh\necho started >> '{}'\n", marks.display()),
-                )
-                .unwrap();
-                std::fs::set_permissions(
-                    dir.join("post.sh"),
-                    std::os::unix::fs::PermissionsExt::from_mode(0o755),
-                )
-                .unwrap();
+                crate::common::write_executable(
+                    &dir.join("post.sh"),
+                    &format!("#!/bin/sh\necho started >> '{}'\n", marks.display()),
+                    0o755,
+                );
                 let script = ScriptName::new("post.sh");
                 rig.add_with(1, 0, |job| job.script = script).await;
                 rig.completed(&nzo(1)).await;
@@ -229,7 +224,7 @@ impl Scene {
     }
 
     fn store(&self) -> Store {
-        Store::open(DataDirLock::acquire(self.data.path()).unwrap()).unwrap()
+        Store::open(crate::common::lock(self.data.path())).unwrap()
     }
 
     fn folder(&self) -> PathBuf {
