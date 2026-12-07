@@ -9,6 +9,10 @@
 //! tests run both over the same lines, and `scripts/import-fixtures/configobj-oracle.py` makes
 //! the expected answers with `configobj` itself.
 //!
+//! The grammar is `configobj` 5.0.9's, by Michael Foord and Nicola Larosa (BSD-3-Clause,
+//! <https://github.com/DiffSK/configobj>). The regular expressions quoted in the comments below are
+//! its own; the code that matches them is written here in Rust.
+//!
 //! The input is hostile. The file, each line and the number of sections and keys are bounded, and
 //! the matching has a step budget, so a line built to make the matching exponential is refused.
 
