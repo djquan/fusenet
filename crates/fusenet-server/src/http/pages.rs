@@ -73,6 +73,19 @@ struct Setup<'a> {
     min_password: usize,
 }
 
+#[derive(Template)]
+#[template(path = "setup_result.html")]
+struct SetupResult<'a> {
+    errors: &'a [String],
+    tested: Option<&'a str>,
+}
+
+/// What the first-run form's last submit found, as the piece htmx puts in the page: what is wrong
+/// with the form, or what the test of the news server said.
+pub fn setup_result(errors: &[String], tested: Option<&str>) -> String {
+    render(&SetupResult { errors, tested })
+}
+
 /// The first-run form, with what is wrong with the last submit and what its test found.
 pub fn setup(
     chrome: &Chrome,
@@ -169,18 +182,53 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_no_visitor_has_no_navigation_no_script_and_no_account_menu() {
-        for page in [
-            login(&chrome(), "/login", None),
-            setup(&chrome(), "/setup", &[], None, &SetupForm::default()),
-            refused(&chrome(), "x.example", Path::new("/c.toml")),
+    fn a_page_with_no_visitor_has_no_navigation_and_no_account_menu_and_only_the_first_run_has_a_script()
+     {
+        let mut first_run = chrome();
+        first_run.htmx = "/static/htmx.0123456789abcdef.js".into();
+        for (page, scripts) in [
+            (login(&chrome(), "/login", None), 0),
+            (
+                setup(&first_run, "/setup", &[], None, &SetupForm::default()),
+                1,
+            ),
+            (refused(&chrome(), "x.example", Path::new("/c.toml")), 0),
         ] {
-            assert!(
-                !page.contains("<nav") && !page.contains("<script"),
-                "{page}"
-            );
+            assert!(!page.contains("<nav"), "{page}");
+            assert_eq!(page.matches("<script").count(), scripts, "{page}");
             assert!(!page.contains("Log out"), "{page}");
             assert!(page.contains("/static/app.0123456789abcdef.css"), "{page}");
         }
+    }
+
+    #[test]
+    fn the_first_run_page_loads_htmx_and_tests_in_place_into_a_result_that_a_page_also_holds() {
+        let mut first_run = chrome();
+        first_run.htmx = "/static/htmx.0123456789abcdef.js".into();
+        let page = setup(
+            &first_run,
+            "/fusenet/setup",
+            &[],
+            None,
+            &SetupForm::default(),
+        );
+        assert!(page.contains(r#"<script src="/static/htmx.0123456789abcdef.js"></script>"#));
+        assert!(page.contains(r##"hx-post="/fusenet/setup" hx-target="#setup-result""##));
+        assert!(page.contains(
+            r#"<div id="setup-result" class="test-result" role="status" aria-live="polite"></div>"#
+        ));
+        assert!(!page.contains("Type these again"));
+        let after = setup(
+            &first_run,
+            "/setup",
+            &[],
+            Some("it worked"),
+            &SetupForm::default(),
+        );
+        let piece = setup_result(&[], Some("it worked"));
+        assert!(after.contains(&piece), "{after}");
+        assert!(after.contains("Type these again"), "{after}");
+        assert!(!piece.contains("Type these again"), "{piece}");
+        assert_eq!(setup_result(&[], None), "");
     }
 }

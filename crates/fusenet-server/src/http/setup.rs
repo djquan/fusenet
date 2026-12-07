@@ -4,6 +4,11 @@
 //! The page takes the token, a password, one news server (which it can test first) and the two
 //! folders. Saving writes them through the config writer, which builds the engine without a
 //! restart, and signs the user in.
+//!
+//! **Test the news server** posts the whole form, and the answer is what the test found. With
+//! htmx (the page loads it from `/static`) the answer is that piece alone, swapped in beside the
+//! form, so nothing the person typed is replaced. With no script it is the whole page again, which
+//! cannot hold the token or a password (the page never prints one), and says so.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -77,7 +82,7 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         };
         return reply::html(
             StatusCode::OK,
-            pages::setup(&Chrome::bare(&ctx), &action, &[], None, &form),
+            pages::setup(&Chrome::first_run(&ctx), &action, &[], None, &form),
         );
     }
     if !ctx.same_origin() {
@@ -88,6 +93,11 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         "a setup-token try that ended before its token was checked failed",
     ) {
         Ok(attempt) => attempt,
+        Err(wait) if in_place(&ctx) => {
+            let said = ["Too many failed attempts. Wait a minute and try again.".to_owned()];
+            let piece = reply::html(StatusCode::OK, pages::setup_result(&said, None));
+            return Ctx::retry_after(piece, wait);
+        }
         Err(wait) => return Ctx::too_many(wait),
     };
     let fields = match ctx.form().await {
@@ -96,44 +106,68 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     };
     if !token_is_right(&ctx.app, field(&fields, "setup_token")).await {
         attempt.failed("a wrong setup token was tried");
-        let form = form_of(&fields);
         let errors = [
             "That is not the setup token. It is the 32 characters fusenet printed when it started."
                 .to_owned(),
         ];
-        return reply::html(
+        return stay(
+            &ctx,
+            &action,
             StatusCode::FORBIDDEN,
-            pages::setup(&Chrome::bare(&ctx), &action, &errors, None, &form),
+            &errors,
+            None,
+            &form_of(&fields),
         );
     }
     attempt.succeeded();
     let submitted = read(&fields);
     if !submitted.errors.is_empty() {
-        return reply::html(
+        return stay(
+            &ctx,
+            &action,
             StatusCode::BAD_REQUEST,
-            pages::setup(
-                &Chrome::bare(&ctx),
-                &action,
-                &submitted.errors,
-                None,
-                &submitted.form,
-            ),
+            &submitted.errors,
+            None,
+            &submitted.form,
         );
     }
     if field(&fields, "action") == "test" {
         let found = test_server(submitted.server.as_ref()).await;
-        return reply::html(
+        return stay(
+            &ctx,
+            &action,
             StatusCode::OK,
-            pages::setup(
-                &Chrome::bare(&ctx),
-                &action,
-                &[],
-                Some(&found),
-                &submitted.form,
-            ),
+            &[],
+            Some(&found),
+            &submitted.form,
         );
     }
     save(ctx, submitted, &action).await
+}
+
+/// Whether htmx sent the request, which wants the piece that changes and not a page.
+fn in_place(ctx: &Ctx) -> bool {
+    ctx.header("hx-request") == Some("true")
+}
+
+/// The answer to a post that stays on the page: the page again, or with htmx the piece that goes
+/// beside the form. The piece is a 200, because htmx swaps nothing else.
+fn stay(
+    ctx: &Ctx,
+    action: &str,
+    status: StatusCode,
+    errors: &[String],
+    tested: Option<&str>,
+    form: &SetupForm,
+) -> Response<Body> {
+    if in_place(ctx) {
+        reply::html(StatusCode::OK, pages::setup_result(errors, tested))
+    } else {
+        reply::html(
+            status,
+            pages::setup(&Chrome::first_run(ctx), action, errors, tested, form),
+        )
+    }
 }
 
 async fn token_is_right(app: &AppState, offered: &str) -> bool {
@@ -285,7 +319,7 @@ async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {
         work_dir,
         complete_dir,
     } = submitted;
-    let chrome = Chrome::bare(&ctx);
+    let chrome = Chrome::first_run(&ctx);
     let problem = |errors: Vec<String>, status| {
         reply::html(status, pages::setup(&chrome, action, &errors, None, &form))
     };
