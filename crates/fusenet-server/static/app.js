@@ -19,7 +19,7 @@
   // A request that fails says why, in the words the server gave.
   body.addEventListener('htmx:responseError', (event) => {
     const { xhr } = event.detail;
-    say(xhr.responseText.trim().slice(0, 300) || `The server answered ${xhr.status}.`);
+    say(xhr.responseText.trim().slice(0, 600) || `The server answered ${xhr.status}.`);
   });
   body.addEventListener('htmx:sendError', () => {
     say('The server did not answer. Check that fusenet is running.');

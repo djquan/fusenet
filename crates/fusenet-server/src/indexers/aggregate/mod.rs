@@ -6,21 +6,21 @@
 //!                              │
 //!             each indexer is a Lane: its next page, and whether the last one was full
 //!                              ▼
-//!   Merged: pool ──► fold the same post on two indexers ──► committed, newest first
-//!                          │                                      │
-//!                          └── horizon: only what no unfetched    └──► slice(offset, limit)
+//!   Merged: pool ──► group the same post on several indexers ──► committed, newest first
+//!                          │                                           │
+//!                          └── horizon: only what no unfetched         └──► slice(offset, limit)
 //!                              page can precede is committed
 //! ```
 //!
 //! The rules are modules of their own and need no socket: [`route`] says what an indexer is
-//! asked, [`fold()`] folds a post two indexers list, [`Merged`] keeps the order and the horizon,
-//! and [`union_caps`] writes the caps. `find.rs` is the part that fetches, and `feed.rs` writes
-//! what an app reads.
+//! asked, [`group()`] groups the copies of a post that several indexers list into a [`Post`],
+//! [`Merged`] keeps the order and the horizon, and [`union_caps`] writes the caps. `find.rs` is
+//! the part that fetches, and `feed.rs` writes what an app reads: the best copy of each post.
 
 mod caps;
 mod feed;
 mod find;
-mod fold;
+mod group;
 mod merge;
 mod route;
 
@@ -31,7 +31,7 @@ use fusenet_newznab::Item;
 pub use caps::union_caps;
 pub use feed::AggregateCall;
 pub use find::{Found, Scope, Search, Searched};
-pub use fold::{fold, normalized, same_post};
+pub use group::{Post, group, normalized, same_post};
 pub use merge::{Lane, MAX_FETCHED, MAX_PAGES, Merged};
 pub use route::route;
 

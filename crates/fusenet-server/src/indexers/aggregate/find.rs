@@ -10,7 +10,7 @@ use fusenet_config::Indexer;
 use fusenet_newznab::{ApiError, Request, code};
 use futures_util::future::join_all;
 
-use super::{Entry, Lane, Merged, route};
+use super::{Entry, Lane, Merged, Post, route};
 use crate::indexers::answer::Who;
 use crate::indexers::classify::Failure;
 use crate::indexers::run::View;
@@ -54,12 +54,20 @@ pub struct Search<'a> {
 /// What a search found: one page of the merged releases.
 #[derive(Debug)]
 pub struct Found {
-    /// The releases of the page, newest first.
-    pub entries: Vec<Entry>,
+    /// The releases of the page, newest first: each with every copy the indexers listed.
+    pub posts: Vec<Post>,
     /// How many releases come before it.
     pub offset: u32,
     /// How many releases can be served in all, as far as the indexers have been read.
     pub total: u32,
+}
+
+impl Found {
+    /// The copy of each release that is served as the release: what the feeds and
+    /// `/api/v1/search` list.
+    pub fn bests(&self) -> impl Iterator<Item = &Entry> {
+        self.posts.iter().map(Post::best)
+    }
 }
 
 /// What a search made of each indexer it asked: the page, and the failures of the indexers that
@@ -76,7 +84,7 @@ pub struct Searched {
 /// The page of `merged` that starts at `offset`.
 fn found(merged: &Merged, offset: usize, limit: usize) -> Found {
     Found {
-        entries: merged.slice(offset, limit).to_vec(),
+        posts: merged.slice(offset, limit).to_vec(),
         offset: u32::try_from(offset).unwrap_or(u32::MAX),
         total: u32::try_from(merged.len()).unwrap_or(u32::MAX),
     }

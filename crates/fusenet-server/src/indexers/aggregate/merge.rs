@@ -9,16 +9,18 @@
 //!
 //! What is served is final. [`Merged`] keeps it apart from what has been fetched and not yet
 //! served, and a release that arrives later follows what was served and never replaces or
-//! precedes it, so a page that was read once reads the same again. A later release that has the
-//! very date of the horizon comes after the ones already served, which may put it after a
-//! release that sorts later: the order of releases that share a second is the order they were
-//! served in, and it can differ between two searches.
+//! precedes it, so a page that was read once reads the same again. A later copy of something
+//! that was served joins its [`Post`] and is not a release of its own, and the copy that was
+//! served stays its best. A later release that has the very date of the horizon comes after the
+//! ones already served, which may put it after a release that sorts later: the order of
+//! releases that share a second is the order they were served in, and it can differ between two
+//! searches.
 
 use std::cmp::Ordering;
 
 use fusenet_newznab::Request;
 
-use super::{Entry, fold};
+use super::{Entry, Post, group};
 
 /// The most pages one indexer gives one search, as Sonarr reads at most 30.
 pub const MAX_PAGES: u32 = 30;
@@ -114,8 +116,8 @@ pub struct Merged {
     lanes: Vec<Lane>,
     /// Fetched and not yet served: each is at or below the horizon.
     pool: Vec<Entry>,
-    /// Served, newest first. It only grows at its end.
-    committed: Vec<Entry>,
+    /// Served, newest first. It only grows at its end, and a post in it only gains copies.
+    committed: Vec<Post>,
     fetched: usize,
 }
 
@@ -210,7 +212,7 @@ impl Merged {
     }
 
     /// Up to `limit` releases that can be served, from the `offset`th.
-    pub fn slice(&self, offset: usize, limit: usize) -> &[Entry] {
+    pub fn slice(&self, offset: usize, limit: usize) -> &[Post] {
         let rest = self.committed.get(offset..).unwrap_or(&[]);
         &rest[..rest.len().min(limit)]
     }
@@ -220,13 +222,14 @@ impl Merged {
         let held: usize = self
             .committed
             .iter()
+            .flat_map(Post::copies)
             .chain(&self.pool)
             .map(Entry::bytes)
             .sum();
         held + 512 * self.lanes.len() + 64
     }
 
-    /// Serves what the horizon allows: the fetched releases newer than it, folded against what
+    /// Serves what the horizon allows: the fetched releases newer than it, grouped with what
     /// was served and each other, in order.
     fn settle(&mut self) {
         let horizon = self.horizon();
@@ -234,15 +237,16 @@ impl Merged {
             .into_iter()
             .partition(|entry| horizon.is_none_or(|horizon| entry.date() >= horizon));
         self.pool = waiting;
-        let mut kept = fold(&self.committed, ready);
-        kept.sort_by(order);
-        self.committed.extend(kept);
+        let mut posts = group(&mut self.committed, ready);
+        posts.sort_by(order);
+        self.committed.extend(posts);
     }
 }
 
-/// Newest first; one date, the better priority, then the lower indexer number and guid, so a
-/// date that two indexers share is ordered the same on every page.
-fn order(a: &Entry, b: &Entry) -> Ordering {
+/// Newest first by the best copy; one date, the better priority, then the lower indexer number
+/// and guid, so a date that two indexers share is ordered the same on every page.
+fn order(a: &Post, b: &Post) -> Ordering {
+    let (a, b) = (a.best(), b.best());
     b.date()
         .cmp(&a.date())
         .then_with(|| a.priority.cmp(&b.priority))

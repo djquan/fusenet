@@ -100,8 +100,7 @@ impl Call {
         };
         let now = indexers.clock().now().secs();
         let releases: Vec<Value> = found
-            .entries
-            .iter()
+            .bests()
             .map(|entry| {
                 let name = indexer_name(&self.snap.settings.indexers, entry.indexer);
                 let link =
