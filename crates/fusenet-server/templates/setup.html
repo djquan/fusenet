@@ -5,9 +5,8 @@
 <h1 class="gate-mark">fusenet</h1>
 <h2>Set up</h2>
 <p>Paste the setup token that fusenet printed when it started (in the terminal, or in <code>docker logs</code>), choose a password, and say where your news server is.</p>
-{% for message in errors %}<p class="alert" role="alert">{{ message }}</p>
-{% endfor %}{% if let Some(result) = tested %}<p class="alert alert--info" role="status">{{ result }}</p>
-{% endif %}<form class="form" method="post" action="{{ action }}">
+<div id="setup-result" class="test-result" role="status" aria-live="polite">{% include "setup_result.html" %}{% if !errors.is_empty() || tested.is_some() %}<p class="alert alert--info">Type these again, because fusenet never sends a secret back to the browser: the setup token, the password (twice) and the news server's password.</p>{% endif %}</div>
+<form class="form" method="post" action="{{ action }}">
 <fieldset class="group">
 <legend>Setup token</legend>
 <p class="field"><label for="setup_token">Token</label>
@@ -41,7 +40,9 @@
 <p class="field"><label for="complete_dir">Finished downloads</label>
 <input id="complete_dir" type="text" name="complete_dir" value="{{ form.complete_dir }}" required></p>
 </fieldset>
-<p class="actions"><button class="btn" type="submit" name="action" value="test" formnovalidate>Test the news server</button> <button class="btn btn--primary" type="submit" name="action" value="save">Save and start</button></p>
+<p class="actions"><button class="btn" type="submit" name="action" value="test" formnovalidate hx-post="{{ action }}" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this">Test the news server</button> <button class="btn btn--primary" type="submit" name="action" value="save">Save and start</button></p>
 </form>
 </main>
+{% endblock %}
+{% block scripts %}<script src="{{ chrome.htmx }}"></script>
 {% endblock %}

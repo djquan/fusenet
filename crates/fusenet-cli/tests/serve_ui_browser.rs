@@ -187,6 +187,169 @@ async fn the_first_run_page_loads_with_no_csp_violation_and_no_script_error() {
     assert_eq!(refused.status, 403);
 }
 
+/// Types into the first-run form the way a person does: a value in each field, and the page
+/// marked, so that a page that was replaced (a reload) shows as a page with no mark.
+const TYPE_SETUP: &str = "(SETUP_FIELDS) => {
+  const type = (name, value) => { document.querySelector(`[name=${name}]`).value = value; };
+  for (const [name, value] of Object.entries(SETUP_FIELDS)) type(name, value);
+  document.querySelector('[name=server_tls]').checked = false;
+  window.__typed = 'the page the person typed into';
+  return true;
+}";
+
+/// What the first-run form holds now, and whether it is still the page that was typed into.
+const SETUP_NOW: &str = "JSON.stringify({
+  typed_into: window.__typed ?? null,
+  tls: document.querySelector('[name=server_tls]').checked,
+  ...Object.fromEntries(['setup_token', 'password', 'confirm', 'server_host', 'server_port',
+    'server_username', 'server_password', 'work_dir', 'complete_dir']
+    .map((name) => [name, document.querySelector(`[name=${name}]`).value])),
+})";
+
+const UI_PASSWORD: &str = "the first password 77";
+
+/// A first run: a server that is not started yet, and a news server it can reach.
+struct FirstRun {
+    serve: Serve,
+    _news: fusenet_testserver::TestServer,
+    token: String,
+    typed: Value,
+}
+
+impl FirstRun {
+    async fn start(name: &str) -> Self {
+        let source = support::files_source(&[("a.bin", 1000)], 500);
+        let news = support::another_server(&source, Faults::default()).await;
+        let serve = Serve::start(name, Opts::default()).await;
+        let token = serve.token().await;
+        let root = serve.scratch.root.clone();
+        let typed = json!({
+            "setup_token": token,
+            "password": UI_PASSWORD,
+            "confirm": UI_PASSWORD,
+            "server_host": "127.0.0.1",
+            "server_port": news.addr().port().to_string(),
+            "server_username": support::USER,
+            "server_password": support::PASSWORD,
+            "work_dir": root.join("typed/incomplete").display().to_string(),
+            "complete_dir": root.join("typed/complete").display().to_string(),
+        });
+        Self {
+            serve,
+            _news: news,
+            token,
+            typed,
+        }
+    }
+
+    /// Opens the page and types into every field.
+    async fn type_into(&self, browser: &Browser) {
+        let url = format!("http://{}", self.serve.addr);
+        browser.goto(&format!("{url}/setup")).await;
+        browser
+            .eval(&format!("({TYPE_SETUP})({})", self.typed))
+            .await;
+    }
+
+    /// The form as it stands, which is what was typed when nothing was lost.
+    async fn typed_still(&self, browser: &Browser, what: &str) {
+        let now: Value =
+            serde_json::from_str(browser.eval(SETUP_NOW).await.as_str().unwrap()).unwrap();
+        let mut want = self.typed.clone();
+        want["typed_into"] = json!("the page the person typed into");
+        want["tls"] = json!(false);
+        assert_eq!(now, want, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was_typed() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-keeps").await;
+    first.type_into(&browser).await;
+    browser.click("button[value=test]").await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('accepted the connection and the login')",
+            15,
+        )
+        .await;
+    first
+        .typed_still(
+            &browser,
+            "after Test: the token, both passwords, the server and the folders",
+        )
+        .await;
+    let page = browser.eval("document.documentElement.outerHTML").await;
+    let page = page.as_str().unwrap();
+    for secret in [first.token.as_str(), UI_PASSWORD, support::PASSWORD] {
+        assert!(!page.contains(secret), "the page echoes a secret: {secret}");
+    }
+    browser
+        .assert_clean("after Test on the first-run page")
+        .await;
+
+    browser.click("button[value=save]").await;
+    browser.wait_for("location.pathname === '/'", 30).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('h1').textContent")
+            .await,
+        "Queue"
+    );
+    let engine = first.serve.status().await.get("engine").clone();
+    assert!(engine.get("running").bool(), "{engine:?}");
+    browser.assert_clean("after Save and start").await;
+}
+
+#[tokio::test]
+async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_typed_too() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-fails").await;
+    first.type_into(&browser).await;
+
+    browser
+        .eval("document.querySelector('[name=server_password]').value = 'not the password'; true")
+        .await;
+    browser.click("button[value=test]").await;
+    browser
+        .wait_for("document.body.innerText.includes('did not work')", 15)
+        .await;
+    browser
+        .eval(&format!(
+            "document.querySelector('[name=server_password]').value = {:?}; true",
+            support::PASSWORD
+        ))
+        .await;
+    first
+        .typed_still(&browser, "after a test the news server refused")
+        .await;
+
+    browser
+        .eval("document.querySelector('[name=setup_token]').value = 'a wrong token'; true")
+        .await;
+    browser.click("button[value=test]").await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('That is not the setup token')",
+            15,
+        )
+        .await;
+    browser
+        .eval(&format!(
+            "document.querySelector('[name=setup_token]').value = {:?}; true",
+            first.token
+        ))
+        .await;
+    first
+        .typed_still(&browser, "after a test with a wrong token")
+        .await;
+}
+
 #[tokio::test]
 async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_session() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
@@ -979,7 +1142,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
 
     // A link: the row arrives by the stream, and the form is empty again.
     browser
-        .eval("document.querySelector('#add-url').value = 'http://127.0.0.1:9/nope.nzb'; document.querySelector('#add-form').requestSubmit(); true")
+        .eval("document.querySelector('.add-link').open = true; document.querySelector('#add-url').value = 'http://127.0.0.1:9/nope.nzb'; document.querySelector('#add-form').requestSubmit(); true")
         .await;
     browser
         .wait_for(
@@ -1000,7 +1163,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         ""
     );
     let refused = browser
-        .eval("document.querySelector('#add-url').value = 'not a link'; document.querySelector('#add-form').requestSubmit(); true")
+        .eval("document.querySelector('.add-link').open = true; document.querySelector('#add-url').value = 'not a link'; document.querySelector('#add-form').requestSubmit(); true")
         .await;
     assert_eq!(refused, true);
 
@@ -1114,6 +1277,236 @@ async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
         "dark by the browser's preference: {layout}"
     );
     browser.assert_clean("the queue on a phone").await;
+}
+
+/// What the Add NZB control shows: each result line as text and its look, and whether the drop
+/// state is up.
+const UPLOAD_DOM: &str = "JSON.stringify({
+  results: Array.from(document.querySelectorAll('#upload-results li')).map((e) => [e.textContent, e.className]),
+  dropping: !document.getElementById('drop-hint').hidden,
+  linkShown: document.querySelector('.add-link').open && document.getElementById('add-url').checkVisibility(),
+  picked: document.getElementById('add-file').files.length,
+  images: document.querySelectorAll('img').length,
+  handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
+  xss: window.__xss ?? null,
+})";
+
+async fn upload_dom(browser: &Browser) -> Value {
+    let text = browser.eval(UPLOAD_DOM).await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+fn results(dom: &Value) -> Vec<String> {
+    dom["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line[0].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_answer_is_text() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-upload", true, "").await;
+    let dir = stack.serve.scratch.root.join("files");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let hostile = "<img src=x onerror=window.__xss=1>";
+    let one = write("Pick.One.nzb", nzb("pick1", None));
+    let two = write("Pick.Two.nzb.gz", support::sab::gzip(&nzb("pick2", None)));
+    let notes = write("notes.txt", b"not an nzb\n".to_vec());
+    let markup = write(&format!("{hostile}.nzb"), nzb("pick3", None));
+    let dropped = write("Dropped.nzb", nzb("drop1", None));
+    let big = write("Too.Big.nzb", vec![b' '; 4096]);
+
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-file') !== null", 15)
+        .await;
+    let before = upload_dom(&browser).await;
+    assert_eq!(
+        before["linkShown"], false,
+        "the link field is behind its disclosure"
+    );
+    assert_eq!(before["dropping"], false);
+    assert_eq!(
+        browser
+            .eval("getComputedStyle(document.getElementById('add-pick')).display !== 'none'")
+            .await,
+        true,
+        "the Add NZB button is on the page"
+    );
+
+    // The picker: four files at once. Each is answered in its own line, in the order chosen.
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": [one, two, notes, markup]}))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#upload-results li').length === 4 && !document.querySelector('#upload-results li[aria-busy]')",
+            20,
+        )
+        .await;
+    let after = upload_dom(&browser).await;
+    let lines = results(&after);
+    assert_eq!(lines[0], "Pick.One.nzb: Added", "{after}");
+    assert_eq!(lines[1], "Pick.Two.nzb.gz: Added", "{after}");
+    assert!(lines[2].starts_with("notes.txt: Not an NZB"), "{after}");
+    assert_eq!(
+        lines[3],
+        format!("{hostile}.nzb: Added"),
+        "a name is text: {after}"
+    );
+    let classes: Vec<&str> = after["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line[1].as_str().unwrap())
+        .collect();
+    assert!(
+        classes[0].contains("result--ok") && classes[2].contains("result--bad"),
+        "{classes:?}"
+    );
+    assert_eq!(after["images"], 0);
+    assert_eq!(after["handlers"], 0);
+    assert_eq!(after["xss"], Value::Null);
+    assert_eq!(
+        after["picked"], 0,
+        "the picker is empty again, so the same file can be chosen twice"
+    );
+
+    // The rows arrive by the live stream, with no reload.
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 3", 20)
+        .await;
+    let page = dom(&browser).await;
+    assert_text_only(&page, "after a pick");
+    let mut shown = names(&page);
+    shown.sort();
+    let mut want = vec!["Pick.One", "Pick.Two", hostile];
+    want.sort();
+    assert_eq!(shown, want);
+    let jobs: Vec<String> = stack
+        .call("mode=queue")
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("filename").str().to_owned())
+        .collect();
+    assert_eq!(jobs.len(), 3, "{jobs:?}");
+
+    // A drag of files over the page raises the drop state, and leaving it takes it down.
+    browser
+        .call(json!({"cmd": "drag", "phase": "dragEnter", "paths": [dropped]}))
+        .await;
+    browser
+        .wait_for("!document.getElementById('drop-hint').hidden", 5)
+        .await;
+    // Chrome's protocol sends no dragleave for a cancelled drag, which a real one does.
+    browser
+        .eval("document.body.dispatchEvent(new DragEvent('dragleave', { bubbles: true })); true")
+        .await;
+    browser
+        .wait_for("document.getElementById('drop-hint').hidden", 5)
+        .await;
+    assert_eq!(
+        upload_dom(&browser).await["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4,
+        "a drag that is not dropped changes nothing"
+    );
+
+    // A drop anywhere on the page adds the file, and the lines of the last batch go.
+    for phase in ["dragEnter", "dragOver"] {
+        browser
+            .call(json!({"cmd": "drag", "phase": phase, "paths": [dropped], "x": 900, "y": 600}))
+            .await;
+    }
+    browser
+        .call(json!({"cmd": "drag", "phase": "drop", "paths": [dropped], "x": 900, "y": 600}))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#upload-results li').length === 1 && document.querySelector('#upload-results li').textContent === 'Dropped.nzb: Added'",
+            20,
+        )
+        .await;
+    assert_eq!(
+        upload_dom(&browser).await["dropping"],
+        false,
+        "the drop state ends with the drop"
+    );
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 4", 20)
+        .await;
+
+    // A file over the cap the page was given is refused where it stands, with no request.
+    browser
+        .eval("document.getElementById('upload').dataset.max = '1024'; true")
+        .await;
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": [big]}))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#upload-results li').length === 1 && document.querySelector('#upload-results li').textContent.startsWith('Too.Big.nzb: ')",
+            10,
+        )
+        .await;
+    let line = results(&upload_dom(&browser).await).remove(0);
+    assert!(line.contains("larger than"), "{line}");
+    assert_eq!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("noofslots")
+            .uint(),
+        4
+    );
+
+    // The link is still a way in, behind its disclosure, and the form is empty after it.
+    browser.click(".add-link > summary").await;
+    browser
+        .wait_for("document.getElementById('add-url').checkVisibility()", 5)
+        .await;
+    browser
+        .eval("document.querySelector('#add-url').value = 'http://127.0.0.1:9/nope.nzb'; document.querySelector('#add-form').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#add-result').textContent.startsWith('Added')",
+            10,
+        )
+        .await;
+    browser
+        .wait_for("document.querySelector('.add-link').open === false", 5)
+        .await;
+
+    // A dragged page is no way to change what a link or text drag does: a drag with no file is
+    // left to the browser.
+    browser
+        .eval("(() => { const e = new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }); document.body.dispatchEvent(e); return e.defaultPrevented; })()")
+        .await;
+    assert_eq!(upload_dom(&browser).await["dropping"], false);
+
+    browser
+        .assert_clean_but("the Add NZB control", &["status of 422"])
+        .await;
 }
 
 /// What the DOM of the Search page holds: each title as the page's text, and anything that is not

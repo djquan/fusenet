@@ -127,7 +127,7 @@ The lead made these decisions before the plan. The plan works out each one. Wher
 | --- | --- | --- |
 | Queue (home) | Speed, time left, free space, pause state, speed limit, held jobs and why. Rows: name, category, priority, progress, size left, time left, stage | Add by drop, paste URL or file. Pause, resume, pause for N minutes. Reorder, change priority or category, delete. Expand a row for files and the stage log |
 | History | Outcome, size, time, final folder, source (indexer and release, or upload) | Search, filter, retry, retry with a password, delete with or without files |
-| Search | Query, type (basic, TV, movie, music, book), indexer and category chips. Results stream in per indexer, duplicates fold together. Results already in the queue or history are marked | Grab one, grab several, pick a category |
+| Search | Query, type (basic, TV, movie, music, book), indexer and category chips. Results stream in per indexer, duplicates group into one row that names its sources and lists each copy, and a grab that its best copy's indexer refuses falls back to the next copy. Results already in the queue or history are marked | Grab one, grab several, pick a category |
 | Indexers | Health, limits used today, average response time | Add from preset, edit, test, enable or disable |
 | Settings | Servers, Categories, Downloads (folders, post-processing defaults, disk guard, permissions, watched folder), Apps, Security (password, keys, allowed hosts, trusted proxies, sessions), Import, Advanced | Edits apply live except listen address and TLS |
 | System | Status, health checks, live log, warnings, orphans, about | Clear warnings, rotate keys, rotate the link secret |
@@ -633,7 +633,7 @@ scripts_dir = ""                      # M11; settable in this file only, never t
 
 [[category]]
 name = "tv"
-dir = "tv"                            # relative, one or more normal components; absolute only in this file
+dir = "tv"                            # relative, one or more normal components; a full path only in this file or from a signed-in session (Settings, Categories)
 pp = 3                                # omitted: inherit from "*"
 priority = "default"
 script = ""                           # M11
@@ -1074,7 +1074,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | Rule | Detail |
 | --- | --- |
 | Layout | `<complete_dir>/<category dir>/<folder>/`. An empty category `dir` means no subfolder. |
-| Target | `output_dir` and `folder` are resolved and stored at add. They can change only while the job has never been submitted: `change_cat`, `queue rename`, a category `dir` edit or a `complete_dir` edit re-resolve them for such rows, in one writer transaction. Once the engine has a work dir for the content, they are frozen, and every submit, resubmit and retry passes the same pair ([E-F2](reviews/engine-state.md)). The one change after a submit is the `OutputExists` re-pick of [HP1](#hp1-a-one-job-engine-under-a-live-queue), which happens only while no work dir exists ([V21](reviews/v2-verify.md)). |
+| Target | `output_dir` and `folder` are resolved and stored at add. `change_cat` and `queue rename` re-resolve them while the engine has no work dir for the content, in one writer transaction. A category `dir` edit or a `complete_dir` edit never moves a job already added: it keeps its folder, and the next add takes the new one. Once the engine has a work dir for the content, they are frozen, and every submit, resubmit and retry passes the same pair ([E-F2](reviews/engine-state.md)). The one other change is the `OutputExists` re-pick of [HP1](#hp1-a-one-job-engine-under-a-live-queue), which happens only while no work dir exists ([V21](reviews/v2-verify.md)). |
 | Folder name | The server calls the engine's own rule, `fusenet::folder_name(text)`, on the job name with every password form stripped (`{{pw}}`, `name / pw`) ([S-B15](reviews/build-security.md)). If it returns `None`, the server applies the engine's fallback order itself (NZB title, file stem, `job-<id>`). It never leaves the choice to the engine ([E-F3](reviews/engine-state.md), [S-A6](reviews/build-security.md)). |
 | Numbering | A folder is taken if it exists on disk, or if any row in any phase (archived history included) has the same `output_dir` and `folder`, compared case-insensitively as `NameRegistry` does (`names.rs:112-137`). A taken name gets `.1`, `.2` and so on. The base is cut so that base plus suffix fits `fusenet::MAX_FOLDER_BYTES`, so the engine never cuts the suffix off ([E-F12](reviews/engine-state.md)). |
 | Check | After `submit`, the server asserts `handle.name() == folder`. A mismatch fails the job with an internal error in release builds and panics the test in debug builds. |
@@ -1082,7 +1082,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | `storage` | Absolute path of the folder for `Completed`. For `Failed`, the engine's work dir `<work_dir>/<content hex>`, where the files are; SABnzbd also reports an incomplete path for failures. `null` for a failed fetch. |
 | Category changed after first submit | The category label changes at once. The folder moves in the `Moving` step: a rename to the new category's `dir` when both are on one filesystem, else it stays and the stage log says so. `storage` follows the final place. |
 | `misc.complete_dir` | Always absolute, so the arrs never need the `fullstatus` fallback. `fullstatus.completedir` exists anyway. |
-| Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. Absolute paths only in `config.toml` ([S-B15](reviews/build-security.md)). |
+| Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. A full path only in `config.toml` or from a signed-in session in Settings, Categories, which checks that it exists, is a folder, is writable and is not the work folder or the data directory ([S-B15](reviews/build-security.md)). |
 | Permissions (M5) | `[downloads] permissions`, when set, is applied to the folder and every file in the `Moving` step. In Docker, Sonarr often runs as another user and cannot import 0600 files ([S-A8](reviews/build-security.md)). |
 | When history says `Completed` | Only after `wait()` returned `Ok` and the server steps finished, with the files in place. They are not synced first: the operator chose speed over a final sync on 2026-12-06. |
 | Deobfuscation (M5) | When the largest file's stem looks random (a long hex or base32 run, no spaces or dots), rename it and same-stem siblings to the folder name. A pure planner over the file list, whose output is stored in `post_input` before the first rename ([E-F6](reviews/engine-state.md)). Skipped when PAR2 already restored names. |
@@ -1271,7 +1271,7 @@ The systemd unit sets `LimitNOFILE=65536` and the Docker docs set `--ulimit nofi
 **Decision.** For `/newznab/api` and `/api?t=`:
 
 1. **Which indexers.** A request with neither `q` nor any id is an RSS request: send it to every enabled indexer whose caps support the function, else as `t=search` with no `q`, as Sonarr does. A request with ids and no `q` skips an indexer whose caps support none of those ids, because an id-less `tvsearch` with only a title filter returns noise and burns a query. A request with `q` goes to every enabled indexer that supports the function or `search`.
-2. **Merge and fold.** Fold duplicates across different indexers by NZBHydra2's rule: same normalized title, poster or group equal when both are known, posted within 2 hours, size within 1 %. Keep the copy from the indexer with the best priority, then the newest.
+2. **Merge and group.** Group duplicates across different indexers by NZBHydra2's rule: same normalized title, poster or group equal when both are known, posted within 2 hours, size within 1 %. The group is one release: its best copy is the one from the indexer with the best priority, then the newest, and the others are kept after it in that order. The feed and `GET /api/v1/search` serve each group's best copy; the UI shows every copy.
 3. **Order.** Sort by `usenetdate`, falling back to `pubDate`, newest first.
 4. **Horizon.** Serve only items at or above the horizon. The horizon is the latest of the oldest dates fetched from those indexers whose last page was full. An indexer whose last page was short has nothing older, so it sets no horizon.
 5. **Deeper pages.** Before serving a slice that reaches below the horizon, fetch the next page from each indexer whose last page was full, merge, and recompute the horizon. Repeat until the slice is above the horizon or no indexer has a full last page.
@@ -1389,7 +1389,7 @@ The Search page marks results already in the queue or history, which helps a per
 | --- | --- |
 | `rate_limit`, speed limit from the API | At once: `Engine::set_rate_limit` (M4) |
 | `[[server]]` | The first enabled server builds the engine ([First run](#first-run-and-the-config-file)). Later edits: after a restart before M4, then for the next job through `Engine::set_servers` (M4). A held job is probed with the new list. |
-| `[[category]]`, `[downloads] complete_dir` | For the next add, and for rows never submitted (their target is re-resolved). Never for a job already submitted ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)). |
+| `[[category]]`, `[downloads] complete_dir` | For the next add. A job already added keeps its folder ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)). |
 | Other `[downloads]` keys | For the next add or dispatch |
 | `[[indexer]]` | At once: the indexer set is rebuilt; caps fetched for new or changed ones |
 | `[[app]]` | Sync runs |

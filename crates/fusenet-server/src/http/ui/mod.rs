@@ -148,7 +148,13 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
     };
     let visit = Visit::of(&ctx);
     match button {
-        Button::Queue(action) => queue::run(&visit, action, &fields).await,
+        Button::Queue(action) => {
+            let incoming = queue::Incoming {
+                headers: ctx.request.head.headers.clone(),
+                body: std::mem::take(&mut ctx.request.body),
+            };
+            queue::run(&visit, action, &fields, incoming).await
+        }
         Button::History(action) => history::run(&visit, action).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,

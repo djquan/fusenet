@@ -96,6 +96,14 @@ impl Chrome {
         }
     }
 
+    /// The first-run page: a page with no visitor that loads htmx, so that **Test the news
+    /// server** answers in place and the form keeps what was typed.
+    pub fn first_run(ctx: &Ctx) -> Self {
+        let mut chrome = Self::bare(ctx);
+        chrome.htmx = Self::asset(ctx, File::Htmx);
+        chrome
+    }
+
     /// A page of the signed-in site, with `current` marked in the navigation, or nothing marked
     /// for a page that is no entry of it.
     pub fn app(ctx: &Ctx, entry: &Entry, current: Option<Nav>) -> Self {

@@ -169,6 +169,12 @@ fusenet import prowlarr /path/to/prowlarr_backup_*.zip
 - What fusenet has no place for (RSS feeds, sorting, schedules, notifications, torrent indexers) is listed with the reason. A key or password is never printed.
 - A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
 
+### Categories
+
+A category says where a job's finished files go. In Settings, Categories, the Folder field is a path below the finished folder (`tv`, `shows/tv`), or a full path such as `/media/books`, and the card says where the files land (`Finished jobs land in ...`). A full path has to be a folder that exists and that fusenet can write to, and not fusenet's own work folder or data directory; the page says which of these is wrong. Only a signed-in session can set one. The SABnzbd API's `set_config` takes a relative folder only, so Sonarr and the other apps, which hold a key, cannot point a category at an arbitrary path. A job takes its category's folder when it is added, so changing a category does not move a job that is already queued, and one folder in another filesystem works (files are linked when they can be and copied when they cannot). In `config.toml` it is `dir` of `[[category]]`.
+
+Sonarr, Radarr and Lidarr import from the `storage` path of a finished job, so they must see the same path as fusenet does. Mount the folder at the same path in each of them.
+
 ### Docker
 
 No image is published yet. Build it from a clone (the build takes a few minutes and needs no Rust on the host), then run it:
@@ -186,6 +192,7 @@ Or with Compose, from a clone: `docker compose -f packaging/compose.yaml up -d -
 
 - The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`. It sets `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072`, which keep the server's memory near its idle size after a burst of adds or searches ([packaging](packaging/README.md#memory)).
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
+- A category whose folder is outside `/downloads` (`/media/books`, say) must be mounted into the container too, with `-v /srv/media/books:/media/books` or one more line under `volumes:` in the Compose file, and be writable by the container's user. fusenet refuses a full path that is not there or that it cannot write to, and does not make it.
 - A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
 - `--ulimit nofile=65536:65536` matters: Docker 29 hands a container a soft limit of 1,024, and the server keeps up to 256 connections and a job's articles open. It warns at start below 4,096.
 - `docker stop` sends SIGTERM. The server stops its listener and its engine (up to 16 s in the worst case, under a second when idle), leaves a job that was running to resume at the next start, and exits 0. `--stop-timeout 30` (`stop_grace_period: 30s`) keeps Docker's default 10 s from killing a slow stop.
@@ -204,7 +211,7 @@ sudo systemctl enable --now fusenet
 journalctl -u fusenet | grep -A1 'first run'      # the address and the setup token
 ```
 
-The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536`, `ProtectSystem=strict` and the image's two malloc variables. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
+The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536`, `ProtectSystem=strict` and the image's two malloc variables. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. A category folder outside it (a full path in Settings, Categories) goes in `ReadWritePaths=` too. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
 
 ### Behind a reverse proxy
 

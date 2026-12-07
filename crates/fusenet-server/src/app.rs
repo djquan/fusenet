@@ -53,6 +53,14 @@ pub struct Startup {
     pub stop: StopRequest,
 }
 
+impl Startup {
+    /// Where the files a request uploads are staged before the add takes them: the store's
+    /// `nzb/tmp/`.
+    pub fn upload_dir(&self) -> PathBuf {
+        self.data_dir.join("nzb").join("tmp")
+    }
+}
+
 /// Everything a handler needs. Cloning shares it.
 #[derive(Clone)]
 pub struct AppState {

@@ -1,15 +1,36 @@
 {#- The state cell of a result's row: the Grab button when no job has the release, else what the
     job is doing. The page prints it with each row and the answer to the Grab button and to the
     poll prints it alone, so the three agree. A cell that is not done asks the server again every
-    two seconds, and the answer, which replaces it, has no `hx-trigger` once the job is. -#}
-{%- macro state(base, id, mark) -%}
-<div class="result-state" id="state-{{ id }}"{% if mark.poll %} hx-get="{{ base }}/search/state/{{ id }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+    two seconds, and the answer, which replaces it, has no `hx-trigger` once the job is. `others`
+    is the rows of the release's other copies (`15,19`), in the order a grab tries them: the
+    links of a release that has several sources name them, because a request cannot ask the
+    search again. -#}
+{%- macro state(base, id, others, mark) -%}
+<div class="result-state" id="state-{{ id }}"{% if mark.poll %} hx-get="{{ base }}/search/state/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
 {%- if !mark.label.is_empty() -%}
 <span class="chip chip--{{ mark.look }}" data-f="mark">{{ mark.label }}</span>
 {%- if !mark.percent.is_empty() -%}<span class="result-pct" data-f="pct">{{ mark.percent }}</span>{%- endif -%}
 {%- endif -%}
+{%- if !mark.via.is_empty() -%}<span class="result-via" data-f="via">{{ mark.via }}</span>{%- endif -%}
 {%- if mark.offer -%}
-<button class="btn{% if mark.label.is_empty() %} btn--primary{% endif %}" type="button" data-grab hx-post="{{ base }}/search/grab/{{ id }}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %}</button>
+<button class="btn{% if mark.label.is_empty() %} btn--primary{% endif %}" type="button" data-grab hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %}</button>
 {%- endif -%}
 </div>
+{%- endmacro -%}
+
+{#- The disclosure of a release that several indexers list: a badge that counts and names them,
+    and a table with a row for each copy and a Grab of its own. A copy's Grab names the row it is
+    in and the copy (`only`), and its answer is the row's state cell. It is offered only while the
+    row's own Grab is, and the page's stylesheet hides it the moment a swap takes that one away. -#}
+{%- macro sources(base, row) -%}
+<details class="result-sources">
+<summary><span class="sources-badge" data-f="sources">{{ row.sources }}</span><span class="sources-names" data-f="source-names">{{ row.source_names }}</span></summary>
+<table class="copies">
+<caption>The Grab of the row tries these in this order and takes the first that can be had.</caption>
+<thead><tr><th scope="col">Source</th><th scope="col">Age</th><th scope="col">Size</th><th scope="col">Grabs</th><th scope="col"><span class="sr-only">Grab this copy</span></th></tr></thead>
+<tbody>
+{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn btn--quiet" type="button" data-copy-grab hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-include="#grab-into" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
+{% endfor %}</tbody>
+</table>
+</details>
 {%- endmacro -%}

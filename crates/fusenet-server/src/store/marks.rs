@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use super::{Store, StoreError};
 use crate::domain::NzoId;
 
-/// How far a job that has a release has come.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How far a job that has a release has come, in the order a release is marked by: the job that
+/// is not finished first, then the one that completed, then the one that failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Standing {
     /// In the queue, or being post-processed: not finished.
     Open,
@@ -26,11 +27,17 @@ pub struct ReleaseMark {
     pub job: NzoId,
     /// How far it has come.
     pub standing: Standing,
+    /// Whether the job was grabbed from this release (`release_id`), and not found by its NZB
+    /// or its name.
+    pub linked: bool,
+    /// The indexer that listed the release.
+    pub indexer: u16,
 }
 
 impl Store {
     /// The job for each release of `ids` that has one. When several do, the one that is not
-    /// finished, else the one that completed, else the newest that failed.
+    /// finished, else the one that completed, else the one that failed; of those that stand
+    /// alike, the one grabbed from the release, then the newest.
     pub async fn release_marks(
         &self,
         ids: &[i64],
@@ -40,7 +47,9 @@ impl Store {
             .readers
             .read(move |conn| {
                 let mut statement = conn.prepare(
-                    "SELECT r.id, j.nzo_id, j.phase, j.outcome FROM release r \
+                    "SELECT r.id, j.nzo_id, j.phase, j.outcome, \
+                        COALESCE(j.release_id = r.id, 0), r.indexer_id \
+                     FROM release r \
                      JOIN job j ON j.release_id = r.id \
                         OR (r.content IS NOT NULL AND j.content = r.content) \
                         OR j.name = r.title COLLATE NOCASE \
@@ -48,6 +57,7 @@ impl Store {
                      ORDER BY r.id, \
                         CASE WHEN j.phase != 'finished' THEN 0 \
                              WHEN j.outcome = 'completed' THEN 1 ELSE 2 END, \
+                        COALESCE(j.release_id = r.id, 0) DESC, \
                         j.id DESC",
                 )?;
                 let rows = statement.query_map([ids], |row| {
@@ -56,11 +66,13 @@ impl Store {
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, u16>(5)?,
                     ))
                 })?;
                 let mut marks = HashMap::new();
                 for row in rows {
-                    let (release, nzo, phase, outcome) = row?;
+                    let (release, nzo, phase, outcome, linked, indexer) = row?;
                     let Some(job) = NzoId::parse(&nzo) else {
                         continue;
                     };
@@ -69,9 +81,12 @@ impl Store {
                         ("finished", _) => Standing::Failed,
                         _ => Standing::Open,
                     };
-                    marks
-                        .entry(release)
-                        .or_insert(ReleaseMark { job, standing });
+                    marks.entry(release).or_insert(ReleaseMark {
+                        job,
+                        standing,
+                        linked,
+                        indexer,
+                    });
                 }
                 Ok(marks)
             })
@@ -101,8 +116,19 @@ mod tests {
 
     impl Rig {
         async fn release(&self, guid: &str, title: &str, content: Option<[u8; 32]>) -> i64 {
+            self.listed(1, guid, title, content).await
+        }
+
+        /// A release that indexer `indexer` listed.
+        async fn listed(
+            &self,
+            indexer: u16,
+            guid: &str,
+            title: &str,
+            content: Option<[u8; 32]>,
+        ) -> i64 {
             let event = NewEvent {
-                indexer_id: 1,
+                indexer_id: indexer,
                 at: Timestamp::from_secs(1_800_000_000),
                 kind: EventKind::Query,
                 ok: true,
@@ -230,6 +256,57 @@ mod tests {
             (third[&release].job.clone(), third[&release].standing),
             (nzo(4), Standing::Open),
             "a job that is running is the one the row follows"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mark_says_whether_the_job_was_grabbed_from_the_release_and_who_listed_it() {
+        let rig = rig().await;
+        let grabbed = rig.listed(3, "g1", "Same.S01E01", None).await;
+        let copy = rig.listed(7, "g1", "Same.S01E01", None).await;
+        rig.job(1, "whatever", "open", Some(grabbed), [1; 32]).await;
+        let marks = rig.store.release_marks(&[grabbed, copy]).await.unwrap();
+        assert_eq!(
+            (marks[&grabbed].linked, marks[&grabbed].indexer),
+            (true, 3),
+            "the release the job was grabbed from"
+        );
+        assert_eq!(
+            marks.len(),
+            1,
+            "a copy with another title has no mark of this job"
+        );
+        let named = rig.listed(7, "g2", "Whatever", None).await;
+        let marks = rig.store.release_marks(&[named]).await.unwrap();
+        assert_eq!(
+            (
+                marks[&named].job.clone(),
+                marks[&named].linked,
+                marks[&named].indexer
+            ),
+            (nzo(1), false, 7),
+            "found by its name only: the job is called what the release is"
+        );
+    }
+
+    #[tokio::test]
+    async fn of_jobs_that_stand_alike_the_one_grabbed_from_the_release_comes_before_a_newer_one() {
+        let rig = rig().await;
+        let release = rig.release("g1", "Same.S01E01", None).await;
+        rig.job(1, "x", "completed", Some(release), [1; 32]).await;
+        rig.job(2, "same.s01e01", "completed", None, [2; 32]).await;
+        let marks = rig.store.release_marks(&[release]).await.unwrap();
+        assert_eq!(
+            (marks[&release].job.clone(), marks[&release].linked),
+            (nzo(1), true),
+            "an upload of the same name is newer, and the release was grabbed for the older"
+        );
+        rig.job(3, "same.s01e01", "open", None, [3; 32]).await;
+        let marks = rig.store.release_marks(&[release]).await.unwrap();
+        assert_eq!(
+            (marks[&release].job.clone(), marks[&release].linked),
+            (nzo(3), false),
+            "but a job that is running is the one the row follows, whoever added it"
         );
     }
 }

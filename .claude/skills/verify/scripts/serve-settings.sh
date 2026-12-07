@@ -8,7 +8,11 @@
 #     with the stored password; a save changes config.toml and keeps the comment in it; an invalid
 #     port is refused on its field and writes nothing; a hostile name is text;
 #   - Categories: pp, priority and Newznab categories saved; a category added and deleted; the
-#     default category cannot be deleted;
+#     default category cannot be deleted; a category's folder set to a full path outside the
+#     finished folder (a folder that is not there is refused on its field, the card says where
+#     files land, set_config still refuses a full path), a job added to it published there with
+#     history's storage that path and the post byte for byte, and history delete with del_files
+#     taking the job's folder and leaving the category's;
 #   - Downloads: the speed limit saved and read back by the SABnzbd API; an invalid size refused
 #     with the file's words;
 #   - Security: a new feed key replaces the old one and the browser stays signed in; a new password
@@ -106,6 +110,54 @@ expect "its pp, priority and Newznab categories are in config.toml" \
   test "$(python3 -I -c 'import sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb"))["category"][0]; print(c["pp"], c["priority"], c["newznab"])' "$config")" = "2 high [5000, 5040]"
 expect "the SABnzbd API lists it" test "$(sab mode=get_cats | jq -r '.categories | index("tv") != null')" = true
 expect "the comment is still there" test "$(head -1 "$config")" = '# my settings, kept by every save'
+
+# --- A category's folder as a full path
+books=$RUN/media/books
+mkdir -p "$books"
+expect "the categories page loads again" b_goto "$WEB_URL/settings/categories"
+expect "the card of a relative folder says where its files land: below the finished folder" \
+  test "$(b_eval "document.querySelector('#category-0 .standing code').textContent")" = "$WEB_COMPLETE/tv"
+before=$(cat "$config")
+b_eval "document.querySelector('#c0-dir').value = '$RUN/media/not-there'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
+expect "a full path that is not there is refused on its field" \
+  b_wait "document.querySelector('#c0-dir-note.field-error') !== null && document.querySelector('#c0-dir-note').textContent.includes('There is no folder at $RUN/media/not-there')" 15
+expect "and nothing was written" test "$(cat "$config")" = "$before"
+b_goto "$WEB_URL/settings/categories" > /dev/null
+b_eval "document.querySelector('#c0-dir').value = '$WEB_DIR'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
+expect "fusenet's own data directory is refused on its field" \
+  b_wait "document.querySelector('#c0-dir-note.field-error') !== null && document.querySelector('#c0-dir-note').textContent.includes('data folder')" 15
+b_goto "$WEB_URL/settings/categories" > /dev/null
+b_eval "document.querySelector('#c0-dir').value = '$books'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
+expect "a full path that is a folder fusenet can write to is saved" b_wait "location.search === '?saved=1'" 15
+expect "config.toml has it as the category's dir" \
+  test "$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["category"][0]["dir"])' "$config")" = "$books"
+expect "the write probe left nothing in the folder" test -z "$(ls -A "$books")"
+expect "the card says the files land there" \
+  test "$(b_eval "document.querySelector('#category-0 .standing code').textContent")" = "$books"
+expect "set_config still refuses a full path, and the file is as it was" \
+  test "$(sab 'mode=set_config&section=categories&name=tv&dir=/tmp' | jq -c .)" = '{"status":false,"error":"invalid value"}' -a "$(grep -c "^dir = \"$books\"" "$config")" = 1
+
+name=Landed.In.Books
+curl -s -m 30 -H "X-Api-Key: $key" -F "name=@$RUN/post.nzb;filename=$name.nzb;type=application/x-nzb" \
+  "$WEB_URL/api?mode=addfile&cat=tv&nzbname=$name&output=json" > "$d/add-in-books.json"
+id=$(jq -r '.nzo_ids[0] // empty' "$d/add-in-books.json")
+expect "a job is added to the category" test -n "$id"
+expect "it completes" wait_until 90 state_is "$id" history:Completed
+slot_of "$id" > "$d/slot-in-books.json"
+expect "history's storage is the full path of the category's folder and the job's name" \
+  test "$(jq -r .storage "$d/slot-in-books.json")" = "$books/$name" -a "$(jq -r .name "$d/slot-in-books.json")" = "$name"
+expect "the folder is the post, byte for byte" tree_equals_expected "$books/$name"
+expect "nothing went below the finished folder, and no work directory is left" \
+  test ! -e "$WEB_COMPLETE/tv/$name" -a -z "$(ls -A "$WEB_WORK")"
+sab "mode=history&name=delete&value=$id&del_files=1" > "$d/delete-in-books.json"
+expect "history delete with del_files takes the job's folder and not the category's" \
+  test "$(jq -c . "$d/delete-in-books.json")" = '{"status":true}' -a ! -e "$books/$name" -a -d "$books"
+
+expect "the categories page loads for the folder to go back" b_goto "$WEB_URL/settings/categories"
+b_eval "document.querySelector('#c0-dir').value = 'tv'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
+expect "a relative folder is saved again" b_wait "location.search === '?saved=1'" 15
+expect "and it is below the finished folder" \
+  test "$(b_eval "document.querySelector('#category-0 .standing code').textContent")" = "$WEB_COMPLETE/tv"
 
 HOSTILE='<img src=x onerror="window.__xss=1">'
 b_eval "document.querySelector('#cnew-name').value = $(jq -nc --arg n "$HOSTILE" '$n'); document.querySelector('#cnew-newznab').value = '2000'; document.querySelector('#category-new form').requestSubmit(); true" > /dev/null

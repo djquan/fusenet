@@ -7,7 +7,7 @@
 
 use fusenet_newznab::{Caps, Function, Item, Request, SearchCap, SearchParam};
 use fusenet_server::indexers::aggregate::{
-    Entry, Lane, MAX_FETCHED, MAX_PAGES, Merged, fold, route, union_caps,
+    Entry, Lane, MAX_FETCHED, MAX_PAGES, Merged, Post, group, route, union_caps,
 };
 
 fn caps_with(params: &[(Function, &[SearchParam])]) -> Caps {
@@ -244,6 +244,17 @@ mod folding {
     use super::*;
     use fusenet_server::indexers::aggregate::{normalized, same_post};
 
+    /// The copies that are served for the posts `ready` makes beside the posts `committed` are
+    /// already: each post's best, which is what the feed lists. The others are in
+    /// `aggregate_groups.rs`.
+    fn fold(committed: &[Entry], ready: Vec<Entry>) -> Vec<Entry> {
+        let mut served: Vec<Post> = committed.iter().cloned().map(Post::new).collect();
+        group(&mut served, ready)
+            .iter()
+            .map(|post| post.best().clone())
+            .collect()
+    }
+
     const TITLE: &str = "Show.S01E01.1080p.WEB.h264-FUSE";
 
     #[test]
@@ -434,7 +445,7 @@ fn guids(merged: &Merged, offset: usize, limit: usize) -> Vec<String> {
     merged
         .slice(offset, limit)
         .iter()
-        .map(|entry| format!("{}:{}", entry.indexer, entry.item.guid))
+        .map(|post| format!("{}:{}", post.best().indexer, post.best().item.guid))
         .collect()
 }
 

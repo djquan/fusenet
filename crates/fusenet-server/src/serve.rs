@@ -302,7 +302,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     let router = Router::new(
         RouterConfig {
             url_base,
-            upload_dir: app.startup().data_dir.join("nzb").join("tmp"),
+            upload_dir: app.startup().upload_dir(),
             body: BodyLimits::default(),
         },
         Arc::new(app.clone()),
@@ -419,6 +419,13 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
             let snapshot = live.snapshot();
             DownloadRules {
                 complete_dir: snapshot.dirs.complete.clone(),
+                category_dirs: snapshot
+                    .settings
+                    .categories
+                    .iter()
+                    .filter(|category| category.dir.is_absolute())
+                    .map(|category| category.dir.clone())
+                    .collect(),
                 permissions: snapshot.settings.downloads.permissions,
                 download_free: snapshot
                     .settings

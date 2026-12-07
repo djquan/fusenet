@@ -1,0 +1,420 @@
+//! A release with several sources on the Search page, in a real browser: headless Chrome against
+//! the real `fusenet serve` with three fake indexers that list the same episodes. The page loads
+//! with no CSP violation and no script error in light and dark, on a desktop and on a phone, its
+//! disclosure opens and a copy of it can be grabbed, what an indexer sends stays text, and the
+//! page is photographed closed and open in each of the four for `target/verify-evidence/`.
+//!
+//! A machine with no Chrome or no Node 22 skips them with a message, and `FUSENET_REQUIRE_BROWSER`
+//! turns that into a failure (CI sets it).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::path::PathBuf;
+
+use fusenet_testserver::{IndexerFaults, dated_episodes};
+use serde_json::{Value, json};
+use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
+use support::ui::{HOSTILE, Visit, set_password};
+
+/// Where the photographs go: `target/verify-evidence/search-sources/`, beside the journeys'.
+fn evidence() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/verify-evidence/search-sources");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn now() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// Four indexers: Alpha is listed by Fake 1, 2 and 3 a little differently, Beta by Fake 4 alone.
+async fn fleet(name: &str) -> (Fleet, Visit) {
+    let at = now();
+    let fleet = Fleet::start(
+        name,
+        vec![
+            Spec::new(1, "The.Expanse", 1001).dates(4, at - 4 * 3600, 86_400),
+            Spec::new(2, "The.Expanse", 1001)
+                .priority(10)
+                .dates(4, at - 3 * 3600, 86_400),
+            Spec::new(3, "The.Expanse", 1001)
+                .priority(20)
+                .dates(4, at - 2 * 3600 - 600, 86_400),
+            Spec::new(4, "Dune.Part.Two", 1002).dates(4, at - 3600, 86_400),
+        ],
+    )
+    .await;
+    for (id, mebibytes, grabs) in [(1, 5120, 112), (2, 5150, 4), (3, 5130, 37)] {
+        let spec = fleet.spec(id);
+        let mut releases = dated_episodes(
+            spec.show,
+            spec.tvdb,
+            spec.count,
+            spec.newest,
+            spec.step,
+            fleet.stack.nzb.as_bytes(),
+        );
+        for release in &mut releases {
+            release.item.size = Some(mebibytes * 1_048_576);
+            release.item.grabs = Some(grabs);
+        }
+        fleet.indexer(id).set_releases(releases);
+    }
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    (fleet, visit)
+}
+
+fn base(fleet: &Fleet) -> String {
+    format!("http://{}", fleet.stack.serve.addr)
+}
+
+/// What the page's results hold, for what the browser made of them.
+const DOM: &str = "JSON.stringify({
+  titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
+  badges: Array.from(document.querySelectorAll('#results [data-f=sources]')).map((e) => e.textContent),
+  names: Array.from(document.querySelectorAll('#results [data-f=source-names]')).map((e) => e.textContent),
+  copies: document.querySelectorAll('#results tr.copy').length,
+  images: document.querySelectorAll('img').length,
+  svgs: document.querySelectorAll('svg').length,
+  scripts: Array.from(document.scripts).filter((s) => !s.src).length,
+  handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
+  jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'DETAILS', 'SUMMARY', 'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
+  wide: document.documentElement.scrollWidth > innerWidth,
+  xss: window.__xss ?? null,
+})";
+
+async fn dom(browser: &Browser) -> Value {
+    let text = browser.eval(DOM).await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+async fn open_search(browser: &Browser, fleet: &Fleet, visit: &Visit) {
+    let url = base(fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search?type=search&q=")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results li.result').length === 8",
+            30,
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_release_with_several_sources_loads_clean_and_is_photographed_open_and_closed() {
+    let (fleet, visit) = fleet("sources-browser-looks").await;
+    let evidence = evidence();
+    for (device, width, height, mobile) in
+        [("desktop", 1280, 900, false), ("phone", 390, 844, true)]
+    {
+        for scheme in ["light", "dark"] {
+            let Some(browser) = Browser::start(width, height, scheme).await else {
+                return;
+            };
+            if mobile {
+                browser
+                    .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true}))
+                    .await;
+            }
+            let what = format!("{device}, {scheme}");
+            open_search(&browser, &fleet, &visit).await;
+            let page = dom(&browser).await;
+            assert_eq!(
+                page["badges"],
+                json!(vec!["3 sources"; 4]),
+                "{what}: the four episodes have three sources each: {page}"
+            );
+            assert_eq!(
+                page["names"],
+                json!(vec!["Fake 2, Fake 3, Fake 1"; 4]),
+                "{what}"
+            );
+            assert_eq!(page["copies"], 12, "{what}");
+            assert_eq!(page["wide"], false, "{what}: no sideways scrolling: {page}");
+            assert_eq!(page["foreign"], json!([]), "{what}: {page}");
+            browser
+                .assert_clean(&format!("{what}: the page closed"))
+                .await;
+            assert_eq!(
+                browser
+                    .eval("document.querySelector('#results details').open")
+                    .await,
+                false,
+                "{what}: the disclosure starts closed"
+            );
+            browser
+                .eval("document.querySelector('#results details').closest('li').scrollIntoView(); true")
+                .await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": evidence.join(format!("closed-{device}-{scheme}.png"))}))
+                .await;
+
+            browser.click("#results details summary").await;
+            browser
+                .wait_for(
+                    "document.querySelector('#results details').open === true",
+                    10,
+                )
+                .await;
+            let shown = browser
+                .eval(
+                    "(() => { const t = document.querySelector('#results details table.copies'); \
+                     const r = t.getBoundingClientRect(); \
+                     return JSON.stringify({ shown: r.height > 0, within: r.right <= innerWidth + 1, \
+                       wide: document.documentElement.scrollWidth > innerWidth, \
+                       rows: t.querySelectorAll('tr.copy').length }); })()",
+                )
+                .await;
+            let shown: Value = serde_json::from_str(shown.as_str().unwrap()).unwrap();
+            assert_eq!(
+                shown,
+                json!({"shown": true, "within": true, "wide": false, "rows": 3}),
+                "{what}: the table of copies fits the window"
+            );
+            browser
+                .eval("document.querySelector('#results details').closest('li').scrollIntoView(); true")
+                .await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": evidence.join(format!("open-{device}-{scheme}.png"))}))
+                .await;
+            browser
+                .assert_clean(&format!("{what}: the disclosure open"))
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_script_error() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-grab").await;
+    open_search(&browser, &fleet, &visit).await;
+    let title = fleet.spec(1).title(2);
+    let row = format!(
+        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        serde_json::to_string(&title).unwrap()
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{row}.querySelectorAll('[data-copy-grab]').length"
+            ))
+            .await,
+        3,
+        "a Grab for each of the three copies"
+    );
+    browser
+        .eval(&format!("{row}.querySelector('summary').click(); true"))
+        .await;
+    browser
+        .wait_for(&format!("{row}.querySelector('details').open"), 10)
+        .await;
+    // The Grab of the third copy: Fake 1's.
+    browser
+        .eval(&format!(
+            "{row}.querySelectorAll('[data-copy-grab]')[2].click(); true"
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{row}.querySelector('.result-state [data-f=via]')?.textContent === 'from Fake 1'"
+            ),
+            30,
+        )
+        .await;
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('[data-f=mark]')?.textContent === 'Completed'"),
+            60,
+        )
+        .await;
+    assert_eq!(fleet.jobs(), 1);
+    assert_eq!(
+        (fleet.downloads(1), fleet.downloads(2), fleet.downloads(3)),
+        (1, 0, 0),
+        "the copy that was picked was the only one asked for"
+    );
+    let after = browser
+        .eval(&format!(
+            "JSON.stringify({{ open: {row}.querySelector('details').open, \
+               rowGrab: {row}.querySelector('.result-state [data-grab]') !== null, \
+               copyGrabs: Array.from({row}.querySelectorAll('[data-copy-grab]')).filter((b) => getComputedStyle(b).display !== 'none').length }})"
+        ))
+        .await;
+    let after: Value = serde_json::from_str(after.as_str().unwrap()).unwrap();
+    assert_eq!(
+        after,
+        json!({"open": true, "rowGrab": false, "copyGrabs": 0}),
+        "the disclosure stays open and the copies of a release that has a job offer no Grab"
+    );
+    browser.assert_clean("a copy grabbed in the browser").await;
+
+    // The one-click Grab of another episode, with the best copy taken down.
+    let second = fleet.spec(1).title(3);
+    let row = format!(
+        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        serde_json::to_string(&second).unwrap()
+    );
+    fleet.indexer(2).set_faults(IndexerFaults {
+        takedowns: [(
+            fleet.spec(1).guid(3),
+            fusenet_testserver::Takedown::NotFound,
+        )]
+        .into(),
+        ..IndexerFaults::default()
+    });
+    browser
+        .eval(&format!(
+            "{row}.querySelector('.result-state [data-grab]').click(); true"
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{row}.querySelector('.result-state [data-f=via]')?.textContent === 'from Fake 3'"
+            ),
+            30,
+        )
+        .await;
+    browser
+        .assert_clean("a grab that fell back, in the browser")
+        .await;
+
+    // Every copy of episode 4 refused: the answer is a notice with a line for each source.
+    let guid = fleet.spec(1).guid(4);
+    for id in [1, 2, 3] {
+        fleet.indexer(id).set_faults(IndexerFaults {
+            takedowns: [(guid.clone(), fusenet_testserver::Takedown::NotFound)].into(),
+            ..IndexerFaults::default()
+        });
+    }
+    let fourth = format!(
+        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        serde_json::to_string(&fleet.spec(1).title(4)).unwrap()
+    );
+    browser
+        .eval(&format!(
+            "{fourth}.querySelector('.result-state [data-grab]').click(); true"
+        ))
+        .await;
+    browser
+        .wait_for("document.getElementById('notice').hidden === false", 30)
+        .await;
+    let notice = browser
+        .eval(
+            "(() => { const n = document.getElementById('notice'); \
+             return JSON.stringify({ text: n.textContent, lines: n.getClientRects()[0].height / parseFloat(getComputedStyle(n).lineHeight) }); })()",
+        )
+        .await;
+    let notice: Value = serde_json::from_str(notice.as_str().unwrap()).unwrap();
+    let text = notice["text"].as_str().unwrap();
+    assert_eq!(
+        text.lines().count(),
+        4,
+        "a line to say it and a line for each of the three sources: {notice}"
+    );
+    for name in ["Fake 2: ", "Fake 3: ", "Fake 1: "] {
+        assert!(text.contains(name), "{name} is in the notice: {text}");
+    }
+    assert!(
+        notice["lines"].as_f64().unwrap() > 3.0,
+        "the notice shows the lines apart: {notice}"
+    );
+    assert_eq!(fleet.jobs(), 2, "nothing was added by the refused grab");
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{fourth}.querySelector('.result-state [data-grab]') !== null"
+            ))
+            .await,
+        true,
+        "the row still offers its Grab"
+    );
+    browser
+        .call(json!({"cmd": "screenshot", "path": evidence().join("refused-desktop-light.png")}))
+        .await;
+    browser
+        .assert_clean_but("every copy refused", &["409"])
+        .await;
+}
+
+#[tokio::test]
+async fn what_indexers_send_is_text_in_the_badge_the_copies_and_the_buttons() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-hostile").await;
+    for id in [2, 3] {
+        fleet.indexer(id).set_faults(IndexerFaults {
+            hostile_strings: true,
+            ..IndexerFaults::default()
+        });
+    }
+    let config = std::fs::read_to_string(&fleet.stack.serve.config).unwrap();
+    let renamed = config.replacen("name = \"Fake 3\"", &format!("name = \"{HOSTILE}\""), 1);
+    std::fs::write(&fleet.stack.serve.config, renamed).unwrap();
+    assert_eq!(fleet.stack.serve.reload().await.status, 200);
+
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search?type=search&q=")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results li.result').length >= 8",
+            30,
+        )
+        .await;
+    let page = dom(&browser).await;
+    assert_eq!(page["images"], 0, "an element was made of a name: {page}");
+    assert_eq!(page["svgs"], 0, "{page}");
+    assert_eq!(page["scripts"], 0, "{page}");
+    assert_eq!(page["handlers"], 0, "{page}");
+    assert_eq!(page["jslinks"], 0, "{page}");
+    assert_eq!(page["foreign"], json!([]), "{page}");
+    assert_eq!(page["xss"], Value::Null, "something ran as code: {page}");
+    assert!(
+        page["names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|names| names.as_str() == Some(&format!("Fake 2, {HOSTILE}"))),
+        "the indexer's name is text in the badge: {page}"
+    );
+    assert!(
+        page["titles"].as_array().unwrap().iter().any(|title| title
+            .as_str()
+            .unwrap()
+            .contains("<script>alert(1)</script>")),
+        "and a title's markup is text: {page}"
+    );
+    browser.click("#results details summary").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results details').open === true",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#results tr.copy td:first-child')).map((e) => e.textContent).includes('<img src=x onerror=alert(1)>')")
+            .await,
+        true,
+        "a copy's indexer name is text in the disclosure too"
+    );
+    browser.assert_clean("hostile sources").await;
+}

@@ -87,6 +87,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
         let complete = complete.clone();
         Arc::new(move || DownloadRules {
             complete_dir: complete.clone(),
+            category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
             servers: Vec::new(),
@@ -236,6 +237,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         let complete = complete.clone();
         Arc::new(move || DownloadRules {
             complete_dir: complete.clone(),
+            category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
             servers: Vec::new(),
@@ -439,6 +441,7 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
         let complete = complete.clone();
         Arc::new(move || DownloadRules {
             complete_dir: complete.clone(),
+            category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
             servers: Vec::new(),

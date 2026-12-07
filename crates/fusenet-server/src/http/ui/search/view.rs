@@ -1,6 +1,6 @@
 //! The Search page and the state of a release's row as markup: askama templates over what
 //! `mod.rs` made of a search. Every value is printed by askama, which escapes it: a release's
-//! title, its indexer's name and an indexer's error come from outside.
+//! title, its indexers' names and an indexer's error come from outside.
 
 use askama::Template;
 
@@ -19,6 +19,9 @@ pub struct Mark {
     pub poll: bool,
     /// Whether the row has a Grab button: no job has the release, or the one that did failed.
     pub offer: bool,
+    /// Where the job's NZB came from (`from Fake 2`), for a release with several sources, or
+    /// empty.
+    pub via: String,
 }
 
 impl Mark {
@@ -39,7 +42,14 @@ impl Mark {
             look,
             poll: true,
             offer: false,
+            via: String::new(),
         }
+    }
+
+    /// The same, said to have come from the indexer `name`.
+    pub fn via(mut self, name: &str) -> Self {
+        self.via = format!("from {name}");
+        self
     }
 
     pub fn completed() -> Self {
@@ -60,11 +70,26 @@ impl Mark {
     }
 }
 
-/// One release of the results.
+/// One copy of a release, in the disclosure of its row.
+#[derive(Debug, Clone)]
+pub struct CopyRow {
+    /// The `release` row, which the copy's own Grab names.
+    pub id: i64,
+    pub indexer: String,
+    pub age: String,
+    pub size: String,
+    /// How often the indexer says it was downloaded, or empty.
+    pub grabs: String,
+}
+
+/// One release of the results: the best copy of it, and the others when it has several.
 #[derive(Debug, Clone)]
 pub struct ResultRow {
-    /// The `release` row, which the Grab button names.
+    /// The best copy's `release` row, which the Grab button names.
     pub id: i64,
+    /// The other copies' rows, in the order a grab tries them, as `15,19`: empty for a release
+    /// with one source.
+    pub others: String,
     pub title: String,
     pub indexer: String,
     pub size: String,
@@ -75,6 +100,12 @@ pub struct ResultRow {
     /// The release's page, when its indexer gave an http or https one.
     pub info: Option<String>,
     pub mark: Mark,
+    /// `3 sources` for a release that several indexers list, or empty.
+    pub sources: String,
+    /// The indexers that list it, in the order a grab tries them: `Fake 2, Fake 3, Fake 1`.
+    pub source_names: String,
+    /// Every copy, the best first, for a release with several sources, else empty.
+    pub copies: Vec<CopyRow>,
 }
 
 /// A choice of a `<select>`.
@@ -144,14 +175,21 @@ pub struct Page<'a> {
 struct State<'a> {
     base: &'a str,
     id: i64,
+    others: &'a str,
     mark: &'a Mark,
 }
 
-/// The state cell of the row of release `id`, with no whitespace around it, to swap in as it is.
-pub fn state(base: &str, id: i64, mark: &Mark) -> String {
-    crate::http::pages::render(&State { base, id, mark })
-        .trim()
-        .to_owned()
+/// The state cell of the row of release `id`, whose other copies are `others` (`15,19`, or
+/// empty), with no whitespace around it, to swap in as it is.
+pub fn state(base: &str, id: i64, others: &str, mark: &Mark) -> String {
+    crate::http::pages::render(&State {
+        base,
+        id,
+        others,
+        mark,
+    })
+    .trim()
+    .to_owned()
 }
 
 #[cfg(test)]
@@ -177,6 +215,7 @@ mod tests {
     fn row(title: &str, mark: Mark) -> ResultRow {
         ResultRow {
             id: 7,
+            others: String::new(),
             title: title.to_owned(),
             indexer: title.to_owned(),
             size: "1.4 GB".to_owned(),
@@ -185,6 +224,9 @@ mod tests {
             lands: title.to_owned(),
             info: Some("https://indexer.example/details/7?a=1&b=2".to_owned()),
             mark,
+            sources: String::new(),
+            source_names: String::new(),
+            copies: Vec::new(),
         }
     }
 
@@ -220,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_release_nobody_has_offers_a_grab_that_posts_under_the_base_and_never_asks_again() {
-        let cell = state("/fusenet", 7, &Mark::none());
+        let cell = state("/fusenet", 7, "", &Mark::none());
         assert!(cell.contains("data-grab"), "{cell}");
         assert!(
             cell.contains("hx-post=\"/fusenet/search/grab/7\""),
@@ -236,7 +278,12 @@ mod tests {
 
     #[test]
     fn a_job_that_runs_is_a_chip_that_asks_again_and_one_that_is_done_is_not() {
-        let open = state("", 7, &Mark::open("Downloading", "run", "43.2%".to_owned()));
+        let open = state(
+            "",
+            7,
+            "",
+            &Mark::open("Downloading", "run", "43.2%".to_owned()),
+        );
         assert!(
             open.contains(">Downloading</span>") && open.contains("43.2%"),
             "{open}"
@@ -246,13 +293,13 @@ mod tests {
             "{open}"
         );
         assert!(!open.contains("data-grab"), "{open}");
-        let done = state("", 7, &Mark::completed());
+        let done = state("", 7, "", &Mark::completed());
         assert!(done.contains(">Completed</span>"), "{done}");
         assert!(
             !done.contains("hx-trigger") && !done.contains("data-grab"),
             "{done}"
         );
-        let failed = state("", 7, &Mark::failed());
+        let failed = state("", 7, "", &Mark::failed());
         assert!(
             failed.contains(">Failed</span>") && failed.contains("Grab again"),
             "{failed}"
@@ -278,6 +325,109 @@ mod tests {
             3,
             "the page's own three scripts, with a src each"
         );
+        assert!(!html.contains(" style=\""));
+    }
+
+    fn copy(id: i64, name: &str) -> CopyRow {
+        CopyRow {
+            id,
+            indexer: name.to_owned(),
+            age: "3h".to_owned(),
+            size: "600.0 MB".to_owned(),
+            grabs: "12".to_owned(),
+        }
+    }
+
+    fn with_sources(mark: Mark) -> ResultRow {
+        let mut row = row("A.Title", mark);
+        row.others = "15,19".to_owned();
+        row.sources = "3 sources".to_owned();
+        row.source_names = format!("Fake 2, {HOSTILE}, Fake 1");
+        row.copies = vec![copy(7, "Fake 2"), copy(15, HOSTILE), copy(19, "Fake 1")];
+        row
+    }
+
+    #[test]
+    fn a_release_with_several_sources_has_a_badge_and_a_table_with_a_grab_for_each_copy() {
+        let html = page(vec![with_sources(Mark::none())]);
+        assert!(
+            html.contains("<details class=\"result-sources\">"),
+            "{html}"
+        );
+        assert!(
+            html.contains("data-f=\"sources\">3 sources</span>"),
+            "the badge counts: {html}"
+        );
+        assert_eq!(html.matches("<tr class=\"copy\"").count(), 3, "{html}");
+        for (copy, id) in [(7, 7), (15, 15), (19, 19)] {
+            assert!(
+                html.contains(&format!(
+                    "hx-post=\"/fusenet/search/grab/7?others=15,19&#38;only={id}\""
+                )),
+                "copy {copy} posts for the row and names itself: {html}"
+            );
+        }
+        assert!(
+            html.contains("hx-target=\"#state-7\""),
+            "a copy's answer is the row's state: {html}"
+        );
+        assert!(
+            html.contains("hx-post=\"/fusenet/search/grab/7?others=15,19\""),
+            "and the row's own Grab names the others in order: {html}"
+        );
+        assert_eq!(html.matches("class=\"result-sources\"").count(), 1);
+        let alone = page(vec![row("A.Title", Mark::none())]);
+        assert!(
+            !alone.contains("result-sources") && !alone.contains("class=\"copy\""),
+            "a release that has one source has no disclosure: {alone}"
+        );
+    }
+
+    #[test]
+    fn a_release_that_has_a_job_lists_its_copies_with_no_grab() {
+        for mark in [
+            Mark::open("Queued", "wait", String::new()),
+            Mark::completed(),
+        ] {
+            let html = page(vec![with_sources(mark)]);
+            assert_eq!(html.matches("<tr class=\"copy\"").count(), 3, "{html}");
+            assert!(!html.contains("data-copy-grab"), "{html}");
+            assert!(!html.contains("data-grab"), "{html}");
+        }
+        let failed = page(vec![with_sources(Mark::failed())]);
+        assert_eq!(
+            failed.matches("data-copy-grab").count(),
+            3,
+            "a failed job may be tried again"
+        );
+    }
+
+    #[test]
+    fn a_job_says_the_source_it_came_from_and_a_release_with_one_source_says_nothing() {
+        let said = state("", 7, "15,19", &Mark::completed().via(HOSTILE));
+        assert!(
+            said.contains("data-f=\"via\">from &#60;img src=x onerror=&#34;window.x=1&#34;&#62;&#34;&#39;&#38;</span>"),
+            "{said}"
+        );
+        assert!(!said.contains("<img"), "{said}");
+        let open = state("", 7, "15,19", &Mark::open("Queued", "wait", String::new()));
+        assert!(
+            open.contains("hx-get=\"/search/state/7?others=15,19\""),
+            "the poll names the copies too: {open}"
+        );
+        assert!(!state("", 7, "", &Mark::completed()).contains("data-f=\"via\""));
+    }
+
+    #[test]
+    fn the_names_of_sources_and_the_whole_table_are_text() {
+        let html = page(vec![with_sources(Mark::none())]);
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("onerror=\"window"), "{html}");
+        assert!(
+            html.contains("&#60;img src=x onerror=&#34;window.x=1&#34;&#62;"),
+            "{html}"
+        );
+        assert_eq!(html.matches("<script").count(), 3);
         assert!(!html.contains(" style=\""));
     }
 }

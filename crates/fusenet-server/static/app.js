@@ -1,5 +1,6 @@
 // fusenet's page script. It writes text with textContent and numbers into <progress>, and never
-// builds markup: markup comes from the server, escaped by askama, and htmx swaps it in.
+// builds markup: markup comes from the server, escaped by askama, and htmx swaps it in. The one
+// thing it makes itself is a line of text for each file it sends (<li>, text only).
 (() => {
   'use strict';
 
@@ -19,16 +20,18 @@
   // A request that fails says why, in the words the server gave.
   body.addEventListener('htmx:responseError', (event) => {
     const { xhr } = event.detail;
-    say(xhr.responseText.trim().slice(0, 300) || `The server answered ${xhr.status}.`);
+    say(xhr.responseText.trim().slice(0, 600) || `The server answered ${xhr.status}.`);
   });
   body.addEventListener('htmx:sendError', () => {
     say('The server did not answer. Check that fusenet is running.');
   });
 
-  // The link form is empty again once its link was taken.
+  // The link form is empty again, and its disclosure closed, once its link was taken.
   body.addEventListener('htmx:afterRequest', (event) => {
     const { elt, successful } = event.detail;
-    if (successful && elt.id === 'add-form') elt.reset();
+    if (!successful || elt.id !== 'add-form') return;
+    elt.reset();
+    elt.closest('details')?.removeAttribute('open');
   });
 
   // The buttons of a row post from here, and not from an hx-post each: a queue has hundreds of
@@ -94,6 +97,110 @@
       if (!details.contains(event.target)) details.open = false;
     }
   });
+
+  // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
+  // one request each, in order. The body of a request is the file, and the server answers one
+  // sentence, which is shown beside the file's name as text. The job's row arrives by the stream.
+  const upload = document.getElementById('upload');
+  if (upload) {
+    const picker = document.getElementById('add-file');
+    const results = document.getElementById('upload-results');
+    const hint = document.getElementById('drop-hint');
+    const category = document.getElementById('add-cat');
+    const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
+
+    const line = (file) => {
+      const item = document.createElement('li');
+      item.className = 'result';
+      item.setAttribute('aria-busy', 'true');
+      item.textContent = `${file.name}: Waiting`;
+      results.append(item);
+      return item;
+    };
+    const finish = (item, file, ok, text) => {
+      item.textContent = `${file.name}: ${text}`;
+      item.className = ok ? 'result result--ok' : 'result result--bad';
+      item.removeAttribute('aria-busy');
+    };
+
+    const send = async (file, item) => {
+      const limit = Number(upload.dataset.max);
+      if (file.size > limit) {
+        finish(item, file, false, `That file is larger than ${size(limit)}.`);
+        return;
+      }
+      item.textContent = `${file.name}: Adding`;
+      try {
+        const query = new URLSearchParams({ name: file.name });
+        if (category?.value) query.set('cat', category.value);
+        const answer = await fetch(`${upload.dataset.action}?${query}`, {
+          method: 'POST',
+          body: file,
+          credentials: 'same-origin',
+          redirect: 'manual',
+          headers: { 'X-CSRF-Token': upload.dataset.csrf, 'Content-Type': 'application/octet-stream' },
+        });
+        if (answer.type === 'opaqueredirect' || answer.status === 401) {
+          location.assign(`${base}/login`);
+          return;
+        }
+        const text = (await answer.text()).trim().slice(0, 300);
+        finish(item, file, answer.ok, text || `The server answered ${answer.status}.`);
+      } catch {
+        finish(item, file, false, 'The server did not answer. Check that fusenet is running.');
+      }
+    };
+
+    // Batches wait for each other, so that a second drop does not clear lines still at work.
+    let batch = Promise.resolve();
+    const addFiles = (files) => {
+      const chosen = Array.from(files);
+      if (!chosen.length) return;
+      batch = batch.then(async () => {
+        results.replaceChildren();
+        const items = chosen.map(line);
+        for (const [at, file] of chosen.entries()) await send(file, items[at]);
+      });
+    };
+
+    document.getElementById('add-pick').addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => {
+      const chosen = Array.from(picker.files);
+      picker.value = '';
+      addFiles(chosen);
+    });
+    document.querySelector('.add-link')?.addEventListener('toggle', (event) => {
+      if (event.target.open) document.getElementById('add-url').focus();
+    });
+
+    // Files dragged over the page raise the drop state, and a drop anywhere adds them. A drag of
+    // anything else (text, a link) is the browser's own.
+    const carriesFiles = (event) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+    let over = 0;
+    document.addEventListener('dragenter', (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      over += 1;
+      hint.hidden = false;
+    });
+    document.addEventListener('dragover', (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    });
+    document.addEventListener('dragleave', () => {
+      if (over === 0) return;
+      over -= 1;
+      if (over === 0) hint.hidden = true;
+    });
+    document.addEventListener('drop', (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      over = 0;
+      hint.hidden = true;
+      addFiles(event.dataTransfer.files);
+    });
+  }
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in.

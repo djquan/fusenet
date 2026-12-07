@@ -256,6 +256,7 @@ impl Rig {
         }
         let rules = Arc::new(Mutex::new(DownloadRules {
             complete_dir: complete.clone(),
+            category_dirs: Vec::new(),
             permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
             download_free: setup.download_free,
             history_retention: setup.history_retention,

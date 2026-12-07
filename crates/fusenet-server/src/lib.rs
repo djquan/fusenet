@@ -9,6 +9,7 @@ pub mod app;
 pub mod apps;
 pub mod backup;
 pub mod browse;
+pub mod category_dir;
 pub mod config_edit;
 pub mod config_writer;
 pub mod dispatch;

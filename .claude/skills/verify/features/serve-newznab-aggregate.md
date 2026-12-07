@@ -1,13 +1,13 @@
 # Serve: the aggregate Newznab feed
 
-An app reads every indexer at once through `fusenet serve` at `/newznab/api` or `/api?t=`, with Newznab's `t=caps`, `t=search`, `t=tvsearch` and `t=movie`. fusenet asks each indexer for what it can answer, folds the releases that two indexers list into one, puts them in order, and answers with the caps of all of them and one RSS with a link of its own on every item. This is milestone M7 of `docs/web-server/plan.md` (HP9 and HP10); the README of `crates/fusenet-server` ("The aggregate feed and the search") says what each answer is.
+An app reads every indexer at once through `fusenet serve` at `/newznab/api` or `/api?t=`, with Newznab's `t=caps`, `t=search`, `t=tvsearch` and `t=movie`. fusenet asks each indexer for what it can answer, groups the releases that two indexers list into one (the feed serves its best copy, and the Search page the others), puts them in order, and answers with the caps of all of them and one RSS with a link of its own on every item. This is milestone M7 of `docs/web-server/plan.md` (HP9 and HP10); the README of `crates/fusenet-server` ("The aggregate feed and the search") says what each answer is.
 
 ## Sub-features
 
 - `sna-caps` `t=caps` is the union of the indexers' caps under `<server title="fusenet"/>`: every function any of them offers with every parameter any takes, the standard categories, and `limits max="100" default="100"`. Each indexer is asked for its caps once.
 - `sna-sonarr` Sonarr's test is `t=caps`, then an id-less `t=tvsearch&cat=...&extended=1&offset=0&limit=100`, which must return an item. It passes on `/newznab/api` and on bare `/api`, and the two answer alike.
 - `sna-rss` a request with no text and no id reaches every indexer once, as `t=tvsearch`, or as `t=search` with no `q` for one that has no tv search. A request with ids and no text skips an indexer that lists none of them; a request with text goes to every indexer that has the function or a search.
-- `sna-fold` one post that two indexers list (the same title, within 2 hours, within 1 % of the size) is one release, the copy of the indexer with the better priority, then the newest.
+- `sna-fold` one post that two indexers list (the same title, within 2 hours, within 1 % of the size) is one release, the copy of the indexer with the better priority, then the newest; the other copies are not in the feed.
 - `sna-order` the releases come newest first, with `<newznab:response offset total>`. Pages of any size hold every release once, in the order of the page that has them all, and cost the indexers nothing after the first.
 - `sna-links` every `<link>` and `<enclosure>` is `http://<host the app used>/{id}/download?apikey=<feed key>&link=<38 character token>&file=<title>` with the `id` of the indexer that listed the release. No indexer's key and not the full key is in any answer.
 - `sna-keys` the feed key and the full key open it (the feed key also as `X-Api-Key`); no key, a wrong key and the NZB key are 401 with Newznab error 100; `POST /newznab/api` is 405.
