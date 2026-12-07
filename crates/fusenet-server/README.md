@@ -352,18 +352,19 @@ Decisions the plan left open:
 
 ## The aggregate feed and the search
 
-`src/indexers/aggregate/` is one search over every enabled indexer (HP10 of the plan). `/newznab/api` and `/api?t=` answer it as Newznab (rows 5 and 2, the feed key or the full key), `GET /api/v1/search` as a list of Prowlarr's `ReleaseResource` (row 8, the full key), and `POST /api/v1/search` and `/api/v1/search/bulk` grab a release it listed.
+`src/indexers/aggregate/` is one search over every enabled indexer (HP10 of the plan). `/newznab/api` and `/api?t=` answer it as Newznab (rows 5 and 2, the feed key or the full key), `GET /api/v1/search` as a list of Prowlarr's `ReleaseResource` (row 8, the full key), and `POST /api/v1/search` and `/api/v1/search/bulk` grab a release it listed. The Search page of the UI ([below](#the-search-and-indexers-pages)) reads the same search and shows what the others leave out: every copy of a release that several indexers list.
 
 ```mermaid
 flowchart TB
   req["t=tvsearch&cat=5000 (or GET /api/v1/search)"] --> cands["enabled indexers, best priority first, caps from memory"]
   cands --> route["route: what each indexer is asked, or that it is skipped"]
   route --> first["first page of every lane, at once"]
-  first --> merged["Merged: pool, fold, committed, horizon"]
+  first --> merged["Merged: pool, group into posts, committed, horizon"]
   merged -->|"fewer than offset + limit served, and an indexer's page was full"| deeper["the next page of the indexer that sets the horizon"]
   deeper --> merged
   merged --> slice["slice(offset, limit)"]
-  slice --> out["RSS with newznab:response, or the ReleaseResource list"]
+  slice --> out["RSS with newznab:response, or the ReleaseResource list: each post's best copy"]
+  slice --> ui["the Search page: each post with all its copies"]
   merged -->|"no indexer failed"| cache[("merged list, 10 min, 8 MiB")]
   cache -->|"the next page of the same search"| merged
 ```
@@ -371,8 +372,8 @@ flowchart TB
 | Module | Owns |
 | --- | --- |
 | `route.rs` | `route(request, caps)`: an RSS request (no text, no id) goes to every indexer that has the function, else as `t=search` with no `q`; a request with ids and no text goes only to an indexer whose caps list one of its ids for the function; a request with text goes to every indexer that has the function or a search |
-| `fold.rs` | `same_post`: the same title (letters and digits, lower case), poster and group equal where both are known, posted within 2 hours, sized within 1 %, on two different indexers. `fold` keeps the copy with the best priority (a lower number), then the newest, then the lower indexer number |
-| `merge.rs` | `Lane` (one indexer's request, page size and next offset) and `Merged`: the pool of what was fetched, the list of what was served, and the horizon |
+| `group.rs` | `same_post`: the same title (letters and digits, lower case), poster and group equal where both are known, posted within 2 hours, sized within 1 %, on two different indexers. `Post` is one release with every copy that was listed: its `best` copy, the one with the best priority (a lower number), then the newest, then the lower indexer number, and its `others` in that order. `group` makes the posts: each entry in order of preference joins the first post whose best copy it is the same post as, else starts one |
+| `merge.rs` | `Lane` (one indexer's request, page size and next offset) and `Merged`: the pool of what was fetched, the list of posts that were served, and the horizon |
 | `caps.rs` | `union_caps`: every function any indexer offers, with every parameter any takes, the standard categories, `limits max="100" default="100"` |
 | `find.rs`, `feed.rs` | `Indexers::find` fetches (the lanes, the first pages together, then one deeper page at a time) and `Indexers::aggregate` writes caps or RSS |
 
@@ -381,7 +382,7 @@ The horizon is the newest of the oldest dates of the indexers whose last page wa
 | Request | Answer |
 | --- | --- |
 | `t=caps` | The union of the caps of every enabled indexer that gave some, `<server title="fusenet"/>`. An indexer that cannot give caps is left out; when none can, the first one's failure |
-| A search | 200 with the releases of the indexers that answered, newest first, `<newznab:response offset total>`, a link of fusenet's own on each (`/{id}/download` of the indexer that listed it, the feed key, a token). An indexer that fails is left out |
+| A search | 200 with the releases of the indexers that answered, newest first, `<newznab:response offset total>`, a link of fusenet's own on each (`/{id}/download` of the indexer that listed it, the feed key, a token). A release that several indexers list is one item, its best copy. An indexer that fails is left out |
 | A search, and every indexer asked failed | The first one's failure: 429 with `Retry-After` for a limit or a backoff, 502 with error 900 for one that does not answer. Nothing is cached |
 | No indexer can answer it (none enabled, or none takes the request's ids) | 200 with no items and `total` 0 |
 | `GET /api/v1/search`, and every indexer asked failed | 200 and `[]`, as Prowlarr answers, and a warning in the log |
@@ -390,7 +391,9 @@ The horizon is the newest of the oldest dates of the indexers whose last page wa
 | `POST /api/v1/search`, a body that is not an object with a `guid` and an `indexerId` between 1 and 999 | 400 |
 | `POST /api/v1/search/bulk` | 200 with the resources of the releases that were grabbed, in the order asked. A release that cannot be grabbed is skipped, and a body that is not a list of releases is 400 |
 
-A grab (`release::grab`) is the in-process version of what an app does with a link: the release is found by its indexer and guid in the `release` table, `Indexers::take` gives its NZB (the copy in `nzb/` from the last day, else the indexer through its backoff and its grab limit, with its `grab` row and event), and `Adder::grabbed` adds the job under the release's title with the release linked (`release_id`, the indexer's name and the title, copied so that history keeps them after the release is pruned), `source` `grab` and `grab_origin` `api_v1`. The job's category is the one `choice::grab_category` picks from the release's number (HP13): the first `[[category]]` whose `newznab` list holds the number, else the first that holds its thousand, else `*`. `release::Grab::category` overrides it, for the UI's per-grab choice.
+A grab (`release::grab`) is the in-process version of what an app does with a link: the release is found by its indexer and guid in the `release` table, `Indexers::take` gives its NZB (the copy in `nzb/` from the last day, else the indexer through its backoff and its grab limit, with its `grab` row and event), and `Adder::grabbed` adds the job under the release's title with the release linked (`release_id`, the indexer's name and the title, copied so that history keeps them after the release is pruned), `source` `grab` and `grab_origin` `api_v1`. The job's category is the one `choice::grab_category` picks from the release's number (HP13): the first `[[category]]` whose `newznab` list holds the number, else the first that holds its thousand, else `*`. `release::grab_first` takes the category the UI's per-grab choice names, and the copies of one release in the order to try them ([the Search page](#the-search-and-indexers-pages)): `grab` is `grab_first` of one copy.
+
+**Grouping is a UI feature.** `GET /api/v1/search` and the feeds list one resource or item for each release, the best copy of it (`id`, `guid` and `indexerId` are that copy's), as before copies were kept; the resource has no field for the others, which Prowlarr's has none for either. An app that grabs by `guid` and `indexerId` grabs exactly that copy.
 
 Decisions the plan left open:
 
@@ -398,7 +401,8 @@ Decisions the plan left open:
 - **A page is full when the document held as many items as were asked for**, unusable ones counted (`Feed::items_in_document`), not when `total` says so. An indexer is asked for pages of its caps' `limits max`, at most 100, and the next offset is the last plus the items that came.
 - **A search ends at 30 pages of an indexer or 3,000 releases in all** (Sonarr reads 30 pages). Then every indexer counts as done, and what was fetched is served.
 - **The merged list is cached only when no indexer failed**, so that one that was down is in the next answer. A cached list that already holds the page is answered without a copy.
-- **Ties in priority** go to the newest copy, then the lower indexer number, so that the same releases fold the same way.
+- **Copies are kept, not dropped.** A release that several indexers list is a `Post`, and the order, the horizon, `total`, `offset` and the cache count posts, so the feed is what the fold kept before copies were grouped: a test holds `group` to a frozen copy of that fold on random lists. The served post's `best` never changes; a copy that arrives after its post was served (a deeper page, or an indexer that was slower) joins its `others`, even when it is the better one, so a page that was read once keeps its best copy and may gain sources. Two listings of one indexer are two posts, unless both are the same post as another indexer's best copy, which then holds them both. The cache's byte count includes every copy.
+- **Ties in priority** go to the newest copy, then the lower indexer number, so that the same releases group the same way.
 - **An id search skips an indexer** that lists none of the request's ids for the function, and does not fall back to a title search (HP10). `t=search` with ids asks no one.
 - **`/api/v1/search` has no tokens.** Prowlarr reads `{tvdbid:81189}` and `{season:1}` out of `query`; fusenet takes `query` as text. `limit` is at most 100 and `offset` is over the merged list.
 - **The resource's fields.** `id` is the `release` row's, `categories` are the release's own numbers with the standard names, `sortTitle` is the title's letters and digits in lower case, `fileName` is the title and `.nzb`, and `publishDate` of a release with no date is `0001-01-01T00:00:00Z`. `files`, `grabs` and the ids are what the search listed, so the answer to a grab has them null and 0.
@@ -406,9 +410,10 @@ Decisions the plan left open:
 
 ### Tests
 
-- `tests/aggregate_rules.rs` holds the rules on built release lists: every case of `route`, the union of caps, `same_post` at each edge, the preference of a fold and that it does not chain, the horizon, what the next fetch asks for, that what was served never changes, the caps on pages and releases, and HP10's paging test on catalogs of different density and page size in pages of every size, with dates shared across a page boundary.
+- `tests/aggregate_rules.rs` holds the rules on built release lists: every case of `route`, the union of caps, `same_post` at each edge, which copy each post keeps and that grouping does not chain, the horizon, what the next fetch asks for, that what was served never changes, the caps on pages and releases, and HP10's paging test on catalogs of different density and page size in pages of every size, with dates shared across a page boundary.
+- `tests/aggregate_groups.rs` holds the grouping: every edge of `same_post` as a post that has a copy or does not, the order of a post's copies, every order of seven copies giving the same posts, a copy that comes after its post was served, a post whose copies lie on both sides of the horizon, and the feed's identity: the best copies of 400 random lists, and of 400 lists that come in two parts, are what a frozen copy of the old fold kept, with every copy in exactly one post.
 - `tests/grab_category.rs` holds the grab default: the exact number, the thousand, the order of the file, and that `*` is never named.
-- `fusenet-cli`'s `tests/serve_aggregate.rs` runs the aggregate as a process against up to three fake indexers (`tests/support/fleet.rs`): the caps, Sonarr's test sequence on `/newznab/api` and `/api`, the RSS rule, the fold by priority and by date, the links, HP10's interleaved paging test with the offsets each indexer was asked for, who may ask, an indexer that fails, the caches, and the indexer's key in no answer, log or database page. `tests/serve_search.rs` holds `GET /api/v1/search` (each field of the resource, the order, `indexerIds`, `type`, the page) and `tests/serve_grab.rs` the grab and the bulk grab: a job that completes with the release's files and a history row that names the release, the category of each kind of number, and each way a grab is refused.
+- `fusenet-cli`'s `tests/serve_aggregate.rs` runs the aggregate as a process against up to three fake indexers (`tests/support/fleet.rs`): the caps, Sonarr's test sequence on `/newznab/api` and `/api`, the RSS rule, the best copy by priority and by date, the links, HP10's interleaved paging test with the offsets each indexer was asked for, who may ask, an indexer that fails, the caches, and the indexer's key in no answer, log or database page. `tests/serve_search.rs` holds `GET /api/v1/search` (each field of the resource, the order, `indexerIds`, `type`, the page) and `tests/serve_grab.rs` the grab and the bulk grab: a job that completes with the release's files and a history row that names the release, the category of each kind of number, and each way a grab is refused.
 
 ## Prowlarr's Tier 2
 
@@ -634,11 +639,11 @@ The browser tests skip, with a message, on a machine with no Chrome and no Node 
 flowchart LR
   q["GET /search?q=&type=&cat="] --> form["form::read: checked, or a sentence"]
   form --> find["Indexers::search: the aggregate's rules, each failure by indexer"]
-  find --> rows["rows: size, age, category, lands in"]
-  marks["Store::release_marks: a job has it?"] --> rows
+  find --> rows["rows: the best copy's size, age, category, lands in; a badge and a table of copies when there are several"]
+  marks["Store::release_marks: a job has any copy?"] --> rows
   hub["Hub: that job's state"] --> rows
-  rows -->|"Grab: POST /search/grab/N"| grab["release::grab, origin ui"]
-  grab --> cell["state cell: asks again every 2 s until the job is done"]
+  rows -->|"Grab: POST /search/grab/N?others=15,19"| grab["release::grab_first, origin ui: the best copy, else the next"]
+  grab --> cell["state cell: asks again every 2 s until the job is done, and says which source it came from"]
   ix["POST /indexers/..."] --> change["indexer_edit::Change"] --> writer["ConfigWriter: file replaced, settings live"]
 ```
 
@@ -646,6 +651,7 @@ flowchart LR
 | --- | --- |
 | `http/ui/search/form.rs` | The query string of the page as a checked `Asked` or a sentence (type, text, season and episode of a TV search, category, indexer, offset); the `Request` every indexer is sent a form of; the link to another page |
 | `http/ui/search/mod.rs`, `view.rs` | The page, `POST /search/grab/N` and `GET /search/state/N`, and the rows' markup |
+| `http/ui/search/sources.rs` | The copies a row stands for as its links name them: `others=15,19` (at most 15, each a release number, none twice) and `only=15` (a copy the grab is for, one of the row's) |
 | `Indexers::search` (`indexers/aggregate/find.rs`) | `find`, and which indexer failed with what, for the notes |
 | `store/marks.rs` | `Store::release_marks`: for each release of a page, the job that has it |
 | `indexer_edit.rs` | `Change` (add, update, switch, delete an `[[indexer]]`) and `apply` to the document; `Fields::from_form`, the one place a form's text becomes a value |
@@ -658,6 +664,10 @@ Decisions the plan left open:
 - **A release is marked** when a job has it by its `release_id`, by the NZB served for it (`release.content`), or by its name in any case, as an app that fetched the NZB through a link and uploaded it names its job. The job that stands for a release is the one not finished, else the one that completed, else the newest that failed.
 - **The state cell follows the job by polling**, every 2 s, until the job is done: Queued, Downloading with a percent and the server's own steps come from the live queue, Completed and Failed from the row. A failed job's row offers Grab again.
 - **A grab's category** is the one the release's number picks, or the name the picker beside the results holds (`*` is Default); a name the settings do not have is 400 and no job. A release that was pruned, or never listed, is 404 "search again"; one that cannot be had is 409 with the indexer's own words.
+- **A release with several sources is one row** (`aggregate::Post`): the best copy's title, size, age, indexer and category, a badge that counts the indexers (`3 sources`, naming them in the order a grab tries them), and under it a `<details>` with a table of every copy (its indexer, age, size and grabs, and a Grab of its own). The row's marks look at every copy; the copies' Grab is offered while the row's is, and the stylesheet hides it the moment a swap takes the row's away (`:has`), without a script. A page lists at most 16 copies of a release. **Posts that share a title are put together** inside a page: a repack or a post of another size is a row of its own, and it follows the row it repeats, which stays where its date puts it (the feed keeps the order of dates).
+- **A grab tries the copies in order.** The row's Grab posts to `/search/grab/N?others=15,19`, where `N` is the best copy's row and the others follow in the order of preference, because a request cannot ask the search again. The server looks each row up (a number that is no row is left out; the first has to exist, else 404) and `release::grab_first` takes the first whose NZB can be had: a takedown (404, 410, error 300), a page that is no NZB, a limit, a backoff, a refused key, a disabled indexer. Each try is the indexer client's own, so a copy that is held is skipped without a request, and a try that reaches an indexer counts against its `grab_limit`, takedowns included. An NZB that fusenet cannot keep (status 500) ends the grab, because the next copy would meet the same, and so does a job the add path refuses (a duplicate). The job is linked to the copy that was used (`release_id`), and history names that indexer. When every copy is refused the answer is 409 and, for more than one copy, a line for each source and its reason: `None of its 3 sources could be had.`, then `Fake 2: No such item`, and so on.
+- **A copy can be grabbed alone.** Its button posts `?others=15,19&only=15`: that copy is the only one tried, and if it is refused no other is. A link that names its copies wrongly (not release numbers, more than 15, an `only` that is not among them) is 400 before any indexer is asked.
+- **The state cell follows a job of any copy and names the source.** `GET /search/state/N?others=15,19` marks the row with the job that stands for any of its copies (not finished, else completed, else failed; of those that stand alike, the one grabbed from a copy, else the first copy), and a row with several sources says `from Fake 3` beside the chip, from the copy the job was grabbed from (`ReleaseMark::linked`).
 - **The comments link** is shown as Page only when it is an http or https address with no key in it (`scrub::prepare` has already dropped one that had); an item's NZB link is never on the page.
 - **An indexer's row is its own piece.** Test, Turn on and off and Save answer with the row; Add answers with the list; Delete answers with nothing, and the row goes. A refusal is a sentence the script shows in its notice, and the form keeps what was typed.
 - **An indexer nobody has asked tests itself** when the page loads it (`hx-trigger="load"`), which fetches its caps. One that was never asked, is on and has no error or hold is the only kind; a failed test holds it, so it does not test itself again. Test lifts a hold first, as Prowlarr's `testall` does.
@@ -671,8 +681,10 @@ Decisions the plan left open:
 | --- | --- |
 | `fusenet-cli`'s `tests/serve_ui_search.rs` | Three fake indexers behind the real server: the form, no indexer asked before a search, the rows against `GET /api/v1/search`, each row's size, age, category and landing category, the type, season and category as the request each indexer gets, paging, a grab and the state that follows it to Completed, a category picked, marks by release, NZB and name, a release that cannot be had, an indexer that fails and all of them, hostile titles and errors and no key on the page, the token, the same site and a signed-out visitor |
 | `fusenet-cli`'s `tests/serve_ui_indexers.rs` | The list and its health, a hold and Test, a refused key, adding by address and from a preset (the file differs by one table, live at once), ids never reused, an edit that keeps the key and applies at once, a private address and its warning, a key from the environment, off and on, every sentence of what is wrong and that nothing was written, an indexer that is not there, the token on every button, hostile names and a valid file, no key in any answer |
+| `fusenet-cli`'s `tests/serve_ui_sources.rs` | A release that three indexers list, through the binary: one row with a badge that counts and names them, the disclosure's copies (indexer, age, size, grabs) and their Grab addresses, the feed, `/api/v1/search` and the page agreeing on each release's best copy and the API having no field for the others, same-title posts that are not the same post next to each other, hostile titles and indexer names as text, the marks of a job and the source it came from; a grab that takes the best copy, one whose best copy was taken down (the job linked to the copy used, the history naming its indexer, each try written down), a page that is no NZB, every copy refused (a line for each source and its reason, no job), an indexer that is held skipped without a request, the grab limit counted for each try, a copy grabbed alone and not replaced, fusenet's own failure ending the grab, a category picked, links that name copies wrongly, and a row with one source as it was |
 | `fusenet-cli`'s `tests/serve_ui_browser.rs` | Hostile titles from an indexer as text in the DOM, and a grab from the browser to Completed; the Indexers page testing itself, adding, editing (a refusal in the notice), switching and deleting |
-| unit tests | `form.rs` (every way a query is wrong), the markup of both pages and their escaping, `indexer_edit.rs` (every change, on a file with comments and an inline list), `store/marks.rs` (which job stands for a release) |
+| `fusenet-cli`'s `tests/serve_ui_sources_browser.rs` | Headless Chrome on a release with three sources: no CSP violation or script error in light and dark, on a desktop and on a phone, with the disclosure closed and open, nothing wider than the window, a copy grabbed from the disclosure and the row following it with the copy's Grab gone, a grab that fell back, hostile names as text; and the page photographed closed and open in each of the four into `target/verify-evidence/search-sources/` |
+| unit tests | `form.rs` (every way a query is wrong), `sources.rs` (every way a list of copies is wrong), the markup of both pages and their escaping, the rows that share a title, which job stands for a release with several copies, `release.rs` (what a refused grab says), `indexer_edit.rs` (every change, on a file with comments and an inline list), `store/marks.rs` (which job stands for a release, and whether it was grabbed from it) |
 
 ### The numbers of the UI
 

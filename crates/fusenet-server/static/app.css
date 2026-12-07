@@ -374,6 +374,7 @@ textarea:focus-visible {
   border-radius: 4px;
   background: var(--panel);
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
+  white-space: pre-line;
 }
 
 .notice-live[hidden] {
@@ -616,6 +617,132 @@ textarea:focus-visible {
 .result-pct {
   color: var(--ink-soft);
   font-size: 0.8125rem;
+}
+
+.result-via {
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+/* A release that several indexers list: its row, and under it a disclosure of its copies. The
+   one thing that is lit is the count; the copy a grab tries first has the signal's rule. */
+
+.result-sources {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.result-sources > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.6rem;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  list-style: none;
+  cursor: pointer;
+}
+
+.result-sources > summary::-webkit-details-marker {
+  display: none;
+}
+
+.result-sources > summary::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.result-sources[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+.result-sources > summary:hover {
+  color: var(--ink);
+}
+
+.sources-badge {
+  padding: 0 0.55rem;
+  border: 1px solid var(--signal);
+  border-radius: 999px;
+  color: var(--signal);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.sources-names {
+  overflow-wrap: anywhere;
+}
+
+.copies {
+  width: 100%;
+  max-width: 44rem;
+  margin: 0.4rem 0 0.25rem;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.copies caption {
+  padding-bottom: 0.3rem;
+  color: var(--ink-soft);
+  text-align: left;
+}
+
+.copies th {
+  padding: 0.25rem 0.9rem 0.25rem 0;
+  border-bottom: 1px solid var(--ink-soft);
+  color: var(--ink-soft);
+  font-weight: 500;
+  text-align: left;
+}
+
+.copies td {
+  padding: 0.3rem 0.9rem 0.3rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.copies th:first-child,
+.copies td:first-child {
+  padding-left: 0.65rem;
+  overflow-wrap: anywhere;
+}
+
+.copies tbody tr:first-child td:first-child {
+  box-shadow: inset 2px 0 0 var(--signal);
+}
+
+.copies th:nth-child(n + 2):nth-child(-n + 4),
+.copies td:nth-child(n + 2):nth-child(-n + 4) {
+  text-align: right;
+}
+
+.copies .copy-act {
+  width: 1%;
+  padding-right: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.copies .copy-act .btn {
+  padding-block: 0.15rem;
+}
+
+/* A copy offers its Grab while the row does: once a swap has taken the row's Grab away, a job has
+   the release, and a copy's Grab goes with it. */
+.result:not(:has(.result-state [data-grab])) [data-copy-grab] {
+  display: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .result-sources > summary::before {
+    transition: transform 0.12s;
+  }
 }
 
 .pages {

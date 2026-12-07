@@ -2,23 +2,31 @@
 //! with what a job already says of it and where a grab would put it, and the one-click grab.
 //!
 //! ```text
-//!   GET /search?q=..  ──► form::read ──► Indexers::search (dedup, order, limits, backoff)
+//!   GET /search?q=..  ──► form::read ──► Indexers::search (group, order, limits, backoff)
 //!                                              │                  │
-//!                              the failures, by indexer           the releases of one page
-//!                                                                 │
+//!                              the failures, by indexer           the releases of one page,
+//!                                                                 each with its copies
 //!                          Store::release_marks (a job has it?)  ─┤  Hub (that job's state)
 //!                                                                 ▼
-//!                                                        rows: title, size, age, lands in, mark
-//!   POST /search/grab/N ──► release::grab (the in-process grab of the plan) ──► the row's state
-//!   GET  /search/state/N ─► the row's state again, until the job is done
+//!                                  rows: the best copy's title, size and age, lands in, mark,
+//!                                        and a disclosure of every copy when it has several
+//!   POST /search/grab/N?others=.. ──► release::grab_first (the best copy, else the next)
+//!                                                                             ──► the row's state
+//!   GET  /search/state/N?others=.. ─► the row's state again, until the job is done
 //! ```
 //!
 //! A search is an ordinary GET, so the address holds it and the back button works. Each
 //! indexer's failure is a note above the results, named for the indexer. A release is shown
-//! only through the entry the aggregate made of it: its title, its key-free page link and its
+//! only through the entries the aggregate made of it: its title, its key-free page link and its
 //! numbers. The NZB's link, which carries an indexer's key, is never on this page.
+//!
+//! A release that several indexers list is one row, with the best copy's numbers, a badge that
+//! names its sources and a table of every copy. The row's links name the other copies
+//! ([`sources`]), so that a grab can fall back to them and the state can find a job of any
+//! copy.
 
 mod form;
+mod sources;
 mod view;
 
 use std::collections::HashMap;
@@ -34,11 +42,12 @@ use crate::add::choice::grab_category;
 use crate::domain::GrabOrigin;
 use crate::http::reply;
 use crate::indexers::Who;
-use crate::indexers::aggregate::{Entry, Scope, Search};
-use crate::release::{self, Grab, GrabError};
-use crate::store::{ReleaseMark, Standing};
+use crate::indexers::aggregate::{Entry, Post, Scope, Search};
+use crate::release::{self, GrabError};
+use crate::store::{ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, Kind, PAGE_SIZE, Typed};
-use view::{Choice, FormView, Found, Mark, Note, Outcome, ResultRow};
+use sources::{MAX_COPIES, Sources};
+use view::{Choice, CopyRow, FormView, Found, Mark, Note, Outcome, ResultRow};
 
 /// What the Search page's buttons and fragments ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -210,12 +219,12 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
             text: failure_text(settings, *id, failure),
         })
         .collect();
-    let (entries, total) = match searched.found {
-        Ok(found) => (found.entries, found.total),
+    let (posts, total) = match searched.found {
+        Ok(found) => (found.posts, found.total),
         Err(_) => (Vec::new(), 0),
     };
     let now = indexers.clock().now().secs();
-    let rows = rows_of(visit, &entries, now).await;
+    let rows = rows_of(visit, &posts, now).await;
     let from = asked.offset;
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
@@ -282,12 +291,17 @@ fn failure_text(
     text
 }
 
-/// The rows of a page, each with the mark of the job that has its release.
-async fn rows_of(visit: &Visit, entries: &[Entry], now: i64) -> Vec<ResultRow> {
-    if entries.is_empty() {
+/// The rows of a page, each with the mark of the job that has any copy of its release.
+async fn rows_of(visit: &Visit, posts: &[Post], now: i64) -> Vec<ResultRow> {
+    if posts.is_empty() {
         return Vec::new();
     }
-    let ids: Vec<i64> = entries.iter().map(|entry| entry.release).collect();
+    let posts = adjacent(posts);
+    let ids: Vec<i64> = posts
+        .iter()
+        .flat_map(|post| shown(post))
+        .map(|entry| entry.release)
+        .collect();
     let marks = match visit.app.store().release_marks(&ids).await {
         Ok(marks) => marks,
         Err(error) => {
@@ -297,27 +311,109 @@ async fn rows_of(visit: &Visit, entries: &[Entry], now: i64) -> Vec<ResultRow> {
     };
     let queue = visit.app.hub().refresh().await;
     let settings = &visit.snap.settings;
-    entries
-        .iter()
-        .map(|entry| {
-            let item = &entry.item;
-            let number = item.categories.first().copied();
-            ResultRow {
-                id: entry.release,
-                title: item.title.clone(),
-                indexer: indexer_name(settings, entry.indexer),
-                size: item.size.map(fmt::bytes).unwrap_or_default(),
-                age: item
-                    .posted
-                    .map(|posted| age(now, posted))
-                    .unwrap_or_default(),
-                category: number.map(category_text).unwrap_or_default(),
-                lands: lands_in(settings, number),
-                info: item.comments.clone().filter(|link| is_web_link(link)),
-                mark: mark_of(marks.get(&entry.release), &queue.state),
-            }
-        })
+    posts
+        .into_iter()
+        .map(|post| row_of(settings, post, &marks, &queue.state, now))
         .collect()
+}
+
+/// The copies of a post that its row lists: the best, then the others, at most [`MAX_COPIES`].
+fn shown(post: &Post) -> impl Iterator<Item = &Entry> {
+    post.copies().take(MAX_COPIES)
+}
+
+/// The posts of a page with those of one title together: a title takes the place of its first
+/// post, the newest, and its other posts follow it in order. A repack or a post of another size
+/// is a release of its own, and is next to the one it repeats. The page is a slice of the
+/// merged list, so the posts of a title that a page boundary parts stay parted.
+fn adjacent(posts: &[Post]) -> Vec<&Post> {
+    let mut clusters: Vec<Vec<&Post>> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    for post in posts {
+        let cluster = match at.get(post.title()) {
+            Some(&cluster) if !post.title().is_empty() => cluster,
+            _ => {
+                clusters.push(Vec::new());
+                at.insert(post.title(), clusters.len() - 1);
+                clusters.len() - 1
+            }
+        };
+        clusters[cluster].push(post);
+    }
+    clusters.into_iter().flatten().collect()
+}
+
+fn row_of(
+    settings: &Settings,
+    post: &Post,
+    marks: &HashMap<i64, ReleaseMark>,
+    queue: &QueueState,
+    now: i64,
+) -> ResultRow {
+    let best = post.best();
+    let item = &best.item;
+    let number = item.categories.first().copied();
+    let copies: Vec<&Entry> = shown(post).collect();
+    let sources = Sources {
+        best: best.release,
+        others: copies.iter().skip(1).map(|entry| entry.release).collect(),
+    };
+    let several = !sources.others.is_empty();
+    let mark = mark_of(stands_for(&sources.ids(), marks), queue, settings, several);
+    let mut row = ResultRow {
+        id: sources.best,
+        others: sources.others_text(),
+        title: item.title.clone(),
+        indexer: indexer_name(settings, best.indexer),
+        size: item.size.map(fmt::bytes).unwrap_or_default(),
+        age: item
+            .posted
+            .map(|posted| age(now, posted))
+            .unwrap_or_default(),
+        category: number.map(category_text).unwrap_or_default(),
+        lands: lands_in(settings, number),
+        info: item.comments.clone().filter(|link| is_web_link(link)),
+        mark,
+        sources: String::new(),
+        source_names: String::new(),
+        copies: Vec::new(),
+    };
+    if several {
+        let mut indexers: Vec<u16> = Vec::new();
+        for copy in &copies {
+            if !indexers.contains(&copy.indexer) {
+                indexers.push(copy.indexer);
+            }
+        }
+        row.sources = format!("{} sources", indexers.len());
+        row.source_names = indexers
+            .iter()
+            .map(|id| indexer_name(settings, *id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        row.copies = copies
+            .iter()
+            .map(|copy| copy_row(settings, copy, now))
+            .collect();
+    }
+    row
+}
+
+fn copy_row(settings: &Settings, copy: &Entry, now: i64) -> CopyRow {
+    let item = &copy.item;
+    CopyRow {
+        id: copy.release,
+        indexer: indexer_name(settings, copy.indexer),
+        age: item
+            .posted
+            .map(|posted| age(now, posted))
+            .unwrap_or_default(),
+        size: item.size.map(fmt::bytes).unwrap_or_default(),
+        grabs: item
+            .grabs
+            .map(|grabs| grabs.to_string())
+            .unwrap_or_default(),
+    }
 }
 
 fn indexer_name(settings: &Settings, id: u16) -> String {
@@ -357,13 +453,28 @@ fn age(now: i64, posted: i64) -> String {
     }
 }
 
+/// The job that stands for a release that has the copies `ids`: the one that is not finished,
+/// else the one that completed, else the one that failed; of those that stand alike, the one
+/// that was grabbed from a copy and not found by its name, then the first copy's.
+fn stands_for<'a>(ids: &[i64], marks: &'a HashMap<i64, ReleaseMark>) -> Option<&'a ReleaseMark> {
+    ids.iter()
+        .filter_map(|id| marks.get(id))
+        .min_by_key(|mark| (mark.standing, !mark.linked))
+}
+
 /// What a row says of the job that has its release. A job that is not finished takes its
-/// state from the live queue, and is `Queued` for the moment before the queue has it.
-fn mark_of(found: Option<&ReleaseMark>, queue: &QueueState) -> Mark {
+/// state from the live queue, and is `Queued` for the moment before the queue has it. A release
+/// with `several` sources says which one the job was grabbed from.
+fn mark_of(
+    found: Option<&ReleaseMark>,
+    queue: &QueueState,
+    settings: &Settings,
+    several: bool,
+) -> Mark {
     let Some(found) = found else {
         return Mark::none();
     };
-    match found.standing {
+    let mark = match found.standing {
         Standing::Completed => Mark::completed(),
         Standing::Failed => Mark::failed(),
         Standing::Open => match queue.row(&found.job) {
@@ -377,19 +488,19 @@ fn mark_of(found: Option<&ReleaseMark>, queue: &QueueState) -> Mark {
             }
             None => Mark::open("Queued", "wait", String::new()),
         },
+    };
+    if several && found.linked {
+        mark.via(&indexer_name(settings, found.indexer))
+    } else {
+        mark
     }
 }
 
-/// The state cell of one release, as it is now.
-async fn state_of(visit: &Visit, id: i64) -> Result<String, Response<Body>> {
-    let row = match visit.app.store().release_by_id(id).await {
+/// The state cell of one result, as it is now.
+async fn state_of(visit: &Visit, sources: &Sources) -> Result<String, Response<Body>> {
+    let row = match visit.app.store().release_by_id(sources.best).await {
         Ok(Some(row)) => row,
-        Ok(None) => {
-            return Err(refuse(
-                StatusCode::NOT_FOUND,
-                "That release is not in the list any more. Search again.".to_owned(),
-            ));
-        }
+        Ok(None) => return Err(unknown()),
         Err(error) => {
             tracing::warn!(%error, "the Search page could not read a release");
             return Err(refuse(
@@ -398,32 +509,53 @@ async fn state_of(visit: &Visit, id: i64) -> Result<String, Response<Body>> {
             ));
         }
     };
+    let ids = sources.ids();
     let marks = visit
         .app
         .store()
-        .release_marks(&[row.id])
+        .release_marks(&ids)
         .await
         .unwrap_or_default();
     let queue = visit.app.hub().refresh().await;
+    let mark = mark_of(
+        stands_for(&ids, &marks),
+        &queue.state,
+        &visit.snap.settings,
+        !sources.others.is_empty(),
+    );
     Ok(view::state(
         &visit.base,
         row.id,
-        &mark_of(marks.get(&row.id), &queue.state),
+        &sources.others_text(),
+        &mark,
     ))
 }
 
-/// `GET /search/state/N`: the state of release `N`'s row.
+/// `GET /search/state/N`: the state of the row of release `N`, and of the copies its link names.
 pub async fn state(visit: &Visit, id: i64) -> Response<Body> {
-    match state_of(visit, id).await {
+    let sources = match Sources::read(id, &visit.params) {
+        Ok(sources) => sources,
+        Err(text) => return refuse(StatusCode::BAD_REQUEST, text),
+    };
+    match state_of(visit, &sources).await {
         Ok(markup) => reply::html(StatusCode::OK, markup),
         Err(refused) => refused,
     }
 }
 
 /// Does what a button of the page asks, for a request that has passed the gate. `fields` is
-/// the form it came with.
+/// the form it came with. A grab tries the copies its link names in order, or only the one it
+/// picks, and the first has to exist: a copy that is gone is left out.
 pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let Action::Grab(id) = action;
+    let sources = match Sources::read(id, &visit.params) {
+        Ok(sources) => sources,
+        Err(text) => return refuse(StatusCode::BAD_REQUEST, text),
+    };
+    let tried = match sources.to_try(&visit.params) {
+        Ok(tried) => tried,
+        Err(text) => return refuse(StatusCode::BAD_REQUEST, text),
+    };
     let chosen = crate::http::ctx::field(fields, "category").trim();
     let settings = &visit.snap.settings;
     let category = (!chosen.is_empty()).then_some(chosen);
@@ -436,25 +568,32 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             "That category does not exist. Pick one from the list, or reload the page.".to_owned(),
         );
     }
-    let row = match visit.app.store().release_by_id(id).await {
-        Ok(Some(row)) => row,
-        Ok(None) => return unknown(),
-        Err(error) => {
-            tracing::warn!(%error, "a grab could not read its release");
-            return refuse(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The release could not be read.".to_owned(),
-            );
+    let mut copies: Vec<ReleaseRow> = Vec::new();
+    for (place, wanted) in tried.iter().enumerate() {
+        match visit.app.store().release_by_id(*wanted).await {
+            Ok(Some(row)) => copies.push(row),
+            Ok(None) if place == 0 => return unknown(),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "a grab could not read its release");
+                return refuse(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "The release could not be read.".to_owned(),
+                );
+            }
         }
-    };
-    let wanted = Grab {
-        indexer: row.indexer_id,
-        guid: &row.guid,
+    }
+    match release::grab_first(
+        &visit.app,
+        &visit.snap,
+        &copies,
         category,
-        origin: GrabOrigin::Ui,
-    };
-    match release::grab(&visit.app, &visit.snap, &wanted, &who()).await {
-        Ok(_) if visit.htmx => match state_of(visit, id).await {
+        GrabOrigin::Ui,
+        &who(),
+    )
+    .await
+    {
+        Ok(_) if visit.htmx => match state_of(visit, &sources).await {
             Ok(markup) => reply::html(StatusCode::OK, markup),
             Err(refused) => refused,
         },
@@ -565,5 +704,93 @@ mod tests {
         ] {
             assert!(!is_web_link(link), "{link}");
         }
+    }
+
+    fn post(indexer: u16, guid: &str, title: &str, date: i64) -> Post {
+        let item = fusenet_newznab::Item {
+            title: title.to_owned(),
+            guid: guid.to_owned(),
+            posted: Some(date),
+            size: Some(1_000_000),
+            ..fusenet_newznab::Item::default()
+        };
+        crate::indexers::aggregate::group(
+            &mut [],
+            vec![Entry::new(indexer, 25, i64::from(indexer), item)],
+        )
+        .remove(0)
+    }
+
+    fn titles(posts: &[&Post]) -> Vec<String> {
+        posts
+            .iter()
+            .map(|post| post.best().item.guid.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_posts_of_one_title_are_put_together_at_the_place_of_the_newest() {
+        let posts = vec![
+            post(1, "a1", "Show.S01E01", 500),
+            post(1, "b", "Other", 400),
+            post(1, "c", "Third", 300),
+            post(2, "a2", "show s01e01", 200),
+            post(1, "d", "Fourth", 150),
+            post(3, "a3", "SHOW-S01E01", 100),
+        ];
+        assert_eq!(
+            titles(&adjacent(&posts)),
+            ["a1", "a2", "a3", "b", "c", "d"],
+            "the three of one title where the first is, in the order they came"
+        );
+        let apart = vec![post(1, "x", "One", 3), post(1, "y", "Two", 2)];
+        assert_eq!(titles(&adjacent(&apart)), ["x", "y"], "nothing to move");
+        assert!(adjacent(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_title_with_nothing_in_it_is_no_title_two_posts_share() {
+        let posts = vec![
+            post(1, "a", "...", 30),
+            post(1, "b", "Other", 20),
+            post(2, "c", "---", 10),
+        ];
+        assert_eq!(titles(&adjacent(&posts)), ["a", "b", "c"]);
+    }
+
+    fn mark(job: u32, standing: Standing, linked: bool) -> ReleaseMark {
+        ReleaseMark {
+            job: crate::domain::NzoId::parse(&format!("SABnzbd_nzo_{job:08}")).unwrap(),
+            standing,
+            linked,
+            indexer: 1,
+        }
+    }
+
+    #[test]
+    fn the_job_that_stands_for_a_release_is_the_unfinished_then_the_completed_then_the_failed() {
+        let marks = HashMap::from([
+            (1, mark(1, Standing::Failed, true)),
+            (2, mark(2, Standing::Completed, false)),
+            (3, mark(3, Standing::Open, false)),
+        ]);
+        let job = |ids: &[i64]| stands_for(ids, &marks).map(|mark| mark.job.clone());
+        let nzo = |n: u32| crate::domain::NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap();
+        assert_eq!(job(&[1, 2, 3]), Some(nzo(3)));
+        assert_eq!(job(&[1, 2]), Some(nzo(2)));
+        assert_eq!(job(&[1]), Some(nzo(1)));
+        assert_eq!(job(&[9]), None, "no copy has a job");
+        assert_eq!(job(&[]), None);
+    }
+
+    #[test]
+    fn of_jobs_that_stand_alike_the_one_grabbed_from_a_copy_comes_before_one_found_by_name() {
+        let marks = HashMap::from([
+            (1, mark(1, Standing::Completed, false)),
+            (2, mark(2, Standing::Completed, true)),
+            (3, mark(3, Standing::Completed, true)),
+        ]);
+        let found = stands_for(&[1, 2, 3], &marks).unwrap();
+        assert!(found.linked && found.job == mark(2, Standing::Completed, true).job);
     }
 }

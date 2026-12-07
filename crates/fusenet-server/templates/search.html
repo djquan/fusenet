@@ -44,8 +44,9 @@
 <span class="result-meta"><span data-f="indexer">{{ row.indexer }}</span><span data-f="size">{{ row.size }}</span><span data-f="age">{{ row.age }}</span><span data-f="category">{{ row.category }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Page</a>{% endif %}</span>
 </div>
 <div class="result-lands">Goes in <b data-f="lands">{{ row.lands }}</b></div>
-{% call s::state(chrome.base, row.id, row.mark) %}{% endcall %}
-</li>
+{% call s::state(chrome.base, row.id, row.others, row.mark) %}{% endcall %}
+{% if !row.copies.is_empty() %}{% call s::sources(chrome.base, row) %}{% endcall %}
+{% endif %}</li>
 {% endfor %}</ol>
 <nav class="pages" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">Newer</a>{% endif %}{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">Older</a>{% endif %}</nav>
 {% endif %}

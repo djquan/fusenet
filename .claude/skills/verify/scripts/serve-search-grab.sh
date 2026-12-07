@@ -4,13 +4,14 @@
 # over the DevTools protocol by crates/fusenet-cli/tests/browser/drive.mjs (Node 22, no packages):
 #   - the Search page asks no indexer until a search is made;
 #   - a search over three indexers lists the releases the aggregate API lists, in its order, once
-#     each (one post that two indexers list is the better priority's copy), each with where a grab
-#     would put it;
+#     each (one post that two indexers list is one row, the better priority's copy, with a badge
+#     that names its two sources and a disclosure of both), each with where a grab would put it;
 #   - an indexer that is rate limited is named above the results with its error, and the others
 #     are still listed;
 #   - one click on Grab adds the job (with the release linked, in the category its number picks),
 #     the row says Queued while the queue is paused, Downloading with a percent once it runs, and
-#     Completed when it is done, and a search afterwards marks the release as Completed;
+#     Completed when it is done (a release with two sources says which one the job came from),
+#     and a search afterwards marks the release as Completed;
 #   - the Indexers page lists the three with their health (the held one says until when and why),
 #     and its Test lifts the hold;
 #   - both pages in desktop and phone width, light and dark, are saved as PNGs;
@@ -112,6 +113,10 @@ dom_titles > "$d/page-titles.txt"
 expect "they are the releases of the API's search, in its order, each once" cmp -s "$d/api-titles.txt" "$d/page-titles.txt"
 expect "the 3 posts that two indexers list are the copies of Dup, the better priority" \
   test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('[data-f=indexer]').textContent === 'Dup').length")" = 3
+expect "those 3 rows have a badge that names their two sources and a closed disclosure of two copies" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('[data-f=sources]')?.textContent === '2 sources' && li.querySelector('[data-f=source-names]').textContent === 'Dup, Fake' && li.querySelectorAll('tr.copy').length === 2 && !li.querySelector('details').open).length")" = 3
+expect "no other row has a badge" \
+  test "$(b_eval "document.querySelectorAll('#results [data-f=sources]').length")" = 3
 expect "each row says where a grab would put it: tv" \
   test "$(b_eval "Array.from(document.querySelectorAll('#results [data-f=lands]')).every((e) => e.textContent === 'tv')")" = true
 expect "each has a size, an age and a Grab button, and no mark" \
@@ -160,6 +165,8 @@ sab 'mode=resume' > /dev/null
 expect "the row says Downloading once the queue runs" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Downloading'" 30
 expect "with a percent beside it" b_wait "($(row_of 'Show.S01E02')?.querySelector('[data-f=pct]')?.textContent ?? '').endsWith('%')" 30
 expect "the row says Completed when the job is done" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Completed'" 90
+expect "the row of a release with two sources says which one the job came from" \
+  test "$(b_eval "$(row_of 'Show.S01E02').querySelector('[data-f=via]')?.textContent ?? ''")" = 'from Dup'
 expect "and the API's history agrees" test "$(sab 'mode=history&limit=5' | jq -r --arg id "$id" '.history.slots[] | select(.nzo_id == $id) | .status')" = Completed
 expect "a row that is done no longer asks the server" test "$(b_eval "document.querySelector('#state-' + $(row_of 'Show.S01E02').id.slice(8)).hasAttribute('hx-trigger')")" = false
 

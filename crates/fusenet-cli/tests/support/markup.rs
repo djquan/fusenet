@@ -43,10 +43,24 @@ pub fn unescape(text: &str) -> String {
         .replace("&#38;", "&")
 }
 
+/// One copy of a release, in the disclosure of its row on the Search page.
+#[derive(Debug, Clone)]
+pub struct Copy {
+    /// The copy's `release` row.
+    pub id: i64,
+    pub indexer: String,
+    pub age: String,
+    pub size: String,
+    pub grabs: String,
+    /// The address its Grab button posts to, as the page wrote it, when it has one.
+    pub grab: Option<String>,
+    pub html: String,
+}
+
 /// One release on the Search page.
 #[derive(Debug, Clone)]
 pub struct Result {
-    /// The `release` row.
+    /// The `release` row of the copy the row shows, which is the best copy.
     pub id: i64,
     pub title: String,
     pub indexer: String,
@@ -59,8 +73,20 @@ pub struct Result {
     pub button: bool,
     /// What the row says of a job that has this release, if one has.
     pub mark: Option<String>,
+    /// The source a job was grabbed from, which a release with several sources names.
+    pub via: Option<String>,
     /// Whether the row's state polls the server.
     pub polls: bool,
+    /// The badge of a release that has several sources (`3 sources`), or empty.
+    pub sources: String,
+    /// The indexers that have it, in the order a grab tries them, or empty.
+    pub names: String,
+    /// Whether the disclosure of the copies is open.
+    pub open: bool,
+    /// The address the row's Grab posts to, when it has one.
+    pub grab: Option<String>,
+    /// Every copy of the disclosure, the best first. Empty for a release with one source.
+    pub copies: Vec<Copy>,
     pub html: String,
 }
 
@@ -79,6 +105,7 @@ pub fn results(page: &str) -> Vec<Result> {
                 .unwrap()
                 .parse()
                 .unwrap();
+            let (main, sources) = html.split_once("<details").unwrap_or((&html, ""));
             Result {
                 id,
                 title: field(&html, "title"),
@@ -89,7 +116,36 @@ pub fn results(page: &str) -> Vec<Result> {
                 lands: field(&html, "lands"),
                 button: html.contains("data-grab"),
                 mark: has_field(&html, "mark").then(|| field(&html, "mark")),
+                via: has_field(&html, "via").then(|| field(&html, "via")),
                 polls: html.contains("hx-trigger=\"every"),
+                sources: field(&html, "sources"),
+                names: field(&html, "source-names"),
+                open: sources
+                    .split('>')
+                    .next()
+                    .is_some_and(|tag| tag.contains("open")),
+                grab: attr(main, "hx-post").map(|url| unescape(&url)),
+                copies: copies(sources),
+                html,
+            }
+        })
+        .collect()
+}
+
+/// The copies of a row's disclosure, in order.
+fn copies(disclosure: &str) -> Vec<Copy> {
+    disclosure
+        .split("<tr class=\"copy\"")
+        .skip(1)
+        .map(|chunk| {
+            let html = chunk.split("</tr>").next().unwrap().to_owned();
+            Copy {
+                id: attr(&html, "data-copy").unwrap().parse().unwrap(),
+                indexer: field(&html, "copy-indexer"),
+                age: field(&html, "copy-age"),
+                size: field(&html, "copy-size"),
+                grabs: field(&html, "copy-grabs"),
+                grab: attr(&html, "hx-post").map(|url| unescape(&url)),
                 html,
             }
         })

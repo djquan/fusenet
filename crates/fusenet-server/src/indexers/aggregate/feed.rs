@@ -75,8 +75,7 @@ impl Indexers {
     /// release's id.
     fn write_found(&self, found: &Found, links: &Links) -> String {
         let items = found
-            .entries
-            .iter()
+            .bests()
             .map(|entry| Item {
                 download_url: self.link(links, entry.indexer, entry.release, &entry.item.title),
                 ..Item::clone(&entry.item)
