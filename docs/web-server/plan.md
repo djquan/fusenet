@@ -1074,7 +1074,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | Rule | Detail |
 | --- | --- |
 | Layout | `<complete_dir>/<category dir>/<folder>/`. An empty category `dir` means no subfolder. |
-| Target | `output_dir` and `folder` are resolved and stored at add. They can change only while the job has never been submitted: `change_cat`, `queue rename`, a category `dir` edit or a `complete_dir` edit re-resolve them for such rows, in one writer transaction. Once the engine has a work dir for the content, they are frozen, and every submit, resubmit and retry passes the same pair ([E-F2](reviews/engine-state.md)). The one change after a submit is the `OutputExists` re-pick of [HP1](#hp1-a-one-job-engine-under-a-live-queue), which happens only while no work dir exists ([V21](reviews/v2-verify.md)). |
+| Target | `output_dir` and `folder` are resolved and stored at add. `change_cat` and `queue rename` re-resolve them while the engine has no work dir for the content, in one writer transaction. A category `dir` edit or a `complete_dir` edit never moves a job already added: it keeps its folder, and the next add takes the new one. Once the engine has a work dir for the content, they are frozen, and every submit, resubmit and retry passes the same pair ([E-F2](reviews/engine-state.md)). The one other change is the `OutputExists` re-pick of [HP1](#hp1-a-one-job-engine-under-a-live-queue), which happens only while no work dir exists ([V21](reviews/v2-verify.md)). |
 | Folder name | The server calls the engine's own rule, `fusenet::folder_name(text)`, on the job name with every password form stripped (`{{pw}}`, `name / pw`) ([S-B15](reviews/build-security.md)). If it returns `None`, the server applies the engine's fallback order itself (NZB title, file stem, `job-<id>`). It never leaves the choice to the engine ([E-F3](reviews/engine-state.md), [S-A6](reviews/build-security.md)). |
 | Numbering | A folder is taken if it exists on disk, or if any row in any phase (archived history included) has the same `output_dir` and `folder`, compared case-insensitively as `NameRegistry` does (`names.rs:112-137`). A taken name gets `.1`, `.2` and so on. The base is cut so that base plus suffix fits `fusenet::MAX_FOLDER_BYTES`, so the engine never cuts the suffix off ([E-F12](reviews/engine-state.md)). |
 | Check | After `submit`, the server asserts `handle.name() == folder`. A mismatch fails the job with an internal error in release builds and panics the test in debug builds. |
@@ -1389,7 +1389,7 @@ The Search page marks results already in the queue or history, which helps a per
 | --- | --- |
 | `rate_limit`, speed limit from the API | At once: `Engine::set_rate_limit` (M4) |
 | `[[server]]` | The first enabled server builds the engine ([First run](#first-run-and-the-config-file)). Later edits: after a restart before M4, then for the next job through `Engine::set_servers` (M4). A held job is probed with the new list. |
-| `[[category]]`, `[downloads] complete_dir` | For the next add, and for rows never submitted (their target is re-resolved). Never for a job already submitted ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)). |
+| `[[category]]`, `[downloads] complete_dir` | For the next add. A job already added keeps its folder ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)). |
 | Other `[downloads]` keys | For the next add or dispatch |
 | `[[indexer]]` | At once: the indexer set is rebuilt; caps fetched for new or changed ones |
 | `[[app]]` | Sync runs |
