@@ -78,12 +78,12 @@ async fn the_queue_survives(faults: Faults) {
         rig.store.history(Default::default()).await.unwrap().total,
         0
     );
-    let second = rig.row(&ids[1]).await;
-    assert!(
-        is_waiting(&second) || is_held(&second),
-        "the second job waits, or the engine had it before the first was held and it is held \
-         too: {second:?}"
-    );
+    // The second job waits, or the engine had it before the first was held: then it fails for the
+    // servers in turn and is held too, which may not have happened yet.
+    rig.until(&ids[1], "waiting, or held as the first is", |row| {
+        is_waiting(row) || is_held(row)
+    })
+    .await;
     assert!(
         is_waiting(&rig.row(&ids[2]).await),
         "nothing behind a held job is submitted"
