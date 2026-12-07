@@ -7,6 +7,7 @@
 //!      └──────────── Store::fetch_again ◄───────────────┴─ no answer, 5xx, 408, 429 ──► (after the last try) fail
 //! ```
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -73,6 +74,23 @@ struct Inner {
     parses: Parses,
     policy: RetryPolicy,
     clients: Clients,
+    running: AtomicUsize,
+}
+
+/// One running grab task, counted in [`Inner::running`] until it ends.
+struct Running(Arc<Inner>);
+
+impl Running {
+    fn start(inner: &Arc<Inner>) -> Self {
+        inner.running.fetch_add(1, Ordering::SeqCst);
+        Self(Arc::clone(inner))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.running.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// The two clients, built once: the opt-in of a private address is in a client's resolver, so
@@ -149,6 +167,7 @@ impl Grabber {
                     full: Mutex::default(),
                     nzb: Mutex::default(),
                 },
+                running: AtomicUsize::new(0),
             }),
         }
     }
@@ -157,7 +176,16 @@ impl Grabber {
     /// added with.
     pub fn spawn(&self, id: NzoId) {
         let grabber = self.clone();
-        tokio::spawn(async move { grabber.run(&id).await });
+        let running = Running::start(&self.inner);
+        tokio::spawn(async move {
+            grabber.run(&id).await;
+            drop(running);
+        });
+    }
+
+    /// How many grab tasks have been started and have not ended.
+    pub fn running(&self) -> usize {
+        self.inner.running.load(Ordering::SeqCst)
     }
 
     /// Starts a task for every grabbing job in the store, for the restart that left them. Each

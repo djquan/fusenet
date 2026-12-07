@@ -385,7 +385,8 @@ mod tests {
         for (number, name) in claimed.iter().enumerate().skip(1) {
             assert_eq!(*name, format!("a.{number}.bin"));
         }
-        // Trying every number from 1 for each claim took tens of seconds in a debug build.
+        // timing: trying every number from 1 for each claim took tens of seconds in a debug
+        // build, and this takes 0.02 s idle, so a slow machine has 250 times over.
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 

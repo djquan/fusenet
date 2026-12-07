@@ -246,7 +246,7 @@ async fn warnings_are_listed_newest_first_as_text_and_clear_removes_them() {
     stack.call("mode=config&name=speedlimit&value=50").await;
     let started = Instant::now();
     while stack.warnings().len() < 2 {
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < support::PATIENCE, "no second warning");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 

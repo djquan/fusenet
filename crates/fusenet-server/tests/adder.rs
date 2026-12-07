@@ -25,7 +25,7 @@ use fusenet_server::domain::{
 };
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, NewGrab, Store};
+use fusenet_server::store::{NewGrab, Store};
 use outbound_support::{Answer, Origin};
 
 fn nzb(tag: &str, title: Option<&str>, category: Option<&str>) -> Vec<u8> {
@@ -72,7 +72,7 @@ fn rig(extra: &str, waits: &[u32]) -> Rig {
     let env = Env::fixed(Some(dir.path().to_owned()), None, None);
     let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
     file.ensure_keys().unwrap();
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
     let wake = Wake::new();
     let wakes = Arc::new(AtomicUsize::new(0));
@@ -873,6 +873,7 @@ mod links {
             .add_url(&origin.url("/x.nzb"), &wanted(), Credential::Full)
             .await;
         rig.until(&id, PhaseKind::Waiting).await;
+        // timing: the retry waits out `Retry-After` from a try made after `started`; load only adds.
         assert!(
             started.elapsed() >= Duration::from_secs(1),
             "{:?}",
@@ -1053,7 +1054,14 @@ mod links {
             .await
             .unwrap();
         assert_eq!(removed.len(), 1);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let started = Instant::now();
+        while rig.adder.grabber().running() > 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the grab never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(rig.store.job(&id).await.unwrap().is_none());
         let (published, staged) = rig.nzb_files();
         assert_eq!(staged, 0, "nothing is left half added");

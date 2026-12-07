@@ -375,6 +375,11 @@ impl ApiReader {
         }
     }
 
+    /// How many keyless slots requests hold right now.
+    pub fn keyless_slots_taken(&self) -> usize {
+        self.limits.keyless_slots - self.keyless.available_permits()
+    }
+
     /// One of the four slots, unless the caller has already shown a key that may upload.
     async fn keyless_slot(
         &self,

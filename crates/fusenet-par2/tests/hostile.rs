@@ -37,6 +37,8 @@ fn a_main_packet_listing_200k_files_with_nothing_behind_them_is_rejected_quickly
         }) => assert_eq!(id, FileId::new([0; 16])),
         other => panic!("{other:?}"),
     }
+    // timing: a complexity guard; the test takes about 0.1 s unloaded and a quadratic scan
+    // minutes, so a slow machine would need to be 180 times slower to fail it.
     assert!(started.elapsed().as_secs() < 20);
 }
 

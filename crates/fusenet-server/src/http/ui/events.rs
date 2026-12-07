@@ -59,9 +59,11 @@ const READ_SESSION: Duration = Duration::from_secs(300);
 /// that is most of what 50 idle streams cost.
 fn on_the_beat(period: Duration) -> Interval {
     static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
-    let into = ORIGIN.elapsed().as_nanos() % period.as_nanos();
+    let origin = *ORIGIN;
+    let now = Instant::now();
+    let into = now.duration_since(origin).as_nanos() % period.as_nanos();
     let until = period - Duration::from_nanos(u64::try_from(into).unwrap_or(0));
-    interval_at(Instant::now() + until, period)
+    interval_at(now + until, period)
 }
 
 /// One event, as the bytes to send.
@@ -351,13 +353,14 @@ mod tests {
         let mut first = on_the_beat(period);
         tokio::time::sleep(Duration::from_millis(150)).await;
         let mut second = on_the_beat(period);
-        first.tick().await;
-        let apart = Instant::now();
-        second.tick().await;
-        assert!(
-            apart.elapsed() < Duration::from_millis(60),
-            "the second stream's timer ticked {:?} after the first's, which began 150 ms before it",
-            apart.elapsed()
+        // When each tick was due, which a late wake does not move: the same beat, or one a
+        // whole number of periods on when the second began after the first's tick was due.
+        let (one, two) = (first.tick().await, second.tick().await);
+        let apart = two.duration_since(one);
+        assert_eq!(
+            apart.as_nanos() % period.as_nanos(),
+            0,
+            "the second stream's timer is due {apart:?} after the first's, off the beat"
         );
     }
 

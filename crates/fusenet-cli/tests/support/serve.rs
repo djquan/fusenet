@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpSocket;
 
 use super::json::Json;
-use super::{Scratch, fusenet_binary, tls};
+use super::{PATIENCE, Scratch, fusenet_binary, tls};
 
 /// What the server answered.
 #[derive(Debug, Clone)]
@@ -184,6 +184,26 @@ pub async fn connect(addr: SocketAddr, source: Option<IpAddr>) -> tokio::net::Tc
 /// Sends `request` from `source` (or the loopback address) and reads the whole answer.
 pub async fn send(addr: SocketAddr, source: Option<IpAddr>, request: &Req) -> Resp {
     exchange(connect(addr, source).await, addr, request).await
+}
+
+/// Sends `request` from `source` in full and gives the task that reads the answer, so the
+/// request is in the server's socket when this returns.
+pub async fn sent(
+    addr: SocketAddr,
+    source: Option<IpAddr>,
+    request: &Req,
+) -> tokio::task::JoinHandle<Resp> {
+    let mut stream = connect(addr, source).await;
+    stream
+        .write_all(&request.head(&addr.to_string()))
+        .await
+        .unwrap();
+    stream.write_all(&request.body).await.unwrap();
+    tokio::spawn(async move {
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw).await;
+        parse(&raw)
+    })
 }
 
 /// Sends each request on a connection of its own from `source`: every head first, then every
@@ -440,8 +460,8 @@ impl Serve {
                 break;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "fusenet serve did not listen in 30 s\nstderr:\n{}",
+                started.elapsed() < PATIENCE,
+                "fusenet serve did not listen\nstderr:\n{}",
                 self.stderr_text()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -494,7 +514,7 @@ impl Serve {
                 return found;
             }
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < PATIENCE,
                 "no {what} on stdout:\n{}",
                 self.stdout_text()
             );
@@ -568,7 +588,7 @@ impl Serve {
     }
 
     /// Waits for the process to exit, and says how.
-    pub async fn exit_status(&mut self, within: Duration) -> ExitStatus {
+    pub async fn exit_status(&mut self) -> ExitStatus {
         let started = Instant::now();
         loop {
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
@@ -576,8 +596,8 @@ impl Serve {
                 return status;
             }
             assert!(
-                started.elapsed() < within,
-                "fusenet serve did not exit in {within:?}\nstderr:\n{}",
+                started.elapsed() < PATIENCE,
+                "fusenet serve did not exit\nstderr:\n{}",
                 self.stderr_text()
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -587,13 +607,13 @@ impl Serve {
     /// SIGTERM, and the exit status.
     pub async fn stop(&mut self) -> ExitStatus {
         self.signal("TERM");
-        self.exit_status(Duration::from_secs(20)).await
+        self.exit_status().await
     }
 
     /// SIGKILL, as a crash or a power cut leaves the process.
     pub async fn kill(&mut self) {
         self.child.as_mut().unwrap().kill().unwrap();
-        self.exit_status(Duration::from_secs(10)).await;
+        self.exit_status().await;
     }
 }
 

@@ -105,15 +105,22 @@ async fn delete_all_with_a_search_takes_the_jobs_whose_name_has_it_in_any_case()
 
 #[tokio::test]
 async fn delete_all_is_a_purge_that_keeps_the_work_directory_unless_told_to_take_the_files() {
+    // The server holds the last article of each file, so neither job can finish before the
+    // test pauses it.
+    let files = vec![("a.bin", 300_000), ("b.bin", 300_000)];
+    let source = files_source(&files, 20_000);
     let stack = Stack::start(
         "bulk-queue-files",
         Make {
-            files: vec![("a.bin", 300_000), ("b.bin", 300_000)],
+            files,
             part_size: 20_000,
-            faults: Faults {
-                slow_bytes_per_sec: Some(40_000),
-                ..Faults::default()
-            },
+            faults: support::holding(
+                &Faults {
+                    slow_bytes_per_sec: Some(40_000),
+                    ..Faults::default()
+                },
+                [0, 1].map(|file| support::last_article(&source, file)),
+            ),
             ..Make::default()
         },
     )
@@ -339,13 +346,18 @@ async fn history_delete_all_with_archive_zero_deletes_the_rows_for_good_with_sea
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_job_the_server_is_still_post_processing_is_not_taken_by_a_bulk_word() {
+    // The server holds the last article of b.bin, so the job is still running when the words
+    // are sent.
+    let files = vec![("a.bin", 200_000), ("b.bin", 200_000)];
+    let last = support::last_article(&files_source(&files, 20_000), 1);
     let stack = Stack::start(
         "bulk-history-live",
         Make {
-            files: vec![("a.bin", 200_000), ("b.bin", 200_000)],
+            files,
             part_size: 20_000,
             faults: Faults {
                 slow_bytes_per_sec: Some(50_000),
+                hold: [last].into(),
                 ..Faults::default()
             },
             ..Make::default()
@@ -368,6 +380,7 @@ async fn a_job_the_server_is_still_post_processing_is_not_taken_by_a_bulk_word()
     }
     let (list, slot) = stack.find(&running).await.unwrap();
     assert_eq!(list, "queue", "{slot:?}");
+    stack.news.set_faults(Faults::default());
     stack.completed(&running).await;
 }
 

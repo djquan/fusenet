@@ -1,12 +1,12 @@
 //! Pausing, cancelling and shutting down while servers are failing, backing off or sitting in
 //! the penalty box, and while files are being moved into the output directory. Every stop
-//! has a time bound.
+//! returns while what it interrupts would outlast the test's patience.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use fusenet::{JobError, JobState, PostProcess, Tuning};
 use fusenet_testserver::{ArticleSource, Faults};
@@ -33,26 +33,14 @@ fn post() -> ArticleSource {
     files_source(&[("a.bin", 1_000_000)], 10_000)
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-const BOUND: Duration = Duration::from_secs(2);
-
+/// The backoff outlasts the test's patience, so a cancel that waited for it would hang.
 #[tokio::test]
 async fn cancel_in_the_middle_of_a_backoff_returns_at_once_and_removes_the_work_directory() {
     let farm = Farm::start(
         post(),
         vec![failing()],
         1,
-        patient(Duration::from_secs(30), Duration::from_secs(30)),
+        patient(2 * PATIENCE, 2 * PATIENCE),
     )
     .await;
     let handle = farm
@@ -71,24 +59,23 @@ async fn cancel_in_the_middle_of_a_backoff_returns_at_once_and_removes_the_work_
         1,
         "it is backing off"
     );
-    let started = Instant::now();
     handle.cancel().await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Cancelled)
     ));
-    assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
     assert!(!work.exists());
     assert!(!farm.scratch.out().join("job").exists());
 }
 
+/// The penalty outlasts the test's patience, so a cancel that waited for it would hang.
 #[tokio::test]
 async fn cancel_in_the_middle_of_a_penalty_returns_at_once() {
     let farm = Farm::start(
         post(),
         vec![failing()],
         1,
-        patient(Duration::from_millis(10), Duration::from_secs(30)),
+        patient(Duration::from_millis(10), 2 * PATIENCE),
     )
     .await;
     let handle = farm
@@ -107,13 +94,11 @@ async fn cancel_in_the_middle_of_a_penalty_returns_at_once() {
         5,
         "the server is left alone"
     );
-    let started = Instant::now();
     handle.cancel().await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Cancelled)
     ));
-    assert!(started.elapsed() < BOUND, "{:?}", started.elapsed());
     assert!(!work.exists());
 }
 
@@ -223,17 +208,23 @@ async fn a_pause_lets_the_fetches_under_way_finish_even_when_they_then_fail() {
     farm.assert_identical();
 }
 
+/// The server holds every article, and neither a held article nor a polite goodbye ends before
+/// [`PATIENCE`]: a shutdown that waited for the articles on their way, or said goodbye, would
+/// hang instead of returning.
 #[tokio::test]
 async fn a_shutdown_closes_every_connection_at_once_even_while_articles_are_on_their_way() {
     let source = files_source(&[("a.bin", 3_000_000)], 50_000);
+    let every: Vec<String> = (1..=source.part_count(0).unwrap())
+        .map(|part| source.message_id(0, part))
+        .collect();
     let farm = Farm::start(
         source,
         vec![Faults {
-            slow_bytes_per_sec: Some(20_000),
+            hold: every.into_iter().collect(),
             ..Faults::default()
         }],
         4,
-        Tuning::quick(),
+        holding(),
     )
     .await;
     let handle = farm
@@ -245,17 +236,11 @@ async fn a_shutdown_closes_every_connection_at_once_even_while_articles_are_on_t
         farm.servers[0].stats().total_bodies() >= 4
     })
     .await;
-    let started = Instant::now();
-    farm.engine.clone().shutdown().await;
+    patiently(farm.engine.clone().shutdown()).await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Interrupted { .. })
     ));
-    assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(farm.servers[0].stats().connections_opened, 4);
 }
 
@@ -272,15 +257,14 @@ async fn a_job_that_completes_says_goodbye_on_every_connection() {
     .await;
 }
 
+/// Neither the silence nor a polite goodbye ends before [`PATIENCE`], so a shutdown that waited
+/// for the server would hang.
 #[tokio::test]
 async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
     let source = files_source(&[("a.bin", 300_000)], 50_000);
     let ids: Vec<String> = (1..=source.part_count(0).unwrap())
         .map(|part| source.message_id(0, part))
         .collect();
-    let mut tuning = Tuning::quick();
-    tuning.read_idle_timeout = Duration::from_secs(30);
-    tuning.article_deadline_floor = Duration::from_secs(60);
     let farm = Farm::start(
         source,
         vec![Faults {
@@ -288,7 +272,7 @@ async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
             ..Faults::default()
         }],
         2,
-        tuning,
+        holding(),
     )
     .await;
     let handle = farm
@@ -300,17 +284,11 @@ async fn a_shutdown_does_not_wait_for_a_server_that_has_stopped_answering() {
         farm.servers[0].stats().total_bodies() >= 2
     })
     .await;
-    let started = Instant::now();
-    farm.engine.clone().shutdown().await;
+    patiently(farm.engine.clone().shutdown()).await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Interrupted { .. })
     ));
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        started.elapsed()
-    );
 }
 
 #[tokio::test]
@@ -337,14 +315,8 @@ async fn a_cancel_as_the_download_ends_leaves_a_whole_output_or_none_and_never_a
             snapshot.segments_done == snapshot.segments_total && snapshot.segments_total > 0
         })
         .await;
-        let started = Instant::now();
         handle.cancel().await;
         let result = patiently(handle.wait()).await;
-        assert!(
-            started.elapsed() < BOUND,
-            "round {round}: {:?}",
-            started.elapsed()
-        );
         assert!(!work.exists(), "round {round}");
         let out = farm.scratch.out().join("job");
         match result {

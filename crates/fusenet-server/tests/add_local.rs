@@ -35,7 +35,7 @@ use fusenet_server::add::{
 use fusenet_server::domain::{CategoryName, JobRow, NzoId, PhaseKind, Pp, Priority, Source};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 
 /// An NZB of one file with `segments` articles. `tag` makes its bytes, and so its content, its own.
 fn nzb(tag: &str, segments: usize) -> Vec<u8> {
@@ -617,7 +617,7 @@ fn rig(extra: &str) -> Rig {
     let env = Env::fixed(Some(data.clone()), None, None);
     let mut file = ConfigFile::create(data.join("config.toml"), env, &text).unwrap();
     file.ensure_keys().unwrap();
-    let store = Store::open(DataDirLock::acquire(&data).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(&data)).unwrap();
     let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
     let adder = Adder::with_policy(
         store.clone(),
@@ -819,7 +819,7 @@ mod adding {
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(dir.path())).unwrap();
         let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
         Bare {
             _dir: dir,

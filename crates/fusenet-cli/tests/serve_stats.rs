@@ -11,7 +11,7 @@
 use crate::support;
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusenet_server::domain::Timestamp;
 use fusenet_server::domain::stats::Calendar;
@@ -21,7 +21,7 @@ use support::json::Json;
 use support::sab::{added, api, upload, urlencode};
 use support::serve::{Opts, Serve};
 use support::stack::{Make, Stack};
-use support::{PASSWORD, USER, files_source};
+use support::{PASSWORD, PATIENCE, USER, files_source};
 
 fn today() -> String {
     Calendar::of(Timestamp::now()).today
@@ -118,14 +118,30 @@ async fn a_job_paused_midway_and_resumed_counts_both_runs_and_a_restart_keeps_th
     // on the wire when the job's own pause ends the run: the server's count is then the engine's.
     let held = stack.call("mode=pause").await;
     assert!(held.get("status").bool(), "{held:?}");
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let started = Instant::now();
+    let first = loop {
+        let total = stats(&stack).await.get("total").num() as u64;
+        let news = stack.news.stats();
+        if news.bodies_read == news.bodies_finished && total == news.body_bytes {
+            break total;
+        }
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the paused queue's articles never all landed and were counted: {total} of {news:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(first > 0);
     let paused = stack
         .call(&format!("mode=queue&name=pause&value={id}"))
         .await;
     assert!(paused.get("status").bool(), "{paused:?}");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let first = stats(&stack).await.get("total").num() as u64;
-    assert!(first > 0);
+    stack
+        .until(&id, "paused", |_, slot| {
+            slot.get("status").str() == "Paused"
+        })
+        .await;
+    assert_eq!(stats(&stack).await.get("total").num() as u64, first);
     assert_eq!(first, stack.news.stats().body_bytes);
     let released = stack.call("mode=resume").await;
     assert!(released.get("status").bool(), "{released:?}");

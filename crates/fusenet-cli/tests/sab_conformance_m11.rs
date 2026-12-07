@@ -110,7 +110,7 @@ async fn every_m11_fixture_that_is_built_matches_its_recording_or_deviates_on_pu
     let answer = answer_with(&ending, &Swaps::default(), &request).await;
     assert_eq!(answer.body, br#"{"status":true}"#, "the body is sent whole");
     answers.insert(fixture.name.clone(), answer);
-    let status = ending.exit_status(std::time::Duration::from_secs(20)).await;
+    let status = ending.exit_status().await;
     assert_eq!(status.code(), Some(0), "the process ended");
     replay::judge_m11(&answers).assert_clean("through the binary, M11");
 }

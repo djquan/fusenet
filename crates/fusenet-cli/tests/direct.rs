@@ -65,6 +65,50 @@ fn at(events: &[Json], name: &str) -> Option<usize> {
     events.iter().position(|event| event.event() == name)
 }
 
+/// The position of the file named `name` in `source`.
+fn file_named(source: &ArticleSource, name: &str) -> usize {
+    (0..source.file_count())
+        .find(|&file| source.file_name(file) == Some(name))
+        .unwrap_or_else(|| panic!("no file {name}"))
+}
+
+/// `faults` with the server holding the last article of the file named `name`, so the job cannot
+/// leave its download until the test lets it go.
+fn holding_last_of(source: &ArticleSource, name: &str, faults: &Faults) -> Faults {
+    holding(faults, [last_article(source, file_named(source, name))])
+}
+
+/// Runs the binary on `args` with the server holding what it holds, and lifts the hold, to
+/// `after`, on the first event that `release` takes. Gives the exit code and the events.
+fn run_released_on(
+    rig: &Rig,
+    args: Vec<String>,
+    after: &Faults,
+    release: impl Fn(&Json) -> bool,
+) -> (Option<i32>, Vec<Json>) {
+    let mut released = false;
+    let followed = tokio::task::block_in_place(|| {
+        follow(args, |event| {
+            if !released && release(event) {
+                rig.server.set_faults(after.clone());
+                released = true;
+            }
+            Signal::Continue
+        })
+    });
+    assert!(released, "no event let the held article go");
+    let events = followed
+        .events
+        .into_iter()
+        .map(|(_, event)| event)
+        .collect();
+    (followed.code, events)
+}
+
+fn unpack_started(archive: &'static str) -> impl Fn(&Json) -> bool {
+    move |event| event.event() == "direct_unpack_started" && event.get("archive").str() == archive
+}
+
 fn left_downloading(event: &Json) -> bool {
     event.event() == "state"
         && event.get("from").str() == "downloading"
@@ -74,12 +118,21 @@ fn left_downloading(event: &Json) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_binary_unpacks_while_downloading_and_says_so_and_the_flag_turns_it_off() {
     for direct in [true, false] {
-        let rig = Rig::start(fixture_source(CASE, PART), slow(), false).await;
+        let source = fixture_source(CASE, PART);
+        // Unpacking, the server holds the last volume's last article until it has begun, so it
+        // begins while the job downloads.
+        let faults = match direct {
+            true => holding_last_of(&source, "archive.part4.rar", &slow()),
+            false => slow(),
+        };
+        let rig = Rig::start(source, faults, false).await;
         let extra: &[&str] = if direct { &[] } else { &["--no-direct-unpack"] };
         let config = rig.config(&rig.setup());
-        let run = run_binary(rig.download_args(&config, extra), Vec::new()).await;
-        assert_eq!(run.code(), 0, "{}", run.stderr());
-        let events = run.events();
+        let (code, events) =
+            run_released_on(&rig, rig.download_args(&config, extra), &slow(), |event| {
+                !direct || unpack_started("archive.part1.rar")(event)
+            });
+        assert_eq!(code, Some(0));
         let done = events.last().unwrap();
         assert_eq!(done.event(), "completed");
         assert_eq!(done.get("direct_unpack").bool(), direct);
@@ -102,7 +155,9 @@ async fn the_binary_unpacks_while_downloading_and_says_so_and_the_flag_turns_it_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_nine_while_a_set_unpacks_and_the_same_command_again_finish_with_the_right_files() {
-    let rig = Rig::start(fixture_source(CASE, PART), slow(), false).await;
+    let source = fixture_source(CASE, PART);
+    let held = holding_last_of(&source, "archive.part4.rar", &slow());
+    let rig = Rig::start(source, held, false).await;
     let config = rig.config(&rig.setup());
     let args = rig.download_args(&config, &[]);
     let mut child = Command::new(fusenet_binary())
@@ -199,21 +254,25 @@ async fn the_binary_unpacks_two_sets_while_downloading_and_names_the_set_it_disc
     for damaged in [false, true] {
         let source = two_sets();
         let faults = if damaged {
-            let file = (0..source.file_count())
-                .find(|&file| source.file_name(file) == Some("archive.part3.rar"))
-                .unwrap();
             Faults {
-                missing: [source.message_id(file, 3)].into(),
+                missing: [source.message_id(file_named(&source, "archive.part3.rar"), 3)].into(),
                 ..slow()
             }
         } else {
             slow()
         };
-        let rig = Rig::start(source, faults, false).await;
+        // The server holds the last article of the last volume of the second set until that set
+        // begins to unpack, so both sets begin while the job downloads.
+        let held = holding_last_of(&source, "subs.part03.rar", &faults);
+        let rig = Rig::start(source, held, false).await;
         let config = rig.config(&rig.setup());
-        let run = run_binary(rig.download_args(&config, &[]), Vec::new()).await;
-        assert_eq!(run.code(), 0, "{}", run.stderr());
-        let events = run.events();
+        let (code, events) = run_released_on(
+            &rig,
+            rig.download_args(&config, &[]),
+            &faults,
+            unpack_started("subs.part01.rar"),
+        );
+        assert_eq!(code, Some(0));
         let done = events.last().unwrap();
         assert_eq!(done.get("extracted_files").uint(), 5);
         assert_eq!(done.get("direct_unpack").bool(), !damaged);
@@ -251,11 +310,24 @@ async fn the_binary_unpacks_an_obfuscated_post_while_downloading_and_says_what_t
     // The names are random and the first of them is the PAR2 index (the one that sorts first),
     // so what the post is can be known before its volumes are in.
     let case = "dod3-obfuscated-rar";
-    let rig = Rig::start(fixture_source(case, PART), slow(), false).await;
+    let source = fixture_source(case, PART);
+    // The server holds the last article of archive.part4.rar, under its random name, until the
+    // set begins to unpack.
+    let mapping = std::fs::read_to_string(fixture_dir(case).join("mapping.txt")).unwrap();
+    let last_volume = mapping
+        .lines()
+        .find_map(|line| line.strip_suffix(" archive.part4.rar"))
+        .unwrap();
+    let held = holding_last_of(&source, last_volume, &slow());
+    let rig = Rig::start(source, held, false).await;
     let config = rig.config(&rig.setup());
-    let run = run_binary(rig.download_args(&config, &[]), Vec::new()).await;
-    assert_eq!(run.code(), 0, "{}", run.stderr());
-    let events = run.events();
+    let (code, events) = run_released_on(
+        &rig,
+        rig.download_args(&config, &[]),
+        &slow(),
+        unpack_started("archive.part1.rar"),
+    );
+    assert_eq!(code, Some(0));
     assert_eq!(
         started_before_the_download_ended(&events),
         ["archive.part1.rar"]

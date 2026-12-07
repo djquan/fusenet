@@ -369,8 +369,9 @@ fn json_of(event: &Event) -> Json {
     Json::parse(&event.data)
 }
 
+/// How long a test waits for an event the server is bound to send: only a hang runs it out.
 fn within() -> Duration {
-    Duration::from_secs(4)
+    Duration::from_secs(20)
 }
 
 async fn stream(stack: &Stack, visit: &Visit) -> Sse {
@@ -823,13 +824,17 @@ async fn changes_within_a_second_are_one_message_and_a_stream_sends_at_most_one_
 
 #[tokio::test]
 async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_markup() {
+    // The server holds the last article, so the job runs for as long as the test watches it.
+    let files = vec![("a.bin", 1_000_000)];
+    let last = support::last_article(&support::files_source(&files, 20_000), 0);
     let stack = Stack::start(
         "events-progress",
         Make {
-            files: vec![("a.bin", 1_000_000)],
+            files,
             part_size: 20_000,
             faults: Faults {
                 slow_bytes_per_sec: Some(20_000),
+                hold: [last].into(),
                 ..Faults::default()
             },
             ..Make::default()
@@ -848,7 +853,7 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
     let _ = sse.event_named("queue", within()).await.expect("the list");
     let mut seen = Vec::new();
     let started = std::time::Instant::now();
-    while seen.len() < 3 && started.elapsed() < Duration::from_secs(10) {
+    while seen.len() < 3 && started.elapsed() < support::PATIENCE {
         let Some(event) = sse.event(Duration::from_secs(3)).await else {
             continue;
         };
@@ -893,10 +898,7 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
         .send(&visit.htmx(&stack, &format!("/queue/{id}/pause")))
         .await;
     assert_eq!(paused.status, 200, "{}", paused.text());
-    let replaced = sse
-        .event_named("queue", Duration::from_secs(6))
-        .await
-        .expect("the row");
+    let replaced = sse.event_named("queue", within()).await.expect("the row");
     assert!(replaced.data.contains("Paused"), "{}", replaced.data);
 }
 

@@ -104,7 +104,11 @@ fn a_second_handle_in_the_same_process_is_refused_too() {
         "{error:?}"
     );
     drop(first);
-    DataDirLock::acquire(dir.path()).expect("dropping the lock frees the directory");
+    assert!(
+        !crate::common::lock_file_open(dir.path()),
+        "dropping the lock frees the directory"
+    );
+    crate::common::lock(dir.path());
 }
 
 #[test]

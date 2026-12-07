@@ -26,19 +26,48 @@ use support::{fixture_source, hex};
 /// The articles that can be in flight: the server's four connections, one request each.
 const IN_FLIGHT: u64 = 4;
 
-/// A news server slow enough to act on a job in the middle of its download: 20 kB/s on each of
-/// four connections, so a 600 kB file of thirty articles takes about 7 s.
+/// 20 kB/s on each of four connections, so a 600 kB file of thirty articles takes about 7 s.
+fn slow_faults() -> Faults {
+    Faults {
+        slow_bytes_per_sec: Some(20_000),
+        ..Faults::default()
+    }
+}
+
+/// A news server slow enough to act on a job in the middle of its download.
 fn slow(files: &[(&'static str, usize)], env: Vec<(String, String)>) -> Make {
     Make {
         files: files.to_vec(),
         part_size: 20_000,
-        faults: Faults {
-            slow_bytes_per_sec: Some(20_000),
-            ..Faults::default()
-        },
+        faults: slow_faults(),
         env,
         ..Make::default()
     }
+}
+
+/// [`slow`], with the server holding the last article of the first file, so the job of that file
+/// cannot finish before the test calls [`release`].
+fn slow_held(files: &[(&'static str, usize)]) -> Make {
+    let make = slow(files, Vec::new());
+    let first = support::files_source(&make.files, make.part_size);
+    Make {
+        faults: support::holding(&make.faults, [support::last_article(&first, 0)]),
+        ..make
+    }
+}
+
+fn release(stack: &Stack) {
+    stack.news.set_faults(slow_faults());
+}
+
+/// Waits until the server has answered every request it has read: the requests of a job that
+/// stopped asking have all landed.
+async fn settled(stack: &Stack) {
+    support::eventually("the requests in flight to land", || {
+        let stats = stack.news.stats();
+        stats.bodies_read == stats.bodies_finished
+    })
+    .await;
 }
 
 /// The articles of file `file` that the server was asked for, counting each request.
@@ -106,7 +135,7 @@ async fn pausing_the_active_job_frees_the_slot_for_the_next_job_and_resuming_it_
  {
     let stack = Stack::start(
         "suspend-pause",
-        slow(&[("big.bin", 600_000), ("small.bin", 40_000)], Vec::new()),
+        slow_held(&[("big.bin", 600_000), ("small.bin", 40_000)]),
     )
     .await;
     let big = stack.add_nzb("Big", &stack.nzb_of(0), "").await;
@@ -120,6 +149,7 @@ async fn pausing_the_active_job_frees_the_slot_for_the_next_job_and_resuming_it_
             list == "queue" && slot.get("status").str() == "Paused"
         })
         .await;
+    release(&stack);
     stack.completed(&small).await;
     delivered(&stack, "Small", 1);
     let (list, slot) = stack.find(&big).await.unwrap();
@@ -165,8 +195,10 @@ async fn a_higher_priority_takes_the_slot_from_the_job_that_downloads_and_the_fi
  {
     let stack = Stack::start(
         "suspend-preempt",
+        // The quick tuning gives up on a held article after 400 ms, so nothing holds the big job
+        // here: it is big enough to take 15 s, where the small one takes one.
         slow(
-            &[("big.bin", 600_000), ("small.bin", 40_000)],
+            &[("big.bin", 1_200_000), ("small.bin", 40_000)],
             vec![("FUSENET_TEST_TUNING".into(), "quick".into())],
         ),
     )
@@ -193,8 +225,8 @@ async fn a_higher_priority_takes_the_slot_from_the_job_that_downloads_and_the_fi
     delivered(&stack, "Big", 0);
     assert_eq!(file_order(&stack), [0, 1, 0]);
     assert!(
-        asked(&stack, 0) <= 30 + IN_FLIGHT,
-        "{} requests for 30 articles",
+        asked(&stack, 0) <= 60 + IN_FLIGHT,
+        "{} requests for 60 articles",
         asked(&stack, 0)
     );
 }
@@ -204,13 +236,19 @@ async fn a_force_job_runs_under_the_queues_pause_while_the_job_it_took_the_slot_
  {
     let stack = Stack::start(
         "suspend-force",
-        slow(&[("big.bin", 600_000), ("small.bin", 40_000)], Vec::new()),
+        slow_held(&[("big.bin", 600_000), ("small.bin", 40_000)]),
     )
     .await;
     let big = stack.add_nzb("Big", &stack.nzb_of(0), "").await;
     stack.until(&big, "downloading", fetched_some).await;
     act(&stack, "mode=pause").await;
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    stack
+        .until(&big, "paused in place", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Paused"
+        })
+        .await;
+    release(&stack);
+    settled(&stack).await;
     let before = asked(&stack, 0);
     tokio::time::sleep(Duration::from_millis(1_000)).await;
     assert_eq!(asked(&stack, 0), before, "the queue's pause stops the job");

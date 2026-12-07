@@ -1110,6 +1110,10 @@ mod tests {
                 path: fixture(STORED, &format!("archive.part{n}.rar")),
             })
             .collect();
+        // The test holds the one permit until the gate is paused, so the thread cannot get to
+        // its first write before the pause.
+        let permits = Permits::new();
+        let held = permits.acquire(&Gate::default()).unwrap();
         let direct = DirectUnpack::start(
             "archive.part1.rar".to_owned(),
             4,
@@ -1122,10 +1126,11 @@ mod tests {
             arrived,
             Vec::new(),
             events,
-            Permits::new(),
+            Arc::clone(&permits),
         )
         .unwrap();
         direct.pause();
+        drop(held);
         sleep(Duration::from_millis(200));
         assert!(
             !direct.ended(),
@@ -1137,7 +1142,7 @@ mod tests {
             let _ = told.send(direct.finish(&|| false));
         });
         let result = ended
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(Duration::from_secs(60))
             .expect("finish waited for a thread that a paused gate holds");
         assert_eq!(result.err(), Some(DirectUnpackDiscard::Failed));
         assert!(!staging.exists(), "the halted thread removed its directory");

@@ -519,7 +519,9 @@ mod tests {
             })
             .unwrap();
         let (took, missing, unexplained) = worker.join().unwrap();
-        assert!(took < Duration::from_secs(5), "took {took:?}");
+        // timing: idle this takes 0.26 s in a debug build; pairing by scanning every made file
+        // for each lost one compares 3 billion names. 10 s leaves a slow machine 38 times over.
+        assert!(took < Duration::from_secs(10), "took {took:?}");
         assert_eq!(missing, 0);
         let last: Vec<String> = (10_000..20_000).map(|n| format!("{n:06x}")).collect();
         assert_eq!(

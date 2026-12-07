@@ -23,6 +23,8 @@ pub struct Page {
     pub delay: Duration,
     /// The first this many requests get a 503 instead.
     pub fail_first: usize,
+    /// A request waits, unanswered, until the test sets the path to a page that is not held.
+    pub held: bool,
 }
 
 impl Page {
@@ -33,6 +35,7 @@ impl Page {
             body,
             delay: Duration::ZERO,
             fail_first: 0,
+            held: false,
         }
     }
 
@@ -52,6 +55,12 @@ impl Page {
     #[must_use]
     pub fn delayed(mut self, delay: Duration) -> Self {
         self.delay = delay;
+        self
+    }
+
+    #[must_use]
+    pub fn held(mut self) -> Self {
+        self.held = true;
         self
     }
 
@@ -136,7 +145,13 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
             .filter(|l| l.contains(&format!(" {path}")))
             .count()
     };
-    let page = state.pages.lock().unwrap().get(&path).cloned();
+    let page = loop {
+        let page = state.pages.lock().unwrap().get(&path).cloned();
+        match page {
+            Some(page) if page.held => tokio::time::sleep(Duration::from_millis(10)).await,
+            page => break page,
+        }
+    };
     let page = match page {
         Some(page) if seen <= page.fail_first => Page::status(503),
         Some(page) => page,

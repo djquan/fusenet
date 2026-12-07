@@ -26,17 +26,6 @@ fn big() -> ArticleSource {
     files_source(&[("a.bin", 3_000_000)], 50_000)
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
 fn second_engine(rig: &Rig) -> Engine {
     Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 2)).unwrap()
 }
@@ -154,37 +143,35 @@ async fn a_shut_down_job_resumes_in_a_new_engine_without_fetching_what_it_wrote(
     );
 }
 
-/// Each article takes four seconds to arrive, twice what a polite close waits for them.
+/// The server answers the first four articles and holds the next four, and neither a held
+/// article nor a polite goodbye ends before [`PATIENCE`]: a shutdown that waited for the articles
+/// in flight would hang.
 #[tokio::test]
 async fn a_shutdown_does_not_wait_for_the_articles_in_flight_and_the_rerun_asks_for_only_those() {
     let source = files_source(&[("a.bin", 1_200_000)], 100_000);
+    let held: HashSet<String> = (5..=8).map(|part| source.message_id(0, part)).collect();
     let faults = Faults {
-        slow_bytes_per_sec: Some(25_000),
+        hold: held.clone(),
         ..Faults::default()
     };
-    let rig = Rig::start(source, faults, false, 4).await;
+    let rig = Rig::start_tuned(source, faults, false, 4, holding()).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
         .await
         .unwrap();
     let progress = handle.progress();
-    until("the first four articles", || {
-        progress.borrow().segments_done >= 4
+    until("the first four articles in and the next four held", || {
+        let stats = rig.server.stats();
+        progress.borrow().segments_done == 4 && held.iter().all(|id| stats.body_count(id) == 1)
     })
     .await;
 
-    let started = std::time::Instant::now();
-    rig.engine.clone().shutdown().await;
-    let took = started.elapsed();
+    patiently(rig.engine.clone().shutdown()).await;
     assert!(matches!(
         patiently(handle.wait()).await,
         Err(JobError::Interrupted { .. })
     ));
-    assert!(
-        took < Duration::from_secs(1),
-        "the shutdown took {took:?}, as long as the connections' goodbye"
-    );
     let after_first = rig.server.stats();
     let first_run: HashSet<String> = after_first.bodies.keys().cloned().collect();
     rig.server.set_faults(Faults::default());
@@ -196,17 +183,17 @@ async fn a_shutdown_does_not_wait_for_the_articles_in_flight_and_the_rerun_asks_
         .unwrap();
     let report = patiently(handle.wait()).await.unwrap();
     assert!(report.missing.is_empty());
-    assert!(report.resumed_segments >= 4, "{}", report.resumed_segments);
+    assert_eq!(report.resumed_segments, 4, "the four that were answered");
     assert_eq!(
         sha256_file(&rig.output("a.bin")),
         rig.source.expected_sha256(0).unwrap()
     );
     let second_run = fetched_since(&rig, &after_first);
     assert_eq!(second_run.len() as u32 + report.resumed_segments, 12);
-    let again = first_run.intersection(&second_run).count();
-    assert!(
-        again <= 4,
-        "{again} articles were fetched in both runs; only the four in flight may be"
+    let again: HashSet<String> = first_run.intersection(&second_run).cloned().collect();
+    assert_eq!(
+        again, held,
+        "only the four in flight are fetched in both runs"
     );
 }
 

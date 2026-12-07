@@ -11,10 +11,12 @@ use crate::dispatch_kit;
 use std::time::Duration;
 
 use dispatch_kit::*;
+use fusenet::Tuning;
 use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{FailKind, LiveStage, Outcome, Phase, Priority, Timestamp};
 use fusenet_server::store::Removal;
 use fusenet_testserver::Faults;
+use tokio::sync::broadcast::error::RecvError;
 
 fn slow() -> Faults {
     Faults {
@@ -130,19 +132,30 @@ async fn a_folder_that_appears_after_the_add_is_not_the_jobs_and_the_job_takes_t
 
 #[tokio::test]
 async fn history_never_says_completed_before_the_folder_holds_every_file() {
-    let rig = Rig::start(&[("a.bin", 400_000)]).await;
+    // The default tuning waits on a held article as long as the test needs.
+    let rig = Rig::with(Setup {
+        tuning: Tuning::default(),
+        ..Setup::new(&[("a.bin", 400_000)])
+    })
+    .await;
+    rig.server.set_faults(Faults {
+        hold: [rig.source.message_id(0, 1)].into(),
+        ..Faults::default()
+    });
     let id = rig.add(1, 0).await;
-    let mut polls = 0u32;
+    assert!(
+        !rig.row(&id).await.is_finished(),
+        "a job with an article held is finished"
+    );
+    rig.server.set_faults(Faults::default());
     loop {
         let row = rig.row(&id).await;
-        polls += 1;
         if row.is_finished() {
             rig.assert_delivered(1, 0);
             break;
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    assert!(polls > 1, "the job was seen before it finished");
 }
 
 #[tokio::test]
@@ -206,10 +219,14 @@ async fn the_global_pause_pauses_the_active_job_in_place_and_a_resume_runs_it_on
     })
     .await;
     let small = rig.add(2, 1).await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    let frozen = done_of(&rig, &big);
+    rig.answered_all().await;
+    let asked = rig.server.stats().bodies_read;
     tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(done_of(&rig, &big), frozen);
+    assert_eq!(
+        rig.server.stats().bodies_read,
+        asked,
+        "a job paused in place asks for nothing"
+    );
     assert!(is_active(&rig.row(&big).await));
     assert!(is_waiting(&rig.row(&small).await));
     assert!(
@@ -231,11 +248,19 @@ async fn resuming_the_queue_leaves_a_job_its_user_paused_paused() {
     rig.dispatcher.pause_job(&big).await.unwrap();
     rig.dispatcher.pause_all(None).await.unwrap();
     rig.dispatcher.resume_all().await.unwrap();
-    let asked = rig.bodies_of(0);
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    rig.until(&big, "waiting and paused", |row| {
+        is_waiting(row) && row.paused
+    })
+    .await;
+    let asked = rig.server.stats().bodies_read;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
     let row = rig.row(&big).await;
     assert!(is_waiting(&row) && row.paused, "{row:?}");
-    assert_eq!(rig.bodies_of(0), asked, "it was not started again");
+    assert_eq!(
+        rig.server.stats().bodies_read,
+        asked,
+        "it was not started again"
+    );
     rig.dispatcher.resume_job(&big).await.unwrap();
     rig.completed(&big).await;
 }
@@ -243,15 +268,19 @@ async fn resuming_the_queue_leaves_a_job_its_user_paused_paused() {
 #[tokio::test]
 async fn a_timed_pause_ends_by_itself_and_the_queue_runs() {
     let rig = Rig::start(&[("a.bin", 60_000)]).await;
-    let until = Timestamp::from_secs(Timestamp::now().secs() + 2);
+    let until = Timestamp::from_secs(Timestamp::now().secs() + 3);
     rig.dispatcher.pause_all(Some(until)).await.unwrap();
     let id = rig.add(1, 0).await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
-    assert_eq!(
-        rig.server.stats().total_bodies(),
-        0,
-        "paused until its end time"
-    );
+    // Each look counts only if the clock, read after the count, is still before the end. A slow
+    // machine makes fewer looks count, never a wrong one.
+    loop {
+        let asked = rig.server.stats().bodies_read;
+        if Timestamp::now().secs() >= until.secs() {
+            break;
+        }
+        assert_eq!(asked, 0, "paused until its end time");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     rig.completed(&id).await;
     assert!(!rig.store.pause_state().await.unwrap().is_paused());
 }
@@ -514,10 +543,15 @@ async fn the_live_snapshot_follows_the_active_job_and_publishes_it() {
     let mut stages = Vec::new();
     let mut moved_bytes = false;
     loop {
-        let view = tokio::time::timeout(Duration::from_secs(30), stream.recv())
+        let view = match tokio::time::timeout(PATIENCE, stream.recv())
             .await
             .expect("a view arrives")
-            .unwrap();
+        {
+            Ok(view) => view,
+            // A test that falls behind skips the views it missed; the latest is still to come.
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => panic!("the board stopped publishing"),
+        };
         if let Some(job) = view.job(&big) {
             if stages.last() != Some(&job.stage) {
                 stages.push(job.stage);

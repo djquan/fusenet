@@ -4,6 +4,7 @@
 
 #![allow(clippy::expect_used, clippy::panic)]
 
+pub use crate::hold::{Hold, Point};
 use crate::ids::JobId;
 use crate::journal::{
     self, Done, Entry, FileReplay, Finalized, Identity, Record, Replay, encode, encode_header,

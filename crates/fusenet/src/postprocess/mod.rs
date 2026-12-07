@@ -102,6 +102,15 @@ impl Stage {
             Self::Extract => JobState::Extracting,
         }
     }
+
+    /// Where a test can hold the job as the stage starts.
+    pub(crate) fn hold_point(self) -> crate::hold::Point {
+        match self {
+            Self::Verify => crate::hold::Point::Verifying,
+            Self::Repair => crate::hold::Point::Repairing,
+            Self::Extract => crate::hold::Point::Extracting,
+        }
+    }
 }
 
 /// Something that happened while [`PostProcessor::run`] ran.
@@ -355,8 +364,9 @@ impl PostProcessor {
                 self.finish(extract::Unpacked::default()),
             ));
         }
-        observe(Update::Stage(Stage::Verify));
         let started = Instant::now();
+        observe(Update::Stage(Stage::Verify));
+        crash_point!("verifying");
         self.absorb(true)?;
         if matches!(self.par2, Par2State::Unloaded) {
             if let Some(outcome) = self.load(observe)? {
@@ -526,6 +536,7 @@ impl PostProcessor {
             Plan::Ready(plan) => plan,
         };
         observe(Update::Stage(Stage::Repair));
+        crash_point!("repairing");
         let stats = par2::repair(
             recovery,
             &self.scans,
@@ -654,8 +665,9 @@ impl PostProcessor {
         if sets.is_empty() {
             return Ok(extract::Unpacked::default());
         }
-        observe(Update::Stage(Stage::Extract));
         let started = Instant::now();
+        observe(Update::Stage(Stage::Extract));
+        crash_point!("extracting");
         let volumes: HashSet<usize> = sets.iter().flat_map(|set| set.volumes.clone()).collect();
         let reserved: Vec<String> = self
             .held

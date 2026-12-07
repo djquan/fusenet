@@ -161,9 +161,11 @@ mod stats {
 
     #[tokio::test]
     async fn average_the_time_the_indexer_took_for_searches_and_for_downloads_apart() {
+        // The download is slower than any search, so an average that took the two together
+        // would be below the download's delay.
         let slow = IndexerFaults {
-            api_delay: Some(Duration::from_millis(120)),
-            download_delay: Some(Duration::from_millis(250)),
+            api_delay: Some(Duration::from_millis(1_000)),
+            download_delay: Some(Duration::from_millis(2_000)),
             ..IndexerFaults::default()
         };
         let fleet = busy_with(
@@ -178,17 +180,19 @@ mod stats {
         let first = entry_of(&stats, 1);
         let search = first["averageResponseTime"].as_u64().unwrap();
         let download = first["averageGrabResponseTime"].as_u64().unwrap();
-        assert!((120..1500).contains(&search), "searches took {search} ms");
+        assert!(search >= 1_000, "searches took {search} ms");
+        assert!(download >= 2_000, "the download took {download} ms");
         assert!(
-            (250..2500).contains(&download),
-            "the download took {download} ms"
+            search < download,
+            "searches ({search} ms) are averaged apart from the download ({download} ms)"
         );
         let quick = entry_of(&stats, 2);
         assert_eq!(
             quick["averageGrabResponseTime"], 0,
             "no download: no average"
         );
-        assert!(quick["averageResponseTime"].as_u64().unwrap() < 120);
+        let quick = quick["averageResponseTime"].as_u64().unwrap();
+        assert!(quick < search, "{quick} ms for an indexer with no delay");
     }
 
     #[tokio::test]

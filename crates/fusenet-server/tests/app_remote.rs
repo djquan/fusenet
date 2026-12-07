@@ -8,10 +8,10 @@ use crate::common;
 
 use common::TempDir;
 use fusenet_server::domain::appsync::KeyDigest;
-use fusenet_server::store::{AppRemote, DataDirLock, RemoteKind, Store};
+use fusenet_server::store::{AppRemote, RemoteKind, Store};
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn client(remote_id: i64, key: Option<&str>) -> AppRemote {

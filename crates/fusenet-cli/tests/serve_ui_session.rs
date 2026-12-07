@@ -310,18 +310,19 @@ fn now() -> i64 {
     .unwrap()
 }
 
-fn age(serve: &Serve, session: &str, created_days_ago: i64, seen_days_ago: i64) {
+/// Sets the session's `created` and `last_seen` that many days before now, and gives the
+/// `created` it wrote.
+fn age(serve: &Serve, session: &str, created_days_ago: i64, seen_days_ago: i64) -> i64 {
+    let now = now();
+    let created = now - created_days_ago * 86_400;
     let changed = database(serve)
         .execute(
             "UPDATE session SET created = ?2, last_seen = ?3 WHERE token_hash = ?1",
-            (
-                token_hash(session),
-                now() - created_days_ago * 86_400,
-                now() - seen_days_ago * 86_400,
-            ),
+            (token_hash(session), created, now - seen_days_ago * 86_400),
         )
         .unwrap();
     assert_eq!(changed, 1, "the session is in the database");
+    created
 }
 
 fn session_row(serve: &Serve, session: &str) -> Option<(i64, i64)> {
@@ -360,33 +361,25 @@ async fn a_session_ends_after_30_days_idle_or_90_days_old_and_a_good_one_is_touc
         "91 days old, though in use today"
     );
     let almost = sign_in(&serve).await;
-    age(&serve, &almost, 89, 29);
+    let created = age(&serve, &almost, 89, 29);
     assert!(
         is_signed_in(&serve, &almost).await,
         "89 days old and 29 idle is still good"
     );
-    let touched = session_row(&serve, &almost);
-    for _ in 0..50 {
-        let row = session_row(&serve, &almost).unwrap();
-        if now() - row.1 < 60 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    // last_seen was 29 days ago, and the touch writes the server's now, no earlier than the
+    // test's when it aged the session.
+    let aged_at = created + 89 * 86_400;
+    support::eventually("last_seen is written again", || {
+        session_row(&serve, &almost).is_some_and(|(_, seen)| seen >= aged_at)
+    })
+    .await;
     let row = session_row(&serve, &almost).unwrap();
-    assert!(
-        now() - row.1 < 60,
-        "last_seen was written again: {touched:?} then {row:?}"
-    );
-    assert_eq!(row.0, now() - 89 * 86_400, "created is never rewritten");
+    assert_eq!(row.0, created, "created is never rewritten");
     // An expired session is removed from the database, not just refused.
-    for _ in 0..50 {
-        if session_row(&serve, &idle).is_none() && session_row(&serve, &old).is_none() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("an expired session was left in the database");
+    support::eventually("the expired sessions are removed from the database", || {
+        session_row(&serve, &idle).is_none() && session_row(&serve, &old).is_none()
+    })
+    .await;
 }
 
 #[tokio::test]

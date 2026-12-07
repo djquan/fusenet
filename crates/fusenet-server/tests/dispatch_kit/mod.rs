@@ -15,7 +15,7 @@ use fusenet_server::dispatch::{
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::settings::EngineSlot;
-use fusenet_server::store::{DataDirLock, NewJob, Store};
+use fusenet_server::store::{NewJob, Store};
 use fusenet_testserver::{
     ArticleSource, DiskFiller, Faults, ServerConfig as ServerSetup, TestServer,
 };
@@ -102,6 +102,17 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 pub fn hurried() -> Tuning {
     let mut tuning = Tuning::quick();
     tuning.penalty = Duration::from_millis(100);
+    tuning
+}
+
+/// The quick tuning, but one that waits on a held article for longer than any test waits: the
+/// hold ends when the test lifts it, never by a read timeout, an article deadline or the stall
+/// limit, which [`Tuning::quick`] sets to 4 s.
+pub fn patient() -> Tuning {
+    let mut tuning = Tuning::quick();
+    tuning.read_idle_timeout = 2 * PATIENCE;
+    tuning.article_deadline_floor = 2 * PATIENCE;
+    tuning.stall_limit = 2 * PATIENCE;
     tuning
 }
 
@@ -217,7 +228,7 @@ impl Rig {
 
     /// Opens the rig on directories that may hold an earlier run.
     pub async fn open(data: TempDir, places: Places, setup: Setup) -> Self {
-        let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(data.path())).unwrap();
         begin_run(&store, Some(setup.boot)).await.unwrap();
         let source = setup
             .source
@@ -430,6 +441,15 @@ impl Rig {
         }
     }
 
+    /// Waits until the server has answered every `BODY` it has read: no article is on its way.
+    pub async fn answered_all(&self) {
+        self.eventually("the articles in flight to land", async || {
+            let stats = self.server.stats();
+            stats.bodies_finished == stats.bodies_read
+        })
+        .await;
+    }
+
     /// The folder the job `n` completes into.
     pub fn folder(&self, n: u32) -> PathBuf {
         self.complete.join("tv").join(format!("Job.{n}"))
@@ -505,7 +525,7 @@ pub fn is_waiting(row: &JobRow) -> bool {
 
 /// Opens the store of a stopped rig, for a test to set up what a crash would have left.
 pub fn crafted_store(data: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(data.path())).unwrap()
 }
 
 /// A job in its server step.

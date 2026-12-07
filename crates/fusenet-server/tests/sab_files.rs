@@ -20,7 +20,7 @@ use fusenet_server::http::read;
 use fusenet_server::http::sab::{
     self, Need, Plan, SabAnswer, SabError, SabParams, SabRequest, files,
 };
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use sab_support::{Keys, World};
 use serde_json::{Value, json};
 
@@ -342,7 +342,7 @@ mod answer {
 }
 
 async fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 /// A job `n` with `bytes` as its NZB, waiting.

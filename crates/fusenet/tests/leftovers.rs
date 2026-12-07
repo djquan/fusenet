@@ -6,31 +6,23 @@ mod support;
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use fusenet::{DiscardError, Engine, JobError, JobId, JobOptions, PostProcess, SubmitError};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
-fn slow() -> Faults {
-    Faults {
-        slow_bytes_per_sec: Some(600_000),
-        ..Faults::default()
-    }
-}
-
 fn big_source() -> ArticleSource {
     files_source(&[("a.bin", 3_000_000)], 100_000)
 }
 
-async fn until(what: &str, mut condition: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    while !condition() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
+/// The last article of [`big_source`] held, so a job of it runs until the test lifts the hold or
+/// stops it. `Rig` keeps the default tuning, under which a held article is not taken for a dead
+/// connection.
+fn held_back() -> Faults {
+    let source = big_source();
+    Faults {
+        hold: [source.message_id(0, source.part_count(0).unwrap())].into(),
+        ..Faults::default()
     }
 }
 
@@ -78,7 +70,7 @@ async fn fail_the_job(rig: &Rig) -> JobId {
 
 #[tokio::test]
 async fn a_running_or_queued_job_is_not_discarded_and_runs_on() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = Rig::start(big_source(), held_back(), false, 2).await;
     let running = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -260,7 +252,7 @@ fn engine_on(rig: &Rig) -> Engine {
 
 #[tokio::test]
 async fn leftovers_lists_an_interrupted_jobs_directory_and_not_one_a_job_is_running() {
-    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let rig = Rig::start(big_source(), held_back(), false, 2).await;
     let interrupted = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))

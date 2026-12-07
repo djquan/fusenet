@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use common::{TempDir, new_job, nzo};
 use fusenet_server::backup::{self, BackupError};
 use fusenet_server::domain::Timestamp;
-use fusenet_server::store::{DataDirLock, MetaKey, Store};
+use fusenet_server::store::{MetaKey, Store};
 use rusqlite::{Connection, OpenFlags};
 
 /// 2027-01-15 08:00:00 UTC.
@@ -61,7 +61,7 @@ async fn rig(secrets: bool) -> Rig {
     if secrets {
         std::fs::write(dir.path().join("secrets.toml"), SECRETS).unwrap();
     }
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     for n in 1..=2 {
         let staged = store
             .stage(format!(
@@ -161,7 +161,7 @@ mod what_a_backup_holds {
 
         let restored = TempDir::new("backup-restored");
         std::fs::copy(made.join("fusenet.db"), restored.path().join("fusenet.db")).unwrap();
-        let store = Store::open(DataDirLock::acquire(restored.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(restored.path())).unwrap();
         let queue = store.queue(0, 10).await.unwrap();
         let found: Vec<&str> = queue.iter().map(|job| job.name.as_str()).collect();
         assert_eq!(found, ["Show.1", "Show.2"]);

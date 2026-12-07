@@ -99,13 +99,8 @@ async fn a_redirect_to_the_cloud_metadata_address_is_refused_even_for_a_private_
     )
     .await;
     let link = link_of(&world).await;
-    let started = std::time::Instant::now();
     let refused = world.stack.serve.get(&link).await;
     assert_eq!(refused.status, 502, "{}", refused.text());
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "refused before any connection, not after a timeout"
-    );
     assert!(!refused.text().contains(INDEXER_KEY));
     assert!(
         !world.everything_stored().contains(INDEXER_KEY),
@@ -117,6 +112,10 @@ async fn a_redirect_to_the_cloud_metadata_address_is_refused_even_for_a_private_
         .query_row("SELECT error FROM grab", [], |row| row.get(0))
         .unwrap();
     assert!(!error.contains(INDEXER_KEY));
+    assert!(
+        error.contains("169.254.169.254 is an address that is never reached"),
+        "refused by the address rule before any connection, not after a timeout: {error}"
+    );
 }
 
 #[tokio::test]

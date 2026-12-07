@@ -7,11 +7,11 @@ use crate::common;
 
 use common::TempDir;
 use fusenet_server::domain::Timestamp;
-use fusenet_server::store::{DataDirLock, MetaKey, Store};
+use fusenet_server::store::{MetaKey, Store};
 use rusqlite::Connection;
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn hash(n: u8) -> [u8; 32] {

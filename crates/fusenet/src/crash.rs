@@ -20,11 +20,28 @@ macro_rules! crash_point {
     ($name:literal) => {};
 }
 
-/// Aborts the process if the environment names `point`.
+/// Aborts the process if the environment names `point`: `FUSENET_CRASH_AT=<point>` aborts the
+/// first time the process reaches it, and `<point>#<n>` the `n`th time.
 #[cfg(feature = "crash-points")]
 pub(crate) fn at(point: &str) {
-    if std::env::var_os("FUSENET_CRASH_AT").is_some_and(|named| named == point) {
+    static REACHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let Some(named) = std::env::var_os("FUSENET_CRASH_AT") else {
+        return;
+    };
+    let Some(nth) = nth_arrival(&named.to_string_lossy(), point) else {
+        return;
+    };
+    if REACHED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 == nth {
         std::process::abort();
+    }
+}
+
+/// Which arrival at `point` the setting `named` aborts on, if it names `point`.
+#[cfg(feature = "crash-points")]
+fn nth_arrival(named: &str, point: &str) -> Option<u64> {
+    match named.split_once('#') {
+        None => (named == point).then_some(1),
+        Some((name, nth)) => (name == point).then(|| nth.parse().ok()).flatten(),
     }
 }
 
@@ -63,6 +80,21 @@ mod tests {
         assert_eq!(tuned_by(Some("quick"), given.clone()), Tuning::quick());
         for setting in [None, Some(""), Some("Quick"), Some("quick "), Some("slow")] {
             assert_eq!(tuned_by(setting, given.clone()), given, "{setting:?}");
+        }
+    }
+
+    #[test]
+    fn a_setting_names_a_point_and_which_arrival_at_it_aborts() {
+        assert_eq!(nth_arrival("mid_publish", "mid_publish"), Some(1));
+        assert_eq!(nth_arrival("mid_publish#37", "mid_publish"), Some(37));
+        for named in [
+            "mid_publish#",
+            "mid_publish#x",
+            "mid_publish#-1",
+            "mid_post#2",
+            "mid_publis",
+        ] {
+            assert_eq!(nth_arrival(named, "mid_publish"), None, "{named}");
         }
     }
 

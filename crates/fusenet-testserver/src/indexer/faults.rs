@@ -16,6 +16,12 @@ pub struct IndexerFaults {
     pub api_delay: Option<Duration>,
     /// Downloads are answered this long after they arrived.
     pub download_delay: Option<Duration>,
+    /// Caps and searches are recorded as they arrive and then not answered until
+    /// [`IndexerServer::set_faults`] gives a set without this. A test holds a client in the
+    /// middle of its requests this way, for less than the client's read timeout.
+    ///
+    /// [`IndexerServer::set_faults`]: crate::IndexerServer::set_faults
+    pub hold_api: bool,
     /// Every request is answered `429` with `Retry-After` of this many seconds and the error
     /// document `500 Request limit reached`, the answer to an account that is out of requests.
     pub rate_limit: Option<u32>,

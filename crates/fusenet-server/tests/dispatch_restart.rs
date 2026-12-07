@@ -16,7 +16,7 @@ use dispatch_kit::*;
 use fusenet::JobId;
 use fusenet_server::dispatch::begin_run;
 use fusenet_server::domain::{FailKind, Outcome, Phase, PostInput, Progress, Rename};
-use fusenet_server::store::{DataDirLock, MetaKey, Store};
+use fusenet_server::store::{MetaKey, Store};
 use fusenet_testserver::Faults;
 
 fn slow() -> Faults {
@@ -61,7 +61,7 @@ async fn a_graceful_stop_leaves_the_active_job_active_and_the_next_start_resumes
     let stopped = rig.stop().await;
     let (data, places, mut setup) = stopped;
     setup.faults = Faults::default();
-    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(data.path())).unwrap();
     let row = store.job(&id).await.unwrap().unwrap();
     assert!(
         is_active(&row),
@@ -289,7 +289,7 @@ async fn a_work_directory_no_job_has_is_listed_as_an_orphan_and_never_deleted() 
 async fn a_start_after_a_reboot_that_followed_an_unclean_stop_owes_the_power_loss_rule_and_no_other_does()
  {
     let data = TempDir::new("begin-run");
-    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(data.path())).unwrap();
     let marker = async || store.meta(MetaKey::PowerLoss).await.unwrap();
 
     let first = begin_run(&store, Some("boot-1")).await.unwrap();

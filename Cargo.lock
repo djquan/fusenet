@@ -674,6 +674,7 @@ dependencies = [
  "crc32fast",
  "criterion",
  "fs4",
+ "fusenet",
  "fusenet-nntp",
  "fusenet-nzb",
  "fusenet-par2",

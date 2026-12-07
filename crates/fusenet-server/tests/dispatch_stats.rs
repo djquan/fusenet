@@ -7,8 +7,6 @@
 
 use crate::dispatch_kit;
 
-use std::time::Duration;
-
 use dispatch_kit::*;
 use fusenet_server::domain::LiveStage;
 use fusenet_server::domain::stats::DayCount;
@@ -106,7 +104,12 @@ async fn a_job_that_is_suspended_and_resumed_counts_each_run_and_the_sums_are_th
             .is_some_and(|job| job.stage == LiveStage::PausedInPlace)
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    rig.answered_all().await;
+    rig.eventually(
+        "the engine to have counted every byte the server sent",
+        async || counted(&rig).await.0 == rig.server.stats().body_bytes,
+    )
+    .await;
     rig.dispatcher.pause_job(&id).await.unwrap();
     rig.eventually("the first run is over", async || {
         rig.row(&id).await.paused && rig.dispatcher.board().view().job(&id).is_none()

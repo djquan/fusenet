@@ -381,7 +381,7 @@ async fn a_listen_address_in_use_is_reported_and_nothing_was_seeded_before_it() 
     let addr = taken.local_addr().unwrap();
     let config = scratch.root.join("conf/config.toml");
     let mut serve = Serve::spawn(scratch, addr, config.clone(), Opts::default());
-    let status = serve.exit_status(Duration::from_secs(20)).await;
+    let status = serve.exit_status().await;
     assert_eq!(status.code(), Some(7), "{}", serve.stderr_text());
     assert!(
         serve
@@ -509,10 +509,7 @@ async fn sigterm_stops_gracefully_with_the_clean_exit_flag_and_a_kill_does_not()
     serve.restart().await;
     assert_eq!(meta(&data, "clean_exit"), Some(b"0".to_vec()));
     serve.signal("INT");
-    assert_eq!(
-        serve.exit_status(Duration::from_secs(20)).await.code(),
-        Some(0)
-    );
+    assert_eq!(serve.exit_status().await.code(), Some(0));
     assert_eq!(meta(&data, "clean_exit"), Some(b"1".to_vec()));
 
     // A kill leaves the flag at 0, and the next start says so.

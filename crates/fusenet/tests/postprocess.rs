@@ -6,10 +6,12 @@
 
 mod support;
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use fusenet::{FileStage, JobError, JobEvent, JobState, PostProcess};
+use fusenet::fuzzing::{Hold, Point};
+use fusenet::{FileStage, JobError, JobState, PostProcess};
 use fusenet_testserver::{ArticleSource, Faults};
 use support::*;
 
@@ -278,40 +280,62 @@ async fn of_two_files_gone_repair_rebuilds_one_and_the_one_named_payload_is_miss
     );
 }
 
+/// The job is held as it starts to verify, and then the server holds the recovery volume, each
+/// for a stretch the test measures. The download time must include the stretch the volume was
+/// held, and leave out the one the job was verifying.
 #[tokio::test]
 async fn the_download_time_is_the_time_spent_downloading_recovery_volumes_included() {
-    let round_trip = Duration::from_millis(300);
+    const STRETCH: Duration = Duration::from_secs(1);
     let source = fixture("dod2-repair", &[]);
     let lost = ids(&source, "alpha.bin")[2].clone();
+    let volumes: HashSet<String> = (0..source.file_count())
+        .map(|file| source.file_name(file).unwrap().to_owned())
+        .filter(|name| name.contains(".vol"))
+        .flat_map(|name| ids(&source, &name))
+        .collect();
     let rig = Rig::start(
         source,
         Faults {
-            missing: [lost].into(),
-            latency: Some(round_trip),
+            missing: [lost.clone()].into(),
+            hold: volumes.clone(),
             ..Faults::default()
         },
         false,
         4,
     )
     .await;
+    let verifying = Hold::new(rig.scratch.work(), Point::Verifying);
+    let started = Instant::now();
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::Unpack))
         .await
         .unwrap();
-    let mut events = handle.events();
-    let watcher = tokio::spawn(async move {
-        let mut changes = Vec::new();
-        while let Some(event) = events.recv().await {
-            if let JobEvent::StateChanged { to, .. } = event {
-                changes.push((Instant::now(), to));
-            }
-        }
-        changes
+    let events = handle.events();
+
+    until("the job held as it verifies", || verifying.reached()).await;
+    let held = Instant::now();
+    tokio::time::sleep(STRETCH).await;
+    let not_downloading = held.elapsed();
+    drop(verifying);
+
+    until("a recovery volume asked for", || {
+        let stats = rig.server.stats();
+        volumes.iter().any(|id| stats.body_count(id) > 0)
+    })
+    .await;
+    let asked = Instant::now();
+    tokio::time::sleep(STRETCH).await;
+    let fetching = asked.elapsed();
+    rig.server.set_faults(Faults {
+        missing: [lost].into(),
+        ..Faults::default()
     });
     let report = patiently(handle.wait()).await.unwrap();
-    let changes = watcher.await.unwrap();
+    let whole = started.elapsed();
+
     assert!(report.repair.unwrap().slices_rebuilt > 0);
+    let changes = states(&drain(events).await);
     assert_eq!(
         changes
             .iter()
@@ -320,16 +344,25 @@ async fn the_download_time_is_the_time_spent_downloading_recovery_volumes_includ
         2,
         "the recovery volume was fetched after the download: {changes:?}"
     );
-    let downloading: Duration = changes
-        .windows(2)
-        .filter(|pair| pair[0].1 == JobState::Downloading)
-        .map(|pair| pair[1].0 - pair[0].0)
-        .sum();
     let reported = report.timings.download;
-    let gap = reported.max(downloading) - reported.min(downloading);
+    // timing: `fetching` is measured while the volume is held, inside the job's second download,
+    // so a slow machine only makes that download longer than it.
     assert!(
-        gap < round_trip / 2,
-        "the job spent {downloading:?} downloading and reported {reported:?}"
+        reported >= fetching,
+        "the job reported {reported:?} downloading, less than the {fetching:?} it waited for the volume"
+    );
+    let verified = report.timings.verify;
+    // timing: `not_downloading` is measured while the job is held verifying, so a slow machine
+    // only makes the verify longer than it.
+    assert!(
+        verified >= not_downloading,
+        "the job reported {verified:?} verifying, less than the {not_downloading:?} it was held there"
+    );
+    // timing: `whole` is measured around the job and `not_downloading` inside it while the job
+    // verifies, so a slow machine only widens the gap between them.
+    assert!(
+        reported + not_downloading <= whole,
+        "the job reported {reported:?} downloading of {whole:?}, {not_downloading:?} of which it verified"
     );
 }
 

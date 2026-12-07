@@ -22,7 +22,7 @@ use fusenet_server::add::{Adder, Wake, Wanted};
 use fusenet_server::domain::{JobRow, PhaseKind, Source};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use fusenet_server::watch::{ScanNow, Stamp, Tracker, Watcher};
 use jobs_kit::{completion, post_input};
 
@@ -62,7 +62,7 @@ impl Rig {
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let store = Store::open(crate::common::lock(dir.path())).unwrap();
         let live = Arc::new(Live::start(&file, Redactor::new()).unwrap());
         let adder = Adder::new(store.clone(), Arc::clone(&live), Wake::new());
         Self {
@@ -104,7 +104,7 @@ impl Rig {
     async fn until(&self, what: &str, mut check: impl AsyncFnMut(&Self) -> bool) {
         let started = Instant::now();
         while !check(self).await {
-            assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+            assert!(started.elapsed() < Duration::from_secs(20), "{what}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
@@ -167,9 +167,9 @@ async fn a_file_being_written_is_not_taken_until_a_poll_finds_it_unchanged() {
     let rig = Rig::new("");
     let bytes = nzb("slow");
     let path = rig.watch().join("Slow.nzb");
-    // A poll every 200 ms, and a copy that adds a piece every 20 ms for 320 ms: a poll between
-    // two pieces needs a stall of the test's own thread as long as the poll to see no change.
-    let watcher = rig.watcher().every(Duration::from_millis(200)).spawn();
+    // The test runs each poll itself: one after every piece of a copy in sixteen pieces, so every
+    // poll finds the file changed since the one before.
+    let mut watcher = rig.watcher().stepped();
     let chunk = bytes.len().div_ceil(16);
     for piece in bytes.chunks(chunk) {
         let mut file = std::fs::OpenOptions::new()
@@ -179,15 +179,18 @@ async fn a_file_being_written_is_not_taken_until_a_poll_finds_it_unchanged() {
             .unwrap();
         file.write_all(piece).unwrap();
         drop(file);
-        assert!(rig.jobs().await.is_empty());
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(watcher.poll().await);
+        assert!(
+            rig.jobs().await.is_empty(),
+            "a file that changed since the last poll was taken"
+        );
     }
-    rig.until("the whole file is added", async |rig| {
-        !rig.jobs().await.is_empty()
-    })
-    .await;
-    watcher.abort();
-    assert_eq!(rig.jobs().await.len(), 1);
+    assert!(watcher.poll().await);
+    assert_eq!(
+        rig.jobs().await.len(),
+        1,
+        "the first poll that finds the file unchanged takes it"
+    );
     assert!(
         rig.warnings().await.is_empty(),
         "a half-written file was read: {:?}",
@@ -615,13 +618,14 @@ fn a_file_that_is_handled_stays_so_at_any_window_and_a_file_that_goes_is_forgott
 }
 
 /// A watcher that polls once an hour, so that only a look asked for can take a file, and treats a
-/// file as settled after 300 ms.
+/// file as settled after 2 s: a test held up for less than that cannot make a file it is still
+/// writing, or one it has just written, look settled.
 fn asked(rig: &Rig) -> (Watcher, ScanNow) {
     let scan = ScanNow::new();
     let watcher = rig
         .watcher()
         .every(Duration::from_secs(3_600))
-        .settling(Duration::from_millis(300))
+        .settling(Duration::from_secs(2))
         .asked_by(scan.clone());
     (watcher, scan)
 }
@@ -635,12 +639,8 @@ async fn a_look_asked_for_takes_a_settled_file_without_waiting_for_the_poll_and_
     tokio::time::sleep(Duration::from_millis(200)).await;
     std::fs::write(rig.watch().join("Now.nzb"), nzb("now")).unwrap();
 
-    let before = Instant::now();
+    // Asking is a plain call that waits for nothing: the looks run on the watcher's task.
     scan.ask();
-    assert!(
-        before.elapsed() < Duration::from_millis(100),
-        "asking waits for nothing"
-    );
     assert!(
         rig.jobs().await.is_empty(),
         "the file has not been quiet for the window yet"
@@ -666,8 +666,8 @@ async fn a_look_asked_for_does_not_take_a_file_that_is_still_being_written() {
     let watcher = watcher.spawn();
     let bytes = nzb("growing");
     let path = rig.watch().join("Growing.nzb");
-    // A copy that adds a piece every 60 ms for about a second, and a look asked for every 40 ms
-    // through it. A file that changes within the 300 ms window is never quiet for it.
+    // A copy that adds a piece every 60 ms for about a second, and a look asked for every 30 ms
+    // through it. A file that changes within the 2 s window is never quiet for it.
     let chunk = bytes.len().div_ceil(16);
     let mut asks = 0;
     for piece in bytes.chunks(chunk) {

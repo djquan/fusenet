@@ -26,7 +26,7 @@ async fn an_origin_that_says_nothing_times_out_on_the_idle_clock() {
     let timeouts = Timeouts {
         connect: Duration::from_secs(5),
         idle: Duration::from_millis(300),
-        total: Duration::from_secs(60),
+        total: Duration::from_secs(120),
     };
     let client = Outbound::with_timeouts(
         Purpose::Indexer {
@@ -39,7 +39,10 @@ async fn an_origin_that_says_nothing_times_out_on_the_idle_clock() {
     let started = Instant::now();
     let result = client.get(origin.url("/"), BodyCap::Caps).await;
     assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
-    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "the 120 s total clock ended it, not the idle clock"
+    );
 }
 
 #[tokio::test]
@@ -66,10 +69,10 @@ async fn an_origin_that_trickles_a_body_runs_into_the_total_clock() {
         timeouts,
     )
     .unwrap();
-    let started = Instant::now();
+    // The body trickles in 50 ms apart, far inside the idle clock, and would end after 10 s: a
+    // time-out can only be the total clock's.
     let result = client.get(origin.url("/"), BodyCap::Nzb).await;
     assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
-    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 // ---------------------------------------------------------------------------------------------

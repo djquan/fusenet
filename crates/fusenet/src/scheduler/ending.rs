@@ -227,16 +227,16 @@ impl Scheduler {
         self.journal.close().await;
     }
 
-    /// Closes every connection. With `politely` the tasks get [`GOODBYE`] to finish the article
-    /// in hand and send `QUIT`; without, they are cut off. An article that arrives while the job
-    /// closes is dropped, so a job that is interrupted or cancelled does not wait for the ones in
-    /// flight: it would only be slower to stop, and the rerun asks for them again.
+    /// Closes every connection. With `politely` the tasks get [`Tuning::goodbye`] to finish the
+    /// article in hand and send `QUIT`; without, they are cut off. An article that arrives while
+    /// the job closes is dropped, so a job that is interrupted or cancelled does not wait for the
+    /// ones in flight: it would only be slower to stop, and the rerun asks for them again.
     pub(super) async fn close_connections(&mut self, politely: bool) {
         for slot in &mut self.slots {
             slot.mailbox = None;
         }
         if politely {
-            let deadline = tokio::time::sleep(GOODBYE);
+            let deadline = tokio::time::sleep(self.tuning.goodbye);
             tokio::pin!(deadline);
             loop {
                 tokio::select! {
@@ -396,8 +396,14 @@ mod tests {
         })
         .await;
         let shutting = tokio::spawn(engine.clone().shutdown());
-        // Time for the scheduler to stop for the shutdown before the disk gives it part 2.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // The scheduler stops for the shutdown before the disk gives it part 2: it closes the
+        // connections first, and only then waits for the writer that part 2 holds up.
+        patiently(async {
+            while server.open_sessions() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
         release.send(()).unwrap();
         assert!(matches!(
             patiently(handle.wait()).await,

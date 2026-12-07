@@ -10,7 +10,7 @@ use crate::support;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use support::PASSWORD;
@@ -21,8 +21,7 @@ use support::serve::{Opts, Serve};
 use support::stack::{Make, Stack};
 
 fn write_script(path: &Path, body: &str, mode: u32) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    support::write_executable(path, body, mode);
 }
 
 /// A server with no news server and a scripts folder beside its config file, holding one of each

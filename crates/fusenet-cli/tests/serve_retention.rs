@@ -10,6 +10,7 @@ use crate::support;
 
 use std::time::{Duration, Instant};
 
+use support::PATIENCE;
 use support::stack::{Make, Stack};
 
 async fn history_names(stack: &Stack) -> Vec<String> {
@@ -45,7 +46,7 @@ async fn history_keeps_the_newest_jobs_the_setting_names_and_an_edit_of_it_appli
     let started = Instant::now();
     while history_names(&stack).await != ["Kept.3", "Kept.4"] {
         assert!(
-            started.elapsed() < Duration::from_secs(15),
+            started.elapsed() < PATIENCE,
             "history is {:?}",
             history_names(&stack).await
         );
@@ -66,7 +67,7 @@ async fn history_keeps_the_newest_jobs_the_setting_names_and_an_edit_of_it_appli
     let started = Instant::now();
     while history_names(&stack).await != ["Kept.4"] {
         assert!(
-            started.elapsed() < Duration::from_secs(15),
+            started.elapsed() < PATIENCE,
             "history is {:?}",
             history_names(&stack).await
         );

@@ -2,9 +2,11 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// A directory under the target directory, removed when it drops unless the test failed.
 pub struct TempDir(PathBuf);
@@ -52,6 +54,34 @@ pub fn child_invocation(entry: &str) -> Vec<String> {
         "--nocapture".into(),
         "--test-threads=1".into(),
     ]
+}
+
+/// What a child prints on its stdout once its store is open.
+pub const READY: &str = "fusenet-test-child-ready";
+
+/// Spawns `command` with its stdout piped and waits until the child prints [`READY`], so a delay
+/// before a kill is measured from an open store and not from a process start a loaded machine
+/// can stretch. The rest of the child's stdout is read and thrown away.
+pub fn spawn_until_ready(command: &mut Command) -> Child {
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (ready, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stdout).lines();
+        let found = lines
+            .by_ref()
+            .any(|line| line.is_ok_and(|line| line.ends_with(READY)));
+        let _ = ready.send(found);
+        for _ in lines {}
+    });
+    match said.recv_timeout(Duration::from_secs(60)) {
+        Ok(true) => child,
+        Ok(false) => panic!(
+            "the child ended before its store was open: {:?}",
+            child.wait()
+        ),
+        Err(_) => panic!("the child did not open its store within a minute"),
+    }
 }
 
 /// A command that runs this test binary again as the child `entry`.
@@ -135,4 +165,52 @@ impl Rng {
             low + self.next() % (high - low + 1)
         }
     }
+}
+
+/// Locks `dir` for a store, waiting while the lock is held, and fails after a minute. A lock that
+/// was just let go can still be held for a moment: a child that another test spawns in that
+/// moment shares the lock's open file until it execs, and a flock belongs to the open file.
+pub fn lock(dir: &Path) -> fusenet_server::store::DataDirLock {
+    use fusenet_server::store::{DataDirLock, LockError};
+    let started = std::time::Instant::now();
+    loop {
+        match DataDirLock::acquire(dir) {
+            Ok(lock) => return lock,
+            Err(LockError::Held { .. }) if started.elapsed() < Duration::from_secs(60) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    }
+}
+
+/// Whether this process has the lock file of `dir` open: whether a store or a lock in it still
+/// holds the directory, which a child another test forks cannot change.
+pub fn lock_file_open(dir: &Path) -> bool {
+    let file = dir.join(fusenet_server::store::LOCK_FILE);
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == file))
+}
+
+/// Writes an executable file with `body` through a child process. A file this process wrote
+/// cannot be run while a child that another test forked meanwhile still shares its write end
+/// (`ETXTBSY`), which lasts until that child execs; a file `cat` wrote was never open here.
+pub fn write_executable(path: &Path, body: &str, mode: u32) {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let mut cat = Command::new("sh")
+        .args(["-c", "cat > \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    cat.stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(cat.wait().unwrap().success(), "writing {}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }

@@ -37,41 +37,42 @@ async fn run_nzb(farm: &Farm, nzb: Vec<u8>) -> Outcome {
 }
 
 /// The limiter charges an article when it starts, so while one charged a petabyte is in flight no
-/// other connection is given work.
+/// other connection would be given work. The server holds that article until a second one is
+/// asked for, so a job held up by it never asks. The default tuning, so the held article is not
+/// taken for a dead connection.
 #[tokio::test]
 async fn an_absurd_listed_size_does_not_hold_up_a_rate_limited_job() {
     let source = files_source(&[("a.bin", 4 * MIB)], 512 * 1024);
-    let paced = Faults {
-        slow_bytes_per_sec: Some(256 * 1024),
+    let first = source.message_id(0, 1);
+    let held = Faults {
+        hold: [first.clone()].into(),
         ..Faults::default()
     };
-    let mut farm = Farm::start(source, vec![paced], 8, Tuning::quick()).await;
+    let mut farm = Farm::start(source, vec![held], 8, Tuning::default()).await;
     let mut server = fusenet::ServerConfig::new("127.0.0.1", farm.servers[0].addr().port());
     server.tls = fusenet::TlsMode::None;
     server.credentials = Some(fusenet::Credentials::new(USER, PASSWORD));
     server.max_connections = 8;
     let mut config = Config::new(vec![server], farm.scratch.work());
     config.rate_limit = ByteRate::new(4 * MIB as u64);
-    config.tuning = Tuning::quick();
     farm.engine = Engine::new(config).unwrap();
 
-    let first = farm.ids_of(0)[0].clone();
-    let started = Instant::now();
-    let report = run_nzb(&farm, listing(&farm.nzb(), &first, ABSURD))
+    let server = &farm.servers[0];
+    let handle = farm
+        .engine
+        .submit(listing(&farm.nzb(), &first, ABSURD), farm.options())
         .await
-        .0
         .unwrap();
-    let took = started.elapsed();
-    let stats = farm.servers[0].stats();
-    assert_eq!(stats.body_order[0], first);
-    let held = stats.body_times[1] - stats.body_times[0];
-    println!("rate limited, absurd first article: second asked {held:?} after it, job {took:?}");
+    until(
+        "a second article asked for while the absurd one is held",
+        || server.stats().total_bodies() >= 2,
+    )
+    .await;
+    assert_eq!(server.stats().body_order[0], first);
+    server.set_faults(Faults::default());
+    let report = patiently(handle.wait()).await.unwrap();
     assert!(report.missing.is_empty());
     farm.assert_identical();
-    assert!(
-        held < Duration::from_millis(500),
-        "the second article waited {held:?} for the first, a 2 s fetch"
-    );
 }
 
 #[tokio::test]
@@ -91,12 +92,10 @@ async fn an_article_listed_absurdly_large_is_still_cut_off_at_an_ordinary_deadli
     let farm = Farm::start(source, vec![drip], 3, strict).await;
     let stretched = farm.ids_of(0)[1].clone();
 
-    let started = Instant::now();
     let result = run_nzb(&farm, listing(&farm.nzb(), &stretched, ABSURD))
         .await
         .0;
-    let took = started.elapsed();
-    println!("dripping server, absurd article: {took:?}, {result:?}");
+    println!("dripping server, absurd article: {result:?}");
     let report = result.unwrap();
     assert_eq!(report.missing.len(), 3, "{:?}", report.missing);
     assert!(
@@ -110,7 +109,6 @@ async fn an_article_listed_absurdly_large_is_still_cut_off_at_an_ordinary_deadli
         4,
         "cut off at the deadline each time"
     );
-    assert!(took < Duration::from_secs(10), "{took:?}");
 }
 
 #[tokio::test]

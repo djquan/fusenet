@@ -22,8 +22,7 @@ use fusenet_server::post::script::{
 };
 
 fn write_script(path: &Path, body: &str, mode: u32) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    crate::common::write_executable(path, body, mode);
 }
 
 fn name(text: &str) -> ScriptName {
@@ -218,19 +217,7 @@ async fn run_for(
     let program = script::judge(dir, &script)?;
     let arguments = script::arguments(&job);
     let environment = script::environment(&job, inherit);
-    // A file this process just wrote cannot be executed while a process another test forked in the
-    // meantime still holds its write end (`ETXTBSY`), which ends when that child execs.
-    let mut busy = 0;
-    loop {
-        let outcome = script::run(&program, &arguments, &environment, dir, limits(timeout)).await;
-        match outcome {
-            Err(NotRunnable::Spawn(why)) if why.contains("Text file busy") && busy < 40 => {
-                busy += 1;
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            other => return other,
-        }
-    }
+    script::run(&program, &arguments, &environment, dir, limits(timeout)).await
 }
 
 fn exit_code(ran: &Ran) -> Option<i32> {
@@ -429,6 +416,22 @@ mod contract {
 
 mod ending {
     use super::*;
+    use crate::support::net::WAIT;
+
+    /// The timeout of the tests that run a script past it. The script must have run its first
+    /// lines by then, which a loaded machine can put off for a while after it starts the script.
+    const TIMEOUT: Duration = Duration::from_secs(3);
+
+    /// Runs `file` with [`TIMEOUT`], and fails if it has not ended [`WAIT`] later: the script
+    /// itself would run for minutes.
+    async fn run_past_the_timeout(folder: &Folder, file: &str) -> Result<Ran, NotRunnable> {
+        tokio::time::timeout(
+            WAIT,
+            run_for(&folder.scripts, file, &folder.elsewhere, |_| None, TIMEOUT),
+        )
+        .await
+        .expect("the script was not ended after its timeout")
+    }
 
     fn verdict_of(file: &str, outcome: Result<Ran, NotRunnable>) -> Verdict {
         script::verdict(&name(file), outcome)
@@ -523,30 +526,21 @@ mod ending {
                 pid_file.display()
             ),
         );
-        let started = Instant::now();
-        let outcome = run_for(
-            &folder.scripts,
-            "hang.sh",
-            &folder.elsewhere,
-            |_| None,
-            Duration::from_secs(1),
-        )
-        .await;
-        let took = started.elapsed();
+        let outcome = run_past_the_timeout(&folder, "hang.sh").await;
         assert!(
             matches!(outcome.as_ref().unwrap().ended, Ended::TimedOut(_)),
             "{outcome:?}"
         );
-        assert!(
-            took < Duration::from_secs(1) + script::GRACE + Duration::from_secs(5),
-            "{took:?}"
-        );
         let verdict = verdict_of("hang.sh", outcome);
         assert!(matches!(verdict, Verdict::Failed(_)), "{verdict:?}");
-        assert_eq!(
-            verdict.output().line,
-            "Timed out after 1 s: waiting for the indexer"
-        );
+        // The seconds are the runner's own count, which a late timer can only raise.
+        let line = &verdict.output().line;
+        let seconds: u64 = line
+            .strip_prefix("Timed out after ")
+            .and_then(|rest| rest.strip_suffix(" s: waiting for the indexer"))
+            .and_then(|seconds| seconds.parse().ok())
+            .unwrap_or_else(|| panic!("{line}"));
+        assert!(seconds >= TIMEOUT.as_secs(), "{line}");
     }
 
     /// The pid a script wrote to `file`.
@@ -596,14 +590,7 @@ mod ending {
                 pids = pids.display()
             ),
         );
-        let outcome = run_for(
-            &folder.scripts,
-            "fork.sh",
-            &folder.elsewhere,
-            |_| None,
-            Duration::from_secs(1),
-        )
-        .await;
+        let outcome = run_past_the_timeout(&folder, "fork.sh").await;
         assert!(
             matches!(outcome.as_ref().unwrap().ended, Ended::TimedOut(_)),
             "{outcome:?}"
@@ -612,7 +599,7 @@ mod ending {
             .iter()
             .map(|which| pid_in(&folder.elsewhere.join(format!("pids.{which}"))))
             .collect();
-        let left = survivors(&all, Duration::from_secs(5)).await;
+        let left = survivors(&all, WAIT).await;
         assert_eq!(
             left,
             Vec::<u32>::new(),
@@ -634,32 +621,22 @@ mod ending {
             ),
         );
         let started = Instant::now();
-        let outcome = run_for(
-            &folder.scripts,
-            "stubborn.sh",
-            &folder.elsewhere,
-            |_| None,
-            Duration::from_secs(1),
-        )
-        .await;
+        let outcome = run_past_the_timeout(&folder, "stubborn.sh").await;
         let took = started.elapsed();
         assert!(
             matches!(outcome.as_ref().unwrap().ended, Ended::TimedOut(_)),
             "{outcome:?}"
         );
+        // timing: a floor the runner's own timers set, from a clock read before the run.
         assert!(
-            took >= Duration::from_secs(1) + script::GRACE,
+            took >= TIMEOUT + script::GRACE,
             "SIGTERM is given the grace before SIGKILL: {took:?}"
-        );
-        assert!(
-            took < Duration::from_secs(1) + script::GRACE + Duration::from_secs(5),
-            "{took:?}"
         );
         let all: Vec<u32> = ["script", "sleeper"]
             .iter()
             .map(|which| pid_in(&folder.elsewhere.join(format!("pids.{which}"))))
             .collect();
-        let left = survivors(&all, Duration::from_secs(5)).await;
+        let left = survivors(&all, WAIT).await;
         assert_eq!(
             left,
             Vec::<u32>::new(),

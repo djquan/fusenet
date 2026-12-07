@@ -19,6 +19,7 @@ pub mod fuzzing;
 mod gate;
 mod growth;
 mod hashing;
+mod hold;
 mod ids;
 mod job;
 mod journal;

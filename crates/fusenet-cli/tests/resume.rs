@@ -51,7 +51,9 @@ fn resumed_segments(events: &[Json]) -> Option<u64> {
 #[tokio::test(flavor = "multi_thread")]
 async fn ctrl_c_in_the_middle_and_the_same_command_again_finish_without_refetching() {
     let source = files_source(&[("a.bin", 3_000_000), ("b.bin", 1_000_000)], 50_000);
-    let rig = Rig::start(source, slow(1_000_000), false).await;
+    // The server holds the last article, so the job is still downloading when the Ctrl-C comes.
+    let held = holding(&slow(1_000_000), [last_article(&source, 1)]);
+    let rig = Rig::start(source, held, false).await;
     let total = 80u64;
     let config = rig.config(&Setup {
         connections: CONNECTIONS,
@@ -123,8 +125,13 @@ enum Ended {
 }
 
 /// Starts the binary and kills it with SIGKILL once the server has seen `bodies` more `BODY`
-/// requests than it had, unless it ends first.
-async fn run_until_killed(rig: &Rig, args: &[String], bodies: u64) -> Ended {
+/// requests than it had and `ready` holds of the job's work directory, unless it ends first.
+async fn run_until_killed(
+    rig: &Rig,
+    args: &[String],
+    bodies: u64,
+    ready: impl Fn(&std::path::Path) -> bool,
+) -> Ended {
     let target = rig.server.stats().total_bodies() + bodies;
     let mut child = Command::new(fusenet_binary())
         .args(args)
@@ -133,12 +140,14 @@ async fn run_until_killed(rig: &Rig, args: &[String], bodies: u64) -> Ended {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + PATIENCE;
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             return Ended::Exited(status.code());
         }
-        if rig.server.stats().total_bodies() >= target {
+        if rig.server.stats().total_bodies() >= target
+            && the_work_dir(&rig.scratch).is_some_and(|work| ready(&work))
+        {
             child.kill().unwrap();
             child.wait().unwrap();
             return Ended::Killed;
@@ -158,32 +167,19 @@ fn seed() -> u64 {
         .unwrap_or(20_261_201)
 }
 
-/// How many segments the journal in `work` has recorded.
-fn recorded_segments(work: &std::path::Path) -> usize {
-    let Ok(journal) = std::fs::read(work.join("journal")) else {
-        return 0;
-    };
-    let mut at = 0;
-    let mut done = 0;
-    while at + 9 <= journal.len() {
-        let length = u32::from_le_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
-        if journal[at + 8] == 2 {
-            done += 1;
-        }
-        at += 8 + length;
-    }
-    done
-}
-
 /// Kills the binary three times, at random points, with the post and the pace the caller
 /// chooses, tears the journal's tail between some runs, and then lets a run finish. The output
 /// must be the source byte for byte, and the articles fetched twice must fit in what the
-/// journal's flush window and the connections in flight can lose.
+/// journal's flush window and the connections in flight can lose. The server holds the post's
+/// last article through the kills, so no killed run can finish first, and the first kill waits
+/// for a record in the journal.
 async fn kill_nine_loop(files: &[(&str, usize)], pace: u64, thresholds: (u64, u64)) {
     let seed = seed();
     println!("kill -9 seed {seed} (repeat with FUSENET_KILL_SEED={seed})");
     let mut random = Seeded(seed);
-    let rig = Rig::start(files_source(files, PART), slow(pace), false).await;
+    let source = files_source(files, PART);
+    let held = holding(&slow(pace), [last_article(&source, files.len() - 1)]);
+    let rig = Rig::start(source, held, false).await;
     let total: u64 = files.iter().map(|(_, len)| (len / PART) as u64).sum();
     let config = rig.config(&Setup {
         connections: CONNECTIONS,
@@ -198,7 +194,8 @@ async fn kill_nine_loop(files: &[(&str, usize)], pace: u64, thresholds: (u64, u6
         {
             tear_the_journal(&work, round, &mut random);
         }
-        match run_until_killed(&rig, &args, bodies).await {
+        let ready = |work: &std::path::Path| round > 0 || recorded_segments(work) > 0;
+        match run_until_killed(&rig, &args, bodies, ready).await {
             Ended::Killed => {
                 kills += 1;
                 if let Some(work) = the_work_dir(&rig.scratch) {
@@ -210,6 +207,7 @@ async fn kill_nine_loop(files: &[(&str, usize)], pace: u64, thresholds: (u64, u6
             }
         }
     }
+    rig.server.set_faults(slow(pace));
     let last = run_binary(args, Vec::new()).await;
     assert_eq!(last.code(), 0, "{}", last.stderr());
     assert_identical(&rig);
@@ -285,14 +283,21 @@ fn tear_the_journal(work: &std::path::Path, round: u64, random: &mut Seeded) {
 async fn a_journal_cut_in_a_record_or_with_a_flipped_bit_is_discarded_and_the_job_completes() {
     for how in ["cut", "flipped"] {
         let source = files_source(&[("a.bin", 4_000_000)], PART);
-        let rig = Rig::start(source, slow(500_000), false).await;
+        // The server holds the last article, so the run is killed before it can finish, once
+        // the journal has written its first 256 records.
+        let held = holding(&slow(500_000), [last_article(&source, 0)]);
+        let rig = Rig::start(source, held, false).await;
         let config = rig.config(&Setup {
             connections: CONNECTIONS,
             ..rig.setup()
         });
         let args = rig.download_args(&config, &["--download-only"]);
+        let written = |work: &std::path::Path| recorded_segments(work) >= 256;
         assert!(
-            matches!(run_until_killed(&rig, &args, 330).await, Ended::Killed),
+            matches!(
+                run_until_killed(&rig, &args, 330, written).await,
+                Ended::Killed
+            ),
             "{how}: it finished first"
         );
         let work = the_work_dir(&rig.scratch).expect("a work directory");
@@ -305,6 +310,7 @@ async fn a_journal_cut_in_a_record_or_with_a_flipped_bit_is_discarded_and_the_jo
             _ => journal[whole - 3] ^= 0xff,
         }
         std::fs::write(&path, &journal).unwrap();
+        rig.server.set_faults(slow(500_000));
         let run = run_binary(args, Vec::new()).await;
         assert_eq!(run.code(), 0, "{how}: {}", run.stderr());
         assert_identical(&rig);
@@ -343,7 +349,9 @@ async fn interrupted_then_rerun(
 #[tokio::test(flavor = "multi_thread")]
 async fn segments_a_subject_total_promises_past_a_file_s_end_are_dropped_once_across_a_resume() {
     let source = files_source(&[("a.bin", 500_000), ("b.bin", 3_000_000)], 50_000);
-    let rig = Rig::start(source, slow(1_000_000), false).await;
+    // The server holds the last article, so the job is still downloading when the Ctrl-C comes.
+    let held = holding(&slow(1_000_000), [last_article(&source, 1)]);
+    let rig = Rig::start(source, held, false).await;
     let nzb = std::fs::read_to_string(rig.scratch.nzb()).unwrap();
     std::fs::write(rig.scratch.nzb(), with_subject_totals_raised(&nzb, 3)).unwrap();
     let second = interrupted_then_rerun(&rig, &["--download-only"], Faults::default(), |event| {
@@ -387,15 +395,10 @@ async fn a_recovery_volume_fetched_in_a_lost_index_s_place_is_fetched_with_the_p
         missing: missing.into_iter().collect(),
         ..Faults::default()
     };
-    let rig = Rig::start(
-        source.clone(),
-        Faults {
-            latency: Some(Duration::from_millis(200)),
-            ..lost.clone()
-        },
-        false,
-    )
-    .await;
+    // The first run fetches post.vol00+1.par2 in the lost index's place once it has verified, and
+    // the server holds it, so the job is still fetching it when the Ctrl-C comes.
+    let held = holding(&lost, ids_of_named(&source, "post.vol00+1.par2"));
+    let rig = Rig::start(source.clone(), held, false).await;
     let second = interrupted_then_rerun(&rig, &[], lost, |event| {
         event.event() == "state"
             && event.get("from").str() == "verifying"

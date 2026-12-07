@@ -382,7 +382,8 @@ fn extract_with_tails_held(case: &str, held: usize, options: OpenOptions) -> (u6
             out.kept
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Long enough that only a worker that never reaches the end of the data trips it.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let end_of_data = all[0].len() - held;
     while *written.waiting_at.lock().unwrap() != Some((0, end_of_data)) {
         assert!(

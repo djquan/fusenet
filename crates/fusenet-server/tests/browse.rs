@@ -14,7 +14,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use common::TempDir;
 use fusenet_server::browse::{Entry, Listing, MAX_ENTRIES, Options, list};
@@ -371,13 +370,13 @@ fn nothing_but_names_and_kinds_is_read_so_a_pipe_and_a_file_nobody_may_read_are_
     files(root, &["secret.txt"]);
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o000)).unwrap();
 
-    let started = Instant::now();
-    let listing = list(None, text(root), FILES);
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
+    // A listing that opened the pipe would wait for a writer that never comes.
+    let (done, listed) = std::sync::mpsc::channel();
+    let at = text(root).to_owned();
+    std::thread::spawn(move || done.send(list(None, &at, FILES)));
+    let listing = listed
+        .recv_timeout(crate::support::net::WAIT)
+        .expect("the listing waited on the pipe");
     assert_eq!(names(&listing), ["pipe", "secret.txt"]);
     assert!(listing.entries.iter().all(|e| !e.dir));
     fs::set_permissions(root.join("secret.txt"), fs::Permissions::from_mode(0o600)).unwrap();

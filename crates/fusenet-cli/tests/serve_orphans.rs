@@ -20,23 +20,35 @@ const PART: usize = 20_000;
 const FILE: usize = 300_000;
 const ARTICLES: u64 = (FILE / PART) as u64;
 
-/// A server whose news server is slow enough to stop a job half way: 20 kB/s on each of four
-/// connections.
+/// A server whose news server sends 20 kB/s on each of four connections and holds the last
+/// article of every file, so no job finishes until the test lets the articles go
+/// ([`release`]).
 async fn stack(name: &str, files: usize) -> Stack {
     let names = ["a.bin", "b.bin", "c.bin", "d.bin"];
+    let files: Vec<(&str, usize)> = names[..files].iter().map(|name| (*name, FILE)).collect();
+    let source = support::files_source(&files, PART);
+    let last = (0..files.len()).map(|file| support::last_article(&source, file));
     Stack::start(
         name,
         Make {
-            files: names[..files].iter().map(|name| (*name, FILE)).collect(),
+            files,
             part_size: PART,
-            faults: Faults {
-                slow_bytes_per_sec: Some(20_000),
-                ..Faults::default()
-            },
+            faults: support::holding(
+                &Faults {
+                    slow_bytes_per_sec: Some(20_000),
+                    ..Faults::default()
+                },
+                last,
+            ),
             ..Make::default()
         },
     )
     .await
+}
+
+/// Lets the held articles go, so the jobs that run can finish.
+fn release(stack: &Stack) {
+    stack.news.set_faults(Faults::default());
 }
 
 fn dirs(stack: &Stack) -> BTreeSet<String> {
@@ -141,6 +153,7 @@ async fn fullstatus_lists_the_orphans_and_not_the_directory_of_a_job_that_runs()
         "{}",
         response.text()
     );
+    release(&stack);
     stack.completed(&running).await;
 }
 
@@ -211,6 +224,7 @@ async fn delete_orphan_discards_the_orphan_named_and_nothing_a_request_can_name_
     ] {
         no_item(&stack.call(query).await);
     }
+    release(&stack);
     stack.completed(&running).await;
     assert_eq!(
         tree_hashes(&stack.folder("Still.Here")),
@@ -267,6 +281,7 @@ async fn delete_all_orphan_discards_every_orphan_in_chunks_and_the_job_that_runs
     );
     assert!(own.iter().all(|name| left.contains(name)));
     status_true(&stack.call("mode=status&name=delete_all_orphan").await);
+    release(&stack);
     stack.completed(&running).await;
 }
 
@@ -298,7 +313,7 @@ async fn add_orphan_makes_the_job_again_and_it_resumes_what_the_directory_holds(
         (3..ARTICLES).contains(&first_run),
         "it fetched part of the post: {first_run} of {ARTICLES}"
     );
-    stack.news.set_faults(Faults::default());
+    release(&stack);
 
     assert_nzb_key_is_refused(&stack, &format!("mode=status&name=add_orphan&value={left}")).await;
     assert!(

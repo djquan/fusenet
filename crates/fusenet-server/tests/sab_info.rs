@@ -16,7 +16,7 @@ use fusenet_server::http::read;
 use fusenet_server::http::sab::{
     self, Need, Plan, SabAnswer, SabError, SabParams, SabRequest, Warning, WarningKind, info,
 };
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use sab_support::{Keys, World};
 use serde_json::{Value, json};
 
@@ -50,7 +50,7 @@ fn answered(query: &str) -> Value {
 }
 
 fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 fn at(secs: i64) -> Timestamp {

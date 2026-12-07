@@ -397,6 +397,49 @@ pub async fn another_server(source: &ArticleSource, faults: Faults) -> TestServe
     .unwrap()
 }
 
+/// How many segments the journal in `work` has recorded: what a run killed now would keep.
+pub fn recorded_segments(work: &std::path::Path) -> usize {
+    let Ok(journal) = std::fs::read(work.join("journal")) else {
+        return 0;
+    };
+    let mut at = 0;
+    let mut done = 0;
+    while at + 9 <= journal.len() {
+        let length = u32::from_le_bytes(journal[at..at + 4].try_into().unwrap()) as usize;
+        if journal[at + 8] == 2 {
+            done += 1;
+        }
+        at += 8 + length;
+    }
+    done
+}
+
+/// How long a test waits for something that must happen. Only a hang reaches it.
+pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Polls `check` until it holds, and fails once [`PATIENCE`] is up.
+pub async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !check() {
+        assert!(started.elapsed() < PATIENCE, "{what} never happened");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+/// The message-id of the last article of `file`. A server that holds it keeps the job
+/// downloading for as long as the hold lasts, which must be shorter than the engine's 30 s read
+/// timeout; under `FUSENET_TEST_TUNING=quick` that timeout is 400 ms, too short for a hold.
+pub fn last_article(source: &ArticleSource, file: usize) -> String {
+    source.message_id(file, source.part_count(file).unwrap())
+}
+
+/// `faults` with `ids` held as well.
+pub fn holding(faults: &Faults, ids: impl IntoIterator<Item = String>) -> Faults {
+    let mut faults = faults.clone();
+    faults.hold.extend(ids);
+    faults
+}
+
 /// splitmix64, so a failing run can be repeated from the seed it printed.
 pub struct Seeded(pub u64);
 
@@ -584,4 +627,25 @@ pub fn with_subject_totals_raised(nzb: &str, extra: u32) -> String {
         .collect();
     assert_ne!(raised.join("\n"), nzb.trim_end());
     raised.join("\n")
+}
+
+/// Writes an executable file with `body` through a child process. A file this process wrote
+/// cannot be run while a child that another test forked meanwhile still shares its write end
+/// (`ETXTBSY`), which lasts until that child execs; a file `cat` wrote was never open here.
+pub fn write_executable(path: &Path, body: &str, mode: u32) {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let mut cat = Command::new("sh")
+        .args(["-c", "cat > \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    cat.stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(cat.wait().unwrap().success(), "writing {}", path.display());
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }

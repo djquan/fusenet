@@ -524,10 +524,13 @@ async fn ctrl_c_stops_the_job_cleanly_with_exit_130_and_keeps_the_partial_files(
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     let source = files_source(&[("a.bin", 6_000_000)], 100_000);
+    // The server holds the last article, so the job is still downloading when the signal comes.
+    let last = last_article(&source, 0);
     let rig = Rig::start(
         source,
         Faults {
             slow_bytes_per_sec: Some(800_000),
+            hold: [last].into(),
             ..Faults::default()
         },
         false,
@@ -639,10 +642,24 @@ async fn the_rate_flag_holds_the_download_to_the_limit() {
     let took = started.elapsed();
     assert_eq!(run.code(), 0, "{}", run.stderr());
     assert_eq!(sha256_file(&rig.output("a.bin")), rig.expected(0));
+    // timing: the limiter's own clock sets this lower bound, and a slow machine only adds to it.
     assert!(
         took >= std::time::Duration::from_millis(3300),
         "4 MiB at 1 MiB/s took only {took:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "perf: a rate limit does not hold a download far below it, 4 MiB at 1 MiB/s in under 8 s; run with cargo test -p fusenet-cli --test cli download::the_rate_flag_does_not_slow_the_download_far_below_the_limit -- --ignored"]
+async fn the_rate_flag_does_not_slow_the_download_far_below_the_limit() {
+    let rig = Rig::plain(files_source(&[("a.bin", 4 * 1024 * 1024)], 512 * 1024)).await;
+    let started = std::time::Instant::now();
+    let run = rig
+        .download(&["--json", "--download-only", "--rate", "1MiB/s"])
+        .await;
+    let took = started.elapsed();
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    // timing: a promise about speed, so this test is ignored by default and run on a quiet machine.
     assert!(took < std::time::Duration::from_secs(8), "{took:?}");
 }
 
@@ -657,12 +674,16 @@ async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
         .download_with(&config, &["--json", "--download-only"], &[])
         .await;
     assert_eq!(slow.code(), 0, "{}", slow.stderr());
+    // timing: the limiter's own clock sets this lower bound, and a slow machine only adds to it.
     assert!(
         started.elapsed() >= std::time::Duration::from_millis(2200),
         "{:?}",
         started.elapsed()
     );
     std::fs::remove_dir_all(rig.scratch.out()).unwrap();
+    // At the file's 16 KiB/s the 3 MiB would take over three minutes, so a run inside one minute
+    // is one the flag set free.
+    std::fs::write(&config, format!("rate_limit = \"16KiB/s\"\n{text}")).unwrap();
     let started = std::time::Instant::now();
     let fast = rig
         .download_with(
@@ -672,7 +693,9 @@ async fn the_rate_in_the_config_file_applies_and_the_flag_overrides_it() {
         )
         .await;
     assert_eq!(fast.code(), 0, "{}", fast.stderr());
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    // timing: the run takes a second or two, which a slow machine does not stretch to a minute,
+    // and under the file's 16 KiB/s it would take over 190 s.
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
 
 #[tokio::test(flavor = "multi_thread")]

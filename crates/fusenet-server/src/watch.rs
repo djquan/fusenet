@@ -265,6 +265,23 @@ pub struct Watcher {
 /// The store is closed: the server is stopping.
 struct Stopped;
 
+/// A [`Watcher`] that polls when it is told to, with what it saw at the polls before.
+pub struct Stepped {
+    watcher: Watcher,
+    tracker: Tracker,
+    said: Option<String>,
+}
+
+impl Stepped {
+    /// Runs one poll. Says `false` when the store has closed and the server is stopping.
+    pub async fn poll(&mut self) -> bool {
+        self.watcher
+            .poll(&mut self.tracker, &mut self.said, Duration::ZERO)
+            .await
+            .is_ok()
+    }
+}
+
 impl Watcher {
     /// A watcher of the folder the live settings name, adding through `adder`. `store` takes its
     /// warnings.
@@ -312,6 +329,16 @@ impl Watcher {
     /// Starts the task. It ends when the store closes, or when the handle is aborted.
     pub fn spawn(self) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move { self.run().await })
+    }
+
+    /// The watcher with no clock: each poll runs when the caller asks for it, and takes what has
+    /// not changed since the poll before.
+    pub fn stepped(self) -> Stepped {
+        Stepped {
+            watcher: self,
+            tracker: Tracker::default(),
+            said: None,
+        }
     }
 
     /// A look every `interval`, and when asked, one now and one `settle` later, after which the

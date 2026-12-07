@@ -295,6 +295,7 @@ fn damaged_files_shorter_than_one_slice_are_not_padded_to_be_told_apart() {
     let took = started.elapsed();
     assert_eq!(members.get(&id_of(&set, PART1)), None);
     assert_eq!(members.get(&id_of(&set, PART2)), None);
+    // timing: this takes a millisecond idle; hashing two 256 MiB padded slices takes seconds.
     assert!(
         took < std::time::Duration::from_secs(2),
         "two files of 60 KB took {took:?} to compare with a set of 256 MiB slices"

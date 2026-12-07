@@ -480,6 +480,12 @@ impl<H: Handlers> Router<H> {
         }
     }
 
+    /// How many keyless `/api` bodies are being read right now, each holding one of the slots
+    /// `BodyLimits::keyless_slots` allows.
+    pub fn keyless_slots_taken(&self) -> usize {
+        self.inner.reader.keyless_slots_taken()
+    }
+
     pub async fn respond(&self, peer: SocketAddr, request: Request<Body>) -> Response<Body> {
         let (head, body) = request.into_parts();
         let prefix_len = prefix_len(&self.inner.base, head.uri.path());

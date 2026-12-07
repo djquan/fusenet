@@ -27,10 +27,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use common::{Rng, TempDir, child_invocation, new_job, rerun_as_child};
+use common::{READY, Rng, TempDir, child_invocation, new_job, rerun_as_child, spawn_until_ready};
 use fusenet::JobId;
 use fusenet_server::domain::NzoId;
-use fusenet_server::store::{DataDirLock, Store};
+use fusenet_server::store::Store;
 use rusqlite::Connection;
 
 const ENTRY: &str = "store_crash::store_child";
@@ -53,7 +53,8 @@ fn store_child() {
         return;
     };
     let dir = PathBuf::from(dir);
-    let store = Store::open(DataDirLock::acquire(&dir).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(&dir)).unwrap();
+    println!("{READY}");
     let generation = env_number(GENERATION);
     let adds = env_number(ADDS);
     let marker = std::env::var_os(MARKER).is_some();
@@ -243,6 +244,8 @@ struct Run {
     adds: usize,
     /// ...and at least this many were killed, however fast the machine is.
     kills: usize,
+    /// A run that needs more children than this is not making progress.
+    most_children: usize,
     seed: u64,
 }
 
@@ -257,15 +260,21 @@ fn kill_until_acknowledged(name: &str, run: &Run) -> usize {
     let mut generation = 0;
     while read_acks(dir.path()).len() < run.adds || kills < run.kills {
         generation += 1;
-        let mut child = rerun_as_child(ENTRY)
-            .env(DIR, dir.path())
-            .env(GENERATION, generation.to_string())
-            .env(CLIENTS, run.clients.to_string())
-            .env(THINK_MS, format!("{}:{}", run.think_ms.0, run.think_ms.1))
-            .env(ADDS, "0")
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        assert!(
+            generation <= run.most_children,
+            "{} of {} adds acknowledged after {} children",
+            read_acks(dir.path()).len(),
+            run.adds,
+            run.most_children
+        );
+        let mut child = spawn_until_ready(
+            rerun_as_child(ENTRY)
+                .env(DIR, dir.path())
+                .env(GENERATION, generation.to_string())
+                .env(CLIENTS, run.clients.to_string())
+                .env(THINK_MS, format!("{}:{}", run.think_ms.0, run.think_ms.1))
+                .env(ADDS, "0"),
+        );
         std::thread::sleep(Duration::from_millis(
             rng.between(run.kill_ms.0, run.kill_ms.1),
         ));
@@ -291,7 +300,7 @@ fn kill_until_acknowledged(name: &str, run: &Run) -> usize {
         read_acks(dir.path()).len()
     );
 
-    let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
     let rows = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -330,6 +339,7 @@ fn killed_children_lose_no_acknowledged_add() {
             kill_ms: (15, 150),
             adds: 200,
             kills: 20,
+            most_children: 1_000,
             seed: 11,
         },
     );
@@ -346,6 +356,7 @@ fn many_clients_sharing_transactions_lose_no_acknowledged_add_either() {
             kill_ms: (10, 80),
             adds: 400,
             kills: 12,
+            most_children: 1_000,
             seed: 13,
         },
     );

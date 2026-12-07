@@ -9,12 +9,12 @@ use fusenet_server::domain::{
     CategoryName, Credential, FailKind, Failure, FetchUrl, Hold, JobRow, NzoId, PhaseKind,
     PostInput, Pp, Priority, Progress, Report, Target, Timestamp,
 };
-use fusenet_server::store::{DataDirLock, Fetch, NewGrab, Store};
+use fusenet_server::store::{Fetch, NewGrab, Store};
 
 use crate::common::{TempDir, new_job, nzo};
 
 pub fn open(dir: &TempDir) -> Store {
-    Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap()
+    Store::open(crate::common::lock(dir.path())).unwrap()
 }
 
 pub fn at(secs: i64) -> Timestamp {
