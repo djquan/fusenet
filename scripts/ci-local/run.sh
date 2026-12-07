@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs the jobs of .github/workflows/ci.yml on Linux the way a GitHub ubuntu-latest runner does:
-# tests on 4 CPUs, with a target directory of their own and TMPDIR on disk, and, where the CPU can
-# fault CPUID, with AVX-512, GFNI and VBMI2 hidden from the tests as on the runner's AMD EPYC. The
-# test build must fit in TEST_BUILD_BUDGET_GIB, which a runner's free disk holds with room to spare
-# (the workflow's first step prints what it has): a build bigger than that fails here before it
-# fills the runner's disk.
+# tests on 2 CPUs, as a private repository's runner has, with a target directory of their own and
+# TMPDIR on disk, and, where the CPU can fault CPUID, with AVX-512, GFNI and VBMI2 hidden from the
+# tests as on the runner's AMD EPYC. The test build must fit in TEST_BUILD_BUDGET_GIB, which a
+# runner's free disk holds with room to spare (the workflow's first step prints its CPUs, memory
+# and free disk): a build bigger than that fails here before it fills the runner's disk.
 #
 #   scripts/ci-local/run.sh [fmt|clippy|bench|test|fuzz]...   (no argument runs them all)
 #
@@ -27,6 +27,7 @@ job_fmt() {
 }
 
 job_clippy() {
+    scripts/check-test-timing.sh
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
     cargo clippy -p fusenet --features crash-points --all-targets -- -D warnings
@@ -47,12 +48,14 @@ test_runs=(
     "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::"
 )
 TEST_BUILD_BUDGET_GIB=10
+# The CPUs the test job may use: two, as on the runner (its first step prints `nproc`).
+TEST_CPUS=${CI_LOCAL_CPUS:-0-1}
 
 build_tests() {
     local run args
     for run in "${test_runs[@]}"; do
         read -ra args <<< "$run"
-        taskset -c 0-3 cargo test --no-run "${args[@]}"
+        taskset -c "$TEST_CPUS" cargo test --no-run "${args[@]}"
     done
 }
 
@@ -94,7 +97,7 @@ job_test() (
     local run args
     for run in "${test_runs[@]}"; do
         read -ra args <<< "$run"
-        taskset -c 0-3 cargo test "${args[@]}"
+        taskset -c "$TEST_CPUS" cargo test "${args[@]}"
     done
 )
 

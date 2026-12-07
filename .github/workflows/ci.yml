@@ -11,8 +11,11 @@ jobs:
   fmt:
     runs-on: ubuntu-latest
     steps:
-      - name: Free disk
-        run: df -h /
+      - name: The runner's CPUs, memory and free disk
+        run: |
+          nproc
+          free -m
+          df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -23,11 +26,15 @@ jobs:
   clippy:
     runs-on: ubuntu-latest
     steps:
-      - name: Free disk
-        run: df -h /
+      - name: The runner's CPUs, memory and free disk
+        run: |
+          nproc
+          free -m
+          df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+      - run: scripts/check-test-timing.sh
       - run: rustup toolchain install
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo clippy -p fusenet --features fuzzing --all-targets -- -D warnings
@@ -38,8 +45,11 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Free disk
-        run: df -h /
+      - name: The runner's CPUs, memory and free disk
+        run: |
+          nproc
+          free -m
+          df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -64,8 +74,11 @@ jobs:
   bench:
     runs-on: ubuntu-latest
     steps:
-      - name: Free disk
-        run: df -h /
+      - name: The runner's CPUs, memory and free disk
+        run: |
+          nproc
+          free -m
+          df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
@@ -75,8 +88,11 @@ jobs:
   fuzz:
     runs-on: ubuntu-latest
     steps:
-      - name: Free disk
-        run: df -h /
+      - name: The runner's CPUs, memory and free disk
+        run: |
+          nproc
+          free -m
+          df -h /
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
