@@ -3,7 +3,7 @@
 //! second UX sprint). A queue held because its server refuses every login goes on when the file
 //! names one that does not, and the status says nothing waits for a restart. A server that stops
 //! answering while a job downloads is named by `fullstatus` and the Queue page until it delivers
-//! again.
+//! again, and is probed again with no job running unless it refused the login.
 //!
 //! It needs the binary built with `--features crash-points`, for the quick clocks that make a
 //! refused login a hold in seconds (`FUSENET_TEST_TUNING=quick`). Without the feature this file is
@@ -260,6 +260,68 @@ async fn a_server_that_failed_a_job_is_working_again_once_it_answers_with_no_job
     assert!(!page.contains("No news server answers"), "{page}");
     let system = stack.serve.send(&visit.get("/system/status")).await.text();
     assert!(!system.contains("news cannot"), "{system}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_refused_the_login_is_not_probed_again_while_a_full_one_is() {
+    // Some providers lock an account after repeated bad logins: the server that refuses the login
+    // is left alone, while the one that refuses for too many connections is probed again.
+    let stack = Stack::start(
+        "servers-wrong-login",
+        Make {
+            files: vec![("a.bin", 20_000)],
+            part_size: 20_000,
+            faults: Faults {
+                auth_fail: true,
+                ..Faults::default()
+            },
+            env: vec![("FUSENET_TEST_TUNING".into(), "quick".into())],
+            ..Make::default()
+        },
+    )
+    .await;
+    let full = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            too_many_connections_after: Some(0),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(stack.source.clone())
+    })
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    std::fs::write(
+        &stack.serve.config,
+        format!(
+            "{text}\n{}",
+            support::stack::server_table(full.addr().port()).replace("\"news\"", "\"full\"")
+        ),
+    )
+    .unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    errors_until(&stack, "both servers failing", |errors| {
+        errors.len() == 2 && errors.iter().all(|(_, error)| !error.is_empty())
+    })
+    .await;
+    let refused = stack.news.stats().auth_attempts;
+    assert!(refused >= 1, "the refused login was never tried");
+    let crowded = full.stats().auth_attempts;
+    let started = Instant::now();
+    while full.stats().auth_attempts < crowded + 3 {
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the full server was not probed again: {} attempts",
+            full.stats().auth_attempts
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        stack.news.stats().auth_attempts,
+        refused,
+        "the refused login was tried again"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
