@@ -29,13 +29,15 @@
 //! left does not wait for another job's whole download.
 //!
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
-//! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
-//! run, the power-loss rule and the NZBs that went missing in `reconcile.rs`.
+//! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, the answers that wait
+//! for a run to end in `owed.rs`, and the start of a run, the power-loss rule and the NZBs that
+//! went missing in `reconcile.rs`.
 
 mod bulk;
 mod edit;
 mod handle;
 mod hold;
+mod owed;
 mod reconcile;
 mod remove;
 mod surface;
@@ -78,7 +80,8 @@ use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
 use crate::settings::EngineSlot;
-use crate::store::{Store, StoreError};
+use crate::store::{Removed, Store, StoreError};
+use owed::{Owing, Then};
 
 /// How long the dispatcher waits to try again after the store failed it.
 const STORE_RETRY: Duration = Duration::from_secs(2);
@@ -113,12 +116,16 @@ struct Following {
     /// Tells the follower to leave a job that finished as the engine made it.
     removing: Arc<AtomicBool>,
     task: JoinHandle<Followed>,
+    /// What commands wait for this run to end to finish, in the order they came.
+    thens: Vec<Then>,
 }
 
 struct Finishing {
     nzo: NzoId,
     content: JobId,
     task: JoinHandle<Result<(), PostError>>,
+    /// What commands wait for this run to end to finish, in the order they came.
+    thens: Vec<Then>,
 }
 
 impl Run {
@@ -135,7 +142,17 @@ impl Run {
             Self::Finishing(run) => run.content,
         }
     }
+
+    fn thens_mut(&mut self) -> &mut Vec<Then> {
+        match self {
+            Self::Following(run) => &mut run.thens,
+            Self::Finishing(run) => &mut run.thens,
+        }
+    }
 }
+
+/// What `cancel_pp` said of each id it was asked for.
+type Said = Vec<(NzoId, PostCancel)>;
 
 enum Done {
     Followed(Result<Followed, JoinError>),
@@ -315,6 +332,10 @@ struct Actor {
     queue_read: Option<(u64, Arc<Vec<JobRow>>)>,
     /// The `history_retention` history was last pruned to, and when.
     retained: Option<(HistoryRetention, Instant)>,
+    /// The answers of deletes that wait for runs to end: what each id took.
+    removals: Owing<Vec<Vec<Removed>>, Vec<Removed>>,
+    /// The answers of `cancel_pp` that wait for runs to end.
+    cancels: Owing<Said, Said>,
     stopped: watch::Sender<bool>,
     broadcaster: JoinHandle<()>,
 }
@@ -622,6 +643,10 @@ impl Actor {
         let Some(Run::Following(mut run)) = self.take_run(nzo, true) else {
             return Ok(false);
         };
+        if !run.thens.is_empty() {
+            self.runs.push(Run::Following(run));
+            return Ok(false);
+        }
         let bytes_done = run.progress.borrow().bytes_done;
         if let Err(error) = self.store.suspend(&run.nzo, bytes_done).await {
             self.runs.push(Run::Following(run));
@@ -781,6 +806,7 @@ impl Actor {
             paused: false,
             removing,
             task,
+            thens: Vec::new(),
         }));
         Ok(())
     }
@@ -823,6 +849,7 @@ impl Actor {
             nzo,
             content: nzb.content,
             task,
+            thens: Vec::new(),
         }));
     }
 
@@ -832,14 +859,33 @@ impl Actor {
         if at >= self.runs.len() {
             return Ok(());
         }
-        let run = self.runs.swap_remove(at);
+        let mut run = self.runs.swap_remove(at);
         let nzo = run.nzo().clone();
-        let result = match (run, done) {
-            (Run::Following(run), Done::Followed(joined)) => self.followed(run.nzo, joined).await,
-            (Run::Finishing(run), Done::Finished(joined)) => {
-                self.finished_moving(&run.nzo, joined).await
+        let thens = std::mem::take(run.thens_mut());
+        let result = if thens.is_empty() {
+            match (run, done) {
+                (Run::Following(run), Done::Followed(joined)) => {
+                    self.followed(run.nzo, joined).await
+                }
+                (Run::Finishing(run), Done::Finished(joined)) => {
+                    self.finished_moving(&run.nzo, joined).await
+                }
+                _ => Ok(()),
             }
-            _ => Ok(()),
+        } else {
+            let mut done = Some(done);
+            for then in thens {
+                match then {
+                    Then::Remove { files, owed, at } => {
+                        self.removed_at_end(&nzo, done.take(), files, (owed, at))
+                            .await;
+                    }
+                    Then::CancelPost { owed, at } => {
+                        self.cancelled_at_end(&nzo, done.take(), owed, at).await;
+                    }
+                }
+            }
+            Ok(())
         };
         self.board.end(&nzo);
         let retained = self.retain_history(true).await;
@@ -1191,9 +1237,10 @@ impl Actor {
                 let _ = reply.send(result.map_err(DispatchError::from));
             }
             Command::DeleteQueued { ids, files, reply } => {
-                let result = self.delete_queued(ids, files).await;
+                let owed = self.removals.open(reply, vec![Vec::new(); ids.len()]);
+                let done = self.delete_queued(ids, files, owed).await;
                 self.tick().await;
-                let _ = reply.send(result.map_err(DispatchError::from));
+                self.removals.close(owed, done);
             }
             Command::DeleteHistory {
                 ids,
@@ -1201,9 +1248,10 @@ impl Actor {
                 files,
                 reply,
             } => {
-                let result = self.delete_history(ids, how, files).await;
+                let owed = self.removals.open(reply, vec![Vec::new(); ids.len()]);
+                let done = self.delete_history(ids, how, files, owed).await;
                 self.tick().await;
-                let _ = reply.send(result.map_err(DispatchError::from));
+                self.removals.close(owed, done);
             }
             Command::MarkCompleted { ids, reply } => {
                 let result = self.mark_completed(ids).await;

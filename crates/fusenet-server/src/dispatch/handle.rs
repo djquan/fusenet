@@ -202,6 +202,10 @@ impl Dispatcher {
             disks_looked_at: None,
             queue_read: None,
             retained: None,
+            removals: super::Owing::new(|taken: Vec<Vec<Removed>>| {
+                taken.into_iter().flatten().collect()
+            }),
+            cancels: super::Owing::new(|said| said),
             stopped: stopped_tx,
             broadcaster,
         };
