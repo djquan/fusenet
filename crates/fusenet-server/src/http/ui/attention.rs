@@ -126,7 +126,7 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
             continue;
         };
         notices.push(Notice::at(
-            format!("{name} cannot sync. {why}"),
+            why,
             visit.at(&format!("/settings/apps#app-{index}")),
             "Open Apps",
         ));

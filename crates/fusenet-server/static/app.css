@@ -3027,6 +3027,12 @@ input:disabled {
   color: var(--red);
 }
 
+.step-raw {
+  flex-basis: 100%;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
 .app-actions {
   display: flex;
   flex-wrap: wrap;

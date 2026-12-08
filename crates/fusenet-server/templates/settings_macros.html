@@ -129,7 +129,7 @@
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
 <p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
 {%- if card.can_delete %}
-<button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the category {{ card.title }}? Jobs already in the queue keep its name.">Delete</button>
+<button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="{{ card.delete_question }}">Delete</button>
 {%- endif %}</p>
 </form>
 {%- endmacro -%}
@@ -152,7 +152,7 @@
 {%- macro steps(card) -%}
 {%- if !card.standing.steps.is_empty() %}
 <ul class="steps">{% for step in card.standing.steps %}
-<li class="step{% if step.bad %} step--bad{% endif %}" data-f="step"><span class="step-subject">{{ step.subject }}</span> <span class="step-text">{{ step.text }}</span></li>{% endfor %}
+<li class="step{% if step.bad %} step--bad{% endif %}" data-f="step"><span class="step-subject">{{ step.subject }}</span> <span class="step-text">{{ step.text }}</span>{% if !step.raw.is_empty() %} <small class="step-raw">{{ step.raw }}</small>{% endif %}</li>{% endfor %}
 </ul>
 {%- endif %}
 {%- endmacro -%}

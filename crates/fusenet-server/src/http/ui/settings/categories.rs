@@ -19,7 +19,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
-use fusenet_config::{Category, Pp, Priority};
+use fusenet_config::{App, Category, Pp, Priority};
 use fusenet_newznab::category_name;
 
 use super::form::{
@@ -349,6 +349,8 @@ pub struct Card {
     /// The name of the default category, which the form sends as it is.
     pub fixed_name: String,
     pub can_delete: bool,
+    /// What Delete asks first.
+    pub delete_question: String,
     pub fields: Vec<Field>,
     pub errors: Vec<String>,
     /// Where this category's finished jobs go, as a full path. Empty for a category not made yet.
@@ -560,6 +562,7 @@ fn card(
         is_new: target == Target::New && !fixed,
         fixed_name,
         can_delete: matches!(target, Target::Index(_)) && was != DEFAULT,
+        delete_question: delete_question(was, &visit.snap.settings.apps),
         fields,
         errors: errors.general.clone(),
         lands_in,
@@ -569,6 +572,27 @@ fn card(
         changed: errors.changed,
         open: false,
         facts: Vec::new(),
+    }
+}
+
+/// What Delete asks: whether to delete the category `name`, and, when apps send their downloads
+/// to it, where those would land.
+fn delete_question(name: &str, apps: &[App]) -> String {
+    let users: Vec<&str> = apps
+        .iter()
+        .filter(|app| app.category.eq_ignore_ascii_case(name))
+        .map(|app| app.name.as_str())
+        .collect();
+    let asked = format!("Delete the category {name}?");
+    match users.as_slice() {
+        [] => format!("{asked} Jobs already in the queue keep its name."),
+        [app] => format!(
+            "{asked} {app} sends its downloads to {name}; they would land in Default, where {app} does not look."
+        ),
+        [first @ .., last] => format!(
+            "{asked} {} and {last} send their downloads to {name}; they would land in Default, where they do not look.",
+            first.join(", ")
+        ),
     }
 }
 
@@ -911,6 +935,24 @@ async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_asks_with_the_apps_that_send_their_downloads_to_the_category() {
+        let apps = fusenet_config::Settings::parse(
+            "[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://s:1\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"tv\"\n\
+             [[app]]\nname = \"4k\"\nkind = \"sonarr\"\nurl = \"http://s:2\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"TV\"\n",
+        )
+        .unwrap()
+        .apps;
+        assert_eq!(
+            delete_question("tv", &apps),
+            "Delete the category tv? Sonarr and 4k send their downloads to tv; they would land in Default, where they do not look."
+        );
+        assert_eq!(
+            delete_question("movies", &apps),
+            "Delete the category movies? Jobs already in the queue keep its name."
+        );
+    }
 
     fn category(text: &str) -> Category {
         fusenet_config::Settings::parse(text)

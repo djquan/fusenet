@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use fusenet_config::{App, AppKind, HttpUrl, SyncMode};
+use fusenet_config::{App, AppKind, Category, HttpUrl, SyncMode};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
@@ -107,6 +107,9 @@ impl Runs {
             Task::Sync => {
                 if report.is_ok() {
                     self.last_good_sync = Some(report.at);
+                    if self.test.as_ref().is_some_and(|test| !test.is_ok()) {
+                        self.test = None;
+                    }
                 }
                 self.sync = Some(report);
             }
@@ -134,6 +137,22 @@ impl Runs {
         }
         self.sync.as_ref().and_then(failed)
     }
+}
+
+/// What is wrong when fusenet has no category by the name `app` sends its downloads to: they land
+/// in Default, where the app does not look for them.
+pub fn missing_category(app: &App, categories: &[Category]) -> Option<String> {
+    let name = &app.category;
+    (name != "*"
+        && !categories
+            .iter()
+            .any(|category| category.name.eq_ignore_ascii_case(name)))
+    .then(|| {
+        format!(
+            "{} sends its downloads to the category {name}, which fusenet does not have. Add it in Categories.",
+            app.name
+        )
+    })
 }
 
 /// The last report of an app and what it was made from.
@@ -208,12 +227,26 @@ impl AppSync {
         self.reports().get(app).map(|kept| kept.runs.clone())
     }
 
-    /// The apps that are not in step, each with why: what the System page says needs attention.
+    /// The apps that need attention, each with a sentence that says why: what the System page
+    /// lists. An app is in it when its last sync failed, or when fusenet has no category by the
+    /// name its downloads are sent to.
     pub fn trouble(&self) -> Vec<(String, String)> {
-        self.reports()
+        let snap = self.inner.live.snapshot();
+        let mut trouble: Vec<(String, String)> = self
+            .reports()
             .iter()
-            .filter_map(|(name, kept)| Some((name.clone(), kept.runs.trouble()?)))
-            .collect()
+            .filter_map(|(name, kept)| {
+                let why = kept.runs.trouble()?;
+                Some((name.clone(), format!("{name} cannot sync. {why}")))
+            })
+            .collect();
+        trouble.extend(snap.settings.apps.iter().filter_map(|app| {
+            Some((
+                app.name.clone(),
+                missing_category(app, &snap.settings.categories)?,
+            ))
+        }));
+        trouble
     }
 
     fn reports(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Kept>> {
@@ -455,18 +488,8 @@ impl Run<'_> {
 
     /// The category the app's downloads go in, made when fusenet has none by that name.
     async fn ensure_category(&self) -> Option<Effect> {
-        let name = &self.app.category;
-        if name == "*"
-            || self
-                .snap
-                .settings
-                .categories
-                .iter()
-                .any(|category| category.name.eq_ignore_ascii_case(name))
-        {
-            return None;
-        }
-        let (name, newznab) = (name.clone(), self.facts.default_newznab);
+        missing_category(&self.app, &self.snap.settings.categories)?;
+        let (name, newznab) = (self.app.category.clone(), self.facts.default_newznab);
         Some(
             match self
                 .sync

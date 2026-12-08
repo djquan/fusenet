@@ -23,7 +23,7 @@ use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteE
 
 use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
 use super::{Done, Frame, Who, done_at};
-use crate::apps::{Outcome, Report, Runs, Task};
+use crate::apps::{Effect, Outcome, Report, Runs, Task, missing_category};
 use crate::config_edit::{put, tables};
 use crate::domain::CategoryName;
 use crate::domain::Timestamp;
@@ -358,6 +358,8 @@ fn refuse_source(source: Option<&SecretSource>, change: &KeyChange) -> Result<()
 pub struct Step {
     pub subject: String,
     pub text: String,
+    /// What the app said, when `text` puts it in fusenet's words. Empty otherwise.
+    pub raw: String,
     pub bad: bool,
 }
 
@@ -513,6 +515,30 @@ fn blank_standing(chip: &'static str, label: &str, say: Option<&str>) -> Standin
     }
 }
 
+/// What the app said when it refused, in fusenet's words when fusenet knows the refusal: Sonarr,
+/// Radarr and Lidarr refuse a download client whose category (`TvCategory`, `MovieCategory`,
+/// `MusicCategory`) fusenet does not have.
+fn told(effect: &Effect, app: &App) -> (String, String) {
+    let Effect::Failed(said) = effect else {
+        return (effect.describe(), String::new());
+    };
+    let missing = said.split("; ").any(|part| {
+        part.split_once(": ").is_some_and(|(field, message)| {
+            field.ends_with("Category") && message == "Category does not exist"
+        })
+    });
+    if missing {
+        let text = format!(
+            "{}'s download client asks for the category {}, which fusenet does not have. Add it in Categories.",
+            facts(app.kind).app_name,
+            app.category
+        );
+        (text, said.clone())
+    } else {
+        (effect.describe(), String::new())
+    }
+}
+
 fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
     let Some(app) = app else {
         return blank_standing("off", "", None);
@@ -572,10 +598,14 @@ fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
             .lines
             .iter()
             .filter(|line| prefix.is_empty() || line.effect.is_failure())
-            .map(|line| Step {
-                subject: format!("{prefix}{}", line.subject),
-                text: line.effect.describe(),
-                bad: line.effect.is_failure(),
+            .map(|line| {
+                let (text, raw) = told(&line.effect, app);
+                Step {
+                    subject: format!("{prefix}{}", line.subject),
+                    text,
+                    raw,
+                    bad: line.effect.is_failure(),
+                }
             })
             .collect()
     };
@@ -737,7 +767,24 @@ fn card(
     fields.push(category);
     fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
-    let standing = standing(app, runs);
+    let mut standing = standing(app, runs);
+    if let Some(why) =
+        app.and_then(|app| missing_category(app, &visit.snap.settings.categories))
+    {
+        standing.chip = "bad";
+        "Needs attention".clone_into(&mut standing.label);
+        standing.says.insert(
+            0,
+            Say {
+                kind: "category",
+                bad: true,
+                lead: why,
+                at: None,
+                text: String::new(),
+                then: None,
+            },
+        );
+    }
     let title = match app {
         Some(app) => app.name.clone(),
         None => "Connect an app".to_owned(),
@@ -1098,7 +1145,7 @@ mod tests {
     use fusenet_config::Settings;
 
     use super::*;
-    use crate::apps::{Effect, Line};
+    use crate::apps::Line;
 
     fn values() -> Values {
         Values {
@@ -1292,6 +1339,7 @@ mod tests {
             step.text,
             "Sonarr's download client asks for the category tv, which fusenet does not have. Add it in Categories."
         );
+        assert_eq!(step.raw, "TvCategory: Category does not exist");
     }
 
     #[test]
