@@ -9,9 +9,10 @@ use crate::support;
 
 use std::time::{Duration, Instant};
 
+use crate::serve_orphans::{dirs, orphan, orphan_of, stack as orphan_stack};
 use support::serve::{Req, Resp};
 use support::stack::Stack;
-use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, stack};
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password, stack};
 
 async fn system(stack: &Stack, visit: &Visit) -> String {
     let response = stack.serve.send(&visit.get("/system/status")).await;
@@ -315,4 +316,260 @@ async fn a_file_changed_outside_is_found_on_the_system_page_and_reload_takes_it_
     let reloaded = post(&stack, &visit, "/system/reload").await;
     assert_eq!(reloaded.status, 303);
     assert!(!system(&stack, &visit).await.contains("Reload config"));
+}
+
+/// A stack whose news server holds each job half way, so that a job paused and deleted with its
+/// files kept leaves a real orphan, with a password and a visit to the Orphans page.
+async fn orphans_stack(name: &str, files: usize) -> (Stack, Visit) {
+    let stack = orphan_stack(name, files).await;
+    set_password(&stack);
+    let visit = Visit::another(&stack, "/system/orphans").await;
+    (stack, visit)
+}
+
+async fn orphans_page(stack: &Stack, visit: &Visit) -> String {
+    let response = stack.serve.send(&visit.get("/system/orphans")).await;
+    assert_eq!(response.status, 200);
+    response.text()
+}
+
+/// The page's markup with the places a path may break taken out, so a path can be looked for.
+fn unbroken(html: &str) -> String {
+    html.replace("<wbr>", "")
+}
+
+async fn until_running(stack: &Stack, id: &str) {
+    stack
+        .until(id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+}
+
+/// What a button of the Orphans page sends through htmx.
+async fn press(stack: &Stack, visit: &Visit, path: &str) -> Resp {
+    stack.serve.send(&visit.htmx(stack, path).form(&[])).await
+}
+
+fn notice_of(response: &Resp) -> (String, String) {
+    let header = response.header("hx-trigger").unwrap_or_default();
+    let json = support::json::Json::parse(header);
+    let notice = json.get("notice");
+    (
+        notice.get("kind").str().to_owned(),
+        notice.get("text").str().to_owned(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_orphans_page_lists_the_folder_no_job_owns_and_not_the_one_a_job_is_using() {
+    let (stack, visit) = orphans_stack("ui-orphans-list", 2).await;
+    let html = orphans_page(&stack, &visit).await;
+    assert!(
+        html.contains("href=\"/system/orphans\" aria-current=\"page\""),
+        "its tab is the current one"
+    );
+    assert!(!html.contains("not built yet"));
+    assert!(
+        section(&html, "orphans").contains("No leftover folders"),
+        "{}",
+        section(&html, "orphans")
+    );
+
+    let left = orphan(&stack, "Left.Behind", 0).await;
+    let running = stack.add_nzb("Still.Here", &stack.nzb_of(1), "").await;
+    until_running(&stack, &running).await;
+    assert_eq!(dirs(&stack).len(), 2, "one orphan and one job's folder");
+
+    let html = orphans_page(&stack, &visit).await;
+    let list = section(&html, "orphans");
+    let text = unbroken(list);
+    let folder = stack.work.join(&left).display().to_string();
+    assert!(text.contains(&folder), "its folder: {text}");
+    assert_eq!(list.matches("<li class=\"item").count(), 1, "{list}");
+    assert!(list.contains("a.bin"), "named by its NZB: {list}");
+    assert!(list.contains("<dt>Size</dt>"), "{list}");
+    assert!(list.contains("<dt>Last written</dt>"), "{list}");
+    assert!(
+        list.contains("data-ts="),
+        "a time the page writes in local time: {list}"
+    );
+    assert!(
+        list.contains("hx-confirm=\"Delete a.bin?"),
+        "the dialog names the item: {list}"
+    );
+    assert!(
+        text.contains(&format!("{folder} and the")),
+        "and the folder it removes: {text}"
+    );
+    assert!(
+        !list.contains("Delete all"),
+        "one folder needs no Delete all: {list}"
+    );
+    let other = dirs(&stack).into_iter().find(|name| *name != left).unwrap();
+    assert!(
+        !text.contains(&other),
+        "the folder of the job that runs is not listed: {text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_removes_one_orphan_and_says_so_and_a_folder_a_job_owns_is_refused() {
+    let (stack, visit) = orphans_stack("ui-orphans-delete", 2).await;
+    let left = orphan(&stack, "Left.Behind", 0).await;
+    let running = stack.add_nzb("Still.Here", &stack.nzb_of(1), "").await;
+    until_running(&stack, &running).await;
+    let owned = dirs(&stack).into_iter().find(|name| *name != left).unwrap();
+
+    let refused = press(&stack, &visit, &format!("/system/orphans/{owned}/delete")).await;
+    assert_eq!(refused.status, 200, "{}", refused.text());
+    let (kind, text) = notice_of(&refused);
+    assert_eq!(kind, "error", "{text}");
+    assert!(text.contains("belongs to a job"), "{text}");
+    assert!(
+        dirs(&stack).contains(&owned),
+        "a job's folder is never deleted"
+    );
+
+    let gone = press(&stack, &visit, &format!("/system/orphans/{left}/delete")).await;
+    assert_eq!(gone.status, 200, "{}", gone.text());
+    let (kind, text) = notice_of(&gone);
+    assert_eq!(kind, "ok", "{text}");
+    assert!(text.contains("Deleted a.bin"), "{text}");
+    assert!(!dirs(&stack).contains(&left), "the orphan's folder is gone");
+    assert!(dirs(&stack).contains(&owned));
+    let list = gone.text();
+    assert!(
+        list.contains("id=\"orphans\"") && list.contains("No leftover folders"),
+        "the answer is the list, with nothing left: {list}"
+    );
+    assert!(!list.contains("<nav"), "a piece of the page, not the page");
+
+    let again = press(&stack, &visit, &format!("/system/orphans/{left}/delete")).await;
+    assert_eq!(
+        notice_of(&again).0,
+        "error",
+        "an orphan that is gone is said"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_form_deletes_too_and_goes_back_to_the_page() {
+    let (stack, visit) = orphans_stack("ui-orphans-plain", 1).await;
+    let left = orphan(&stack, "Left.Behind", 0).await;
+    let answer = stack
+        .serve
+        .send(
+            &Req::post(&format!("/system/orphans/{left}/delete"))
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[("csrf", &visit.token)]),
+        )
+        .await;
+    assert_eq!(answer.status, 303);
+    assert!(
+        answer
+            .header("location")
+            .unwrap()
+            .ends_with("/system/orphans")
+    );
+    assert!(!dirs(&stack).contains(&left));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_all_removes_every_orphan_and_no_folder_of_a_job() {
+    let (stack, visit) = orphans_stack("ui-orphans-all", 3).await;
+    let first = orphan(&stack, "First.Left", 0).await;
+    let second = orphan(&stack, "Second.Left", 1).await;
+    let running = stack.add_nzb("Still.Here", &stack.nzb_of(2), "").await;
+    until_running(&stack, &running).await;
+    let owned = dirs(&stack)
+        .into_iter()
+        .find(|name| *name != first && *name != second)
+        .unwrap();
+
+    let html = orphans_page(&stack, &visit).await;
+    let list = section(&html, "orphans");
+    assert_eq!(list.matches("<li class=\"item").count(), 2, "{list}");
+    assert!(
+        list.contains("hx-confirm=\"Delete all 2 leftover folders?"),
+        "the count is in the question: {list}"
+    );
+
+    let answer = press(&stack, &visit, "/system/orphans/delete-all").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let (kind, text) = notice_of(&answer);
+    assert_eq!((kind.as_str(), text.as_str()), ("ok", "Deleted 2 folders."));
+    let left = dirs(&stack);
+    assert!(
+        !left.contains(&first) && !left.contains(&second),
+        "{left:?}"
+    );
+    assert!(left.contains(&owned), "the job's folder stays: {left:?}");
+    assert!(answer.text().contains("No leftover folders"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_post_without_the_token_or_from_another_site_deletes_nothing() {
+    let (stack, visit) = orphans_stack("ui-orphans-gate", 1).await;
+    let left = orphan(&stack, "Left.Behind", 0).await;
+    let origin = format!("http://{}", stack.serve.addr);
+    for path in [
+        format!("/system/orphans/{left}/delete"),
+        "/system/orphans/delete-all".to_owned(),
+    ] {
+        let no_token = Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", &origin)
+            .form(&[]);
+        assert_eq!(stack.serve.send(&no_token).await.status, 403, "{path}");
+        let elsewhere = Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", "http://evil.example")
+            .form(&[("csrf", &visit.token)]);
+        assert_eq!(stack.serve.send(&elsewhere).await.status, 403, "{path}");
+        let signed_out = Req::post(&path)
+            .header("Origin", &origin)
+            .form(&[("csrf", &visit.token)]);
+        assert_ne!(stack.serve.send(&signed_out).await.status, 200, "{path}");
+    }
+    assert!(dirs(&stack).contains(&left), "nothing was deleted");
+    for path in [
+        "/system/orphans/not-an-id/delete",
+        "/system/orphans/..%2f..%2fetc/delete",
+        "/system/orphans/delete",
+    ] {
+        assert_eq!(press(&stack, &visit, path).await.status, 404, "{path}");
+    }
+    assert!(dirs(&stack).contains(&left));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_name_of_an_orphan_comes_from_its_nzb_and_is_text() {
+    let (stack, visit) = orphans_stack("ui-orphans-hostile", 1).await;
+    let title = HOSTILE.replace('<', "&lt;").replace('>', "&gt;");
+    let nzb = String::from_utf8(stack.nzb_of(0)).unwrap().replace(
+        "<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n",
+        &format!(
+            "<nzb xmlns=\"http://www.newzbin.com/DTD/2003/nzb\">\n<head><meta type=\"title\">{title}</meta></head>\n"
+        ),
+    );
+    orphan_of(&stack, "Titled", nzb.as_bytes()).await;
+    let html = orphans_page(&stack, &visit).await;
+    assert!(!html.contains("<img"), "a name is text");
+    assert!(
+        section(&html, "orphans").contains(HOSTILE_ESCAPED),
+        "{}",
+        section(&html, "orphans")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_news_server_the_page_says_it_cannot_tell() {
+    let stack = stack("ui-orphans-no-engine", true, "").await;
+    let visit = Visit::another(&stack, "/system/orphans").await;
+    let html = orphans_page(&stack, &visit).await;
+    let list = section(&html, "orphans");
+    assert!(list.contains("not running"), "{list}");
+    assert!(list.contains("href=\"/settings/servers\""), "{list}");
 }
