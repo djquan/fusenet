@@ -185,7 +185,7 @@ async fn a_file_that_is_still_being_written_is_not_taken_early() {
     );
     support::eventually("the whole file is added", || !jobs(&stack).is_empty()).await;
     assert_eq!(jobs(&stack).len(), 1);
-    assert_eq!(names(&watch), ["added"]);
+    support::eventually("the file is moved", || names(&watch) == ["added"]).await;
     let id = jobs(&stack)[0].0.clone();
     stack.completed(&id).await;
     assert!(stack.warnings().is_empty());
@@ -289,6 +289,6 @@ async fn a_file_that_is_no_nzb_stays_with_a_warning_and_is_taken_when_it_becomes
     // Changed into an NZB, it is taken after two quiet polls.
     std::fs::write(&path, nzb(&stack)).unwrap();
     support::eventually("the file is added", || !jobs(&stack).is_empty()).await;
-    assert_eq!(names(&watch), ["added"]);
+    support::eventually("the file is moved", || names(&watch) == ["added"]).await;
     assert_eq!(jobs(&stack)[0].1, "Not.Yet");
 }
