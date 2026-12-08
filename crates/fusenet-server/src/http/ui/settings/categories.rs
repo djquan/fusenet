@@ -343,15 +343,16 @@ fn priorities(is_default: bool) -> Vec<(&'static str, &'static str)> {
 }
 
 fn card(
-    base: &str,
+    visit: &Visit,
     target: Target,
     was: &str,
     values: &Values,
     errors: &Errors,
     fixed: bool,
     lands_in: String,
-    default_pp: Pp,
 ) -> Card {
+    let base = &visit.base;
+    let default_pp = visit.snap.settings.downloads.default_pp;
     let is_default = fixed || was == DEFAULT;
     let (prefix, anchor, path) = match target {
         Target::Index(i) => (format!("c{i}"), format!("category-{i}"), i.to_string()),
@@ -450,8 +451,6 @@ async fn view(
 ) -> Response<Body> {
     let frame = Frame::of(visit, "categories").await;
     let categories = &visit.snap.settings.categories;
-    let base = &visit.base;
-    let default_pp = visit.snap.settings.downloads.default_pp;
     let mut cards = Vec::new();
     let default_at = categories.iter().position(|c| c.name == DEFAULT);
     if default_at.is_none() {
@@ -465,14 +464,13 @@ async fn view(
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
         let lands_in = output_dir(&visit.snap.dirs.complete, None);
         cards.push(card(
-            base,
+            visit,
             Target::New,
             DEFAULT,
             values,
             errors,
             true,
             lands_in.display().to_string(),
-            default_pp,
         ));
     }
     for (index, category) in categories.iter().enumerate() {
@@ -480,7 +478,7 @@ async fn view(
         let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
         cards.push(card(
-            base,
+            visit,
             Target::Index(index),
             &category.name,
             values,
@@ -489,7 +487,6 @@ async fn view(
             output_dir(&visit.snap.dirs.complete, Some(category))
                 .display()
                 .to_string(),
-            default_pp,
         ));
     }
     // The default category goes first, whether the file has it or not.
@@ -502,16 +499,7 @@ async fn view(
         .as_ref()
         .filter(|e| e.target == Target::New && e.values.name != DEFAULT);
     let (values, errors) = new_edit.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let new = card(
-        base,
-        Target::New,
-        "",
-        values,
-        errors,
-        false,
-        String::new(),
-        default_pp,
-    );
+    let new = card(visit, Target::New, "", values, errors, false, String::new());
     reply::html(
         status,
         render(&Page {
