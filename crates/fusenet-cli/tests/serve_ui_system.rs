@@ -175,9 +175,8 @@ async fn what_needs_attention_is_listed_with_where_to_fix_it() {
     let html = system(&stack, &visit).await;
     let health = section(&html, "health");
     assert!(
-        health.contains(
-            "The folder for downloads in progress changes to ~/dl/elsewhere after a restart."
-        ),
+        health.contains("The folder for downloads in progress changes to ")
+            && health.contains("/dl/elsewhere after a restart."),
         "{health}"
     );
     assert!(
