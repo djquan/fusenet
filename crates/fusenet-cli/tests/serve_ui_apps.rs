@@ -740,7 +740,7 @@ async fn each_app_is_a_row_with_its_form_shut_and_the_connect_form_opens_only_fo
 async fn a_sync_that_failed_does_not_say_synced_and_the_last_test_is_a_line_of_its_own() {
     let dead = nobody();
     let tables = format!(
-        "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n"
+        "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
     );
     let (stack, visit) = with_config("apps-words", &tables, &[]).await;
     let sync = post(

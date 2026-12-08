@@ -1965,6 +1965,7 @@ textarea:focus-visible {
     grid-template-areas:
       "id actions"
       "facts facts"
+      "steps steps"
       "edit edit";
   }
 
@@ -2343,4 +2344,51 @@ input:disabled {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-bottom: 1rem;
+}
+
+.item-says {
+  min-width: 0;
+}
+
+.item-says .standing {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.item-says .standing + .standing {
+  margin-top: 0.15rem;
+}
+
+.standing--bad {
+  color: var(--red);
+}
+
+.item > .steps {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.item-edit-box > .app-actions {
+  align-items: center;
+  margin: 0.75rem 0 0;
+}
+
+.kind-hint {
+  display: none;
+}
+
+form:has(select[name="kind"] option[value="sonarr"]:checked) .kind-hint[data-kind="sonarr"],
+form:has(select[name="kind"] option[value="radarr"]:checked) .kind-hint[data-kind="radarr"],
+form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kind="lidarr"] {
+  display: block;
+}
+
+@media (max-width: 47.5rem) {
+  .item > .item-says {
+    grid-area: facts;
+  }
+
+  .item > .steps {
+    grid-area: steps;
+  }
 }

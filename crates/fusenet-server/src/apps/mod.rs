@@ -72,10 +72,75 @@ enum Why {
     Changed,
 }
 
+/// The last report of each task run against an app, which the Apps page tells in a line each.
+#[derive(Debug, Clone)]
+pub struct Runs {
+    /// The last sync.
+    pub sync: Option<Report>,
+    /// The last run of the app's own tests.
+    pub test: Option<Report>,
+    /// The last attempt to disconnect, which stays only while it has not worked: a disconnect that
+    /// works takes the app away.
+    pub disconnect: Option<Report>,
+    /// When a sync last did everything it was for.
+    pub last_good_sync: Option<Timestamp>,
+    /// What ran last.
+    pub latest: Task,
+}
+
+impl Runs {
+    pub(crate) fn first(report: Report) -> Self {
+        let mut runs = Self {
+            sync: None,
+            test: None,
+            disconnect: None,
+            last_good_sync: None,
+            latest: report.task,
+        };
+        runs.record(report);
+        runs
+    }
+
+    pub(crate) fn record(&mut self, report: Report) {
+        self.latest = report.task;
+        match report.task {
+            Task::Sync => {
+                if report.is_ok() {
+                    self.last_good_sync = Some(report.at);
+                }
+                self.sync = Some(report);
+            }
+            Task::Test => self.test = Some(report),
+            Task::Disconnect => self.disconnect = Some(report),
+        }
+    }
+
+    /// Why the app is not in step, when it is not: the failed sync, or a disconnect that did not
+    /// work.
+    pub fn trouble(&self) -> Option<String> {
+        let failed = |report: &Report| -> Option<String> {
+            match &report.outcome {
+                Outcome::Failed(why) => Some(why.clone()),
+                Outcome::Done if !report.is_ok() => {
+                    Some("Some of what fusenet keeps in the app could not be set.".to_owned())
+                }
+                _ => None,
+            }
+        };
+        if self.latest == Task::Disconnect
+            && let Some(why) = self.disconnect.as_ref().and_then(failed)
+        {
+            return Some(why);
+        }
+        self.sync.as_ref().and_then(failed)
+    }
+}
+
 /// The last report of an app and what it was made from.
 #[derive(Debug, Clone)]
 struct Kept {
     report: Report,
+    runs: Runs,
     inputs: [u8; 32],
 }
 
@@ -138,9 +203,17 @@ impl AppSync {
         })
     }
 
-    /// The report of the last run against `app`, if there was one since the server started.
-    pub fn report(&self, app: &str) -> Option<Report> {
-        self.reports().get(app).map(|kept| kept.report.clone())
+    /// What the runs against `app` since the server started did, if there were any.
+    pub fn runs(&self, app: &str) -> Option<Runs> {
+        self.reports().get(app).map(|kept| kept.runs.clone())
+    }
+
+    /// The apps that are not in step, each with why: what the System page says needs attention.
+    pub fn trouble(&self) -> Vec<(String, String)> {
+        self.reports()
+            .iter()
+            .filter_map(|(name, kept)| Some((name.clone(), kept.runs.trouble()?)))
+            .collect()
     }
 
     fn reports(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Kept>> {
@@ -166,13 +239,25 @@ impl AppSync {
         let app = snap.settings.apps.iter().find(|app| app.name == name)?;
         let report = self.run_one(&snap, app, task).await;
         let inputs = snap.app_inputs.get(name).copied().unwrap_or_default();
-        self.reports().insert(
-            name.to_owned(),
-            Kept {
-                report: report.clone(),
-                inputs,
-            },
-        );
+        let mut reports = self.reports();
+        match reports.get_mut(name) {
+            Some(kept) => {
+                kept.runs.record(report.clone());
+                kept.report = report.clone();
+                kept.inputs = inputs;
+            }
+            None => {
+                reports.insert(
+                    name.to_owned(),
+                    Kept {
+                        runs: Runs::first(report.clone()),
+                        report: report.clone(),
+                        inputs,
+                    },
+                );
+            }
+        }
+        drop(reports);
         Some(report)
     }
 

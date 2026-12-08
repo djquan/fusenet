@@ -44,6 +44,7 @@
 {%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>
 {%- else if !f.hint.is_empty() %}<span class="hint" id="{{ f.id }}-note">{{ f.hint }}</span>
 {%- endif %}
+{%- for h in f.by_kind %}<span class="hint kind-hint" data-kind="{{ h.kind }}">{{ h.text }}</span>{% endfor %}
 </div>
 {%- endmacro -%}
 
@@ -116,47 +117,50 @@
 </li>
 {%- endmacro -%}
 
-{#- An app's card: what the last run did, the form that edits it, and its buttons. The form that
-    connects a new one is the same macro with no standing. -#}
-{%- macro app_card(card, csrf, reload_action) -%}
-<section class="panel" id="{{ card.anchor }}">
-<header class="panel-head">
-<h3>{{ card.title }}</h3>
-{%- if !card.is_new %}
-<span class="chip">{{ card.kind }}</span>
-<span class="chip chip--{{ card.standing.chip }}" data-f="status">{{ card.standing.label }}</span>
-{%- endif %}
-</header>
-{%- for message in card.errors %}
-<p class="alert" role="alert">{{ message }}</p>
-{%- endfor %}
-{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
-{%- if !card.is_new %}
-{%- if !card.standing.when.is_empty() %}
-<p class="standing"><span data-f="when">{{ card.standing.when }}</span> <time datetime="{{ card.standing.iso }}" data-ts="{{ card.standing.secs }}">{{ card.standing.iso }}</time>{% if !card.standing.text.is_empty() %}. <span data-f="why">{{ card.standing.text }}</span>{% endif %}</p>
-{%- else if !card.standing.text.is_empty() %}
-<p class="standing" data-f="why">{{ card.standing.text }}</p>
-{%- endif %}
+{#- What a run did to each entry of an app, one line each. -#}
+{%- macro steps(card) -%}
 {%- if !card.standing.steps.is_empty() %}
 <ul class="steps">{% for step in card.standing.steps %}
 <li class="step{% if step.bad %} step--bad{% endif %}" data-f="step"><span class="step-subject">{{ step.subject }}</span> <span class="step-text">{{ step.text }}</span></li>{% endfor %}
 </ul>
 {%- endif %}
-{%- endif %}
+{%- endmacro -%}
+
+{#- An app's form, which is behind its row's Edit and behind the button that connects one. -#}
+{%- macro app_form(card, csrf, reload_action) -%}
+{%- for message in card.errors %}
+<p class="alert" role="alert">{{ message }}</p>
+{%- endfor %}
+{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 <div class="fields fields--wide">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
-<p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Connect{% else %}Save{% endif %}</button></p>
+<p class="actions"><button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Connecting…"{% else %} data-busy="Saving…"{% endif %}>{% if card.is_new %}Connect{% else %}Save{% endif %}</button></p>
 </form>
-{%- if !card.is_new %}
+{%- endmacro -%}
+
+{#- An app's row: its name, where it is, how it stands and what it last did, with its form behind
+    Edit. Disconnect is in the form, because it removes what fusenet added to the app. -#}
+{%- macro app_item(card, csrf, reload_action) -%}
+<li class="item{% if card.off %} item--off{% endif %}" id="{{ card.anchor }}">
+<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span>{% if !card.kind_chip.is_empty() %}<span class="chip">{{ card.kind_chip }}</span>{% endif %}<span class="chip chip--{{ card.standing.chip }}" data-f="status">{{ card.standing.label }}</span></div>
+<span class="item-sub">{{ card.address }}</span></div>
+<div class="item-says">{% for say in card.standing.says %}<p class="standing{% if say.bad %} standing--bad{% endif %}" data-f="{{ say.kind }}">{{ say.lead }}{% if let Some(at) = say.at %} <time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time>{% endif %}{{ say.text }}{% if let Some(then) = say.then %} {{ then.0 }} <time datetime="{{ then.1.iso }}" data-ts="{{ then.1.secs }}">{{ then.1.iso }}</time>.{% endif %}</p>{% endfor %}</div>
+<div class="item-actions">
+<form class="inline" method="post" action="{{ card.sync }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="sync" data-busy="Syncing…">Sync now</button></form>
+<form class="inline" method="post" action="{{ card.test }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="test" data-busy="Testing…">Test</button></form>
+</div>
+{% call steps(card) %}{% endcall %}
+<details class="item-edit-box"{% if card.open %} open{% endif %}>
+<summary class="btn btn--quiet">Edit<span class="sr-only"> {{ card.title }}</span></summary>
+{% call app_form(card, csrf, reload_action) %}{% endcall %}
 <div class="actions app-actions">
-<form class="inline" method="post" action="{{ card.sync }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="sync">Sync now</button></form>
-<form class="inline" method="post" action="{{ card.test }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="test">Test</button></form>
-<form class="inline" method="post" action="{{ card.disconnect }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="disconnect" hx-post="{{ card.disconnect }}" hx-confirm="Disconnect {{ card.title }}? fusenet removes its indexers and its download client from the app, and takes the app out of this list. What you added to the app yourself stays.">Disconnect</button></form>
+<form class="inline" method="post" action="{{ card.disconnect }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="disconnect" data-busy="Disconnecting…" hx-post="{{ card.disconnect }}" hx-confirm="Disconnect {{ card.title }}? fusenet removes its indexers and its download client from the app, and takes the app out of this list. What you added to the app yourself stays.">Disconnect</button></form>
 {%- if card.can_forget %}
 <form class="inline" method="post" action="{{ card.forget }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="forget" hx-post="{{ card.forget }}" hx-confirm="Take {{ card.title }} out of fusenet without asking the app? What fusenet made in it stays there.">Remove from fusenet only</button></form>
+<span class="hint">Use it when the app is gone for good: what fusenet added to it stays there.</span>
 {%- endif %}
 </div>
-{%- endif %}
-</section>
+</details>
+</li>
 {%- endmacro -%}

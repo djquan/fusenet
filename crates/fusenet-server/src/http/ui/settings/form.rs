@@ -40,6 +40,16 @@ pub struct Field {
     pub error: String,
     pub placeholder: String,
     pub disabled: bool,
+    /// Hints that depend on what another select of the form is set to, each with the value it is
+    /// for. The page shows the one the select holds and no script runs.
+    pub by_kind: Vec<KindHint>,
+}
+
+/// A hint for one choice of a select, which the stylesheet shows while that choice is made.
+#[derive(Debug, Clone)]
+pub struct KindHint {
+    pub kind: &'static str,
+    pub text: String,
 }
 
 impl Field {
@@ -56,6 +66,7 @@ impl Field {
             error: String::new(),
             placeholder: String::new(),
             disabled: false,
+            by_kind: Vec::new(),
         }
     }
 
@@ -117,6 +128,15 @@ impl Field {
     #[must_use]
     pub fn hint(mut self, hint: &str) -> Self {
         self.hint = hint.to_owned();
+        self
+    }
+
+    #[must_use]
+    pub fn by_kind(mut self, hints: Vec<(&'static str, String)>) -> Self {
+        self.by_kind = hints
+            .into_iter()
+            .map(|(kind, text)| KindHint { kind, text })
+            .collect();
         self
     }
 

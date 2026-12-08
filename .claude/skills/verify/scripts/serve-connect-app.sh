@@ -244,16 +244,19 @@ expect "the login page loads" b_goto "$WEB_URL/login"
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
 expect "the right password lands on the Queue page" b_wait "location.pathname === '/'" 15
 expect "the Apps page loads, with no app on it and the form to connect one" b_goto "$WEB_URL/settings/apps"
-expect "the form starts with the address of fusenet that this browser used" \
-  test "$(b_eval "document.querySelector('#anew-fusenet_url').value")" = "$WEB_URL"
+expect "the form leaves the address of fusenet empty for a visit by a loopback address" \
+  test "$(b_eval "document.querySelector('#anew-fusenet_url').value")" = ''
+expect "and the connect box is open, since no app is connected" \
+  test "$(b_eval "document.querySelector('#app-new').open")" = true
 expect "and has no key in it" test "$(b_eval "document.querySelector('#anew-api_key').value")" = ''
-expect "no app is listed yet" test "$(b_eval "document.querySelectorAll('#apps section').length")" = 0
+expect "no app is listed yet" test "$(b_eval "document.querySelectorAll('#apps .item').length")" = 0
 
 b_eval "
   document.querySelector('#anew-kind').value = 'sonarr';
   document.querySelector('#anew-url').value = '$URL_OF_sonarr';
   document.querySelector('#anew-api_key').value = '$KEY_OF_sonarr';
   document.querySelector('#anew-category').value = 'shows';
+  document.querySelector('#anew-fusenet_url').value = '$WEB_URL';
   true" > /dev/null
 b_eval "document.querySelector('#app-new form').requestSubmit(); true" > /dev/null
 expect "Connect lands on the Apps page with the app's card saying In step" \
@@ -562,7 +565,7 @@ done
 b_goto "$WEB_URL/settings/apps" > /dev/null
 b_click "#app-0 button[data-act=disconnect]" > /dev/null
 expect "Disconnect in the browser, after its confirmation, leaves the Apps page with no app" \
-  b_wait "location.pathname === '/settings/apps' && document.querySelectorAll('#apps section').length === 0" 90
+  b_wait "location.pathname === '/settings/apps' && document.querySelectorAll('#apps .item').length === 0" 90
 expect "Sonarr has none of fusenet's entries" \
   test "$(arr sonarr GET /indexer | jq '[.[] | select(.name | endswith("(fusenet)"))] | length')|$(arr sonarr GET /downloadclient | jq '[.[] | select(.name == "fusenet")] | length')" = '0|0'
 own_state > "$d/own-after-disconnect.json"
