@@ -524,4 +524,16 @@
     };
     setTimeout(look, 500);
   }
+
+  // The first-run page: the two passwords are checked against each other before anything is
+  // posted, so a typo costs no round trip.
+  const confirmField = document.getElementById('confirm');
+  const firstPassword = document.getElementById('password');
+  if (confirmField && firstPassword) {
+    const same = () => confirmField.setCustomValidity(
+      confirmField.value === firstPassword.value ? '' : 'The two passwords are not the same.',
+    );
+    confirmField.addEventListener('input', same);
+    firstPassword.addEventListener('input', same);
+  }
 })();

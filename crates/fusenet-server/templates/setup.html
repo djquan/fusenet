@@ -1,4 +1,12 @@
 {% extends "layout.html" %}
+{#- A field's marks when its submit was refused: the message is under it, and the first one has
+    the cursor. -#}
+{%- macro bad(errors, field) -%}
+{%- if !errors.of(field).is_empty() %} aria-invalid="true" aria-describedby="{{ field }}-note"{% if errors.first() == field %} autofocus{% endif %}{% endif -%}
+{%- endmacro -%}
+{%- macro note(errors, field, hint) -%}
+{%- if !errors.of(field).is_empty() %}<span class="field-error" id="{{ field }}-note">{{ errors.of(field) }}</span>{% else if !hint.is_empty() %}<span class="hint">{{ hint }}</span>{% endif -%}
+{%- endmacro -%}
 {% block title %}Set up - fusenet{% endblock %}
 {% block body_attrs %} data-base="{{ chrome.base }}"{% endblock %}
 {% block body %}
@@ -6,43 +14,55 @@
 <h1 class="gate-mark">fusenet</h1>
 <h2>Set up</h2>
 <p>Paste the setup token that fusenet printed when it started (in the terminal, or in <code>docker logs</code>), choose a password, and say where your news server is.</p>
-<form class="form" method="post" action="{{ action }}">
+{% for message in errors.page() %}<p class="alert" role="alert">{{ message }}</p>
+{% endfor %}<form class="form" method="post" action="{{ action }}">
 <fieldset class="group">
 <legend>Setup token</legend>
 <p class="field"><label for="setup_token">Token</label>
-<input id="setup_token" type="text" name="setup_token" value="" autocomplete="off" spellcheck="false" required></p>
+<input id="setup_token" type="text" name="setup_token" value="{{ form.setup_token }}" autocomplete="off" spellcheck="false" required{% call bad(errors, "setup_token") %}{% endcall %}>
+{% call note(errors, "setup_token", "") %}{% endcall %}</p>
 </fieldset>
 <fieldset class="group">
 <legend>Password</legend>
-<p class="field"><label for="password">Password</label>
-<input id="password" type="password" name="password" value="" autocomplete="new-password" minlength="{{ min_password }}" required>
-<span class="hint">At least {{ min_password }} characters.</span></p>
+<p class="field"><label for="password">Password for fusenet</label>
+<input id="password" type="password" name="password" value="" autocomplete="new-password" minlength="{{ min_password }}" required{% call bad(errors, "password") %}{% endcall %}>
+{% call note(errors, "password", password_hint) %}{% endcall %}</p>
 <p class="field"><label for="confirm">Password again</label>
-<input id="confirm" type="password" name="confirm" value="" autocomplete="new-password" required></p>
+<input id="confirm" type="password" name="confirm" value="" autocomplete="new-password" required{% call bad(errors, "confirm") %}{% endcall %}>
+{% call note(errors, "confirm", "") %}{% endcall %}</p>
 </fieldset>
 <fieldset class="group">
 <legend>News server</legend>
-<p class="hint">Optional now. Without one, downloads wait until you add it in the config file.</p>
+<p class="hint">Optional. You can add one later in Settings, Servers.</p>
 <p class="field"><label for="server_host">Host</label>
-<input id="server_host" type="text" name="server_host" value="{{ form.server_host }}" placeholder="news.example.com"></p>
+<input id="server_host" type="text" name="server_host" value="{{ form.server_host }}"{% call bad(errors, "server_host") %}{% endcall %}>
+{% call note(errors, "server_host", "") %}{% endcall %}</p>
 <p class="field"><label for="server_port">Port</label>
-<input id="server_port" type="text" name="server_port" value="{{ form.server_port }}" placeholder="563" inputmode="numeric"></p>
+<input id="server_port" type="text" name="server_port" value="{{ form.server_port }}" inputmode="numeric"{% call bad(errors, "server_port") %}{% endcall %}>
+{% call note(errors, "server_port", "Empty: 563 with TLS, 119 without") %}{% endcall %}</p>
 <p class="check"><label><input type="checkbox" name="server_tls" value="on"{% if form.server_tls %} checked{% endif %}> Use TLS</label></p>
 <p class="field"><label for="server_username">User name</label>
-<input id="server_username" type="text" name="server_username" value="{{ form.server_username }}" autocomplete="off"></p>
-<p class="field"><label for="server_password">Password</label>
-<input id="server_password" type="password" name="server_password" value="" autocomplete="off"></p>
+<input id="server_username" type="text" name="server_username" value="{{ form.server_username }}" autocomplete="off"{% call bad(errors, "server_username") %}{% endcall %}>
+{% call note(errors, "server_username", "") %}{% endcall %}</p>
+<p class="field"><label for="server_password">News server password</label>
+<input id="server_password" type="password" name="server_password" value="{{ form.server_password }}" autocomplete="off"{% call bad(errors, "server_password") %}{% endcall %}>
+{% call note(errors, "server_password", "") %}{% endcall %}</p>
+<p class="field"><label for="server_connections">Connections</label>
+<input id="server_connections" type="text" name="server_connections" value="{{ form.server_connections }}" inputmode="numeric"{% call bad(errors, "server_connections") %}{% endcall %}>
+{% call note(errors, "server_connections", "How many your provider allows; most allow 20 to 100.") %}{% endcall %}</p>
 </fieldset>
 <fieldset class="group">
 <legend>Folders</legend>
 <p class="field"><label for="work_dir">Downloads in progress</label>
-<input id="work_dir" type="text" name="work_dir" value="{{ form.work_dir }}" required></p>
+<input id="work_dir" type="text" name="work_dir" value="{{ form.work_dir }}" required{% call bad(errors, "work_dir") %}{% endcall %}>
+{% call note(errors, "work_dir", "") %}{% endcall %}</p>
 <p class="field"><label for="complete_dir">Finished downloads</label>
-<input id="complete_dir" type="text" name="complete_dir" value="{{ form.complete_dir }}" required></p>
+<input id="complete_dir" type="text" name="complete_dir" value="{{ form.complete_dir }}" required{% call bad(errors, "complete_dir") %}{% endcall %}>
+{% call note(errors, "complete_dir", "") %}{% endcall %}</p>
 </fieldset>
 <p class="actions"><button class="btn" type="submit" name="action" value="test" formnovalidate hx-post="{{ action }}" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this" data-busy="Testing…">Test connection</button> <button class="btn btn--primary" type="submit" name="action" value="save" data-busy="Saving…">Save and start</button></p>
 <p class="hint">Needs the setup token above.</p>
-<div id="setup-result" class="test-result" role="status" aria-live="polite">{% include "setup_result.html" %}{% if !errors.is_empty() || tested.is_some() %}<p class="alert alert--info">Type these again, because fusenet never sends a secret back to the browser: the setup token, the password (twice) and the news server's password.</p>{% endif %}</div>
+<div id="setup-result" class="test-result" role="status" aria-live="polite">{% if let Some(probe) = tested %}{% include "server_test.html" %}{% endif %}{% if errors.any() || tested.is_some() %}<p class="alert alert--info">Type the password for fusenet again, in both fields. fusenet never sends a password back to the browser.</p>{% endif %}</div>
 </form>
 </main>
 {% endblock %}

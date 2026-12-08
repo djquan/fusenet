@@ -52,15 +52,74 @@ pub fn login(chrome: &Chrome, action: &str, message: Option<&str>) -> String {
     })
 }
 
-/// What the setup form holds besides the password and the token, which are never sent back.
+/// What the setup form holds. The passwords are never sent back: the token is, once it has been
+/// checked, and the news server's password comes back as the mask while the server keeps it.
 #[derive(Debug, Clone, Default)]
 pub struct SetupForm {
+    pub setup_token: String,
     pub server_host: String,
     pub server_port: String,
     pub server_tls: bool,
     pub server_username: String,
+    pub server_password: String,
+    pub server_connections: String,
     pub work_dir: String,
     pub complete_dir: String,
+}
+
+/// One thing wrong with a submit, and the field it is about. A message with no field is the
+/// page's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetupError {
+    pub field: &'static str,
+    pub message: String,
+}
+
+impl SetupError {
+    pub fn on(field: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            field,
+            message: message.into(),
+        }
+    }
+
+    pub fn page(message: impl Into<String>) -> Self {
+        Self::on("", message)
+    }
+}
+
+/// The errors of a submit, as the template asks for them by field.
+pub struct SetupErrors<'a>(&'a [SetupError]);
+
+impl SetupErrors<'_> {
+    /// The message on `field`, or nothing.
+    pub fn of(&self, field: &str) -> &str {
+        self.0
+            .iter()
+            .find(|error| error.field == field)
+            .map_or("", |error| error.message.as_str())
+    }
+
+    /// Whether anything is wrong.
+    pub fn any(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    /// The first field with a message, which gets the cursor.
+    pub fn first(&self) -> &str {
+        self.0
+            .iter()
+            .find(|error| !error.field.is_empty())
+            .map_or("", |error| error.field)
+    }
+
+    /// What is wrong with the page as a whole.
+    pub fn page(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .filter(|error| error.field.is_empty())
+            .map(|error| error.message.as_str())
+    }
 }
 
 #[derive(Template)]
@@ -68,40 +127,43 @@ pub struct SetupForm {
 struct Setup<'a> {
     chrome: &'a Chrome,
     action: &'a str,
-    errors: &'a [String],
+    errors: SetupErrors<'a>,
     tested: Option<&'a Probe>,
     form: &'a SetupForm,
     min_password: usize,
+    password_hint: String,
 }
 
 #[derive(Template)]
 #[template(path = "setup_result.html")]
 struct SetupResult<'a> {
-    errors: &'a [String],
+    errors: &'a [SetupError],
     tested: Option<&'a Probe>,
 }
 
 /// What the first-run form's last submit found, as the piece htmx puts in the page: what is wrong
 /// with the form, or what the test of the news server said.
-pub fn setup_result(errors: &[String], tested: Option<&Probe>) -> String {
+pub fn setup_result(errors: &[SetupError], tested: Option<&Probe>) -> String {
     render(&SetupResult { errors, tested })
 }
 
-/// The first-run form, with what is wrong with the last submit and what its test found.
+/// The first-run form, with what is wrong with the last submit on its fields and what its test
+/// found.
 pub fn setup(
     chrome: &Chrome,
     action: &str,
-    errors: &[String],
+    errors: &[SetupError],
     tested: Option<&Probe>,
     form: &SetupForm,
 ) -> String {
     render(&Setup {
         chrome,
         action,
-        errors,
+        errors: SetupErrors(errors),
         tested,
         form,
         min_password: MIN_LEN,
+        password_hint: format!("At least {MIN_LEN} characters."),
     })
 }
 
@@ -155,7 +217,7 @@ mod tests {
         let page = setup(
             &chrome(),
             "/setup",
-            &[HOSTILE.to_owned()],
+            &[SetupError::page(HOSTILE)],
             Some(&Probe::Failed(Problem {
                 text: HOSTILE.to_owned(),
                 next: HOSTILE.to_owned(),
@@ -229,7 +291,7 @@ mod tests {
             page.find("class=\"actions\"") < page.find("id=\"setup-result\""),
             "the result is under the buttons"
         );
-        assert!(!page.contains("Type these again"));
+        assert!(!page.contains("Type the password for fusenet again"));
         let after = setup(
             &first_run,
             "/setup",
@@ -239,8 +301,14 @@ mod tests {
         );
         let piece = setup_result(&[], Some(&Probe::Ok { ms: 12 }));
         assert!(after.contains(&piece), "{after}");
-        assert!(after.contains("Type these again"), "{after}");
-        assert!(!piece.contains("Type these again"), "{piece}");
+        assert!(
+            after.contains("Type the password for fusenet again"),
+            "{after}"
+        );
+        assert!(
+            !piece.contains("Type the password for fusenet again"),
+            "{piece}"
+        );
         assert_eq!(setup_result(&[], None), "");
     }
 }

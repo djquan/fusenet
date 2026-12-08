@@ -687,14 +687,17 @@ async fn a_test_on_the_first_run_page_with_no_script_says_which_fields_to_type_a
     let page = response.text();
     assert!(page.contains("There is no news server to test"), "{page}");
     assert!(
-        page.contains("Type these again, because fusenet never sends a secret back")
-            && page
-                .contains("the setup token, the password (twice) and the news server's password"),
+        page.contains("Type the password for fusenet again"),
         "the page says what was cleared: {page}"
     );
-    for secret in [token.as_str(), "a first password"] {
-        assert!(!page.contains(secret), "the page echoes a secret: {secret}");
-    }
+    assert!(
+        !page.contains("a first password"),
+        "the page echoes a password"
+    );
+    assert!(
+        page.contains(&format!("value=\"{token}\"")),
+        "the token, which was right, is kept"
+    );
     assert!(
         page.contains("value=\"/tmp/fusenet-setup-test/incomplete\""),
         "what is not a secret is kept: {page}"

@@ -84,6 +84,9 @@ struct Inner {
     failures: Mutex<FailureLog>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
+    /// The news server's password the first-run page was sent and has not saved yet: the page
+    /// shows the mask, and this is what the mask stands for until Save.
+    setup_news_password: Mutex<Option<String>>,
     /// What `watched_now` asks the watcher of the watched folder with.
     scan_now: ScanNow,
     startup: Startup,
@@ -156,6 +159,7 @@ impl AppState {
                 forwarded: Mutex::default(),
                 failures: Mutex::default(),
                 server_tests: Semaphore::new(AT_ONCE),
+                setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
                 startup,
             }),
@@ -212,6 +216,16 @@ impl AppState {
     /// none is told so.
     pub fn server_tests(&self) -> &Semaphore {
         &self.inner.server_tests
+    }
+
+    /// Keeps the news server's password of a first-run form that was refused, or forgets it.
+    pub fn stash_news_password(&self, password: Option<String>) {
+        *locked(&self.inner.setup_news_password) = password;
+    }
+
+    /// The password the mask of the first-run form stands for.
+    pub fn stashed_news_password(&self) -> Option<String> {
+        locked(&self.inner.setup_news_password).clone()
     }
 
     /// The way to ask the watcher of the watched folder for a look now, which the watcher is

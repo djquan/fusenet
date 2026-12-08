@@ -770,7 +770,7 @@ async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_an
     assert_eq!(no_stash.status, 400);
     assert_eq!(
         error_of(&no_stash.text(), "server_password").as_deref(),
-        Some("Type the news server's password again."),
+        Some("Type the news server&#39;s password again."),
         "a mask with nothing behind it"
     );
 

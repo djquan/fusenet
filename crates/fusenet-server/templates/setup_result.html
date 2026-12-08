@@ -1,4 +1,2 @@
-{%- for message in errors %}<p class="alert" role="alert">{{ message }}</p>
-{% endfor -%}
-{%- if let Some(probe) = tested %}{% include "server_test.html" %}
-{% endif -%}
+{%- for error in errors %}<p class="alert" role="alert">{{ error.message }}</p>{% endfor -%}
+{%- if let Some(probe) = tested %}{% include "server_test.html" %}{% endif -%}
