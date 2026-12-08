@@ -11,16 +11,19 @@
 //! The same fetch serves `POST /api/v1/search`: [`Indexers::take`] gives the parsed NZB of a
 //! release to the add path, with the same limits, backoff, `nzb/` copy and `grab` row.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use fusenet::JobId;
 use fusenet_config::DownloadMode;
 use fusenet_newznab::{ApiError, ReadError, read_feed};
 
-use super::Indexers;
 use super::answer::{Answer, Who};
 use super::classify::{Failure, Verdict, Why};
 use super::run::{Asked, Counted, Outcome, View};
 use super::scrub::{content_disposition, reveal};
 use super::token;
+use super::{Indexers, lock};
 use crate::add::Intake;
 use crate::domain::GrabOrigin;
 use crate::http::key::{KeyLevel, Presented};
@@ -188,13 +191,27 @@ impl Indexers {
     }
 
     /// The NZB of a release, with the checks of HP7 in their order: the copy from the last day,
-    /// then the backoff and the grab limit, then the indexer.
+    /// then the backoff and the grab limit, then the indexer. One grab of a release does this at
+    /// a time, and reads the row again once its turn comes, so a grab that waited for a fetch is
+    /// served that fetch's copy.
     async fn obtain(
         &self,
         view: &View<'_>,
         release: &ReleaseRow,
         asker: &Asker<'_>,
     ) -> Result<Obtained, Failure> {
+        let slot = Slot::take(&self.inner.obtaining, release.id);
+        let _turn = slot.turn.lock().await;
+        let fresh = self
+            .inner
+            .store
+            .release_by_id(release.id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read a release");
+                None
+            });
+        let release = fresh.as_ref().unwrap_or(release);
         if let Some(bytes) = self.repeat(release).await {
             self.keep(release, asker, None, release.content, true, None)
                 .await;
@@ -346,6 +363,31 @@ impl Indexers {
     }
 }
 
+/// A release's place in `obtaining`, which it leaves when its last holder drops it, so the map
+/// holds only the releases being obtained.
+struct Slot<'a> {
+    map: &'a Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    release: i64,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl<'a> Slot<'a> {
+    fn take(map: &'a Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>, release: i64) -> Self {
+        let turn = Arc::clone(lock(map).entry(release).or_default());
+        Self { map, release, turn }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut map = lock(self.map);
+        // The map's reference and this one: no other grab holds or waits for the slot.
+        if Arc::strong_count(&self.turn) == 2 {
+            map.remove(&self.release);
+        }
+    }
+}
+
 /// What the app is told when the indexer sent something that is no NZB, and what the web UI says.
 fn no_nzb(text: &str, plain: &str) -> Failure {
     Failure {
@@ -353,5 +395,22 @@ fn no_nzb(text: &str, plain: &str) -> Failure {
         error: ApiError::new(fusenet_newznab::code::NO_SUCH_ITEM, text),
         retry_after: None,
         why: Why::Failed(plain.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_releases_slot_is_shared_while_held_and_leaves_with_its_last_holder() {
+        let map = Mutex::default();
+        let first = Slot::take(&map, 7);
+        let second = Slot::take(&map, 7);
+        assert!(Arc::ptr_eq(&first.turn, &second.turn));
+        drop(first);
+        assert_eq!(lock(&map).len(), 1);
+        drop(second);
+        assert!(lock(&map).is_empty());
     }
 }

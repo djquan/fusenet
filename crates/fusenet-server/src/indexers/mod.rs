@@ -100,6 +100,9 @@ struct Inner {
     runtimes: Mutex<HashMap<u16, Runtime>>,
     pages: Mutex<Cache<Page>>,
     aggregates: Mutex<Cache<Merged>>,
+    /// A slot for each release whose NZB is being obtained: a second grab of it waits for the
+    /// first, so the indexer is asked once.
+    obtaining: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     parses: Parses,
     used: Mutex<BTreeSet<u16>>,
 }
@@ -145,6 +148,7 @@ impl Indexers {
                 runtimes: Mutex::default(),
                 pages: Mutex::new(Cache::new(SEARCH_CACHE_BYTES, SEARCH_CACHE_SECS)),
                 aggregates: Mutex::new(Cache::new(AGGREGATE_CACHE_BYTES, AGGREGATE_CACHE_SECS)),
+                obtaining: Mutex::default(),
                 parses: Parses::default(),
                 used: Mutex::default(),
             }),
