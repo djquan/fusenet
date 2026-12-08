@@ -115,6 +115,7 @@ fn fact(html: &str, label: &str) -> String {
 }
 
 /// The words of the `<summary>` of the first disclosure in `html`, with its tags taken off.
+/// What a shut `<summary>` says: its words with no tags, and not the Close of an open one.
 fn summary(html: &str) -> String {
     let rest = html.split("<summary").nth(1).expect("a summary");
     let inner = rest
@@ -123,7 +124,8 @@ fn summary(html: &str) -> String {
         .1
         .split("</summary>")
         .next()
-        .unwrap();
+        .unwrap()
+        .replace("<span class=\"close-word\">Close</span>", "");
     let mut out = String::new();
     let mut in_tag = false;
     for c in inner.chars() {

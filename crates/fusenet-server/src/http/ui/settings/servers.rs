@@ -25,9 +25,11 @@ use crate::domain::stats::{Calendar, ServerDays, server_stats};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
+use crate::http::ui::notice::{Kind, with_notice};
 use crate::http::ui::{Chrome, Visit, fmt};
 use crate::masked::{Address, Kept, Stored};
 use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
+use crate::settings::Snapshot;
 use askama::Template;
 
 /// The form's keys of the file, and the field each is.
@@ -446,7 +448,7 @@ fn card(
     Card {
         anchor,
         title: match target {
-            Target::New => "Add a news server".to_owned(),
+            Target::New => "Add server".to_owned(),
             Target::Index(_) => was.to_owned(),
         },
         is_new: target == Target::New,
@@ -555,14 +557,17 @@ struct Tested<'a> {
     probe: &'a Probe,
 }
 
-async fn view(
-    visit: &Visit,
-    chrome: &Chrome,
-    status: StatusCode,
-    edited: Option<Edited>,
-) -> Response<Body> {
-    let frame = Frame::of(visit, "servers").await;
-    let snap = &visit.snap;
+/// One server's row, which a button htmx sent swaps for the one it changed.
+#[derive(Template)]
+#[template(path = "settings_server_row.html")]
+struct Row<'a> {
+    card: &'a Card,
+    csrf: &'a str,
+}
+
+/// The rows of the servers `snap` has, each with what a submit sent in its form's place when one
+/// did.
+async fn cards(visit: &Visit, snap: &Snapshot, edited: Option<&Edited>) -> Vec<Card> {
     let configured: Vec<String> = snap
         .settings
         .servers
@@ -572,13 +577,12 @@ async fn view(
     let days = visit.app.store().server_days().await.unwrap_or_default();
     let stats = server_stats(&days, &configured, &Calendar::of(Timestamp::now()));
     let nothing = ServerDays::default();
-    let cards: Vec<Card> = snap
-        .settings
+    snap.settings
         .servers
         .iter()
         .enumerate()
         .map(|(index, server)| {
-            let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
+            let on_this = edited.filter(|e| e.target == Target::Index(index));
             let mut card = existing(
                 &visit.base,
                 index,
@@ -593,7 +597,42 @@ async fn view(
             }
             card
         })
-        .collect();
+        .collect()
+}
+
+/// The row of the server at `index` as the settings are now, with `tested` in it: the answer to
+/// a row's Test or Turn off that htmx sent.
+async fn row(
+    visit: &Visit,
+    chrome: &Chrome,
+    index: usize,
+    tested: Option<Probe>,
+) -> Response<Body> {
+    let snap = visit.app.live().snapshot();
+    let Some(mut card) = cards(visit, &snap, None).await.into_iter().nth(index) else {
+        return plain(
+            StatusCode::CONFLICT,
+            "The servers changed since this page was made. Reload the page and try again.".into(),
+        );
+    };
+    card.tested = tested;
+    reply::html(
+        StatusCode::OK,
+        render(&Row {
+            card: &card,
+            csrf: &chrome.csrf,
+        }),
+    )
+}
+
+async fn view(
+    visit: &Visit,
+    chrome: &Chrome,
+    status: StatusCode,
+    edited: Option<Edited>,
+) -> Response<Body> {
+    let frame = Frame::of(visit, "servers").await;
+    let cards = cards(visit, &visit.snap, edited.as_ref()).await;
     let mut new = match edited.as_ref().filter(|e| e.target == Target::New) {
         Some(e) => {
             let mut card = card(
@@ -844,6 +883,14 @@ async fn enable(
         })
         .await;
     match settle(answer, &format!("[[server]] number {}", index + 1), &KEYS) {
+        Saved::Done if visit.htmx => {
+            let done = if on {
+                Done::TurnedOn(named)
+            } else {
+                Done::TurnedOff(named)
+            };
+            with_notice(row(visit, chrome, index, None).await, Kind::Ok, &done.sentence())
+        }
         Saved::Done => done_at(
             visit,
             "/settings/servers",
@@ -902,6 +949,11 @@ async fn test(
         }
     };
     if visit.htmx {
+        if let Target::Index(index) = target
+            && field(fields, "where") == "row"
+        {
+            return row(visit, chrome, index, Some(found)).await;
+        }
         return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
     }
     view(

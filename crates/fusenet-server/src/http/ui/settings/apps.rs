@@ -787,7 +787,7 @@ fn card(
     }
     let title = match app {
         Some(app) => app.name.clone(),
-        None => "Connect an app".to_owned(),
+        None => "Connect app".to_owned(),
     };
     Card {
         anchor,

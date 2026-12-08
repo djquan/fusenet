@@ -259,7 +259,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
 
     // The test button logs in with the stored password, which the page never had.
     browser.goto(&format!("{url}/settings/servers")).await;
-    browser.click("#server-0 button[hx-post$='/test']").await;
+    browser.click("#server-0 form button[hx-post$='/test']").await;
     browser
         .wait_for(
             "document.querySelector('#test-s0').textContent.includes('Connected and logged in')",
@@ -328,8 +328,8 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         browser
             .eval("document.querySelector('[data-done]').textContent")
             .await,
-        "Saved. It takes effect when fusenet restarts.",
-        "the page is made again, with the note that it was saved, and a folder is waiting for a restart"
+        "Saved.",
+        "the page is made again, with the note that it was saved: a new key adds no restart cause, whatever else waits for one"
     );
 
     // A new password through the form, and the browser is still signed in.
@@ -779,9 +779,9 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
     browser.click("#category-0 .item-edit-box > summary").await;
     assert_eq!(
         browser
-            .eval("getComputedStyle(document.querySelector('#category-0 .edit-word'), '::after').content")
+            .eval("document.querySelector('#category-0 .item-edit-box > summary').innerText.trim().startsWith('Close')")
             .await,
-        "\"Close\"",
+        true,
         "an open Edit reads Close"
     );
     let form = boxes(&browser, "#category-0 .item-edit-box form").await;
@@ -1501,14 +1501,11 @@ async fn the_note_of_a_button_goes_from_the_address_and_a_refused_form_goes_back
         .click("#server-0 form[action$='/disable'] button")
         .await;
     browser
-        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent === 'Turned off news.'",
+            15,
+        )
         .await;
-    assert_eq!(
-        browser
-            .eval("document.querySelector('[data-done]').textContent")
-            .await,
-        "Turned off news."
-    );
     assert_eq!(
         browser.eval("location.search").await,
         "",
@@ -1647,7 +1644,7 @@ async fn place(browser: &Browser, selector: &str) -> (f64, f64, f64, String) {
     let found = browser
         .eval(&format!(
             "(() => {{ const e = document.querySelector({selector:?}); const r = e.getBoundingClientRect(); \
-             return JSON.stringify([r.left, r.top, r.bottom, e.textContent.trim()]); }})()"
+             return JSON.stringify([r.left, r.top, r.bottom, e.innerText.trim()]); }})()"
         ))
         .await;
     serde_json::from_str(found.as_str().unwrap()).unwrap()
@@ -1700,8 +1697,8 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
 
         let buttons = browser
             .eval(&format!(
-                "JSON.stringify(Array.from(document.querySelectorAll('{row} .item-actions button, {row} .item-actions summary')) \
-                 .map((e) => [e.getBoundingClientRect().left, e.textContent.replace(/\\s+/g, ' ').trim()]) \
+                "JSON.stringify(Array.from(document.querySelectorAll('{row} .item-actions > button, {row} .item-actions > form > button, {row} .item-actions > details > summary')) \
+                 .map((e) => [e.getBoundingClientRect().left, e.innerText.replace(/\\s+/g, ' ').trim()]) \
                  .sort((a, b) => a[0] - b[0]).map((b) => b[1]))"
             ))
             .await;

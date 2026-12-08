@@ -2449,9 +2449,19 @@ a.chip:hover {
   margin-bottom: 0;
 }
 
-/* The lists of Settings and Indexers: each item is a row of what it is, with its form behind Edit,
-   and the form that adds one is behind a button of its own. Both are native disclosures, so
-   they open and close with no script. */
+/* The lists of Settings: each item is a row of what it is, with its form behind Edit, and the
+   form that adds one is behind a button of its own, above the list. Both are native disclosures,
+   so they open and close with no script.
+
+     | name, address, health | facts or what it last did | Sync now | Test | Edit | Turn off |
+     | what the last run did to each entry (Apps)                                         |
+     | what the row's Test found (Servers)                                                |
+     | the form behind Edit                                                               |
+
+   The actions are one group on the right, in that order, as each list has them. Edit keeps its
+   place when it opens: .item-actions and the details are display: contents, so the summary is a
+   cell of the first line and the details' content takes the row's whole width below. A list sets
+   how many actions its rows have in --acts. */
 
 .items {
   margin: 0 0 1.25rem;
@@ -2461,12 +2471,50 @@ a.chip:hover {
 }
 
 .item {
+  --acts: 3;
   display: grid;
-  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) auto;
-  gap: 0.3rem 1.5rem;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) repeat(var(--acts), auto);
+  column-gap: 0.5rem;
   align-items: center;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--rule);
+}
+
+#categories > .item {
+  --acts: 1;
+}
+
+.item > .item-id,
+.item > .item-facts,
+.item > .item-says {
+  grid-row: 1;
+  margin-right: 1rem;
+}
+
+.item-actions,
+.item-edit-box {
+  display: contents;
+}
+
+.item-actions > *,
+.item-edit-box > summary {
+  grid-row: 1;
+}
+
+.item > .steps {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  margin: 0.5rem 0 0;
+}
+
+.item > .item-result {
+  grid-row: 3;
+  grid-column: 1 / -1;
+}
+
+.item-edit-box::details-content {
+  grid-row: 4;
+  grid-column: 1 / -1;
 }
 
 .item:target {
@@ -2526,10 +2574,6 @@ a.chip:hover {
   overflow-wrap: anywhere;
 }
 
-.item-edit-box {
-  grid-column: 1 / -1;
-}
-
 .add-box {
   margin: 0 0 1.5rem;
 }
@@ -2556,28 +2600,26 @@ a.chip:hover {
 
 @media (max-width: 47.5rem) {
   .item {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "id actions"
-      "facts facts"
-      "steps steps"
-      "edit edit";
+    grid-template-columns: minmax(0, 1fr) repeat(var(--acts), auto);
   }
 
-  .item > .item-id {
-    grid-area: id;
+  .item > .item-facts,
+  .item > .item-says {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin: 0.4rem 0 0;
   }
 
-  .item > .item-facts {
-    grid-area: facts;
+  .item > .steps {
+    grid-row: 3;
   }
 
-  .item > .item-actions {
-    grid-area: actions;
+  .item > .item-result {
+    grid-row: 4;
   }
 
-  .item > .item-edit-box {
-    grid-area: edit;
+  .item-edit-box::details-content {
+    grid-row: 5;
   }
 
   .item-edit-box > summary,
@@ -2927,13 +2969,20 @@ input:disabled {
   overflow-wrap: break-word;
 }
 
-.item-edit-box[open] > summary .edit-word {
-  font-size: 0;
+/* Edit and Close share one cell, so the button keeps its width and its place when it opens. */
+.item-edit-box > summary {
+  display: inline-grid;
+  justify-items: center;
 }
 
-.item-edit-box[open] > summary .edit-word::after {
-  content: "Close";
-  font-size: 1rem;
+.item-edit-box > summary .edit-word,
+.item-edit-box > summary .close-word {
+  grid-area: 1 / 1;
+}
+
+.item-edit-box[open] > summary .edit-word,
+.item-edit-box:not([open]) > summary .close-word {
+  visibility: hidden;
 }
 
 @media (min-width: 47.51rem) {
@@ -2971,13 +3020,16 @@ input:disabled {
     white-space: nowrap;
   }
 
-  .item--row > .item-edit-box {
-    grid-column: 6;
-    grid-row: 1;
+  .item--row > .item-id {
+    grid-column: 1;
+    margin-right: 0;
   }
 
-  .item--row > .item-edit-box[open] {
-    grid-column: 1 / -1;
+  .item--row .item-edit-box > summary {
+    grid-column: 6;
+  }
+
+  .item--row .item-edit-box::details-content {
     grid-row: 2;
   }
 }
@@ -3173,11 +3225,6 @@ main:has(.form-changed) .alert--changed {
   color: var(--red);
 }
 
-.item > .steps {
-  grid-column: 1 / -1;
-  margin: 0;
-}
-
 .item-edit-box > .app-actions {
   align-items: center;
   margin: 0.75rem 0 0;
@@ -3193,12 +3240,3 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   display: block;
 }
 
-@media (max-width: 47.5rem) {
-  .item > .item-says {
-    grid-area: facts;
-  }
-
-  .item > .steps {
-    grid-area: steps;
-  }
-}
