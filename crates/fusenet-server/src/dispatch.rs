@@ -872,17 +872,21 @@ impl Actor {
                 }
                 _ => Ok(()),
             }
+        } else if let [Then::CancelPost { owed, at }] = thens[..] {
+            self.cancelled_at_end(&nzo, done, owed, at).await;
+            Ok(())
         } else {
-            let mut done = Some(done);
+            // A delete on the run takes its end, worked out once for every command that waits
+            // on it: a `cancel_pp` before the delete hears whether the run stopped in
+            // post-processing, and leaves the row to the delete.
+            let said = surface::said_of(&done);
+            let down = remove::down(&nzo, done);
             for then in thens {
                 match then {
                     Then::Remove { files, owed, at } => {
-                        self.removed_at_end(&nzo, done.take(), files, (owed, at))
-                            .await;
+                        self.removed_at_end(&nzo, down, files, (owed, at)).await;
                     }
-                    Then::CancelPost { owed, at } => {
-                        self.cancelled_at_end(&nzo, done.take(), owed, at).await;
-                    }
+                    Then::CancelPost { owed, at } => self.cancel_answered(owed, at, said),
                 }
             }
             Ok(())

@@ -25,7 +25,8 @@ use crate::follow::Followed;
 use crate::store::{Removal, Removed, StoreError};
 
 /// What came of stopping the job that was running a row.
-enum Down {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Down {
     /// The engine cancelled it and removed its work directory.
     Cancelled,
     /// Nothing ran it in this process, or the engine's job failed on its own: whatever work
@@ -38,7 +39,7 @@ enum Down {
 }
 
 /// What the end of a run that a delete stopped came to.
-fn down(nzo: &NzoId, done: Done) -> Down {
+pub(super) fn down(nzo: &NzoId, done: Done) -> Down {
     match done {
         Done::Followed(Ok(Followed::Ended {
             error: fusenet::JobError::Cancelled,
@@ -196,16 +197,15 @@ impl Actor {
         Ok(())
     }
 
-    /// The end of a run that a delete waits for, `done` unless an earlier command on the run
-    /// took it: the row goes as what the run came to says, and the delete's answer has it.
+    /// The end of a run that a delete waits for, which came to `down`: the row goes as that
+    /// says, and the delete's answer has it.
     pub(super) async fn removed_at_end(
         &mut self,
         nzo: &NzoId,
-        done: Option<Done>,
+        down: Down,
         files: Files,
         (owed, at): (u64, usize),
     ) {
-        let down = done.map_or(Down::Idle, |done| down(nzo, done));
         let gone = match self.store.job(nzo).await {
             Ok(Some(row)) => self.remove_stopped(&row, down, files).await,
             Ok(None) => Ok(Vec::new()),

@@ -277,6 +277,13 @@ impl Actor {
         }
     }
 
+    /// The run that the `at`th id of the cancel `owed` waited for has ended, and `found` is what
+    /// the cancel did.
+    pub(super) fn cancel_answered(&mut self, owed: u64, at: usize, found: PostCancel) {
+        self.cancel_said(owed, at, found);
+        self.cancels.ended(owed);
+    }
+
     /// The engine's own post-processing is what the live board calls verifying, repairing or
     /// extracting, the stages history lists a job in. The job is stopped as the dispatcher stops
     /// one that is suspended, which keeps its work directory, and the row is ended when its run
@@ -314,25 +321,15 @@ impl Actor {
         Ok(None)
     }
 
-    /// The end of a run that `cancel_pp` stopped, `done` unless an earlier command on the run
-    /// took it. A job that ended another way meanwhile is handled as the dispatcher handles any
-    /// job that ended.
-    pub(super) async fn cancelled_at_end(
-        &mut self,
-        nzo: &NzoId,
-        done: Option<Done>,
-        owed: u64,
-        at: usize,
-    ) {
+    /// The end of a run that `cancel_pp` stopped and nothing else waits on. A job that ended
+    /// another way meanwhile is handled as the dispatcher handles any job that ended.
+    pub(super) async fn cancelled_at_end(&mut self, nzo: &NzoId, done: Done, owed: u64, at: usize) {
         let said = match done {
-            Some(Done::Followed(joined)) => self.post_cancelled(nzo, joined).await,
-            Some(Done::Finished(_)) | None => Ok(PostCancel::NotPostProcessing),
+            Done::Followed(joined) => self.post_cancelled(nzo, joined).await,
+            Done::Finished(_) => Ok(PostCancel::NotPostProcessing),
         };
         match said {
-            Ok(found) => {
-                self.cancel_said(owed, at, found);
-                self.cancels.ended(owed);
-            }
+            Ok(found) => self.cancel_answered(owed, at, found),
             Err(error) => {
                 self.store_failed(&error);
                 self.cancels.fail(owed, error);
@@ -363,5 +360,21 @@ impl Actor {
         };
         self.fail(&row, failing).await?;
         Ok(PostCancel::Cancelled)
+    }
+}
+
+/// What `cancel_pp` did to a run that ended as `done` when a delete takes the run's end:
+/// it stopped the job if the engine suspended it.
+pub(super) fn said_of(done: &Done) -> PostCancel {
+    if matches!(
+        done,
+        Done::Followed(Ok(Followed::Ended {
+            error: JobError::Suspended { .. },
+            ..
+        }))
+    ) {
+        PostCancel::Cancelled
+    } else {
+        PostCancel::NotPostProcessing
     }
 }
