@@ -763,7 +763,7 @@ async fn note_of_failing(name: &str, faults: IndexerFaults, config: &str) -> Str
 }
 
 #[tokio::test]
-async fn an_indexer_that_answers_with_a_server_error_is_paused_and_its_own_words_are_shown() {
+async fn an_indexer_that_answers_with_a_server_error_is_failing_and_its_own_words_are_shown() {
     let note = note_of_failing(
         "ui-search-500",
         IndexerFaults {
@@ -779,13 +779,14 @@ async fn an_indexer_that_answers_with_a_server_error_is_paused_and_its_own_words
     .await;
     assert_eq!(
         note,
-        "Fake 2 is paused for 5 minutes. \
-         The indexer answered with an error: Internal error, the database is down."
+        "Fake 2 is failing: \
+         The indexer answered with an error: Internal error, the database is down. \
+         fusenet tries again in 5 minutes."
     );
 }
 
 #[tokio::test]
-async fn an_indexer_that_does_not_answer_in_time_is_paused_and_not_called_limited() {
+async fn an_indexer_that_does_not_answer_in_time_is_failing_and_not_called_limited() {
     let note = note_of_failing(
         "ui-search-timeout",
         IndexerFaults {
@@ -795,7 +796,10 @@ async fn an_indexer_that_does_not_answer_in_time_is_paused_and_not_called_limite
         "timeout = \"1s\"",
     )
     .await;
-    assert_eq!(note, "Fake 2 is paused for 5 minutes. No answer in 1 s.");
+    assert_eq!(
+        note,
+        "Fake 2 is failing: No answer in 1 s. fusenet tries again in 5 minutes."
+    );
 }
 
 #[tokio::test]
@@ -1217,7 +1221,7 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
 }
 
 #[tokio::test]
-async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_search_of_one_that_is_off_says_so()
+async fn the_indexer_filter_says_which_indexers_are_off_failing_or_refused_and_a_search_of_one_that_is_off_says_so()
  {
     let fleet = Fleet::start(
         "ui-search-filter-labels",
@@ -1238,7 +1242,7 @@ async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_
     for (id, label) in [
         (1, "Fake 1"),
         (2, "Fake 2 (off)"),
-        (3, "Fake 3 (paused)"),
+        (3, "Fake 3 (failing)"),
         (4, "Fake 4 (key refused)"),
     ] {
         assert!(
@@ -1703,4 +1707,133 @@ async fn a_search_after_an_indexer_moved_asks_it_at_its_new_address_and_its_rele
         "{fragment}"
     );
     assert_eq!(fleet.jobs_named(&title).len(), 1, "the grab queued the job");
+}
+
+/// Each note above the results: its indexer, and the words of its link, if it has one.
+fn note_links(html: &str) -> Vec<(String, Option<String>)> {
+    html.split("<li data-indexer=\"")
+        .skip(1)
+        .map(|chunk| {
+            let (id, rest) = chunk.split_once('"').unwrap();
+            let line = rest.split("</li>").next().unwrap();
+            let link = line
+                .split_once("<a ")
+                .map(|(_, a)| a.split_once('>').unwrap().1.split("</a>").next().unwrap());
+            (id.to_owned(), link.map(str::to_owned))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_where_a_click_mends_it()
+ {
+    let fleet = Fleet::start(
+        "ui-search-failing-words",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(refused_key()),
+            Spec::new(3, "Gamma", 1003).faults(server_down()),
+            Spec::new(4, "Delta", 1004).faults(IndexerFaults {
+                rate_limit: Some(600),
+                ..IndexerFaults::default()
+            }),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let texts: HashMap<String, String> = notes(&html)
+        .into_iter()
+        .map(|(id, text)| (id, unescape(&text)))
+        .collect();
+    assert_eq!(texts["2"], "Fake 2 refused the API key.");
+    assert!(
+        texts["3"].starts_with("Fake 3 is failing: The indexer answered with an error"),
+        "{texts:?}"
+    );
+    assert!(
+        texts["3"].ends_with("fusenet tries again in 5 minutes."),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts["4"],
+        "Fake 4 says its request limit is reached. Try again in 10 minutes."
+    );
+    let links: HashMap<String, Option<String>> = note_links(&html).into_iter().collect();
+    assert_eq!(links["2"].as_deref(), Some("Fix the key"));
+    assert_eq!(links["3"].as_deref(), Some("Open Indexers"));
+    assert_eq!(
+        links["4"], None,
+        "the indexer's own limit is nothing the user can mend there"
+    );
+
+    let html = page(&fleet, &visit, "").await;
+    for label in [
+        "Fake 2 (key refused)",
+        "Fake 3 (failing)",
+        "Fake 4 (limit reached)",
+    ] {
+        assert!(html.contains(&format!(">{label}</option>")), "{label}");
+    }
+    assert!(!html.contains("(paused)"), "Paused is the queue's word");
+
+    let indexers = fleet
+        .stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await
+        .text();
+    let gamma = support::markup::indexers(&indexers)
+        .into_iter()
+        .find(|row| row.id == 3)
+        .unwrap();
+    assert_eq!(gamma.status, "Failing", "{}", gamma.html);
+    let system = fleet.stack.serve.send(&visit.get("/system")).await.text();
+    assert!(system.contains("Fake 3: failing."), "{system}");
+    assert!(!system.to_lowercase().contains("paused"), "{system}");
+}
+
+#[tokio::test]
+async fn rows_whose_only_source_has_used_its_grab_limit_offer_no_grab_and_say_so() {
+    let fleet = Fleet::start(
+        "ui-search-grab-limit-rows",
+        vec![
+            Spec::new(1, "Alpha", 1001).config("grab_limit = 1"),
+            Spec::new(2, "Beta", 1002),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let first = row_titled(&results(&html), &fleet.spec(1).title(1)).clone();
+    assert_eq!(grab(&fleet, &visit, first.id, &[]).await.status, 200);
+
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let rows = results(&html);
+    for number in 2..=5 {
+        let row = row_titled(&rows, &fleet.spec(1).title(number));
+        assert!(!row.button, "{}", row.html);
+        assert_eq!(field(&row.html, "blocked"), "Fake 1: grab limit reached");
+    }
+    for number in 1..=5 {
+        let row = row_titled(&rows, &fleet.spec(2).title(number));
+        assert!(row.button, "Beta still grabs: {}", row.html);
+    }
+    assert!(
+        html.contains(">Fake 1 (grab limit reached)</option>"),
+        "{html}"
+    );
+    let indexers = fleet
+        .stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await
+        .text();
+    let alpha = support::markup::indexers(&indexers).remove(0);
+    assert_eq!(
+        alpha.stats[1].warn, "resets in 24 hours",
+        "a wait of a day is not counted in minutes"
+    );
 }

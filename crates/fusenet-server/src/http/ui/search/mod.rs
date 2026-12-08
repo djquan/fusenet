@@ -164,6 +164,7 @@ fn closed(settings: &Settings) -> Option<Sentence> {
 }
 
 /// What the indexers are known to be: which are held and why, and the categories their caps list.
+#[derive(Default)]
 struct Known {
     holds: HashMap<u16, Hold>,
     /// Every category some indexer lists, by number: the name, where it is not a standard one.
@@ -959,6 +960,45 @@ fn unknown() -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consoles_and_computers_have_groups_of_their_own_and_no_category_is_offered_twice() {
+        let groups = category_groups("", &Known::default());
+        let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
+        assert_eq!(
+            labels,
+            ["TV", "Movies", "Music", "Books", "Console", "PC", "XXX", "Other"]
+        );
+        let values: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| &group.options)
+            .map(|option| option.value.as_str())
+            .collect();
+        let mut unique = values.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), values.len(), "{values:?}");
+        for legacy in ["10", "20"] {
+            assert!(!values.contains(&legacy), "{legacy} is 8010 or 8020 again");
+        }
+        let console = &groups[4];
+        assert_eq!(console.options[0].value, "1000");
+        assert!(
+            console
+                .options
+                .iter()
+                .all(|option| option.value.starts_with('1'))
+        );
+        assert!(groups[5].options.iter().all(|option| option.value.starts_with('4')));
+    }
+
+    #[test]
+    fn the_results_name_a_category_as_the_filter_does() {
+        assert_eq!(category_text(3000), "Music");
+        assert_eq!(category_text(3010), "Music/MP3");
+        assert_eq!(category_text(5040), "TV/HD");
+        assert_eq!(category_text(123_456), "123456");
+    }
 
     #[test]
     fn a_grab_button_names_a_release_by_its_number_and_nothing_else() {

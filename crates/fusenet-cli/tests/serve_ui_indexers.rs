@@ -308,7 +308,7 @@ async fn an_indexer_that_is_held_says_so_with_its_last_error_and_a_test_lifts_it
     let tested = row(&response.text(), 2);
     assert_eq!(tested.status, "Working", "{}", tested.html);
     assert!(
-        tested.html.contains("offers") && tested.html.contains("tv"),
+        support::markup::field(&tested.html, "result") == "Test passed.",
         "{}",
         tested.html
     );
@@ -331,11 +331,10 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
     let tested = row(&response.text(), 1);
     assert_eq!(tested.status, "Key refused", "{}", tested.html);
     assert_eq!(tested.error, "The API key was refused.", "{}", tested.html);
-    assert!(
-        tested
-            .html
-            .contains("Test failed: The API key was refused."),
-        "{}",
+    assert_eq!(
+        support::markup::field(&tested.html, "result"),
+        "Test failed.",
+        "the row says why once: {}",
         tested.html
     );
     fleet.indexer(1).set_faults(IndexerFaults::default());
@@ -369,7 +368,7 @@ fn assert_no_raw_error(text: &str) {
 }
 
 #[tokio::test]
-async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_paused() {
+async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_failing() {
     let (fleet, visit) = start(
         "ui-indexers-500",
         vec![
@@ -392,7 +391,7 @@ async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_
         .await;
     let html = page(&fleet, &visit).await;
     let held = row(&html, 2);
-    assert_eq!(held.status, "Paused", "{}", held.html);
+    assert_eq!(held.status, "Failing", "{}", held.html);
     assert!(held.html.contains("chip--bad"), "{}", held.html);
     assert_eq!(
         unescape(&held.error),
@@ -404,10 +403,15 @@ async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_
     let response = act(&fleet, &visit, "/settings/indexers/2/test", &[]).await;
     let tested = row(&response.text(), 2);
     assert!(
-        unescape(&tested.html).contains(
-            "Test failed: The indexer answered with an error: Internal error, the database is down."
-        ),
+        unescape(&tested.error)
+            .starts_with("The indexer answered with an error: Internal error, the database is down."),
         "the test says what the indexer said, not that it did not answer: {}",
+        tested.html
+    );
+    assert_eq!(
+        support::markup::field(&tested.html, "result"),
+        "Test failed.",
+        "the error is on the row once: {}",
         tested.html
     );
 }
@@ -434,12 +438,12 @@ async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page
     let response = act(&fleet, &visit, "/settings/indexers/9/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let tested = row(&response.text(), 9);
-    assert!(
-        unescape(&tested.html).contains(&format!("Test failed: {nothing}")),
-        "{}",
-        tested.html
+    assert!(unescape(&tested.error).starts_with(&nothing), "{}", tested.html);
+    assert_eq!(
+        support::markup::field(&tested.html, "result"),
+        "Test failed."
     );
-    assert_eq!(tested.status, "Paused", "{}", tested.html);
+    assert_eq!(tested.status, "Failing", "{}", tested.html);
     assert_no_raw_error(&response.text());
 
     let html = page(&fleet, &visit).await;
@@ -459,7 +463,7 @@ async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(
         unescape(&notes[0].1),
-        format!("Dead is paused for 5 minutes. {nothing}"),
+        format!("Dead is failing: {nothing} fusenet tries again in 5 minutes."),
         "a failure is not called a request limit"
     );
     assert_no_raw_error(&found);
@@ -854,7 +858,7 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     );
     assert_eq!(
         unescape(&named[0].1),
-        "Renamed: The API key was refused. Change the key on the Indexers page.",
+        "Renamed refused the API key.",
         "{named:?}"
     );
     let html = page(&fleet, &visit).await;
@@ -1534,11 +1538,8 @@ async fn test_all_asks_every_indexer_that_is_on_and_answers_the_list_with_each_r
     let html = response.text();
     let rows = indexers(&html);
     assert_eq!(rows.len(), 3, "the whole list comes back");
-    assert!(
-        row_result(&html, 1).starts_with("The indexer answered."),
-        "{html}"
-    );
-    assert!(row_result(&html, 2).starts_with("Test failed:"), "{html}");
+    assert_eq!(row_result(&html, 1), "Test passed.", "{html}");
+    assert_eq!(row_result(&html, 2), "Test failed.", "{html}");
     assert!(
         !rows[2].html.contains("data-f=\"result\""),
         "an indexer that is off is not asked"
@@ -1654,7 +1655,7 @@ async fn an_indexer_that_answers_is_added_and_its_row_says_so() {
     assert_eq!(added.status, "Working", "{}", added.html);
     let result = unescape(&support::markup::field(&added.html, "result"));
     assert!(
-        result.starts_with("Added. The indexer answered. It offers"),
+        result == "Added. Test passed.",
         "{result}"
     );
     assert!(!added.html.contains("hx-trigger=\"load\""));
@@ -1850,17 +1851,14 @@ async fn a_good_save_says_saved_and_one_that_changes_the_address_says_what_the_t
         &row(&response.text(), 1).html,
         "result",
     ));
-    assert!(result.starts_with("Saved. Test failed:"), "{result}");
+    assert_eq!(result, "Saved. Test failed.");
     form[2] = ("api_path", "/api");
     let response = act(&fleet, &visit, "/settings/indexers/1/save", &form).await;
     let result = unescape(&support::markup::field(
         &row(&response.text(), 1).html,
         "result",
     ));
-    assert!(
-        result.starts_with("Saved. The indexer answered."),
-        "{result}"
-    );
+    assert_eq!(result, "Saved. Test passed.");
 }
 
 #[tokio::test]
@@ -1910,7 +1908,7 @@ async fn test_connection_in_a_form_tries_what_is_typed_and_leaves_the_row_alone(
     )
     .await;
     assert!(
-        unescape(&response.text()).contains("The indexer answered."),
+        unescape(&response.text()).contains("Test passed."),
         "{}",
         response.text()
     );
@@ -2201,4 +2199,52 @@ async fn a_test_spends_no_search_the_users_own_limit_does_not_allow() {
     let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert_eq!(fleet.searches(1).len(), asked, "the limit is used up");
+}
+
+#[tokio::test]
+async fn the_test_the_page_runs_by_itself_says_nothing_under_the_row() {
+    let (fleet, visit) = two("ui-indexers-auto-test").await;
+    let html = page(&fleet, &visit).await;
+    assert!(
+        row(&html, 1).html.contains("hx-vals='{\"auto\":\"1\"}'"),
+        "{}",
+        row(&html, 1).html
+    );
+    let response = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/test",
+        &[("auto", "1")],
+    )
+    .await;
+    let tested = row(&response.text(), 1);
+    assert_eq!(tested.status, "Working");
+    assert!(!tested.html.contains("data-f=\"result\""), "{}", tested.html);
+}
+
+#[tokio::test]
+async fn every_form_names_the_limit_window_one_way_and_holds_no_placeholder() {
+    let (fleet, visit) = two("ui-indexers-form-words").await;
+    let html = page(&fleet, &visit).await;
+    assert!(!html.contains("placeholder="), "{html}");
+    assert!(!html.contains("Limits reset") && !html.contains("Limits count"));
+    assert_eq!(
+        html.matches(">Limits per</label>").count(),
+        4,
+        "two add forms and two edits"
+    );
+    assert_eq!(html.matches(">24 hours</option>").count(), 4);
+    assert_eq!(html.matches(">Hour</option>").count(), 4);
+    assert_eq!(html.matches("Empty: no limit.").count(), 8);
+    assert_eq!(html.matches("Empty: 25.").count(), 4);
+
+    let url = fleet.indexer(2).url();
+    let mut form = edit_form(&url, MASK);
+    form[4] = ("priority", "");
+    let response = act(&fleet, &visit, "/settings/indexers/2/save", &form).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert!(
+        !has_key(&table_of(&config(&fleet), 2), "priority"),
+        "an empty priority is 25"
+    );
 }
