@@ -347,6 +347,52 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// The job's folder itself is moved away once the first file is placed, and a link to
+    /// another folder put at its name. What follows goes on into the job's folder, wherever it
+    /// went, and nothing lands where the link points.
+    #[test]
+    fn a_job_folder_swapped_for_a_link_mid_publish_passes_nothing_through_the_link() {
+        let base = scratch("linked-target");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let target = base.join("out/release");
+        let moved = base.join("out/moved");
+        let results = [
+            ResultFile {
+                file: None,
+                path: sources[0].clone(),
+                relative: PathBuf::from("a"),
+            },
+            ResultFile {
+                file: None,
+                path: sources[1].clone(),
+                relative: PathBuf::from("b"),
+            },
+            ResultFile {
+                file: None,
+                path: sources[2].clone(),
+                relative: PathBuf::from("sub/c"),
+            },
+        ];
+        let swap = || {
+            if !moved.exists() && target.join("a").exists() {
+                fs::rename(&target, &moved).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+            }
+            false
+        };
+        let outcome = publish_results(&work, &target, &results, true, &swap);
+        assert_eq!(
+            fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "the link was followed: {outcome:?}"
+        );
+        assert_eq!(fs::read(moved.join("b")).unwrap(), b"2", "{outcome:?}");
+        assert_eq!(fs::read(moved.join("sub/c")).unwrap(), b"3", "{outcome:?}");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn an_empty_existing_target_is_filled() {
         let base = scratch("empty");
