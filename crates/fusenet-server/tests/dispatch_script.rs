@@ -388,7 +388,7 @@ async fn a_history_delete_of_a_job_whose_script_runs_waits_for_the_script_and_th
 async fn the_dispatcher_stops_while_a_delete_waits_for_a_script() {
     let (rig, held, go) = held_in_its_script().await;
     let mut delete = Box::pin(rig.dispatcher.delete_history(
-        vec![held],
+        vec![held.clone()],
         Removal::Delete,
         Files::Keep,
     ));
@@ -396,5 +396,23 @@ async fn the_dispatcher_stops_while_a_delete_waits_for_a_script() {
     tokio::time::timeout(PATIENCE, rig.dispatcher.stop())
         .await
         .expect("the stop is answered while the script runs");
+    tokio::time::timeout(PATIENCE, rig.dispatcher.orphans())
+        .await
+        .expect("the task took the stop: a command sent after it is answered while the script runs")
+        .unwrap();
+    assert!(
+        crate::common::poll_once(&mut delete).await.is_pending(),
+        "the delete waits for the script"
+    );
+
     fs::write(&go, b"").unwrap();
+    let removed = tokio::time::timeout(PATIENCE, delete)
+        .await
+        .expect("the delete is answered once the script ends")
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert!(rig.store.job(&held).await.unwrap().is_none());
+    tokio::time::timeout(PATIENCE, rig.dispatcher.stopped())
+        .await
+        .expect("the dispatcher stops once the script has ended");
 }
