@@ -24,7 +24,7 @@ use fusenet_config::{Indexer, IndexerId, MASK, Secret, SecretSource};
 use std::collections::HashMap;
 
 use super::notice::{Kind, with_notice};
-use super::settings::Frame;
+use super::settings::{Frame, secret_note};
 use super::{Chrome, Visit};
 use crate::config_writer::ConfigWriterError;
 use crate::http::ctx::field;
@@ -143,7 +143,13 @@ async fn panel(visit: &Visit) -> Panel {
         .iter()
         .map(|cfg| {
             let overview = overviews.iter().find(|o| o.id == cfg.id.get());
-            row_of(cfg, overview, None, now)
+            row_of(
+                cfg,
+                overview,
+                None,
+                now,
+                snap.indexer_keys.contains_key(&cfg.id.get()),
+            )
         })
         .collect();
     Panel {
@@ -163,10 +169,18 @@ async fn row_now(visit: &Visit, id: IndexerId, tested: Option<Tested>) -> Option
     let overviews = visit.app.indexers().overview(&visit.snap).await;
     let now = visit.app.indexers().clock().now().secs();
     let overview = overviews.iter().find(|o| o.id == id.get());
-    Some(row_of(cfg, overview, tested, now))
+    let key_found = visit.snap.indexer_keys.contains_key(&id.get());
+    Some(row_of(cfg, overview, tested, now, key_found))
 }
 
-fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, now: i64) -> Row {
+/// `key_found` says whether the key's source gave a value.
+fn row_of(
+    cfg: &Indexer,
+    overview: Option<&Overview>,
+    tested: Option<Tested>,
+    now: i64,
+    key_found: bool,
+) -> Row {
     let hold = overview.and_then(|o| o.hold);
     let has_caps = overview.is_some_and(|o| o.caps.is_some());
     let last_error = overview
@@ -178,15 +192,10 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
     };
     let (key, key_note) = match &cfg.api_key {
         Some(SecretSource::Inline(_)) => (MASK.to_owned(), String::new()),
-        Some(SecretSource::Env(name)) => (
+        source => (
             String::new(),
-            format!("From the environment variable {name}. Change it there."),
+            secret_note(source.as_ref(), key_found).unwrap_or_default(),
         ),
-        Some(SecretSource::File(path)) => (
-            String::new(),
-            format!("From the file {}. Change it there.", path.display()),
-        ),
-        None => (String::new(), String::new()),
     };
     Row {
         id: cfg.id.get(),
@@ -837,7 +846,8 @@ async fn test_all(visit: &Visit) -> Response<Body> {
         .iter()
         .map(|cfg| {
             let overview = overviews.iter().find(|o| o.id == cfg.id.get());
-            let mut row = row_of(cfg, overview, found.remove(&cfg.id.get()), now);
+            let key_found = visit.snap.indexer_keys.contains_key(&cfg.id.get());
+            let mut row = row_of(cfg, overview, found.remove(&cfg.id.get()), now, key_found);
             row.auto_test = false;
             row
         })

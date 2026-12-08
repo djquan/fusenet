@@ -22,7 +22,7 @@ pub mod import;
 mod security;
 mod servers;
 
-pub use form::Stamp;
+pub use form::{Stamp, secret_note};
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
