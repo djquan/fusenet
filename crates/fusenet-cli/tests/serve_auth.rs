@@ -539,7 +539,7 @@ async fn the_login_sets_a_strict_cookie_and_logout_ends_the_session() {
                 .form(&[("csrf", &token)]),
         )
         .await;
-    assert!(is_redirect_to(&out, "/login"));
+    assert!(is_redirect_to(&out, "/login?bye=1"));
     assert!(out.headers_named("set-cookie")[0].contains("Max-Age=0"));
     assert!(is_redirect_to(
         &serve.send(&Req::get("/").cookie(&session)).await,

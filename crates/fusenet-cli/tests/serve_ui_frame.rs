@@ -166,3 +166,265 @@ async fn a_client_that_does_not_ask_for_a_page_and_a_visitor_who_is_not_signed_i
     assert_eq!(response.text(), "not found");
     assert!(response.header("set-cookie").is_none());
 }
+
+/// `/login?next=...` with the page encoded as a form field is: everything but letters, digits and
+/// `*-._` as %XX.
+fn login_url(next: &str) -> String {
+    let encoded: String = next
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("/login?next={encoded}")
+}
+
+#[tokio::test]
+async fn a_visitor_who_is_not_signed_in_is_sent_to_the_login_with_the_page_they_asked_for() {
+    let serve = Serve::start("frame-next", with_password("")).await;
+    let here = origin(&serve);
+    for (path, next) in [
+        ("/settings/downloads", "/settings/downloads"),
+        ("/history?failed=1", "/history?failed=1"),
+        ("/settings", "/settings"),
+        ("/search?q=a+b", "/search?q=a+b"),
+        ("/system/status", "/system/status"),
+    ] {
+        let response = serve.send(&page(path)).await;
+        assert!(
+            goes_to(&response, 303, &login_url(next)),
+            "{path}: {} {:?}",
+            response.status,
+            response.header("location")
+        );
+    }
+    // The home page is where a login goes anyway.
+    for path in ["/", "/queue"] {
+        let response = serve.send(&page(path)).await;
+        assert!(goes_to(&response, 303, "/login"), "{path}");
+    }
+    // What is not a page is not asked for again.
+    for path in ["/settings/servers/save", "/queue/upload"] {
+        let response = serve.send(&page(path)).await;
+        assert!(goes_to(&response, 303, "/login"), "{path}");
+    }
+
+    // A button of htmx names the page it was on, in the header htmx sends.
+    let button = |current: Option<&str>| {
+        let request = Req::post("/indexers/3/test")
+            .header("HX-Request", "true")
+            .header("Origin", &here);
+        match current {
+            Some(url) => request.header("HX-Current-URL", url),
+            None => request,
+        }
+    };
+    let on_security = format!("{here}/settings/security?x=1");
+    let response = serve.send(&button(Some(&on_security))).await;
+    assert_eq!(response.status, 401);
+    assert_eq!(
+        response.header("hx-redirect"),
+        Some(login_url("/settings/security?x=1").as_str())
+    );
+    for (current, what) in [
+        (None, "no header"),
+        (
+            Some("http://evil.example/settings/security"),
+            "another site",
+        ),
+        (Some("not a url"), "no url"),
+    ] {
+        let response = serve.send(&button(current)).await;
+        assert_eq!(response.header("hx-redirect"), Some("/login"), "{what}");
+    }
+
+    // So does a form that a browser posts, in its Referer.
+    let form = |referer: &str| {
+        Req::post("/settings/downloads/save")
+            .header("Origin", &here)
+            .header("Referer", referer)
+            .form(&[("x", "1")])
+    };
+    let response = serve
+        .send(&form(&format!("{here}/settings/downloads")))
+        .await;
+    assert!(goes_to(&response, 303, &login_url("/settings/downloads")));
+    let response = serve
+        .send(&form("http://evil.example/settings/downloads"))
+        .await;
+    assert!(goes_to(&response, 303, "/login"));
+}
+
+#[tokio::test]
+async fn the_page_asked_for_under_a_base_is_asked_for_again_with_its_base() {
+    let serve = Serve::start(
+        "frame-next-base",
+        with_password("url_base = \"/fusenet\"\n"),
+    )
+    .await;
+    let response = serve.send(&page("/fusenet/settings/apps")).await;
+    assert!(goes_to(
+        &response,
+        303,
+        &format!("/fusenet{}", login_url("/fusenet/settings/apps"))
+    ));
+    let session = sign_in_at(&serve, "/fusenet").await;
+    let attempt = Req::post("/fusenet/login")
+        .header("Origin", &origin(&serve))
+        .form(&[("password", PASSWORD), ("next", "/fusenet/settings/apps")]);
+    let _ = session;
+    let response = serve.send(&attempt).await;
+    assert!(goes_to(&response, 303, "/fusenet/settings/apps"));
+    // The base is not another place: /settings/apps is not under it.
+    let attempt = Req::post("/fusenet/login")
+        .header("Origin", &origin(&serve))
+        .form(&[("password", PASSWORD), ("next", "/settings/apps")]);
+    let response = serve.send(&attempt).await;
+    assert!(
+        goes_to(&response, 303, "/fusenet/"),
+        "{:?}",
+        response.header("location")
+    );
+}
+
+#[tokio::test]
+async fn the_login_page_says_why_it_is_there_and_keeps_the_page_the_visitor_asked_for() {
+    let serve = Serve::start("frame-login", with_password("")).await;
+    let ended = serve
+        .send(&Req::get("/login?next=%2Fsettings%2Fdownloads"))
+        .await;
+    assert_eq!(ended.status, 200);
+    let html = ended.text();
+    assert!(
+        html.contains("Your login ended. Log in again to continue."),
+        "{html}"
+    );
+    assert!(
+        html.contains("name=\"next\" value=\"/settings/downloads\""),
+        "the form carries it: {html}"
+    );
+    assert!(!html.contains("You are logged out."));
+
+    // Nothing else is carried: not another site, not a path that is no page, not a command.
+    for next in [
+        "https%3A%2F%2Fevil.example%2F",
+        "%2F%2Fevil.example%2Fx",
+        "%2F%5Cevil.example",
+        "javascript%3Aalert(1)",
+        "%2Fnative%2Fv1%2Fstatus",
+        "%2Flogout",
+        "%2Fsettings%2Fnope",
+        "settings%2Fdownloads",
+        "%2Fsettings%2Fdownloads%0D%0ASet-Cookie%3Ax%3Dy",
+        "",
+    ] {
+        let html = serve
+            .send(&Req::get(&format!("/login?next={next}")))
+            .await
+            .text();
+        assert!(!html.contains("name=\"next\""), "{next}: {html}");
+        assert!(!html.contains("Your login ended"), "{next}");
+    }
+
+    let plain = serve.send(&Req::get("/login")).await.text();
+    assert!(!plain.contains("Your login ended") && !plain.contains("You are logged out."));
+    let forgot = "Forgot it? Run <code>fusenet auth set-password</code> on the server.";
+    assert!(plain.contains(forgot), "{plain}");
+
+    let bye = serve.send(&Req::get("/login?bye=1")).await.text();
+    assert!(bye.contains("You are logged out."), "{bye}");
+    let both = serve
+        .send(&Req::get("/login?bye=1&next=%2Fsettings%2Fdownloads"))
+        .await
+        .text();
+    assert!(both.contains("You are logged out.") && !both.contains("Your login ended"));
+}
+
+#[tokio::test]
+async fn a_login_goes_to_the_page_that_was_asked_for_and_never_to_another_site() {
+    let serve = Serve::start("frame-login-post", with_password("")).await;
+    let login = |next: Option<&str>, password: &str| {
+        let mut fields = vec![("password", password)];
+        if let Some(next) = next {
+            fields.push(("next", next));
+        }
+        Req::post("/login")
+            .header("Origin", &origin(&serve))
+            .form(&fields)
+    };
+    for (next, to) in [
+        ("/settings/downloads", "/settings/downloads"),
+        ("/history?failed=1&q=a%20b", "/history?failed=1&q=a%20b"),
+        ("/settings", "/settings"),
+    ] {
+        let response = serve.send(&login(Some(next), PASSWORD)).await;
+        assert!(
+            goes_to(&response, 303, to),
+            "{next}: {:?}",
+            response.header("location")
+        );
+        assert!(response.session_cookie().is_some());
+    }
+    for next in [
+        "https://evil.example/",
+        "//evil.example/settings/servers",
+        "/\\evil.example",
+        "javascript:alert(1)",
+        "/native/v1/status",
+        "/logout",
+        "/settings/nope",
+        "settings/downloads",
+        "/settings/downloads\r\nSet-Cookie: x=y",
+        "",
+    ] {
+        let response = serve.send(&login(Some(next), PASSWORD)).await;
+        assert!(
+            goes_to(&response, 303, "/"),
+            "{next:?}: {:?}",
+            response.header("location")
+        );
+    }
+    assert!(goes_to(&serve.send(&login(None, PASSWORD)).await, 303, "/"));
+
+    // A wrong password shows the form again with the same destination in it.
+    let response = serve
+        .send(&login(Some("/settings/downloads"), "not it"))
+        .await;
+    assert_eq!(response.status, 401);
+    let html = response.text();
+    assert!(html.contains("That is not the password."));
+    assert!(
+        html.contains("name=\"next\" value=\"/settings/downloads\""),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn logging_out_says_so_on_the_login_page() {
+    let serve = Serve::start("frame-bye", with_password("")).await;
+    for path in ["/logout", "/logout/everywhere"] {
+        let session = sign_in(&serve).await;
+        let page = serve
+            .send(&Req::get("/queue").cookie(&session))
+            .await
+            .text();
+        let at = page.find("name=\"csrf\" value=\"").unwrap() + "name=\"csrf\" value=\"".len();
+        let token = &page[at..at + 64];
+        let out = serve
+            .send(
+                &Req::post(path)
+                    .cookie(&session)
+                    .header("Origin", &origin(&serve))
+                    .form(&[("csrf", token)]),
+            )
+            .await;
+        assert!(
+            goes_to(&out, 303, "/login?bye=1"),
+            "{path}: {:?}",
+            out.header("location")
+        );
+    }
+}
