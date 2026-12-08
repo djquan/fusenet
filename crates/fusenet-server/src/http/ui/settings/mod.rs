@@ -5,7 +5,7 @@
 //!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
 //!                                                       │                      │
 //!                                  the page again, 422, with each message ◄────┘ refused
-//!                                  303 to the page, `?saved=1#anchor`           written, live
+//!                                  303 to the page, `?saved=1` or `?done=deleted&name=X`           written, live
 //! ```
 //!
 //! Every form posts as a plain form (with htmx, a few buttons take the answer in place), so the
@@ -28,6 +28,7 @@ use axum::http::{HeaderValue, Response, StatusCode, header};
 
 use super::pages::SETTINGS;
 use super::{Chrome, Visit};
+use crate::http::body::Params;
 use crate::http::ctx::{Ctx, Entry};
 use crate::http::reply;
 
@@ -153,8 +154,8 @@ pub struct Frame {
 
 #[derive(Debug, Clone, Default)]
 pub struct Notices {
-    /// A save just went through.
-    pub saved: bool,
+    /// What the button that led here did, in a sentence.
+    pub done: String,
     /// Why the file says something the running process has not taken up: one sentence each.
     pub restart: Vec<String>,
     /// Where **Restart now** posts.
@@ -169,7 +170,9 @@ impl Notices {
     pub async fn of(visit: &Visit) -> Self {
         let live = visit.app.live();
         Self {
-            saved: visit.params.has("saved"),
+            done: Done::read(&visit.params)
+                .map(|done| done.sentence(!live.restart_causes().is_empty()))
+                .unwrap_or_default(),
             restart: live.restart_causes(),
             restart_action: visit.at("/system/restart"),
             engine_error: live.engine_error().unwrap_or_default(),
@@ -252,7 +255,77 @@ pub(super) fn go(visit: &Visit, to: &str) -> Response<Body> {
 
 /// [`go`] to a page of Settings with the note that a save went through, at the part that changed.
 pub(super) fn saved_at(visit: &Visit, page: &str, anchor: &str) -> Response<Body> {
-    go(visit, &format!("{page}?saved=1#{anchor}"))
+    done_at(visit, page, Some(anchor), &Done::Saved)
+}
+
+/// What a button did, which the page it goes on to says in words: "Deleted Old provider."
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Done {
+    Saved,
+    Deleted(String),
+    TurnedOn(String),
+    TurnedOff(String),
+    Connected(String),
+    Disconnected(String),
+    Removed(String),
+}
+
+impl Done {
+    /// The part of the address that says it: `saved=1`, or `done=deleted&name=Old+provider`.
+    fn query(&self) -> String {
+        let (code, name) = match self {
+            Self::Saved => return "saved=1".to_owned(),
+            Self::Deleted(name) => ("deleted", name),
+            Self::TurnedOn(name) => ("on", name),
+            Self::TurnedOff(name) => ("off", name),
+            Self::Connected(name) => ("connected", name),
+            Self::Disconnected(name) => ("disconnected", name),
+            Self::Removed(name) => ("removed", name),
+        };
+        serde_urlencoded::to_string([("done", code), ("name", name)]).unwrap_or_default()
+    }
+
+    /// The sentence of an address. The words are fixed, and only the name is the address's.
+    fn read(params: &Params) -> Option<Self> {
+        if params.has("saved") {
+            return Some(Self::Saved);
+        }
+        let name = params.get("name").unwrap_or_default().to_owned();
+        Some(match params.get("done")? {
+            "deleted" => Self::Deleted(name),
+            "on" => Self::TurnedOn(name),
+            "off" => Self::TurnedOff(name),
+            "connected" => Self::Connected(name),
+            "disconnected" => Self::Disconnected(name),
+            "removed" => Self::Removed(name),
+            _ => return None,
+        })
+    }
+
+    fn sentence(&self, restart: bool) -> String {
+        match self {
+            Self::Saved if restart => "Saved. It takes effect when fusenet restarts.".to_owned(),
+            Self::Saved => "Saved.".to_owned(),
+            Self::Deleted(name) => format!("Deleted {name}."),
+            Self::TurnedOn(name) => format!("Turned on {name}."),
+            Self::TurnedOff(name) => format!("Turned off {name}."),
+            Self::Connected(name) => format!("Connected {name}."),
+            Self::Disconnected(name) => format!("Disconnected {name}."),
+            Self::Removed(name) => format!("Removed {name} from fusenet."),
+        }
+    }
+}
+
+/// [`go`] to a page of Settings with a note on what was done, and at the part that changed when
+/// there is one. A page that is left to scroll by itself shows its own top, where the note is.
+pub(super) fn done_at(
+    visit: &Visit,
+    page: &str,
+    anchor: Option<&str>,
+    done: &Done,
+) -> Response<Body> {
+    let at = anchor.map_or(String::new(), |anchor| format!("#{anchor}"));
+    go(visit, &format!("{page}?{}{at}", done.query()))
 }
 
 /// Text for the page's script to show, which prints it with `textContent`.

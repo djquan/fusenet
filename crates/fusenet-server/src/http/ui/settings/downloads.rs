@@ -25,7 +25,7 @@ use fusenet_config::{
 };
 
 use super::form::{Errors, Field, NO_ERRORS, Saved, settle};
-use super::{Frame, saved_at};
+use super::{Done, Frame, done_at};
 use crate::config_edit::put;
 use crate::domain::PhaseKind;
 use crate::http::ctx::field;
@@ -498,7 +498,7 @@ pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) ->
         })
         .await;
     match settle(answer, "", &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/downloads", "notices"),
+        Saved::Done => done_at(visit, "/settings/downloads", None, &Done::Saved),
         Saved::Stale => refuse(Errors::one("The settings changed. Reload the page.")).await,
         Saved::Failed(errors) => refuse(errors).await,
     }

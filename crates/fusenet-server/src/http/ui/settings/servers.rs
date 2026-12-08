@@ -18,7 +18,7 @@ use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
 use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
-use super::{Frame, Who, plain, saved_at};
+use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::config_edit::{put, tables};
 use crate::domain::Timestamp;
 use crate::domain::stats::{Calendar, ServerDays, server_stats};
@@ -780,6 +780,7 @@ async fn delete(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    let deleted = was.clone();
     let answer = visit
         .app
         .writer()
@@ -792,7 +793,7 @@ async fn delete(
         })
         .await;
     match settle(answer, "", &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/servers", "servers"),
+        Saved::Done => done_at(visit, "/settings/servers", None, &Done::Deleted(deleted)),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => button_failed(visit, chrome, index, errors).await,
     }
@@ -838,6 +839,7 @@ async fn enable(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    let named = was.clone();
     let answer = visit
         .app
         .writer()
@@ -850,7 +852,16 @@ async fn enable(
         })
         .await;
     match settle(answer, &format!("[[server]] number {}", index + 1), &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/servers", &format!("server-{index}")),
+        Saved::Done => done_at(
+            visit,
+            "/settings/servers",
+            Some(&format!("server-{index}")),
+            &if on {
+                Done::TurnedOn(named)
+            } else {
+                Done::TurnedOff(named)
+            },
+        ),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => button_failed(visit, chrome, index, errors).await,
     }

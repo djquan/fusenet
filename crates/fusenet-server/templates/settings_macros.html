@@ -18,8 +18,8 @@
 
 {%- macro notices(n, reload_action, csrf) -%}
 <div id="notices">
-{%- if n.saved %}
-<p class="alert alert--ok" role="status">{% if n.restart.is_empty() %}Saved. fusenet is using it now.{% else %}Saved. It takes effect when fusenet restarts.{% endif %}</p>
+{%- if !n.done.is_empty() %}
+<p class="alert alert--ok" role="status" data-done>{{ n.done }}</p>
 {%- endif %}
 {%- if n.file_changed %}
 <div class="alert" role="alert"><p>config.toml was changed outside fusenet, so a change made here is refused until fusenet reads it again.</p>{% call reload(reload_action, csrf) %}{% endcall %}</div>

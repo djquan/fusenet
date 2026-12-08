@@ -20,7 +20,7 @@ use fusenet_config::{Category, Pp, Priority};
 use fusenet_newznab::category_name;
 
 use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, entries, settle};
-use super::{Frame, Who, plain, saved_at};
+use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::add::choice::output_dir;
 use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
 use crate::config_edit::{put, tables};
@@ -795,6 +795,7 @@ async fn delete(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    let deleted = was.clone();
     let answer = visit
         .app
         .writer()
@@ -813,7 +814,16 @@ async fn delete(
         })
         .await;
     match settle(answer, "", &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/categories", "categories"),
+        Saved::Done => done_at(
+            visit,
+            "/settings/categories",
+            None,
+            &Done::Deleted(if deleted == DEFAULT {
+                "Default".to_owned()
+            } else {
+                deleted
+            }),
+        ),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => {
             if visit.htmx {

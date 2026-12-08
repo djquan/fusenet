@@ -370,7 +370,7 @@ async fn connecting_writes_the_app_and_its_category_with_the_comments_kept_and_n
     let response = post(&stack, &visit, "/settings/apps/new/connect", &fields).await;
     assert_eq!(response.status, 303, "{}", response.text());
     assert!(
-        location(&response).starts_with("/settings/apps?saved=1#app-0"),
+        location(&response).starts_with("/settings/apps?done=connected&name=sonarr#app-0"),
         "{}",
         location(&response)
     );

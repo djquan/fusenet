@@ -1043,3 +1043,53 @@ async fn restart_now_asks_first_and_then_shows_a_page_that_waits_while_fusenet_e
     assert_eq!(stack.serve.exit_status().await.code(), Some(75));
     browser.assert_clean("after Restart now").await;
 }
+
+#[tokio::test]
+async fn the_note_of_a_button_goes_from_the_address_and_a_refused_form_goes_back_to_the_pages_own()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-address", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+
+    browser
+        .click("#server-0 form[action$='/disable'] button")
+        .await;
+    browser
+        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[data-done]').textContent")
+            .await,
+        "Turned off news."
+    );
+    assert_eq!(
+        browser.eval("location.search").await,
+        "",
+        "a reload would not say it again"
+    );
+
+    browser.click("#server-0 .item-edit-box > summary").await;
+    browser
+        .eval("document.querySelector('#s0-connections').value = '0'; true")
+        .await;
+    browser
+        .click("#server-0 form[action$='/save'] button[type=submit]")
+        .await;
+    browser
+        .wait_for("document.querySelector('.field-error') !== null", 15)
+        .await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/settings/servers",
+        "a refused form is at the page's own address, not at the one it posted to"
+    );
+    browser
+        .assert_clean_but("the address after a button", &["status of 422"])
+        .await;
+}

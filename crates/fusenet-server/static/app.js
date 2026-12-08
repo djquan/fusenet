@@ -576,4 +576,19 @@
     button.textContent = await copy(source) ? 'Copied' : 'Select it and press Ctrl+C';
     setTimeout(() => { button.textContent = resting.get(button); }, 2500);
   });
+
+  // After a button of Settings: the note is on the page, so the address no longer needs to say
+  // what was done (a reload would say it again), and a refused form that was posted to
+  // `/settings/servers/0/save` goes back to the page's own address (a reload would post again).
+  const here = document.querySelector('.tabs a[aria-current]')?.getAttribute('href');
+  if (here) {
+    const address = new URL(location.href);
+    const own = new URL(here, location.href).pathname;
+    if (address.pathname.startsWith(`${own}/`)) {
+      history.replaceState(null, '', own);
+    } else if (document.querySelector('[data-done]')) {
+      for (const key of ['saved', 'done', 'name']) address.searchParams.delete(key);
+      history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+    }
+  }
 })();

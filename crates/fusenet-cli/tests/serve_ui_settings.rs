@@ -504,8 +504,9 @@ async fn after_a_save_the_list_shows_the_change_with_its_form_closed_and_a_new_s
     )
     .await;
     assert_eq!(off.status, 303);
-    assert!(location(&off).ends_with("?saved=1#server-1"));
-    let html = page(&stack, &visit, "/settings/servers?saved=1").await;
+    assert!(location(&off).ends_with("?done=off&name=backup#server-1"));
+    let html = page(&stack, &visit, "/settings/servers?done=off&name=backup").await;
+    assert!(html.contains("data-done>Turned off backup.</p>"), "{html}");
     let item = section(&html, "server-1");
     assert!(item.contains(">Off<") && item.contains("item--off"));
     assert!(
@@ -846,7 +847,10 @@ async fn a_server_is_added_edited_turned_off_and_deleted_with_the_comments_kept(
         gone.text()
     );
     let to = gone.header("hx-redirect").unwrap();
-    assert!(to.contains("/settings/servers?saved=1"), "{to}");
+    assert!(
+        to.contains("/settings/servers?done=deleted&name=primary"),
+        "the note says what was done: {to}"
+    );
     assert!(
         !to.contains('#'),
         "a page already at this address with another part would only scroll: {to}"
@@ -3296,4 +3300,40 @@ mod category_folders {
             "a folder that no setting names any more is not the server's to delete"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_says_what_was_done_in_fixed_words_and_a_made_up_note_says_nothing() {
+    let (stack, visit) = signed_in("settings-done-words", false, "").await;
+    for (query, wanted) in [
+        ("saved=1", "Saved."),
+        ("done=deleted&name=Old+provider", "Deleted Old provider."),
+        ("done=on&name=news", "Turned on news."),
+        ("done=off&name=news", "Turned off news."),
+        ("done=connected&name=Sonarr+4K", "Connected Sonarr 4K."),
+        ("done=disconnected&name=Sonarr", "Disconnected Sonarr."),
+        ("done=removed&name=Sonarr", "Removed Sonarr from fusenet."),
+    ] {
+        let html = page(&stack, &visit, &format!("/settings/servers?{query}")).await;
+        assert!(
+            html.contains(&format!("data-done>{wanted}</p>")),
+            "{query}: {html}"
+        );
+    }
+    let hostile = page(
+        &stack,
+        &visit,
+        "/settings/servers?done=deleted&name=%3Cb%3Ex%3C%2Fb%3E",
+    )
+    .await;
+    assert!(
+        hostile.contains("Deleted &#60;b&#62;x&#60;/b&#62;."),
+        "{hostile}"
+    );
+    for made_up in ["done=invented&name=x", "name=x", "done="] {
+        let html = page(&stack, &visit, &format!("/settings/servers?{made_up}")).await;
+        assert!(!html.contains("data-done"), "{made_up}");
+    }
+    let plain = page(&stack, &visit, "/settings/servers").await;
+    assert!(!plain.contains("data-done"));
 }

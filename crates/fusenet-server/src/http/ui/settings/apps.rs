@@ -22,7 +22,7 @@ use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
 
 use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
-use super::{Frame, Who, saved_at};
+use super::{Done, Frame, Who, done_at};
 use crate::apps::{Outcome, Report, Runs, Task};
 use crate::config_edit::{put, tables};
 use crate::domain::CategoryName;
@@ -856,7 +856,7 @@ pub async fn run(
         Action::Sync(index) => again(visit, chrome, index, Task::Sync, fields).await,
         Action::Test(index) => again(visit, chrome, index, Task::Test, fields).await,
         Action::Disconnect(index) => disconnect(visit, chrome, index, fields).await,
-        Action::Forget(index) => forget(visit, chrome, index, fields).await,
+        Action::Forget(index) => forget(visit, chrome, index, fields, false).await,
     }
 }
 
@@ -955,7 +955,12 @@ async fn save(
             if change.sync == SyncMode::Full {
                 visit.app.apps().run(&name, Task::Sync).await;
             }
-            saved_at(visit, "/settings/apps", &anchor)
+            let done = if index.is_some() {
+                Done::Saved
+            } else {
+                Done::Connected(name.clone())
+            };
+            done_at(visit, "/settings/apps", Some(&anchor), &done)
         }
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => rejected(visit, chrome, index, values, errors).await,
@@ -1019,7 +1024,7 @@ async fn disconnect(
     if !report.is_ok() {
         return super::go(visit, &format!("/settings/apps#app-{index}"));
     }
-    forget(visit, chrome, index, fields).await
+    forget(visit, chrome, index, fields, true).await
 }
 
 /// Takes the app out of the settings, and what fusenet remembers of it.
@@ -1028,9 +1033,15 @@ async fn forget(
     chrome: &Chrome,
     index: usize,
     fields: &[(String, String)],
+    disconnected: bool,
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
     let name = was.clone();
+    let outcome = if disconnected {
+        Done::Disconnected(name.clone())
+    } else {
+        Done::Removed(name.clone())
+    };
     let answer = visit
         .app
         .writer()
@@ -1056,7 +1067,7 @@ async fn forget(
             if let Err(error) = visit.app.store().keep_app_remotes_of(left).await {
                 tracing::warn!(%error, "could not drop what fusenet remembered of a removed app");
             }
-            saved_at(visit, "/settings/apps", "apps")
+            done_at(visit, "/settings/apps", None, &outcome)
         }
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => super::plain(
