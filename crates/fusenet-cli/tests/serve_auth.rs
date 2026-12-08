@@ -1099,6 +1099,53 @@ async fn a_stream_let_in_by_its_address_ends_once_the_address_lets_nobody_in() {
 }
 
 #[tokio::test]
+async fn a_stream_let_in_by_a_proxys_header_ends_once_that_proxy_is_trusted_no_more() {
+    let serve = Serve::start(
+        "events-proxy-off",
+        with_password(
+            "auth = \"external\"\nauth_header = \"Remote-User\"\ntrusted_proxies = [\"127.0.0.5\"]\n",
+        ),
+    )
+    .await;
+    let named = Req::get("/native/v1/events")
+        .host("localhost")
+        .header("Remote-User", "alice");
+    let mut stream =
+        support::sse::Sse::open_from(&serve, Some("127.0.0.5".parse().unwrap()), &named).await;
+    assert_eq!(stream.status, 200, "let in by the proxy's header");
+    assert!(stream.event(PATIENCE).await.is_some());
+
+    let text = std::fs::read_to_string(&serve.config).unwrap();
+    std::fs::write(
+        &serve.config,
+        text.replace(
+            "trusted_proxies = [\"127.0.0.5\"]",
+            "trusted_proxies = [\"127.0.0.6\"]",
+        ),
+    )
+    .unwrap();
+    assert_eq!(serve.reload().await.status, 200);
+    assert!(
+        is_redirect_to(
+            &serve
+                .send_from(
+                    "127.0.0.5",
+                    &Req::get("/")
+                        .host("localhost")
+                        .header("Remote-User", "alice")
+                )
+                .await,
+            "/login"
+        ),
+        "a new request from the old proxy is sent to the login"
+    );
+    assert!(
+        stream.ends_within(PATIENCE).await,
+        "the open stream ends too"
+    );
+}
+
+#[tokio::test]
 async fn a_login_checked_against_the_old_password_gets_no_session_once_the_password_changed() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -1153,15 +1200,20 @@ async fn a_login_checked_against_the_old_password_gets_no_session_once_the_passw
         }
     }
     let answer = String::from_utf8_lossy(&answer).into_owned();
-    let Some(token) = answer.lines().find_map(|line| {
-        let value = line
-            .to_ascii_lowercase()
-            .strip_prefix("set-cookie: fusenet_session=")
-            .map(|_| line["set-cookie: fusenet_session=".len()..].to_owned())?;
-        value.split(';').next().map(str::to_owned)
-    }) else {
-        return;
-    };
+    assert!(
+        answer.starts_with("HTTP/1.1 303"),
+        "the login was checked against the password it was sent under: {answer}"
+    );
+    let token = answer
+        .lines()
+        .find_map(|line| {
+            let value = line
+                .to_ascii_lowercase()
+                .strip_prefix("set-cookie: fusenet_session=")
+                .map(|_| line["set-cookie: fusenet_session=".len()..].to_owned())?;
+            value.split(';').next().map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("the login set a session cookie: {answer}"));
     assert!(
         is_redirect_to(&serve.send(&Req::get("/").cookie(&token)).await, "/login"),
         "the old password's session opens nothing: {answer}"

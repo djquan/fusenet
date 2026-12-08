@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use fusenet_testserver::{ErrorReply, IndexerFaults, Release, Takedown, full_caps};
 use support::fleet::{Fleet, Spec};
-use support::indexers::NEWEST;
+use support::indexers::{NEWEST, World};
 use support::markup::{Result as Row, attrs, field, notes, results, unescape};
 use support::serve::{Req, Resp};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
@@ -603,6 +603,35 @@ async fn a_release_listed_before_the_upgrade_is_not_grabbed_and_not_said_to_have
         "Not grabbed: Fake 3: This release was listed before fusenet kept its indexer's address. Search again.",
         "{}",
         response.text()
+    );
+    assert_eq!(fleet.jobs(), 0);
+}
+
+#[tokio::test]
+async fn after_an_upgrade_from_version_5_a_session_and_a_feed_link_from_before_it_open_nothing() {
+    let (mut fleet, visit) = start("ui-search-upgrade-rows").await;
+    let listed = fleet.get("/3/api?t=search&q=Beta").await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let feed = fusenet_newznab::read_feed(&listed.body).unwrap();
+    let link = World::local(&feed.items[0].download_url);
+    upgraded_from_version_5(&mut fleet).await;
+
+    let old = fleet.stack.serve.send(&visit.get("/queue")).await;
+    assert_eq!(old.status, 303, "{}", old.text());
+    assert!(
+        old.header("location")
+            .unwrap_or_default()
+            .contains("/login"),
+        "a session from before the upgrade opens nothing: {:?}",
+        old.header("location")
+    );
+    let asked = fleet.indexer(3).requests().len();
+    let grabbed = fleet.stack.serve.get(&link).await;
+    assert_eq!(grabbed.status, 410, "{}", grabbed.text());
+    assert_eq!(
+        fleet.indexer(3).requests().len(),
+        asked,
+        "a link from before the upgrade asks its indexer nothing"
     );
     assert_eq!(fleet.jobs(), 0);
 }
