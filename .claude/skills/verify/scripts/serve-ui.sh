@@ -84,9 +84,9 @@ expect "the navigation has Queue, History, Search, Settings and System, Queue ma
   test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* History Search Settings System'
 
 # --- four jobs
-a=$(add 'The.Expanse.S06E03.1080p.WEB-DL.DDP5.1.H.264-NTb' a tv 0)
-c=$(add 'Radiohead - In Rainbows (2007) [FLAC]' c music 0)
-bb=$(add 'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FraMeSToR' b movies 1)
+a=$(add 'Paper.Comets.S06E03.1080p.WEB-DL.DDP5.1.H.264-FUSE' a tv 0)
+c=$(add 'The Paper Lanterns - Quiet Rooms (2007) [FLAC]' c music 0)
+bb=$(add 'Glass.Harbor.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FUSE' b movies 1)
 h=$(add "$HOSTILE" d tv 0)
 expect "four jobs were added" test -n "$a" -a -n "$bb" -a -n "$c" -a -n "$h"
 wait_dom() { b_wait "document.querySelectorAll('#queue > li').length === 4" 15; }

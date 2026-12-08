@@ -306,10 +306,10 @@ fn extended_is_on_for_1_and_true_only() {
 
 #[test]
 fn book_and_music_parameters_are_read() {
-    let request = parse("t=book&author=Frank+Herbert&title=Dune&publisher=Chilton").unwrap();
-    assert_eq!(request.author.as_deref(), Some("Frank Herbert"));
-    assert_eq!(request.title.as_deref(), Some("Dune"));
-    assert_eq!(request.publisher.as_deref(), Some("Chilton"));
+    let request = parse("t=book&author=Some+Author&title=Some+Title&publisher=Some+House").unwrap();
+    assert_eq!(request.author.as_deref(), Some("Some Author"));
+    assert_eq!(request.title.as_deref(), Some("Some Title"));
+    assert_eq!(request.publisher.as_deref(), Some("Some House"));
     let request = parse("t=music&artist=A&album=B&label=C&track=D&year=1999&genre=jazz").unwrap();
     assert_eq!(request.artist.as_deref(), Some("A"));
     assert_eq!(request.album.as_deref(), Some("B"));

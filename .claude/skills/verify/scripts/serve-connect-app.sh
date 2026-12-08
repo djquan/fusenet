@@ -17,9 +17,10 @@
 #     pointed at it;
 #   - a renamed fusenet indexer is renamed in Sonarr under the same number, a turned-off one is
 #     removed, a new one is added, and a deleted one is removed;
-#   - Sonarr, which has the series Breaking Bad, finds a release through fusenet's indexer, grabs it by
-#     sending it to fusenet's SABnzbd API, shows fusenet's job in its queue, and imports the finished
-#     download from fusenet's folder: the file in its library is the file the news server was given;
+#   - Sonarr, which has the series Pioneer One (released under a Creative Commons licence), finds a
+#     release through fusenet's indexer, grabs it by sending it to fusenet's SABnzbd API, shows
+#     fusenet's job in its queue, and imports the finished download from fusenet's folder: the file
+#     in its library is the file the news server was given;
 #   - Disconnect removes what fusenet made and nothing else, and the app leaves the settings;
 #   - Radarr and Lidarr connect the same way, with their own category fields and API roots, and
 #     pass their own tests;
@@ -382,24 +383,24 @@ full=$new_full
 
 # --- a grab and an import, end to end: Sonarr finds a release through fusenet's indexer, sends it to
 # fusenet's SABnzbd API, waits for fusenet to finish it, and imports the file from fusenet's folder
-mkv=Breaking.Bad.S01E01.1080p.WEB.h264-FUSE.mkv
+mkv=Pioneer.One.S01E01.1080p.WEB.h264-FUSE.mkv
 expect "the journey was launched with the video that Sonarr can import (FIXTURE=sonarr-import-video)" \
   test -s "$RUN/payload/$mkv"
-add_indexer 6 BB Breaking.Bad 81189 3 1699998200 20
+add_indexer 6 PO Pioneer.One 170551 3 1699998200 20
 expect "the server reads the indexer that lists the series by its name" reload_config
-expect "Sonarr gets it as BB (fusenet)" wait_until 60 has_indexer sonarr 'BB (fusenet)'
+expect "Sonarr gets it as PO (fusenet)" wait_until 60 has_indexer sonarr 'PO (fusenet)'
 arr sonarr POST /rootfolder "$(jq -nc --arg path "$LIBRARY" '{path: $path}')" > /dev/null
-series=$(arr sonarr GET '/series/lookup?term=tvdb:81189' | jq -c --arg path "$LIBRARY" '.[0] | . + {qualityProfileId: 1, rootFolderPath: $path, monitored: true, seasonFolder: true, addOptions: {searchForMissingEpisodes: false, monitor: "all"}}')
-expect "Sonarr adds the series Breaking Bad (TVDB 81189), which its own lookup finds on the internet" \
-  test "$(arr sonarr POST /series "$series" | jq -r .title)" = 'Breaking Bad'
+series=$(arr sonarr GET '/series/lookup?term=tvdb:170551' | jq -c --arg path "$LIBRARY" '.[0] | . + {qualityProfileId: 1, rootFolderPath: $path, monitored: true, seasonFolder: true, addOptions: {searchForMissingEpisodes: false, monitor: "all"}}')
+expect "Sonarr adds the series Pioneer One (TVDB 170551), which its own lookup finds on the internet" \
+  test "$(arr sonarr POST /series "$series" | jq -r .title)" = 'Pioneer One'
 episode_id() { arr sonarr GET '/episode?seriesId=1' | jq -r '.[] | select(.seasonNumber == 1 and .episodeNumber == 1) | .id'; }
 expect "Sonarr knows the episodes of the series" wait_until 60 test -n "$(episode_id)"
 episode=$(episode_id)
-arr sonarr GET "/release?episodeId=$episode" | jq -c '[.[] | select(.indexer == "BB (fusenet)") | {guid, title, indexerId, rejected, downloadAllowed}]' > "$d/sonarr-release.json"
-expect "Sonarr's search through fusenet's indexer finds Breaking.Bad.S01E01 and would take it" \
-  test "$(jq -r '.[0] | .title + " " + (.rejected | tostring) + " " + (.downloadAllowed | tostring)' "$d/sonarr-release.json")" = 'Breaking.Bad.S01E01.1080p.WEB.h264-FUSE false true'
+arr sonarr GET "/release?episodeId=$episode" | jq -c '[.[] | select(.indexer == "PO (fusenet)") | {guid, title, indexerId, rejected, downloadAllowed}]' > "$d/sonarr-release.json"
+expect "Sonarr's search through fusenet's indexer finds Pioneer.One.S01E01 and would take it" \
+  test "$(jq -r '.[0] | .title + " " + (.rejected | tostring) + " " + (.downloadAllowed | tostring)' "$d/sonarr-release.json")" = 'Pioneer.One.S01E01.1080p.WEB.h264-FUSE false true'
 expect "Sonarr grabs it: the release goes to the download client fusenet" \
-  test "$(arr sonarr POST /release "$(jq -c '.[0] | {guid, indexerId}' "$d/sonarr-release.json")" | jq -r .guid)" = tvdb81189s1e1
+  test "$(arr sonarr POST /release "$(jq -c '.[0] | {guid, indexerId}' "$d/sonarr-release.json")" | jq -r .guid)" = tvdb170551s1e1
 queue_has_fusenet() { arr sonarr GET /queue | jq -e '[.records[] | select(.downloadClient == "fusenet")] | length > 0' > /dev/null; }
 expect "Sonarr's queue shows the job, under the download client fusenet" wait_until 60 queue_has_fusenet
 imported() { [ "$(arr sonarr GET '/episodefile?seriesId=1' | jq length)" -gt 0 ]; }
@@ -418,7 +419,7 @@ expect "the file in Sonarr's library is the file the news server was given, byte
 expect "Sonarr's history says grabbed from fusenet and imported" \
   test "$(arr sonarr GET '/history?pageSize=20' | jq -r '[.records[] | .eventType] | sort | join(",")')" = 'downloadFolderImported,grabbed'
 expect "the download that Sonarr imported was in fusenet's folder, in the category it asked for" \
-  test "$(arr sonarr GET '/history?pageSize=20' | jq -r '.records[] | select(.eventType == "downloadFolderImported") | .data.droppedPath')" = "$WEB_COMPLETE/shows/Breaking.Bad.S01E01.1080p.WEB.h264-FUSE/$mkv"
+  test "$(arr sonarr GET '/history?pageSize=20' | jq -r '.records[] | select(.eventType == "downloadFolderImported") | .data.droppedPath')" = "$WEB_COMPLETE/shows/Pioneer.One.S01E01.1080p.WEB.h264-FUSE/$mkv"
 python3 -I - "$config" << 'PY'
 import re, sys
 path = sys.argv[1]
@@ -427,7 +428,7 @@ text = re.sub(r"\n\[\[indexer\]\]\nid = 6\n(?:(?!\[\[|\[).*\n)*", "\n", text)
 open(path, "w").write(text)
 PY
 expect "the server reads the settings without the series' indexer" reload_config
-expect "its entry is removed from Sonarr" wait_until 60 lacks_indexer sonarr 'BB (fusenet)'
+expect "its entry is removed from Sonarr" wait_until 60 lacks_indexer sonarr 'PO (fusenet)'
 
 # --- a download client the user deleted in Sonarr is made again
 arr sonarr DELETE "/downloadclient/$client_id" > /dev/null
