@@ -80,7 +80,7 @@ async fn the_page_offers_add_nzb_first_and_a_link_only_behind_a_disclosure() {
         html.contains(&format!("data-max=\"{CAP}\"")),
         "the page knows the cap"
     );
-    assert!(html.contains("id=\"upload-results\""), "{html}");
+    assert!(html.contains("id=\"upload-answers\""), "{html}");
     assert!(html.contains("id=\"drop-hint\""), "a drop state to show");
 
     let details = html
