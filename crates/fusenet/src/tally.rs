@@ -1,14 +1,18 @@
-//! The vote on what a file is called and how big it is.
+//! The vote on how big a file is, and the name it gets.
 //!
-//! Every article repeats the file's name and size in its `=ybegin` line, and posts exist whose
-//! articles disagree. Each decoded segment votes; when the file is complete the claim with the
-//! most votes is the file, and the segments that voted otherwise are rejected.
+//! Every article repeats the file's size in its `=ybegin` line, and posts exist whose articles
+//! disagree. Each decoded segment votes; when the file is complete the size with the most votes
+//! is the file's, and the segments that voted otherwise are rejected.
+//!
+//! The `name` of `=ybegin` is no vote: posters hide a file by giving each of its articles a
+//! random name of its own, and an article's name says nothing about where its bytes go. A claim
+//! takes the name of its earliest article in the file, whatever order the articles arrive in.
 
 use crate::ids::SegmentIndex;
 use crate::messages::FileFacts;
 use crate::segments::FactsId;
 
-/// More distinct claims than this are not tallied; their voters are rejected on the spot. A
+/// More distinct sizes than this are not tallied; their voters are rejected on the spot. A
 /// server cannot make the tally grow with the file.
 const MAX_CLAIMS: usize = 16;
 
@@ -17,6 +21,7 @@ pub(crate) const OVERFLOW: FactsId = FactsId(u8::MAX);
 
 #[derive(Debug)]
 pub(crate) struct Claim {
+    /// The size voted for, and the name of the earliest article that voted for it.
     pub(crate) facts: FileFacts,
     pub(crate) votes: u32,
     /// The lowest segment that voted for it, to break ties the same way on every run.
@@ -29,12 +34,19 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    /// Records a vote and says which claim it went to, or [`OVERFLOW`].
+    /// Records a vote for the size in `facts` and says which claim it went to, or [`OVERFLOW`].
     pub(crate) fn vote(&mut self, facts: FileFacts, segment: SegmentIndex) -> FactsId {
-        if let Some(position) = self.claims.iter().position(|claim| claim.facts == facts) {
+        if let Some(position) = self
+            .claims
+            .iter()
+            .position(|claim| claim.facts.size == facts.size)
+        {
             let claim = &mut self.claims[position];
             claim.votes += 1;
-            claim.first = claim.first.min(segment);
+            if segment < claim.first {
+                claim.first = segment;
+                claim.facts.name = facts.name;
+            }
             return FactsId(position as u8);
         }
         if self.claims.len() >= MAX_CLAIMS {
