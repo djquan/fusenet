@@ -41,14 +41,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::add::name::without_nzb_extension;
 use crate::add::{AddError, Adder};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode};
 use rustix::io::Errno;
 use tokio::sync::Notify;
 
 use crate::domain::Timestamp;
 use crate::settings::Live;
 use crate::store::{Store, StoreError};
-use crate::unfollowed::{FOLDER, only_owners_replace};
+use crate::unfollowed::{NAMED_PASSAGE, PASSAGE, only_owners_replace};
 
 /// How often the folder is read: the plan's 5 s.
 pub const POLL: Duration = Duration::from_secs(5);
@@ -241,7 +241,7 @@ fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
     let file = path.file_name().ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file has no name")
     })?;
-    let watched = rustix::fs::open(dir, WATCHED, Mode::empty())?;
+    let watched = rustix::fs::open(dir, NAMED_PASSAGE, Mode::empty())?;
     match rustix::fs::mkdirat(&watched, ADDED, Mode::from_raw_mode(0o777)) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
@@ -254,11 +254,6 @@ fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
     Ok(dir.join(ADDED).join(free))
 }
 
-/// How the watched folder itself is opened: the operator named it, so a link there is theirs.
-const WATCHED: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::CLOEXEC);
-
 /// `added/` of the watched folder `watched`: a folder, or the folder a link there names when
 /// [`only_owners_replace`] says the link is the watched folder's owner's or root's and no one else
 /// may replace an entry of the folder. Only they could then swap the link between that look and
@@ -267,7 +262,7 @@ const WATCHED: OFlags = OFlags::RDONLY
 fn open_added(watched: &OwnedFd) -> std::io::Result<OwnedFd> {
     let entry = rustix::fs::statat(watched, ADDED, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(entry.st_mode) != FileType::Symlink {
-        return rustix::fs::openat(watched, ADDED, FOLDER, Mode::empty()).map_err(not_a_folder);
+        return rustix::fs::openat(watched, ADDED, PASSAGE, Mode::empty()).map_err(not_a_folder);
     }
     if !only_owners_replace(entry.st_uid, &rustix::fs::fstat(watched)?) {
         return Err(std::io::Error::new(
@@ -275,7 +270,7 @@ fn open_added(watched: &OwnedFd) -> std::io::Result<OwnedFd> {
             "it is a link that someone other than the watched folder's owner made or may replace",
         ));
     }
-    rustix::fs::openat(watched, ADDED, WATCHED, Mode::empty()).map_err(not_a_folder)
+    rustix::fs::openat(watched, ADDED, NAMED_PASSAGE, Mode::empty()).map_err(not_a_folder)
 }
 
 fn not_a_folder(error: Errno) -> std::io::Error {

@@ -50,10 +50,21 @@ fn rename_into_place(from: &Path, to: &Path, taken: &dyn Fn()) -> io::Result<()>
     let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
         return Err(error);
     };
-    let dir = rustix::fs::open(parent, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    let dir = rustix::fs::open(parent, PASSAGE, Mode::empty())?;
     copy_into_place(from, dir.as_fd(), name, &|| false)?;
     fs::remove_file(from)
 }
+
+/// How a folder is opened that is only passed through to what is in it, following a link at its
+/// name. On Linux `O_PATH` needs only search permission on the folder, as reaching it by path
+/// did, so a folder fusenet may write in but not list still takes the job; elsewhere it is opened
+/// to be read.
+pub(crate) const PASSAGE: OFlags = SEARCH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+#[cfg(target_os = "linux")]
+const SEARCH: OFlags = OFlags::PATH;
+#[cfg(not(target_os = "linux"))]
+const SEARCH: OFlags = OFlags::RDONLY;
 
 /// How a folder in a place others may write is opened: a folder, and never a link to one.
 pub(crate) const FOLDER: OFlags = OFlags::RDONLY

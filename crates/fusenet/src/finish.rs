@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use crate::fsutil::{FOLDER, is_empty, link_or_copy_unless, make_dir_at};
+use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at};
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::{Published, WorkDir};
@@ -85,7 +85,7 @@ pub(crate) fn publish_results(
         return Err(fail(target)(io::ErrorKind::InvalidInput.into()));
     };
     fs::create_dir_all(parent).map_err(fail(parent))?;
-    let parent = rustix::fs::open(parent, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
+    let parent = rustix::fs::open(parent, PASSAGE, Mode::empty())
         .map_err(|error| fail(parent)(error.into()))?;
     let continuing = WorkDir::was_publishing(&work.root, target);
     let (folder, made) = make_dir_at(parent.as_fd(), name).map_err(fail(target))?;

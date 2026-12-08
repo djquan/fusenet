@@ -17,11 +17,27 @@ pub(crate) const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NOCTTY)
     .union(OFlags::CLOEXEC);
 
-/// How a folder is opened: a folder, and never a link to one.
+/// How a folder is opened to be listed or changed: a folder, and never a link to one.
 pub(crate) const FOLDER: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
+
+/// How a folder is opened that is only passed through to what is in it: a folder, and never a
+/// link to one.
+pub(crate) const PASSAGE: OFlags = NAMED_PASSAGE.union(OFlags::NOFOLLOW);
+
+/// [`PASSAGE`] for a folder the operator named, where a link at its name is theirs and is
+/// followed.
+pub(crate) const NAMED_PASSAGE: OFlags = SEARCH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+/// On Linux `O_PATH` needs only search permission on the folder, as reaching it by path did, so a
+/// folder fusenet may write in or search but not list still works; elsewhere it is opened to be
+/// read.
+#[cfg(target_os = "linux")]
+const SEARCH: OFlags = OFlags::PATH;
+#[cfg(not(target_os = "linux"))]
+const SEARCH: OFlags = OFlags::RDONLY;
 
 /// Opens `path` for reading if it is a regular file and not a link to one, without waiting on a
 /// FIFO.
@@ -66,7 +82,7 @@ mod tests {
     use crate::store::testing::TempDir;
 
     #[test]
-    fn a_link_is_refused_a_fifo_is_not_waited_on_and_the_file_closes_on_exec() {
+    fn a_link_is_refused_a_fifo_is_not_waited_on_and_a_passage_is_a_folder_and_no_link() {
         let dir = TempDir::new("unfollowed-flags");
         let file = dir.path().join("a.nzb");
         std::fs::write(&file, b"x").unwrap();
@@ -97,6 +113,17 @@ mod tests {
         );
         let refused = open_regular(&fifo).unwrap_err();
         assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
+
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let to_folder = dir.path().join("to-folder");
+        symlink(&folder, &to_folder).unwrap();
+        for flags in [FOLDER, PASSAGE] {
+            assert!(rustix::fs::open(&folder, flags, Mode::empty()).is_ok());
+            assert!(rustix::fs::open(&to_folder, flags, Mode::empty()).is_err());
+            assert!(rustix::fs::open(&file, flags, Mode::empty()).is_err());
+        }
+        assert!(rustix::fs::open(&to_folder, NAMED_PASSAGE, Mode::empty()).is_ok());
     }
 
     fn alone(owner: u32, folder_owner: u32, mode: RawMode) -> bool {

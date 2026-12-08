@@ -9,10 +9,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use fusenet_config::FileMode;
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RawMode, Stat};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, RawMode, Stat};
 use rustix::io::Errno;
 
-use crate::unfollowed::{FOLDER, READ, only_owners_replace};
+use crate::unfollowed::{FOLDER, NAMED_PASSAGE, READ, only_owners_replace};
 
 /// What setting the permissions could not do. A refusal does not fail the job: a share that does
 /// not take `chmod` is no reason to lose a download, so the count and the first path are for a
@@ -69,7 +69,7 @@ pub fn apply(folder: &Path, mode: FileMode) -> Refused {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let root = match rustix::fs::open(parent, PARENT, Mode::empty()) {
+    let root = match rustix::fs::open(parent, NAMED_PASSAGE, Mode::empty()) {
         Ok(parent) => change(&parent, name, folder, mode, &mut refused),
         Err(error) => {
             refused.note(folder, &error.into());
@@ -97,11 +97,6 @@ pub fn apply(folder: &Path, mode: FileMode) -> Refused {
     }
     refused
 }
-
-/// How the folder the job's folder is in is opened: the operator's folder, not one the job made.
-const PARENT: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::CLOEXEC);
 
 /// Changes each entry of the open, changed `folder`, and adds each folder in it to `waiting`.
 fn visit(

@@ -23,7 +23,7 @@ use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::Mode;
 
-use crate::unfollowed::{FOLDER, READ, open_regular, regular};
+use crate::unfollowed::{PASSAGE, READ, open_regular, regular};
 
 /// A path that may not be read. It says nothing of why, and nothing of the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -47,23 +47,19 @@ impl LocalNzb {
 /// Whether `path` is a root or lies below one. Only a real path can say it: a `..` below a root
 /// might leave it, so no path that has one is under it.
 pub fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
-    below(path, roots).is_some()
+    roots.iter().any(|root| below(path, root).is_some())
 }
 
-/// The first root `path` is under, and the names that lead from it to `path`.
-fn below<'a>(path: &'a Path, roots: &'a [PathBuf]) -> Option<(&'a Path, Vec<&'a OsStr>)> {
-    roots.iter().find_map(|root| {
-        let names = path
-            .strip_prefix(root)
-            .ok()?
-            .components()
-            .map(|component| match component {
-                Component::Normal(name) => Some(name),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some((root.as_path(), names))
-    })
+/// The names that lead from `root` to `path`, when `path` is `root` or below it.
+fn below<'a>(path: &'a Path, root: &Path) -> Option<Vec<&'a OsStr>> {
+    path.strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The roots that exist, as real paths.
@@ -75,15 +71,19 @@ fn real_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Opens `requested` if it is a regular file under one of `roots`.
+/// Opens `requested` if it is a regular file under one of `roots`. Every root it is under is tried
+/// in turn, so one that cannot be walked does not hide another below it that can.
 pub fn open(roots: &[PathBuf], requested: &Path) -> Result<LocalNzb, Refused> {
     let roots = real_roots(roots);
     if roots.is_empty() || !requested.is_absolute() {
         return Err(Refused);
     }
     let real = requested.canonicalize().map_err(|_| Refused)?;
-    let (root, names) = below(&real, &roots).ok_or(Refused)?;
-    let file = walk(root, &names).map_err(|_| Refused)?;
+    let file = roots
+        .iter()
+        .filter_map(|root| Some((root, below(&real, root)?)))
+        .find_map(|(root, names)| walk(root, &names).ok())
+        .ok_or(Refused)?;
     Ok(LocalNzb { file, shown: real })
 }
 
@@ -94,9 +94,9 @@ fn walk(root: &Path, names: &[&OsStr]) -> io::Result<File> {
     let Some((last, folders)) = names.split_last() else {
         return open_regular(root);
     };
-    let mut at = rustix::fs::open(root, FOLDER, Mode::empty())?;
+    let mut at = rustix::fs::open(root, PASSAGE, Mode::empty())?;
     for name in folders {
-        at = rustix::fs::openat(&at, *name, FOLDER, Mode::empty())?;
+        at = rustix::fs::openat(&at, *name, PASSAGE, Mode::empty())?;
     }
     regular(rustix::fs::openat(&at, *last, READ, Mode::empty())?)
 }
