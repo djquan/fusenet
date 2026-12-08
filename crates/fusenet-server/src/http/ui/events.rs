@@ -347,6 +347,23 @@ mod tests {
         assert_eq!(&event("queue", "")[..], b"event: queue\ndata: \n\n");
     }
 
+    /// An event stream ends a line at CRLF, at LF and at a lone CR (WHATWG HTML, "Parsing an event
+    /// stream"). A job's name is hostile text and may hold any of them, and none may end the
+    /// event early or start a field of its own.
+    #[test]
+    fn every_line_break_of_the_data_is_a_data_line_of_its_own() {
+        let sent = event("queue", "<li>x\revent: gone\r</li>\r\r<li>y\r\n</li>");
+        assert!(
+            !sent.contains(&b'\r'),
+            "{:?}",
+            String::from_utf8_lossy(&sent)
+        );
+        assert_eq!(
+            &sent[..],
+            b"event: queue\ndata: <li>x\ndata: event: gone\ndata: </li>\ndata: \ndata: <li>y\ndata: </li>\n\n"
+        );
+    }
+
     #[tokio::test]
     async fn the_timers_of_streams_that_start_apart_tick_together() {
         let period = Duration::from_millis(400);
