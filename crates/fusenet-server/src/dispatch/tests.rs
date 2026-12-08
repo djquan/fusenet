@@ -604,3 +604,42 @@ async fn a_removed_job_is_no_longer_judged_wherever_its_judgement_was() {
     );
     assert!(!questions.idle());
 }
+
+/// `fullstatus` and the Orphans page ask which work directories no job has, and every failed job
+/// in history keeps one: the store is asked about all of them at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_orphans_among_many_work_directories_are_found_in_one_read_of_the_store() {
+    let data = TempDir::new("orphans-one-read");
+    let places = TempDir::new("orphans-one-read-places");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    let work = places.path().join("work");
+    let complete = places.path().join("complete");
+    let mut kept = Vec::new();
+    for n in 0..50 {
+        let nzb = store
+            .stage(format!("<nzb>{n}</nzb>").into_bytes())
+            .await
+            .unwrap();
+        kept.push(nzb.content());
+        store.add_job(waiting_job(n, nzb, &complete)).await.unwrap();
+    }
+    let mut strays: Vec<fusenet::JobId> = (0..50)
+        .map(|n| fusenet::JobId::from_nzb_bytes(format!("no job has {n}").as_bytes()))
+        .collect();
+    for id in kept.iter().chain(&strays) {
+        std::fs::create_dir_all(work.join(id.to_string())).unwrap();
+    }
+    let engine = Engine::new(Config::new(vec![ServerConfig::new("127.0.0.1", 1)], &work)).unwrap();
+
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&reads);
+    store.after_each_read(move || {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let mut found = super::reconcile::orphans(&store, &engine).await.unwrap();
+    found.sort();
+    strays.sort();
+    assert_eq!(found, strays);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+    store.shutdown().await.unwrap();
+}
