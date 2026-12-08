@@ -1796,7 +1796,17 @@ async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_whe
         .send(&visit.get("/system/status"))
         .await
         .text();
-    assert!(system.contains("Fake 3: failing."), "{system}");
+    let said = system
+        .split("<p>Fake 3 ")
+        .nth(1)
+        .and_then(|rest| rest.split("</p>").next())
+        .map(unescape)
+        .unwrap_or_default();
+    assert!(
+        said.starts_with("is failing: The indexer answered with an error")
+            && said.ends_with(" fusenet tries again in 5 minutes."),
+        "System says it as Search does (D17): {system}"
+    );
     assert!(!system.to_lowercase().contains("paused"), "{system}");
 }
 
