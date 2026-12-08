@@ -413,4 +413,23 @@ mod tests {
         drop(second);
         assert!(lock(&map).is_empty());
     }
+
+    #[test]
+    fn two_holders_that_leave_at_once_leave_no_place_behind() {
+        let map = Mutex::default();
+        for round in 0..20_000 {
+            let first = Slot::take(&map, 7);
+            let second = Slot::take(&map, 7);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    drop(first);
+                });
+                start.wait();
+                drop(second);
+            });
+            assert!(lock(&map).is_empty(), "a place was left at round {round}");
+        }
+    }
 }
