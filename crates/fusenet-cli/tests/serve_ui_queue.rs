@@ -228,11 +228,37 @@ async fn an_action_on_a_job_that_is_not_there_or_that_is_no_action_is_a_404_and_
     let stack = stack("queue-actions-404", true, "").await;
     let a = add(&stack, "Alpha", "alpha").await;
     let visit = Visit::of(&stack).await;
+    // A row whose job has left: the answer is nothing, which takes the row away, and a notice.
     for path in [
-        "/queue/SABnzbd_nzo_zzzzzzzz/pause".to_owned(),
-        "/queue/SABnzbd_nzo_zzzzzzzz/resume".to_owned(),
-        "/queue/SABnzbd_nzo_zzzzzzzz/priority/1".to_owned(),
-        "/queue/SABnzbd_nzo_zzzzzzzz/move/first".to_owned(),
+        "/queue/SABnzbd_nzo_zzzzzzzz/pause",
+        "/queue/SABnzbd_nzo_zzzzzzzz/resume",
+        "/queue/SABnzbd_nzo_zzzzzzzz/priority/1",
+        "/queue/SABnzbd_nzo_zzzzzzzz/move/first",
+        "/queue/SABnzbd_nzo_zzzzzzzz/move/up",
+        "/queue/SABnzbd_nzo_zzzzzzzz/category",
+        "/queue/SABnzbd_nzo_zzzzzzzz/rename",
+    ] {
+        let response = stack
+            .serve
+            .send(
+                &visit
+                    .htmx(&stack, path)
+                    .form(&[("value", "*"), ("name", "Gone")]),
+            )
+            .await;
+        assert_eq!(
+            (response.status, response.text().as_str()),
+            (200, ""),
+            "{path}"
+        );
+        let notice = response.header("hx-trigger").unwrap_or_default();
+        assert!(
+            notice.contains("\"kind\":\"ok\"")
+                && notice.contains("That job has already left the queue."),
+            "{path}: {notice}"
+        );
+    }
+    for path in [
         "/queue/not-an-id/pause".to_owned(),
         format!("/queue/{a}/priority/9"),
         format!("/queue/{a}/priority/high"),
@@ -354,9 +380,11 @@ async fn a_link_added_from_the_queue_page_takes_the_priority_the_password_and_th
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let notice = answer.header("hx-trigger").unwrap_or_default();
+    let host = origin.url("/").split('/').nth(2).unwrap().to_owned();
     assert!(
-        notice.contains("\"kind\":\"ok\"") && notice.contains("Link added"),
-        "the answer is a notice, not a line in the page: {notice:?}"
+        notice.contains("\"kind\":\"ok\"")
+            && notice.contains(&format!("Fetching the NZB from {host}.")),
+        "the answer is a notice, not a line in the page, and says what happens: {notice:?}"
     );
     assert!(
         !answer.text().contains("add-result"),
@@ -1721,4 +1749,104 @@ async fn after_pause_the_next_render_shows_no_speed_and_no_time_left() {
     let row = &rows(&page)[0];
     assert_eq!(field(&row.html, "speed"), "", "{}", row.html);
     assert_eq!(field(&row.html, "eta"), "", "{}", row.html);
+}
+
+#[tokio::test]
+async fn a_rename_keeps_the_password_unless_the_form_sends_one() {
+    let stack = stack("queue-rename-password", true, "").await;
+    let id = stack
+        .add_nzb("Alpha", &nzb("alpha", None), "&password=hunter22")
+        .await;
+    let visit = Visit::of(&stack).await;
+    let rename = |fields: Vec<(&'static str, &'static str)>| {
+        let request = visit
+            .htmx(&stack, &format!("/queue/{id}/rename"))
+            .form(&fields);
+        let serve = &stack.serve;
+        async move { serve.send(&request).await }
+    };
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(
+        page.contains("data-password=\"hunter22\""),
+        "the dialog opens with the password the job has: {page}"
+    );
+
+    let renamed = rename(vec![("name", "Alpha.Renamed")]).await;
+    assert_eq!(renamed.status, 200, "{}", renamed.text());
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(
+        (slot.get("filename").str(), slot.get("password").str()),
+        ("Alpha.Renamed", "hunter22")
+    );
+    let same = rename(vec![("name", "Alpha.Again"), ("password", "hunter22")]).await;
+    assert_eq!(same.status, 200);
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("password").str(),
+        "hunter22"
+    );
+    let cleared = rename(vec![("name", "Alpha.Again"), ("password", "")]).await;
+    assert_eq!(cleared.status, 200);
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("password").str(),
+        "",
+        "an emptied field takes the password away"
+    );
+}
+
+#[tokio::test]
+async fn move_to_the_top_under_a_higher_priority_says_where_the_job_landed() {
+    let stack = stack("queue-move-top", true, "").await;
+    let high = stack
+        .add_nzb("Up.High", &nzb("uphigh", None), "&priority=1")
+        .await;
+    let _normal = add(&stack, "Bravo", "bravo").await;
+    let last = add(&stack, "Charlie.Last", "charlie").await;
+    let visit = Visit::of(&stack).await;
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{last}/move/first")))
+        .await;
+    assert_eq!(moved.status, 200, "{}", moved.text());
+    assert_eq!(api_order(&stack).await[..2], [high.clone(), last.clone()]);
+    let notice = moved.header("hx-trigger").unwrap_or_default();
+    assert!(
+        notice.contains("Charlie.Last is first among Normal jobs; High jobs stay above it."),
+        "{notice}"
+    );
+
+    let top = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{high}/move/first")))
+        .await;
+    assert_eq!(top.header("hx-trigger"), None, "it is on top: nothing to say");
+}
+
+#[tokio::test]
+async fn a_link_that_answers_404_is_an_error_notice_on_the_stream() {
+    let stack = stack("queue-link-404", true, "").await;
+    let origin = Origin::start().await;
+    origin.set("/dead.nzb", Page::status(404));
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    let _ = sse.event_named("queue", within()).await.expect("the list");
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", &origin.url("/dead.nzb"))]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let notice = sse
+        .event_named("notice", support::PATIENCE)
+        .await
+        .expect("a notice of the failure");
+    let notice = json_of(&notice);
+    let host = origin.url("/").split('/').nth(2).unwrap().to_owned();
+    assert_eq!(notice.get("kind").str(), "error");
+    assert_eq!(
+        notice.get("text").str(),
+        format!("Could not fetch the NZB from {host}: the server answered 404 Not Found.")
+    );
 }

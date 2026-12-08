@@ -1105,6 +1105,53 @@ mod tests {
     }
 
     #[test]
+    fn the_next_in_line_is_the_first_job_after_the_running_one_that_can_start() {
+        let mut paused = waiting(2, 1000);
+        paused.paused = true;
+        let rows = [active(1, 10_000), paused, waiting(3, 1000)];
+        let queue = state(&rows, &running(1, 100, 10), true);
+        assert!(!queue.rows[1].fixed.next, "a paused job does not start next");
+        assert!(queue.rows[2].fixed.next);
+
+        let mut pause = PauseState::running();
+        pause.pause_user(None);
+        let view = at_stage(1, crate::domain::LiveStage::PausedInPlace, None);
+        let held = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+        });
+        assert!(
+            held.rows.iter().all(|row| !row.fixed.next),
+            "nothing starts while the queue is paused"
+        );
+    }
+
+    #[test]
+    fn a_limit_is_written_as_the_presets_are() {
+        let controls = |limit: u64| Controls {
+            limit: Some(limit),
+            ..QueueState::empty().controls
+        };
+        assert_eq!(controls(1_048_576).speed_label(), "1 MB/s");
+        assert_eq!(controls(10 * 1_048_576).speed_label(), "10 MB/s");
+        assert_eq!(controls(262_144).speed_label(), "256 KB/s");
+        assert_eq!(controls(2_621_440).speed_label(), "2.5 MB/s");
+        let header = Header {
+            limit: Some(1_048_576),
+            ..QueueState::empty().header
+        };
+        assert_eq!(header.limit_note(), "of 1 MB/s limit");
+    }
+
+    #[test]
     fn progress_never_goes_back_to_the_bytes_the_row_stored() {
         let mut stored = active(1, 10_000);
         stored.bytes_done = 6_000;
