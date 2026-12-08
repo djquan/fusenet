@@ -400,18 +400,18 @@ fn a_run_of_25_letters_and_digits_or_more_is_one_hash_and_a_run_of_24_is_not() {
 
 #[test]
 fn the_name_of_the_user_the_process_runs_as_is_replaced_where_it_is_a_word() {
-    let log = "path /home/dan/data and dan, dan.\nabundance Dan dandelion\n/srv/dan/x\nuser=dan\n";
+    let log = "path /home/alice/data and alice, alice.\nmalice Alice aliceblue\n/srv/alice/x\nuser=alice\n";
     let text = composed(
         &Parts {
             log: Some(log),
             settings: None,
-            user: Some("dan"),
+            user: Some("alice"),
         },
         &[],
     );
     assert!(
         text.contains(
-            "path /home/<USERNAME>/data and <USERNAME>, <USERNAME>.\nabundance Dan dandelion\n/srv/<USERNAME>/x\nuser=<USERNAME>\n"
+            "path /home/<USERNAME>/data and <USERNAME>, <USERNAME>.\nmalice Alice aliceblue\n/srv/<USERNAME>/x\nuser=<USERNAME>\n"
         ),
         "{text}"
     );

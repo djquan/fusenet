@@ -1291,8 +1291,8 @@ async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
         .await;
     let stack = stack("browser-phone", true, "").await;
     for (n, name) in [
-        "The.Expanse.S06E03.1080p.WEB-DL.DDP5.1.H.264-NTb",
-        "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FraMeSToR",
+        "Paper.Comets.S06E03.1080p.WEB-DL.DDP5.1.H.264-FUSE",
+        "Glass.Harbor.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FUSE",
     ]
     .iter()
     .enumerate()

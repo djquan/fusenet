@@ -280,7 +280,7 @@ mod tests {
             ("The Show (2019) S02E10 1080p", "the show/2/10"),
             ("Some_Show_s3e04_HDTV", "some show/3/4"),
             ("Show S01.E02 720p", "show/1/2"),
-            ("Mr.Robot.S04E13.REPACK.1080p", "mr robot/4/13"),
+            ("Mr.Lantern.S04E13.REPACK.1080p", "mr lantern/4/13"),
             ("Show.Name.S10E100.720p", "show name/10/100"),
             ("Show.S01E01E02.720p", "show/1/1"),
             ("Ünïcode.Show.S01E02.720p", "ünïcode show/1/2"),
@@ -295,8 +295,8 @@ mod tests {
             ("Daily.Show.2020.05.01.720p", "daily show/2020/5/1"),
             ("Daily Show 2020-12-31", "daily show/2020/12/31"),
             (
-                "The.Late.Show.2019.11.04.1080p.WEB",
-                "the late show/2019/11/4",
+                "The.Night.Desk.2019.11.04.1080p.WEB",
+                "the night desk/2019/11/4",
             ),
         ] {
             assert_eq!(series_key(name).as_deref(), Some(key), "{name}");

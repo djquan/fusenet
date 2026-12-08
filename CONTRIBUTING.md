@@ -20,7 +20,7 @@ cargo clippy -p fusenet-cli --features crash-points --all-targets -- -D warnings
 cargo test --workspace
 cargo test -p fusenet --features crash-points --test crash
 cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::
-cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::
+cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::
 cargo bench --workspace --no-run
 ```
 

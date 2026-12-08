@@ -961,7 +961,7 @@ async fn a_word_in_code_breaks_only_when_it_does_not_fit_and_not_between_any_two
     let wrap = browser
         .eval(
             "(() => { document.querySelector('main').insertAdjacentHTML('beforeend', \
-             '<code id=\"c\">/data/complete/tv/Fallout.S01E02.The.Target</code>'); \
+             '<code id=\"c\">/data/complete/tv/Paper.Comets.S01E02.The.Long.Way.Round</code>'); \
              return getComputedStyle(document.getElementById('c')).overflowWrap; })()",
         )
         .await;

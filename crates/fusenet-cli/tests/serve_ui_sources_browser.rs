@@ -37,20 +37,21 @@ fn now() -> i64 {
     .unwrap()
 }
 
-/// Four indexers: Alpha is listed by Fake 1, 2 and 3 a little differently, Beta by Fake 4 alone.
+/// Four indexers: Paper.Comets is listed by Fake 1, 2 and 3 a little differently,
+/// Glass.Harbor.Part.Two by Fake 4 alone.
 async fn fleet(name: &str) -> (Fleet, Visit) {
     let at = now();
     let fleet = Fleet::start(
         name,
         vec![
-            Spec::new(1, "The.Expanse", 1001).dates(4, at - 4 * 3600, 86_400),
-            Spec::new(2, "The.Expanse", 1001)
+            Spec::new(1, "Paper.Comets", 1001).dates(4, at - 4 * 3600, 86_400),
+            Spec::new(2, "Paper.Comets", 1001)
                 .priority(10)
                 .dates(4, at - 3 * 3600, 86_400),
-            Spec::new(3, "The.Expanse", 1001)
+            Spec::new(3, "Paper.Comets", 1001)
                 .priority(20)
                 .dates(4, at - 2 * 3600 - 600, 86_400),
-            Spec::new(4, "Dune.Part.Two", 1002).dates(4, at - 3600, 86_400),
+            Spec::new(4, "Glass.Harbor.Part.Two", 1002).dates(4, at - 3600, 86_400),
         ],
     )
     .await;
@@ -576,7 +577,7 @@ async fn season_and_episode_show_only_when_the_category_is_tv_and_the_form_is_on
         .await;
     browser.eval(&pick("2000")).await;
     browser
-        .eval("document.getElementById('search-q').value = 'Dune'; document.querySelector('#search-form button[type=submit]').click(); true")
+        .eval("document.getElementById('search-q').value = 'Harbor'; document.querySelector('#search-form button[type=submit]').click(); true")
         .await;
     browser
         .wait_for("location.search.includes('cat=2000')", 30)
@@ -646,7 +647,7 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
     browser
-        .goto(&format!("{url}/search?cat=5000&q=Expanse&season=1&ep=3"))
+        .goto(&format!("{url}/search?cat=5000&q=Comets&season=1&ep=3"))
         .await;
     browser
         .wait_for("document.querySelector('#results') !== null", 30)
@@ -693,7 +694,7 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         .call(json!({"cmd": "viewport", "width": 1280, "height": 900, "mobile": false}))
         .await;
     browser
-        .goto(&format!("{url}/search?cat=5000&q=Expanse"))
+        .goto(&format!("{url}/search?cat=5000&q=Comets"))
         .await;
     assert_eq!(
         browser
@@ -776,7 +777,7 @@ async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed()
         )
     };
     assert_eq!(browser.eval(shown).await, 8);
-    browser.eval(&say("dune part")).await;
+    browser.eval(&say("harbor part")).await;
     assert_eq!(browser.eval(shown).await, 4);
     assert_eq!(
         browser
@@ -784,7 +785,7 @@ async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed()
             .await,
         "4 of 8 shown"
     );
-    browser.eval(&say("DUNE s01e02")).await;
+    browser.eval(&say("HARBOR s01e02")).await;
     assert_eq!(browser.eval(shown).await, 1, "case and order do not matter");
     browser.eval(&say("nothing like it")).await;
     assert_eq!(browser.eval(shown).await, 0);
@@ -800,7 +801,7 @@ async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed()
     browser
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    browser.eval(&say("dune")).await;
+    browser.eval(&say("harbor")).await;
     assert_eq!(browser.eval(shown).await, 4);
     browser.assert_clean("the filter box").await;
 }
@@ -1063,9 +1064,7 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
         .goto(&format!("{url}/search?q=&sort=size&order=desc"))
         .await;
     photograph(&browser, "search-sorted", 900).await;
-    browser
-        .goto(&format!("{url}/search?q=Expanse+S01E02"))
-        .await;
+    browser.goto(&format!("{url}/search?q=Comets+S01E02")).await;
     photograph(&browser, "search-sxe", 700).await;
 
     // An indexer that fails: a note above the results, and its row on Indexers.
@@ -1077,7 +1076,7 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
         }),
         ..IndexerFaults::default()
     });
-    browser.goto(&format!("{url}/search?q=Expanse")).await;
+    browser.goto(&format!("{url}/search?q=Comets")).await;
     browser
         .wait_for("document.getElementById('search-notes') !== null", 30)
         .await;
