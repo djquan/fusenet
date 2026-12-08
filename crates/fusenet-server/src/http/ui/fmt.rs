@@ -5,6 +5,8 @@ use std::fmt;
 
 use askama::filters::HtmlSafe;
 
+use crate::add::name::without_nzb_extension;
+
 /// `1.2 GB`: 1,024 to a step, one decimal, no decimal for bytes.
 pub fn bytes(n: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
@@ -149,7 +151,8 @@ fn write_breaking_after(out: &mut fmt::Formatter<'_>, text: &str, breaks: &[char
 }
 
 /// The name of a job that has no NZB yet, from the link it is fetched by (its keys blanked): the
-/// file the link names or the id it asks for, and where from, in place of the link's text.
+/// file the link names, whole but for `.nzb` or `.nzb.gz`, or the id it asks for, and where from,
+/// in place of the link's text.
 pub fn grab_title(link: &str) -> String {
     let Some((_, rest)) = link.split_once("://") else {
         return link.to_owned();
@@ -162,7 +165,7 @@ pub fn grab_title(link: &str) -> String {
     let file = path
         .rsplit('/')
         .next()
-        .map(|last| last.split('.').next().unwrap_or(last))
+        .map(without_nzb_extension)
         .filter(|last| !last.is_empty() && !matches!(*last, "api" | "get"))
         .or_else(|| {
             query
