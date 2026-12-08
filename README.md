@@ -6,8 +6,8 @@ fusenet is a usenet downloader written in Rust. Give it an NZB file and your new
 
 fusenet is at version 0.1.0.
 
-- **Usable today:** the `fusenet` command line (`download`, `inspect` and `config check`). Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
-- **Being built:** `fusenet serve`, one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. It runs today, without its web UI. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. The web UI is in progress. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists.
+- **Usable today:** the `fusenet` command line (`download`, `inspect`, `config check` and `import`) and `fusenet serve`. Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
+- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
 - **Platforms:** CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
 - **Releases:** none yet. Build from source.
 
@@ -33,7 +33,7 @@ Each link goes to the feature's page in the verification map, which says exactly
 - It does not unpack an archive found inside an archive.
 - It does not unpack RAR 4 encrypted archives, archives made with the RAR 1.5 and 2.0 methods, or archives that hold symbolic or hard links. Such a job exits 6; run it again with `--no-unpack` to get the archive as it was posted.
 - It does not use STARTTLS. TLS is implicit, on port 563 by default.
-- It has no command to pause or cancel a running job. The `fusenet` library crate can do both.
+- `fusenet download` has no command to pause or cancel a running job. `fusenet serve` and the `fusenet` library crate can do both.
 
 ## Build and install
 
@@ -275,7 +275,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 | --- | --- |
 | [`fusenet`](crates/fusenet/README.md) | The engine: queue, download, verify, repair, unpack, resume. Applications depend on this crate |
 | [`fusenet-cli`](crates/fusenet-cli/README.md) | The `fusenet` command |
-| [`fusenet-server`](crates/fusenet-server/README.md) | `fusenet serve`: the SABnzbd and Prowlarr APIs, the queue, the indexer client. Not published |
+| [`fusenet-server`](crates/fusenet-server/README.md) | `fusenet serve`: the SABnzbd and Prowlarr APIs, the queue, the indexer client, the web UI. Not published |
 | [`fusenet-config`](crates/fusenet-config/README.md) | The settings file that `download` and `serve` share |
 | [`fusenet-import`](crates/fusenet-import/README.md) | `fusenet import`: a SABnzbd `sabnzbd.ini` or a Prowlarr backup into the settings file. Not published |
 | [`fusenet-newznab`](crates/fusenet-newznab/README.md) | Newznab requests, capabilities and feeds as values, with no IO |
