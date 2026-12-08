@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
+use support::origin::{Origin, Page};
 use support::sab::{added, nzb, upload, urlencode};
 use support::serve::{Opts, Req, Serve};
 use support::stack::{Make, Stack};
@@ -1876,5 +1877,93 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     );
     browser
         .assert_clean_but("the Indexers page", &["status of 422", "Error Code 422"])
+        .await;
+}
+
+#[tokio::test]
+async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack(
+        "browser-link-category",
+        true,
+        "\n[[category]]\nname = \"music\"\ndir = \"music\"\n",
+    )
+    .await;
+    let origin = Origin::start().await;
+    origin.set("/album.nzb", Page::ok(nzb("album", None)));
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-cat') !== null", 15)
+        .await;
+
+    browser
+        .eval("(() => { const pick = document.getElementById('add-cat'); pick.value = 'music'; pick.dispatchEvent(new Event('change', { bubbles: true })); return pick.value; })()")
+        .await;
+    browser.click("details.add-link summary").await;
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            serde_json::to_string(&origin.url("/album.nzb")).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 1", 20)
+        .await;
+    let queue = stack.call("mode=queue").await;
+    let slots = queue.get("queue").get("slots");
+    assert_eq!(slots.arr().len(), 1, "{queue:?}");
+    assert_eq!(slots.arr()[0].get("cat").str(), "music", "{queue:?}");
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue [data-f=category]').textContent")
+            .await,
+        "music",
+        "the row says the same"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-cat').value")
+            .await,
+        "music",
+        "the choice stays for the next file or link"
+    );
+    browser.assert_clean("adding a link into a category").await;
+}
+
+#[tokio::test]
+async fn an_indexer_that_answers_not_found_is_asked_once_by_the_open_indexers_page() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "browser-indexers-no-loop",
+        vec![Spec::new(1, "Alpha", 1001).config("api_path = \"/missing\"")],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1')?.textContent.includes('Test failed')",
+            15,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        fleet.indexer(1).requests().len(),
+        1,
+        "the page asked the indexer again and again: {:?}",
+        fleet.indexer(1).requests()
+    );
+    browser
+        .assert_clean("the Indexers page with an indexer that is not found")
         .await;
 }
