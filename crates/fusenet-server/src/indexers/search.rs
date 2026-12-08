@@ -183,10 +183,14 @@ impl Indexers {
                 Err(failure)
             }
             Ok(feed) => {
-                let in_document = feed.items_in_document();
+                let size = page_size(&shaped, &caps.caps);
+                let in_document = feed.items_in_document().min(size);
                 let Feed {
-                    items, api_limits, ..
+                    mut items,
+                    api_limits,
+                    ..
                 } = feed;
+                items.truncate(size);
                 self.settle(view, Outcome::Good, api_limits.as_ref()).await;
                 let prepared = scrub::prepare(items, view.key.unwrap_or(""));
                 let ids = self
@@ -247,6 +251,19 @@ impl Indexers {
         let issued = u32::try_from(self.now().secs() / 86_400 * 86_400).unwrap_or(0);
         links.link(&self.inner.secret, indexer, release, issued, title)
     }
+}
+
+/// How many releases a page of `request` holds: what it asked for, or the indexer's default,
+/// within the indexer's max and HP16's page. An indexer that sends more is cut to it, and the
+/// next page starts after what was kept.
+fn page_size(request: &Request, caps: &fusenet_newznab::Caps) -> usize {
+    let limits = caps.limits;
+    let size = request
+        .limit
+        .unwrap_or(limits.default)
+        .min(limits.max)
+        .clamp(1, super::aggregate::PAGE);
+    usize::try_from(size).unwrap_or(usize::MAX)
 }
 
 fn release_of(prepared: &Prepared) -> NewRelease {

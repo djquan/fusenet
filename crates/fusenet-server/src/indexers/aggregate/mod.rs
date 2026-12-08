@@ -30,6 +30,7 @@ use fusenet_newznab::Item;
 
 pub use caps::union_caps;
 pub use feed::AggregateCall;
+pub(super) use find::PAGE;
 pub use find::{Found, Scope, Search, Searched};
 pub use group::{Post, group, normalized, same_post};
 pub use merge::{Lane, MAX_FETCHED, MAX_PAGES, Merged};
