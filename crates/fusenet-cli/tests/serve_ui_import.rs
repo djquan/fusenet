@@ -216,6 +216,38 @@ const CLI_ONLY: [(&str, &str); 3] = [
     ("category", "software"),
 ];
 
+/// What the page calls an item the CLI names by a key of `config.toml`.
+const PAGE_NAMES: [(&str, &str, &str); 16] = [
+    ("setting", "work_dir", "Downloads in progress"),
+    ("setting", "complete_dir", "Finished downloads"),
+    ("setting", "watch_dir", "Watched folder"),
+    ("setting", "scripts_dir", "Scripts folder"),
+    ("setting", "rate_limit", "Speed limit"),
+    ("setting", "bandwidth_max", "Line speed"),
+    ("setting", "download_free", "Keep disk free"),
+    ("setting", "permissions", "Permissions of finished jobs"),
+    ("setting", "no_dupes", "Duplicates"),
+    ("setting", "history_retention", "History"),
+    ("key", "api_key", "API key"),
+    ("key", "nzb_key", "NZB key"),
+    ("key", "feed_key", "Feed key"),
+    ("key", "prowlarr_api_key", "Prowlarr API key"),
+    ("password", "web login", "Password"),
+    ("category", "*", "Default"),
+];
+
+/// The CLI's lines with the names the page gives them.
+fn page_names(lines: Vec<(String, String)>) -> Vec<(String, String)> {
+    let renamed = lines.into_iter().map(|(kind, name)| {
+        let shown = PAGE_NAMES
+            .iter()
+            .find(|(k, cli, _)| *k == kind && *cli == name)
+            .map_or(name, |(.., page)| (*page).to_owned());
+        (kind, shown)
+    });
+    sorted(renamed.collect())
+}
+
 /// The CLI's two lists as the page shows them.
 fn as_the_page(
     would: Vec<(String, String)>,
@@ -227,7 +259,7 @@ fn as_the_page(
         not.push(("setting".to_owned(), format!("script of {category}")));
     }
     let would = would.into_iter().filter(|line| !cli_only(line)).collect();
-    [sorted(would), sorted(not)]
+    [page_names(would), page_names(not)]
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -416,7 +448,7 @@ async fn the_page_imports_no_script_and_checks_a_category_folder_as_settings_cat
     );
 
     let not_imported = [
-        ("setting".to_owned(), "scripts_dir".to_owned()),
+        ("setting".to_owned(), "Scripts folder".to_owned()),
         ("setting".to_owned(), "script of pwn".to_owned()),
         ("category".to_owned(), "own".to_owned()),
     ];
@@ -426,7 +458,7 @@ async fn the_page_imports_no_script_and_checks_a_category_folder_as_settings_cat
             assert!(not.contains(item), "{item:?} not in {not:?}");
         }
         let text = unescaped(report);
-        assert!(text.contains("set only in config.toml"), "{text}");
+        assert!(text.contains("Set only in config.toml."), "{text}");
         assert!(text.contains("fusenet's own data folder"), "{text}");
     }
 }
@@ -459,8 +491,8 @@ async fn without_replace_a_category_folder_that_would_not_be_written_is_not_chec
     )
     .await;
     for (preview, why, not) in [
-        (&keeping, "differs in dir", "fusenet's own data folder"),
-        (&replacing, "fusenet's own data folder", "differs in dir"),
+        (&keeping, "differs in folder", "fusenet's own data folder"),
+        (&replacing, "fusenet's own data folder", "differs in folder"),
     ] {
         assert_eq!(preview.status, 200, "{}", preview.text());
         let html = preview.text();
@@ -598,10 +630,10 @@ async fn the_page_checks_the_work_and_watched_folders_as_settings_downloads_does
     );
     for report in [&html, &done.text()] {
         let not = listed(report, "Not imported");
-        for key in ["work_dir", "watch_dir"] {
+        for label in ["Downloads in progress", "Watched folder"] {
             assert!(
-                not.contains(&("setting".to_owned(), key.to_owned())),
-                "{key} not in {not:?}"
+                not.contains(&("setting".to_owned(), label.to_owned())),
+                "{label} not in {not:?}"
             );
         }
         let text = unescaped(report);
@@ -617,8 +649,8 @@ async fn a_prowlarr_backup_zip_imports_through_the_page_and_leaves_nothing_behin
     let answer = upload(&stack, &visit, "backup.zip", &fixture(BACKUP)).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let html = answer.text();
-    assert_eq!(sorted(listed(&html, "Would import")), sorted(would));
-    assert_eq!(sorted(listed(&html, "Not imported")), sorted(not));
+    assert_eq!(sorted(listed(&html, "Would import")), page_names(would));
+    assert_eq!(sorted(listed(&html, "Not imported")), page_names(not));
     let token = token_of(&html);
     let done = press(
         &stack,
@@ -911,5 +943,145 @@ async fn the_preview_says_when_it_changes_the_password_or_a_key_and_when_there_i
     assert!(
         again.contains("Nothing new") && again.contains("disabled"),
         "an import of what is there needs no button: {again}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_of_a_sabnzbd_ini_names_what_the_pages_of_settings_name_and_no_key() {
+    let (stack, visit) = signed_in("import-words", false, "").await;
+    let answer = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI)).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let html = answer.text();
+    let preview = unescaped(section(&html, "import-preview"));
+    assert!(!preview.contains('`'), "{preview}");
+    for key in [
+        "work_dir",
+        "complete_dir",
+        "watch_dir",
+        "scripts_dir",
+        "bandwidth_max",
+        "download_free",
+        "no_dupes",
+        "history_retention",
+        "number:500",
+        "api_key",
+        "nzb_key",
+        "allowed_hosts",
+        "--replace",
+        "the config",
+        "set-password",
+    ] {
+        assert!(!preview.contains(key), "{key} is on the page: {preview}");
+    }
+    let lines: Vec<(String, String)> =
+        [listed(&html, "Would import"), listed(&html, "Not imported")].concat();
+    assert!(
+        lines.contains(&("category".to_owned(), "Default".to_owned())),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|(_, name)| name == "*"), "{lines:?}");
+    for said in [
+        "Downloads in progress",
+        "Line speed",
+        "50 MiB/s.",
+        "Keep disk free",
+        "10 GiB.",
+        "Duplicates",
+        "Add it paused.",
+        "History",
+        "Keep 500 jobs.",
+        "API key",
+        "Password",
+        "Optional servers are not copied; fusenet has none.",
+        "You have another password.",
+    ] {
+        assert!(preview.contains(said), "no {said} in {preview}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_config_holds_already_is_said_so_and_what_differs_is_named_as_the_page_names_it() {
+    let (stack, visit) = signed_in("import-same", false, "").await;
+    let first = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI))
+        .await
+        .text();
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", &token_of(&first))],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    let changed = config(&stack).replace("connections = 30", "connections = 12");
+    std::fs::write(&stack.serve.config, changed).unwrap();
+    assert_eq!(stack.serve.reload().await.status, 200);
+
+    let again = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI))
+        .await
+        .text();
+    let preview = unescaped(section(&again, "import-preview"));
+    assert!(preview.contains("Already the same."), "{preview}");
+    assert!(
+        preview.contains("Yours differs in connections."),
+        "{preview}"
+    );
+    let replacing = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", &token_of(&again)), ("replace", "on")],
+    )
+    .await
+    .text();
+    assert!(
+        unescaped(&replacing).contains("Takes the imported connections."),
+        "{replacing}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_replace_ticked_the_question_names_the_password_and_the_key_it_changes() {
+    let (stack, visit) = signed_in("import-confirm", false, "").await;
+    let html = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI))
+        .await
+        .text();
+    assert!(
+        !html.contains("hx-confirm"),
+        "nothing to replace, nothing to ask: {html}"
+    );
+    let with = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", &token_of(&html)), ("replace", "on")],
+    )
+    .await
+    .text();
+    let question = unescaped(
+        with.split("hx-confirm=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("no question in {with}")),
+    );
+    assert!(
+        question.starts_with("Replace what differs? This changes "),
+        "{question}"
+    );
+    for named in [
+        "your fusenet password to SABnzbd's",
+        "the API key apps use",
+        "the NZB key apps use",
+    ] {
+        assert!(question.contains(named), "{named} not in {question}");
+    }
+    let preview = unescaped(section(&with, "import-preview"));
+    assert!(
+        preview.contains("Replaces your fusenet password."),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("Replaces the key you have, which apps may use."),
+        "{preview}"
     );
 }
