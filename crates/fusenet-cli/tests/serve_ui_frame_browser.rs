@@ -186,9 +186,10 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
             15,
         )
         .await;
+    browser.click("#indexer-1 [data-act=edit]").await;
     browser.click("#indexer-1 button[data-act=delete]").await;
     let question = browser.question().await;
-    assert!(question.contains("indexer"), "{question}");
+    assert!(question.starts_with("Delete Fake 1?"), "{question}");
     browser.decline().await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(

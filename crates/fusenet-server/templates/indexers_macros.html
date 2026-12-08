@@ -8,10 +8,11 @@
 {%- endmacro -%}
 
 {%- macro indexer_row(base, csrf, r) -%}
-<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.auto_test %} hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-trigger="load" hx-target="this" hx-swap="outerHTML"{% endif %}>
+<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.auto_test %} hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-trigger="load" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
 <div class="indexer-id">
 <span class="indexer-name" data-f="name">{{ r.name }}</span>
 <span class="indexer-url" data-f="url">{{ r.url }}</span>
+<span class="indexer-priority" data-f="priority">Priority {{ r.priority }}</span>
 </div>
 <div class="indexer-health">
 <span class="chip chip--{{ r.look }}" data-f="status">{{ r.status }}</span>
@@ -19,20 +20,19 @@
 </div>
 <div class="indexer-limits" data-f="limits">{{ r.limits }}</div>
 <div class="indexer-actions">
-<button class="btn btn--quiet" type="button" data-act="test" data-busy="Testing…" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="closest li" hx-swap="outerHTML">Test</button>
+<button class="btn btn--quiet" type="button" data-act="edit" data-name="{{ r.name }}" aria-label="Edit {{ r.name }}" aria-expanded="false" aria-controls="edit-{{ r.id }}">Edit</button>
+<button class="btn btn--quiet" type="button" data-act="test" aria-label="Test {{ r.name }}" data-busy="Testing…" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Test</button>
 {%- if r.enabled -%}
-<button class="btn btn--quiet" type="button" data-act="disable" hx-post="{{ base }}/indexers/{{ r.id }}/disable" hx-target="closest li" hx-swap="outerHTML">Turn off</button>
+<button class="btn btn--quiet" type="button" data-act="disable" aria-label="Turn off {{ r.name }}" hx-post="{{ base }}/indexers/{{ r.id }}/disable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn off</button>
 {%- else -%}
-<button class="btn btn--quiet" type="button" data-act="enable" hx-post="{{ base }}/indexers/{{ r.id }}/enable" hx-target="closest li" hx-swap="outerHTML">Turn on</button>
+<button class="btn btn--quiet" type="button" data-act="enable" aria-label="Turn on {{ r.name }}" hx-post="{{ base }}/indexers/{{ r.id }}/enable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn on</button>
 {%- endif -%}
-<button class="btn btn--quiet btn--danger" type="button" data-act="delete" hx-post="{{ base }}/indexers/{{ r.id }}/delete" hx-confirm="Delete this indexer? Its number is not used again." hx-target="closest li" hx-swap="outerHTML">Delete</button>
 </div>
 {%- if let Some(tested) = r.tested -%}
 <p class="indexer-result{% if !tested.ok %} indexer-result--bad{% endif %}" role="status" data-f="result">{{ tested.text }}</p>
 {%- endif -%}
-<details class="indexer-edit-box">
-<summary class="btn btn--quiet">Edit</summary>
-<form class="indexer-edit" method="post" action="{{ base }}/indexers/{{ r.id }}/save" hx-post="{{ base }}/indexers/{{ r.id }}/save" hx-target="closest li" hx-swap="outerHTML">
+<div class="indexer-edit-box" id="edit-{{ r.id }}" hidden>
+<form class="indexer-edit" method="post" action="{{ base }}/indexers/{{ r.id }}/save" hx-post="{{ base }}/indexers/{{ r.id }}/save" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="name-{{ r.id }}">Name</label><input id="name-{{ r.id }}" type="text" name="name" value="{{ r.name }}"></div>
 <div class="field"><label for="url-{{ r.id }}">Address</label><input id="url-{{ r.id }}" type="url" name="url" value="{{ r.url }}"></div>
@@ -52,22 +52,17 @@
 <div class="field field--short"><label for="unit-{{ r.id }}">Limits count per</label><select id="unit-{{ r.id }}" name="limits_unit"><option value="day"{% if !r.hourly %} selected{% endif %}>Day</option><option value="hour"{% if r.hourly %} selected{% endif %}>Hour</option></select></div>
 <div class="field check"><label><input type="checkbox" name="allow_private" value="on"{% if r.allow_private %} checked{% endif %}> Allow private address</label>
 {% call warning() %}{% endcall %}</div>
-<div class="actions"><button class="btn btn--primary" type="submit">Save</button></div>
+<div class="actions"><button class="btn btn--primary" type="submit" data-busy="Saving…">Save</button>
+<button class="btn btn--quiet btn--danger" type="button" data-act="delete" aria-label="Delete {{ r.name }}" data-busy="Deleting…" hx-post="{{ base }}/indexers/{{ r.id }}/delete" hx-confirm="Delete {{ r.name }}? Sonarr, Radarr and Lidarr stop searching it through fusenet." hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Delete</button></div>
 </form>
-</details>
+</div>
 </li>
 {%- endmacro -%}
 
 {%- macro panel(base, csrf, p) -%}
 <section id="indexers-panel" class="indexers-panel">
 {%- if let Some(notice) = p.notice -%}<p class="alert alert--info" role="status" data-f="notice">{{ notice }}</p>{%- endif -%}
-{%- if p.rows.is_empty() -%}
-<p class="empty">No indexer yet. Add one below, and fusenet reads what it can search for.</p>
-{%- else -%}
-<ul id="indexers" class="indexers">
-{%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}
-</ul>
-{%- endif -%}
+<div class="indexers-bar">
 <details class="add-box" id="indexer-new"{% if p.rows.is_empty() %} open{% endif %}>
 <summary class="btn btn--primary">Add an indexer</summary>
 <div class="indexer-add">
@@ -91,5 +86,16 @@
 </form>
 </div>
 </details>
+{%- if !p.rows.is_empty() -%}
+<button class="btn" type="button" data-act="test-all" data-busy="Testing…" hx-post="{{ base }}/indexers/test-all" hx-target="#indexers-panel" hx-swap="outerHTML">Test all</button>
+{%- endif -%}
+</div>
+{%- if p.rows.is_empty() -%}
+<p class="empty">No indexer yet. Add one above, and fusenet reads what it can search for.</p>
+{%- else -%}
+<ul id="indexers" class="indexers">
+{%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}
+</ul>
+{%- endif -%}
 </section>
 {%- endmacro -%}

@@ -1015,6 +1015,28 @@ a.chip:hover {
   max-width: 44rem;
 }
 
+.indexers-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: flex-start;
+  margin: 0 0 1rem;
+}
+
+.indexers-bar > .add-box[open] {
+  flex: 1 1 100%;
+}
+
+.indexer-priority {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.indexer-edit-box[hidden] {
+  display: none;
+}
+
 .indexers {
   margin: 0 0 2rem;
   padding: 0;
@@ -1091,11 +1113,6 @@ a.chip:hover {
 .indexer-result--bad {
   border-left-color: var(--red);
   background: color-mix(in srgb, var(--red) 8%, transparent);
-}
-
-.indexer-edit-box > summary {
-  display: inline-block;
-  cursor: pointer;
 }
 
 .indexer-edit {

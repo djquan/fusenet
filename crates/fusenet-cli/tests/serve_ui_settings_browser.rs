@@ -628,9 +628,7 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         browser.eval(&shown("#indexer-1 [name=priority]")).await,
         false
     );
-    browser
-        .click("#indexer-1 .indexer-edit-box > summary")
-        .await;
+    browser.click("#indexer-1 [data-act=edit]").await;
     assert_eq!(
         browser.eval(&shown("#indexer-1 [name=priority]")).await,
         true

@@ -22,12 +22,15 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::{Indexer, IndexerId, MASK, SecretSource};
 use fusenet_newznab::Caps;
+use std::collections::HashMap;
 
+use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::config_writer::ConfigWriterError;
 use crate::http::ctx::field;
 use crate::http::reply;
 use crate::indexer_edit::{self, Change, Fields, Raw};
+use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
 use view::{Panel, Row, Tested};
@@ -42,13 +45,17 @@ pub enum Action {
     Disable(IndexerId),
     Delete(IndexerId),
     Test(IndexerId),
+    /// Test every indexer that is turned on.
+    TestAll,
 }
 
 /// The action a path under `/indexers/` names, if it names one.
 pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/indexers/")?;
-    if rest == "add" {
-        return Some(Action::Add);
+    match rest {
+        "add" => return Some(Action::Add),
+        "test-all" => return Some(Action::TestAll),
+        _ => {}
     }
     let (id, verb) = rest.split_once('/')?;
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -76,7 +83,13 @@ fn refuse(status: StatusCode, text: String) -> Response<Body> {
     response
 }
 
-fn not_found(id: IndexerId) -> Response<Body> {
+/// The answer to a button of an indexer that is not in the settings. A row that htmx put on the
+/// page and that was deleted since is taken off it without a word: its swap is empty. A plain
+/// post is told.
+fn not_found(visit: &Visit, id: IndexerId) -> Response<Body> {
+    if visit.htmx {
+        return reply::html(StatusCode::OK, String::new());
+    }
     refuse(
         StatusCode::NOT_FOUND,
         format!(
@@ -96,7 +109,14 @@ fn who() -> Who {
 
 /// The Indexers page.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
-    let panel = panel(visit, None).await;
+    let mut panel = panel(visit, None).await;
+    if visit.htmx {
+        // The page asks for its own list now and then. An indexer nobody has tested is not tested
+        // by that.
+        for row in &mut panel.rows {
+            row.auto_test = false;
+        }
+    }
     reply::html(
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
@@ -223,6 +243,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Disable(id) => switch(visit, id, false).await,
         Action::Delete(id) => delete(visit, id).await,
         Action::Test(id) => test(visit, id).await,
+        Action::TestAll => test_all(visit).await,
     }
 }
 
@@ -231,7 +252,7 @@ fn answer_row(visit: &Visit, row: Option<Row>, id: IndexerId) -> Response<Body> 
     match row {
         Some(row) if visit.htmx => reply::html(StatusCode::OK, view::row(&visit.base, &row)),
         Some(_) => reply::redirect(&visit.at("/indexers")),
-        None => not_found(id),
+        None => not_found(visit, id),
     }
 }
 
@@ -254,7 +275,7 @@ async fn write(visit: &Visit, change: Change) -> Result<(), Response<Body>> {
             visit.app.indexers().remember_ids().await;
             Ok(())
         }
-        Ok(Err(indexer_edit::Missing(id))) => Err(not_found(id)),
+        Ok(Err(indexer_edit::Missing(id))) => Err(not_found(visit, id)),
         Err(ConfigWriterError::Stopped) => Err(refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "The settings writer has stopped. Restart fusenet.".to_owned(),
@@ -365,7 +386,16 @@ async fn panel_after_write(visit: &Visit, notice: String) -> Panel {
 
 async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Response<Body> {
     let Some(cfg) = visit.snap.settings.indexers.iter().find(|cfg| cfg.id == id) else {
-        return not_found(id);
+        let gone = not_found(visit, id);
+        return if visit.htmx {
+            with_notice(
+                gone,
+                Kind::Error,
+                "That indexer is not in the settings any more, so nothing was saved.",
+            )
+        } else {
+            gone
+        };
     };
     let raw = Raw {
         name: field(fields, "name"),
@@ -428,34 +458,35 @@ async fn switch(visit: &Visit, id: IndexerId, on: bool) -> Response<Body> {
 }
 
 async fn delete(visit: &Visit, id: IndexerId) -> Response<Body> {
+    let name = visit
+        .snap
+        .settings
+        .indexers
+        .iter()
+        .find(|cfg| cfg.id == id)
+        .map(|cfg| cfg.name.clone());
     if let Err(refused) = write(visit, Change::Delete(id)).await {
         return refused;
     }
     if visit.htmx {
-        reply::html(StatusCode::OK, String::new())
+        let answer = reply::html(StatusCode::OK, String::new());
+        match name {
+            Some(name) => with_notice(answer, Kind::Ok, &format!("Deleted {name}.")),
+            None => answer,
+        }
     } else {
         reply::redirect(&visit.at("/indexers"))
     }
 }
 
-async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
-    if !visit.snap.settings.indexers.iter().any(|cfg| cfg.id == id) {
-        return not_found(id);
-    }
-    let indexers = visit.app.indexers();
-    let outcome = indexers.test(&visit.snap, id.get(), &who()).await;
-    let after = indexers
-        .overview(&visit.snap)
-        .await
-        .into_iter()
-        .find(|o| o.id == id.get());
-    let tested = match outcome {
+/// What a test of an indexer found, in a sentence for its row.
+fn tested_of(outcome: Result<(), Failure>, after: Option<&Overview>) -> Tested {
+    match outcome {
         Ok(()) => Tested {
             ok: true,
             text: format!(
                 "The indexer answered. {}",
                 after
-                    .as_ref()
                     .and_then(|o| o.caps.as_ref())
                     .map_or_else(String::new, offers)
             ),
@@ -464,8 +495,86 @@ async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
             ok: false,
             text: format!("Test failed: {}", failure.why.cause()),
         },
-    };
+    }
+}
+
+async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
+    if !visit.snap.settings.indexers.iter().any(|cfg| cfg.id == id) {
+        return not_found(visit, id);
+    }
+    let indexers = visit.app.indexers();
+    let outcome = indexers.test(&visit.snap, id.get(), &who()).await;
+    let after = indexers
+        .overview(&visit.snap)
+        .await
+        .into_iter()
+        .find(|o| o.id == id.get());
+    let tested = tested_of(outcome, after.as_ref());
     answer_row(visit, row_now(visit, id, Some(tested)).await, id)
+}
+
+/// Tests every indexer that is on, all at once, and answers the list with what each found and
+/// a notice that counts them.
+async fn test_all(visit: &Visit) -> Response<Body> {
+    let indexers = visit.app.indexers();
+    let on: Vec<u16> = visit
+        .snap
+        .settings
+        .indexers
+        .iter()
+        .filter(|cfg| cfg.enabled)
+        .map(|cfg| cfg.id.get())
+        .collect();
+    let who = who();
+    let outcomes =
+        futures_util::future::join_all(on.iter().map(|id| indexers.test(&visit.snap, *id, &who)))
+            .await;
+    let working = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    let failed = outcomes.len() - working;
+    let overviews = indexers.overview(&visit.snap).await;
+    let now = indexers.clock().now().secs();
+    let mut found: HashMap<u16, Tested> = HashMap::new();
+    for (id, outcome) in on.iter().zip(outcomes) {
+        let after = overviews.iter().find(|o| o.id == *id);
+        found.insert(*id, tested_of(outcome, after));
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at("/indexers"));
+    }
+    let rows = visit
+        .snap
+        .settings
+        .indexers
+        .iter()
+        .map(|cfg| {
+            let overview = overviews.iter().find(|o| o.id == cfg.id.get());
+            let mut row = row_of(cfg, overview, found.remove(&cfg.id.get()), now);
+            row.auto_test = false;
+            row
+        })
+        .collect();
+    let panel = Panel {
+        notice: None,
+        rows,
+        presets: PRESETS.iter().map(|preset| preset.name).collect(),
+    };
+    let noun = if on.len() == 1 { "indexer" } else { "indexers" };
+    let counts = match (working, failed) {
+        (_, 0) => format!("{working} working"),
+        (0, _) => format!("{failed} failed"),
+        _ => format!("{working} working, {failed} failed"),
+    };
+    let text = if on.is_empty() {
+        "No indexer is turned on.".to_owned()
+    } else {
+        format!("Tested {} {noun}: {counts}.", on.len())
+    };
+    let kind = if failed == 0 { Kind::Ok } else { Kind::Error };
+    with_notice(
+        reply::html(StatusCode::OK, view::panel(&visit.base, &panel)),
+        kind,
+        &text,
+    )
 }
 
 #[cfg(test)]

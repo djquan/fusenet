@@ -220,10 +220,17 @@ async fn the_forms_that_add_an_indexer_are_behind_one_button_and_each_indexers_f
     );
     assert!(!html.contains("<h2>Add an indexer</h2>"));
     for row in indexers(&html) {
-        let edit = row.html.split("<details").nth(1).unwrap();
+        let edit = row.html.split("class=\"indexer-edit-box\"").nth(1).unwrap();
         let tag = edit.split('>').next().unwrap();
-        assert!(!is_open(tag), "indexer {}'s form is closed: {tag}", row.id);
-        assert!(row.html.contains("<summary"), "and has its Edit button");
+        assert!(
+            tag.split_whitespace().any(|word| word == "hidden"),
+            "indexer {}'s form is closed: {tag}",
+            row.id
+        );
+        assert!(
+            row.html.contains("data-act=\"edit\"") && row.html.contains("aria-expanded=\"false\""),
+            "and has its Edit button"
+        );
     }
 }
 
@@ -1043,11 +1050,6 @@ async fn what_is_wrong_is_said_in_a_sentence_and_nothing_is_written() {
 async fn an_indexer_that_is_not_there_is_not_found() {
     let (fleet, visit) = two("ui-indexers-missing").await;
     for path in [
-        "/indexers/99/save",
-        "/indexers/99/test",
-        "/indexers/99/delete",
-        "/indexers/99/enable",
-        "/indexers/99/disable",
         "/indexers/0/test",
         "/indexers/1000/test",
         "/indexers/abc/test",
@@ -1058,6 +1060,26 @@ async fn an_indexer_that_is_not_there_is_not_found() {
         let response = act(&fleet, &visit, path, &[]).await;
         assert_eq!(response.status, 404, "{path}: {}", response.text());
     }
+    for path in ["test", "delete", "enable", "disable", "save"] {
+        let path = format!("/indexers/99/{path}");
+        let response = act(&fleet, &visit, &path, &[]).await;
+        assert_eq!(
+            (response.status, response.text().as_str()),
+            (200, ""),
+            "{path}: a row that is gone is swapped for nothing"
+        );
+    }
+    let plain = fleet
+        .stack
+        .serve
+        .send(
+            &Req::post("/indexers/99/test")
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", fleet.stack.serve.addr))
+                .header("X-CSRF-Token", &visit.token),
+        )
+        .await;
+    assert_eq!(plain.status, 404, "a plain post is told");
 }
 
 #[tokio::test]
