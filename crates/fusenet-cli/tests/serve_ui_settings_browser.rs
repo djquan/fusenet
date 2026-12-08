@@ -414,7 +414,7 @@ async fn the_add_form_of_a_server_and_of_a_category_waits_for_its_button_and_edi
         .await;
     let toggle: Value = serde_json::from_str(toggle.as_str().unwrap()).unwrap();
     assert_eq!(toggle["focused"], true, "{toggle}");
-    assert_eq!(toggle["name"], "Add a news server");
+    assert_eq!(toggle["name"], "Add server");
     assert_eq!(toggle["expanded"], false);
     assert!(toggle["height"].as_u64().unwrap() >= 30, "{toggle}");
 
@@ -1640,4 +1640,157 @@ async fn setup_servers_apps_and_system_are_photographed_wide_and_on_a_phone_in_b
             browser.assert_clean(name).await;
         }
     }
+}
+
+/// The left edge, top and bottom of the first element that matches, and its text.
+async fn place(browser: &Browser, selector: &str) -> (f64, f64, f64, String) {
+    let found = browser
+        .eval(&format!(
+            "(() => {{ const e = document.querySelector({selector:?}); const r = e.getBoundingClientRect(); \
+             return JSON.stringify([r.left, r.top, r.bottom, e.textContent.trim()]); }})()"
+        ))
+        .await;
+    serde_json::from_str(found.as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_its_form_under_the_row()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let app = "[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://127.0.0.1:9\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n";
+    let mut stack = stack("settings-browser-rows", false, app).await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    for (page, list, opener, said, row, actions) in [
+        (
+            "servers",
+            "#servers",
+            "#server-new > summary",
+            "Add server",
+            "#server-0",
+            &["Test", "Edit", "Turn off"][..],
+        ),
+        (
+            "categories",
+            "#categories",
+            "#category-new > summary",
+            "Add category",
+            "#category-0",
+            &["Edit"][..],
+        ),
+        (
+            "apps",
+            "#apps",
+            "#app-new > summary",
+            "Connect app",
+            "#app-0",
+            &["Sync now", "Test", "Edit"][..],
+        ),
+    ] {
+        browser.goto(&format!("{url}/settings/{page}")).await;
+        let (open_left, open_top, _, open_text) = place(&browser, opener).await;
+        let (list_left, list_top, _, _) = place(&browser, list).await;
+        assert_eq!(open_text, said, "{page}");
+        assert!(open_top < list_top, "{page}: the opener is above the list");
+        assert!((open_left - list_left).abs() < 1.0, "{page}: on the left");
+
+        let buttons = browser
+            .eval(&format!(
+                "JSON.stringify(Array.from(document.querySelectorAll('{row} .item-actions button, {row} .item-actions summary')) \
+                 .map((e) => [e.getBoundingClientRect().left, e.textContent.replace(/\\s+/g, ' ').trim()]) \
+                 .sort((a, b) => a[0] - b[0]).map((b) => b[1]))"
+            ))
+            .await;
+        let buttons: Vec<String> = serde_json::from_str(buttons.as_str().unwrap()).unwrap();
+        assert_eq!(
+            buttons
+                .iter()
+                .map(|label| actions
+                    .iter()
+                    .find(|action| label.starts_with(*action))
+                    .copied()
+                    .unwrap_or(label.as_str()))
+                .collect::<Vec<_>>(),
+            actions,
+            "{page}: one group, in D14's order: {buttons:?}"
+        );
+
+        let summary = format!("{row} .item-edit-box > summary");
+        let (left, top, _, text) = place(&browser, &summary).await;
+        assert!(text.starts_with("Edit"), "{page}: {text}");
+        browser.click(&summary).await;
+        let (left_open, top_open, bottom_open, text_open) = place(&browser, &summary).await;
+        assert!(text_open.starts_with("Close"), "{page}: {text_open}");
+        assert!(
+            (left - left_open).abs() < 1.0 && (top - top_open).abs() < 1.0,
+            "{page}: Edit stays where it was when it opens: {left},{top} then {left_open},{top_open}"
+        );
+        let form = format!("{row} .item-edit-box form");
+        let (form_left, form_top, _, _) = place(&browser, &form).await;
+        let (row_left, _, _, _) = place(&browser, row).await;
+        assert!(form_top > bottom_open, "{page}: the form is under the row");
+        assert!(
+            (form_left - row_left).abs() < 1.0,
+            "{page}: the form starts at the row's left edge"
+        );
+        browser.press("Escape").await;
+        assert_eq!(
+            browser
+                .eval(&format!("document.querySelector('{row} .item-edit-box').open"))
+                .await,
+            false,
+            "{page}: Escape closes it"
+        );
+    }
+    browser.assert_clean("the list rows").await;
+
+    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.click("#server-0 [data-act=test]").await;
+    let tested = browser
+        .wait_for(
+            "document.querySelector('#server-0 .item-result')?.textContent.trim()",
+            30,
+        )
+        .await;
+    assert!(
+        tested.as_str().unwrap().starts_with("Connected and logged in"),
+        "the row's Test tests the saved server and says so in the row: {tested}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#server-0 .item-edit-box').open")
+            .await,
+        false,
+        "the form stays shut"
+    );
+    browser.click("#server-0 [data-act=toggle]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#server-0 [data-act=toggle]')?.textContent.trim().startsWith('Turn on')",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval("location.search").await, "", "the row was swapped in place");
+    browser.click("#server-0 [data-act=toggle]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#server-0 [data-act=toggle]')?.textContent.trim().startsWith('Turn off')",
+            15,
+        )
+        .await;
+    browser.assert_clean("Test and Turn off on a row").await;
+    stack.serve.stop().await;
+    browser.click("#server-0 [data-act=toggle]").await;
+    browser
+        .wait_for("document.getElementById('offline').hidden === false", 30)
+        .await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/settings/servers",
+        "a Turn off that cannot reach fusenet leaves the page where it is"
+    );
 }

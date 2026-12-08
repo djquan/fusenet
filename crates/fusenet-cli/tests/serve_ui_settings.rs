@@ -353,7 +353,7 @@ async fn the_servers_page_is_a_list_first_with_the_add_form_behind_its_button() 
         !add_open(&html, "server-new"),
         "the add form is closed while there are servers"
     );
-    assert_eq!(summary(section(&html, "server-new")), "Add a news server");
+    assert_eq!(summary(section(&html, "server-new")), "Add server");
     assert!(
         section(&html, "server-new").contains("action=\"/settings/servers/new/save\""),
         "the form is in the page, behind the button"
@@ -3044,7 +3044,7 @@ async fn the_servers_page_says_so_when_the_downloader_has_no_server() {
     let (stack, visit) = signed_in("settings-no-server", true, "").await;
     let html = page(&stack, &visit, "/settings/servers").await;
     assert!(html.contains("No news server is in use."), "{html}");
-    assert!(html.contains("Add a news server"));
+    assert!(html.contains("Add server"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
