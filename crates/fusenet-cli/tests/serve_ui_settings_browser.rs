@@ -1833,3 +1833,63 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
         "a Turn off that cannot reach fusenet leaves the page where it is"
     );
 }
+
+#[tokio::test]
+async fn a_refused_reload_says_why_in_a_notice_on_the_page_that_asked() {
+    const UNSET: &str = "FUSENET_TEST_RELOAD_NEVER_SET";
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-reload-refused", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let moved: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("password = ") {
+                format!("password_env = \"{UNSET}\"")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(
+        moved.iter().filter(|line| line.contains(UNSET)).count(),
+        1,
+        "{text}"
+    );
+    std::fs::write(&stack.serve.config, moved.join("\n") + "\n").unwrap();
+    let said = format!(
+        "Not reloaded: the environment variable {UNSET} is not set. Set it and restart fusenet, or put the value back in config.toml."
+    );
+
+    for page in ["/settings/servers", "/system/status"] {
+        browser.goto(&format!("{url}{page}")).await;
+        browser.click("form[action*='/reload'] button").await;
+        browser
+            .wait_for("!document.getElementById('notice').hidden", 15)
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.getElementById('notice-text').textContent")
+                .await,
+            said.as_str(),
+            "{page}"
+        );
+        assert_eq!(browser.eval("location.pathname").await, page);
+        assert!(
+            browser
+                .eval("document.querySelector(\"form[action*='/reload'] button\") !== null")
+                .await
+                .as_bool()
+                .unwrap(),
+            "{page}: the file still differs from what runs, so Reload config stays"
+        );
+    }
+    browser
+        .assert_clean_but("a refused reload", &["status of 422", "Error Code 422"])
+        .await;
+}
