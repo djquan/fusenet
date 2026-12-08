@@ -19,6 +19,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::Mode;
@@ -88,15 +89,57 @@ pub fn open(roots: &[PathBuf], requested: &Path) -> Result<LocalNzb, Refused> {
 }
 
 /// Opens the regular file that `names` lead to from `root`, each folder in the one before it,
-/// and none of them, nor the file, through a link: what opens is below `root`, whatever is
-/// renamed meanwhile.
+/// and none of them, nor the file, through a link.
 fn walk(root: &Path, names: &[&OsStr]) -> io::Result<File> {
     let Some((last, folders)) = names.split_last() else {
         return open_regular(root);
     };
-    let mut at = rustix::fs::open(root, PASSAGE, Mode::empty())?;
+    descend(
+        rustix::fs::open(root, PASSAGE, Mode::empty())?,
+        folders,
+        last,
+    )
+}
+
+/// Opens the regular file `last` at the end of `folders` from the open folder `at`, as [`walk`]
+/// does. It goes on from the folder it holds wherever that folder is moved meanwhile: what opens
+/// was reached from the root without a link, and a folder moved out of the root once it was
+/// opened is still walked, as a hard link to a file outside would be read.
+fn descend(mut at: OwnedFd, folders: &[&OsStr], last: &OsStr) -> io::Result<File> {
     for name in folders {
         at = rustix::fs::openat(&at, *name, PASSAGE, Mode::empty())?;
     }
-    regular(rustix::fs::openat(&at, *last, READ, Mode::empty())?)
+    regular(rustix::fs::openat(&at, last, READ, Mode::empty())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+
+    use super::*;
+    use crate::store::testing::TempDir;
+
+    /// A folder moved out of the root once the walk has opened it still gives its file; a walk
+    /// that starts after the move does not find it.
+    #[test]
+    fn a_folder_moved_out_of_the_root_once_it_is_opened_is_still_walked() {
+        let dir = TempDir::new("local-moved-out");
+        let root = dir.path().join("nzb");
+        std::fs::create_dir_all(root.join("sub/deep")).unwrap();
+        std::fs::create_dir(dir.path().join("outside")).unwrap();
+        std::fs::write(root.join("sub/deep/b.nzb"), b"inside").unwrap();
+        let sub = rustix::fs::open(root.join("sub"), PASSAGE, Mode::empty()).unwrap();
+        std::fs::rename(root.join("sub"), dir.path().join("outside/moved")).unwrap();
+
+        let mut file = descend(sub, &[OsStr::new("deep")], OsStr::new("b.nzb")).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"inside");
+
+        let names = ["sub", "deep", "b.nzb"].map(OsStr::new);
+        assert_eq!(
+            walk(&root, &names).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
 }
