@@ -209,10 +209,9 @@ mod tests {
     #[test]
     fn a_host_name_is_escaped_where_the_refusal_page_prints_it() {
         assert_escaped(&refused(&chrome(), HOSTILE, Path::new("/c/<b>.toml")));
-        assert!(
-            refused(&chrome(), "evil.example.com", Path::new("/c/config.toml"))
-                .contains("allowed_hosts")
-        );
+        let page = refused(&chrome(), "evil.example.com", Path::new("/c/config.toml"));
+        assert!(page.contains("Names fusenet answers to"), "{page}");
+        assert!(!page.contains("allowed_hosts"), "{page}");
     }
 
     #[test]

@@ -62,7 +62,9 @@ fn text_and_the_edges_of_controls_are_as_far_from_their_ground_as_wcag_asks() {
                 .unwrap_or_else(|| panic!("{scheme}: the stylesheet has no --{name}"))
         };
         // Text on the page and on a panel: 4.5.
-        for text in ["ink", "ink-soft", "signal", "red", "amber", "violet"] {
+        for text in [
+            "ink", "ink-soft", "signal", "red", "amber", "green", "violet",
+        ] {
             for ground in ["bg", "panel"] {
                 let got = ratio(pick(text), pick(ground));
                 if got < 4.5 {

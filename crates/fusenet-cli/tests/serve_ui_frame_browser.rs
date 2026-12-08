@@ -21,7 +21,8 @@ use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::sab::nzb;
-use support::stack::Make;
+use support::serve::Req;
+use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password};
 
 /// Where the photographs go: `target/verify-evidence/ux-l1/`, beside the journeys'.
@@ -508,11 +509,17 @@ async fn the_page_says_when_the_server_does_not_answer_and_when_it_is_back() {
     let speed = browser
         .eval("document.querySelector('#queue-readouts [data-f=speed]').textContent")
         .await;
+    assert_eq!(browser.eval("document.title").await, "Queue - fusenet");
 
     fleet.stack.serve.stop().await;
     browser
         .wait_for("document.getElementById('offline').hidden === false", 30)
         .await;
+    assert_eq!(
+        browser.eval("document.title").await,
+        "Offline - fusenet",
+        "a tab in the background says so too, not the last speed"
+    );
     let banner = browser
         .eval("document.getElementById('offline').textContent.trim()")
         .await;
@@ -543,6 +550,9 @@ async fn the_page_says_when_the_server_does_not_answer_and_when_it_is_back() {
             "document.getElementById('notice').hidden === false && document.getElementById('notice').dataset.kind === 'ok' && document.getElementById('notice').textContent.includes('Back online.')",
             30,
         )
+        .await;
+    browser
+        .wait_for("document.title === 'Queue - fusenet'", 30)
         .await;
     browser
         .wait_for(
@@ -827,6 +837,207 @@ async fn the_row_menu_is_used_from_the_keyboard_and_gives_the_focus_back() {
     browser.assert_clean("the row menu").await;
 }
 
+/// Whether the focus is on `selector`'s element.
+fn focused(selector: &str) -> String {
+    format!("document.activeElement === {}", element(selector))
+}
+
+/// Opens the row menu of the More button `more` from the keyboard, picks its last item (Delete…)
+/// and gives the question it asks.
+async fn ask_to_delete(browser: &Browser, more: &str) -> String {
+    browser
+        .eval(&format!("{}.focus(); true", element(more)))
+        .await;
+    browser.press("Enter").await;
+    browser
+        .wait_for("document.getElementById('row-menu').hidden === false", 5)
+        .await;
+    browser.press("End").await;
+    browser.press("Enter").await;
+    browser.question().await
+}
+
+#[tokio::test]
+async fn closing_the_dialog_gives_the_focus_back_to_what_asked_and_a_row_that_left_to_the_next_row()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-confirm-focus").await;
+    let stack = &fleet.stack;
+    let first = stack.add_nzb("First.Job", &nzb("first", None), "").await;
+    let second = stack.add_nzb("Second.Job", &nzb("second", None), "").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 15)
+        .await;
+    let more = |id: &str| format!("#job-{id} button[data-menu]");
+    // The menu is gone by the time the dialog asks: the focus goes back to the row's More.
+    for how in ["Escape", "Cancel"] {
+        assert!(
+            ask_to_delete(&browser, &more(&first))
+                .await
+                .contains("First.Job")
+        );
+        if how == "Escape" {
+            browser.press("Escape").await;
+            browser
+                .wait_for("document.getElementById('confirm').open === false", 5)
+                .await;
+        } else {
+            browser.decline().await;
+        }
+        let back = focus(&browser).await;
+        assert_eq!(
+            (back.1.as_str(), back.3.as_str()),
+            ("more", format!("job-{first}").as_str()),
+            "{how}: the focus is where the reader was: {back:?}"
+        );
+    }
+
+    // Yes takes the row away: the focus goes to the More of the row that took its place.
+    ask_to_delete(&browser, &more(&first)).await;
+    browser.confirm().await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{first}') === null"),
+            15,
+        )
+        .await;
+    browser.wait_for(&focused(&more(&second)), 10).await;
+
+    // A button of a plain form that asks (data-confirm) has the focus again after No.
+    browser.goto(&format!("{url}/settings/security")).await;
+    let everywhere = "form[action$='/logout/everywhere'] button";
+    for how in ["Escape", "Cancel"] {
+        browser
+            .eval(&format!("{}.focus(); true", element(everywhere)))
+            .await;
+        browser.press("Enter").await;
+        browser.question().await;
+        if how == "Escape" {
+            browser.press("Escape").await;
+            browser
+                .wait_for("document.getElementById('confirm').open === false", 5)
+                .await;
+        } else {
+            browser.decline().await;
+        }
+        assert_eq!(
+            browser.eval(&focused(everywhere)).await,
+            true,
+            "{how}: Log out everywhere has the focus again"
+        );
+    }
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/settings/security"
+    );
+    browser.assert_clean("the focus after the dialog").await;
+}
+
+#[tokio::test]
+async fn escape_closes_an_open_edit_form_of_a_list_and_not_while_the_dialog_asks() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = Stack::start("frame-edit-escape", Make::default()).await;
+    set_password(&stack);
+    let visit = Visit::of(&stack).await;
+    let url = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+    let edit = "#servers details.item-edit-box";
+    browser.click(&format!("{edit} > summary")).await;
+    browser
+        .wait_for(&format!("{}.open === true", element(edit)), 5)
+        .await;
+
+    // Escape in the dialog that Delete opens answers the dialog, and leaves the form open.
+    browser.click(&format!("{edit} button[hx-confirm]")).await;
+    browser.question().await;
+    browser.press("Escape").await;
+    browser
+        .wait_for("document.getElementById('confirm').open === false", 5)
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{}.open", element(edit))).await,
+        true,
+        "the dialog took the Escape"
+    );
+
+    // Escape from a field of the form closes it, and the focus goes to its summary.
+    browser
+        .eval(&format!(
+            "{}.focus(); true",
+            element(&format!("{edit} input:not([type=hidden])"))
+        ))
+        .await;
+    browser.press("Escape").await;
+    assert_eq!(
+        browser.eval(&format!("{}.open", element(edit))).await,
+        false,
+        "Escape closes the form"
+    );
+    assert_eq!(
+        browser.eval(&focused(&format!("{edit} > summary"))).await,
+        true,
+        "and the focus is on what opened it"
+    );
+    browser.assert_clean("Escape on an edit form").await;
+}
+
+#[tokio::test]
+async fn a_page_whose_session_ended_goes_to_the_login_which_says_so_and_comes_back_to_it() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-ended").await;
+    let stack = &fleet.stack;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+
+    // Every session ends, from another browser: this one still holds its cookie.
+    let other = Visit::another(stack, "/settings/security").await;
+    let out = stack
+        .serve
+        .send(
+            &Req::post("/logout/everywhere")
+                .cookie(&other.session)
+                .header("Origin", &url)
+                .form(&[("csrf", &other.token)]),
+        )
+        .await;
+    assert_eq!(out.status, 303);
+
+    browser.wait_for("location.pathname === '/login'", 60).await;
+    assert_eq!(
+        browser.eval("location.search").await,
+        "?next=%2Fhistory",
+        "the login knows the page"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.alert--info')?.textContent")
+            .await,
+        "Your login ended. Log in again to continue."
+    );
+    browser
+        .eval(&format!(
+            "document.querySelector('#password').value = {:?}; document.querySelector('form').requestSubmit(); true",
+            support::ui::PASSWORD
+        ))
+        .await;
+    browser
+        .wait_for("location.pathname === '/history'", 15)
+        .await;
+    // htmx logs the stream's error event as it is: "[object Event]".
+    browser
+        .assert_clean_but("an ended session", &["status of 401", "[object Event]"])
+        .await;
+}
+
 #[tokio::test]
 async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reaches_the_skip_link()
 {
@@ -863,7 +1074,6 @@ async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reac
             "Pause for",
             "#queue-live details.menu:not(.add-link) > summary",
         ),
-        ("Account", ".account > summary"),
     ] {
         browser.click(summary).await;
         browser
@@ -889,16 +1099,15 @@ async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reac
         );
     }
 
-    // Pressing anywhere else closes the account menu too, as it closes the others.
-    browser.click(".account > summary").await;
+    // Pressing anywhere else closes a menu too.
+    let pause_for = "#queue-live details.menu:not(.add-link)";
+    browser.click(&format!("{pause_for} > summary")).await;
     browser
-        .wait_for("document.querySelector('.account').open === true", 5)
+        .wait_for(&format!("{}.open === true", element(pause_for)), 5)
         .await;
     browser.click("h1").await;
     assert_eq!(
-        browser
-            .eval("document.querySelector('.account').open")
-            .await,
+        browser.eval(&format!("{}.open", element(pause_for))).await,
         false
     );
     browser.assert_clean("the menus").await;
@@ -1071,25 +1280,6 @@ async fn a_word_in_code_breaks_only_when_it_does_not_fit_and_not_between_any_two
 }
 
 #[tokio::test]
-async fn the_buttons_of_the_account_menu_are_aligned_to_the_left_like_the_rest_of_the_menu() {
-    let Some(browser) = Browser::start(1280, 800, "light").await else {
-        return;
-    };
-    let (_fleet, visit, url) = fleet("frame-account").await;
-    browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/queue")).await;
-    browser.click(".account > summary").await;
-    let seen = browser
-        .eval(
-            "JSON.stringify(Array.from(document.querySelectorAll('.account-menu .btn')).map((b) => [b.textContent, getComputedStyle(b).textAlign]))",
-        )
-        .await;
-    let seen: Vec<(String, String)> = serde_json::from_str(seen.as_str().unwrap()).unwrap();
-    assert_eq!(seen, [("Log out".to_owned(), "left".to_owned())]);
-    photograph(&browser, "account", 1280, 800).await;
-}
-
-#[tokio::test]
 async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
     let Some(browser) = Browser::start(390, 844, "light").await else {
         return;
@@ -1125,7 +1315,7 @@ async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
             "Pause for",
             "#queue-live details.menu:not(.add-link) > summary",
         ),
-        ("Account", ".account > summary"),
+        ("Log out", ".rail form[action$='/logout'] button"),
     ] {
         let got = browser.eval(&size(selector)).await;
         let [_, h]: [f64; 2] = serde_json::from_value(got).unwrap();
