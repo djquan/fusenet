@@ -1033,14 +1033,38 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
             && health.contains("href=\"/history?failed=1\""),
         "{health}"
     );
-    let queue = stack.serve.send(&visit.get("/queue")).await.text();
-    let nav = queue.split("<nav class=\"nav\"").nth(1).unwrap();
-    let nav = nav.split("</nav>").next().unwrap();
-    assert!(
-        nav.contains("System<span class=\"nav-badge\">3</span>"),
-        "the rail says how many things need attention, from every page: {nav}"
-    );
-    assert!(!nav.contains("Queue<span"), "{nav}");
+    for path in [
+        "/queue",
+        "/history",
+        "/search",
+        "/indexers",
+        "/settings/servers",
+        "/settings/categories",
+        "/settings/downloads",
+        "/settings/apps",
+        "/settings/security",
+        "/settings/import",
+        "/system/status",
+        "/system/log",
+        "/system/orphans",
+        "/no-such-page",
+    ] {
+        let page = stack
+            .serve
+            .send(&visit.get(path).header("Accept", "text/html"))
+            .await
+            .text();
+        let nav = page
+            .split("<nav class=\"nav\"")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{path} has no rail: {page}"));
+        let nav = nav.split("</nav>").next().unwrap();
+        assert!(
+            nav.contains("System<span class=\"nav-badge\">3</span>"),
+            "the rail says how many things need attention, from every page, {path} too: {nav}"
+        );
+        assert!(!nav.contains("Queue<span"), "{path}: {nav}");
+    }
 }
 
 #[tokio::test]
