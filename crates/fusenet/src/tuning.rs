@@ -15,7 +15,7 @@ pub struct Tuning {
     /// How long a TLS handshake may take. Default 10 s.
     pub tls_timeout: Duration,
     /// How long a server may stay silent in the middle of a reply before the connection counts
-    /// as dead. Default 30 s.
+    /// as dead. The greeting and the login together may take three times this. Default 30 s.
     pub read_idle_timeout: Duration,
     /// The shortest time an article may take in total, however slowly the server sends it. An
     /// article is given [`article_min_rate`](Self::article_min_rate) as well, and whichever
