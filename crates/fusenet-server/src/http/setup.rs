@@ -106,11 +106,16 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         Ok(fields) => fields,
         Err(response) => return response,
     };
-    if !token_is_right(&ctx.app, field(&fields, "setup_token")).await {
+    let offered = field(&fields, "setup_token");
+    if !token_is_right(&ctx.app, offered).await {
         attempt.failed("a wrong setup token was tried");
         let errors = [SetupError::on(
             "setup_token",
-            "That is not the setup token. It is the 32 characters fusenet printed when it started.",
+            if offered.trim().is_empty() {
+                "Enter the setup token fusenet printed when it started."
+            } else {
+                "That is not the setup token. It is the 32 characters fusenet printed when it started."
+            },
         )];
         return stay(
             &ctx,
@@ -128,8 +133,13 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     } else {
         typed.to_owned()
     };
-    let mut submitted = read(&fields, &news_password, typed == MASK);
-    submitted.form.setup_token = field(&fields, "setup_token").trim().to_owned();
+    let asked = if field(&fields, "action") == "test" {
+        Asked::Test
+    } else {
+        Asked::Save
+    };
+    let mut submitted = read(&fields, &news_password, typed == MASK, asked);
+    submitted.form.setup_token = offered.trim().to_owned();
     if !submitted.errors.is_empty() {
         let (form, errors) = (
             submitted.form.masked(&ctx, &news_password),
@@ -137,12 +147,21 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         );
         return stay(&ctx, &action, StatusCode::BAD_REQUEST, &errors, None, &form);
     }
-    if field(&fields, "action") == "test" {
+    if asked == Asked::Test {
         let found = test_server(submitted.server.as_ref()).await;
         let form = submitted.form.masked(&ctx, &news_password);
         return stay(&ctx, &action, StatusCode::OK, &[], Some(&found), &form);
     }
     save(ctx, submitted, &action).await
+}
+
+/// What the button that sent the form asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    /// Test connection: only the news server's fields are read.
+    Test,
+    /// Save and start: every field is.
+    Save,
 }
 
 /// Whether htmx sent the request, which wants the piece that changes and not a page.
@@ -206,19 +225,27 @@ impl SetupForm {
 }
 
 /// Reads and checks the fields, and reports every mistake at once. `news_password` is the one the
-/// form holds or the mask stood for; `masked` says the form sent the mask.
-fn read(fields: &[(String, String)], news_password: &str, masked: bool) -> Submitted {
+/// form holds or the mask stood for; `masked` says the form sent the mask. A test reads the news
+/// server's fields only.
+fn read(
+    fields: &[(String, String)],
+    news_password: &str,
+    masked: bool,
+    asked: Asked,
+) -> Submitted {
     let form = form_of(fields);
     let mut errors = Vec::new();
     let new_password = field(fields, "password");
-    if let Err(message) = password::check_new(new_password) {
-        errors.push(SetupError::on("password", message));
-    }
-    if new_password != field(fields, "confirm") {
-        errors.push(SetupError::on(
-            "confirm",
-            "The two passwords are not the same.",
-        ));
+    if asked == Asked::Save {
+        if let Err(message) = password::check_new_sentence(new_password) {
+            errors.push(SetupError::on("password", message));
+        }
+        if new_password != field(fields, "confirm") {
+            errors.push(SetupError::on(
+                "confirm",
+                "The two passwords are not the same.",
+            ));
+        }
     }
     if masked && news_password.is_empty() {
         errors.push(SetupError::on(
@@ -231,18 +258,28 @@ fn read(fields: &[(String, String)], news_password: &str, masked: bool) -> Submi
     } else {
         match server_of(&form, news_password) {
             Ok(server) => Some(server),
-            Err(error) => {
-                errors.push(error);
+            Err(mistakes) => {
+                errors.extend(mistakes);
                 None
             }
         }
     };
     let folder = |text: &str, name: &'static str, what: &str, errors: &mut Vec<SetupError>| {
+        if asked == Asked::Test {
+            return PathBuf::new();
+        }
         if text.is_empty() {
             errors.push(SetupError::on(name, format!("Choose a folder for {what}.")));
             return PathBuf::new();
         }
-        std::path::absolute(text).unwrap_or_else(|_| PathBuf::from(text))
+        let path = PathBuf::from(text);
+        if !path.is_absolute() {
+            errors.push(SetupError::on(
+                name,
+                "Give a full path, such as /downloads/complete.",
+            ));
+        }
+        path
     };
     let work_dir = folder(
         &form.work_dir,
@@ -266,13 +303,15 @@ fn read(fields: &[(String, String)], news_password: &str, masked: bool) -> Submi
     }
 }
 
-fn server_of(form: &SetupForm, password: &str) -> Result<NewServer, SetupError> {
+/// The news server of the form, or every mistake in its fields.
+fn server_of(form: &SetupForm, password: &str) -> Result<NewServer, Vec<SetupError>> {
+    let mut errors = Vec::new();
     if form
         .server_host
         .chars()
         .any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err(SetupError::on(
+        errors.push(SetupError::on(
             "server_host",
             "The news server's host is not a name or an address.",
         ));
@@ -280,35 +319,31 @@ fn server_of(form: &SetupForm, password: &str) -> Result<NewServer, SetupError> 
     let port = if form.server_port.is_empty() {
         if form.server_tls { 563 } else { 119 }
     } else {
-        form.server_port
-            .parse::<u16>()
-            .ok()
-            .filter(|port| *port != 0)
-            .ok_or_else(|| {
-                SetupError::on(
-                    "server_port",
-                    "The news server's port is not a number from 1 to 65535.",
-                )
-            })?
+        let port = form.server_port.parse::<u16>().unwrap_or(0);
+        if port == 0 {
+            errors.push(SetupError::on(
+                "server_port",
+                "The news server's port is not a number from 1 to 65535.",
+            ));
+        }
+        port
     };
     let connections = if form.server_connections.is_empty() {
         DEFAULT_CONNECTIONS
     } else {
-        form.server_connections
-            .parse::<u16>()
-            .ok()
-            .filter(|connections| *connections != 0)
-            .ok_or_else(|| {
-                SetupError::on(
-                    "server_connections",
-                    "Connections is a whole number, 1 or more.",
-                )
-            })?
+        let connections = form.server_connections.parse::<u16>().unwrap_or(0);
+        if connections == 0 {
+            errors.push(SetupError::on(
+                "server_connections",
+                "Connections is a whole number, 1 or more.",
+            ));
+        }
+        connections
     };
     let username = Some(form.server_username.clone()).filter(|name| !name.is_empty());
     let password = Some(password.to_owned()).filter(|password| !password.is_empty());
     if username.is_some() != password.is_some() {
-        return Err(SetupError::on(
+        errors.push(SetupError::on(
             if username.is_none() {
                 "server_username"
             } else {
@@ -316,16 +351,18 @@ fn server_of(form: &SetupForm, password: &str) -> Result<NewServer, SetupError> 
             },
             "Give the news server's user name and password, or neither.",
         ));
-    }
-    if username
+    } else if username
         .iter()
         .chain(&password)
         .any(|text| text.chars().any(char::is_control))
     {
-        return Err(SetupError::on(
+        errors.push(SetupError::on(
             "server_username",
             "The news server's user name and password cannot hold a control character.",
         ));
+    }
+    if !errors.is_empty() {
+        return Err(errors);
     }
     Ok(NewServer {
         host: form.server_host.clone(),
@@ -598,7 +635,7 @@ mod tests {
 
     fn read_all(fields: &[(String, String)]) -> Submitted {
         let password = field(fields, "server_password").to_owned();
-        read(fields, &password, false)
+        read(fields, &password, false, Asked::Save)
     }
 
     fn problems(pairs: &[(&str, &str)]) -> Vec<String> {
@@ -672,6 +709,27 @@ mod tests {
                 "{change:?}: {found:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_bad_port_and_bad_connections_are_both_named_and_a_relative_folder_is_refused() {
+        let found = problems(&with(&[
+            ("server_port", "abc"),
+            ("server_connections", "0"),
+            ("complete_dir", "relative/dir"),
+        ]));
+        assert!(found.iter().any(|m| m.contains("port")), "{found:?}");
+        assert!(found.iter().any(|m| m.contains("Connections")), "{found:?}");
+        assert!(found.iter().any(|m| m.contains("full path")), "{found:?}");
+    }
+
+    #[test]
+    fn a_test_reads_the_news_server_and_nothing_else() {
+        let pairs = with(&[("password", ""), ("confirm", ""), ("work_dir", "")]);
+        let password = "p";
+        let submitted = read(&fields(&pairs), password, false, Asked::Test);
+        assert_eq!(submitted.errors, Vec::<SetupError>::new());
+        assert!(submitted.server.is_some());
     }
 
     #[test]

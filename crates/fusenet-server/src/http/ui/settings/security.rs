@@ -251,14 +251,6 @@ pub struct Edited {
     key: Option<(Key, Errors)>,
 }
 
-fn sentence(message: &str) -> String {
-    let mut chars = message.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect::<String>() + ".",
-        None => String::new(),
-    }
-}
-
 async fn view(
     visit: &Visit,
     chrome: &Chrome,
@@ -520,8 +512,8 @@ async fn change_password(
         attempt.succeeded();
     }
     let new = field(fields, "new");
-    if let Err(message) = password::check_new(new) {
-        errors.field("new", sentence(&message));
+    if let Err(message) = password::check_new_sentence(new) {
+        errors.field("new", message);
     } else if new != field(fields, "confirm") {
         errors.field("confirm", "The two new passwords are not the same.");
     }
@@ -658,15 +650,6 @@ mod tests {
         let mut values = AccessValues::of(&fusenet_config::Settings::default().web);
         values.auth = "anyone".into();
         assert!(check_access(&values).unwrap_err().of("auth").is_some());
-    }
-
-    #[test]
-    fn a_message_becomes_a_sentence() {
-        assert_eq!(
-            sentence("the password must have at least 8 characters"),
-            "The password must have at least 8 characters."
-        );
-        assert_eq!(sentence(""), "");
     }
 
     #[test]
