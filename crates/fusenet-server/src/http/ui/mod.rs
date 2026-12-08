@@ -166,7 +166,10 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
             let who = settings::Who::of(&ctx, &entry);
             settings::run(&visit, &chrome, &who, action, &fields).await
         }
-        Button::System(action) => system::run(&visit, action).await,
+        Button::System(action) => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            system::run(&visit, &chrome, action).await
+        }
     }
 }
 
@@ -196,6 +199,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::System => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
             system::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::SystemOrphans => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            system::orphans::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Stub(stub) => {
             let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));

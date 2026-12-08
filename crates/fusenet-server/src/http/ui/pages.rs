@@ -27,6 +27,8 @@ pub enum Page {
     Settings(Which),
     /// The System page.
     System,
+    /// System, Orphans: the work folders no job owns.
+    SystemOrphans,
     /// A page that another lane builds: its section, its name and what it is for.
     Stub(Stub),
     /// A path of row 15 that is no page.
@@ -80,8 +82,12 @@ fn sub_page(nav: Nav, table: &[(&'static str, &'static str)], name: &str) -> Pag
     {
         return Page::Settings(which);
     }
-    if nav == Nav::System && name == "status" {
-        return Page::System;
+    if nav == Nav::System {
+        match name {
+            "status" => return Page::System,
+            "orphans" => return Page::SystemOrphans,
+            _ => {}
+        }
     }
     table
         .iter()

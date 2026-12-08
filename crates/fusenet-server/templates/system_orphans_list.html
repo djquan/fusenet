@@ -1,0 +1,28 @@
+{#- The list of leftover folders: a piece that `delete` answers with, and the section of the
+    page. A folder's name is read from its NZB and is escaped like every value. -#}
+{%- macro list(list, csrf) -%}
+<section class="panel" id="orphans">
+{%- if !list.engine %}
+<p class="muted">fusenet cannot tell which folders are left over while the downloader is not running. <a href="{{ list.servers }}">Turn a news server on</a> first.</p>
+{%- else if list.rows.is_empty() %}
+<p class="muted">No leftover folders. Every folder in <code>{{ list.work_breaks() }}</code> belongs to a job.</p>
+{%- else %}
+<header class="panel-head"><h2>{{ list.total }} leftover {% if list.total == 1 %}folder{% else %}folders{% endif %}</h2>
+{%- if list.total > 1 %}
+<form class="inline" method="post" action="{{ list.delete_all }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn--quiet btn--danger" type="submit" hx-post="{{ list.delete_all }}" hx-target="#orphans" hx-swap="outerHTML" hx-confirm="{{ list.delete_all_confirm }}" data-busy="Deleting…">Delete all</button></form>
+{%- endif %}</header>
+<ul class="items">
+{%- for row in list.rows %}
+<li class="item" id="orphan-{{ row.id }}">
+<div class="item-id"><div class="item-title"><span class="item-name">{{ row.name }}</span></div><span class="item-sub"><code>{{ row.path_breaks() }}</code></span></div>
+<dl class="item-facts"><div><dt>Size</dt><dd>{{ row.size }}</dd></div>{% if let Some(at) = row.written %}<div><dt>Last written</dt><dd><time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time></dd></div>{% endif %}</dl>
+<div class="item-actions"><form class="inline" method="post" action="{{ row.delete }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn--quiet btn--danger" type="submit" hx-post="{{ row.delete }}" hx-target="#orphans" hx-swap="outerHTML" hx-confirm="{{ row.confirm }}" data-busy="Deleting…">Delete<span class="sr-only"> {{ row.name }}</span></button></form></div>
+</li>
+{%- endfor %}
+</ul>
+{%- if list.total > list.rows.len() %}
+<p class="hint">The first {{ list.rows.len() }} of {{ list.total }} folders are listed.</p>
+{%- endif %}
+{%- endif %}
+</section>
+{%- endmacro -%}

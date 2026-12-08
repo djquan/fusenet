@@ -1,0 +1,11 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% import "system_orphans_list.html" as o %}
+{% block title %}Orphans - System - fusenet{% endblock %}
+{% block content %}
+<h1>System</h1>
+{% call m::tabs(tabs, "System") %}{% endcall %}
+<h2>Orphans</h2>
+<p class="lede">Folders in the work folder that no job in the queue or history owns, left by a job deleted with its files kept, or by a crash. Deleting one frees its disk space for good.</p>
+{% call o::list(list, chrome.csrf) %}{% endcall %}
+{% endblock %}
