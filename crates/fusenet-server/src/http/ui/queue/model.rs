@@ -304,6 +304,16 @@ pub struct DiskRoom {
     pub limit: String,
 }
 
+impl DiskRoom {
+    /// The hold in a sentence, as the Queue and System say it.
+    pub fn sentence(&self) -> String {
+        format!(
+            "Paused: {} free on {}, below Keep disk free ({}).",
+            self.free, self.folder, self.limit
+        )
+    }
+}
+
 /// Jobs the queue holds back for one cause.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Held {

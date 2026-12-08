@@ -162,12 +162,8 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         .await
         .is_ok_and(|pause| pause.has(PauseReason::Disk))
     {
-        let disk = super::hub::disk_room(snap).await;
         notices.push(Notice::at(
-            format!(
-                "Paused: {} free on {}, below Keep disk free ({}).",
-                disk.free, disk.folder, disk.limit
-            ),
+            super::hub::disk_room(snap).await.sentence(),
             visit.at("/settings/downloads#download_free"),
             "Edit limit",
         ));

@@ -27,7 +27,6 @@ use crate::http::measure;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::sab::DiskSpace;
-use crate::settings::Snapshot;
 use crate::stop::Stopped;
 
 /// How many warnings the page lists, the newest first.
@@ -59,25 +58,6 @@ pub struct Disk {
     pub total: String,
     /// How much is used, in whole percent, for the bar.
     pub used: u8,
-}
-
-/// Why the disk guard holds downloading, as the Queue says it: the folder with the least room,
-/// that room, and Keep disk free. `disks` are the finished and the work folder, in that order.
-fn disk_hold(snap: &Snapshot, disks: &[(&std::path::PathBuf, DiskSpace)]) -> String {
-    let least = disks.iter().min_by_key(|(_, space)| space.free);
-    let (folder, free) = least.map_or((String::new(), 0), |(dir, space)| {
-        (dir.display().to_string(), space.free)
-    });
-    let limit = snap
-        .settings
-        .downloads
-        .download_free
-        .map_or(0, |limit| limit.bytes());
-    format!(
-        "Paused: {} free on {folder}, below Keep disk free ({}).",
-        fmt::bytes(free),
-        fmt::bytes(limit)
-    )
 }
 
 fn disk(label: &'static str, path: &std::path::Path, space: DiskSpace) -> Disk {
@@ -207,13 +187,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         (false, None) => "Not started: no news server is turned on".to_owned(),
     };
     let queue = if pause.has(PauseReason::Disk) {
-        disk_hold(
-            snap,
-            &[
-                (&snap.dirs.complete, status.complete_disk),
-                (&snap.dirs.work, status.download_disk),
-            ],
-        )
+        super::hub::disk_room(snap).await.sentence()
     } else if status.paused {
         match status.pause_left {
             Some(left) => format!("Paused, {} left", fmt::duration(left.as_secs())),
