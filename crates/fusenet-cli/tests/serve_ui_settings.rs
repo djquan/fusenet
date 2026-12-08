@@ -803,7 +803,7 @@ async fn the_default_categorys_card_says_what_empty_means_there_and_a_named_ones
     let saved = post(&stack, &visit, "/settings/categories/new/save", &made).await;
     assert_eq!(saved.status, 303, "{}", saved.text());
     let html = page(&stack, &visit, "/settings/categories").await;
-    let star = section(&html, "category-4");
+    let star = section(&html, "category-3");
     assert!(
         star.contains("Same as Settings, Downloads (1 Download and repair)"),
         "{star}"
