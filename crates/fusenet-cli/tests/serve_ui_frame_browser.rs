@@ -754,3 +754,80 @@ async fn the_row_menu_is_used_from_the_keyboard_and_gives_the_focus_back() {
         .await;
     browser.assert_clean("the row menu").await;
 }
+
+#[tokio::test]
+async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reaches_the_skip_link()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-escape").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+
+    // Tab from the top of the page lands on the skip link, and following it puts the focus in
+    // the page, not on the navigation again.
+    browser.press("Tab").await;
+    let skip = browser
+        .eval("JSON.stringify([document.activeElement.className, document.activeElement.textContent, document.activeElement.getAttribute('href')])")
+        .await;
+    assert_eq!(skip, r##"["skip","Skip to content","#content"]"##);
+    let shown = browser
+        .eval("document.activeElement.getBoundingClientRect().top >= 0")
+        .await;
+    assert_eq!(shown, true, "a focused skip link is on the screen");
+    browser.press("Enter").await;
+    browser
+        .wait_for("document.activeElement.id === 'content'", 5)
+        .await;
+    assert_eq!(
+        browser.eval("document.querySelector('main').id").await,
+        "content"
+    );
+
+    for (what, summary) in [
+        ("Add by link", ".add-link > summary"),
+        (
+            "Pause for",
+            "#queue-live details.menu:not(.add-link) > summary",
+        ),
+        ("Account", ".account > summary"),
+    ] {
+        browser.click(summary).await;
+        browser
+            .wait_for(
+                &format!("{}.parentElement.open === true", element(summary)),
+                5,
+            )
+            .await;
+        browser.press("Escape").await;
+        assert_eq!(
+            browser
+                .eval(&format!("{}.parentElement.open", element(summary)))
+                .await,
+            false,
+            "{what}: Escape closes it"
+        );
+        assert_eq!(
+            browser
+                .eval(&format!("document.activeElement === {}", element(summary)))
+                .await,
+            true,
+            "{what}: and the focus is back on what opened it"
+        );
+    }
+
+    // Pressing anywhere else closes the account menu too, as it closes the others.
+    browser.click(".account > summary").await;
+    browser
+        .wait_for("document.querySelector('.account').open === true", 5)
+        .await;
+    browser.click("h1").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.account').open")
+            .await,
+        false
+    );
+    browser.assert_clean("the menus").await;
+}
