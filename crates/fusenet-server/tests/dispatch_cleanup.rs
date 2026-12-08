@@ -282,6 +282,28 @@ fn a_folder_in_a_categorys_full_path_goes_as_one_in_complete_dir_does_and_only_w
 }
 
 #[test]
+fn a_categorys_folder_or_one_that_holds_it_is_never_a_jobs_folder_to_remove() {
+    let roots = [
+        std::path::Path::new(COMPLETE),
+        std::path::Path::new("/data/complete/tv"),
+        std::path::Path::new("/data/complete/media/films"),
+    ];
+    for storage in ["/data/complete/tv", "/data/complete/media"] {
+        let row = finished(1, |nzb| Outcome::Completed {
+            nzb,
+            storage: storage.into(),
+            finished: at(10),
+            report: Report::default(),
+        });
+        assert_eq!(
+            cleanup(&row, Gone::History, ALONE, Files::Delete, &roots).folder,
+            None,
+            "{storage}"
+        );
+    }
+}
+
+#[test]
 fn deleting_a_failed_job_with_files_discards_its_work_dir_unless_another_job_has_the_nzb() {
     let row = failed(1, work("/data/incomplete/abc"));
     assert_eq!(

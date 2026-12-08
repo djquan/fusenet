@@ -516,6 +516,28 @@ async fn a_history_delete_of_a_completed_job_removes_its_folder_with_files_and_a
 }
 
 #[tokio::test]
+async fn deleting_a_job_with_files_never_removes_a_folder_other_jobs_published_into() {
+    let rig = Rig::start(&[("a.bin", 60_000), ("b.bin", 60_000)]).await;
+    let stray = rig
+        .add_with(1, 0, |job| {
+            job.target.output_dir = rig.complete.clone();
+            job.target.folder = "tv".into();
+        })
+        .await;
+    rig.completed(&stray).await;
+    let show = rig.add(2, 1).await;
+    rig.completed(&show).await;
+    rig.assert_delivered(2, 1);
+    let removed = rig
+        .dispatcher
+        .delete_history(vec![stray.clone()], Removal::Delete, Files::Delete)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    rig.assert_delivered(2, 1);
+}
+
+#[tokio::test]
 async fn a_folder_that_is_gone_already_is_success_and_one_outside_complete_dir_is_never_removed() {
     let rig = Rig::start(&[("a.bin", 60_000)]).await;
     let id = rig.add(1, 0).await;
