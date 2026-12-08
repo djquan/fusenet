@@ -98,3 +98,27 @@ impl<V> Cache<V> {
         self.entries.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_counts_toward_the_bound_as_its_value_does() {
+        let mut cache = Cache::new(1 << 20, 600);
+        for n in 0..100 {
+            cache.put(format!("{n}{}", "k".repeat(102_400)), (), 64, 0);
+        }
+        assert!(
+            cache.len() <= 10,
+            "{} keys of 100 KiB in a cache of 1 MiB",
+            cache.len()
+        );
+        assert!(
+            cache.bytes() >= cache.len() * 102_400,
+            "{} bytes counted for {} keys of 100 KiB",
+            cache.bytes(),
+            cache.len()
+        );
+    }
+}

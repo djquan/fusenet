@@ -903,3 +903,45 @@ mod hostile_answers {
         assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 200);
     }
 }
+
+mod cache_keys {
+    use super::*;
+    use fusenet_server::indexers::aggregate::AggregateCall;
+
+    #[tokio::test]
+    async fn the_aggregate_cache_counts_the_keys_a_feed_key_holder_chooses() {
+        let rig = rig("").await;
+        let snap = rig.live.snapshot();
+        let links = Links {
+            base: "http://fusenet.test".into(),
+            feed_key: rig.feed_key.clone(),
+        };
+        let genre = "!".repeat(60_000);
+        for n in 0..100 {
+            let genre = format!("{genre}{n}");
+            let answer = rig
+                .indexers
+                .aggregate(AggregateCall {
+                    snap: &snap,
+                    params: vec![("t", "music"), ("tvdbid", "1"), ("genre", &genre)],
+                    links: &links,
+                    who: Who::default(),
+                })
+                .await;
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        }
+        let searched = rig
+            .indexer
+            .requests()
+            .iter()
+            .filter(|seen| matches!(seen.kind, fusenet_testserver::SeenKind::Search(_)))
+            .count();
+        assert_eq!(searched, 0, "no request was for the indexer");
+        let held = rig.indexers.cached_bytes().searches;
+        assert!(
+            held >= 4 << 20,
+            "100 keys of 180 kB fill the cache, which counts {held} bytes"
+        );
+        assert!(held <= 8 << 20, "the cache holds {held} bytes");
+    }
+}
