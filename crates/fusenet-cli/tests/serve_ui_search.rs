@@ -39,7 +39,7 @@ async fn page(fleet: &Fleet, visit: &Visit, query: &str) -> String {
     let response = fleet
         .stack
         .serve
-        .send(&visit.get(&format!("/search?{query}")))
+        .send(&visit.htmx_get(&format!("/search?{query}")))
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
     response.text()
@@ -1182,7 +1182,7 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
     );
     assert!(!empty.contains("did not answer"), "{empty}");
     let head = said(&html, "failed-head");
-    assert_eq!(head, "2 of 5 indexers could not be searched:", "{html}");
+    assert_eq!(head, "2 of 5 indexers could not be searched", "{html}");
     let lines = notes(&html);
     assert_eq!(
         lines.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
@@ -1216,7 +1216,7 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
     );
     assert_eq!(
         said(&html, "failed-head"),
-        "2 of 2 indexers could not be searched:"
+        "2 of 2 indexers could not be searched"
     );
 }
 
@@ -1862,4 +1862,103 @@ async fn each_details_link_is_named_for_its_release() {
             "a screen reader tells one Details from another: {link}"
         );
     }
+}
+
+/// The `href`s of the page's links that go to another page of results or another sort.
+fn search_links(html: &str) -> Vec<String> {
+    html.split("href=\"/search?")
+        .skip(1)
+        .map(|rest| unescape(rest.split('"').next().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn find_filters_every_release_the_search_read_and_the_count_and_the_pages_are_of_what_it_found()
+ {
+    let fleet = Fleet::start(
+        "ui-search-find",
+        vec![
+            Spec::new(1, "Album", 1001).dates(60, NEWEST, 600),
+            Spec::new(2, "Other", 1002).dates(53, NEWEST - 300, 600),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "q=").await;
+    assert_eq!(field(&html, "count"), "1 to 50 of 113 releases");
+    let find = html
+        .split("name=\"find\"")
+        .next()
+        .unwrap()
+        .rsplit("<label")
+        .next()
+        .unwrap();
+    assert!(find.contains(">Find</label>"), "{find}");
+    assert!(!html.contains("Filter these results"));
+
+    let html = page(&fleet, &visit, "q=&find=album").await;
+    let rows = results(&html);
+    assert_eq!(rows.len(), 50);
+    assert!(rows.iter().all(|row| row.title.starts_with("Album.")));
+    assert_eq!(field(&html, "count"), "1 to 50 of 60 releases");
+    let links = search_links(&html);
+    assert!(!links.is_empty());
+    assert!(
+        links.iter().all(|link| link.contains("find=album")),
+        "the pages and the sorts keep what was found: {links:?}"
+    );
+    let next = links
+        .iter()
+        .find(|link| link.contains("offset=50"))
+        .unwrap();
+    let html = page(&fleet, &visit, next).await;
+    assert_eq!(field(&html, "count"), "51 to 60 of 60 releases");
+    assert_eq!(results(&html).len(), 10);
+
+    let html = page(&fleet, &visit, "q=&find=ALBUM+s01e05").await;
+    assert_eq!(field(&html, "count"), "1 release", "every word, in any case");
+    let html = page(&fleet, &visit, "q=&find=zebra").await;
+    assert!(results(&html).is_empty());
+    assert_eq!(said(&html, "empty"), "No release has zebra in its title.");
+}
+
+#[tokio::test]
+async fn a_search_from_the_address_answers_the_page_at_once_and_asks_the_indexers_from_the_page() {
+    let (fleet, visit) = start("ui-search-lazy").await;
+    for id in 1..=3 {
+        fleet.indexer(id).set_faults(IndexerFaults {
+            hold_api: true,
+            ..IndexerFaults::default()
+        });
+    }
+    let response = fleet
+        .stack
+        .serve
+        .send(&visit.get("/search?q=Alpha"))
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let html = response.text();
+    let region = html
+        .split("<div id=\"search-results\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(region.contains("hx-trigger=\"load\""), "{region}");
+    assert!(
+        region.contains("hx-get=\"/search?q=Alpha"),
+        "the region asks for the same search: {region}"
+    );
+    assert!(region.contains("hx-select=\"#search-results\""), "{region}");
+    assert!(html.contains("Searching 3 indexers…"), "{html}");
+    assert!(html.contains("value=\"Alpha\""), "the form shows the search");
+    for id in 1..=3 {
+        assert!(fleet.searches(id).is_empty(), "the page searched no indexer");
+        fleet.indexer(id).set_faults(IndexerFaults::default());
+    }
+    let html = page(&fleet, &visit, "q=Alpha").await;
+    assert_eq!(results(&html).len(), 5);
+    assert!(!html.contains("hx-trigger=\"load\""));
 }

@@ -172,7 +172,7 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
     fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q="))
+        .send(&visit.htmx_get("/search?type=search&q="))
         .await;
     let html = page(&fleet, &visit).await;
     for row in indexers(&html) {
@@ -291,7 +291,7 @@ async fn an_indexer_that_is_held_says_so_with_its_last_error_and_a_test_lifts_it
     fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q="))
+        .send(&visit.htmx_get("/search?type=search&q="))
         .await;
     let html = page(&fleet, &visit).await;
     assert_eq!(row(&html, 1).status, "Working");
@@ -397,7 +397,7 @@ async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_
     fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q="))
+        .send(&visit.htmx_get("/search?type=search&q="))
         .await;
     let html = page(&fleet, &visit).await;
     let held = row(&html, 2);
@@ -466,7 +466,7 @@ async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q="))
+        .send(&visit.htmx_get("/search?type=search&q="))
         .await
         .text();
     let notes = notes(&found);
@@ -491,7 +491,7 @@ async fn an_indexer_whose_own_search_limit_is_used_up_says_limit_reached_and_whe
         fleet
             .stack
             .serve
-            .send(&visit.get(&format!("/search?type=search&q={query}")))
+            .send(&visit.htmx_get(&format!("/search?type=search&q={query}")))
             .await;
     }
     assert_eq!(fleet.searches(1).len(), 2, "the third was not asked");
@@ -636,7 +636,7 @@ async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_onc
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q=Delta"))
+        .send(&visit.htmx_get("/search?type=search&q=Delta"))
         .await
         .text();
     assert_eq!(
@@ -821,7 +821,7 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q=Beta"))
+        .send(&visit.htmx_get("/search?type=search&q=Beta"))
         .await
         .text();
     assert_eq!(results(&found).len(), 5, "still searched with its key");
@@ -861,7 +861,7 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q=S01E02&indexer=2"))
+        .send(&visit.htmx_get("/search?type=search&q=S01E02&indexer=2"))
         .await
         .text();
     let named = notes(&found);
@@ -1074,7 +1074,7 @@ async fn an_indexer_that_is_off_is_not_asked_and_one_that_is_on_again_is() {
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q="))
+        .send(&visit.htmx_get("/search?type=search&q="))
         .await
         .text();
     assert!(results(&found).iter().all(|r| r.indexer == "Fake 1"));
@@ -1088,7 +1088,7 @@ async fn an_indexer_that_is_off_is_not_asked_and_one_that_is_on_again_is() {
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q=Beta"))
+        .send(&visit.htmx_get("/search?type=search&q=Beta"))
         .await
         .text();
     assert_eq!(results(&found).len(), 5);
@@ -1338,7 +1338,7 @@ async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays
     let found = fleet
         .stack
         .serve
-        .send(&visit.get("/search?type=search&q=Delta"))
+        .send(&visit.htmx_get("/search?type=search&q=Delta"))
         .await;
     assert_eq!(results(&found.text()).len(), 3);
 
@@ -2219,7 +2219,7 @@ async fn a_test_spends_no_search_the_users_own_limit_does_not_allow() {
     fleet
         .stack
         .serve
-        .send(&visit.get("/search?q=Alpha"))
+        .send(&visit.htmx_get("/search?q=Alpha"))
         .await;
     let asked = fleet.searches(1).len();
     assert_eq!(asked, 1);

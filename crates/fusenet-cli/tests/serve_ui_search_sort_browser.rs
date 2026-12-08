@@ -501,3 +501,59 @@ async fn a_long_dotted_name_breaks_at_its_dots_so_the_table_fits_a_desktop_and_g
     assert_eq!(fit["title"], title, "the name reads whole: {fit}");
     browser.assert_clean("a long name").await;
 }
+
+#[tokio::test]
+async fn on_a_phone_the_failures_fold_into_one_line_and_the_first_result_is_above_the_bottom_bar() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let down = || fusenet_testserver::IndexerFaults {
+        error: Some(fusenet_testserver::ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down".to_owned(),
+        }),
+        ..fusenet_testserver::IndexerFaults::default()
+    };
+    let at = now();
+    let fleet = Fleet::start(
+        "search-phone-failures",
+        vec![
+            Spec::new(1, "Alpha", 1001).dates(4, at - 3600, 3600),
+            Spec::new(2, "Beta", 1002).faults(down()),
+            Spec::new(3, "Gamma", 1003).faults(down()),
+            Spec::new(4, "Delta", 1004).faults(down()),
+            Spec::new(5, "Epsilon", 1005).faults(down()),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search?q=")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length === 4",
+            30,
+        )
+        .await;
+    let seen = browser
+        .eval(
+            "(() => { const notes = document.getElementById('search-notes'); \
+             const first = document.querySelector('#results tr.release').getBoundingClientRect(); \
+             const bar = document.querySelector('nav.nav').getBoundingClientRect(); \
+             return JSON.stringify({ open: notes.open, tag: notes.tagName, head: notes.querySelector('summary').textContent.trim(), \
+               first: first.top, bar: bar.top }); })()",
+        )
+        .await;
+    let seen: Value = serde_json::from_str(seen.as_str().unwrap()).unwrap();
+    assert_eq!(seen["tag"], "DETAILS", "{seen}");
+    assert_eq!(seen["open"], false, "{seen}");
+    assert_eq!(seen["head"], "4 of 5 indexers could not be searched", "{seen}");
+    assert!(
+        seen["first"].as_f64().unwrap() < seen["bar"].as_f64().unwrap(),
+        "the first result shows above the bottom bar: {seen}"
+    );
+    browser.assert_clean("failures on a phone").await;
+}

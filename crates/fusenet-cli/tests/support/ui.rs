@@ -76,6 +76,12 @@ impl Visit {
         Req::get(path).cookie(&self.session)
     }
 
+    /// A GET as htmx sends it from the page: what a page that loads its slow part after itself
+    /// (Search's results) asks for that part with.
+    pub fn htmx_get(&self, path: &str) -> Req {
+        self.get(path).header("HX-Request", "true")
+    }
+
     /// What htmx sends from the page: the cookie, the token, the same origin and `HX-Request`.
     pub fn htmx(&self, stack: &Stack, path: &str) -> Req {
         Req::post(path)

@@ -104,7 +104,7 @@ async fn page(fleet: &Fleet, visit: &Visit, query: &str) -> String {
     let response = fleet
         .stack
         .serve
-        .send(&visit.get(&format!("/search?{query}")))
+        .send(&visit.htmx_get(&format!("/search?{query}")))
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
     response.text()
