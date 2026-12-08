@@ -345,6 +345,22 @@ mod tests {
             },
             "a job that fails after the look counts"
         );
+        assert!(see_failed(&conn, day).unwrap());
+        conn.execute(
+            "UPDATE job SET finished = finished + 1 WHERE id = (SELECT id FROM job \
+             WHERE phase = 'finished' AND archived = 0 AND outcome = 'failed' \
+             ORDER BY finished DESC LIMIT 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            failed_since(&conn, day).unwrap(),
+            Failed {
+                total: 81,
+                unseen: 1
+            },
+            "a job whose script failed again, in the same row, counts again"
+        );
         let later = Timestamp::from_secs(1_700_000_000 + 9_990);
         assert!(see_failed(&conn, later).unwrap());
         let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
