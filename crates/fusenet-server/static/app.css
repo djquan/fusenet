@@ -622,7 +622,8 @@ body:has(.offline:not([hidden])) .page {
 
   table a,
   .pager a,
-  .tabs a {
+  .tabs a,
+  .tabs-lite a {
     display: inline-flex;
     align-items: center;
     min-height: 2.75rem;
