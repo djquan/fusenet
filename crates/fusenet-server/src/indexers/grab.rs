@@ -84,15 +84,18 @@ fn listed_here(release: &ReleaseRow, cfg: &Indexer) -> bool {
     release.indexer_url.as_deref() == Some(cfg.url.as_str())
 }
 
-/// The failure of a grab of a release that was listed at another address of its indexer.
-fn moved() -> Failure {
+/// The failure of a grab of a release that was not listed at its indexer's address: listed at
+/// another, or before fusenet kept the address.
+fn moved(release: &ReleaseRow) -> Failure {
+    let text = match release.indexer_url {
+        Some(_) => "The indexer's address changed since this release was listed. Search again.",
+        None => "This release was listed before fusenet kept its indexer's address. Search again.",
+    };
     Failure {
         status: 410,
         error: ApiError::no_such_item(),
         retry_after: None,
-        why: Why::Failed(
-            "The indexer's address changed since this release was listed. Search again.".to_owned(),
-        ),
+        why: Why::Failed(text.to_owned()),
     }
 }
 
@@ -194,7 +197,7 @@ impl Indexers {
             return Err(indexer_disabled());
         };
         if !listed_here(release, cfg) {
-            return Err(moved());
+            return Err(moved(release));
         }
         let view = View { cfg, key };
         self.ready(&view).await;
