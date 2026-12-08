@@ -635,6 +635,115 @@ async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
     assert_eq!(stored.connections(), 0);
 }
 
+/// A Sonarr whose database was made again since fusenet last synced: the user's own qBittorrent
+/// client and NZBgeek indexer now hold the numbers fusenet's entries had.
+fn reinstalled_sonarr(sonarr: &Origin) {
+    sonarr.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    sonarr.set(
+        "/api/v3/downloadclient",
+        Page::ok(
+            serde_json::json!([{
+                "id": 1,
+                "name": "qBittorrent",
+                "implementation": "QBittorrent",
+                "configContract": "QBittorrentSettings",
+                "fields": [
+                    {"name": "host", "value": "10.0.0.9"},
+                    {"name": "port", "value": 8080},
+                    {"name": "useSsl", "value": false},
+                    {"name": "urlBase", "value": ""},
+                    {"name": "tvCategory", "value": "tv-sonarr"}
+                ]
+            }])
+            .to_string()
+            .into_bytes(),
+        )
+        .header("Content-Type", "application/json"),
+    );
+    sonarr.set(
+        "/api/v3/indexer",
+        Page::ok(
+            serde_json::json!([{
+                "id": 2,
+                "name": "NZBgeek",
+                "implementation": "Newznab",
+                "configContract": "NewznabSettings",
+                "downloadClientId": 0,
+                "fields": [
+                    {"name": "baseUrl", "value": "https://api.nzbgeek.info"},
+                    {"name": "apiPath", "value": "/api"},
+                    {"name": "apiKey", "value": "********"},
+                    {"name": "categories", "value": [5030, 5040]}
+                ]
+            }])
+            .to_string()
+            .into_bytes(),
+        )
+        .header("Content-Type", "application/json"),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_and_a_disconnect_leave_alone_the_users_entries_at_numbers_fusenet_once_had() {
+    let sonarr = Origin::start().await;
+    reinstalled_sonarr(&sonarr);
+    let tables = format!(
+        "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"full\"\n\n\
+         [[indexer]]\nid = 1\nname = \"Mine\"\nurl = \"http://indexer.invalid\"\napi_key = \"k\"\nenabled = false\n",
+        sonarr.url("")
+    );
+    let (stack, visit) = with_config("apps-reused-ids", &tables, &[]).await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    db.execute_batch(
+        "INSERT INTO app_remote (app, kind, local_id, remote_id) VALUES \
+         ('sonarr', 'client', 0, 1), ('sonarr', 'indexer', 1, 2)",
+    )
+    .unwrap();
+    let touched = |sonarr: &Origin| -> Vec<String> {
+        sonarr
+            .requests()
+            .into_iter()
+            .filter(|line| {
+                ["PUT ", "DELETE "]
+                    .iter()
+                    .any(|method| line.starts_with(method))
+            })
+            .collect()
+    };
+
+    let synced = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/sync",
+        &[("was", "sonarr")],
+    )
+    .await;
+    assert_eq!(synced.status, 303, "{}", synced.text());
+    assert_eq!(
+        touched(&sonarr),
+        Vec::<String>::new(),
+        "a sync overwrites and deletes nothing of the user's"
+    );
+
+    let disconnected = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/disconnect",
+        &[("was", "sonarr")],
+    )
+    .await;
+    assert_eq!(disconnected.status, 303, "{}", disconnected.text());
+    assert_eq!(
+        touched(&sonarr),
+        Vec::<String>::new(),
+        "a disconnect deletes nothing of the user's"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_that_fusenet_made_nothing_in_is_disconnected_without_asking_it_and_forget_removes_it_too()
  {
