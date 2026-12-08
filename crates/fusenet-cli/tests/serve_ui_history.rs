@@ -1671,3 +1671,160 @@ async fn each_rows_details_is_named_for_a_screen_reader() {
         "{row}"
     );
 }
+
+/// The count on the rail's System entry, on the page at `path`: 0 when it shows none.
+async fn badge(stack: &Stack, visit: &Visit, path: &str) -> u32 {
+    let html = stack.serve.send(&visit.get(path)).await.text();
+    html.split("class=\"nav-badge\"").nth(1).map_or(0, |rest| {
+        rest.split_once('>')
+            .unwrap()
+            .1
+            .split('<')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn a_failed_job_counts_on_the_rail_until_history_has_shown_it() {
+    let stack = history_stack("history-seen").await;
+    let visit = Visit::of(&stack).await;
+    assert_eq!(badge(&stack, &visit, "/queue").await, 0);
+    failed_in(&stack, "First.Failure", "firstfail", "tv").await;
+    assert_eq!(badge(&stack, &visit, "/queue").await, 1);
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(
+        system.contains("1 job failed in the last 24 hours."),
+        "{system}"
+    );
+
+    assert_eq!(
+        badge(&stack, &visit, "/history").await,
+        0,
+        "History shows the failure, so its own rail does not count it"
+    );
+    assert_eq!(badge(&stack, &visit, "/queue").await, 0);
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(!system.contains("failed in the last 24 hours"), "{system}");
+    assert_eq!(
+        badge(&stack, &visit, "/history?archived=1").await,
+        0,
+        "the archive leaves the mark as it is"
+    );
+
+    failed_in(&stack, "Second.Failure", "secondfail", "tv").await;
+    assert_eq!(
+        badge(&stack, &visit, "/queue").await,
+        1,
+        "a failure after the visit counts again"
+    );
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(
+        system.contains("1 job failed in the last 24 hours."),
+        "{system}"
+    );
+    assert_eq!(badge(&stack, &visit, "/history").await, 0);
+    assert_eq!(badge(&stack, &visit, "/queue").await, 0);
+}
+
+#[tokio::test]
+async fn a_failed_row_says_why_in_one_sentence_and_shows_the_engines_words_once() {
+    let stack = stack(
+        "history-reasons",
+        false,
+        "scripts_dir = \"scripts\"\n\n[[category]]\nname = \"tv\"\ndir = \"tv\"\n\
+         script = \"fail.sh\"\n\n[[category]]\nname = \"movies\"\ndir = \"movies\"\n",
+    )
+    .await;
+    let scripts = stack.serve.config.parent().unwrap().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    support::write_executable(
+        &scripts.join("fail.sh"),
+        "#!/bin/sh\necho 'HTTP 401: the token was refused'\nexit 2\n",
+        0o755,
+    );
+    let visit = Visit::of(&stack).await;
+    let missing = failed_in(&stack, "Ironwood.S01E04", "ironwood", "movies").await;
+    let scripted = script_failed_in(&stack, "Lantern.Bay.S02E06", "tv").await;
+    let html = page(&stack, &visit, "").await;
+
+    let panel = |id: &str| {
+        html.split("<li class=\"entry")
+            .find(|row| row.contains(&format!("id=\"job-{id}\"")))
+            .unwrap()
+            .split("</li>")
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let row = panel(&missing);
+    let raw = api_slots(&stack, &format!("nzo_ids={missing}")).await[0]
+        .get("fail_message")
+        .str()
+        .to_owned();
+    assert!(raw.contains("partial files are in"), "{raw}");
+    assert_eq!(
+        field(&row, "reason"),
+        "Articles are missing and the repair data cannot cover them."
+    );
+    assert_eq!(
+        row.matches(&raw).count(),
+        1,
+        "the engine's words show once, under the sentence: {row}"
+    );
+    assert!(
+        row.contains("class=\"entry-message\" data-f=\"message\""),
+        "{row}"
+    );
+    assert_eq!(
+        row.matches("<dt>Source</dt>").count() + row.matches("<b>Source</b>").count(),
+        1,
+        "one Source: {row}"
+    );
+
+    let row = panel(&scripted);
+    assert_eq!(field(&row, "reason"), "The script ended with exit code 2.");
+    assert_eq!(
+        row.matches("Exit(2): HTTP 401: the token was refused")
+            .count(),
+        1,
+        "the script's line shows once, in its own row: {row}"
+    );
+}
+
+#[tokio::test]
+async fn a_link_that_never_brought_an_nzb_is_named_by_its_file_or_id_and_where_from() {
+    let stack = history_stack("history-link-names").await;
+    let visit = Visit::of(&stack).await;
+    let host = stack.serve.addr.to_string();
+    let mut ids = Vec::new();
+    for link in [
+        format!("http://{host}/no/such/Dead.Link.S01E01.nzb?apikey=s3cret"),
+        format!("http://{host}/api?t=get&id=tvdb81189s1e7&apikey=s3cret"),
+    ] {
+        let answer = stack
+            .call(&format!("mode=addurl&name={}&cat=tv", urlencode(&link)))
+            .await;
+        let id = answer.get("nzo_ids").arr()[0].str().to_owned();
+        stack.failed(&id).await;
+        ids.push(id);
+    }
+    let html = page(&stack, &visit, "").await;
+    assert!(!html.contains("apikey="), "{html}");
+    assert!(!html.contains("s3cret"));
+    for (id, name) in ids.iter().zip([
+        format!("Dead.Link.S01E01 from {host}"),
+        format!("tvdb81189s1e7 from {host}"),
+    ]) {
+        let row = row_of(&html, id);
+        assert_eq!(field(&row, "name"), name, "{row}");
+        assert!(row.contains(&format!("title=\"{name}\"")), "{row}");
+    }
+    assert!(
+        row_of(&html, &ids[0]).contains("Dead.<wbr>Link.<wbr>S01E01"),
+        "a name may break after its dots: {}",
+        row_of(&html, &ids[0])
+    );
+}
