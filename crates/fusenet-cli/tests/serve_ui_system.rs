@@ -85,10 +85,6 @@ async fn the_page_says_what_the_server_is_and_where_its_files_and_disks_are() {
     assert_eq!(status.matches("<progress").count(), 2, "both disks");
     assert!(status.contains("free of"));
     assert!(status.contains("Downloads in progress") && status.contains("Finished downloads"));
-    assert!(
-        status.contains(&format!("process {}", stack.serve.pid())),
-        "the process id sits in a details line"
-    );
     for tab in ["Status", "Log", "Orphans"] {
         assert!(html.contains(&format!(">{tab}</a>")), "{tab}");
     }
@@ -1134,8 +1130,13 @@ async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_t
     let html = system(&fleet.stack, &visit).await;
     let health = section(&html, "health");
     assert!(
-        health.contains("Fake 1: key refused") && health.contains("href=\"/settings/indexers\""),
-        "{health}"
+        health.contains("<p>Fake 1: The API key was refused.</p>")
+            && health.contains("href=\"/settings/indexers\""),
+        "the error says it, so the chip is not said again: {health}"
+    );
+    assert!(
+        health.contains("Open Indexers<span class=\"sr-only\"> Fake 1</span>"),
+        "a screen reader can tell one indexer's link from another's: {health}"
     );
 }
 
@@ -1161,12 +1162,8 @@ async fn times_and_counts_are_in_words_a_person_reads() {
     assert!(servers.contains(" asked"), "{servers}");
     let status = section(&html, "status");
     assert!(
-        !status.contains(&format!("<dd>{}</dd>", stack.serve.pid())),
-        "the process id is not a row of the facts"
-    );
-    assert!(
-        status.contains(&format!("process {}", stack.serve.pid())),
-        "{status}"
+        !status.contains(&format!("process {}", stack.serve.pid())),
+        "the process id is not the page's to say: {status}"
     );
 }
 

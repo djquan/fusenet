@@ -1060,9 +1060,23 @@
       : `${shown} of ${lines.length} lines match.`;
   };
 
+  // The filters live in the address, so a reload or a shared link keeps them.
+  const remember = () => {
+    const address = new URL(location.href);
+    for (const [key, value] of [['level', level.value], ['find', find.value.trim()]]) {
+      if (value) address.searchParams.set(key, value);
+      else address.searchParams.delete(key);
+    }
+    history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+  };
+  const asked = new URLSearchParams(location.search);
+  if ([...level.options].some((option) => option.value === asked.get('level'))) level.value = asked.get('level');
+  find.value = asked.get('find') ?? '';
+
   tools.hidden = false;
-  level.addEventListener('change', apply);
-  find.addEventListener('input', apply);
+  level.addEventListener('change', () => { apply(); remember(); });
+  find.addEventListener('input', () => { apply(); remember(); });
+  apply();
   // Refresh swaps the lines in, and the filters are still the visitor's.
   document.body.addEventListener('htmx:load', (event) => {
     if (event.target.id === 'log-body') apply();

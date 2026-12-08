@@ -18,11 +18,11 @@
 {%- if lines.is_empty() %}
 <p class="muted" id="log-count">The log is empty.</p>
 {%- else %}
-<p class="muted" id="log-count">The newest {{ lines.len() }} lines. Times are UTC.</p>
+<p class="muted" id="log-count">The newest {{ lines.len() }} lines.</p>
 {%- endif %}
 <ol class="log" id="log-lines">
 {%- for line in lines %}
-<li class="log-line" data-level="{{ line.level }}">{{ line.text }}</li>
+<li class="log-line" data-level="{{ line.level }}">{% if let Some(at) = line.at %}<time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time> {% endif %}{{ line.text }}</li>
 {%- endfor %}
 </ol>
 {%- when None %}

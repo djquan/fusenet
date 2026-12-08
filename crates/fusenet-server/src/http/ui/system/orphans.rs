@@ -104,7 +104,7 @@ struct Described {
 fn describe(work: &Path, id: JobId) -> Described {
     let path = work.join(id.to_string());
     let (bytes, newest) = measure(&path);
-    let name = name_of(&path.join("job.nzb")).unwrap_or_else(|| "An NZB with no name".to_owned());
+    let name = name_of(&path.join("job.nzb")).unwrap_or_else(|| "Unknown job".to_owned());
     Described {
         id,
         name,
