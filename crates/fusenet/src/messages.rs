@@ -36,8 +36,9 @@ pub(crate) struct Assignment {
     pub(crate) segment: SegRef,
     pub(crate) article: ArticleId,
     pub(crate) group: Option<Arc<str>>,
-    /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
-    pub(crate) multi_segment: bool,
+    /// The articles the NZB says the file is in, which bound where an article can place its
+    /// bytes.
+    pub(crate) articles: u32,
     /// How long the article's answer may take in all, from the moment the connection starts
     /// reading it, whatever the server sends meanwhile. Time the connection spends waiting for
     /// the file's writer does not count.

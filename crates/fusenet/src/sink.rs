@@ -22,9 +22,15 @@ use crate::events::CorruptReason;
 use crate::messages::{WriteJob, WriterCommand};
 use crate::segments::SegRef;
 
-/// Larger files are not files. A server could otherwise make the writer create a sparse file of
-/// any size.
-pub(crate) const MAX_FILE_SIZE: u64 = 1 << 40;
+/// Larger files are not files, however many articles the NZB lists.
+const MAX_FILE_SIZE: u64 = 1 << 40;
+
+/// The longest a file can be that the NZB lists in `articles` articles, each of which decodes to
+/// at most [`MAX_ARTICLE`]. A part that claims a longer file would make the writer grow the
+/// partial file to its claim.
+fn largest_file(articles: u32) -> u64 {
+    (u64::from(articles) * MAX_ARTICLE as u64).min(MAX_FILE_SIZE)
+}
 
 /// Why the sink stopped an article.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -47,8 +53,9 @@ fn wire_limit(len: usize) -> u64 {
 /// Where an article's bytes go.
 pub(crate) struct Destination<'a> {
     pub(crate) segment: SegRef,
-    /// Whether the file has other segments, so an article without `=ypart` cannot be placed.
-    pub(crate) multi_segment: bool,
+    /// The articles the NZB says the file is in. With more than one, an article without
+    /// `=ypart` cannot be placed.
+    pub(crate) articles: u32,
     /// The writer of the article's file.
     pub(crate) writer: &'a Sender<WriterCommand>,
 }
@@ -268,7 +275,7 @@ impl BodySink for ArticleSink<'_> {
             if self.place.is_none()
                 && let Some(place) = self.decoder.placement()
             {
-                self.place = Some(check(place, self.to.multi_segment).map(|()| place));
+                self.place = Some(check(place, self.to.articles).map(|()| place));
             }
             if let Status::Done(part) = fed.status {
                 self.part = Some(part);
@@ -300,15 +307,15 @@ fn placed_len(place: Placement) -> usize {
 }
 
 /// Checks that a part can be placed in its file, before any of its bytes are written there.
-fn check(place: Placement, multi_segment: bool) -> Result<(), CorruptReason> {
-    if place.file_size > MAX_FILE_SIZE {
+fn check(place: Placement, articles: u32) -> Result<(), CorruptReason> {
+    if place.file_size > largest_file(articles) {
         return Err(CorruptReason::TooLarge);
     }
     let empty_file = place.file_size == 0 && placed_len(place) == 0;
     if !empty_file && (place.begin == 0 || place.end < place.begin || place.end > place.file_size) {
         return Err(CorruptReason::BadRange);
     }
-    if multi_segment && place.part.is_none() {
+    if articles > 1 && place.part.is_none() {
         return Err(CorruptReason::Unplaceable);
     }
     Ok(())
@@ -373,7 +380,7 @@ mod tests {
     async fn sink_all(
         body: &[u8],
         step: usize,
-        multi_segment: bool,
+        articles: u32,
     ) -> (Result<(), SinkError>, Fate, Pieces) {
         let (writer, received) = std::sync::mpsc::channel();
         let written = stand_in_writer(received);
@@ -383,7 +390,7 @@ mod tests {
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
-                multi_segment,
+                articles,
                 writer: &writer,
             },
             &mut chunks,
@@ -448,7 +455,7 @@ mod tests {
         let data: Vec<u8> = (0..=255u8).cycle().take(3 * CHUNK + 1000).collect();
         let body = article(&data, 1_000_001, 5_000_000);
         for step in [usize::MAX, 97, CHUNK - 1, 64 * 1024 + 3] {
-            let (result, fate, sent) = sink_all(&body, step, true).await;
+            let (result, fate, sent) = sink_all(&body, step, 2).await;
             result.unwrap();
             let part = fate.part.unwrap();
             assert_eq!((part.begin, part.len), (1_000_001, data.len()));
@@ -473,7 +480,7 @@ mod tests {
     #[tokio::test]
     async fn an_article_smaller_than_a_chunk_is_one_committing_piece() {
         let data = vec![9u8; 1000];
-        let (result, fate, sent) = sink_all(&article(&data, 1, 1000), usize::MAX, false).await;
+        let (result, fate, sent) = sink_all(&article(&data, 1, 1000), usize::MAX, 1).await;
         result.unwrap();
         assert!(!fate.handed);
         assert_eq!(sent, [(0, data, Some(0))]);
@@ -490,7 +497,7 @@ mod tests {
                 ..EncodeOptions::default()
             },
         );
-        let (result, fate, sent) = sink_all(&body, usize::MAX, false).await;
+        let (result, fate, sent) = sink_all(&body, usize::MAX, 1).await;
         result.unwrap();
         assert_eq!(fate.part.unwrap().len, 0);
         assert_eq!(sent, [(0, Vec::new(), Some(0))]);
@@ -502,7 +509,7 @@ mod tests {
         let mut body = article(&data, 101, 1_000_000);
         let at = body.len() / 2;
         body[at] = body[at].wrapping_add(1);
-        let (result, fate, sent) = sink_all(&body, 4096, true).await;
+        let (result, fate, sent) = sink_all(&body, 4096, 2).await;
         assert!(matches!(
             result,
             Err(SinkError::Decode(DecodeError::CrcMismatch { .. }))
@@ -525,7 +532,7 @@ mod tests {
                 ..EncodeOptions::default()
             },
         );
-        let (result, fate, sent) = sink_all(&single, 1000, true).await;
+        let (result, fate, sent) = sink_all(&single, 1000, 2).await;
         result.unwrap();
         assert!(fate.part.is_some());
         assert_eq!(fate.unplaceable, Some(CorruptReason::Unplaceable));
@@ -533,7 +540,7 @@ mod tests {
         assert!(sent.is_empty());
 
         let huge = article(&data, 1, MAX_FILE_SIZE + 1);
-        let (result, fate, sent) = sink_all(&huge, usize::MAX, true).await;
+        let (result, fate, sent) = sink_all(&huge, usize::MAX, 2).await;
         result.unwrap();
         assert_eq!(fate.unplaceable, Some(CorruptReason::TooLarge));
         assert!(sent.is_empty());
@@ -543,7 +550,7 @@ mod tests {
     async fn a_part_larger_than_any_article_is_refused_before_its_data() {
         let body =
             b"=ybegin part=1 line=128 size=99999999 name=x\r\n=ypart begin=1 end=99999999\r\nAAAA";
-        let (result, fate, sent) = sink_all(body, usize::MAX, true).await;
+        let (result, fate, sent) = sink_all(body, usize::MAX, 2).await;
         assert_eq!(
             result,
             Err(SinkError::Decode(DecodeError::OutputTooSmall {
@@ -563,7 +570,7 @@ mod tests {
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
-                multi_segment: false,
+                articles: 1,
                 writer: &writer,
             },
             &mut chunks,
@@ -595,7 +602,7 @@ mod tests {
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
-                multi_segment: true,
+                articles: 2,
                 writer: &writer,
             },
             &mut chunks,
@@ -635,7 +642,7 @@ mod tests {
         let mut sink = ArticleSink::new(
             Destination {
                 segment: segment(),
-                multi_segment: false,
+                articles: 1,
                 writer: &writer,
             },
             &mut chunks,
@@ -664,36 +671,41 @@ mod tests {
 
     #[test]
     fn parts_that_cannot_be_placed_are_corrupt_for_a_stated_reason() {
-        assert_eq!(check(place(100, Some(1), 1, 50), true), Ok(()));
+        assert_eq!(check(place(100, Some(1), 1, 50), 2), Ok(()));
         assert_eq!(
-            check(place(100, Some(1), 40, 120), true),
+            check(place(100, Some(1), 40, 120), 2),
             Err(CorruptReason::BadRange)
         );
         assert_eq!(
-            check(place(100, Some(1), 0, 10), true),
+            check(place(100, Some(1), 0, 10), 2),
             Err(CorruptReason::BadRange)
         );
         assert_eq!(
-            check(place(100, Some(1), 60, 50), true),
+            check(place(100, Some(1), 60, 50), 2),
             Err(CorruptReason::BadRange)
         );
         assert_eq!(
-            check(place(MAX_FILE_SIZE + 1, Some(1), 1, 10), true),
+            check(place(2 * MAX_ARTICLE as u64 + 1, Some(1), 1, 10), 2),
             Err(CorruptReason::TooLarge)
         );
         assert_eq!(
-            check(place(100, None, 1, 100), true),
+            check(place(2 * MAX_ARTICLE as u64, Some(1), 1, 10), 2),
+            Ok(())
+        );
+        assert_eq!(
+            check(place(MAX_FILE_SIZE + 1, Some(1), 1, 10), u32::MAX),
+            Err(CorruptReason::TooLarge)
+        );
+        assert_eq!(
+            check(place(100, None, 1, 100), 2),
             Err(CorruptReason::Unplaceable)
         );
-        assert_eq!(check(place(100, None, 1, 100), false), Ok(()));
+        assert_eq!(check(place(100, None, 1, 100), 1), Ok(()));
     }
 
     #[test]
     fn an_empty_file_is_a_part_with_no_bytes_not_a_bad_range() {
-        assert_eq!(check(place(0, None, 1, 0), false), Ok(()));
-        assert_eq!(
-            check(place(0, None, 1, 5), false),
-            Err(CorruptReason::BadRange)
-        );
+        assert_eq!(check(place(0, None, 1, 0), 1), Ok(()));
+        assert_eq!(check(place(0, None, 1, 5), 1), Err(CorruptReason::BadRange));
     }
 }
